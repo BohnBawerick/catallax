@@ -4728,6 +4728,42 @@ fn graphical_only_callouts_are_read_apart_from_semantic_items() {
 }
 
 #[test]
+fn a_geometry_only_link_keeps_its_callout_when_the_face_is_a_datum() {
+    let source = include_str!("fixtures/graphical-only-pmi.step");
+    let with_datum = mutate(
+        source,
+        "#24=SHAPE_ASPECT('plate face','',#7,.T.);",
+        "#24=DATUM_FEATURE('plate face','',#7,.T.);\n\
+         #54=DATUM('','',#7,.F.,'A');\n\
+         #55=SHAPE_ASPECT_RELATIONSHIP('','',#24,#54);",
+    );
+    for (model, subject) in [("#39", "#35"), ("#50", "#36")] {
+        let input = mutate(
+            &with_datum,
+            "DRAUGHTING_MODEL_ITEM_ASSOCIATION('Plate mark','',#24,#39,#35)",
+            &format!(
+                "DRAUGHTING_MODEL_ITEM_ASSOCIATION('PMI presentation to geometry link','',#24,{model},{subject})"
+            ),
+        );
+        let read = read_step_pmi(input.as_bytes()).unwrap();
+        assert!(read.skipped.is_empty(), "{:?}", read.skipped);
+        assert_eq!(read.sources["Datum A"], "#54");
+        let [view] = read.pmi.views.as_slice() else {
+            panic!("expected the Top view");
+        };
+        assert_eq!(view.name, "Top");
+        assert!(view.items.is_empty(), "{:?}", view.items);
+        let [callout] = read.graphics.as_slice() else {
+            panic!("expected the plate mark");
+        };
+        assert_eq!(callout.entity, "#36");
+        assert_eq!(callout.faces, Some(vec!["#19".to_owned()]));
+        assert_eq!(callout.views, ["Top"]);
+        assert!(callout.presents.is_empty(), "{:?}", callout.presents);
+    }
+}
+
+#[test]
 fn graphical_only_fixture_preserves_strokes_plane_face_and_view() {
     let source = include_str!("fixtures/graphical-only-pmi.step");
     let read = read_step_pmi(source.as_bytes()).unwrap();
@@ -6215,6 +6251,40 @@ fn authored_view_names_are_reserved_before_suffixes() {
         panic!("expected one callout, got {:?}", read.graphics);
     };
     assert_eq!(callout.views, ["Top", "Top (3)", "Top (2)"]);
+}
+
+#[test]
+fn authored_camera_names_take_priority_over_fallbacks() {
+    let source = include_str!("fixtures/graphical-only-pmi.step");
+    let blank = mutate(source, "CAMERA_MODEL_D3('Top',", "CAMERA_MODEL_D3('',");
+    for (model, authored) in [("Top", "Top"), ("", "View #49")] {
+        let input = mutate(
+            &blank,
+            "#50=DRAUGHTING_MODEL('Top',",
+            &format!("#50=DRAUGHTING_MODEL('{model}',"),
+        );
+        let input = mutate(
+            &input,
+            "ENDSEC;\nEND-ISO",
+            &format!(
+                "#60=CAMERA_MODEL_D3('{authored}',#43,#48);\n\
+                 #61=DRAUGHTING_MODEL('Later',(#38,#60),#9);\n\
+                 #62=MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP('','',#61,#39);\n\
+                 #63=ITEM_DEFINED_TRANSFORMATION('',$,#60,#43);\nENDSEC;\nEND-ISO"
+            ),
+        );
+        let read = read_step_pmi(input.as_bytes()).unwrap();
+        assert!(read.skipped.is_empty(), "{:?}", read.skipped);
+        let names: Vec<_> = read
+            .pmi
+            .views
+            .iter()
+            .map(|view| view.name.as_str())
+            .collect();
+        let fallback = format!("{authored} (2)");
+        assert_eq!(names, [fallback.as_str(), authored]);
+        assert_eq!(read.graphics[0].views, names);
+    }
 }
 
 #[test]

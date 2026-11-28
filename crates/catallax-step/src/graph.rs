@@ -313,7 +313,7 @@ fn unique_quoted_names(names: &mut [&mut Cow<'static, str>]) {
             .strip_prefix('\'')
             .and_then(|name| name.strip_suffix('\''))
             .expect("a quoted model name");
-        (name, if name.is_empty() { "PMI" } else { name })
+        (name, if name.is_empty() { "PMI" } else { name }, true)
     });
     let allocated = crate::pmi::unique_view_names(bases);
     for (name, allocated) in names.iter_mut().zip(allocated) {

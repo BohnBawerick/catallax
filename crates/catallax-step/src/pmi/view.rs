@@ -37,37 +37,50 @@ pub struct Camera {
 
 /// Unique view names in order: the first of each authored name keeps it, and
 /// a repeat takes `name (n)` with the lowest free `n` from 2 that no authored
-/// or earlier name holds. Each base keeps its next suffix.
+/// or earlier name holds. Fallback names are assigned after authored names.
 #[doc(hidden)]
 pub fn unique_view_names<'n>(
-    bases: impl Iterator<Item = (&'n str, &'n str)> + Clone,
+    bases: impl Iterator<Item = (&'n str, &'n str, bool)> + Clone,
 ) -> Vec<String> {
     allocate_view_names(bases, || {})
 }
 
 fn allocate_view_names<'n>(
-    bases: impl Iterator<Item = (&'n str, &'n str)> + Clone,
+    bases: impl Iterator<Item = (&'n str, &'n str, bool)> + Clone,
     mut probe: impl FnMut(),
 ) -> Vec<String> {
-    let mut reserved: BTreeSet<String> = bases.clone().map(|(name, _)| name.to_owned()).collect();
+    let mut reserved: BTreeSet<String> = bases
+        .clone()
+        .filter(|(_, _, authored)| *authored)
+        .map(|(name, _, _)| name.to_owned())
+        .collect();
     let mut seen = BTreeSet::new();
     let mut next = BTreeMap::<&str, usize>::new();
-    let mut names = Vec::new();
-    for (base, suffix_base) in bases {
-        if seen.insert(base) {
-            names.push(base.to_owned());
-            continue;
-        }
-        let suffix = next.entry(suffix_base).or_insert(2);
-        let name = loop {
-            let name = format!("{suffix_base} ({suffix})");
-            *suffix += 1;
-            probe();
-            if reserved.insert(name.clone()) {
-                break name;
+    let mut names = vec![String::new(); bases.clone().count()];
+    for authored in [true, false] {
+        for (index, (base, suffix_base, is_authored)) in bases.clone().enumerate() {
+            if authored != is_authored {
+                continue;
             }
-        };
-        names.push(name);
+            let first = if authored {
+                seen.insert(base)
+            } else {
+                reserved.insert(base.to_owned())
+            };
+            if first {
+                names[index] = base.to_owned();
+                continue;
+            }
+            let suffix = next.entry(suffix_base).or_insert(2);
+            names[index] = loop {
+                let name = format!("{suffix_base} ({suffix})");
+                *suffix += 1;
+                probe();
+                if reserved.insert(name.clone()) {
+                    break name;
+                }
+            };
+        }
     }
     names
 }
@@ -80,7 +93,7 @@ mod tests {
     fn many_blank_models_are_named_in_linear_work() {
         let count = 4000;
         let mut probes = 0;
-        let names = allocate_view_names((0..count).map(|_| ("", "PMI")), || probes += 1);
+        let names = allocate_view_names((0..count).map(|_| ("", "PMI", true)), || probes += 1);
         assert_eq!(probes, count - 1);
         assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), count);
         assert_eq!(names[count - 1], format!("PMI ({count})"));

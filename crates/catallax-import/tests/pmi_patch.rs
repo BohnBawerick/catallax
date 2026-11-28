@@ -679,6 +679,48 @@ fn tolerance_patch_checks_decimal_and_separator_readings_of_a_comma() {
 }
 
 #[test]
+fn tolerance_patch_reads_spaced_exponents_and_uncertain_units() {
+    let file = source();
+    let before = read_step_pmi(file.as_bytes()).unwrap();
+    let root = &before.sources["Base flatness"];
+    let edit = PmiEdit::ToleranceValue {
+        source: root.clone(),
+        value: q("0.02"),
+    };
+    let with = |description| {
+        file.replacen(
+            "FLATNESS_TOLERANCE('Base flatness','',",
+            &format!("FLATNESS_TOLERANCE('Base flatness','{description}',"),
+            1,
+        )
+    };
+    for description in [
+        "Maximum flatness 5 E-2 mm",
+        "Maximum flatness 5 e - 2 mm",
+        "At station 100, 5 E1 µm maximum flatness",
+        "Maximum flatness 50 [µm]",
+        "Maximum flatness 50 ''µm''",
+        "Maximum flatness 50000 unspecified",
+        "Maximum flatness 50",
+        "Maximum flatness 1.9685 [mil]",
+        "Maximum flatness 50 E-2 µm for one setting",
+    ] {
+        let Err(refusal) = patch_step_pmi(with(description).as_bytes(), Some(&edit)) else {
+            panic!("patched a tolerance whose description still states {description}");
+        };
+        assert!(
+            refusal
+                .detail
+                .contains(&format!("{root} (FLATNESS_TOLERANCE)")),
+            "{description}: {refusal:?}"
+        );
+    }
+    let independent = with("Probe offset Z = -60 [µm]");
+    let patched = patch_step_pmi(independent.as_bytes(), Some(&edit)).unwrap();
+    assert_eq!(patched, flatness_splice(&independent, "\n").as_bytes());
+}
+
+#[test]
 fn tolerance_patch_ignores_the_sign_of_text_values() {
     let file = source();
     let read = read_step_pmi(file.as_bytes()).unwrap();
@@ -970,6 +1012,18 @@ fn tolerance_patch_refuses_unknown_representation_and_relationship_subtypes() {
         source: root.clone(),
         value: q("0.02"),
     };
+    let unrelated = file.replacen(
+        "ENDSEC;\nEND-ISO",
+        &format!(
+            "#900001=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#900002),{context});\n\
+             #900002=CARTESIAN_POINT('',(1.,2.,3.));\n\
+             #900004=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',{shape_id},#900001);\n\
+             ENDSEC;\nEND-ISO"
+        ),
+        1,
+    );
+    let patched = patch_step_pmi(unrelated.as_bytes(), Some(&edit)).unwrap();
+    assert_eq!(patched, flatness_splice(&unrelated, "\n").as_bytes());
     for (representation, expected) in [
         (
             shape_id,
@@ -989,10 +1043,12 @@ fn tolerance_patch_refuses_unknown_representation_and_relationship_subtypes() {
             ),
             1,
         );
+        let original = input.as_bytes().to_vec();
         let Err(refusal) = patch_step_pmi(input.as_bytes(), Some(&edit)) else {
             panic!("patched a tolerance linked to unsupported {expected}");
         };
         assert!(refusal.detail.contains(expected), "{refusal:?}");
+        assert_eq!(input.as_bytes(), original);
     }
 }
 

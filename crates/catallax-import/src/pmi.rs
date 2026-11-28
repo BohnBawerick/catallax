@@ -26,7 +26,7 @@ use crate::ImportRefusal;
 use crate::assembly::RepresentationLinks;
 use crate::part21::{Entity, Graph, Param, parse};
 use crate::recognize::{
-    Vec3, length_measure, placement_reference, si_millimetres, unit_millimetres,
+    Vec3, length_measure, placement_reference, si_length_scales, si_millimetres, unit_millimetres,
 };
 
 /// The manufacturing information of a STEP file.
@@ -646,6 +646,15 @@ impl<'a> Reader<'a> {
             }
         }
         shapes
+    }
+
+    fn candidate_owners(&self, item: &Candidate<'_>) -> BTreeSet<u64> {
+        if matches!(item.kind, PmiKind::Target)
+            && let Ok(usage) = self.target_face_usage(item.id, None)
+        {
+            return BTreeSet::from([usage.owner]);
+        }
+        self.owner_shapes(item.id)
     }
 
     fn has(&self, id: u64, part: &str) -> bool {
@@ -4154,7 +4163,10 @@ impl<'a> Reader<'a> {
                     let Some(definition) = reference(association.get(2)) else {
                         continue;
                     };
-                    if let Some(name) = by_entity.get(&definition) {
+                    let role = string(association.first());
+                    let geometry_only =
+                        role.as_deref() == Some("PMI presentation to geometry link");
+                    if !geometry_only && let Some(name) = by_entity.get(&definition) {
                         linked.push((*name).to_owned());
                         continue;
                     }
@@ -4168,14 +4180,15 @@ impl<'a> Reader<'a> {
                             ),
                         }),
                     }
+                    if geometry_only {
+                        continue;
+                    }
                     if self.aspect_params(definition).is_none()
                         || self.has(definition, "DATUM_FEATURE")
                         || self.has(definition, "PLACED_DATUM_TARGET_FEATURE")
                     {
                         presents.insert(definition);
-                    } else if !name.is_empty()
-                        && string(association.first()).as_deref() == Some(&name)
-                    {
+                    } else if !name.is_empty() && role.as_deref() == Some(&name) {
                         legacy_aspects.insert(definition);
                     }
                 }
@@ -4318,13 +4331,15 @@ impl<'a> Reader<'a> {
                         continue;
                     }
                 };
-                let base = self
+                let authored = self
                     .entity(camera)
                     .and_then(|entity| string(entity.parts[0].1.first()))
-                    .filter(|name| !name.trim().is_empty())
+                    .filter(|name| !name.trim().is_empty());
+                let has_authored_name = authored.is_some();
+                let base = authored
                     .or_else(|| string(params.first()).filter(|name| !name.trim().is_empty()))
                     .unwrap_or_else(|| format!("View #{camera}"));
-                accepted.push((camera_record, base, model, shown.clone()));
+                accepted.push((camera_record, base, has_authored_name, model, shown.clone()));
             }
         }
         // Every authored name is reserved before a repeat takes a suffix, so a
@@ -4332,11 +4347,11 @@ impl<'a> Reader<'a> {
         let names = catallax_step::pmi::unique_view_names(
             accepted
                 .iter()
-                .map(|(_, base, _, _)| (base.as_str(), base.as_str())),
+                .map(|(_, base, authored, _, _)| (base.as_str(), base.as_str(), *authored)),
         );
         let mut views: Vec<SavedView> = Vec::new();
         let mut shown_callouts = BTreeSet::new();
-        for ((camera_record, _, model, shown), name) in accepted.into_iter().zip(names) {
+        for ((camera_record, _, _, model, shown), name) in accepted.into_iter().zip(names) {
             let mut view_items: Vec<String> = Vec::new();
             let mut seen_items = BTreeSet::new();
             let mut seen_callouts = BTreeSet::new();
@@ -4850,14 +4865,44 @@ pub fn read_step_pmi(bytes: &[u8]) -> Result<StepPmi, ImportRefusal> {
 }
 
 fn read_pmi(reader: &Reader<'_>) -> StepPmi {
-    read_items(
-        reader,
-        reader
-            .g
-            .iter()
-            .filter_map(|(&id, entity)| candidate(id, entity)),
-        None,
-    )
+    let candidates = reader
+        .g
+        .iter()
+        .filter_map(|(&id, entity)| candidate(id, entity));
+    if reader
+        .g
+        .values()
+        .filter(|entity| entity.part("PRODUCT_DEFINITION").is_some())
+        .nth(1)
+        .is_none()
+    {
+        return read_items(reader, candidates).report(reader, None);
+    }
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    for item in candidates {
+        groups
+            .entry(reader.candidate_owners(&item))
+            .or_default()
+            .push(item);
+    }
+    let mut all = ReadItems::default();
+    for group in groups.into_values() {
+        let ReadItems {
+            items,
+            lowers,
+            skipped,
+        } = read_items(reader, group);
+        all.items.extend(items);
+        all.lowers.extend(lowers);
+        all.skipped.extend(skipped);
+    }
+    all.items
+        .sort_by_key(|(source, item)| (!matches!(item.kind, ItemKind::Datum(_)), *source));
+    let mut names = PartValidator::<String>::default();
+    for (_, item) in &mut all.items {
+        item.id = names.assign_name(std::mem::take(&mut item.id));
+    }
+    all.report(reader, None)
 }
 
 pub(crate) fn read_assembly_pmi(
@@ -4873,12 +4918,7 @@ pub(crate) fn read_assembly_pmi(
         .iter()
         .filter_map(|(&id, entity)| candidate(id, entity))
     {
-        let mut owners = reader.owner_shapes(item.id);
-        if matches!(item.kind, PmiKind::Target)
-            && let Ok(usage) = reader.target_face_usage(item.id, None)
-        {
-            owners = BTreeSet::from([usage.owner]);
-        }
+        let mut owners = reader.candidate_owners(&item);
         if matches!(item.kind, PmiKind::Text)
             && let Some(definition) = item
                 .entity
@@ -4920,11 +4960,8 @@ pub(crate) fn read_assembly_pmi(
     Ok(shapes
         .iter()
         .map(|(&shape, &definition)| {
-            let mut pmi = read_items(
-                &reader,
-                items.remove(&shape).unwrap_or_default(),
-                Some((definition, shape)),
-            );
+            let mut pmi = read_items(&reader, items.remove(&shape).unwrap_or_default())
+                .report(&reader, Some((definition, shape)));
             pmi.skipped
                 .extend(presentation.remove(&shape).unwrap_or_default());
             pmi.skipped.extend(unowned.iter().cloned());
@@ -4985,11 +5022,45 @@ fn candidate(id: u64, entity: &Entity) -> Option<Candidate<'_>> {
     Some(Candidate { id, entity, kind })
 }
 
+#[derive(Default)]
+struct ReadItems {
+    items: Vec<(u64, Item<String>)>,
+    lowers: BTreeMap<u64, u64>,
+    skipped: Vec<SkippedPmi>,
+}
+
+impl ReadItems {
+    fn report(self, reader: &Reader<'_>, scope: Option<(u64, u64)>) -> StepPmi {
+        let Self {
+            items,
+            lowers,
+            mut skipped,
+        } = self;
+        let (views, graphics) = match scope {
+            None => reader.presentation(&items, &lowers, &mut skipped),
+            Some(_) => (Vec::new(), Vec::new()),
+        };
+        let sources = items
+            .iter()
+            .map(|(entity, item)| (item.id.clone(), format!("#{entity}")))
+            .collect();
+        StepPmi {
+            sources,
+            pmi: Pmi {
+                items: items.into_iter().map(|(_, item)| item).collect(),
+                part: reader.part_notes(scope),
+                views,
+            },
+            skipped,
+            graphics,
+        }
+    }
+}
+
 fn read_items<'a>(
     reader: &Reader<'a>,
     candidates: impl IntoIterator<Item = Candidate<'a>>,
-    scope: Option<(u64, u64)>,
-) -> StepPmi {
+) -> ReadItems {
     let mut datums = Vec::new();
     let mut later = Vec::new();
     let mut skipped = Vec::new();
@@ -5173,24 +5244,10 @@ fn read_items<'a>(
             ))
         })
         .collect();
-    let (views, graphics) = match scope {
-        None => reader.presentation(&items, &paired_lowers, &mut skipped),
-        // Saved views and graphics of an assembly's parts are not read.
-        Some(_) => (Vec::new(), Vec::new()),
-    };
-    let sources = items
-        .iter()
-        .map(|(entity, item)| (item.id.clone(), format!("#{entity}")))
-        .collect();
-    StepPmi {
-        sources,
-        pmi: Pmi {
-            items: items.into_iter().map(|(_, item)| item).collect(),
-            part: reader.part_notes(scope),
-            views,
-        },
+    ReadItems {
+        items,
+        lowers: paired_lowers,
         skipped,
-        graphics,
     }
 }
 
@@ -5234,19 +5291,36 @@ impl EditedTolerance {
             .chars()
             .take_while(|c| c.is_alphabetic())
             .collect();
-        let scale = si_millimetres(&unit, true).or_else(|| match unit.to_lowercase().as_str() {
-            "mm" => si_millimetres("mm", true),
-            "cm" => si_millimetres("cm", true),
-            "m" => si_millimetres("m", true),
-            "μm" | "µm" | "um" | "micron" | "microns" => si_millimetres("µm", true),
-            "in" | "inch" | "inches" => Rational::from_ratio(254, 10),
-            "ft" | "foot" | "feet" => Rational::from_ratio(3048, 10),
-            "mil" | "mils" | "thou" => Rational::from_ratio(254, 10_000),
-            _ => None,
-        });
+        let imperial: &[(&[&str], i64, i64)] = &[
+            (&["in", "inch", "inches"], 254, 10),
+            (&["ft", "foot", "feet"], 3048, 10),
+            (&["mil", "mils", "thou"], 254, 10_000),
+        ];
+        let unit_lower = unit.to_lowercase();
+        let scale = si_millimetres(&unit, true)
+            .or_else(|| match unit_lower.as_str() {
+                "mm" | "cm" | "m" => si_millimetres(&unit_lower, true),
+                "μm" | "µm" | "um" | "micron" | "microns" => si_millimetres("µm", true),
+                _ => None,
+            })
+            .or_else(|| {
+                let &(_, numerator, denominator) = imperial
+                    .iter()
+                    .find(|(names, _, _)| names.contains(&unit_lower.as_str()))?;
+                Rational::from_ratio(numerator, denominator)
+            });
         match scale {
             Some(scale) => self.matches_old(&(&value * &scale)),
-            None => self.matches_old(&value) || self.matches_old(&(&value * &self.mm_per_unit)),
+            None => {
+                self.matches_old(&(&value * &self.mm_per_unit))
+                    || si_length_scales()
+                        .chain(
+                            imperial
+                                .iter()
+                                .filter_map(|&(_, n, d)| Rational::from_ratio(n, d)),
+                        )
+                        .any(|scale| self.matches_old(&(&value * &scale)))
+            }
         }
     }
 
@@ -5299,23 +5373,36 @@ impl EditedTolerance {
                 continue;
             }
             let mantissa_end = end;
-            if let Some(exponent) = tail[end..].strip_prefix(['e', 'E']) {
-                let unsigned = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
-                let count = digits(unsigned);
-                if count != 0 {
-                    end += 1 + exponent.len() - unsigned.len() + count;
-                }
-            }
             let mut numeric = String::from(if whole == 0 { "0" } else { &tail[..whole] });
             if !fraction.is_empty() {
                 numeric.push('.');
                 numeric.push_str(fraction);
             }
-            numeric.push_str(&tail[mantissa_end..end]);
+            let suffix = &tail[mantissa_end..];
+            let exponent = suffix.trim_start();
+            let mut after_mantissa = None;
+            if let Some(exponent_body) = exponent.strip_prefix(['e', 'E']) {
+                let signed = exponent_body.trim_start();
+                let unsigned = signed.strip_prefix(['+', '-']).unwrap_or(signed);
+                let exponent_digits = unsigned.trim_start();
+                let count = digits(exponent_digits);
+                if count != 0 {
+                    if suffix.len() != exponent.len() {
+                        if self.matches_text_number(&numeric, suffix) {
+                            return true;
+                        }
+                        after_mantissa = Some(mantissa_end);
+                    }
+                    numeric.push('e');
+                    numeric.push_str(&signed[..signed.len() - unsigned.len()]);
+                    numeric.push_str(&exponent_digits[..count]);
+                    end = tail.len() - exponent_digits.len() + count;
+                }
+            }
             if self.matches_text_number(&numeric, &tail[end..]) {
                 return true;
             }
-            at += after_comma.unwrap_or(end);
+            at += after_comma.or(after_mantissa).unwrap_or(end);
         }
         false
     }
@@ -5717,8 +5804,8 @@ pub fn patch_step_pmi(bytes: &[u8], edit: Option<&PmiEdit>) -> Result<Vec<u8>, R
                     let owners = reader.owner_shapes(item.id);
                     owners.len() == 1 && owners.contains(&owner)
                 }),
-            Some((product, owner)),
         )
+        .report(reader, Some((product, owner)))
     };
     let mut expected = scoped(&reader);
     let (item, _) = expected

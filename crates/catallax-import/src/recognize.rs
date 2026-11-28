@@ -784,26 +784,37 @@ fn unknown_unit(found: &str) -> ImportRefusal {
     }
 }
 
+const SI_LENGTH_PREFIXES: &[(&str, &str, i32)] = &[
+    ("EXA", "Em", 18),
+    ("PETA", "Pm", 15),
+    ("TERA", "Tm", 12),
+    ("GIGA", "Gm", 9),
+    ("MEGA", "Mm", 6),
+    ("KILO", "km", 3),
+    ("HECTO", "hm", 2),
+    ("DECA", "dam", 1),
+    ("", "m", 0),
+    ("DECI", "dm", -1),
+    ("CENTI", "cm", -2),
+    ("MILLI", "mm", -3),
+    ("MICRO", "µm", -6),
+    ("NANO", "nm", -9),
+    ("PICO", "pm", -12),
+    ("FEMTO", "fm", -15),
+    ("ATTO", "am", -18),
+];
+
+fn si_length_scale(exponent: i32) -> Option<Rational> {
+    Rational::from_i64(10).pow(exponent + 3)
+}
+
+pub(crate) fn si_length_scales() -> impl Iterator<Item = Rational> {
+    SI_LENGTH_PREFIXES
+        .iter()
+        .filter_map(|&(_, _, exponent)| si_length_scale(exponent))
+}
+
 pub(crate) fn si_millimetres(unit: &str, symbol: bool) -> Option<Rational> {
-    const PREFIXES: &[(&str, &str, i32)] = &[
-        ("EXA", "Em", 18),
-        ("PETA", "Pm", 15),
-        ("TERA", "Tm", 12),
-        ("GIGA", "Gm", 9),
-        ("MEGA", "Mm", 6),
-        ("KILO", "km", 3),
-        ("HECTO", "hm", 2),
-        ("DECA", "dam", 1),
-        ("", "m", 0),
-        ("DECI", "dm", -1),
-        ("CENTI", "cm", -2),
-        ("MILLI", "mm", -3),
-        ("MICRO", "µm", -6),
-        ("NANO", "nm", -9),
-        ("PICO", "pm", -12),
-        ("FEMTO", "fm", -15),
-        ("ATTO", "am", -18),
-    ];
     let named_prefix = symbol
         .then(|| {
             let lower = unit.to_ascii_lowercase();
@@ -813,14 +824,14 @@ pub(crate) fn si_millimetres(unit: &str, symbol: bool) -> Option<Rational> {
                 .map(str::to_ascii_uppercase)
         })
         .flatten();
-    let (_, _, exponent) = PREFIXES.iter().find(|(prefix, metres, _)| {
+    let (_, _, exponent) = SI_LENGTH_PREFIXES.iter().find(|(prefix, metres, _)| {
         if symbol {
             *metres == unit || named_prefix.as_deref() == Some(*prefix)
         } else {
             *prefix == unit
         }
     })?;
-    Rational::from_i64(10).pow(exponent + 3)
+    si_length_scale(*exponent)
 }
 
 /// Millimetres in one of the length unit `id`: an SI metre with any prefix, or a

@@ -722,6 +722,43 @@ fn a_leaf_datum_target_round_trips_through_assembly_discovery() {
         }));
     }
 
+    let standalone = catallax_import::read_step_pmi(&bytes).unwrap();
+    assert!(standalone.skipped.is_empty(), "{:?}", standalone.skipped);
+    assert!(standalone.graphics.is_empty(), "{:?}", standalone.graphics);
+    assert_eq!(standalone.pmi.items.len(), 6);
+    let datum_ids: Vec<_> = output
+        .lines()
+        .filter_map(|line| line.split_once("=DATUM(").map(|(id, _)| id))
+        .collect();
+    assert_eq!(datum_ids.len(), 2);
+    for (i, (view, datum, target)) in [
+        ("Top", "Base datum", "Base centre"),
+        ("Top (2)", "Base datum (2)", "Base centre (2)"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(standalone.sources[datum], datum_ids[i]);
+        assert_eq!(standalone.pmi.views[i].name, view);
+        assert_eq!(standalone.pmi.views[i].items, [datum]);
+        let item = |name| {
+            &standalone
+                .pmi
+                .items
+                .iter()
+                .find(|item| item.id == name)
+                .unwrap()
+                .kind
+        };
+        let (ItemKind::Datum(datum), ItemKind::DatumTarget(target)) = (item(datum), item(target))
+        else {
+            panic!("expected the leaf's datum and its target");
+        };
+        assert_eq!(datum.letter, "A");
+        assert_eq!(target.datum, "A");
+        assert_eq!(datum.feature, [target.face.clone()]);
+    }
+
     let placed: Vec<_> = output
         .lines()
         .filter(|line| line.contains("=PLACED_DATUM_TARGET_FEATURE("))

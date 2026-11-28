@@ -543,6 +543,24 @@ fn a_leaf_datum_target_round_trips_through_assembly_discovery() {
                 && line.contains(&format!(",'datum target',{target_id},"))
         })
         .unwrap();
+    let edit = catallax_import::PmiEdit::ToleranceValue {
+        source: part.pmi.sources["Base flatness"].clone(),
+        value: q("0.02"),
+    };
+    catallax_import::patch_step_pmi(file.as_bytes(), Some(&edit)).unwrap();
+    let stale = file.replacen(
+        target_datum_link,
+        &target_datum_link.replacen("('',", "('MAX 0.1 mm',", 1),
+        1,
+    );
+    let refusal = catallax_import::patch_step_pmi(stale.as_bytes(), Some(&edit)).unwrap_err();
+    let relationship = target_datum_link.split_once('=').unwrap().0;
+    assert!(
+        refusal
+            .detail
+            .contains(&format!("{relationship} (SHAPE_ASPECT_RELATIONSHIP)")),
+        "{refusal:?}"
+    );
     for broken in [
         // The target is gone; its property, parameters and datum link stay.
         file.replacen(&format!("{target}\n"), "", 1),
@@ -895,72 +913,92 @@ fn distinct_leaves_share_a_linked_solid_and_keep_their_placements() {
         })
         .map(|line| line.rsplit_once(',').unwrap().1.trim_end_matches(");"))
         .collect();
-    let mut second_faces = first_faces.iter();
-    let mut shared = String::new();
-    use std::fmt::Write;
-    for line in file.lines() {
-        if line == *first {
-            writeln!(
-                shared,
-                "{a}=SHAPE_REPRESENTATION('Shared frame',({frame_a},{frame_b}),{context});"
-            )
-            .unwrap();
-            writeln!(shared, "{geometry}={}", first.split_once('=').unwrap().1).unwrap();
-            writeln!(
-                shared,
-                "#{relationship}=SHAPE_REPRESENTATION_RELATIONSHIP('','',{a},{geometry});"
-            )
-            .unwrap();
-        } else if line == *second {
-            continue;
-        } else if line.contains("=GEOMETRIC_ITEM_SPECIFIC_USAGE(")
-            && line.contains(&format!(",{b},"))
-        {
-            let face = second_faces.next().unwrap();
-            let (usage, _) = line.split_once(&format!(",{b},")).unwrap();
-            writeln!(shared, "{usage},{geometry},{face});").unwrap();
-        } else if line.contains("=GEOMETRIC_ITEM_SPECIFIC_USAGE(") {
-            writeln!(
-                shared,
-                "{}",
-                line.replace(&format!(",{a},"), &format!(",{geometry},"))
-            )
-            .unwrap();
-        } else if line.contains("=SHAPE_DEFINITION_REPRESENTATION(")
-            || line.contains("REPRESENTATION_RELATIONSHIP(")
-        {
-            let line = line
-                .replace(&format!(",{b})"), &format!(",{a})"))
-                .replace(&format!(",{b},"), &format!(",{a},"));
-            writeln!(shared, "{line}").unwrap();
-        } else {
-            writeln!(shared, "{line}").unwrap();
+    for same_frame in [true, false] {
+        let mut second_faces = first_faces.iter();
+        let mut shared = String::new();
+        use std::fmt::Write;
+        for line in file.lines() {
+            if line == *first {
+                let frames = if same_frame {
+                    format!("{frame_a},{frame_b}")
+                } else {
+                    frame_a.to_string()
+                };
+                writeln!(
+                    shared,
+                    "{a}=SHAPE_REPRESENTATION('Frame A',({frames}),{context});"
+                )
+                .unwrap();
+                writeln!(shared, "{geometry}={}", first.split_once('=').unwrap().1).unwrap();
+                writeln!(
+                    shared,
+                    "#{relationship}=SHAPE_REPRESENTATION_RELATIONSHIP('','',{a},{geometry});"
+                )
+                .unwrap();
+            } else if line == *second {
+                if !same_frame {
+                    writeln!(
+                        shared,
+                        "{b}=SHAPE_REPRESENTATION('Frame B',({frame_b}),{context});"
+                    )
+                    .unwrap();
+                    writeln!(
+                        shared,
+                        "#{}=SHAPE_REPRESENTATION_RELATIONSHIP('','',{geometry},{b});",
+                        relationship + 1
+                    )
+                    .unwrap();
+                }
+            } else if line.contains("=GEOMETRIC_ITEM_SPECIFIC_USAGE(")
+                && line.contains(&format!(",{b},"))
+            {
+                let face = second_faces.next().unwrap();
+                let (usage, _) = line.split_once(&format!(",{b},")).unwrap();
+                writeln!(shared, "{usage},{geometry},{face});").unwrap();
+            } else if line.contains("=GEOMETRIC_ITEM_SPECIFIC_USAGE(") {
+                writeln!(
+                    shared,
+                    "{}",
+                    line.replace(&format!(",{a},"), &format!(",{geometry},"))
+                )
+                .unwrap();
+            } else if same_frame
+                && (line.contains("=SHAPE_DEFINITION_REPRESENTATION(")
+                    || line.contains("REPRESENTATION_RELATIONSHIP("))
+            {
+                let line = line
+                    .replace(&format!(",{b})"), &format!(",{a})"))
+                    .replace(&format!(",{b},"), &format!(",{a},"));
+                writeln!(shared, "{line}").unwrap();
+            } else {
+                writeln!(shared, "{line}").unwrap();
+            }
         }
-    }
-    assert!(second_faces.next().is_none());
-    let read = read_step_assembly(shared.as_bytes(), &mut Decider::default()).unwrap();
-    let ProductContent::Assembly(occurrences) = &read.products[read.root].content else {
-        panic!("expected an assembly");
-    };
-    assert_ne!(occurrences[0].product, occurrences[1].product);
-    for (occurrence, (name, x)) in occurrences
-        .iter()
-        .zip([("Plate A", "0"), ("Plate B", "10")])
-    {
-        let product = &read.products[occurrence.product];
-        assert_eq!(product.name, name);
-        assert_eq!(
-            occurrence.pose.translation.as_rational().unwrap(),
-            RVector3::new(q(x), q("0"), q("0"))
-        );
-        let ProductContent::Part(part) = &product.content else {
-            panic!("expected a leaf part");
+        assert!(second_faces.next().is_none());
+        let read = read_step_assembly(shared.as_bytes(), &mut Decider::default()).unwrap();
+        let ProductContent::Assembly(occurrences) = &read.products[read.root].content else {
+            panic!("expected an assembly");
         };
-        assert_eq!(part.geometry.solids.len(), 1);
-        assert!(part.pmi.skipped.is_empty(), "{:?}", part.pmi.skipped);
-        assert_eq!(part.pmi.pmi.items.len(), first_faces.len());
-        for (item, face) in part.pmi.pmi.items.iter().zip(&first_faces) {
-            assert_eq!(item.kind.faces(), [*face]);
+        assert_ne!(occurrences[0].product, occurrences[1].product);
+        for (occurrence, (name, x)) in occurrences
+            .iter()
+            .zip([("Plate A", "0"), ("Plate B", "10")])
+        {
+            let product = &read.products[occurrence.product];
+            assert_eq!(product.name, name);
+            assert_eq!(
+                occurrence.pose.translation.as_rational().unwrap(),
+                RVector3::new(q(x), q("0"), q("0"))
+            );
+            let ProductContent::Part(part) = &product.content else {
+                panic!("expected a leaf part");
+            };
+            assert_eq!(part.geometry.solids.len(), 1);
+            assert!(part.pmi.skipped.is_empty(), "{:?}", part.pmi.skipped);
+            assert_eq!(part.pmi.pmi.items.len(), first_faces.len());
+            for (item, face) in part.pmi.pmi.items.iter().zip(&first_faces) {
+                assert_eq!(item.kind.faces(), [*face]);
+            }
         }
     }
 }

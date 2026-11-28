@@ -5,8 +5,34 @@
 //! cargo run -p catallax-import --example step_pmi -- part.step
 //! ```
 
-use catallax_import::read_step_pmi;
+use catallax_import::{StepPmi, read_step_pmi};
 use catallax_step::pmi::ItemKind;
+
+fn summary(read: &StepPmi) -> String {
+    let count = |wanted: fn(&ItemKind<String>) -> bool| {
+        read.pmi
+            .items
+            .iter()
+            .filter(|item| wanted(&item.kind))
+            .count()
+    };
+    format!(
+        "{} datums, {} sizes, {} distances, {} basic angles, {} tolerances, {} textures, {} skipped",
+        count(|kind| matches!(kind, ItemKind::Datum(_))),
+        count(|kind| matches!(
+            kind,
+            ItemKind::Size(_)
+                | ItemKind::Width { .. }
+                | ItemKind::Chamfer { .. }
+                | ItemKind::EdgeBreak { .. }
+        )),
+        count(|kind| matches!(kind, ItemKind::Location(_))),
+        count(|kind| matches!(kind, ItemKind::BasicAngle { .. })),
+        count(|kind| matches!(kind, ItemKind::Tolerance(_) | ItemKind::Position(_))),
+        count(|kind| matches!(kind, ItemKind::Texture(_))),
+        read.skipped.len(),
+    )
+}
 
 fn main() {
     let paths: Vec<String> = std::env::args().skip(1).collect();
@@ -29,29 +55,7 @@ fn main() {
                 continue;
             }
         };
-        let count = |wanted: fn(&ItemKind<String>) -> bool| {
-            read.pmi
-                .items
-                .iter()
-                .filter(|item| wanted(&item.kind))
-                .count()
-        };
-        println!(
-            "{path}: {} datums, {} sizes, {} distances, {} basic angles, {} tolerances, {} textures, {} skipped",
-            count(|kind| matches!(kind, ItemKind::Datum(_))),
-            count(|kind| matches!(
-                kind,
-                ItemKind::Size(_)
-                    | ItemKind::Width { .. }
-                    | ItemKind::Chamfer { .. }
-                    | ItemKind::EdgeBreak { .. }
-            )),
-            count(|kind| matches!(kind, ItemKind::Location(_))),
-            count(|kind| matches!(kind, ItemKind::BasicAngle { .. })),
-            count(|kind| matches!(kind, ItemKind::Tolerance(_))),
-            count(|kind| matches!(kind, ItemKind::Texture(_))),
-            read.skipped.len(),
-        );
+        println!("{path}: {}", summary(&read));
         let part = &read.pmi.part;
         for (name, value) in [
             ("general tolerance", &part.general_tolerance),
@@ -103,4 +107,53 @@ fn main() {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn summary_counts_each_position_frame_once() {
+    use catallax_numbers::Rational;
+    use catallax_step::pmi::{
+        DatumRef, Item, PositionControl, PositionFrame, PositionSegment, ProjectedZone,
+    };
+
+    let segment = PositionSegment {
+        value_mm: Rational::one(),
+        diameter_zone: true,
+        material: None,
+        datums: vec![DatumRef::new("A")],
+    };
+    let mut read = StepPmi::default();
+    for (id, frame) in [
+        (
+            "Composite",
+            PositionFrame::Composite {
+                upper: segment.clone(),
+                lower: segment.clone(),
+            },
+        ),
+        (
+            "Projected",
+            PositionFrame::Single {
+                segment,
+                projected_zone: Some(ProjectedZone {
+                    height_mm: Rational::from_i64(5),
+                    direction: [Rational::zero(), Rational::zero(), Rational::one()],
+                    entry_faces: vec!["#2".into()],
+                }),
+            },
+        ),
+    ] {
+        read.pmi.items.push(Item {
+            id: id.into(),
+            kind: ItemKind::Position(PositionControl {
+                features: vec![vec!["#1".into()]],
+                frame,
+            }),
+        });
+    }
+    assert_eq!(
+        summary(&read),
+        "0 datums, 0 sizes, 0 distances, 0 basic angles, 2 tolerances, 0 textures, 0 skipped"
+    );
 }

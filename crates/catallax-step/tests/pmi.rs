@@ -1719,6 +1719,41 @@ fn planar_dimensions_keep_their_roles_and_recompute_after_edit() {
 }
 
 #[test]
+fn a_tolerance_patch_checks_dimensions_on_a_chamfer_support() {
+    let (part, roles) = planar_fixture("10", "2", "2");
+    let mut pmi = planar_pmi(&roles);
+    pmi.items.retain(|item| item.id == "chamfer");
+    pmi.items.push(item(
+        "Side flatness",
+        ItemKind::Tolerance(GeometricTolerance {
+            characteristic: Characteristic::Flatness,
+            value: q("0.05"),
+            material: None,
+            diameter_zone: false,
+            datums: Vec::new(),
+            features: vec![roles[1].clone()],
+        }),
+    ));
+    let (file, _) = write(&part, &pmi);
+    let before = read_step_pmi(file.as_bytes()).unwrap();
+    assert!(before.skipped.is_empty(), "{:?}", before.skipped);
+    let edit = catallax_import::PmiEdit::ToleranceValue {
+        source: before.sources["Side flatness"].clone(),
+        value: q("0.02"),
+    };
+    catallax_import::patch_step_pmi(file.as_bytes(), Some(&edit)).unwrap();
+    let stale = mutate(
+        &file,
+        "ID_ATTRIBUTE('chamfer',",
+        "ID_ATTRIBUTE('chamfer MAX 0.05 mm',",
+    );
+    let before = read_step_pmi(stale.as_bytes()).unwrap();
+    assert!(before.sources.contains_key("chamfer MAX 0.05 mm"));
+    let refusal = catallax_import::patch_step_pmi(stale.as_bytes(), Some(&edit)).unwrap_err();
+    assert!(refusal.detail.contains("(ID_ATTRIBUTE)"), "{refusal:?}");
+}
+
+#[test]
 fn malformed_planar_pmi_does_not_hide_other_items() {
     let (part, roles) = planar_fixture("10", "2", "2");
     let pmi = planar_pmi(&roles);
@@ -5992,6 +6027,29 @@ fn saved_view_mappings_require_supported_shape_representations() {
             assert_eq!(refused.pmi.items, read.pmi.items);
         }
     }
+    let all = records(mapped);
+    let view = all
+        .values()
+        .find(|body| body.starts_with("DRAUGHTING_MODEL('Top',"))
+        .unwrap();
+    let mapped_item = references(view)
+        .into_iter()
+        .find(|id| all[id].starts_with("MAPPED_ITEM("))
+        .unwrap();
+    let indirect = mutate(
+        mapped,
+        view,
+        &view.replacen(&format!("{mapped_item},"), "", 1),
+    );
+    let refused = read_step_pmi(indirect.as_bytes()).unwrap();
+    assert!(refused.pmi.views.is_empty());
+    assert_eq!(refused.pmi.items, read.pmi.items);
+    assert!(refused.skipped.iter().any(|item| {
+        item.kind == "DRAUGHTING_MODEL"
+            && item
+                .reason
+                .contains("styled map without a direct mapped item member")
+    }));
 }
 
 #[test]
@@ -6014,14 +6072,37 @@ fn graphical_views_require_whole_callouts_with_curve_set_occurrences() {
                 .any(|skip| skip.entity == "#36" && skip.reason.contains("no supported strokes"))
         );
     }
-    for (from, to) in [
-        ("'Top',(#38,#49)", "'Top',(#35,#49)"),
-        ("#16,(#36)", "#16,(#35)"),
+    for (fixture, from, to, carrier, kind) in [
+        (
+            mutate(
+                source,
+                "DRAUGHTING_MODEL('',(#38),#9)",
+                "DRAUGHTING_MODEL('',(#44),#9)",
+            ),
+            "'Top',(#38,#49)",
+            "'Top',(#35,#49)",
+            "#50",
+            "DRAUGHTING_MODEL",
+        ),
+        (
+            source.to_owned(),
+            "#16,(#36)",
+            "#16,(#35)",
+            "#38",
+            "ANNOTATION_PLANE",
+        ),
     ] {
-        let changed = mutate(source, from, to);
+        let changed = mutate(&fixture, from, to);
         let read = read_step_pmi(changed.as_bytes()).unwrap();
         assert_eq!(read.pmi.views[0].name, "Top");
-        assert!(read.graphics.iter().all(|graphic| graphic.views.is_empty()));
+        assert!(read.graphics.is_empty());
+        assert!(read.skipped.iter().any(|item| {
+            item.entity == carrier
+                && item.kind == kind
+                && item
+                    .reason
+                    .contains("annotation occurrence #35 as a presentation member is not supported")
+        }));
     }
 }
 

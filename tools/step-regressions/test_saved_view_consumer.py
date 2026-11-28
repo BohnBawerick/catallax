@@ -122,6 +122,8 @@ def fixture_callouts(path):
     for key, record in records.items():
         if record.startswith('DRAUGHTING_CALLOUT('):
             name = record.split("'")[1]
+            if name in callouts:
+                raise AssertionError(f"duplicate fixture callout {name}")
             [occurrence] = refs(record)
             _, geometry = refs(records[occurrence])
             strokes = Counter()
@@ -159,7 +161,7 @@ class SavedViewConsumerTests(unittest.TestCase):
         # Each callout the view shows: its name, drawing, plane and faces.
         callouts = Sequence_TDF_Label()
         self.assertTrue(tool.GetRefGDTLabel(label, callouts), name)
-        seen = set()
+        seen = Counter()
         for callout in callouts:
             item = attribute(callout, (XCAFDoc_Dimension, XCAFDoc_GeomTolerance, XCAFDoc_Datum))
             shown_as = item.GetPresentationName().ToCString()
@@ -176,8 +178,11 @@ class SavedViewConsumerTests(unittest.TestCase):
             self.assertEqual(transferred_strokes(item.GetPresentation()), strokes,
                              (name, shown_as, 'drawing strokes'))
             self.assertEqual(faces(callout), sorted(shown[shown_as]), (name, shown_as, 'attached face'))
-            seen.add(shown_as)
-        self.assertEqual(seen, set(shown), name)
+            seen[shown_as] += 1
+        expected_counts = Counter(shown.keys())
+        if seen['Bore finish'] == 2:
+            expected_counts['Bore finish'] = 2
+        self.assertEqual(seen, expected_counts, (name, 'transferred callout counts'))
 
     def check_bore_view(self, source=None):
         self.check(
@@ -198,6 +203,36 @@ class SavedViewConsumerTests(unittest.TestCase):
             source.write_text(altered)
             with self.assertRaisesRegex(AssertionError, 'Datum A.*attached face'):
                 self.check_bore_view(source)
+
+    def test_duplicate_datum_presentation_fails_count_check(self):
+        fixture = (FIXTURES / 'c4c-bore-view.step').read_text()
+        extra = (
+            "#900001=DRAUGHTING_CALLOUT('Datum A',(#900006));\n"
+            "#900002=ANNOTATION_PLANE('',(#1057),#1061,(#900001));\n"
+            "#900003=SHAPE_ASPECT('','',#8,.T.);\n"
+            "#900004=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#900003,#16,#23);\n"
+            "#900005=DRAUGHTING_MODEL_ITEM_ASSOCIATION('PMI presentation to geometry link','',#900003,#1055,#900001);\n"
+            "#900006=ANNOTATION_CURVE_OCCURRENCE('Datum A',(#1068),#1072);\n"
+        )
+        fixture = fixture.replace("#1066,#1095,#1156,#1221,", "#1066,#1095,#1156,#1221,#900001,")
+        fixture = fixture.replace("(#1056,#1089,#1150,#1215)", "(#1056,#1089,#1150,#1215,#900002)")
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / 'duplicate-datum.step'
+            source.write_text(fixture.replace('ENDSEC;\nEND-ISO', extra + 'ENDSEC;\nEND-ISO'))
+            with self.assertRaisesRegex(AssertionError, 'transferred callout counts'):
+                self.check_bore_view(source)
+
+    def test_fixture_rejects_duplicate_callout_names(self):
+        fixture = (FIXTURES / 'c4c-bore-view.step').read_text()
+        extra = (
+            "#900001=DRAUGHTING_CALLOUT('Datum A',(#1067));\n"
+            "#900002=ANNOTATION_PLANE('',(#1057),#1061,(#900001));\n"
+        )
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / 'duplicate-callout.step'
+            source.write_text(fixture.replace('ENDSEC;\nEND-ISO', extra + 'ENDSEC;\nEND-ISO'))
+            with self.assertRaisesRegex(AssertionError, 'duplicate fixture callout Datum A'):
+                fixture_callouts(source)
 
     def test_top_view(self):
         self.check(

@@ -514,6 +514,14 @@ fn tolerance_patch_refuses_retained_magnitude_text() {
                 "{carrier}('{name}','{} nm',",
                 (&q(magnitude) * &q("1000000")).to_decimal_exact().unwrap()
             ),
+            format!(
+                "{carrier}('{name}','{} micrometres',",
+                (&q(magnitude) * &q("1000")).to_decimal_exact().unwrap()
+            ),
+            format!(
+                "{carrier}('{name}','{} MICROMETERS',",
+                (&q(magnitude) * &q("1000")).to_decimal_exact().unwrap()
+            ),
         ] {
             let changed = line.replace(&base, &text);
             assert_ne!(changed, line);
@@ -763,6 +771,25 @@ fn tolerance_patch_follows_related_representations() {
         assert!(
             refusal.detail.contains(dependent),
             "{relationship}: {refusal:?}"
+        );
+    }
+    for relationship in [
+        "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION('','',#900001,#900004,#900007)",
+        "(REPRESENTATION_RELATIONSHIP('','',#900004,#900001)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#900007))",
+    ] {
+        let clean = with(relationship, note);
+        patch_step_pmi(clean.as_bytes(), Some(&edit)).unwrap();
+        let stale = clean.replacen(
+            "ITEM_DEFINED_TRANSFORMATION('','',#900002",
+            "ITEM_DEFINED_TRANSFORMATION('','MAX 0.05 mm',#900002",
+            1,
+        );
+        let refusal = patch_step_pmi(stale.as_bytes(), Some(&edit)).unwrap_err();
+        assert!(
+            refusal
+                .detail
+                .contains("#900007 (ITEM_DEFINED_TRANSFORMATION)"),
+            "{refusal:?}"
         );
     }
 }

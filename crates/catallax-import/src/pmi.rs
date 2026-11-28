@@ -1893,20 +1893,7 @@ impl<'a> Reader<'a> {
             };
             let kind = entity.type_name();
             let simple = entity.parts.len() == 1;
-            let base = if simple
-                && matches!(
-                    kind,
-                    "TOLERANCE_ZONE_DEFINITION"
-                        | "PROJECTED_ZONE_DEFINITION"
-                        | "PROJECTED_ZONE_DEFINITION_WITH_OFFSET"
-                        | "NON_UNIFORM_ZONE_DEFINITION"
-                        | "RUNOUT_ZONE_DEFINITION"
-                ) {
-                Some(entity.parts[0].1.as_slice())
-            } else {
-                entity.part("TOLERANCE_ZONE_DEFINITION")
-            };
-            let Some(base) = base else {
+            let Some(base) = Self::zone_definition_fields(entity) else {
                 if entity.part("PROJECTED_ZONE_DEFINITION").is_some() {
                     return Err("its projected zone lacks a tolerance zone definition".into());
                 }
@@ -1942,6 +1929,22 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(projected)
+    }
+
+    fn zone_definition_fields(entity: &Entity) -> Option<&[Param]> {
+        if entity.parts.len() == 1
+            && matches!(
+                entity.type_name(),
+                "PROJECTED_ZONE_DEFINITION"
+                    | "PROJECTED_ZONE_DEFINITION_WITH_OFFSET"
+                    | "NON_UNIFORM_ZONE_DEFINITION"
+                    | "RUNOUT_ZONE_DEFINITION"
+            )
+        {
+            Some(&entity.parts[0].1)
+        } else {
+            entity.part("TOLERANCE_ZONE_DEFINITION")
+        }
     }
 
     fn tolerance_relationships(&self, id: u64) -> impl Iterator<Item = &'a [Param]> + '_ {
@@ -2075,7 +2078,10 @@ impl<'a> Reader<'a> {
             return Err("its projected zone's start belongs to another part".into());
         }
         let representations = self.part_representations(usage.owner);
-        if self.representation_links.reaches_outside(&representations) {
+        if self
+            .representation_links
+            .reaches_outside(usage.owner, &representations)
+        {
             return Err("its projected zone's part has unchecked linked geometry".into());
         }
         let scale = self.usage_scale(&usage)?;
@@ -3146,16 +3152,18 @@ impl<'a> Reader<'a> {
             .and_then(|fields| reference_list(fields.get(1)))
             .ok_or("the draughting model has unreadable members")?;
         let maps: BTreeSet<_> = members
-            .into_iter()
-            .filter_map(|id| {
-                let item = self.entity(id)?;
-                let mapped = item
-                    .part("STYLED_ITEM")
-                    .and_then(|fields| reference(fields.get(2)))
-                    .unwrap_or(id);
-                self.has(mapped, "MAPPED_ITEM").then_some(mapped)
-            })
+            .iter()
+            .copied()
+            .filter(|&id| self.has(id, "MAPPED_ITEM"))
             .collect();
+        if members.iter().any(|&id| {
+            self.entity(id)
+                .and_then(|item| item.part("STYLED_ITEM"))
+                .and_then(|fields| reference(fields.get(2)))
+                .is_some_and(|mapped| self.has(mapped, "MAPPED_ITEM") && !maps.contains(&mapped))
+        }) {
+            return Err("a styled map without a direct mapped item member is not supported".into());
+        }
         let mapped = match maps.len() {
             0 => return Ok(scale),
             1 => *maps.first().expect("one mapped item"),
@@ -3797,6 +3805,30 @@ impl<'a> Reader<'a> {
         let mut drawings = BTreeMap::new();
         let mut callout_scales = BTreeMap::new();
         for (&callout, entity) in self.g {
+            if let Some(members) = Self::draughting_model(entity)
+                .and_then(|model| reference_list(model.get(1)))
+                .or_else(|| {
+                    entity
+                        .part("ANNOTATION_PLANE")
+                        .and_then(|plane| reference_list(plane.get(3)))
+                })
+            {
+                for member in members {
+                    if self.entity(member).is_some_and(|member| {
+                        member.parts.iter().any(|(kind, _)| {
+                            kind.contains("ANNOTATION") && kind.ends_with("_OCCURRENCE")
+                        })
+                    }) {
+                        skipped.push(SkippedPmi {
+                            entity: format!("#{callout}"),
+                            kind: entity.type_name().into(),
+                            reason: format!(
+                                "annotation occurrence #{member} as a presentation member is not supported"
+                            ),
+                        });
+                    }
+                }
+            }
             let Some(kind) = Self::graphic_callout(entity) else {
                 continue;
             };
@@ -5124,9 +5156,7 @@ impl EditedTolerance {
                 .collect();
             let scale =
                 si_millimetres(&unit, true).or_else(|| match unit.to_lowercase().as_str() {
-                    "mm" | "millimeter" | "millimeters" | "millimetre" | "millimetres" => {
-                        si_millimetres("mm", true)
-                    }
+                    "mm" => si_millimetres("mm", true),
                     "cm" => si_millimetres("cm", true),
                     "m" => si_millimetres("m", true),
                     "μm" | "µm" | "um" | "micron" | "microns" => si_millimetres("µm", true),
@@ -5151,7 +5181,7 @@ impl EditedTolerance {
         false
     }
 
-    fn check_dependencies(&self, reader: &Reader<'_>) -> Result<(), Refusal> {
+    fn check_dependencies(&self, reader: &Reader<'_>, scoped: &StepPmi) -> Result<(), Refusal> {
         let refuse = |id, kind| {
             patch_refusal(format!(
                 "{}: #{id} ({kind}) may still depend on the old value",
@@ -5159,9 +5189,22 @@ impl EditedTolerance {
             ))
         };
         let mut attached = BTreeSet::from([self.root]);
+        for item in &scoped.pmi.items {
+            if item
+                .kind
+                .faces()
+                .into_iter()
+                .any(|face| self.faces.contains(face))
+            {
+                let source = scoped.sources[&item.id][1..]
+                    .parse()
+                    .expect("scoped PMI records their source entity numbers");
+                attached.insert(source);
+            }
+        }
         let mut unresolved = BTreeSet::new();
         for &id in reader.g.keys() {
-            if id == self.root {
+            if attached.contains(&id) {
                 continue;
             }
             match reader.attached_faces(id) {
@@ -5241,11 +5284,13 @@ impl EditedTolerance {
                             && reader.used_faces(id).is_ok_and(|faces| faces.is_none())
                     })
                 {
-                    pending.extend([(user, association), (member, association)]);
+                    pending.push((member, association));
                 }
-                if kind == "PROPERTY_DEFINITION"
+                if (kind == "PROPERTY_DEFINITION"
                     && entity
                         .part("SHAPE_DEFINITION_REPRESENTATION")
+                        .is_some_and(|fields| reference(fields.first()) == Some(id)))
+                    || Reader::zone_definition_fields(entity)
                         .is_some_and(|fields| reference(fields.first()) == Some(id))
                 {
                     pending.push((user, association));
@@ -5254,8 +5299,18 @@ impl EditedTolerance {
                     ("ID_ATTRIBUTE", 1),
                     ("GEOMETRIC_ITEM_SPECIFIC_USAGE", 2),
                     ("ITEM_IDENTIFIED_REPRESENTATION_USAGE", 2),
+                    ("SHAPE_ASPECT_RELATIONSHIP", 2),
+                    ("SHAPE_ASPECT_RELATIONSHIP", 3),
+                    ("SHAPE_ASPECT_DERIVING_RELATIONSHIP", 2),
+                    ("SHAPE_ASPECT_DERIVING_RELATIONSHIP", 3),
+                    ("FEATURE_FOR_DATUM_TARGET_RELATIONSHIP", 2),
                     ("FEATURE_FOR_DATUM_TARGET_RELATIONSHIP", 3),
-                    ("TOLERANCE_ZONE", 4),
+                    ("GEOMETRIC_TOLERANCE_RELATIONSHIP", 2),
+                    ("GEOMETRIC_TOLERANCE_RELATIONSHIP", 3),
+                    (
+                        "TOLERANCE_ZONE",
+                        if entity.parts.len() == 1 { 4 } else { 0 },
+                    ),
                     ("PROPERTY_DEFINITION", 2),
                     ("PROPERTY_DEFINITION_REPRESENTATION", 0),
                     ("DIMENSIONAL_CHARACTERISTIC_REPRESENTATION", 0),
@@ -5272,7 +5327,18 @@ impl EditedTolerance {
                 }
             }
             for (carrier, position) in [
-                ("TOLERANCE_ZONE", 5),
+                (
+                    "TOLERANCE_ZONE",
+                    if entity.parts.len() == 1 { 5 } else { 1 },
+                ),
+                (
+                    "PROJECTED_ZONE_DEFINITION",
+                    if entity.parts.len() == 1 { 2 } else { 0 },
+                ),
+                (
+                    "PROJECTED_ZONE_DEFINITION",
+                    if entity.parts.len() == 1 { 3 } else { 1 },
+                ),
                 ("PLUS_MINUS_TOLERANCE", 0),
                 ("TOLERANCE_VALUE", 0),
                 ("TOLERANCE_VALUE", 1),
@@ -5330,18 +5396,24 @@ impl EditedTolerance {
                                         == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"))
                                 .then(|| relationship.parts[0].1.as_slice())
                         });
-                    let ends = match fields {
+                    let (ends, operator) = match fields {
                         None => continue,
-                        Some([_, _, Param::Ref(a), Param::Ref(b)]) => [*a, *b],
-                        Some([_, _, Param::Ref(a), Param::Ref(b), Param::Ref(_)])
+                        Some([_, _, Param::Ref(a), Param::Ref(b)]) => (
+                            [*a, *b],
+                            relationship
+                                .part("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
+                                .and_then(|fields| reference(fields.first())),
+                        ),
+                        Some([_, _, Param::Ref(a), Param::Ref(b), Param::Ref(operator)])
                             if relationship.type_name()
                                 == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" =>
                         {
-                            [*a, *b]
+                            ([*a, *b], Some(*operator))
                         }
                         Some(_) => return Err(refuse(user, relationship.type_name())),
                     };
                     pending.push((user, association));
+                    pending.extend(operator.map(|id| (id, association)));
                     for end in ends {
                         if representations.insert(end) {
                             seen.remove(&end);
@@ -5490,10 +5562,11 @@ pub fn patch_step_pmi(bytes: &[u8], edit: Option<&PmiEdit>) -> Result<Vec<u8>, R
     let out = records.apply(&splice);
     let changed_graph = parse(&out).map_err(|refusal| patch_refusal(format!("{refusal:?}")))?;
     let changed_reader = Reader::new(&changed_graph);
-    dependencies.check_dependencies(&changed_reader)?;
+    let changed_scoped = scoped(&changed_reader);
+    dependencies.check_dependencies(&changed_reader, &changed_scoped)?;
     let before = read_pmi(&reader);
     let after = read_pmi(&changed_reader);
-    if scoped(&changed_reader) != expected
+    if changed_scoped != expected
         || before.pmi.views != after.pmi.views
         || before.graphics != after.graphics
         || before.skipped != after.skipped

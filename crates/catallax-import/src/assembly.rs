@@ -419,29 +419,20 @@ impl RepresentationLinks {
         (Self { links, owners }, error)
     }
 
-    pub(crate) fn reaches_outside(&self, selected: &BTreeSet<u64>) -> bool {
+    pub(crate) fn reaches_outside(&self, owner: u64, selected: &BTreeSet<u64>) -> bool {
         selected.iter().any(|id| {
-            self.links
-                .get(id)
-                .into_iter()
-                .flatten()
-                .any(|related| !selected.contains(related))
+            self.links.get(id).into_iter().flatten().any(|related| {
+                !selected.contains(related)
+                    && self
+                        .owners
+                        .get(related)
+                        .is_none_or(|owners| owners.contains(&owner))
+            })
         })
     }
 
     pub(crate) fn related(&self, root: u64) -> impl Iterator<Item = u64> + '_ {
-        std::iter::once(root).chain(self.links.get(&root).into_iter().flatten().copied().filter(
-            move |id| {
-                let Some(owner) = self.owners.get(&root) else {
-                    return false;
-                };
-                self.links
-                    .get(id)
-                    .into_iter()
-                    .flatten()
-                    .all(|neighbor| self.owners.get(neighbor).is_none_or(|other| other == owner))
-            },
-        ))
+        std::iter::once(root).chain(self.links.get(&root).into_iter().flatten().copied())
     }
 }
 

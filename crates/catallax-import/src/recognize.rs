@@ -804,9 +804,22 @@ pub(crate) fn si_millimetres(unit: &str, symbol: bool) -> Option<Rational> {
         ("FEMTO", "fm", -15),
         ("ATTO", "am", -18),
     ];
-    let (_, _, exponent) = PREFIXES
-        .iter()
-        .find(|(prefix, metres, _)| unit == if symbol { *metres } else { *prefix })?;
+    let named_prefix = symbol
+        .then(|| {
+            let lower = unit.to_ascii_lowercase();
+            ["metres", "meters", "metre", "meter"]
+                .iter()
+                .find_map(|suffix| lower.strip_suffix(suffix))
+                .map(str::to_ascii_uppercase)
+        })
+        .flatten();
+    let (_, _, exponent) = PREFIXES.iter().find(|(prefix, metres, _)| {
+        if symbol {
+            *metres == unit || named_prefix.as_deref() == Some(*prefix)
+        } else {
+            *prefix == unit
+        }
+    })?;
     Rational::from_i64(10).pow(exponent + 3)
 }
 

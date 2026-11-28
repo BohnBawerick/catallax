@@ -5249,17 +5249,23 @@ impl EditedTolerance {
                 _ => {}
             }
         }
+        let shared_representation = |entity: &Entity| {
+            entity.parts.iter().any(|(kind, _)| {
+                (kind.ends_with("SHAPE_REPRESENTATION")
+                    && kind != "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION")
+                    || kind == "DRAUGHTING_MODEL"
+            })
+        };
         let shared_context = |entity: &Entity| {
             entity.parts.iter().any(|(kind, _)| {
-                kind.ends_with("SHAPE_REPRESENTATION")
-                    || kind.ends_with("REPRESENTATION_CONTEXT")
+                kind.ends_with("REPRESENTATION_CONTEXT")
                     || matches!(
                         kind.as_str(),
                         "PRODUCT_DEFINITION"
                             | "PRODUCT_DEFINITION_SHAPE"
+                            | "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION"
                             | "ADVANCED_FACE"
                             | "FACE_SURFACE"
-                            | "DRAUGHTING_MODEL"
                             | "NAMED_UNIT"
                     )
             })
@@ -5271,6 +5277,19 @@ impl EditedTolerance {
                 .then_some(entity.parts[0].1.as_slice())
             })
         }
+        let has_stale_text = |entity: &Entity| {
+            let mut stack: Vec<_> = entity.parts.iter().flat_map(|(_, params)| params).collect();
+            while let Some(param) = stack.pop() {
+                match param {
+                    Param::Str(raw) if decode(raw).is_none_or(|text| self.stale_text(&text)) => {
+                        return true;
+                    }
+                    Param::List(params) | Param::Typed(_, params) => stack.extend(params),
+                    _ => {}
+                }
+            }
+            false
+        };
         let mut pending: Vec<_> = attached.iter().map(|&id| (id, true, None)).collect();
         let mut seen = BTreeSet::new();
         let mut presentation = None;
@@ -5281,7 +5300,8 @@ impl EditedTolerance {
             let Some(entity) = reader.entity(id) else {
                 return Err(refuse(id, "missing entity"));
             };
-            let context = shared_context(entity);
+            let shared = shared_representation(entity);
+            let context = shared || shared_context(entity);
             if context && !dependents {
                 continue;
             }
@@ -5292,21 +5312,6 @@ impl EditedTolerance {
             } else {
                 association
             };
-            let bad_text = |params: &[Param]| {
-                let mut stack: Vec<_> = params.iter().collect();
-                while let Some(param) = stack.pop() {
-                    match param {
-                        Param::Str(raw)
-                            if decode(raw).is_none_or(|text| self.stale_text(&text)) =>
-                        {
-                            return true;
-                        }
-                        Param::List(params) | Param::Typed(_, params) => stack.extend(params),
-                        _ => {}
-                    }
-                }
-                false
-            };
             let stale_measure = reader.length_fields(id).is_some_and(|(_, value, unit)| {
                 let length_type = matches!(value, Param::Typed(kind, _)
                     if matches!(kind.as_str(), "LENGTH_MEASURE" | "NON_NEGATIVE_LENGTH_MEASURE" | "POSITIVE_LENGTH_MEASURE"));
@@ -5315,7 +5320,7 @@ impl EditedTolerance {
                 (length_type || length_unit)
                     && reader.length(id).is_none_or(|(_, mm)| self.matches_old(&mm))
             });
-            if stale_measure || entity.parts.iter().any(|(_, params)| bad_text(params)) {
+            if stale_measure || has_stale_text(entity) {
                 return Err(if let Some(association) = association {
                     let error = refuse(association, "DRAUGHTING_MODEL_ITEM_ASSOCIATION");
                     patch_refusal(format!("{} through #{id} ({kind})", error.detail))
@@ -5335,6 +5340,67 @@ impl EditedTolerance {
                         })
                         .map(|&user| (user, true, association)),
                 );
+            }
+            if dependents
+                && (shared
+                    || entity
+                        .part("SHAPE_REPRESENTATION_WITH_PARAMETERS")
+                        .is_some())
+            {
+                let fields = entity
+                    .part("REPRESENTATION")
+                    .or_else(|| (entity.parts.len() == 1).then(|| entity.parts[0].1.as_slice()));
+                let members = reference_list(fields.and_then(|fields| fields.get(1)))
+                    .ok_or_else(|| refuse(id, kind))?;
+                for member in members {
+                    let record = reader
+                        .entity(member)
+                        .ok_or_else(|| refuse(member, "missing entity"))?;
+                    if reader.length_fields(member).is_some() {
+                        pending.push((member, true, association));
+                    } else {
+                        let plain_geometry = record.parts.iter().any(|(kind, _)| {
+                            matches!(
+                                kind.as_str(),
+                                "AXIS2_PLACEMENT_2D"
+                                    | "AXIS2_PLACEMENT_3D"
+                                    | "MANIFOLD_SOLID_BREP"
+                                    | "BREP_WITH_VOIDS"
+                                    | "FACETED_BREP"
+                                    | "SHELL_BASED_SURFACE_MODEL"
+                                    | "ADVANCED_FACE"
+                                    | "FACE_SURFACE"
+                                    | "CAMERA_MODEL_D3"
+                            )
+                        });
+                        let mut references = Vec::new();
+                        for (_, params) in &record.parts {
+                            collect_references(params, &mut references);
+                        }
+                        if has_stale_text(record)
+                            || Reader::graphic_callout(record).is_some()
+                            || (!plain_geometry && !references.is_empty())
+                        {
+                            return Err(refuse(member, record.type_name()));
+                        }
+                    }
+                    pending.extend(
+                        reader
+                            .sharing_at(member, "PROPERTY_DEFINITION", 2)
+                            .into_iter()
+                            .chain(
+                                reader
+                                    .sharing_at(
+                                        member,
+                                        "CHARACTERIZED_ITEM_WITHIN_REPRESENTATION",
+                                        2,
+                                    )
+                                    .into_iter()
+                                    .filter(|(_, fields)| reference(fields.get(3)) == Some(id)),
+                            )
+                            .map(|(user, _)| (user, true, association)),
+                    );
+                }
             }
             if context {
                 continue;

@@ -432,6 +432,78 @@ fn an_edit_refuses_a_callout_linked_to_the_controlled_feature() {
 }
 
 #[test]
+fn a_tolerance_patch_refuses_a_drawing_linked_via_a_validation_property() {
+    let file = source();
+    let read = read_step_pmi(file.as_bytes()).unwrap();
+    let root = &read.sources["Base position"];
+    let tolerance = file
+        .lines()
+        .find(|line| line.starts_with(&format!("{root}=")))
+        .unwrap();
+    let aspect = tolerance.rsplit(',').next().unwrap().trim_end_matches(");");
+    let association = file
+        .lines()
+        .find(|line| {
+            line.contains("=DRAUGHTING_MODEL_ITEM_ASSOCIATION(")
+                && line.contains(&format!(",{root},"))
+        })
+        .unwrap();
+    let profile = file
+        .lines()
+        .find(|line| line.contains("=DRAUGHTING_MODEL('Profile',"))
+        .unwrap();
+    let (model, _) = profile.split_once('=').unwrap();
+    let context = profile.rsplit(',').next().unwrap().trim_end_matches(");");
+    let detached = file.replacen(&format!("{association}\n"), "", 1);
+    let edit = PmiEdit::ToleranceValue {
+        source: root.clone(),
+        value: q("0.1"),
+    };
+    patch_step_pmi(detached.as_bytes(), Some(&edit)).unwrap();
+
+    for (representation, relationship) in [
+        (model, String::new()),
+        (
+            "#900001",
+            format!("#900004=REPRESENTATION_RELATIONSHIP('','',#900001,{model});\n"),
+        ),
+        (
+            "#900001",
+            format!("#900004=REPRESENTATION_RELATIONSHIP('','',{model},#900001);\n"),
+        ),
+    ] {
+        let property = format!(
+            "#900000=PROPERTY_DEFINITION('pmi validation property','',{aspect});\n\
+             #900001=REPRESENTATION('',(#900002),{context});\n\
+             #900002=DESCRIPTIVE_REPRESENTATION_ITEM('note','checked');\n\
+             #900003=PROPERTY_DEFINITION_REPRESENTATION(#900000,{representation});\n\
+             {relationship}"
+        );
+        let linked = detached.replacen(
+            "ENDSEC;\nEND-ISO",
+            &format!("{property}ENDSEC;\nEND-ISO"),
+            1,
+        );
+        let read = read_step_pmi(linked.as_bytes()).unwrap();
+        let callout = read
+            .graphics
+            .iter()
+            .find(|graphic| graphic.name == "Base position")
+            .unwrap();
+        assert_eq!(callout.views, ["Profile"]);
+        assert!(callout.text.as_deref().unwrap().contains("0.2"));
+        assert!(!callout.polylines_mm.is_empty());
+        let Err(refusal) = patch_step_pmi(linked.as_bytes(), Some(&edit)) else {
+            panic!("patched a tolerance while its linked drawing still shows 0.2 mm");
+        };
+        assert!(
+            refusal.detail.contains("may still depend on the old value"),
+            "{refusal:?}"
+        );
+    }
+}
+
+#[test]
 fn tolerance_patch_preserves_literals() {
     let file = source();
     let before = read_step_pmi(file.as_bytes()).unwrap();
@@ -820,11 +892,16 @@ fn tolerance_patch_follows_related_representations() {
         );
     }
     let base = with("REPRESENTATION_RELATIONSHIP('','',#900001,#900004)", note);
-    for kind in ["ADVANCED_BREP_SHAPE_REPRESENTATION", "DRAUGHTING_MODEL"] {
-        let representation = file
-            .lines()
-            .find(|line| line.contains(&format!("={kind}(")))
-            .unwrap();
+    let shape = file
+        .lines()
+        .find(|line| line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION("))
+        .unwrap();
+    let placement = shape.split_once(",(").unwrap().1.split(',').next().unwrap();
+    let model = format!("#900010=DRAUGHTING_MODEL('Inspection',({placement}),{context});");
+    for (kind, representation) in [
+        ("ADVANCED_BREP_SHAPE_REPRESENTATION", shape),
+        ("DRAUGHTING_MODEL", model.as_str()),
+    ] {
         let (id, _) = representation.split_once('=').unwrap();
         let (_, fields) = representation.split_once("',").unwrap();
         let stale_name = format!("{id}={kind}('MAX 0.05 mm',{fields}");
@@ -842,6 +919,8 @@ fn tolerance_patch_follows_related_representations() {
                 note,
             ),
         ] {
+            let linked =
+                linked.replacen("ENDSEC;\nEND-ISO", &format!("{model}\nENDSEC;\nEND-ISO"), 1);
             patch_step_pmi(linked.as_bytes(), Some(&edit)).unwrap();
             let stale = linked.replacen(representation, &stale_name, 1);
             let refusal = patch_step_pmi(stale.as_bytes(), Some(&edit)).unwrap_err();
@@ -849,6 +928,41 @@ fn tolerance_patch_follows_related_representations() {
                 refusal.detail.contains(&format!("{id} ({kind})")),
                 "{refusal:?}"
             );
+            let member = record(placement);
+            let (name, fields) = member.split_once("',").unwrap();
+            let renamed = linked.replacen(member, &format!("{name} MAX 0.05 mm',{fields}"), 1);
+            let refusal = patch_step_pmi(renamed.as_bytes(), Some(&edit)).unwrap_err();
+            assert!(
+                refusal
+                    .detail
+                    .contains(&format!("{placement} (AXIS2_PLACEMENT_3D)")),
+                "{refusal:?}"
+            );
+            for (item, expected) in [
+                (
+                    "DESCRIPTIVE_REPRESENTATION_ITEM('note','MAX 0.05 mm')",
+                    "DESCRIPTIVE_REPRESENTATION_ITEM",
+                ),
+                (stale_measure.as_str(), "MEASURE_REPRESENTATION_ITEM"),
+            ] {
+                let property = format!(
+                    "#900011=CHARACTERIZED_ITEM_WITHIN_REPRESENTATION('','',{placement},{id});\n\
+                     #900012=PROPERTY_DEFINITION('pmi validation property','',#900011);\n\
+                     #900013=PROPERTY_DEFINITION_REPRESENTATION(#900012,#900014);\n\
+                     #900014=REPRESENTATION('',(#900015),{context});\n\
+                     #900015={item};\n"
+                );
+                let stale = linked.replacen(
+                    "ENDSEC;\nEND-ISO",
+                    &format!("{property}ENDSEC;\nEND-ISO"),
+                    1,
+                );
+                let refusal = patch_step_pmi(stale.as_bytes(), Some(&edit)).unwrap_err();
+                assert!(
+                    refusal.detail.contains(&format!("#900015 ({expected})")),
+                    "{refusal:?}"
+                );
+            }
         }
     }
     let unrelated = base.replace(

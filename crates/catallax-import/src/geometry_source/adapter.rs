@@ -22,6 +22,8 @@ struct Adapter<'a> {
     dec: &'a mut Decider,
     active: BTreeSet<EntityId>,
     native: bool,
+    /// The model being read.
+    body: Option<EntityId>,
 }
 fn invalid(id: EntityId, detail: &str) -> ImportRefusal {
     malformed(id, detail)
@@ -84,6 +86,7 @@ impl ParsedStep {
             source: self.clone(),
             entity,
             length_mm: scale.clone(),
+            body: Some(entity),
         }
     }
 
@@ -101,6 +104,7 @@ impl ParsedStep {
             dec,
             active: BTreeSet::new(),
             native,
+            body: None,
         }
         .model(entity, solid)
     }
@@ -149,6 +153,7 @@ impl ParsedStep {
             dec,
             active: BTreeSet::new(),
             native: false,
+            body: None,
         };
         let mut bodies = Vec::new();
         // Keep the established solid-then-surface inventory ordering.
@@ -168,6 +173,7 @@ impl ParsedStep {
 }
 impl Adapter<'_> {
     fn model(&mut self, entity: EntityId, solid: bool) -> Result<BodyDefinition, ImportRefusal> {
+        self.body = Some(entity);
         let shells = match self.source.topology(entity, self.dec)? {
             Topology::Solid { outer, voids } => {
                 let mut shells = vec![self.shell(outer)?];
@@ -377,6 +383,7 @@ impl Adapter<'_> {
             source: self.source.clone(),
             entity: id,
             length_mm: self.scale.clone(),
+            body: self.body,
         }
     }
     fn curve(&mut self, id: EntityId) -> Result<C, ImportRefusal> {
@@ -434,6 +441,7 @@ impl Adapter<'_> {
                     id,
                     loops,
                     &self.scale,
+                    self.body,
                     self.dec,
                 ) {
                     Ok(surface) => Ok(surface),

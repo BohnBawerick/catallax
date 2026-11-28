@@ -334,7 +334,7 @@ pub(super) struct Splice {
     removed: Range<usize>,
     /// The owner's reference to the old measure.
     reference: Range<usize>,
-    fresh: u64,
+    pub(super) fresh: u64,
     measure: String,
 }
 

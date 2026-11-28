@@ -2696,7 +2696,7 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn target_face_usage(&self, id: u64, owner: u64) -> Result<FaceUsage, String> {
+    fn target_face_usage(&self, id: u64, owner: Option<u64>) -> Result<FaceUsage, String> {
         let links = self.sharing_at(id, "FEATURE_FOR_DATUM_TARGET_RELATIONSHIP", 3);
         let [(_, link)] = links.as_slice() else {
             return Err(if links.is_empty() {
@@ -2712,7 +2712,8 @@ impl<'a> Reader<'a> {
             return Err("its face relationship does not name one target".into());
         }
         let aspect = reference(Some(aspect)).ok_or("its face feature is missing")?;
-        if self.aspect_params(aspect).and_then(|p| reference(p.get(2))) != Some(owner) {
+        if owner.is_some() && self.aspect_params(aspect).and_then(|p| reference(p.get(2))) != owner
+        {
             return Err("its face feature belongs to another part".into());
         }
         if self.definitional_flag(aspect) != Some("T") {
@@ -2762,16 +2763,19 @@ impl<'a> Reader<'a> {
                 })
                 .collect();
             let declared_owner = fields.and_then(|fields| reference(fields.get(2)));
+            let face_usage = self.target_face_usage(id, None).ok();
             if let ([datum], Some(owner)) = (linked.as_slice(), declared_owner)
                 && datums
                     .get(&owner)
                     .is_some_and(|datums| datums.contains(datum))
-                && self.target_face_usage(id, owner).is_ok_and(|usage| {
+                && face_usage.as_ref().is_some_and(|usage| {
                     let [face] = usage.faces.as_slice() else {
                         return false;
                     };
-                    self.graphic_faces(*datum)
-                        .is_ok_and(|faces| faces.contains(face))
+                    usage.owner == owner
+                        && self
+                            .graphic_faces(*datum)
+                            .is_ok_and(|faces| faces.contains(face))
                 })
             {
                 continue;
@@ -2792,21 +2796,20 @@ impl<'a> Reader<'a> {
             {
                 owners.insert(owner);
             }
+            if let Some(usage) = &face_usage {
+                owners = BTreeSet::from([usage.owner]);
+            }
             for owner in owners {
                 let candidates = datums.get(&owner).map_or(&[][..], Vec::as_slice);
-                let faces = self
-                    .target_face_usage(id, owner)
-                    .ok()
-                    .map(|usage| usage.faces);
                 let possible: Vec<_> = candidates
                     .iter()
                     .copied()
                     .filter(|datum| {
-                        let Some(faces) = &faces else {
+                        let Some(usage) = &face_usage else {
                             return linked.is_empty() || linked.contains(datum);
                         };
                         self.graphic_faces(*datum).is_ok_and(|datum_faces| {
-                            datum_faces.iter().any(|face| faces.contains(face))
+                            datum_faces.iter().any(|face| usage.faces.contains(face))
                         })
                     })
                     .collect();
@@ -3623,7 +3626,7 @@ impl<'a> Reader<'a> {
         } else if let Some(fields) = entity.part("PLACED_DATUM_TARGET_FEATURE") {
             let owner = reference(fields.get(2)).ok_or("its target has no owning part")?;
             return self
-                .target_face_usage(id, owner)
+                .target_face_usage(id, Some(owner))
                 .map(|usage| Some(usage.faces));
         } else if self.aspect_params(id).is_some() {
             aspects.push(id);
@@ -4423,7 +4426,7 @@ impl<'a> Reader<'a> {
             return Err("its datum belongs to another part".into());
         }
         let letter = self.datum_letter(*datum).ok_or("its datum has no letter")?;
-        let usage = self.target_face_usage(id, owner)?;
+        let usage = self.target_face_usage(id, Some(owner))?;
         let [face] = usage.faces.as_slice() else {
             return Err("its face feature names more than one face".into());
         };
@@ -4763,6 +4766,11 @@ pub(crate) fn read_assembly_pmi(
         .filter_map(|(&id, entity)| candidate(id, entity))
     {
         let mut owners = reader.owner_shapes(item.id);
+        if matches!(item.kind, PmiKind::Target)
+            && let Ok(usage) = reader.target_face_usage(item.id, None)
+        {
+            owners = BTreeSet::from([usage.owner]);
+        }
         if matches!(item.kind, PmiKind::Text)
             && let Some(definition) = item
                 .entity
@@ -5115,6 +5123,16 @@ impl EditedTolerance {
             let tail = &text[at..];
             let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
             let whole = digits(tail);
+            if whole != 0 && at > 0 && text.as_bytes()[at - 1] == b'#' {
+                at += whole;
+                if tail[whole..]
+                    .strip_prefix(['.', ','])
+                    .is_some_and(|after| after.starts_with(char::is_whitespace))
+                {
+                    at += 1;
+                }
+                continue;
+            }
             let separator = tail[whole..].trim_start();
             let mut end = whole;
             let mut fraction = "";
@@ -5138,7 +5156,6 @@ impl EditedTolerance {
                     end += 1 + exponent.len() - unsigned.len() + count;
                 }
             }
-            let literal_id = at > 0 && text.as_bytes()[at - 1] == b'#' && end == whole;
             let mut numeric = if whole == 0 {
                 "0".into()
             } else {
@@ -5165,7 +5182,7 @@ impl EditedTolerance {
                     "mil" | "mils" | "thou" => Rational::from_ratio(254, 10_000),
                     _ => None,
                 });
-            if !literal_id && let Ok(value) = Rational::parse(&numeric) {
+            if let Ok(value) = Rational::parse(&numeric) {
                 let stale = match scale {
                     Some(scale) => self.matches_old(&(&value * &scale)),
                     None => {
@@ -5181,7 +5198,12 @@ impl EditedTolerance {
         false
     }
 
-    fn check_dependencies(&self, reader: &Reader<'_>, scoped: &StepPmi) -> Result<(), Refusal> {
+    fn check_dependencies(
+        &self,
+        reader: &Reader<'_>,
+        scoped: &StepPmi,
+        replacement: u64,
+    ) -> Result<(), Refusal> {
         let refuse = |id, kind| {
             patch_refusal(format!(
                 "{}: #{id} ({kind}) may still depend on the old value",
@@ -5220,19 +5242,34 @@ impl EditedTolerance {
                 _ => {}
             }
         }
-        let mut pending: Vec<_> = attached.into_iter().map(|id| (id, None)).collect();
+        let boundary = |entity: &Entity| {
+            entity.parts.iter().any(|(kind, _)| {
+                kind.ends_with("SHAPE_REPRESENTATION")
+                    || kind.ends_with("REPRESENTATION_CONTEXT")
+                    || matches!(
+                        kind.as_str(),
+                        "PRODUCT_DEFINITION"
+                            | "PRODUCT_DEFINITION_SHAPE"
+                            | "ADVANCED_FACE"
+                            | "FACE_SURFACE"
+                            | "DRAUGHTING_MODEL"
+                            | "NAMED_UNIT"
+                    )
+            })
+        };
+        let mut pending: Vec<_> = attached.into_iter().map(|id| (id, true, None)).collect();
         let mut seen = BTreeSet::new();
         let mut presentation = None;
-        // The representations of the attached properties and dimensions, and
-        // those tied to them.
-        let mut representations = BTreeSet::new();
-        while let Some((id, association)) = pending.pop() {
-            if !seen.insert(id) {
+        while let Some((id, dependents, association)) = pending.pop() {
+            if id == replacement || !seen.insert((id, dependents)) {
                 continue;
             }
             let Some(entity) = reader.entity(id) else {
                 return Err(refuse(id, "missing entity"));
             };
+            if boundary(entity) {
+                continue;
+            }
             let kind = entity.type_name();
             let association = if entity.part("DRAUGHTING_MODEL_ITEM_ASSOCIATION").is_some() {
                 presentation.get_or_insert(id);
@@ -5271,156 +5308,43 @@ impl EditedTolerance {
                     refuse(id, kind)
                 });
             }
-            let mut has_pattern = None;
-            for &user in reader.sharing.get(&id).into_iter().flatten() {
-                let entity = &reader.g[&user];
-                if let Some(member) = reader.pattern_member(id, user)
+            if let Some(fields) = entity.part("REPRESENTATION_RELATIONSHIP").or_else(|| {
+                (entity.parts.len() == 1 && kind.contains("REPRESENTATION_RELATIONSHIP"))
+                    .then_some(entity.parts[0].1.as_slice())
+            }) && !(matches!(fields, [_, _, Param::Ref(_), Param::Ref(_)])
+                || matches!(fields, [_, _, Param::Ref(_), Param::Ref(_), Param::Ref(_)])
+                    && kind == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
+            {
+                return Err(refuse(id, kind));
+            }
+            let mut references = Vec::new();
+            for (_, params) in &entity.parts {
+                collect_references(params, &mut references);
+            }
+            pending.extend(references.into_iter().map(|target| {
+                let follows_dependents = (dependents
                     && reader
-                        .aspect_params(member)
+                        .aspect_params(target)
                         .and_then(|fields| reference(fields.get(2)))
-                        == Some(self.owner)
-                    && *has_pattern.get_or_insert_with(|| {
-                        reader.aspect_params(id).is_some()
-                            && reader.used_faces(id).is_ok_and(|faces| faces.is_none())
-                    })
-                {
-                    pending.push((member, association));
-                }
-                if (kind == "PROPERTY_DEFINITION"
-                    && entity
-                        .part("SHAPE_DEFINITION_REPRESENTATION")
-                        .is_some_and(|fields| reference(fields.first()) == Some(id)))
-                    || Reader::zone_definition_fields(entity)
-                        .is_some_and(|fields| reference(fields.first()) == Some(id))
-                {
-                    pending.push((user, association));
-                }
-                for (carrier, position) in [
-                    ("ID_ATTRIBUTE", 1),
-                    ("GEOMETRIC_ITEM_SPECIFIC_USAGE", 2),
-                    ("ITEM_IDENTIFIED_REPRESENTATION_USAGE", 2),
-                    ("SHAPE_ASPECT_RELATIONSHIP", 2),
-                    ("SHAPE_ASPECT_RELATIONSHIP", 3),
-                    ("SHAPE_ASPECT_DERIVING_RELATIONSHIP", 2),
-                    ("SHAPE_ASPECT_DERIVING_RELATIONSHIP", 3),
-                    ("FEATURE_FOR_DATUM_TARGET_RELATIONSHIP", 2),
-                    ("FEATURE_FOR_DATUM_TARGET_RELATIONSHIP", 3),
-                    ("GEOMETRIC_TOLERANCE_RELATIONSHIP", 2),
-                    ("GEOMETRIC_TOLERANCE_RELATIONSHIP", 3),
-                    (
-                        "TOLERANCE_ZONE",
-                        if entity.parts.len() == 1 { 4 } else { 0 },
-                    ),
-                    ("PROPERTY_DEFINITION", 2),
-                    ("PROPERTY_DEFINITION_REPRESENTATION", 0),
-                    ("DIMENSIONAL_CHARACTERISTIC_REPRESENTATION", 0),
-                    ("PLUS_MINUS_TOLERANCE", 1),
-                    ("DRAUGHTING_MODEL_ITEM_ASSOCIATION", 2),
-                    ("CHARACTERIZED_ITEM_WITHIN_REPRESENTATION", 2),
-                ] {
-                    if entity
-                        .part(carrier)
-                        .is_some_and(|params| references(params.get(position)).contains(&id))
-                    {
-                        pending.push((user, association));
-                    }
-                }
-            }
-            for (carrier, position) in [
-                (
-                    "TOLERANCE_ZONE",
-                    if entity.parts.len() == 1 { 5 } else { 1 },
-                ),
-                (
-                    "PROJECTED_ZONE_DEFINITION",
-                    if entity.parts.len() == 1 { 2 } else { 0 },
-                ),
-                (
-                    "PROJECTED_ZONE_DEFINITION",
-                    if entity.parts.len() == 1 { 3 } else { 1 },
-                ),
-                ("PLUS_MINUS_TOLERANCE", 0),
-                ("TOLERANCE_VALUE", 0),
-                ("TOLERANCE_VALUE", 1),
-                ("PROPERTY_DEFINITION_REPRESENTATION", 1),
-                ("SHAPE_DEFINITION_REPRESENTATION", 1),
-                ("DIMENSIONAL_CHARACTERISTIC_REPRESENTATION", 1),
-                ("DRAUGHTING_MODEL_ITEM_ASSOCIATION", 4),
-                ("DRAUGHTING_CALLOUT", 1),
-                ("ANNOTATION_CURVE_OCCURRENCE", 2),
-                ("GEOMETRIC_CURVE_SET", 1),
-                ("POLYLINE", 1),
-                ("REPRESENTATION", 1),
-                ("SHAPE_DIMENSION_REPRESENTATION", 1),
-                ("SURFACE_TEXTURE_REPRESENTATION", 1),
-                (
-                    "COMPOUND_REPRESENTATION_ITEM",
-                    usize::from(entity.parts.len() == 1),
-                ),
-            ] {
-                if let Some(params) = entity.part(carrier) {
-                    for target in references(params.get(position)) {
-                        if matches!(
-                            carrier,
-                            "PROPERTY_DEFINITION_REPRESENTATION"
-                                | "SHAPE_DEFINITION_REPRESENTATION"
-                                | "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION"
-                        ) && representations.insert(target)
-                        {
-                            seen.remove(&target);
-                        }
-                        pending.push((target, association));
-                    }
-                }
-            }
-            if representations.contains(&id) {
-                // Every representation lists its items second. A relationship
-                // can tie it to another that restates the value: follow it
-                // both ways and refuse one that cannot be read.
-                let fields = entity
-                    .part("REPRESENTATION")
-                    .unwrap_or(entity.parts[0].1.as_slice());
+                        == Some(self.owner))
+                    || reader.length_fields(target).is_some()
+                    || reader.entity(target).is_some_and(|record| {
+                        record.part("PROPERTY_DEFINITION").is_some()
+                            || record.part("REPRESENTATION").is_some()
+                            || record.type_name().ends_with("_REPRESENTATION")
+                            || record.type_name() == "SHAPE_REPRESENTATION_WITH_PARAMETERS"
+                    });
+                (target, follows_dependents, association)
+            }));
+            if dependents {
                 pending.extend(
-                    references(fields.get(1))
+                    reader
+                        .sharing
+                        .get(&id)
                         .into_iter()
-                        .map(|id| (id, association)),
+                        .flatten()
+                        .map(|&user| (user, true, association)),
                 );
-                for &user in reader.sharing.get(&id).into_iter().flatten() {
-                    let relationship = &reader.g[&user];
-                    let fields = relationship
-                        .part("REPRESENTATION_RELATIONSHIP")
-                        .or_else(|| {
-                            (relationship.parts.len() == 1
-                                && (relationship.type_name().ends_with("RELATIONSHIP")
-                                    || relationship.type_name()
-                                        == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"))
-                                .then(|| relationship.parts[0].1.as_slice())
-                        });
-                    let (ends, operator) = match fields {
-                        None => continue,
-                        Some([_, _, Param::Ref(a), Param::Ref(b)]) => (
-                            [*a, *b],
-                            relationship
-                                .part("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
-                                .and_then(|fields| reference(fields.first())),
-                        ),
-                        Some([_, _, Param::Ref(a), Param::Ref(b), Param::Ref(operator)])
-                            if relationship.type_name()
-                                == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" =>
-                        {
-                            ([*a, *b], Some(*operator))
-                        }
-                        Some(_) => return Err(refuse(user, relationship.type_name())),
-                    };
-                    pending.push((user, association));
-                    pending.extend(operator.map(|id| (id, association)));
-                    for end in ends {
-                        if representations.insert(end) {
-                            seen.remove(&end);
-                        }
-                        pending.push((end, association));
-                    }
-                }
             }
         }
         for id in unresolved {
@@ -5563,7 +5487,7 @@ pub fn patch_step_pmi(bytes: &[u8], edit: Option<&PmiEdit>) -> Result<Vec<u8>, R
     let changed_graph = parse(&out).map_err(|refusal| patch_refusal(format!("{refusal:?}")))?;
     let changed_reader = Reader::new(&changed_graph);
     let changed_scoped = scoped(&changed_reader);
-    dependencies.check_dependencies(&changed_reader, &changed_scoped)?;
+    dependencies.check_dependencies(&changed_reader, &changed_scoped, splice.fresh)?;
     let before = read_pmi(&reader);
     let after = read_pmi(&changed_reader);
     if changed_scoped != expected

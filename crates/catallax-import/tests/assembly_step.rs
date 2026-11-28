@@ -722,6 +722,41 @@ fn a_leaf_datum_target_round_trips_through_assembly_discovery() {
         }));
     }
 
+    let placed: Vec<_> = output
+        .lines()
+        .filter(|line| line.contains("=PLACED_DATUM_TARGET_FEATURE("))
+        .collect();
+    let [target, other] = placed.as_slice() else {
+        panic!("expected one target per leaf");
+    };
+    let target_id = target.split_once('=').unwrap().0;
+    let owner = target.split(',').nth(2).unwrap();
+    let wrong_owner = other.split(',').nth(2).unwrap();
+    let orphan = output
+        .lines()
+        .filter(|line| !line.contains(&format!(",'datum target',{target_id},")))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replacen(*target, &target.replace(owner, wrong_owner), 1);
+    let recovered = read_step_assembly(orphan.as_bytes(), &mut Decider::default()).unwrap();
+    for (name, has_datum) in [("First", false), ("Second", true)] {
+        let part = recovered
+            .products
+            .iter()
+            .find_map(|product| match &product.content {
+                ProductContent::Part(part) if product.name == name => Some(part),
+                _ => None,
+            })
+            .unwrap();
+        assert!(part.pmi.sources.contains_key("Base flatness"));
+        assert_eq!(part.pmi.sources.contains_key("Base datum"), has_datum);
+        assert_eq!(part.pmi.sources.contains_key("Base centre"), has_datum);
+        assert_eq!(
+            part.pmi.skipped.iter().any(|skip| skip.entity == target_id),
+            !has_datum
+        );
+    }
+
     let features: Vec<_> = output
         .lines()
         .filter_map(|line| line.split_once("=DATUM_FEATURE(").map(|(id, _)| id))
@@ -870,6 +905,7 @@ fn distinct_leaves_share_a_linked_solid_and_keep_their_placements() {
                 content: ProductContent::Assembly(vec![
                     instance("First", 1, ["0", "0", "0"], Rotation::identity()),
                     instance("Second", 2, ["10", "0", "0"], Rotation::identity()),
+                    instance("Third", 3, ["20", "0", "0"], Rotation::identity()),
                 ]),
             },
             Product {
@@ -878,6 +914,10 @@ fn distinct_leaves_share_a_linked_solid_and_keep_their_placements() {
             },
             Product {
                 name: "Plate B".into(),
+                content: part(),
+            },
+            Product {
+                name: "Plate C".into(),
                 content: part(),
             },
         ],
@@ -901,10 +941,15 @@ fn distinct_leaves_share_a_linked_solid_and_keep_their_placements() {
             Some((line, id, frame, context.trim_end_matches(");")))
         })
         .collect();
-    let [(first, a, frame_a, context), (second, b, frame_b, _)] = parts.as_slice() else {
-        panic!("expected two B-rep representations");
+    let [
+        (first, a, frame_a, context),
+        (second, b, frame_b, _),
+        (third, c, frame_c, _),
+    ] = parts.as_slice()
+    else {
+        panic!("expected three B-rep representations");
     };
-    let geometry = format!("#{}", next_entity(&file));
+    let unowned = format!("#{}", next_entity(&file));
     let relationship = next_entity(&file) + 1;
     let first_faces: Vec<_> = file
         .lines()
@@ -913,8 +958,10 @@ fn distinct_leaves_share_a_linked_solid_and_keep_their_placements() {
         })
         .map(|line| line.rsplit_once(',').unwrap().1.trim_end_matches(");"))
         .collect();
-    for same_frame in [true, false] {
+    for (same_frame, directly_owned) in [(true, false), (false, false), (false, true)] {
+        let geometry: &str = if directly_owned { c } else { &unowned };
         let mut second_faces = first_faces.iter();
+        let mut third_faces = first_faces.iter();
         let mut shared = String::new();
         use std::fmt::Write;
         for line in file.lines() {
@@ -929,7 +976,9 @@ fn distinct_leaves_share_a_linked_solid_and_keep_their_placements() {
                     "{a}=SHAPE_REPRESENTATION('Frame A',({frames}),{context});"
                 )
                 .unwrap();
-                writeln!(shared, "{geometry}={}", first.split_once('=').unwrap().1).unwrap();
+                if !directly_owned {
+                    writeln!(shared, "{geometry}={}", first.split_once('=').unwrap().1).unwrap();
+                }
                 writeln!(
                     shared,
                     "#{relationship}=SHAPE_REPRESENTATION_RELATIONSHIP('','',{a},{geometry});"
@@ -949,11 +998,24 @@ fn distinct_leaves_share_a_linked_solid_and_keep_their_placements() {
                     )
                     .unwrap();
                 }
+            } else if line == *third && directly_owned {
+                let plate = first
+                    .split_once('=')
+                    .unwrap()
+                    .1
+                    .replace(&format!("({frame_a},"), &format!("({frame_c},"));
+                writeln!(shared, "{c}={plate}").unwrap();
             } else if line.contains("=GEOMETRIC_ITEM_SPECIFIC_USAGE(")
-                && line.contains(&format!(",{b},"))
+                && (line.contains(&format!(",{b},"))
+                    || directly_owned && line.contains(&format!(",{c},")))
             {
-                let face = second_faces.next().unwrap();
-                let (usage, _) = line.split_once(&format!(",{b},")).unwrap();
+                let (original, faces) = if line.contains(&format!(",{b},")) {
+                    (b, &mut second_faces)
+                } else {
+                    (c, &mut third_faces)
+                };
+                let face = faces.next().unwrap();
+                let (usage, _) = line.split_once(&format!(",{original},")).unwrap();
                 writeln!(shared, "{usage},{geometry},{face});").unwrap();
             } else if line.contains("=GEOMETRIC_ITEM_SPECIFIC_USAGE(") {
                 writeln!(
@@ -975,14 +1037,16 @@ fn distinct_leaves_share_a_linked_solid_and_keep_their_placements() {
             }
         }
         assert!(second_faces.next().is_none());
+        assert!(!directly_owned || third_faces.next().is_none());
         let read = read_step_assembly(shared.as_bytes(), &mut Decider::default()).unwrap();
         let ProductContent::Assembly(occurrences) = &read.products[read.root].content else {
             panic!("expected an assembly");
         };
         assert_ne!(occurrences[0].product, occurrences[1].product);
-        for (occurrence, (name, x)) in occurrences
-            .iter()
-            .zip([("Plate A", "0"), ("Plate B", "10")])
+        for (occurrence, (name, x)) in
+            occurrences
+                .iter()
+                .zip([("Plate A", "0"), ("Plate B", "10"), ("Plate C", "20")])
         {
             let product = &read.products[occurrence.product];
             assert_eq!(product.name, name);
@@ -996,8 +1060,10 @@ fn distinct_leaves_share_a_linked_solid_and_keep_their_placements() {
             assert_eq!(part.geometry.solids.len(), 1);
             assert!(part.pmi.skipped.is_empty(), "{:?}", part.pmi.skipped);
             assert_eq!(part.pmi.pmi.items.len(), first_faces.len());
-            for (item, face) in part.pmi.pmi.items.iter().zip(&first_faces) {
-                assert_eq!(item.kind.faces(), [*face]);
+            if name != "Plate C" || directly_owned {
+                for (item, face) in part.pmi.pmi.items.iter().zip(&first_faces) {
+                    assert_eq!(item.kind.faces(), [*face]);
+                }
             }
         }
     }

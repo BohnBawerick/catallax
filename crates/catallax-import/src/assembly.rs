@@ -406,6 +406,23 @@ impl RepresentationLinks {
                     if let (Some(a_owners), Some(b_owners)) = (owners.get(&a), owners.get(&b))
                         && a_owners != b_owners
                     {
+                        for (frame, solid) in [(a, b), (b, a)] {
+                            if items(graph, frame).is_ok_and(|items| {
+                                !items.is_empty()
+                                    && items.into_iter().all(|item| is_frame(graph, item))
+                            }) && items(graph, solid).is_ok_and(|items| {
+                                items.into_iter().any(|item| {
+                                    graph.get(&item).is_some_and(|entity| {
+                                        matches!(
+                                            entity.type_name(),
+                                            "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS"
+                                        )
+                                    })
+                                })
+                            }) {
+                                links.entry(frame).or_default().insert(solid);
+                            }
+                        }
                         continue;
                     }
                     links.entry(a).or_default().insert(b);

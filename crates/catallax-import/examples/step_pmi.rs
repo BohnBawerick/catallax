@@ -34,6 +34,10 @@ fn summary(read: &StepPmi) -> String {
     )
 }
 
+fn retained_graphics_summary(read: &StepPmi) -> String {
+    format!("{} retained graphical callouts", read.graphics.len())
+}
+
 fn main() {
     let paths: Vec<String> = std::env::args().skip(1).collect();
     if paths.is_empty() {
@@ -88,7 +92,7 @@ fn main() {
                     .collect::<Vec<_>>()
             );
         }
-        println!("  {} graphical-only callouts", read.graphics.len());
+        println!("  {}", retained_graphics_summary(&read));
         for graphic in &read.graphics {
             println!(
                 "  graphic {} {:?} ({}): {:?}, presents {:?}, in {:?}",
@@ -107,6 +111,28 @@ fn main() {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn summary_labels_mixed_callouts_as_retained_graphics() {
+    let source = include_str!("../../catallax-step/tests/fixtures/c4c-bore-view.step")
+        .replace("#809=DIMENSIONAL_SIZE(#807,'diameter')", "#809=DIMENSIONAL_SIZE(#807,'girth')")
+        .replace(
+            "ENDSEC;\nEND-ISO",
+            "#900000=DRAUGHTING_MODEL_ITEM_ASSOCIATION('PMI representation to presentation link','',#780,#1055,#1095);\nENDSEC;\nEND-ISO",
+        );
+    let read = read_step_pmi(source.as_bytes()).unwrap();
+    assert!(read.pmi.views[0].items.iter().any(|item| item == "Datum A"));
+    let [graphic] = read.graphics.as_slice() else {
+        panic!("expected the mixed callout");
+    };
+    assert_eq!(graphic.presents, ["#809"]);
+    assert_eq!(graphic.views, ["Bore"]);
+    assert_eq!(
+        retained_graphics_summary(&read),
+        "1 retained graphical callouts"
+    );
 }
 
 #[cfg(test)]

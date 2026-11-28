@@ -457,6 +457,33 @@ fn tolerance_patch_preserves_literals() {
 }
 
 #[test]
+fn tolerance_patch_scans_after_literal_entity_ids() {
+    let file = source();
+    let read = read_step_pmi(file.as_bytes()).unwrap();
+    let edit = PmiEdit::ToleranceValue {
+        source: read.sources["Base flatness"].clone(),
+        value: q("0.02"),
+    };
+    let file = file.replacen("LENGTH_MEASURE(0.05)", "LENGTH_MEASURE(5.)", 1);
+    let with = |description| {
+        file.replacen(
+            "FLATNESS_TOLERANCE('Base flatness','',",
+            &format!("FLATNESS_TOLERANCE('Base flatness','{description}',"),
+            1,
+        )
+    };
+    let independent = with("See #5. 4 mm maximum");
+    patch_step_pmi(independent.as_bytes(), Some(&edit)).unwrap();
+    for description in ["See #48. 5 mm maximum", "See #48, 5 mm maximum"] {
+        let refusal = patch_step_pmi(with(description).as_bytes(), Some(&edit)).unwrap_err();
+        assert!(
+            refusal.detail.contains("(FLATNESS_TOLERANCE)"),
+            "{refusal:?}"
+        );
+    }
+}
+
+#[test]
 fn tolerance_patch_refuses_retained_magnitude_text() {
     let file = source();
     let original = read_step_pmi(file.as_bytes()).unwrap();
@@ -792,6 +819,54 @@ fn tolerance_patch_follows_related_representations() {
             "{refusal:?}"
         );
     }
+    let base = with("REPRESENTATION_RELATIONSHIP('','',#900001,#900004)", note);
+    let unrelated = base.replace(
+        "GROUP('Supplier review','kept as written')",
+        "GROUP('Supplier review','MAX 0.05 mm')",
+    );
+    let patched = patch_step_pmi(unrelated.as_bytes(), Some(&edit)).unwrap();
+    assert!(
+        String::from_utf8(patched)
+            .unwrap()
+            .contains("GROUP('Supplier review','MAX 0.05 mm')")
+    );
+    for (extra, expected) in [
+        (
+            "#900008=GENERAL_PROPERTY_ASSOCIATION('','MAX 0.05 mm',#900009,#900000);\n#900009=GENERAL_PROPERTY('Inspection','Notes','');",
+            "#900008 (GENERAL_PROPERTY_ASSOCIATION)",
+        ),
+        (
+            "#900008=GENERAL_PROPERTY_ASSOCIATION('','',#900009,#900000);\n#900009=GENERAL_PROPERTY('Inspection','Notes','MAX 0.05 mm');",
+            "#900009 (GENERAL_PROPERTY)",
+        ),
+        (
+            "#900008=MEASURE_QUALIFICATION('','MAX 0.05 mm',#900002,(#900009));\n#900009=TYPE_QUALIFIER('maximum');",
+            "#900008 (MEASURE_QUALIFICATION)",
+        ),
+        (
+            "#900008=MEASURE_QUALIFICATION('','',#900002,(#900009));\n#900009=TYPE_QUALIFIER('MAX 0.05 mm');",
+            "#900009 (TYPE_QUALIFIER)",
+        ),
+    ] {
+        let with_extra =
+            base.replacen("ENDSEC;\nEND-ISO", &format!("{extra}\nENDSEC;\nEND-ISO"), 1);
+        let independent = with_extra.replace("MAX 0.05 mm", "MAX 0.04 mm");
+        patch_step_pmi(independent.as_bytes(), Some(&edit)).unwrap();
+        let refusal = patch_step_pmi(with_extra.as_bytes(), Some(&edit)).unwrap_err();
+        assert!(refusal.detail.contains(expected), "{refusal:?}");
+    }
+    let embedded = base.replacen(
+        &format!("#900002=MEASURE_REPRESENTATION_ITEM('limit',POSITIVE_LENGTH_MEASURE(0.02),{unit});"),
+        &format!("#900002=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(POSITIVE_LENGTH_MEASURE(0.02),{unit})QUALIFIED_REPRESENTATION_ITEM((#900009))REPRESENTATION_ITEM('limit'));\n#900009=TYPE_QUALIFIER('MAX 0.05 mm');"),
+        1,
+    );
+    let independent = embedded.replace("MAX 0.05 mm", "MAX 0.04 mm");
+    patch_step_pmi(independent.as_bytes(), Some(&edit)).unwrap();
+    let refusal = patch_step_pmi(embedded.as_bytes(), Some(&edit)).unwrap_err();
+    assert!(
+        refusal.detail.contains("#900009 (TYPE_QUALIFIER)"),
+        "{refusal:?}"
+    );
 }
 
 #[test]

@@ -4637,16 +4637,22 @@ fn graphical_only_callouts_are_read_apart_from_semantic_items() {
         &format!("{size}={size_record}"),
         &format!("{size}={}", size_record.replace("'diameter'", "'girth'")),
     );
-    let mixed = read_step_pmi(mixed.as_bytes()).unwrap();
-    assert!(mixed.pmi.views[0].items.contains(&"Datum A".to_owned()));
-    let retained = mixed
-        .graphics
-        .iter()
-        .find(|graphic| graphic.name == "Bore diameter")
-        .unwrap();
-    assert_eq!(retained.presents.as_slice(), std::slice::from_ref(&size));
-    assert_eq!(retained.faces.as_ref(), Some(&expected));
-    assert_eq!(retained.views, ["Bore"]);
+    let blank = mutate(&mixed, "CAMERA_MODEL_D3('Bore',", "CAMERA_MODEL_D3('',");
+    for specimen in [mixed, blank] {
+        let mixed = read_step_pmi(specimen.as_bytes()).unwrap();
+        assert_eq!(mixed.pmi.views.len(), 2);
+        let bore = &mixed.pmi.views[0];
+        assert_eq!(bore.name, "Bore");
+        assert!(bore.items.iter().any(|item| item == "Datum A"));
+        let retained = mixed
+            .graphics
+            .iter()
+            .find(|graphic| graphic.name == "Bore diameter")
+            .unwrap();
+        assert_eq!(retained.presents.as_slice(), std::slice::from_ref(&size));
+        assert_eq!(retained.faces.as_ref(), Some(&expected));
+        assert_eq!(retained.views, ["Bore"]);
+    }
     assert_eq!(graphic.presents, [size]);
     assert_eq!(graphic.text.as_deref(), Some(r"DIM\w⌀8 H7"));
     assert_eq!(graphic.kind, "diameter dimension");

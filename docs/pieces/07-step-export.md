@@ -146,7 +146,8 @@ cylinder's cut, which keeps an arc's circle parameter equal on both faces.
 `write_step_with_pmi(model, body, &StepOptions, &pmi, dec, out)` writes one body
 as [`write_step`](#writing) does and adds its manufacturing information as AP242
 PMI. A `pmi::Pmi<FaceId>` carries face-attached items, part notes and saved views.
-`write_step_assembly` takes the same input for each part through `assembly::Part::pmi`.
+`write_step_assembly` takes the same input for each single-body part through
+`assembly::Part::pmi`.
 An empty `Pmi` writes the bytes `write_step` writes. The entity forms follow the
 CAx-IF recommended practices for the representation of PMI in AP242, version 4.1.
 
@@ -191,6 +192,12 @@ declares its dimensioning standard. The default is ISO 1101:2017. Set
 composite position frame. Export refuses concentricity, coaxiality and symmetry
 controls under that selection.
 
+Typed position segments with MMC or LMC require cylindrical features of size.
+Faces within each feature must have the same effective material side. Datum
+references with MMB or LMB require a datum feature of size. The same material
+side rule applies to cylindrical datum features. A datum defined by targets
+cannot carry a material boundary.
+
 A projected zone requires a positive height and one planar entry face per
 controlled cylinder, in feature order. The controlled axis must be perpendicular
 to its entry plane. Each entry meets the cylinder and its outward normal gives
@@ -201,17 +208,11 @@ since an entering crossing means the axis was outside the solid before it. The
 checker refuses if it cannot prove clearance or a free start, for example when a
 boss extends above the entry plane at the start.
 
-The recorded NIST STEP File Analyzer 5.54 result found no error on the P1 bracket
-file before callouts and validation properties were added. OpenCASCADE 7.9 and
-8.0 read the bracket's datums, dimensions and
-geometric tolerances and the part notes. They have no reader for
-`SURFACE_TEXTURE_REPRESENTATION`. OpenCASCADE 8.0 reads the texture's callout as
-a `DimensionPresentation` on the bore, with its lines and annotation plane, so
-the finish reaches an OpenCASCADE application as a drawing without a semantic
-value. With the callout on the bore's shared aspect, OpenCASCADE would merge it
-into the bore's diameter instead, so the callout has an aspect of its own. The
-recommended practices allow only `theoretical` and `auxiliary` as a dimension's
-note, so the texture is not repeated there.
+OpenCASCADE 8.0 reads the surface texture as a drawing on the bore. The
+callout uses its own face aspect because OpenCASCADE would merge it into the
+bore's diameter on the shared aspect. The recommended practices reserve a
+dimension's note for `theoretical` or `auxiliary`. See the [STEP exchange checks and
+AP242 Edition 1 deviations](../../crates/catallax-step/TESTS.md#manufacturing-information).
 
 Each saved view places labels inside its window in camera coordinates. The
 projection point is at the camera frame origin.
@@ -259,7 +260,12 @@ END-ISO-10303-21;
 
 `<name>` is `StepOptions::product_name` written as a STEP string (below). Each entity line is `#n=ENTITY(...);`, with `n` from 1 up and no gap, in increasing order, and no space anywhere outside strings.
 
-**Strings.** A string is written between apostrophes. An apostrophe inside it is doubled, a backslash is doubled, and a character outside printable ASCII (`0x20` to `0x7E`) is written as `\X2\` followed by its UTF-16 code units as four upper-case hexadecimal digits each, then `\X0\`.
+**Strings.** The writer encloses strings in apostrophes and doubles any
+apostrophe or backslash inside. It encodes ASCII control characters and DEL
+with `\X\` and two hexadecimal digits. It writes non-ASCII characters in the
+Basic Multilingual Plane with `\X2\` and four digits, and supplementary
+characters with `\X4\` and eight digits. A `\X0\` ends each `\X2\` or `\X4\`
+escape. All hexadecimal digits are uppercase.
 
 **Numbers.** A real number is written with `significant_digits` significant digits (a value below 1 is treated as 1), as a decimal within one unit in its last written place of the exact value. Its text is piece 1's `to_decimal_bounds` notation with two changes that STEP needs: a number without a decimal point or exponent gets a trailing `.` (`12000.`), and a number in scientific notation has `E` for `e` and a `.` after its first digit when it has no other (`1.E+30`, `2.5E-7`). Zero is `0.`. Which of the two nearest decimals is written is the creator's choice; it is deterministic. When the budget allows no enclosure narrow enough to prove a decimal within that unit, the export refuses with `step.budget-exhausted` (Budgets and the deadline). Integers that STEP needs as integers (a B-spline degree, knot multiplicities, the year 2014) are written as plain digits.
 

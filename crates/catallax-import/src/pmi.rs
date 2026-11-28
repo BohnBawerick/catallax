@@ -3889,9 +3889,8 @@ impl<'a> Reader<'a> {
         Ok(first.map(|(_, item)| item.id.as_str()))
     }
 
-    /// The saved views and graphic callouts of the file. A callout whose
-    /// association names a read item presents that item and is not listed
-    /// again as graphics.
+    /// Resolves saved-view membership and groups retained drawings by their
+    /// metadata so views can share the same graphic when its details agree.
     fn presentation(
         &self,
         items: &[(u64, Item<String>)],

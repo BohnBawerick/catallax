@@ -418,9 +418,9 @@ pub(super) fn check_written_target(
 }
 
 /// The stretch of a projected zone's axis the zone covers: from `at` on the
-/// entry face, along `direction`, for the zone's height. A face blocks the
-/// zone only where it meets this stretch; a face wholly behind the start or
-/// wholly beyond the end leaves it free.
+/// entry face, along `direction`, for the zone's height. A trim wholly behind
+/// the start leaves the zone free. A trim that touches the start plane can
+/// still block the start point.
 #[doc(hidden)]
 pub struct ZoneSpan {
     at: Point3,

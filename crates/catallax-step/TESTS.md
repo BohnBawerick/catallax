@@ -193,6 +193,10 @@ reads that file's datums, dimensions, tolerances and notes on the same faces as
 before, plus the finish as a presentation on the bore. That check runs in
 SolidDraft's CI, not here.
 
+NIST STEP File Analyzer 5.54 reported no error on the earlier P1 export before
+it carried callouts or validation properties. OpenCASCADE 7.9 and 8.0 read
+its datums, dimensions, geometric tolerances and part notes.
+
 A second fixture on the same bracket model writes datum A on the underside
 with a point, a line, a circular and a rectangular target, a composite
 position on the bolt holes, and two projected zones: one up out of the boss
@@ -280,30 +284,28 @@ Whether main's P1 export fails WR10 and WR11 is unknown. The exported assembly
 fails these three rules before any edit, so the source-patch test pins an
 assembly fixture corrected by hand for all three rules.
 
-A part without views writes its finish callout the same way as a part with
-them. The P1 file without views is pinned as `tests/fixtures/p1-bracket-pmi.step`
-and compared byte for byte. Against main, that file changes in two records. The
-callout's geometry association is named `PMI presentation to geometry link`
-instead of the finish, and a second association,
-`PMI representation to presentation link`, ties the callout to its semantic
-finish. The annotation plane's style is a `FILL_AREA_STYLE` instead of
-`NULL_STYLE`, which `annotation_plane` WR3 asks for on a plane. A file written
-before those changes still reads: a finish callout named for its finish pairs
-with it.
+A part without views still writes a finish callout. The test compares its
+P1 export byte for byte with `tests/fixtures/p1-bracket-pmi.step`. The fixture
+includes two compatibility fixes. The `PMI presentation to geometry link`
+association ties the callout to its faces. A separate `PMI representation to
+presentation link` ties it to the semantic finish. The annotation plane uses
+`FILL_AREA_STYLE` as required by `annotation_plane.WR3`. The reader also pairs
+older callouts whose geometry association is named for the finish.
 
 `python3 tools/step-regressions/check_ap242_saved_views.py` evaluates the
 AP242 Edition 1 rules with JSDAI and excludes the named deviations above. Set
 `JSDAI_AP242_E1_CLASSPATH` to the JSDAI Validate runtime and the compiled AP242
 Edition 1 long-form schema from the
 [MBx-IF EXPRESS schema list](https://www.mbx-if.org/home/mbx/resources/express-schemas/).
-The check generates the P1, assembly and source-patch artifacts, then checks
-entity constraints, global rules and uniqueness rules. The draughting model and
-occurrence exclusions apply to the saved-view and graphical-only fixtures. The
-context exclusions apply to exports. Both source-patch files must pass
-every rule. The unlinked-camera negative control must fail before
-the fixture results are accepted. The check needs that runtime and does not
-run in CI. The saved-view test asserts the named camera, map, style and name
-rules on every exported view file.
+The check generates the saved-view exports and both sides of the source patch.
+It checks entity constraints, global rules and uniqueness rules. The draughting
+model and occurrence exclusions apply to the view exports and the graphical-only
+fixture. The context exclusions apply only to the view exports. Both source-patch
+files must pass every rule. The unlinked-camera control must fail `camera_model.WR1`.
+This check runs locally with JSDAI. On the graphical-only fixture and the four
+view exports, JSDAI raised `SY_ERR` while evaluating the unexcluded
+`view_volume.WR1`. That rule's result is unresolved. The Rust saved-view test
+separately checks the camera, map, style and name rules on the exported views.
 
 An independent walk of the emitted records checks the datum feature and
 tolerance associations, each plane and the extent of the labels and finish

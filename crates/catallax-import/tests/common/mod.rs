@@ -419,11 +419,43 @@ pub fn box_rings(lo: [&'static str; 3], hi: [&'static str; 3]) -> Vec<Ring> {
     ]
 }
 
-/// Declares a degree plane-angle unit, so cone semi-angles read in degrees.
-pub fn in_degrees(text: &str) -> String {
+/// Declares the degree plane-angle unit `#99990` without assigning it to any
+/// representation context.
+pub fn declare_degree_unit(text: &str) -> String {
     text.replacen(
         "ENDSEC;\nEND-ISO-10303-21;",
         "#99990=(CONVERSION_BASED_UNIT('DEGREE',#99991)NAMED_UNIT(#99993)PLANE_ANGLE_UNIT());\n#99991=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.017453292519943295),#99992);\n#99992=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n#99993=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\nENDSEC;\nEND-ISO-10303-21;",
         1,
     )
+}
+
+/// Assigns a degree plane-angle unit in place of any other plane-angle unit in
+/// every unit-assigning context, so cone semi-angles read in degrees.
+pub fn in_degrees(text: &str) -> String {
+    let declared = declare_degree_unit(text);
+    let plane_angle_units: std::collections::BTreeSet<&str> = declared
+        .lines()
+        .filter(|line| line.contains("PLANE_ANGLE_UNIT()"))
+        .filter_map(|line| line.split_once('=').map(|(id, _)| id.trim()))
+        .collect();
+    let marker = "GLOBAL_UNIT_ASSIGNED_CONTEXT((";
+    let mut out = String::new();
+    for line in declared.lines() {
+        match line.split_once(marker) {
+            Some((head, tail)) => {
+                let (units, rest) = tail.split_once("))").expect("a closed unit list");
+                let mut kept = vec!["#99990"];
+                kept.extend(
+                    units
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|unit| !plane_angle_units.contains(unit)),
+                );
+                out.push_str(&format!("{head}{marker}{})){rest}", kept.join(",")));
+            }
+            None => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    out
 }

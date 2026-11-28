@@ -1074,6 +1074,65 @@ fn tolerance_patch_refuses_untyped_validation_scalars() {
 }
 
 #[test]
+fn tolerance_patch_refuses_linked_value_representation_items() {
+    fn last_field(record: &str) -> &str {
+        record.rsplit(',').next().unwrap().trim_end_matches(");")
+    }
+
+    let file = source();
+    let root = &read_step_pmi(file.as_bytes()).unwrap().sources["Base flatness"];
+    let record = |id: &str| {
+        file.lines()
+            .find(|line| line.starts_with(&format!("{id}=")))
+            .unwrap()
+    };
+    let tolerance = record(root);
+    let aspect = last_field(tolerance);
+    let unit = last_field(record(tolerance.split(',').nth(2).unwrap()));
+    let context = last_field(
+        file.lines()
+            .find(|line| line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION("))
+            .unwrap(),
+    );
+    let edit = PmiEdit::ToleranceValue {
+        source: root.clone(),
+        value: q("0.02"),
+    };
+    let extra = format!(
+        "#900000=PROPERTY_DEFINITION('pmi validation property','',{aspect});\n\
+         #900001=REPRESENTATION('',(#900002),{context});\n\
+         #900002=MEASURE_REPRESENTATION_ITEM('Checked flatness',LENGTH_MEASURE(0.04),{unit});\n\
+         #900003=PROPERTY_DEFINITION_REPRESENTATION(#900000,#900001);\n\
+         #900004=REPRESENTATION('',(#900005),{context});\n\
+         #900005=VALUE_REPRESENTATION_ITEM('Maximum flatness',LENGTH_MEASURE(0.05));\n"
+    );
+    let data_end = "ENDSEC;\nEND-ISO";
+    let unlinked = file.replacen(data_end, &format!("{extra}{data_end}"), 1);
+    assert_eq!(
+        patch_step_pmi(unlinked.as_bytes(), Some(&edit)).unwrap(),
+        flatness_splice(&unlinked, "\n").as_bytes()
+    );
+    for (relating, related) in [(900002, 900005), (900005, 900002)] {
+        let linked = unlinked.replacen(
+            data_end,
+            &format!(
+                "#900006=REPRESENTATION_ITEM_RELATIONSHIP('',$,#{relating},#{related});\n{data_end}"
+            ),
+            1,
+        );
+        let Err(refusal) = patch_step_pmi(linked.as_bytes(), Some(&edit)) else {
+            panic!("patched while retaining the linked 0.05 mm limit");
+        };
+        assert!(
+            refusal
+                .detail
+                .contains("#900005 (VALUE_REPRESENTATION_ITEM)"),
+            "{refusal:?}"
+        );
+    }
+}
+
+#[test]
 fn tolerance_patch_refuses_unknown_representation_and_relationship_subtypes() {
     let file = source();
     let before = read_step_pmi(file.as_bytes()).unwrap();

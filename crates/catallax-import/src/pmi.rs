@@ -2668,10 +2668,10 @@ impl<'a> Reader<'a> {
             .iter()
             .any(|(reference, _)| reference.material.is_some());
         let features = self.features(upper.target, 0)?;
-        if characteristic == Characteristic::Position && upper.material.is_some() {
-            self.check_position_material(&features)?;
-        }
         if characteristic == Characteristic::Position && (upper.projected.is_some() || boundary) {
+            if upper.material.is_some() {
+                self.check_position_material(&features)?;
+            }
             let axes = self.position_axes(&features)?;
             let projected_zone = match &upper.projected {
                 Some((height, start)) => {
@@ -5590,6 +5590,7 @@ impl EditedTolerance {
                                 | "POLYLINE"
                                 | "INTEGER_REPRESENTATION_ITEM"
                                 | "REAL_REPRESENTATION_ITEM"
+                                | "VALUE_REPRESENTATION_ITEM"
                         )
                 })
             {

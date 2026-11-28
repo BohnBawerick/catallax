@@ -5284,8 +5284,7 @@ fn written_position_needs_coaxial_trimmed_cylinders() {
     }
 }
 
-#[test]
-fn position_material_boundaries_refuse_mixed_bore_and_shaft_faces() {
+fn coaxial_bore_and_shaft() -> Bracket {
     use catallax_boolean::{BoolOp, boolean};
     use catallax_shapes::{RVector3, Rotation};
     use catallax_topology::block;
@@ -5302,7 +5301,59 @@ fn position_material_boundaries_refuse_mixed_bore_and_shaft_faces() {
     let mut body = model.body(plate).clone();
     body.lumps.extend(&model.body(pin).lumps);
     let body = model.add_body(body);
-    let part = Bracket { model, body };
+    Bracket { model, body }
+}
+
+#[test]
+fn legacy_position_round_trips_material_and_saved_view() {
+    let part = coaxial_bore_and_shaft();
+    let mixed = part.round(2, "2", ["5", "5"]);
+    assert_eq!(mixed.len(), 2);
+    let pmi = Pmi {
+        items: vec![
+            item(
+                "Datum A",
+                ItemKind::Datum(Datum {
+                    letter: "A".into(),
+                    feature: part.planes(2, "0"),
+                }),
+            ),
+            item(
+                "Position",
+                ItemKind::Tolerance(GeometricTolerance {
+                    characteristic: Characteristic::Position,
+                    value: q("0.1"),
+                    diameter_zone: true,
+                    material: Some(MaterialCondition::Maximum),
+                    datums: vec!["A".into()],
+                    features: vec![mixed],
+                }),
+            ),
+        ],
+        views: vec![SavedView {
+            name: "Top".into(),
+            camera: camera(
+                ["5", "5", "30"],
+                ["0", "0", "-1"],
+                ["0", "1", "0"],
+                "25",
+                ["20", "20"],
+                false,
+            ),
+            items: vec!["Position".into()],
+        }],
+        ..Pmi::default()
+    };
+    catallax_step::pmi::check_on_model(&part.model, part.body, &pmi, &mut Decider::default())
+        .unwrap();
+    let (file, report) = write(&part, &pmi);
+    assert_eq!(read_back(&file, &report), (pmi, Vec::new()));
+}
+
+#[test]
+fn position_material_boundaries_refuse_mixed_bore_and_shaft_faces() {
+    let part = coaxial_bore_and_shaft();
+    let mut dec = Decider::default();
     let mixed = part.round(2, "2", ["5", "5"]);
     assert_eq!(mixed.len(), 2);
     let [plane] = part.planes(2, "0").try_into().unwrap();

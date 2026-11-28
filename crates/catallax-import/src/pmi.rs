@@ -2107,7 +2107,8 @@ impl<'a> Reader<'a> {
             return false;
         };
         if feature.iter().all(|face| self.round(face)) {
-            return self.round_feature(&feature, false).is_ok();
+            return self.round_feature(&feature, false).is_ok()
+                && self.same_cylinder_material_side(&feature);
         }
         let [a, b] = feature.as_slice() else {
             return false;
@@ -2142,20 +2143,40 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn position_features(
-        &self,
-        target: u64,
-    ) -> Result<(Vec<Feature<String>>, Vec<Placement>), String> {
-        let features = self.features(target, 0)?;
-        let axes = features
+    fn same_cylinder_material_side(&self, feature: &[String]) -> bool {
+        let mut sides = feature.iter().map(|face| {
+            let id = face.strip_prefix('#')?.parse().ok()?;
+            let entity = self.entity(id)?;
+            let fields = entity
+                .part("ADVANCED_FACE")
+                .or_else(|| entity.part("FACE_SURFACE"))?;
+            self.effective_face_sense(id, boolean(fields.get(3)?)?)
+        });
+        sides
+            .next()
+            .flatten()
+            .is_some_and(|first| sides.all(|side| side == Some(first)))
+    }
+
+    fn check_position_material(&self, features: &[Feature<String>]) -> Result<(), String> {
+        if features.iter().any(|feature| {
+            feature.iter().all(|face| self.round(face))
+                && !self.same_cylinder_material_side(feature)
+        }) {
+            return Err("a position feature's cylinder faces have mixed material sides".into());
+        }
+        Ok(())
+    }
+
+    fn position_axes(&self, features: &[Feature<String>]) -> Result<Vec<Placement>, String> {
+        features
             .iter()
             .map(|feature| {
                 self.round_feature(feature, false)
                     .map(|round| round.axis)
-                    .map_err(|_| "a position control's features are each one cylinder")
+                    .map_err(|_| "a position control's features are each one cylinder".into())
             })
-            .collect::<Result<_, _>>()?;
-        Ok((features, axes))
+            .collect()
     }
 
     fn controlled_part(&self, aspect: u64) -> Result<u64, String> {
@@ -2593,7 +2614,7 @@ impl<'a> Reader<'a> {
             } else {
                 None
             };
-            if matches!(trim, Some(Side::Behind)) {
+            if matches!(trim, Some(Side::Behind { .. })) {
                 continue;
             }
             let clear = matches!(trim, Some(Side::Beyond(_)))
@@ -2646,8 +2667,12 @@ impl<'a> Reader<'a> {
             .datums
             .iter()
             .any(|(reference, _)| reference.material.is_some());
+        let features = self.features(upper.target, 0)?;
+        if characteristic == Characteristic::Position && upper.material.is_some() {
+            self.check_position_material(&features)?;
+        }
         if characteristic == Characteristic::Position && (upper.projected.is_some() || boundary) {
-            let (features, axes) = self.position_features(upper.target)?;
+            let axes = self.position_axes(&features)?;
             let projected_zone = match &upper.projected {
                 Some((height, start)) => {
                     Some(self.projection(upper.target, *start, height.clone(), &features, &axes)?)
@@ -2687,7 +2712,7 @@ impl<'a> Reader<'a> {
                     .into_iter()
                     .map(|(reference, _)| reference.letter)
                     .collect(),
-                features: self.features(upper.target, 0)?,
+                features,
             }),
             name: upper.name,
         })
@@ -2768,7 +2793,11 @@ impl<'a> Reader<'a> {
                 "a composite position frame requires a part declaration of {COMPOSITE_STANDARD}"
             ));
         }
-        let (features, _) = self.position_features(upper.target)?;
+        let features = self.features(upper.target, 0)?;
+        self.position_axes(&features)?;
+        if upper.material.is_some() || lower.material.is_some() {
+            self.check_position_material(&features)?;
+        }
         if lower.target != upper.target {
             let sort_groups = |mut groups: Vec<Feature<String>>| {
                 for faces in &mut groups {
@@ -3103,15 +3132,7 @@ impl<'a> Reader<'a> {
         (!area.is_zero()).then(|| area > Rational::zero())
     }
 
-    /// The plane of a planar face and its normal pointing out of the material.
-    fn outward_plane(&self, face: &str) -> Option<([Rational; 3], [Rational; 3])> {
-        let id: u64 = face.strip_prefix('#')?.parse().ok()?;
-        let params = self.entity(id)?.part("ADVANCED_FACE")?;
-        let placement = self.planar_placement(reference(params.get(2))?)?;
-        let mut same = boolean(params.get(3)?)?;
-        if self.planar_trim_sign(id, &placement)? != same {
-            return None;
-        }
+    fn effective_face_sense(&self, id: u64, mut same: bool) -> Option<bool> {
         let shells = self.sharing_at(id, "CLOSED_SHELL", 1);
         if shells.len() > 1 {
             return None;
@@ -3125,7 +3146,19 @@ impl<'a> Reader<'a> {
                 _ => return None,
             }
         }
-        let normal = if same {
+        Some(same)
+    }
+
+    /// The plane of a planar face and its normal pointing out of the material.
+    fn outward_plane(&self, face: &str) -> Option<([Rational; 3], [Rational; 3])> {
+        let id: u64 = face.strip_prefix('#')?.parse().ok()?;
+        let params = self.entity(id)?.part("ADVANCED_FACE")?;
+        let placement = self.planar_placement(reference(params.get(2))?)?;
+        let same = boolean(params.get(3)?)?;
+        if self.planar_trim_sign(id, &placement)? != same {
+            return None;
+        }
+        let normal = if self.effective_face_sense(id, same)? {
             placement.axis
         } else {
             neg3(&placement.axis)
@@ -4026,6 +4059,14 @@ impl<'a> Reader<'a> {
                         reason: reason.into(),
                     });
                 }
+                let refused_local_planes: BTreeSet<_> = model_planes
+                    .iter()
+                    .filter_map(|(&model, ids)| {
+                        ids.iter()
+                            .all(|id| !read_planes.contains_key(id))
+                            .then_some(model)
+                    })
+                    .collect();
                 let mut candidates = BTreeSet::new();
                 candidates.extend(
                     models
@@ -4048,11 +4089,7 @@ impl<'a> Reader<'a> {
                             continue;
                         }
                     };
-                    if !models.contains(&model)
-                        && model_planes
-                            .get(&model)
-                            .is_some_and(|ids| ids.iter().all(|id| !read_planes.contains_key(id)))
-                    {
+                    if refused_local_planes.contains(&model) {
                         continue;
                     }
                     ranked
@@ -4089,9 +4126,25 @@ impl<'a> Reader<'a> {
                         *coordinate = &*coordinate * &scale;
                     }
                 }
-                Ok((kind, polylines, planes, scale, valid_planes, model_planes))
+                Ok((
+                    kind,
+                    polylines,
+                    planes,
+                    scale,
+                    valid_planes,
+                    model_planes,
+                    refused_local_planes,
+                ))
             })();
-            let (kind, polylines_mm, planes, scale, valid_planes, model_planes) = match geometry {
+            let (
+                kind,
+                polylines_mm,
+                planes,
+                scale,
+                valid_planes,
+                model_planes,
+                refused_local_planes,
+            ) = match geometry {
                 Ok(geometry) => geometry,
                 Err(reason) => {
                     skipped.push(SkippedPmi {
@@ -4107,16 +4160,13 @@ impl<'a> Reader<'a> {
                 .chain(model_planes.keys())
                 .copied()
                 .filter(|model| {
-                    (models.contains(model)
-                        || model_planes.get(model).is_some_and(|planes| {
-                            planes.iter().any(|plane| valid_planes.contains(plane))
-                        }))
+                    !refused_local_planes.contains(model)
                         && contexts.get(model).is_some_and(|(_, usable, context)| {
                             *usable && context.as_ref().is_ok_and(|unit| unit == &scale)
                         })
                 })
                 .collect();
-            callout_scales.insert(callout, (scale, valid_planes));
+            callout_scales.insert(callout, (scale, valid_planes, refused_local_planes));
             let unowned_planes: Vec<_> = planes
                 .keys()
                 .copied()
@@ -4287,13 +4337,16 @@ impl<'a> Reader<'a> {
                 let Some(entity) = self.entity(*member) else {
                     continue;
                 };
-                if callout_scales.contains_key(member) {
+                if callout_scales
+                    .get(member)
+                    .is_some_and(|(_, _, refused)| !refused.contains(&model))
+                {
                     shown.push(*member);
                 } else if let Some(plane) = entity.part("ANNOTATION_PLANE") {
                     for element in reference_list(plane.get(3)).unwrap_or_default() {
                         if callout_scales
                             .get(&element)
-                            .is_some_and(|(_, planes)| planes.contains(member))
+                            .is_some_and(|(_, planes, _)| planes.contains(member))
                         {
                             shown.push(element);
                         }
@@ -5531,7 +5584,13 @@ impl EditedTolerance {
                     kind.starts_with("ANNOTATION_")
                         || kind.ends_with("_ANNOTATION_OCCURRENCE")
                         || kind.starts_with("TEXT_LITERAL")
-                        || matches!(kind.as_str(), "GEOMETRIC_CURVE_SET" | "POLYLINE")
+                        || matches!(
+                            kind.as_str(),
+                            "GEOMETRIC_CURVE_SET"
+                                | "POLYLINE"
+                                | "INTEGER_REPRESENTATION_ITEM"
+                                | "REAL_REPRESENTATION_ITEM"
+                        )
                 })
             {
                 return true;
@@ -5673,10 +5732,8 @@ impl EditedTolerance {
                                 | "DIRECTION"
                                 | "FACE_SURFACE"
                                 | "FACETED_BREP"
-                                | "INTEGER_REPRESENTATION_ITEM"
                                 | "LOGICAL_REPRESENTATION_ITEM"
                                 | "MANIFOLD_SOLID_BREP"
-                                | "REAL_REPRESENTATION_ITEM"
                                 | "SHELL_BASED_SURFACE_MODEL"
                         )
                     }) {

@@ -1026,6 +1026,54 @@ fn tolerance_patch_checks_attached_length_measures_in_their_units() {
 }
 
 #[test]
+fn tolerance_patch_refuses_untyped_validation_scalars() {
+    let file = source();
+    let root = &read_step_pmi(file.as_bytes()).unwrap().sources["Base flatness"];
+    let aspect = file
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{root}=FLATNESS_TOLERANCE(")))
+        .unwrap()
+        .rsplit(',')
+        .next()
+        .unwrap()
+        .trim_end_matches(");");
+    let context = file
+        .lines()
+        .find(|line| line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION("))
+        .unwrap()
+        .rsplit(',')
+        .next()
+        .unwrap()
+        .trim_end_matches(");");
+    let edit = PmiEdit::ToleranceValue {
+        source: root.clone(),
+        value: q("0.02"),
+    };
+    for (kind, value) in [
+        ("REAL_REPRESENTATION_ITEM", "0.05"),
+        ("INTEGER_REPRESENTATION_ITEM", "50."),
+    ] {
+        for member in ["#900002", "#900004"] {
+            let extra = format!(
+                "#900000=PROPERTY_DEFINITION('pmi validation property','',{aspect});\n\
+                 #900001=REPRESENTATION('',({member}),{context});\n\
+                 #900002={kind}('Maximum flatness',{value});\n\
+                 #900003=PROPERTY_DEFINITION_REPRESENTATION(#900000,#900001);\n\
+                 #900004=COMPOUND_REPRESENTATION_ITEM('',LIST_REPRESENTATION_ITEM((#900002)));\n"
+            );
+            let input = file.replacen("ENDSEC;\nEND-ISO", &format!("{extra}ENDSEC;\nEND-ISO"), 1);
+            let Err(error) = patch_step_pmi(input.as_bytes(), Some(&edit)) else {
+                panic!("patched while retaining the unchecked {kind}");
+            };
+            assert!(
+                error.detail.contains(&format!("#900002 ({kind})")),
+                "{error:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn tolerance_patch_refuses_unknown_representation_and_relationship_subtypes() {
     let file = source();
     let before = read_step_pmi(file.as_bytes()).unwrap();

@@ -4073,7 +4073,7 @@ fn a_wrong_plane_cannot_pair_a_shared_callout() {
          #899903=AXIS2_PLACEMENT_3D('',#899901,#899902,$);\n\
          #899904=PLANE('',#899903);\n\
          #899905=ANNOTATION_PLANE('',({style}),#899904,({callout}));\n\
-         #899906=DRAUGHTING_MODEL('Side',(#899905,#899908),{context});\n\
+         #899906=DRAUGHTING_MODEL('Side',({callout},#899905,#899908),{context});\n\
          #899907=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',{datum},#899906,{callout});\n\
          #899908={camera};\n",
         camera = all[camera].replace("'Top'", "'Side'"),
@@ -4085,6 +4085,13 @@ fn a_wrong_plane_cannot_pair_a_shared_callout() {
     );
     let read = read_step_pmi(changed.as_bytes()).unwrap();
     assert_eq!(read.pmi.views[1], pmi.views[1]);
+    let side = read
+        .pmi
+        .views
+        .iter()
+        .find(|view| view.name == "Side")
+        .unwrap();
+    assert!(side.items.is_empty(), "{:?}", side.items);
     assert!(
         read.skipped
             .iter()
@@ -4764,6 +4771,51 @@ fn a_geometry_only_link_keeps_its_callout_when_the_face_is_a_datum() {
 }
 
 #[test]
+fn a_direct_callout_member_needs_its_declared_local_plane() {
+    let input = mutate(
+        include_str!("fixtures/graphical-only-pmi.step"),
+        "ENDSEC;\nEND-ISO",
+        "#55=ANNOTATION_PLANE('',(#37),#47,(#36));\n\
+         #56=CAMERA_MODEL_D3('Side',#43,#48);\n\
+         #57=DRAUGHTING_MODEL('Side',(#36,#55,#56),#9);\n\
+         #58=ITEM_DEFINED_TRANSFORMATION('',$,#56,#43);\n\
+         #59=MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP('','',#57,#39);\n\
+         ENDSEC;\nEND-ISO",
+    );
+    let read = read_step_pmi(input.as_bytes()).unwrap();
+    assert_eq!(read.pmi.views.len(), 2);
+    assert_eq!(read.graphics.len(), 1);
+    assert_eq!(read.graphics[0].views, ["Top"]);
+    assert_eq!(read.graphics[0].faces, Some(vec!["#19".into()]));
+    assert!(
+        read.skipped
+            .iter()
+            .any(|skip| skip.entity == "#36"
+                && skip.reason.contains("annotation plane is unreadable"))
+    );
+    let valid = mutate(
+        &input,
+        "#55=ANNOTATION_PLANE('',(#37),#47,",
+        "#55=ANNOTATION_PLANE('',(#37),#16,",
+    );
+    let read = read_step_pmi(valid.as_bytes()).unwrap();
+    assert!(read.skipped.is_empty(), "{:?}", read.skipped);
+    for view in ["Top", "Side"] {
+        let callouts: Vec<_> = read
+            .graphics
+            .iter()
+            .filter(|graphic| graphic.views.iter().any(|name| name == view))
+            .collect();
+        let [callout] = callouts.as_slice() else {
+            panic!("expected one callout in {view}, got {callouts:?}");
+        };
+        assert_eq!(callout.entity, "#36");
+        assert_eq!(callout.faces, Some(vec!["#19".into()]));
+        assert!(!callout.planes.is_empty());
+    }
+}
+
+#[test]
 fn graphical_only_fixture_preserves_strokes_plane_face_and_view() {
     let source = include_str!("fixtures/graphical-only-pmi.step");
     let read = read_step_pmi(source.as_bytes()).unwrap();
@@ -5229,6 +5281,113 @@ fn written_position_needs_coaxial_trimmed_cylinders() {
             error.contains("written faces do not prove one cylinder"),
             "{error}"
         );
+    }
+}
+
+#[test]
+fn position_material_boundaries_refuse_mixed_bore_and_shaft_faces() {
+    use catallax_boolean::{BoolOp, boolean};
+    use catallax_shapes::{RVector3, Rotation};
+    use catallax_topology::block;
+
+    let mut model = Model::new();
+    let mut dec = Decider::default();
+    let at = |z| Pose::from_rational(Rotation::identity(), RVector3::new(q("5"), q("5"), q(z)));
+    let stock = block(&mut model, [q("10"), q("10"), q("5")], &Pose::identity()).unwrap();
+    let cutter = cylinder(&mut model, q("2"), q("5"), &at("0")).unwrap();
+    let plate = boolean(&mut model, stock, cutter, BoolOp::Subtract, &mut dec)
+        .unwrap()
+        .body;
+    let pin = cylinder(&mut model, q("2"), q("3"), &at("8")).unwrap();
+    let mut body = model.body(plate).clone();
+    body.lumps.extend(&model.body(pin).lumps);
+    let body = model.add_body(body);
+    let part = Bracket { model, body };
+    let mixed = part.round(2, "2", ["5", "5"]);
+    assert_eq!(mixed.len(), 2);
+    let [plane] = part.planes(2, "0").try_into().unwrap();
+    let make = |on_datum, material| {
+        let (datum_faces, features) = if on_datum {
+            (mixed.clone(), vec![vec![mixed[0]]])
+        } else {
+            (vec![plane], vec![mixed.clone()])
+        };
+        let reference = DatumRef {
+            letter: "A".into(),
+            material: if on_datum { material } else { None },
+        };
+        Pmi {
+            items: vec![
+                item(
+                    "Datum A",
+                    ItemKind::Datum(Datum {
+                        letter: "A".into(),
+                        feature: datum_faces,
+                    }),
+                ),
+                item(
+                    "Position",
+                    ItemKind::Position(PositionControl {
+                        features,
+                        frame: PositionFrame::Composite {
+                            upper: segment(
+                                "0.1",
+                                if on_datum { None } else { material },
+                                vec![reference],
+                            ),
+                            lower: segment("0.05", None, vec![]),
+                        },
+                    }),
+                ),
+            ],
+            part: PartNotes {
+                standard: Some(catallax_step::pmi::DimensioningStandard::AsmeY14_5_2018),
+                ..PartNotes::default()
+            },
+            ..Pmi::default()
+        }
+    };
+    for on_datum in [false, true] {
+        let control = make(on_datum, None);
+        let (file, report) = write(&part, &control);
+        assert_eq!(read_back(&file, &report), (control, Vec::new()));
+        for material in [MaterialCondition::Maximum, MaterialCondition::Least] {
+            let affected = make(on_datum, Some(material));
+            let modifier = match material {
+                MaterialCondition::Maximum => ".MAXIMUM_MATERIAL_REQUIREMENT.",
+                MaterialCondition::Least => ".LEAST_MATERIAL_REQUIREMENT.",
+            };
+            let input =
+                if on_datum {
+                    let reference = file
+                        .lines()
+                        .find(|line| line.contains("=DATUM_REFERENCE_COMPARTMENT("))
+                        .unwrap();
+                    let (prefix, _) = reference.rsplit_once(",$);").unwrap();
+                    mutate(
+                        &file,
+                        reference,
+                        &format!("{prefix},(SIMPLE_DATUM_REFERENCE_MODIFIER({modifier})));"),
+                    )
+                } else {
+                    let upper = file
+                        .lines()
+                        .find(|line| line.contains("GEOMETRIC_TOLERANCE('Position'"))
+                        .unwrap();
+                    mutate(&file, upper, &upper.replace("POSITION_TOLERANCE()", &format!(
+                    "GEOMETRIC_TOLERANCE_WITH_MODIFIERS(({modifier}))POSITION_TOLERANCE()"
+                )))
+                };
+            let native =
+                catallax_step::pmi::check_on_model(&part.model, part.body, &affected, &mut dec);
+            let imported = read_step_pmi(input.as_bytes()).unwrap();
+            assert_eq!(
+                [native.is_err(), !imported.sources.contains_key("Position")],
+                [true; 2],
+                "{on_datum} {material:?}: accepted mixed material sides"
+            );
+            assert!(imported.sources.contains_key("Datum A"));
+        }
     }
 }
 
@@ -6891,7 +7050,7 @@ fn projected_zone_checks_the_other_solids_in_its_part() {
 }
 
 #[test]
-fn projected_zone_refuses_a_cone_tip_at_its_axis_start() {
+fn projected_zone_refuses_cone_contact_at_its_axis_start() {
     use catallax_boolean::{BoolOp, boolean};
     use catallax_shapes::{RVector3, Rotation};
     use catallax_topology::{block, cone};
@@ -6913,6 +7072,20 @@ fn projected_zone_refuses_a_cone_tip_at_its_axis_start() {
     let clear = with_cone("4.5");
     let blocked = with_cone("5");
     let rounded = with_cone("4.999999999999999999");
+    let tilted = cone(
+        &mut model,
+        q("0.75"),
+        q("0"),
+        q("1"),
+        &Pose::from_rational(
+            Rotation::from_quaternion(q("2"), q("0"), q("1"), q("0")).unwrap(),
+            RVector3::new(q("4.7"), q("5"), q("4.4")),
+        ),
+    )
+    .unwrap();
+    let mut contact_body = model.body(plate).clone();
+    contact_body.lumps.extend(&model.body(tilted).lumps);
+    let side_contact = model.add_body(contact_body);
     let mut part = Bracket { model, body: clear };
     let [entry] = part.planes(2, "5").try_into().unwrap();
     let pmi = Pmi {
@@ -6967,6 +7140,8 @@ fn projected_zone_refuses_a_cone_tip_at_its_axis_start() {
             .iter()
             .any(|skip| skip.reason.contains("exterior start"))
     );
+    let side = catallax_step::pmi::check_on_model(&part.model, side_contact, &pmi, &mut dec);
+    assert!(matches!(side, Err(error) if error.detail.contains("exterior start")));
 }
 
 #[test]

@@ -450,7 +450,10 @@ pub enum Crossing {
 #[derive(Clone, Debug)]
 pub enum Side {
     /// At or behind the start, against the zone's direction.
-    Behind,
+    Behind {
+        /// Centre offset and squared radius of the contact disk, if any.
+        at_start: Option<(Vector3, Real)>,
+    },
     /// At or past the end of the zone's height.
     Beyond(Real),
 }
@@ -701,7 +704,7 @@ impl ZoneSpan {
         let mut result = first.clone();
         for side in &sides[1..] {
             match (&mut result, side) {
-                (Side::Behind, Some(Side::Behind)) => {}
+                (Side::Behind { .. }, Some(Side::Behind { .. })) => {}
                 (Side::Beyond(best), Some(Side::Beyond(next))) => {
                     if is_positive(&(&*best - next), dec)? {
                         *best = next.clone();
@@ -775,19 +778,53 @@ impl ZoneSpan {
         apex: &Point3,
         dec: &mut Decider,
     ) -> Result<Option<Side>, Refusal> {
-        if is_zero_vector(&apex.minus(&self.at), dec)? {
-            return Ok(None);
-        }
         let mut sides = sides.to_vec();
         sides.push(self.point_side(apex, dec)?);
-        Self::trim_side(&sides, dec)
+        let trim = Self::trim_side(&sides, dec)?;
+        if !matches!(trim, Some(Side::Behind { .. })) {
+            return Ok(trim);
+        }
+        let contacts: Vec<_> = sides
+            .iter()
+            .filter_map(|side| match side {
+                Some(Side::Behind {
+                    at_start: Some(disk),
+                }) => Some(disk),
+                _ => None,
+            })
+            .collect();
+        if contacts.is_empty() {
+            return Ok(trim);
+        }
+        for (direction, _) in &contacts {
+            let mut separates = true;
+            for (centre, radius_sq) in &contacts {
+                let offset = centre.dot(direction);
+                if !is_positive(&offset, dec)?
+                    || !is_positive(
+                        &(offset.square() - radius_sq * &direction.norm_squared()),
+                        dec,
+                    )?
+                {
+                    separates = false;
+                    break;
+                }
+            }
+            if separates {
+                return Ok(trim);
+            }
+        }
+        Ok(None)
     }
 
     /// The end a point lies past, or `None` when it is within the span.
     pub fn point_side(&self, point: &Point3, dec: &mut Decider) -> Result<Option<Side>, Refusal> {
-        let along = point.minus(&self.at).dot(&self.direction);
+        let offset = point.minus(&self.at);
+        let along = offset.dot(&self.direction);
         if !is_positive(&along, dec)? {
-            return Ok(Some(Side::Behind));
+            return Ok(Some(Side::Behind {
+                at_start: is_zero(&along, dec)?.then_some((offset, Real::zero())),
+            }));
         }
         let t = along / self.direction.dot(&self.direction);
         Ok((!is_positive(&(&self.reach - &t), dec)?).then_some(Side::Beyond(t)))
@@ -802,11 +839,26 @@ impl ZoneSpan {
         radius_sq: &Real,
         dec: &mut Decider,
     ) -> Result<Option<Side>, Refusal> {
-        if circle_behind(&self.at, &self.direction, centre, axis, radius_sq, dec)? {
-            return Ok(Some(Side::Behind));
+        if let Some(gap) = circle_behind(&self.at, &self.direction, centre, axis, radius_sq, dec)? {
+            let at_start = if is_zero(&gap, dec)? {
+                let offset = centre.minus(&self.at);
+                let radial = self.direction.cross(axis);
+                if is_zero_vector(&radial, dec)? {
+                    Some((offset, radius_sq.clone()))
+                } else {
+                    let height = -offset.dot(&self.direction);
+                    let tangent = axis
+                        .cross(&radial)
+                        .scaled(&(height / radial.norm_squared()));
+                    Some((offset.plus(&tangent), Real::zero()))
+                }
+            } else {
+                None
+            };
+            return Ok(Some(Side::Behind { at_start }));
         }
         let back = self.direction.scaled(&Real::from_i64(-1));
-        if !circle_behind(&self.end(), &back, centre, axis, radius_sq, dec)? {
+        if circle_behind(&self.end(), &back, centre, axis, radius_sq, dec)?.is_none() {
             return Ok(None);
         }
         let radial = axis.cross(&self.direction);
@@ -817,8 +869,7 @@ impl ZoneSpan {
     }
 }
 
-/// Whether a whole circle lies at or behind the plane through `at` square to
-/// `direction`.
+/// The squared extent test when the whole circle lies at or behind the plane.
 fn circle_behind(
     at: &Point3,
     direction: &Vector3,
@@ -826,23 +877,37 @@ fn circle_behind(
     axis: &Vector3,
     radius_sq: &Real,
     dec: &mut Decider,
-) -> Result<bool, Refusal> {
+) -> Result<Option<Real>, Refusal> {
     let height = at.minus(centre).dot(direction);
     let radial = axis.cross(direction);
     let enough = &height * &height * axis.dot(axis) - radius_sq * &radial.dot(&radial);
-    Ok(!is_positive(&(-height), dec)? && !is_positive(&(-enough), dec)?)
+    Ok(
+        (!is_positive(&(-height), dec)? && !is_positive(&(-enough.clone()), dec)?)
+            .then_some(enough),
+    )
 }
 
 pub(super) fn written_axis(
     graph: &Graph,
     parts: impl IntoIterator<Item = Id>,
+    reversed: Option<&BTreeSet<Id>>,
     item: &str,
     dec: &mut Decider,
 ) -> Result<Plane, Refusal> {
     let invalid = || refuse(item, "the written faces do not prove one cylinder");
     let mut first: Option<(Plane, Real)> = None;
+    let mut material_side = None;
     for face in parts {
-        let (_, surface, _) = written_face(graph, face).ok_or_else(invalid)?;
+        let (_, surface, same) = written_face(graph, face).ok_or_else(invalid)?;
+        if let Some(reversed) = reversed {
+            let side = same != reversed.contains(&face);
+            if *material_side.get_or_insert(side) != side {
+                return Err(refuse(
+                    item,
+                    "the written cylinder faces have mixed material sides",
+                ));
+            }
+        }
         let [_, frame, Field::Text(radius)] =
             fields(graph, surface, "CYLINDRICAL_SURFACE").ok_or_else(invalid)?
         else {
@@ -878,7 +943,7 @@ pub(super) fn written_datum_boundary(
         written_face(graph, *face)
             .is_some_and(|(_, surface, _)| fields(graph, surface, "CYLINDRICAL_SURFACE").is_some())
     }) {
-        return written_axis(graph, faces, item, dec).map(|_| ());
+        return written_axis(graph, faces, Some(reversed), item, dec).map(|_| ());
     }
     let invalid = || {
         refuse(
@@ -1179,7 +1244,7 @@ pub(super) fn check_written_projection<'a>(
                 } else {
                     None
                 };
-                if matches!(trim, Some(Side::Behind)) {
+                if matches!(trim, Some(Side::Behind { .. })) {
                     continue;
                 }
                 let clear = matches!(trim, Some(Side::Beyond(_)))
@@ -1208,6 +1273,13 @@ pub(super) fn check_written_projection<'a>(
     Ok(())
 }
 
+fn same_material_side(model: &Model, feature: &[FaceId]) -> bool {
+    let mut sides = feature.iter().map(|face| model.face(*face).sense);
+    sides
+        .next()
+        .is_some_and(|first| sides.all(|side| side == first))
+}
+
 /// Whether a datum's feature is a feature of size: one cylinder, or two
 /// opposed parallel planes.
 fn feature_of_size(
@@ -1222,10 +1294,11 @@ fn feature_of_size(
             Surface::Cylinder(_)
         )
     }) {
-        return Ok(matches!(
-            feature_shape(model, feature, item, dec),
-            Ok(Shape::Axis { .. })
-        ));
+        return Ok(same_material_side(model, feature)
+            && matches!(
+                feature_shape(model, feature, item, dec),
+                Ok(Shape::Axis { .. })
+            ));
     }
     let [a, b] = feature.as_slice() else {
         return Ok(false);
@@ -1345,7 +1418,7 @@ fn check_open_entry(
                 Surface::Cone(cone) => span.cone_trim_side(&sides, &cone.apex, dec)?,
                 _ => None,
             };
-            if matches!(trim, Some(Side::Behind)) {
+            if matches!(trim, Some(Side::Behind { .. })) {
                 continue;
             }
             let bound = surface_ball(surface);
@@ -1435,11 +1508,21 @@ fn check_position(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let mut axes = Vec::with_capacity(control.features.len());
+    let segments = control.frame.segments();
+    let material = segments.iter().any(|segment| segment.material.is_some());
     for feature in &control.features {
         match feature_shape(model, feature, item, dec) {
             Ok(Shape::Axis {
                 point, direction, ..
-            }) => axes.push((point, direction)),
+            }) => {
+                if material && !same_material_side(model, feature) {
+                    return Err(refuse(
+                        item,
+                        "a position feature's cylinder faces have mixed material sides",
+                    ));
+                }
+                axes.push((point, direction));
+            }
             Ok(Shape::Plane { .. }) | Err(_) => {
                 return Err(refuse(
                     item,
@@ -1448,7 +1531,7 @@ fn check_position(
             }
         }
     }
-    for segment in control.frame.segments() {
+    for segment in segments {
         for datum in &segment.datums {
             if datum.material.is_none() {
                 continue;

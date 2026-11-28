@@ -806,12 +806,21 @@ impl Emitter<'_> {
         datum_features: &BTreeMap<&str, &Vec<FaceId>>,
         item: &str,
     ) -> Result<(), Refusal> {
+        let segments: &[_] = match &control.frame {
+            PositionFrame::Single { segment, .. } => &[segment],
+            PositionFrame::Composite { upper, lower } => &[upper, lower],
+        };
+        let material_sides = segments
+            .iter()
+            .any(|segment| segment.material.is_some())
+            .then_some(&self.reversed);
         let mut axis = |feature: &[FaceId]| {
             check::written_axis(
                 self.graph,
                 feature
                     .iter()
                     .flat_map(|face| self.faces[face].iter().copied()),
+                material_sides,
                 item,
                 self.dec,
             )
@@ -821,10 +830,6 @@ impl Emitter<'_> {
             .iter()
             .map(|feature| axis(feature))
             .collect::<Result<Vec<_>, _>>()?;
-        let segments: &[_] = match &control.frame {
-            PositionFrame::Single { segment, .. } => &[segment],
-            PositionFrame::Composite { upper, lower } => &[upper, lower],
-        };
         for feature in segments
             .iter()
             .flat_map(|segment| &segment.datums)

@@ -249,11 +249,11 @@ Known OpenCASCADE limitations, recorded here and not asserted:
   NIST STEP File Analyzer on a hosted runner is its independent reader, under
   S-4I.
 
-Known deviation from AP242 Edition 1. These files do not claim general
-Edition 1 conformance. They break one global rule,
-`draughting_model_items_constraint`: WR1 wants each annotation occurrence among
-a draughting model's items to be a `DRAUGHTING_ANNOTATION_OCCURRENCE`, and WR2
-wants each callout there to be `DRAUGHTING_ELEMENTS`. Catallax writes plain
+Known deviations from AP242 Edition 1. These files make no claim of general
+Edition 1 conformance. In `draughting_model_items_constraint`, WR1 wants each
+annotation occurrence among a draughting model's items to be a
+`DRAUGHTING_ANNOTATION_OCCURRENCE`, and WR2 wants each callout there to be
+`DRAUGHTING_ELEMENTS`. Catallax writes plain
 `ANNOTATION_PLANE` and `DRAUGHTING_CALLOUT` items, as the recommended practices
 draw them. NIST's own Edition 1 files do the same:
 `nist_ctc_04_asme1_ap242-e1.stp` has 27 plain annotation planes and 27 plain
@@ -263,6 +263,22 @@ callouts among its draughting model items, `nist_ctc_05_asme1_ap242-e1.stp` has
 keeps a callout's view, plane and face links only in the plain form. Given the
 rule's subtypes it still reads the views and cameras, but each callout arrives
 as a detached drawing with no view, plane or face.
+
+A plain `ANNOTATION_CURVE_OCCURRENCE` also breaks `annotation_occurrence.WR1`,
+which requires `GEOMETRIC_REPRESENTATION_ITEM` in the occurrence's type set.
+NIST's Edition 1 `nist_ctc_05_asme1_ap242-e1.stp` has 22 plain
+`ANNOTATION_CURVE_OCCURRENCE` records and `nist_ctc_04_asme1_ap242-e1.stp` has
+27 plain `TESSELLATED_ANNOTATION_OCCURRENCE` records. Neither file has an
+occurrence in complex form. See the [NIST STEP test files](https://www.nist.gov/document/nist-pmi-step-files).
+
+Part and assembly exports have separate context deviations. Main already puts
+each pcurve's `DEFINITIONAL_REPRESENTATION` in a plain two-dimensional
+`GEOMETRIC_REPRESENTATION_CONTEXT`. `definitional_representation.WR1` requires a
+`PARAMETRIC_REPRESENTATION_CONTEXT`. Exports also fail
+`valid_product_and_manufacturing_information_view_contexts.WR10` and `WR11`.
+Whether main's P1 export fails WR10 and WR11 is unknown. The exported assembly
+fails these three rules before any edit, so the source-patch test pins an
+assembly fixture corrected by hand for all three rules.
 
 A part without views writes its finish callout the same way as a part with
 them. The P1 file without views is pinned as `tests/fixtures/p1-bracket-pmi.step`
@@ -275,15 +291,16 @@ finish. The annotation plane's style is a `FILL_AREA_STYLE` instead of
 before those changes still reads: a finish callout named for its finish pairs
 with it.
 
-`python3 tools/step-regressions/check_ap242_saved_views.py` evaluates the other
-AP242 Edition 1 rules with JSDAI and excludes that one global rule by name. Set
+`python3 tools/step-regressions/check_ap242_saved_views.py` evaluates the
+AP242 Edition 1 rules with JSDAI and excludes the named deviations above. Set
 `JSDAI_AP242_E1_CLASSPATH` to the JSDAI Validate runtime and the compiled AP242
 Edition 1 long-form schema from the
 [MBx-IF EXPRESS schema list](https://www.mbx-if.org/home/mbx/resources/express-schemas/).
 The check generates the P1, assembly and source-patch artifacts, then checks
-entity constraints, global rules and uniqueness rules. The waiver applies
-only to the saved-view and graphical-only fixtures. Both source-patch files
-must pass every rule. The unlinked-camera negative control must fail before
+entity constraints, global rules and uniqueness rules. The draughting model and
+occurrence exclusions apply to the saved-view and graphical-only fixtures. The
+context exclusions apply to exports. Both source-patch files must pass
+every rule. The unlinked-camera negative control must fail before
 the fixture results are accepted. The check needs that runtime and does not
 run in CI. The saved-view test asserts the named camera, map, style and name
 rules on every exported view file.

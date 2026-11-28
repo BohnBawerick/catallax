@@ -292,7 +292,9 @@ fn a_flatness_patch_stays_with_its_datum_feature() {
 
 #[test]
 fn a_tolerance_value_changes_its_own_records_only() {
-    // Pin the AP242 source so the splice test is independent of the exporter.
+    // Before any edit, the assembly exporter fails definitional_representation.WR1 and
+    // valid_product_and_manufacturing_information_view_contexts.WR10 and WR11.
+    // The splice test pins a source corrected by hand for those rules. The exporter is unchanged.
     let file = include_str!("fixtures/pmi-patch-assembly.step");
     let before = read_step_pmi(file.as_bytes()).unwrap();
     assert_eq!(before.skipped, Vec::new());

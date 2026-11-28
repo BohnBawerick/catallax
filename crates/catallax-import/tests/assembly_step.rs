@@ -756,7 +756,7 @@ fn a_leaf_datum_target_round_trips_through_assembly_discovery() {
         };
         assert_eq!(datum.letter, "A");
         assert_eq!(target.datum, "A");
-        assert_eq!(datum.feature, [target.face.clone()]);
+        assert_eq!(datum.feature, std::slice::from_ref(&target.face));
     }
 
     let placed: Vec<_> = output

@@ -1091,10 +1091,13 @@ pub(super) fn check_written_projection<'a>(
                             continue;
                         }
                         PlaneMeeting::Beyond(t, hit) => {
-                            if written_boundary(graph, *face)
-                                .ok_or_else(invalid)?
-                                .contains(&hit, dec)?
-                            {
+                            // A trim this check cannot read past the zone's
+                            // end matters only if it could come first.
+                            let Some(boundary) = written_boundary(graph, *face) else {
+                                crossings.push(Crossing::From(t));
+                                continue;
+                            };
+                            if boundary.contains(&hit, dec)? {
                                 let along = plane.normal.dot(&normal);
                                 let outward = if same != reversed.contains(face) {
                                     along
@@ -1287,14 +1290,19 @@ fn check_open_entry(
                         continue;
                     }
                     PlaneMeeting::Beyond(t, hit) => {
-                        if face_boundary(model, face, dec)?
-                            .ok_or_else(unknown)?
-                            .contains(&hit, dec)?
-                        {
-                            let (_, outward) = outward_plane(model, face).ok_or_else(unknown)?;
-                            crossings.push(Crossing::At {
-                                t,
-                                exiting: is_positive(&outward.dot(&span.direction), dec)?,
+                        // A trim or side this check cannot read past the
+                        // zone's end matters only if it could come first.
+                        let Some(boundary) = face_boundary(model, face, dec)? else {
+                            crossings.push(Crossing::From(t));
+                            continue;
+                        };
+                        if boundary.contains(&hit, dec)? {
+                            crossings.push(match outward_plane(model, face) {
+                                Some((_, outward)) => Crossing::At {
+                                    t,
+                                    exiting: is_positive(&outward.dot(&span.direction), dec)?,
+                                },
+                                None => Crossing::From(t),
                             });
                         }
                         continue;

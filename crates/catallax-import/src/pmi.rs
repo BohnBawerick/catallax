@@ -2386,15 +2386,22 @@ impl<'a> Reader<'a> {
                         continue;
                     }
                     PlaneMeeting::Beyond(t, hit) => {
-                        let boundary = self
-                            .face_boundary_in_units(&face, &Rational::one(), scale)
-                            .ok_or(unknown)?;
+                        // A trim or side this check cannot read past the
+                        // zone's end matters only if it could come first.
+                        let Some(boundary) =
+                            self.face_boundary_in_units(&face, &Rational::one(), scale)
+                        else {
+                            crossings.push(Crossing::From(t));
+                            continue;
+                        };
                         if boundary.contains(&hit, &mut dec).map_err(detail)? {
-                            let (_, axis) = self.outward_plane(&face).ok_or(
-                                "the projected crossing's planar trim orientation is unverified",
-                            )?;
-                            let exiting = dot3(&axis, normal) > Rational::zero();
-                            crossings.push(Crossing::At { t, exiting });
+                            crossings.push(match self.outward_plane(&face) {
+                                Some((_, axis)) => Crossing::At {
+                                    t,
+                                    exiting: dot3(&axis, normal) > Rational::zero(),
+                                },
+                                None => Crossing::From(t),
+                            });
                         }
                         continue;
                     }

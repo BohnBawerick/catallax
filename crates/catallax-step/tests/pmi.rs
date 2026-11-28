@@ -5593,7 +5593,7 @@ fn a_boss_blocks_projection_across_a_recess() {
             assert!(
                 read.skipped
                     .iter()
-                    .any(|skip| skip.reason.contains("trim orientation")),
+                    .any(|skip| skip.reason.contains("exterior start cannot be proved")),
                 "{:?}",
                 read.skipped
             );
@@ -6626,4 +6626,98 @@ fn projected_zone_ignores_elliptic_trim_on_an_unreachable_plane() {
     let (back, skipped) = read_back(&file, &report);
     assert!(skipped.is_empty(), "{skipped:?}");
     assert_eq!(back, pmi);
+}
+
+#[test]
+fn a_later_unreadable_trim_does_not_veto_a_free_projection() {
+    use catallax_boolean::{BoolOp, boolean};
+    use catallax_shapes::{RVector3, Rotation};
+    use catallax_topology::block;
+
+    let mut model = Model::new();
+    let mut dec = Decider::default();
+    let at = |rotation, x, y, z| Pose::from_rational(rotation, RVector3::new(q(x), q(y), q(z)));
+    // The C-shaped block: a bore through the lower plate projects 2 mm into
+    // the 10 mm gap, and its axis first enters the upper plate at z = 15.
+    let stock = block(&mut model, [q("20"), q("20"), q("20")], &Pose::identity()).unwrap();
+    let gap = block(
+        &mut model,
+        [q("20"), q("15"), q("10")],
+        &at(Rotation::identity(), "0", "0", "5"),
+    )
+    .unwrap();
+    let bore = cylinder(
+        &mut model,
+        q("2"),
+        q("5"),
+        &at(Rotation::identity(), "10", "7", "0"),
+    )
+    .unwrap();
+    // A slanted bore off the axis, in through the side of the upper plate
+    // and out through its top, leaves an elliptic trim on the top at z = 20.
+    let slanted = cylinder(
+        &mut model,
+        q("0.5"),
+        q("8"),
+        &at(
+            Rotation::from_quaternion(q("2"), q("0"), q("-1"), q("0")).unwrap(),
+            "22",
+            "3",
+            "16.5",
+        ),
+    )
+    .unwrap();
+    let mut body = stock;
+    for tool in [gap, bore, slanted] {
+        body = boolean(&mut model, body, tool, BoolOp::Subtract, &mut dec)
+            .unwrap()
+            .body;
+    }
+    let part = Bracket { model, body };
+    let floor = part
+        .planes(2, "5")
+        .into_iter()
+        .find(|face| part.model.face(*face).loops.len() == 2)
+        .unwrap();
+    let pmi = |height: &str| Pmi {
+        items: vec![item(
+            "Bore projection",
+            ItemKind::Position(PositionControl {
+                features: vec![part.round(2, "2", ["10", "7"])],
+                frame: PositionFrame::Single {
+                    segment: segment("0.05", None, Vec::new()),
+                    projected_zone: Some(ProjectedZone {
+                        height_mm: q(height),
+                        direction: v("0", "0", "1"),
+                        entry_faces: vec![floor],
+                    }),
+                },
+            }),
+        )],
+        ..Pmi::default()
+    };
+    let free = pmi("2");
+    catallax_step::pmi::check_on_model(&part.model, part.body, &free, &mut dec).unwrap();
+    let (file, report) = write(&part, &free);
+    assert!(
+        records(&file)
+            .values()
+            .any(|record| record.starts_with("ELLIPSE("))
+    );
+    let (back, skipped) = read_back(&file, &report);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(back, free);
+
+    // The upper plate still closes a zone that reaches it.
+    let error = catallax_step::pmi::check_on_model(&part.model, part.body, &pmi("12"), &mut dec)
+        .unwrap_err();
+    assert!(
+        error.detail.contains("axis meets a closed end"),
+        "{error:?}"
+    );
+    assert!(
+        try_write(&part, &pmi("12"))
+            .unwrap_err()
+            .contains("axis meets a closed end")
+    );
 }

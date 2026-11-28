@@ -5222,11 +5222,37 @@ struct EditedTolerance {
 
 impl EditedTolerance {
     fn matches_old(&self, millimetres: &Rational) -> bool {
-        (millimetres - &self.old_mm).abs() <= self.accuracy_mm
+        (&millimetres.abs() - &self.old_mm).abs() <= self.accuracy_mm
+    }
+
+    fn matches_text_number(&self, numeric: &str, suffix: &str) -> bool {
+        let Ok(value) = Rational::parse(numeric) else {
+            return false;
+        };
+        let unit: String = suffix
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_alphabetic())
+            .collect();
+        let scale = si_millimetres(&unit, true).or_else(|| match unit.to_lowercase().as_str() {
+            "mm" => si_millimetres("mm", true),
+            "cm" => si_millimetres("cm", true),
+            "m" => si_millimetres("m", true),
+            "μm" | "µm" | "um" | "micron" | "microns" => si_millimetres("µm", true),
+            "in" | "inch" | "inches" => Rational::from_ratio(254, 10),
+            "ft" | "foot" | "feet" => Rational::from_ratio(3048, 10),
+            "mil" | "mils" | "thou" => Rational::from_ratio(254, 10_000),
+            _ => None,
+        });
+        match scale {
+            Some(scale) => self.matches_old(&(&value * &scale)),
+            None => self.matches_old(&value) || self.matches_old(&(&value * &self.mm_per_unit)),
+        }
     }
 
     fn stale_text(&self, text: &str) -> bool {
         let mut at = 0;
+        let mut literal_end = 0;
         while at < text.len() {
             // A sign, a range dash or a plus-minus before a number is not
             // read: any number of the old magnitude counts as stale.
@@ -5235,6 +5261,7 @@ impl EditedTolerance {
             let whole = digits(tail);
             if whole != 0 && at > 0 && text.as_bytes()[at - 1] == b'#' {
                 at += whole;
+                literal_end = at;
                 if tail[whole..]
                     .strip_prefix(['.', ','])
                     .is_some_and(|after| after.starts_with(char::is_whitespace))
@@ -5246,12 +5273,25 @@ impl EditedTolerance {
             let separator = tail[whole..].trim_start();
             let mut end = whole;
             let mut fraction = "";
+            let mut after_comma = None;
             if let Some(after) = separator.strip_prefix(['.', ',']) {
                 let after = after.trim_start();
                 let count = digits(after);
                 if count != 0 {
                     fraction = &after[..count];
                     end = tail.len() - after.len() + count;
+                    if separator.starts_with(',')
+                        && (whole != 0
+                            || (at != literal_end
+                                && text[..at]
+                                    .trim_end()
+                                    .ends_with(|c: char| c.is_ascii_digit())))
+                    {
+                        if whole != 0 && self.matches_text_number(&tail[..whole], &tail[whole..]) {
+                            return true;
+                        }
+                        after_comma = Some(end - count);
+                    }
                 }
             }
             if whole == 0 && fraction.is_empty() {
@@ -5272,34 +5312,10 @@ impl EditedTolerance {
                 numeric.push_str(fraction);
             }
             numeric.push_str(&tail[mantissa_end..end]);
-            let unit: String = tail[end..]
-                .trim_start()
-                .chars()
-                .take_while(|c| c.is_alphabetic())
-                .collect();
-            let scale =
-                si_millimetres(&unit, true).or_else(|| match unit.to_lowercase().as_str() {
-                    "mm" => si_millimetres("mm", true),
-                    "cm" => si_millimetres("cm", true),
-                    "m" => si_millimetres("m", true),
-                    "μm" | "µm" | "um" | "micron" | "microns" => si_millimetres("µm", true),
-                    "in" | "inch" | "inches" => Rational::from_ratio(254, 10),
-                    "ft" | "foot" | "feet" => Rational::from_ratio(3048, 10),
-                    "mil" | "mils" | "thou" => Rational::from_ratio(254, 10_000),
-                    _ => None,
-                });
-            if let Ok(value) = Rational::parse(&numeric) {
-                let stale = match scale {
-                    Some(scale) => self.matches_old(&(&value * &scale)),
-                    None => {
-                        self.matches_old(&value) || self.matches_old(&(&value * &self.mm_per_unit))
-                    }
-                };
-                if stale {
-                    return true;
-                }
+            if self.matches_text_number(&numeric, &tail[end..]) {
+                return true;
             }
-            at += end;
+            at += after_comma.unwrap_or(end);
         }
         false
     }
@@ -5365,26 +5381,64 @@ impl EditedTolerance {
                     )
             })
         };
-        fn representation_relationship(entity: &Entity) -> Option<&[Param]> {
+        fn representation_layout<'a>(
+            reader: &Reader<'_>,
+            entity: &'a Entity,
+        ) -> Option<&'a [Param]> {
+            let fields = entity
+                .part("REPRESENTATION")
+                .or_else(|| (entity.parts.len() == 1).then(|| entity.parts[0].1.as_slice()))?;
+            let [Param::Str(_), Param::List(_), Param::Ref(context), ..] = fields else {
+                return None;
+            };
+            reader
+                .entity(*context)?
+                .parts
+                .iter()
+                .any(|(kind, _)| kind.ends_with("_CONTEXT"))
+                .then_some(fields)
+        }
+        fn relationship_fields<'a>(reader: &Reader<'_>, entity: &'a Entity) -> Option<&'a [Param]> {
             entity.part("REPRESENTATION_RELATIONSHIP").or_else(|| {
-                (entity.parts.len() == 1
-                    && entity.type_name().contains("REPRESENTATION_RELATIONSHIP"))
-                .then_some(entity.parts[0].1.as_slice())
+                let [(kind, fields)] = entity.parts.as_slice() else {
+                    return None;
+                };
+                let links_representations = match fields.as_slice() {
+                    [
+                        Param::Str(_),
+                        Param::Str(_) | Param::Unset,
+                        Param::Ref(a),
+                        Param::Ref(b),
+                        ..,
+                    ] => [a, b].into_iter().all(|id| {
+                        reader
+                            .entity(*id)
+                            .and_then(|entity| representation_layout(reader, entity))
+                            .is_some()
+                    }),
+                    _ => false,
+                };
+                (kind.contains("REPRESENTATION_RELATIONSHIP")
+                    || kind == "MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP"
+                    || links_representations)
+                    .then_some(fields.as_slice())
             })
         }
-        fn representation_fields(entity: &Entity) -> Option<&[Param]> {
-            entity
-                .part("REPRESENTATION")
-                .or_else(|| (entity.parts.len() == 1).then(|| entity.parts[0].1.as_slice()))
-        }
         let representation_uses_member = |entity: &Entity, member| {
-            matches!(representation_fields(entity), Some([Param::Str(_), Param::List(items), Param::Ref(context), ..])
-            if items.contains(&Param::Ref(member))
-                && reader.entity(*context).is_some_and(|entity| {
-                    entity.parts.iter().any(|(kind, _)| kind.ends_with("_CONTEXT"))
-                }))
+            matches!(representation_layout(reader, entity), Some([_, Param::List(items), ..])
+                if items.contains(&Param::Ref(member)))
         };
-        let has_stale_text = |entity: &Entity| {
+        let unchecked_content = |entity: &Entity| {
+            if Reader::graphic_callout(entity).is_some()
+                || entity.parts.iter().any(|(kind, _)| {
+                    kind.starts_with("ANNOTATION_")
+                        || kind.ends_with("_ANNOTATION_OCCURRENCE")
+                        || kind.starts_with("TEXT_LITERAL")
+                        || matches!(kind.as_str(), "GEOMETRIC_CURVE_SET" | "POLYLINE")
+                })
+            {
+                return true;
+            }
             let mut stack: Vec<_> = entity.parts.iter().flat_map(|(_, params)| params).collect();
             while let Some(param) = stack.pop() {
                 match param {
@@ -5418,10 +5472,31 @@ impl EditedTolerance {
             };
             let shared = shared_representation(entity);
             let context = shared || shared_context(entity);
+            let kind = entity.type_name();
+            let layout = representation_layout(reader, entity);
+            let representation = visit == Visit::Representation || shared || layout.is_some();
+            if representation
+                && !(entity.parts.len() == 1
+                    && matches!(
+                        kind,
+                        "REPRESENTATION"
+                            | "ADVANCED_BREP_SHAPE_REPRESENTATION"
+                            | "DEFINITIONAL_REPRESENTATION"
+                            | "DRAUGHTING_MODEL"
+                            | "EDGE_BASED_WIREFRAME_SHAPE_REPRESENTATION"
+                            | "FACETED_BREP_SHAPE_REPRESENTATION"
+                            | "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"
+                            | "SHAPE_DIMENSION_REPRESENTATION"
+                            | "SHAPE_REPRESENTATION"
+                            | "SHAPE_REPRESENTATION_WITH_PARAMETERS"
+                            | "SURFACE_TEXTURE_REPRESENTATION"
+                    ))
+            {
+                return Err(refuse(id, kind));
+            }
             if context && visit == Visit::Referenced {
                 continue;
             }
-            let kind = entity.type_name();
             let association = if entity.part("DRAUGHTING_MODEL_ITEM_ASSOCIATION").is_some() {
                 presentation.get_or_insert(id);
                 Some(id)
@@ -5436,7 +5511,7 @@ impl EditedTolerance {
                 (length_type || length_unit)
                     && reader.length(id).is_none_or(|(_, mm)| self.matches_old(&mm))
             });
-            if stale_measure || has_stale_text(entity) {
+            if stale_measure || unchecked_content(entity) {
                 return Err(if let Some(association) = association {
                     let error = refuse(association, "DRAUGHTING_MODEL_ITEM_ASSOCIATION");
                     patch_refusal(format!("{} through #{id} ({kind})", error.detail))
@@ -5456,102 +5531,105 @@ impl EditedTolerance {
                             user.part("CHARACTERIZED_ITEM_WITHIN_REPRESENTATION")
                                 .is_none()
                                 && !representation_uses_member(user, id)
-                                && (!context || representation_relationship(user).is_some())
+                                && (!context || relationship_fields(reader, user).is_some())
                         })
                         .map(|&user| (user, Visit::Dependent, association)),
                 );
             }
-            if visit == Visit::Representation {
-                let members =
-                    reference_list(representation_fields(entity).and_then(|fields| fields.get(1)))
-                        .ok_or_else(|| refuse(id, kind))?;
-                for member in members {
+            if representation && (visit == Visit::Representation || !context) {
+                let mut items = reference_list(layout.and_then(|fields| fields.get(1)))
+                    .ok_or_else(|| refuse(id, kind))?;
+                let mut nested = BTreeSet::new();
+                while let Some(item) = items.pop() {
+                    if !nested.insert(item) {
+                        continue;
+                    }
                     let record = reader
-                        .entity(member)
-                        .ok_or_else(|| refuse(member, "missing entity"))?;
-                    if has_stale_text(record) || Reader::graphic_callout(record).is_some() {
-                        return Err(refuse(member, record.type_name()));
+                        .entity(item)
+                        .ok_or_else(|| refuse(item, "missing entity"))?;
+                    if unchecked_content(record) {
+                        return Err(refuse(item, record.type_name()));
                     }
-                    if reader.length_fields(member).is_some() {
-                        pending.push((member, Visit::Dependent, association));
-                    } else if shared
-                        || entity
-                            .part("SHAPE_REPRESENTATION_WITH_PARAMETERS")
-                            .is_some()
-                    {
-                        let plain_geometry = record.parts.iter().any(|(kind, _)| {
-                            matches!(
-                                kind.as_str(),
-                                "AXIS2_PLACEMENT_2D"
-                                    | "AXIS2_PLACEMENT_3D"
-                                    | "MANIFOLD_SOLID_BREP"
-                                    | "BREP_WITH_VOIDS"
-                                    | "FACETED_BREP"
-                                    | "SHELL_BASED_SURFACE_MODEL"
-                                    | "ADVANCED_FACE"
-                                    | "FACE_SURFACE"
-                                    | "CAMERA_MODEL_D3"
-                            )
-                        });
-                        let mut references = Vec::new();
+                    if reader.length_fields(item).is_some() {
+                        pending.push((item, Visit::Dependent, association));
+                    } else if record.part("COMPOUND_REPRESENTATION_ITEM").is_some() {
                         for (_, params) in &record.parts {
-                            collect_references(params, &mut references);
+                            collect_references(params, &mut items);
                         }
-                        if !plain_geometry && !references.is_empty() {
-                            return Err(refuse(member, record.type_name()));
-                        }
+                    } else if !record.parts.iter().any(|(kind, _)| {
+                        matches!(
+                            kind.as_str(),
+                            "ADVANCED_FACE"
+                                | "AXIS2_PLACEMENT_2D"
+                                | "AXIS2_PLACEMENT_3D"
+                                | "BOOLEAN_REPRESENTATION_ITEM"
+                                | "BREP_WITH_VOIDS"
+                                | "CAMERA_MODEL_D3"
+                                | "CARTESIAN_POINT"
+                                | "DESCRIPTIVE_REPRESENTATION_ITEM"
+                                | "DIRECTION"
+                                | "FACE_SURFACE"
+                                | "FACETED_BREP"
+                                | "INTEGER_REPRESENTATION_ITEM"
+                                | "LOGICAL_REPRESENTATION_ITEM"
+                                | "MANIFOLD_SOLID_BREP"
+                                | "REAL_REPRESENTATION_ITEM"
+                                | "SHELL_BASED_SURFACE_MODEL"
+                        )
+                    }) {
+                        return Err(refuse(item, record.type_name()));
+                    } else if !shared {
+                        pending.push((item, Visit::Referenced, association));
                     }
-                    // A property can sit on the member or on an item nested in
-                    // a compound member. One scoped to this representation is
-                    // followed, and one whose scope cannot be read is refused.
-                    let mut items = vec![member];
-                    let mut nested = BTreeSet::new();
-                    while let Some(item) = items.pop() {
-                        if !nested.insert(item) {
-                            continue;
-                        }
-                        let record = reader
-                            .entity(item)
-                            .ok_or_else(|| refuse(item, "missing entity"))?;
-                        if record.part("COMPOUND_REPRESENTATION_ITEM").is_some() {
-                            for (_, params) in &record.parts {
-                                collect_references(params, &mut items);
+                    pending.extend(
+                        reader
+                            .sharing_at(item, "PROPERTY_DEFINITION", 2)
+                            .into_iter()
+                            .map(|(user, _)| (user, Visit::Dependent, association)),
+                    );
+                    for (user, fields) in
+                        reader.sharing_at(item, "CHARACTERIZED_ITEM_WITHIN_REPRESENTATION", 2)
+                    {
+                        match fields.get(3) {
+                            Some(Param::Ref(scope)) if *scope == id => {
+                                pending.push((user, Visit::Dependent, association));
                             }
-                        }
-                        pending.extend(
-                            reader
-                                .sharing_at(item, "PROPERTY_DEFINITION", 2)
-                                .into_iter()
-                                .map(|(user, _)| (user, Visit::Dependent, association)),
-                        );
-                        for (user, fields) in
-                            reader.sharing_at(item, "CHARACTERIZED_ITEM_WITHIN_REPRESENTATION", 2)
-                        {
-                            match fields.get(3) {
-                                Some(Param::Ref(scope)) if *scope == id => {
-                                    pending.push((user, Visit::Dependent, association));
-                                }
-                                Some(Param::Ref(_)) => {}
-                                _ => {
-                                    return Err(refuse(
-                                        user,
-                                        "CHARACTERIZED_ITEM_WITHIN_REPRESENTATION",
-                                    ));
-                                }
+                            Some(Param::Ref(_)) => {}
+                            _ => {
+                                return Err(refuse(
+                                    user,
+                                    "CHARACTERIZED_ITEM_WITHIN_REPRESENTATION",
+                                ));
                             }
                         }
                     }
                 }
+                continue;
             }
             if context {
                 continue;
             }
             let mut representations = Vec::new();
-            if let Some(fields) = representation_relationship(entity) {
+            if let Some(fields) = relationship_fields(reader, entity) {
+                let simple = entity.parts.len() == 1;
+                for (part, parameters) in &entity.parts {
+                    match part.as_str() {
+                        "REPRESENTATION_RELATIONSHIP" => {}
+                        "MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP" if simple => {}
+                        "SHAPE_REPRESENTATION_RELATIONSHIP" if simple || parameters.is_empty() => {}
+                        "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"
+                            if simple || matches!(parameters.as_slice(), [Param::Ref(_)]) => {}
+                        _ => return Err(refuse(id, part)),
+                    }
+                }
                 match fields {
-                    [_, _, Param::Ref(a), Param::Ref(b)] => representations.extend([*a, *b]),
+                    [_, _, Param::Ref(a), Param::Ref(b)]
+                        if !simple || kind != "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" =>
+                    {
+                        representations.extend([*a, *b]);
+                    }
                     [_, _, Param::Ref(a), Param::Ref(b), Param::Ref(_)]
-                        if kind == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" =>
+                        if simple && kind == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" =>
                     {
                         representations.extend([*a, *b]);
                     }

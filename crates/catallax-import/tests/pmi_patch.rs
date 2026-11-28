@@ -471,6 +471,13 @@ fn a_tolerance_patch_refuses_a_drawing_linked_via_a_validation_property() {
             "#900001",
             format!("#900004=REPRESENTATION_RELATIONSHIP('','',{model},#900001);\n"),
         ),
+        (
+            "#900005",
+            format!(
+                "#900004=MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP('','MAX 0.2 mm',{model},#900005);\n\
+                 #900005=DRAUGHTING_MODEL('',(#900002),{context});\n"
+            ),
+        ),
     ] {
         let property = format!(
             "#900000=PROPERTY_DEFINITION('pmi validation property','',{aspect});\n\
@@ -500,6 +507,81 @@ fn a_tolerance_patch_refuses_a_drawing_linked_via_a_validation_property() {
             refusal.detail.contains("may still depend on the old value"),
             "{refusal:?}"
         );
+        if representation == "#900005" {
+            assert!(
+                refusal
+                    .detail
+                    .contains("#900004 (MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP)"),
+                "{refusal:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tolerance_patch_refuses_nested_callouts_and_direct_curve_occurrences() {
+    let file = source();
+    let read = read_step_pmi(file.as_bytes()).unwrap();
+    let root = &read.sources["Base position"];
+    let record = |id: &str| {
+        file.lines()
+            .find(|line| line.starts_with(&format!("{id}=")))
+            .unwrap()
+    };
+    let last = |line: &str| {
+        line.rsplit(',')
+            .next()
+            .unwrap()
+            .trim_end_matches(");")
+            .to_owned()
+    };
+    let aspect = last(record(root));
+    let association = file
+        .lines()
+        .find(|line| {
+            line.contains("=DRAUGHTING_MODEL_ITEM_ASSOCIATION(")
+                && line.contains(&format!(",{root},"))
+        })
+        .unwrap();
+    let callout = last(association);
+    let occurrence = last(record(&callout)).trim_matches(['(', ')']).to_owned();
+    let model = association.rsplit(',').nth(1).unwrap();
+    let context = last(record(model));
+    let detached = file.replacen(&format!("{association}\n"), "", 1);
+    let edit = PmiEdit::ToleranceValue {
+        source: root.clone(),
+        value: q("0.1"),
+    };
+    patch_step_pmi(detached.as_bytes(), Some(&edit)).unwrap();
+    for (member, compound, dependent) in [
+        (
+            "#900004",
+            format!(
+                "#900004=COMPOUND_REPRESENTATION_ITEM('',LIST_REPRESENTATION_ITEM((#900005)));\n\
+                 #900005=COMPOUND_REPRESENTATION_ITEM('',LIST_REPRESENTATION_ITEM(({callout})));\n"
+            ),
+            format!("{callout} (DRAUGHTING_CALLOUT)"),
+        ),
+        (
+            occurrence.as_str(),
+            String::new(),
+            format!("{occurrence} (ANNOTATION_CURVE_OCCURRENCE)"),
+        ),
+    ] {
+        let linked = detached.replacen(
+            "ENDSEC;\nEND-ISO",
+            &format!(
+                "#900000=PROPERTY_DEFINITION('pmi validation property','',{aspect});\n\
+                 #900001=REPRESENTATION('',({member}),{context});\n\
+                 #900002=PROPERTY_DEFINITION_REPRESENTATION(#900000,#900001);\n\
+                 {compound}ENDSEC;\nEND-ISO"
+            ),
+            1,
+        );
+        let Err(refusal) = patch_step_pmi(linked.as_bytes(), Some(&edit)) else {
+            panic!("patched a tolerance whose drawing retains {dependent}");
+        };
+        assert!(refusal.detail.contains(&dependent), "{refusal:?}");
     }
 }
 
@@ -553,6 +635,47 @@ fn tolerance_patch_scans_after_literal_entity_ids() {
             "{refusal:?}"
         );
     }
+}
+
+#[test]
+fn tolerance_patch_checks_decimal_and_separator_readings_of_a_comma() {
+    let file = source();
+    let before = read_step_pmi(file.as_bytes()).unwrap();
+    let edit = PmiEdit::ToleranceValue {
+        source: before.sources["Base flatness"].clone(),
+        value: q("0.02"),
+    };
+    let with = |description| {
+        file.replacen(
+            "FLATNESS_TOLERANCE('Base flatness','',",
+            &format!("FLATNESS_TOLERANCE('Base flatness','{description}',"),
+            1,
+        )
+    };
+    for description in [
+        "At station 100, 50 µm maximum flatness.",
+        "At station 100,50 µm maximum flatness.",
+        "At station 100, 5e1 µm maximum flatness.",
+        "At station 100, 0.05 mm maximum flatness.",
+        "At station 100.0,50 µm maximum flatness.",
+        "Maximum flatness 0 , 05 mm.",
+    ] {
+        let Err(refusal) = patch_step_pmi(with(description).as_bytes(), Some(&edit)) else {
+            panic!("patched a tolerance whose description still states {description}");
+        };
+        assert!(
+            refusal.detail.contains(&format!(
+                "{} (FLATNESS_TOLERANCE)",
+                before.sources["Base flatness"]
+            )),
+            "{description}: {refusal:?}"
+        );
+    }
+    patch_step_pmi(
+        with("At station 100, 40 µm maximum flatness.").as_bytes(),
+        Some(&edit),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -795,13 +918,21 @@ fn tolerance_patch_checks_attached_length_measures_in_their_units() {
         1,
     );
     let file = file.replacen(context_record, &precise_context, 1);
-    for (value, measure_unit) in [("0.05", unit), ("0.00005", "#900004"), ("0.050001", unit)] {
+    for (value, measure_unit, measure_type) in [
+        ("0.05", unit, "POSITIVE_LENGTH_MEASURE"),
+        ("0.00005", "#900004", "POSITIVE_LENGTH_MEASURE"),
+        ("0.050001", unit, "POSITIVE_LENGTH_MEASURE"),
+        ("-0.05", unit, "LENGTH_MEASURE"),
+        ("-0.00005", "#900004", "LENGTH_MEASURE"),
+    ] {
         let changes = format!(
-            "#900000=PROPERTY_DEFINITION('pmi validation property','',{aspect});\n             #900001=REPRESENTATION('',(#900002),{context});\n             #900002=MEASURE_REPRESENTATION_ITEM('limit',POSITIVE_LENGTH_MEASURE({value}),{measure_unit});\n             #900003=PROPERTY_DEFINITION_REPRESENTATION(#900000,#900001);\n             #900004=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n\
+            "#900000=PROPERTY_DEFINITION('pmi validation property','',{aspect});\n             #900001=REPRESENTATION('',(#900002),{context});\n             #900002=MEASURE_REPRESENTATION_ITEM('limit',{measure_type}({value}),{measure_unit});\n             #900003=PROPERTY_DEFINITION_REPRESENTATION(#900000,#900001);\n             #900004=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n\
              #900005=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.00001),{unit},'distance_accuracy_value','');\n"
         );
         let changed = file.replacen("ENDSEC;\nEND-ISO", &format!("{changes}ENDSEC;\nEND-ISO"), 1);
-        let refusal = patch_step_pmi(changed.as_bytes(), Some(&edit)).unwrap_err();
+        let Err(refusal) = patch_step_pmi(changed.as_bytes(), Some(&edit)) else {
+            panic!("patched a tolerance while its validation measure retains {value}");
+        };
         assert!(
             refusal
                 .detail
@@ -809,10 +940,59 @@ fn tolerance_patch_checks_attached_length_measures_in_their_units() {
             "{refusal:?}"
         );
         let independent = changed.replace(
-            &format!("POSITIVE_LENGTH_MEASURE({value}),{measure_unit}"),
-            &format!("POSITIVE_LENGTH_MEASURE(0.02),{measure_unit}"),
+            &format!("{measure_type}({value}),{measure_unit}"),
+            &format!("{measure_type}(0.02),{measure_unit}"),
         );
         patch_step_pmi(independent.as_bytes(), Some(&edit)).unwrap();
+    }
+}
+
+#[test]
+fn tolerance_patch_refuses_unknown_representation_and_relationship_subtypes() {
+    let file = source();
+    let before = read_step_pmi(file.as_bytes()).unwrap();
+    let root = &before.sources["Base flatness"];
+    let aspect = file
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{root}=FLATNESS_TOLERANCE(")))
+        .unwrap()
+        .rsplit(',')
+        .next()
+        .unwrap()
+        .trim_end_matches(");");
+    let shape = file
+        .lines()
+        .find(|line| line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION("))
+        .unwrap();
+    let (shape_id, _) = shape.split_once('=').unwrap();
+    let context = shape.rsplit(',').next().unwrap().trim_end_matches(");");
+    let edit = PmiEdit::ToleranceValue {
+        source: root.clone(),
+        value: q("0.02"),
+    };
+    for (representation, expected) in [
+        (
+            shape_id,
+            "#900004 (CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP)",
+        ),
+        ("#900001", "#900001 (CONSTRUCTIVE_GEOMETRY_REPRESENTATION)"),
+    ] {
+        let input = file.replacen(
+            "ENDSEC;\nEND-ISO",
+            &format!(
+                "#900000=PROPERTY_DEFINITION('pmi validation property','',{aspect});\n\
+                 #900001=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#900002),{context});\n\
+                 #900002=CARTESIAN_POINT('',(1.,2.,3.));\n\
+                 #900003=PROPERTY_DEFINITION_REPRESENTATION(#900000,{representation});\n\
+                 #900004=CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP('','',{shape_id},#900001);\n\
+                 ENDSEC;\nEND-ISO"
+            ),
+            1,
+        );
+        let Err(refusal) = patch_step_pmi(input.as_bytes(), Some(&edit)) else {
+            panic!("patched a tolerance linked to unsupported {expected}");
+        };
+        assert!(refusal.detail.contains(expected), "{refusal:?}");
     }
 }
 

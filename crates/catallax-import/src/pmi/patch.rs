@@ -2,8 +2,8 @@
 //! it was written.
 //!
 //! [`Records`] splits the data section of a Part 21 file into its records
-//! by their exact bytes. A [`Patch`] replaces owned tolerance magnitudes
-//! under fresh numbers above the file's highest. Everything else,
+//! by their exact bytes. A [`Splice`] replaces one owned tolerance magnitude
+//! under a fresh number above the file's highest. Everything else,
 //! including the header, comments, spacing and line ends, is copied byte for
 //! byte.
 
@@ -237,83 +237,43 @@ impl<'a> Records<'a> {
         &self.records
     }
 
-    fn replace_reference(&self, id: u64, old: u64, new: u64) -> Result<String, Refusal> {
-        let record = self
-            .get(id)
-            .ok_or_else(|| refuse(format!("record #{id} is missing")))?;
-        let mut matches = record
-            .reference_spans
-            .iter()
-            .filter(|(target, _)| *target == old);
-        let (Some((_, span)), None) = (matches.next(), matches.next()) else {
-            return Err(refuse(format!(
-                "record #{id} does not refer to #{old} exactly once"
-            )));
-        };
-        Ok(format!(
-            "{}#{new}{}",
-            &self.text[record.body.start..span.start],
-            &self.text[span.end..record.body.end],
-        ))
-    }
-}
-
-/// Owned magnitude replacements for one file.
-pub(super) struct Patch<'a> {
-    records: &'a Records<'a>,
-    removed: BTreeSet<u64>,
-    rewritten: BTreeMap<u64, String>,
-    added: Vec<(u64, String)>,
-    highest: u64,
-}
-
-impl<'a> Patch<'a> {
-    /// An empty patch of `records`; new records are numbered above its highest.
-    pub(super) fn new(records: &'a Records<'a>) -> Self {
-        let highest = records
-            .records
-            .iter()
-            .flat_map(|record| std::iter::once(record.id).chain(record.refs.iter().copied()))
-            .max()
-            .unwrap_or(0);
-        Self {
-            records,
-            removed: BTreeSet::new(),
-            rewritten: BTreeMap::new(),
-            added: Vec::new(),
-            highest,
-        }
-    }
-
-    /// Replaces a validated tolerance's unshared length measure. The new
-    /// value is in the source measure's unit.
+    /// One checked replacement of a validated tolerance's unshared length
+    /// measure: the owner refers to a new measure under a fresh number above
+    /// the file's highest. The new value is in the source measure's unit.
     pub(super) fn replace_owned_magnitude(
-        &mut self,
+        &self,
         owner: u64,
         magnitude: u64,
         kind: &str,
         value: &Rational,
         unit: u64,
-    ) -> Result<(), Refusal> {
-        let record = self
-            .records
-            .get(magnitude)
-            .ok_or_else(|| refuse(format!("magnitude #{magnitude} is missing")))?;
-        let bytes = self.records.text.as_bytes();
+    ) -> Result<Splice, Refusal> {
+        let (Some(holder), Some(record)) = (self.get(owner), self.get(magnitude)) else {
+            return Err(refuse(format!(
+                "#{owner} or its magnitude #{magnitude} is missing"
+            )));
+        };
+        let bytes = self.text.as_bytes();
         let start = layout(bytes, record.body.start);
         let plain_length = bytes[start..record.body.end]
             .strip_prefix(b"LENGTH_MEASURE_WITH_UNIT")
             .is_some_and(|tail| {
                 bytes.get(layout(bytes, record.body.end - tail.len())) == Some(&b'(')
             });
-        if !plain_length
-            || self.records.users(magnitude) != [owner]
-            || self.rewritten.contains_key(&owner)
-        {
+        let mut uses = holder
+            .reference_spans
+            .iter()
+            .filter(|(target, _)| *target == magnitude);
+        let (true, true, Some((_, reference)), None) = (
+            plain_length,
+            self.users(magnitude) == [owner],
+            uses.next(),
+            uses.next(),
+        ) else {
             return Err(refuse(format!(
-                "#{magnitude} is not an unedited length magnitude owned by #{owner}"
+                "#{magnitude} is not a length magnitude owned once by #{owner}"
             )));
-        }
+        };
         if !matches!(
             kind,
             "LENGTH_MEASURE" | "POSITIVE_LENGTH_MEASURE" | "NON_NEGATIVE_LENGTH_MEASURE"
@@ -328,53 +288,60 @@ impl<'a> Patch<'a> {
             value.push('.');
         }
         let fresh = self
-            .highest
-            .checked_add(1)
-            .ok_or_else(|| refuse("no fresh record number is available"))?;
-        let rewritten = self.records.replace_reference(owner, magnitude, fresh)?;
-        self.rewritten.insert(owner, rewritten);
-        self.removed.insert(magnitude);
-        self.added.push((
-            fresh,
-            format!("LENGTH_MEASURE_WITH_UNIT({kind}({value}),#{unit})"),
-        ));
-        self.highest = fresh;
-        Ok(())
-    }
-
-    /// The records this patch removes or rewrites.
-    pub(super) fn touched(&self) -> BTreeSet<u64> {
-        self.removed
+            .records
             .iter()
-            .chain(self.rewritten.keys())
-            .copied()
-            .collect()
+            .flat_map(|record| std::iter::once(record.id).chain(record.refs.iter().copied()))
+            .max()
+            .and_then(|highest| highest.checked_add(1))
+            .ok_or_else(|| refuse("no fresh record number is available"))?;
+        Ok(Splice {
+            ids: [owner, magnitude],
+            removed: record.span.clone(),
+            reference: reference.clone(),
+            fresh,
+            measure: format!("LENGTH_MEASURE_WITH_UNIT({kind}({value}),#{unit})"),
+        })
     }
 
-    /// The file with the patch applied. Every byte outside the removed and
-    /// rewritten records is copied; new records go just before the data
-    /// section's `ENDSEC;`.
-    pub(super) fn apply(&self) -> Vec<u8> {
-        let records = self.records;
-        let text = records.text;
-        let mut out = String::with_capacity(text.len());
+    /// The file with `splice` applied. Every byte outside the old measure's
+    /// record and the owner's reference to it is copied; the new measure goes
+    /// just before the data section's `ENDSEC;`.
+    pub(super) fn apply(&self, splice: &Splice) -> Vec<u8> {
+        let text = self.text;
+        let fresh = format!("#{}", splice.fresh);
+        let mut cuts = [(&splice.removed, ""), (&splice.reference, fresh.as_str())];
+        cuts.sort_by_key(|(range, _)| range.start);
+        let mut out = String::with_capacity(text.len() + splice.measure.len() + 32);
         let mut at = 0;
-        for record in &records.records {
-            if self.removed.contains(&record.id) {
-                out.push_str(&text[at..record.span.start]);
-                at = record.span.end;
-            } else if let Some(body) = self.rewritten.get(&record.id) {
-                out.push_str(&text[at..record.body.start]);
-                out.push_str(body);
-                at = record.body.end;
-            }
+        for (range, replacement) in cuts {
+            out.push_str(&text[at..range.start]);
+            out.push_str(replacement);
+            at = range.end;
         }
-        out.push_str(&text[at..records.end]);
-        for (id, body) in &self.added {
-            out.push_str(&format!("#{id}={body};{}", records.newline));
-        }
-        out.push_str(&text[records.end..]);
+        out.push_str(&text[at..self.end]);
+        out.push_str(&format!("{fresh}={};{}", splice.measure, self.newline));
+        out.push_str(&text[self.end..]);
         out.into_bytes()
+    }
+}
+
+/// One owned magnitude replacement, from
+/// [`Records::replace_owned_magnitude`].
+pub(super) struct Splice {
+    /// The owner and the measure it used.
+    ids: [u64; 2],
+    /// The old measure's record.
+    removed: Range<usize>,
+    /// The owner's reference to the old measure.
+    reference: Range<usize>,
+    fresh: u64,
+    measure: String,
+}
+
+impl Splice {
+    /// Whether the splice removes or rewrites record `id`.
+    pub(super) fn touches(&self, id: u64) -> bool {
+        self.ids.contains(&id)
     }
 }
 
@@ -392,41 +359,69 @@ mod tests {
         assert_eq!(records.get(3).unwrap().refs, [1, 2]);
         assert_eq!(records.users(2), [1, 3]);
         assert_eq!(records.text(1), Some("#1=A('a;b',#2);\r\n"));
-        assert_eq!(Patch::new(&records).apply(), FILE.as_bytes());
     }
 
     #[test]
-    fn a_patch_changes_only_its_records() {
+    fn a_splice_changes_only_its_records() {
+        let two = Rational::from_i64(2);
         let file = FILE.replace(
             "#2=(B(#3)C());",
             "#2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#1);",
         );
+        // #3 shares the measure.
         let records = Records::parse(file.as_bytes()).unwrap();
-        let mut patch = Patch::new(&records);
         assert!(
-            patch
-                .replace_owned_magnitude(1, 2, "LENGTH_MEASURE", &Rational::from_i64(2), 1)
+            records
+                .replace_owned_magnitude(1, 2, "LENGTH_MEASURE", &two, 1)
                 .is_err()
         );
-        assert_eq!(patch.apply(), file.as_bytes());
         let file = file.replace("#3=D('it''s',#1,#2);", "#3=D('it''s',#1);");
         let records = Records::parse(file.as_bytes()).unwrap();
-        let mut patch = Patch::new(&records);
-        patch
-            .replace_owned_magnitude(1, 2, "LENGTH_MEASURE", &Rational::from_i64(2), 1)
+        let splice = records
+            .replace_owned_magnitude(1, 2, "LENGTH_MEASURE", &two, 1)
             .unwrap();
-        let out = String::from_utf8(patch.apply()).unwrap();
-        assert_eq!(
-            out,
-            file.replace(
+        assert!(splice.touches(1) && splice.touches(2) && !splice.touches(3));
+        let expected = file
+            .replace(
                 "#2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#1);\r\n",
-                ""
+                "",
             )
             .replace("#1=A('a;b',#2);", "#1=A('a;b',#4);")
             .replace(
                 "ENDSEC;\r\nEND",
-                "#4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.),#1);\r\nENDSEC;\r\nEND"
-            )
+                "#4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.),#1);\r\nENDSEC;\r\nEND",
+            );
+        assert_eq!(String::from_utf8(records.apply(&splice)).unwrap(), expected);
+        // The same splice when the measure is written ahead of its owner.
+        let swapped = file.replace(
+            "#1=A('a;b',#2);\r\n/* #7=GHOST(); */\r\n#2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#1);\r\n",
+            "#2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#1);\r\n/* #7=GHOST(); */\r\n#1=A('a;b',#2);\r\n",
+        );
+        assert_ne!(swapped, file);
+        let records = Records::parse(swapped.as_bytes()).unwrap();
+        let splice = records
+            .replace_owned_magnitude(1, 2, "LENGTH_MEASURE", &two, 1)
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(records.apply(&splice)).unwrap(),
+            swapped
+                .replace(
+                    "#2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#1);\r\n",
+                    ""
+                )
+                .replace("#1=A('a;b',#2);", "#1=A('a;b',#4);")
+                .replace(
+                    "ENDSEC;\r\nEND",
+                    "#4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.),#1);\r\nENDSEC;\r\nEND",
+                )
+        );
+        // An owner that names the measure twice is refused.
+        let twice = file.replace("#1=A('a;b',#2);", "#1=A('a;b',#2,#2);");
+        let records = Records::parse(twice.as_bytes()).unwrap();
+        assert!(
+            records
+                .replace_owned_magnitude(1, 2, "LENGTH_MEASURE", &two, 1)
+                .is_err()
         );
         assert!(Records::parse(b"DATA;\n#1=A(;\n").is_err());
     }

@@ -5170,6 +5170,9 @@ impl EditedTolerance {
         let mut pending: Vec<_> = attached.into_iter().map(|id| (id, None)).collect();
         let mut seen = BTreeSet::new();
         let mut presentation = None;
+        // The representations of the attached properties and dimensions, and
+        // those tied to them.
+        let mut representations = BTreeSet::new();
         while let Some((id, association)) = pending.pop() {
             if !seen.insert(id) {
                 continue;
@@ -5248,11 +5251,52 @@ impl EditedTolerance {
                 ("SURFACE_TEXTURE_REPRESENTATION", 1),
             ] {
                 if let Some(params) = entity.part(carrier) {
-                    pending.extend(
-                        references(params.get(position))
-                            .into_iter()
-                            .map(|id| (id, association)),
-                    );
+                    for target in references(params.get(position)) {
+                        if matches!(
+                            carrier,
+                            "PROPERTY_DEFINITION_REPRESENTATION"
+                                | "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION"
+                        ) && representations.insert(target)
+                        {
+                            seen.remove(&target);
+                        }
+                        pending.push((target, association));
+                    }
+                }
+            }
+            if representations.contains(&id) {
+                // Every representation lists its items second. A relationship
+                // can tie it to another that restates the value: follow it
+                // both ways and refuse one that cannot be read.
+                let fields = entity
+                    .part("REPRESENTATION")
+                    .unwrap_or(entity.parts[0].1.as_slice());
+                pending.extend(
+                    references(fields.get(1))
+                        .into_iter()
+                        .map(|id| (id, association)),
+                );
+                for &user in reader.sharing.get(&id).into_iter().flatten() {
+                    let relationship = &reader.g[&user];
+                    let fields = relationship
+                        .part("REPRESENTATION_RELATIONSHIP")
+                        .or_else(|| {
+                            (relationship.parts.len() == 1
+                                && relationship.type_name().ends_with("RELATIONSHIP"))
+                            .then(|| relationship.parts[0].1.as_slice())
+                        });
+                    let ends = match fields {
+                        None => continue,
+                        Some([_, _, Param::Ref(a), Param::Ref(b)]) => [*a, *b],
+                        Some(_) => return Err(refuse(user, relationship.type_name())),
+                    };
+                    pending.push((user, association));
+                    for end in ends {
+                        if representations.insert(end) {
+                            seen.remove(&end);
+                        }
+                        pending.push((end, association));
+                    }
                 }
             }
         }
@@ -5279,7 +5323,7 @@ impl EditedTolerance {
 /// refuses when a dependent record could retain the old meaning or when the
 /// edited file fails read-back.
 pub fn patch_step_pmi(bytes: &[u8], edit: Option<&PmiEdit>) -> Result<Vec<u8>, Refusal> {
-    use patch::{Patch, Records};
+    use patch::Records;
     let Some(PmiEdit::ToleranceValue { source, value }) = edit else {
         return Ok(bytes.to_vec());
     };
@@ -5316,7 +5360,6 @@ pub fn patch_step_pmi(bytes: &[u8], edit: Option<&PmiEdit>) -> Result<Vec<u8>, R
             Some((product, owner)),
         )
     };
-    let mut patch = Patch::new(&records);
     let mut expected = scoped(&reader);
     let (item, _) = expected
         .sources
@@ -5380,7 +5423,7 @@ pub fn patch_step_pmi(bytes: &[u8], edit: Option<&PmiEdit>) -> Result<Vec<u8>, R
         .ok_or_else(|| patch_refusal(format!("{item}: its value #{magnitude} is not a length")))?;
     let scale = unit_millimetres(&graph, *unit, 0)
         .map_err(|_| patch_refusal(format!("{item}: its value's unit is not known")))?;
-    patch
+    let splice = records
         .replace_owned_magnitude(root, magnitude, kind, &(value / &scale), *unit)
         .map_err(|error| patch_refusal(format!("{item}: {}", error.detail)))?;
     let dependencies = EditedTolerance {
@@ -5393,7 +5436,7 @@ pub fn patch_step_pmi(bytes: &[u8], edit: Option<&PmiEdit>) -> Result<Vec<u8>, R
         mm_per_unit: scale,
     };
     tolerance.value = value.clone();
-    let out = patch.apply();
+    let out = records.apply(&splice);
     let changed_graph = parse(&out).map_err(|refusal| patch_refusal(format!("{refusal:?}")))?;
     let changed_reader = Reader::new(&changed_graph);
     dependencies.check_dependencies(&changed_reader)?;
@@ -5409,9 +5452,8 @@ pub fn patch_step_pmi(bytes: &[u8], edit: Option<&PmiEdit>) -> Result<Vec<u8>, R
         ));
     }
     let patched = Records::parse(&out)?;
-    let touched = patch.touched();
     for record in records.all() {
-        if !touched.contains(&record.id) && patched.text(record.id) != records.text(record.id) {
+        if !splice.touches(record.id) && patched.text(record.id) != records.text(record.id) {
             return Err(patch_refusal(format!(
                 "#{}: an untouched record changed",
                 record.id

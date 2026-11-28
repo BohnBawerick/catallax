@@ -601,6 +601,104 @@ fn tolerance_patch_checks_attached_length_measures_in_their_units() {
 }
 
 #[test]
+fn tolerance_patch_follows_related_representations() {
+    let file = source();
+    let original = read_step_pmi(file.as_bytes()).unwrap();
+    let source = &original.sources["Base flatness"];
+    let record = |id: &str| {
+        file.lines()
+            .find(|line| line.starts_with(&format!("{id}=")))
+            .unwrap()
+    };
+    let last = |line: &str| {
+        line.rsplit(',')
+            .next()
+            .unwrap()
+            .trim_end_matches(");")
+            .to_owned()
+    };
+    let tolerance = record(source);
+    let aspect = last(tolerance);
+    let unit = last(record(tolerance.split(',').nth(2).unwrap()));
+    let context = last(
+        file.lines()
+            .find(|line| line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION("))
+            .unwrap(),
+    );
+    let edit = PmiEdit::ToleranceValue {
+        source: source.clone(),
+        value: q("0.02"),
+    };
+    // A validation property on the controlled face. Its own representation
+    // holds no old value and is tied to a second representation.
+    let with = |relationship: &str, item: &str| {
+        let added = format!(
+            "#900000=PROPERTY_DEFINITION('pmi validation property','',{aspect});\n\
+             #900001=REPRESENTATION('',(#900002),{context});\n\
+             #900002=MEASURE_REPRESENTATION_ITEM('limit',POSITIVE_LENGTH_MEASURE(0.02),{unit});\n\
+             #900003=PROPERTY_DEFINITION_REPRESENTATION(#900000,#900001);\n\
+             #900004=REPRESENTATION('',(#900005),{context});\n\
+             #900005={item};\n\
+             #900006={relationship};\n"
+        );
+        file.replacen("ENDSEC;\nEND-ISO", &format!("{added}ENDSEC;\nEND-ISO"), 1)
+    };
+    let note = "DESCRIPTIVE_REPRESENTATION_ITEM('note','checked')";
+    let stale_measure =
+        format!("MEASURE_REPRESENTATION_ITEM('limit',POSITIVE_LENGTH_MEASURE(0.05),{unit})");
+    let independent = with(
+        "REPRESENTATION_RELATIONSHIP('','reviewed',#900001,#900004)",
+        note,
+    );
+    let patched = patch_step_pmi(independent.as_bytes(), Some(&edit)).unwrap();
+    assert!(
+        String::from_utf8(patched)
+            .unwrap()
+            .contains("#900006=REPRESENTATION_RELATIONSHIP('','reviewed',#900001,#900004);")
+    );
+    for (relationship, item, dependent) in [
+        (
+            "REPRESENTATION_RELATIONSHIP('','MAX 0.05 mm',#900001,#900004)",
+            note,
+            "#900006 (REPRESENTATION_RELATIONSHIP)",
+        ),
+        (
+            "REPRESENTATION_RELATIONSHIP('','MAX 0.05 mm',#900004,#900001)",
+            note,
+            "#900006 (REPRESENTATION_RELATIONSHIP)",
+        ),
+        (
+            "(REPRESENTATION_RELATIONSHIP('MAX 0.05 mm','',#900001,#900004)SHAPE_REPRESENTATION_RELATIONSHIP())",
+            note,
+            "#900006 (REPRESENTATION_RELATIONSHIP)",
+        ),
+        (
+            "REPRESENTATION_RELATIONSHIP('','',#900001,#900004)",
+            stale_measure.as_str(),
+            "#900005 (MEASURE_REPRESENTATION_ITEM)",
+        ),
+        (
+            "REPRESENTATION_RELATIONSHIP('','',#900004,#900001)",
+            "DESCRIPTIVE_REPRESENTATION_ITEM('note','MAX 0.05 mm')",
+            "#900005 (DESCRIPTIVE_REPRESENTATION_ITEM)",
+        ),
+        // A relationship whose other end cannot be read.
+        (
+            "REPRESENTATION_RELATIONSHIP('','',#900001,$)",
+            note,
+            "#900006 (REPRESENTATION_RELATIONSHIP)",
+        ),
+    ] {
+        let changed = with(relationship, item);
+        let refusal = patch_step_pmi(changed.as_bytes(), Some(&edit)).unwrap_err();
+        assert!(
+            refusal.detail.contains(dependent),
+            "{relationship}: {refusal:?}"
+        );
+    }
+}
+
+#[test]
 fn tolerance_patch_refuses_zone_properties() {
     let file = source();
     let before = read_step_pmi(file.as_bytes()).unwrap();

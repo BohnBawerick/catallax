@@ -299,33 +299,121 @@ The movement is proven for the whole file. A changed length moves a face by at m
 
 ## Manufacturing information
 
-`read_step_pmi(bytes)` reads a file's AP242 semantic PMI into a
-`catallax_step::pmi::Pmi<String>`. Faces are named by the entity of their
-`ADVANCED_FACE`, such as `#17`: the face keys an import of the same bytes
-reports. It reads what [piece 7 writes](07-step-export.md#manufacturing-information)
-and the common forms of the CAx-IF recommended practices, in any length unit.
+`read_step_pmi(bytes)` returns a `StepPmi`. Its `pmi` field holds the items,
+part notes and saved views. Faces use the same `ADVANCED_FACE` entity keys as
+geometry import of the same bytes, such as `#17`. The reader converts recognised
+length units exactly. The supported encodings are listed in the
+[STEP writer contract](07-step-export.md#manufacturing-information).
 
-A dimension's nominal is the value the file states, in millimetres. The reader
-does not compare it with the geometry; the caller measures the imported body
-with `catallax_step::pmi::nominals` and decides.
+A multi-part file gets one combined report. The reader validates PMI within
+each owning part, then assigns unique item names across the report before
+resolving saved-view membership.
+
+A dimension's nominal is the value the file states, in millimetres or degrees.
+To compare it with geometry, measure the imported body with
+`catallax_step::pmi::nominals`.
 
 A dimension with the `theoretical` note reads as basic (`Limits::Basic`). A
 diameter on a feature that carries the attribute `hole depth` with the value
 `through` reads with `Size::through` set.
 
-Nothing is guessed. An item the reader cannot represent in full is left out
-and listed in `StepPmi::skipped` with its entity, type and reason: an angular
-dimension, a dimension along a path, a reference dimension or one with
-another modifier or note, a datum target or
-common datum, a tolerance with a modifier other than a material condition, a
-datum reference with a modifier, an item on geometry other than faces. A
-tolerance is skipped if no accepted datum defines the letter it refers to.
+`StepPmi::skipped` gives the entity, type and reason for each unsupported or
+malformed item the reader detects. Examples include an angular size, a
+dimension along a path, a reference dimension, a common datum, or a control
+with an unsupported modifier or a non-face attachment. The reader also skips
+semantic text with an unknown variable name or an attachment to the whole part
+or a PMI item. A datum needs a `DATUM_FEATURE` naming its faces. If a defining
+target is invalid, the reader skips that datum and controls that depend on it.
+A composite requires an unambiguous ASME Y14.5-2018 declaration on its part.
+If the frame is refused, its lower segment is skipped with the upper.
 A datum skipped because its faces already carry a datum does not reserve
 its letter. A later datum on a different feature can define that letter.
-The only refusal is a file that is not readable Part 21 text.
+The standalone reader refuses only unreadable Part 21 input.
 
-`cargo run -p catallax-import --example step_pmi -- part.step` prints what a
-file reads as and every item left out.
+`Pmi::views` contains one view per supported `CAMERA_MODEL_D3` in a draughting
+model. Each view lists its camera and the resolved items its callouts present.
+Membership lists each item once, even when multiple associations resolve to it.
+Associations can name the callout or one of its occurrences. A callout can
+present several items, including a datum through its datum feature and a
+composite through either segment. `StepPmi::graphics` keeps callouts with no
+semantic match or with unread semantic associations. These records include
+polylines and annotation planes in part millimetres, any resolved face
+attachments, recorded equivalent Unicode text and view names. A geometry-only
+association attaches a callout to its faces without adding a semantic item.
+Membership uses each view's own plane and length units. If a view supplies
+local planes for a callout and none can be read, the view omits the callout
+even when the model lists it directly. Other views can still show it.
+
+The reader supports plain `DRAUGHTING_MODEL` and `DRAUGHTING_CALLOUT` records,
+with plain `ANNOTATION_CURVE_OCCURRENCE` records pointing to a
+`GEOMETRIC_CURVE_SET` of polylines. An `ANNOTATION_PLANE` uses a `PLANE`
+carrier. A view can omit its geometry map or list one identity map of an
+`ADVANCED_BREP_SHAPE_REPRESENTATION` with matching length units. The reader
+diagnoses unsupported carriers, clipped cameras, and off-centre or rotated
+windows.
+
+The first accepted camera with a given name keeps it. A blank camera name
+uses the draughting model's name, then `View #n` with the camera's entity
+number if the model name is also blank. Repeats take the lowest free suffix
+` (n)` starting at 2. Authored camera names take precedence over fallback
+names and suffixes.
+
+PMI text and assembly product and occurrence names support Part 21's
+`\PA\` through `\PI\` code-page directives for ISO 8859-1 through 8859-9.
+
+A face usage must name its own aspect, through a representation of the
+aspect's part, and faces that representation holds; members of a pattern
+belong to the same part. Datum carriers follow the AP242 rules: a `DATUM`
+has an empty name and is not product definitional, a `DATUM_FEATURE`, a
+placed target and its face feature are, and a datum reference compartment
+has an empty name, no description and no identifier and is not.
+
+`read_step_assembly` groups semantic items by the one part their links reach and
+checks their attachments on that part. Assembly geometry discovery skips
+shape definitions for properties such as datum target parameters. Each
+part's `skipped` list reports items with zero or multiple leaf owners, since
+an assembly has no PMI list of its own. The lists also report omitted saved
+views and graphics. Use `read_step_pmi` for the file's presentation.
+
+`cargo run -p catallax-import --example step_pmi -- part.step` prints the items,
+views, retained graphical callouts and diagnostics. Its summary counts each
+position frame as one tolerance.
+
+## Editing manufacturing information in place
+
+`patch_step_pmi(bytes, Option<&PmiEdit>)` copies the input byte for byte when the
+edit is `None`. The supported edit, `PmiEdit::ToleranceValue`, changes the
+magnitude of an `ItemKind::Tolerance` to a positive value in millimetres. Look
+up the item name in the owning part's `StepPmi::sources` and pass that source
+entity as the edit's selector.
+
+An edit requires UTF-8 Part 21 text with one `DATA` section and an unshared,
+plain `LENGTH_MEASURE_WITH_UNIT`. The new magnitude must have an exact decimal
+in the original unit. The patch replaces the magnitude reference, removes the
+old measure and gives the new measure a fresh entity number. It copies the
+remaining bytes, including unrelated assembly, colour, annotation and opaque
+records.
+
+The patch checks dependencies of the tolerance and its attachments, including
+representations explicitly linked to an attached property and their nested
+members. A control reached only through a shared datum reference stays
+outside the edit's scope. The patch refuses with `step.pmi-patch` if a reached
+record may retain the old value or cannot be checked. Examples include graphics,
+undecodable text, unclassified representation-item values and unsupported
+representation or relationship types. The refusal identifies the dependent
+record.
+
+Dependent text and length measures are compared by absolute magnitude within
+the file's length precision. The patch tries each supported reading of an
+ambiguous number. When it recognises the written unit, it tries the matching
+scales, including conversions declared in the file. With no readable unit it
+tries the original tolerance unit, STEP SI metre scales, inches, feet, mils,
+microinches and declared conversion-based length units. Literal `#id`
+references are exempt.
+
+Read-back must match the requested edit and preserve the other PMI on the
+edited part. The standalone reader must also return the same saved views,
+graphical callouts and diagnostics.
 
 ## Immutable source
 

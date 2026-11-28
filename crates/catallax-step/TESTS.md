@@ -193,6 +193,130 @@ reads that file's datums, dimensions, tolerances and notes on the same faces as
 before, plus the finish as a presentation on the bore. That check runs in
 SolidDraft's CI, not here.
 
+NIST STEP File Analyzer 5.54 reported no error on the earlier P1 export before
+it carried callouts or validation properties. OpenCASCADE 7.9 and 8.0 read
+its datums, dimensions, geometric tolerances and part notes.
+
+A second fixture on the same bracket model writes datum A on the underside
+with a point, a line, a circular and a rectangular target, a composite
+position on the bolt holes, and two projected zones: one up out of the boss
+top on the bore, one down out of the underside on the bolt holes. The read-back
+names each target's face, number, point and sizes. Each segment of the
+composite keeps its order, its own material condition and its own datum
+boundaries. Each zone keeps its entry faces, height and outward sense. The
+file must count four tolerances, one composite and four targets, and a second
+write of what was read must read back the same. A separate test refuses each
+malformed frame, zone and target before writing, including targets that cross
+a hole or the face edge. Another changes the written file and checks that a bad
+target drops its datum and the controls that need that datum, while the
+independent items stay.
+
+The text test adds a knurl designation and a note to the boss, and a two-line
+note to the flange top. The knurl and the boss note must read back as two items
+of their own kinds on the same faces. The file must count three text notes,
+all on geometry, apart from the twelve semantic items, and draw no callout for
+them. The P1 file, which has no text, must write no text counts. Bad text is
+refused before writing, and a text variable the reader does not know is
+reported while the other items stay.
+
+The saved-view test writes the P1 items unchanged with two views, one parallel
+and one in perspective. It checks camera and map links, style assignments on
+mapped shapes and unique draughting model names. It reads back each view's
+camera, window and visible items. The two standalone views are pinned byte for
+byte as `tests/fixtures/c4c-bore-view.step` and `c4c-top-view.step`. With
+`CATALLAX_PMI_OUT` set, the test writes both and the combined
+`c4c-saved-views.step`. After a deliberate writer change, copy the two
+standalone files over the fixtures.
+
+`tools/step-regressions/test_saved_view_consumer.py` reopens both fixtures in
+OpenCASCADE 8.0.1 and runs with the other STEP regressions in CI. A file that
+only opens does not pass. Each view must come back with its name, projection,
+direction, up vector and window. Each callout the view shows must come back
+with its name, every stroke at the written coordinates, the annotation
+plane's origin and axes, and its attachment to the expected face.
+
+Known OpenCASCADE limitations, recorded here and not asserted:
+
+- The eye point reads as the origin. OpenCASCADE takes it from the view
+  volume's projection point, which the recommended practices (section
+  9.4.2.6) put at the origin of the view frame, and ignores the frame's own
+  origin.
+- A view lists the finish twice, once through its geometry link and once
+  through its semantic link. Both entries carry the same name, plane and bore
+  face.
+- One XDE item holds one drawing and one plane. In the combined
+  `c4c-saved-views.step` the bore position is shown in both views. Its
+  tolerance keeps the `Bore` view's drawing, and the `Top` view receives the
+  second drawing as a presentation of its own, on the `Top` plane and the bore
+  face, with no tie to the tolerance. The file still holds one semantic
+  position tolerance. The combined file is therefore outside this check. The
+  NIST STEP File Analyzer on a hosted runner is its independent reader, under
+  S-4I.
+
+Known deviations from AP242 Edition 1. These files make no claim of general
+Edition 1 conformance. In `draughting_model_items_constraint`, WR1 wants each
+annotation occurrence among a draughting model's items to be a
+`DRAUGHTING_ANNOTATION_OCCURRENCE`, and WR2 wants each callout there to be
+`DRAUGHTING_ELEMENTS`. Catallax writes plain
+`ANNOTATION_PLANE` and `DRAUGHTING_CALLOUT` items, as the recommended practices
+draw them. NIST's own Edition 1 files do the same:
+`nist_ctc_04_asme1_ap242-e1.stp` has 27 plain annotation planes and 27 plain
+callouts among its draughting model items, `nist_ctc_05_asme1_ap242-e1.stp` has
+7 and 23, and neither holds a `DRAUGHTING_ANNOTATION_OCCURRENCE` or
+`DRAUGHTING_ELEMENTS` record. The deviation is needed because OpenCASCADE 8.0.1
+keeps a callout's view, plane and face links only in the plain form. Given the
+rule's subtypes it still reads the views and cameras, but each callout arrives
+as a detached drawing with no view, plane or face.
+
+A plain `ANNOTATION_CURVE_OCCURRENCE` also breaks `annotation_occurrence.WR1`,
+which requires `GEOMETRIC_REPRESENTATION_ITEM` in the occurrence's type set.
+NIST's Edition 1 `nist_ctc_05_asme1_ap242-e1.stp` has 22 plain
+`ANNOTATION_CURVE_OCCURRENCE` records and `nist_ctc_04_asme1_ap242-e1.stp` has
+27 plain `TESSELLATED_ANNOTATION_OCCURRENCE` records. Neither file has an
+occurrence in complex form. See the [NIST STEP test files](https://www.nist.gov/document/nist-pmi-step-files).
+
+Part and assembly exports have separate context deviations. Main already puts
+each pcurve's `DEFINITIONAL_REPRESENTATION` in a plain two-dimensional
+`GEOMETRIC_REPRESENTATION_CONTEXT`. `definitional_representation.WR1` requires a
+`PARAMETRIC_REPRESENTATION_CONTEXT`. Exports also fail
+`valid_product_and_manufacturing_information_view_contexts.WR10` and `WR11`.
+Whether main's P1 export fails WR10 and WR11 is unknown. The exported assembly
+fails these three rules before any edit, so the source-patch test pins an
+assembly fixture corrected by hand for all three rules.
+
+A part without views still writes a finish callout. The test compares its
+P1 export byte for byte with `tests/fixtures/p1-bracket-pmi.step`. The fixture
+includes two compatibility fixes. The `PMI presentation to geometry link`
+association ties the callout to its faces. A separate `PMI representation to
+presentation link` ties it to the semantic finish. The annotation plane uses
+`FILL_AREA_STYLE` as required by `annotation_plane.WR3`. The reader also pairs
+older callouts whose geometry association is named for the finish.
+
+`python3 tools/step-regressions/check_ap242_saved_views.py` evaluates the
+AP242 Edition 1 rules with JSDAI and excludes the named deviations above. Set
+`JSDAI_AP242_E1_CLASSPATH` to the JSDAI Validate runtime and the compiled AP242
+Edition 1 long-form schema from the
+[MBx-IF EXPRESS schema list](https://www.mbx-if.org/home/mbx/resources/express-schemas/).
+The check generates the saved-view exports and both sides of the source patch.
+It checks entity constraints, global rules and uniqueness rules. The draughting
+model and occurrence exclusions apply to the view exports and the graphical-only
+fixture. The context exclusions apply only to the view exports. Both source-patch
+files must pass every rule. The unlinked-camera control must fail `camera_model.WR1`.
+This check runs locally with JSDAI. On the graphical-only fixture and the four
+view exports, JSDAI raised `SY_ERR` while evaluating the unexcluded
+`view_volume.WR1`. That rule's result is unresolved. The Rust saved-view test
+separately checks the camera, map, style and name rules on the exported views.
+
+An independent walk of the emitted records checks the datum feature and
+tolerance associations, each plane and the extent of the labels and finish
+symbols along both screen dimensions. A handwritten fixture with no equivalent
+Unicode property checks graphical-only strokes, plane, attachment and view
+membership. Mutations check callouts linked to multiple semantic items and
+diagnostics for malformed cameras.
+
+SolidDraft's saved-view workflow and hosted NIST verification of the new PMI
+and source-patch fixtures remain integration acceptance under S-2I and S-4I.
+
 ## Exact oracles
 
 `verify_exact.py` uses Python's standard-library `fractions.Fraction` only. It independently checks the 170-entity count, the squared rounding-distance bound `1/30000000000`, the large-coordinate error `10^13/3`, a rational alternating-series enclosure of `atan(3/4)`, the two adjacent decimals around `sqrt(2)`, the named quaternion matrix and the intersection equations.
@@ -267,3 +391,33 @@ degree-seven conversion now reuses exact degree-only weights and scales each
 coefficient enclosure once per span. Interval accumulation, rounding and error checks are
 unchanged. This fixture uses exact public primitives, not a captured SolidDraft
 document, and does not establish a bracket-edit speedup.
+
+Review follow-ups each have a test that fails on the code before the fix:
+- `a_projected_zone_is_checked_over_its_own_height`: a 2 mm and a 10 mm zone
+  into a 10 mm gap are free, a 12 mm one is refused on the model, on export and
+  on import, and a 1 mm zone above a raised boss is refused because it starts
+  inside the part.
+- `datum_carriers_follow_the_ap242_rules`: each wrong flag or name on a datum,
+  datum feature, placed target or datum reference compartment refuses that
+  datum or frame alone.
+- `authored_view_names_are_reserved_before_suffixes` and
+  `a_refused_view_keeps_shared_callouts_in_other_views`: view names and shared
+  callouts.
+- In `catallax-import`: `a_face_usage_names_only_its_own_parts_faces`, the
+  byte splice of a tolerance edit with both line ends, and broken targets or a
+  root note in `a_leaf_datum_target_round_trips_through_assembly_discovery`.
+- `a_later_unreadable_trim_does_not_veto_a_free_projection`: a slanted bore
+  leaves an elliptic trim on the top of the C-shaped block's upper plate. The
+  2 mm zone below stays free on the model, on export and on import, because
+  its axis enters the plate first, and a 12 mm zone is still refused.
+- In `graphical_only_fixture_preserves_strokes_plane_face_and_view`: a
+  draughting model in complex form and an annotation plane on a planar box are
+  reported and show nothing.
+- In `catallax-import`: `tolerance_patch_follows_related_representations`
+  refuses an edit when a representation tied to an attached property's
+  representation, or the relationship itself, still states the old value.
+  `tolerance_patch_converts_text_in_declared_and_microinch_units` refuses an
+  edit when dependent text states the old value in a conversion-based unit the
+  file declares, or in microinches.
+  `legacy_finish_matching_stays_linear` bounds the finish probes for 42 legacy
+  callouts at 84; the scan it replaces made 1,764.

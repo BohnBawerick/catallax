@@ -556,6 +556,35 @@ fn tolerance_patch_scans_after_literal_entity_ids() {
 }
 
 #[test]
+fn tolerance_patch_compares_signed_text_values() {
+    let file = source();
+    let read = read_step_pmi(file.as_bytes()).unwrap();
+    let edit = PmiEdit::ToleranceValue {
+        source: read.sources["Base flatness"].clone(),
+        value: q("0.02"),
+    };
+    let with = |offset: &str| {
+        file.replacen(
+            "FLATNESS_TOLERANCE('Base flatness','',",
+            &format!("FLATNESS_TOLERANCE('Base flatness','Probe offset Z = {offset} mm',"),
+            1,
+        )
+    };
+    for offset in ["-0.05", "-5e-2", "- .05", "−0,05"] {
+        let patched = patch_step_pmi(with(offset).as_bytes(), Some(&edit)).unwrap();
+        let read = read_step_pmi(&patched).unwrap();
+        assert!(read.pmi.items.iter().any(|item| {
+            item.id == "Base flatness"
+                && matches!(&item.kind, ItemKind::Tolerance(tolerance) if tolerance.value == q("0.02"))
+        }));
+    }
+    let Err(refusal) = patch_step_pmi(with("+0.05").as_bytes(), Some(&edit)) else {
+        panic!("patched a tolerance whose old value was still stated in its description");
+    };
+    assert!(refusal.detail.contains("FLATNESS_TOLERANCE"), "{refusal:?}");
+}
+
+#[test]
 fn tolerance_patch_refuses_retained_magnitude_text() {
     let file = source();
     let original = read_step_pmi(file.as_bytes()).unwrap();
@@ -892,6 +921,48 @@ fn tolerance_patch_follows_related_representations() {
         );
     }
     let base = with("REPRESENTATION_RELATIONSHIP('','',#900001,#900004)", note);
+    for linked in [
+        base.replace(
+            "PROPERTY_DEFINITION_REPRESENTATION(#900000,#900001)",
+            "PROPERTY_DEFINITION_REPRESENTATION(#900000,#900004)",
+        ),
+        base.clone(),
+        with("REPRESENTATION_RELATIONSHIP('','',#900004,#900001)", note),
+    ] {
+        for member in ["#900005", "#900002"] {
+            let with_property = |representation| {
+                let property = format!(
+                    "#900010=REPRESENTATION('Independent limit 0.05 mm',({member}),{context});\n\
+                 #900011=CHARACTERIZED_ITEM_WITHIN_REPRESENTATION('','',{member},{representation});\n\
+                 #900012=PROPERTY_DEFINITION('pmi validation property','',#900011);\n\
+                 #900013=PROPERTY_DEFINITION_REPRESENTATION(#900012,#900014);\n\
+                 #900014=REPRESENTATION('',(#900015),{context});\n\
+                 #900015=DESCRIPTIVE_REPRESENTATION_ITEM('note','MAX 0.05 mm');\n"
+                );
+                linked
+                    .replace(
+                        "#900004=REPRESENTATION('',(#900005)",
+                        &format!("#900004=REPRESENTATION('',({member})"),
+                    )
+                    .replacen(
+                        "ENDSEC;\nEND-ISO",
+                        &format!("{property}ENDSEC;\nEND-ISO"),
+                        1,
+                    )
+            };
+            patch_step_pmi(with_property("#900010").as_bytes(), Some(&edit)).unwrap();
+            let Err(refusal) = patch_step_pmi(with_property("#900004").as_bytes(), Some(&edit))
+            else {
+                panic!("patched a tolerance with stale validation on a representation member");
+            };
+            assert!(
+                refusal
+                    .detail
+                    .contains("#900015 (DESCRIPTIVE_REPRESENTATION_ITEM)"),
+                "{refusal:?}"
+            );
+        }
+    }
     let shape = file
         .lines()
         .find(|line| line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION("))

@@ -192,13 +192,14 @@ composite position frame. Export refuses concentricity, coaxiality and symmetry
 controls under that selection.
 
 A projected zone requires a positive height and one planar entry face per
-controlled cylinder, in feature order. Each entry meets the cylinder and its
-outward normal gives the projection direction. The checker must prove that the
-axis starts in free space and stays clear of material throughout the stated
-height. The end of the zone may touch an entering face. A later crossing can
-help prove a free start, since an entering crossing means the axis was outside
-the solid before it. The checker refuses if it cannot prove clearance or a free
-start, for example when a boss extends above the entry plane at the start.
+controlled cylinder, in feature order. The controlled axis must be perpendicular
+to its entry plane. Each entry meets the cylinder and its outward normal gives
+the projection direction. The checker must prove that the axis starts in free
+space and stays clear of material throughout the stated height. The end of the
+zone may touch an entering face. A later crossing can help prove a free start,
+since an entering crossing means the axis was outside the solid before it. The
+checker refuses if it cannot prove clearance or a free start, for example when a
+boss extends above the entry plane at the start.
 
 The recorded NIST STEP File Analyzer 5.54 result found no error on the P1 bracket
 file before callouts and validation properties were added. OpenCASCADE 7.9 and

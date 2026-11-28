@@ -831,7 +831,7 @@ fn nested_step_assembly_round_trips_part_placement_and_pmi() {
 }
 
 #[test]
-fn legacy_page_directives_do_not_make_assembly_names_missing() {
+fn legacy_page_directives_decode_assembly_names() {
     let (file, _, _) = export_and_read(1);
     let source = String::from_utf8(file).unwrap();
     let mut lines = Vec::new();
@@ -864,15 +864,14 @@ fn legacy_page_directives_do_not_make_assembly_names_missing() {
     assert!(product && occurrence);
     let assembly =
         read_step_assembly(lines.join("\n").as_bytes(), &mut Decider::default()).unwrap();
-    let spelling = legacy.trim_matches('\'');
     assert!(
         assembly
             .products
             .iter()
-            .any(|product| product.name == spelling)
+            .any(|product| product.name == "Њет")
     );
     assert!(assembly.products.iter().any(|product| matches!(&product.content,
-        ProductContent::Assembly(members) if members.iter().any(|occurrence| occurrence.name == spelling))));
+        ProductContent::Assembly(members) if members.iter().any(|occurrence| occurrence.name == "Њет"))));
 }
 
 fn next_entity(source: &str) -> u64 {

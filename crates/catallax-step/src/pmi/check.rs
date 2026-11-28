@@ -986,7 +986,10 @@ pub(super) fn check_written_projection<'a>(
             return Err(invalid());
         }
         if !is_zero_vector(&axis.normal.cross(&normal), dec)? {
-            return Err(invalid());
+            return Err(refuse(
+                item,
+                "a controlled axis must be perpendicular to its entry plane on the written geometry",
+            ));
         }
         let mut trim = BTreeSet::new();
         for &face in feature.iter().flat_map(|face| &faces[face]) {
@@ -1493,7 +1496,7 @@ fn check_position(
             if !is_zero_vector(&axis.cross(&normal), dec)? {
                 return Err(refuse(
                     item,
-                    "a controlled axis is not square to its entry face",
+                    "a controlled axis must be perpendicular to its entry plane",
                 ));
             }
             if !is_zero_vector(&direction.cross(&normal), dec)?

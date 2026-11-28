@@ -3682,14 +3682,18 @@ fn bad_text_is_refused_and_unknown_text_is_reported() {
         kind_of(&legacy, "Flange note"),
         kind_of(&text, "Flange note")
     );
-    let unsupported = mutate(&file, r"\X4\0001F600\X0\", r"\PE\\S\*\S\U\S\b");
-    let unsupported = read_step_pmi(unsupported.as_bytes()).unwrap();
-    assert!(!unsupported.sources.contains_key("Flange note"));
-    assert!(
-        unsupported
-            .skipped
-            .iter()
-            .any(|item| item.reason.contains("unsupported STEP encoding"))
+    let cyrillic = mutate(&file, r"\X4\0001F600\X0\", r"\PE\\S\*\S\U\S\b");
+    let (cyrillic, skipped) = read_back(&cyrillic, &report);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let ItemKind::FaceNote { feature, .. } = kind_of(&text, "Flange note") else {
+        panic!("expected a face note");
+    };
+    assert_eq!(
+        kind_of(&cyrillic, "Flange note"),
+        &ItemKind::FaceNote {
+            text: "One\n\nThree, café Њет".into(),
+            feature: feature.clone(),
+        }
     );
 
     let (back, skipped) = read_back(&file, &report);

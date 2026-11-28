@@ -615,15 +615,8 @@ impl ZoneSpan {
         }
         let root = discriminant.sqrt();
         let last = (-b.clone() + root.clone()) / a.clone();
-        if is_positive(&(&self.reach - &last), dec)? {
-            return Ok(None);
-        }
         let first = (-b - root) / a;
-        Ok(Some(if is_positive(&(&self.reach - &first), dec)? {
-            self.reach.clone()
-        } else {
-            first
-        }))
+        self.root_beyond(first, last, dec)
     }
 
     /// The first place at or past the span's end where the axis may meet a
@@ -643,12 +636,21 @@ impl ZoneSpan {
         }
         let root = spare.sqrt();
         let last = (along.clone() + root.clone()) / length_sq.clone();
+        let first = (along - root) / length_sq;
+        self.root_beyond(first, last, dec)
+    }
+
+    fn root_beyond(
+        &self,
+        first: Real,
+        last: Real,
+        dec: &mut Decider,
+    ) -> Result<Option<Real>, Refusal> {
         if is_positive(&(&self.reach - &last), dec)? {
             return Ok(None);
         }
-        let first = (along - root) / length_sq;
         Ok(Some(if is_positive(&(&self.reach - &first), dec)? {
-            self.reach.clone()
+            last
         } else {
             first
         }))

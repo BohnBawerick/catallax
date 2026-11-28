@@ -820,6 +820,37 @@ fn tolerance_patch_follows_related_representations() {
         );
     }
     let base = with("REPRESENTATION_RELATIONSHIP('','',#900001,#900004)", note);
+    for kind in ["ADVANCED_BREP_SHAPE_REPRESENTATION", "DRAUGHTING_MODEL"] {
+        let representation = file
+            .lines()
+            .find(|line| line.contains(&format!("={kind}(")))
+            .unwrap();
+        let (id, _) = representation.split_once('=').unwrap();
+        let (_, fields) = representation.split_once("',").unwrap();
+        let stale_name = format!("{id}={kind}('MAX 0.05 mm',{fields}");
+        for linked in [
+            base.replace(
+                "PROPERTY_DEFINITION_REPRESENTATION(#900000,#900001)",
+                &format!("PROPERTY_DEFINITION_REPRESENTATION(#900000,{id})"),
+            ),
+            with(
+                &format!("REPRESENTATION_RELATIONSHIP('','',#900001,{id})"),
+                note,
+            ),
+            with(
+                &format!("REPRESENTATION_RELATIONSHIP('','',{id},#900001)"),
+                note,
+            ),
+        ] {
+            patch_step_pmi(linked.as_bytes(), Some(&edit)).unwrap();
+            let stale = linked.replacen(representation, &stale_name, 1);
+            let refusal = patch_step_pmi(stale.as_bytes(), Some(&edit)).unwrap_err();
+            assert!(
+                refusal.detail.contains(&format!("{id} ({kind})")),
+                "{refusal:?}"
+            );
+        }
+    }
     let unrelated = base.replace(
         "GROUP('Supplier review','kept as written')",
         "GROUP('Supplier review','MAX 0.05 mm')",

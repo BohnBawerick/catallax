@@ -1754,6 +1754,66 @@ fn a_tolerance_patch_checks_dimensions_on_a_chamfer_support() {
 }
 
 #[test]
+fn a_tolerance_patch_keeps_flatness_on_the_far_end_of_a_location() {
+    let mut model = Model::new();
+    let body =
+        catallax_topology::block(&mut model, [q("6"), q("8"), q("3")], &Pose::identity()).unwrap();
+    let part = Bracket { model, body };
+    let near = part.planes(1, "0");
+    let far = part.planes(1, "8");
+    let flatness = |name, faces| {
+        item(
+            name,
+            ItemKind::Tolerance(GeometricTolerance {
+                characteristic: Characteristic::Flatness,
+                value: q("0.05"),
+                material: None,
+                diameter_zone: false,
+                datums: Vec::new(),
+                features: vec![faces],
+            }),
+        )
+    };
+    let pmi = Pmi {
+        items: vec![
+            flatness("Near flatness", near.clone()),
+            flatness("Far flatness", far.clone()),
+            item(
+                "Distance across the block",
+                ItemKind::Location(Location {
+                    from: at_feature(&near),
+                    to: at_feature(&far),
+                    limits: None,
+                    nominal: None,
+                }),
+            ),
+        ],
+        ..Pmi::default()
+    };
+    let (file, _) = write(&part, &pmi);
+    let before = read_step_pmi(file.as_bytes()).unwrap();
+    assert!(before.skipped.is_empty(), "{:?}", before.skipped);
+    let source = before.sources["Near flatness"].clone();
+    let out = catallax_import::patch_step_pmi(
+        file.as_bytes(),
+        Some(&catallax_import::PmiEdit::ToleranceValue {
+            source,
+            value: q("0.02"),
+        }),
+    )
+    .unwrap();
+    let after = read_step_pmi(&out).unwrap();
+    assert!(after.skipped.is_empty(), "{:?}", after.skipped);
+    for (name, magnitude) in [("Near flatness", "0.02"), ("Far flatness", "0.05")] {
+        assert!(
+            matches!(kind_of(&after.pmi, name), ItemKind::Tolerance(tolerance) if tolerance.value == q(magnitude))
+        );
+    }
+    assert!(matches!(kind_of(&after.pmi, "Distance across the block"),
+        ItemKind::Location(location) if location.nominal == Some(q("8"))));
+}
+
+#[test]
 fn malformed_planar_pmi_does_not_hide_other_items() {
     let (part, roles) = planar_fixture("10", "2", "2");
     let pmi = planar_pmi(&roles);
@@ -6742,6 +6802,73 @@ fn projected_zone_checks_the_other_solids_in_its_part() {
         catallax_step::pmi::check_on_model(&part.model, part.body, &pmi("2"), &mut dec)
             .unwrap_err()
             .detail
+            .contains("axis meets a closed end")
+    );
+}
+
+#[test]
+fn projected_zone_ranks_a_tilted_cylinders_side_after_its_entry_cap() {
+    use catallax_boolean::{BoolOp, boolean};
+    use catallax_shapes::{RVector3, Rotation};
+    use catallax_topology::block;
+
+    let mut model = Model::new();
+    let mut dec = Decider::default();
+    let at = |rotation, x, y, z| Pose::from_rational(rotation, RVector3::new(q(x), q(y), q(z)));
+    let plate = block(&mut model, [q("10"), q("10"), q("5")], &Pose::identity()).unwrap();
+    let bore = cylinder(
+        &mut model,
+        q("2"),
+        q("5"),
+        &at(Rotation::identity(), "5", "5", "0"),
+    )
+    .unwrap();
+    let plate = boolean(&mut model, plate, bore, BoolOp::Subtract, &mut dec)
+        .unwrap()
+        .body;
+    let tilted = cylinder(
+        &mut model,
+        q("10"),
+        q("2"),
+        &at(
+            Rotation::from_quaternion(q("3"), q("0"), q("1"), q("0")).unwrap(),
+            "12.2",
+            "5",
+            "14.6",
+        ),
+    )
+    .unwrap();
+    let mut body = model.body(plate).clone();
+    body.lumps.extend(&model.body(tilted).lumps);
+    let body = model.add_body(body);
+    let part = Bracket { model, body };
+    let [entry] = part.planes(2, "5").try_into().unwrap();
+    let pmi = |height| Pmi {
+        items: vec![item(
+            "Bore projection",
+            ItemKind::Position(PositionControl {
+                features: vec![part.round(2, "2", ["5", "5"])],
+                frame: PositionFrame::Single {
+                    segment: segment("0.05", None, Vec::new()),
+                    projected_zone: Some(ProjectedZone {
+                        height_mm: q(height),
+                        direction: v("0", "0", "1"),
+                        entry_faces: vec![entry],
+                    }),
+                },
+            }),
+        )],
+        ..Pmi::default()
+    };
+    let free = pmi("2");
+    catallax_step::pmi::check_on_model(&part.model, body, &free, &mut dec).unwrap();
+    let (file, report) = write(&part, &free);
+    let (back, skipped) = read_back(&file, &report);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(back, free);
+    assert!(
+        try_write(&part, &pmi("16"))
+            .unwrap_err()
             .contains("axis meets a closed end")
     );
 }

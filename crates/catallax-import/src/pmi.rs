@@ -2824,6 +2824,10 @@ impl<'a> Reader<'a> {
 
     /// The placed datum targets that set up a datum.
     fn placed_targets(&self, datum: u64) -> Result<Vec<u64>, String> {
+        let owner = self
+            .entity(datum)
+            .and_then(|record| record.part("DATUM"))
+            .and_then(|fields| reference(fields.get(2)));
         let targets = self
             .sharing
             .get(&datum)
@@ -2839,6 +2843,13 @@ impl<'a> Reader<'a> {
                         .into_iter()
                         .any(|id| self.has(id, "PLACED_DATUM_TARGET_FEATURE"))
                 });
+                if reference(fields.get(3)) == Some(datum)
+                    && let Some(target) = reference(from)
+                    && let Ok(usage) = self.target_face_usage(target, None)
+                    && Some(usage.owner) != owner
+                {
+                    return None;
+                }
                 (declared || placed).then(|| {
                     if !declared || fields.len() != 4 || reference(fields.get(3)) != Some(datum) {
                         return Err("its datum target relationship is unreadable".into());
@@ -5224,7 +5235,6 @@ impl EditedTolerance {
                 attached.insert(source);
             }
         }
-        let mut unresolved = BTreeSet::new();
         for &id in reader.g.keys() {
             if attached.contains(&id) {
                 continue;
@@ -5236,13 +5246,10 @@ impl EditedTolerance {
                 {
                     attached.insert(id);
                 }
-                Err(_) if reader.owner_shapes(id).contains(&self.owner) => {
-                    unresolved.insert(id);
-                }
                 _ => {}
             }
         }
-        let boundary = |entity: &Entity| {
+        let shared_context = |entity: &Entity| {
             entity.parts.iter().any(|(kind, _)| {
                 kind.ends_with("SHAPE_REPRESENTATION")
                     || kind.ends_with("REPRESENTATION_CONTEXT")
@@ -5257,7 +5264,14 @@ impl EditedTolerance {
                     )
             })
         };
-        let mut pending: Vec<_> = attached.into_iter().map(|id| (id, true, None)).collect();
+        fn representation_relationship(entity: &Entity) -> Option<&[Param]> {
+            entity.part("REPRESENTATION_RELATIONSHIP").or_else(|| {
+                (entity.parts.len() == 1
+                    && entity.type_name().contains("REPRESENTATION_RELATIONSHIP"))
+                .then_some(entity.parts[0].1.as_slice())
+            })
+        }
+        let mut pending: Vec<_> = attached.iter().map(|&id| (id, true, None)).collect();
         let mut seen = BTreeSet::new();
         let mut presentation = None;
         while let Some((id, dependents, association)) = pending.pop() {
@@ -5267,7 +5281,8 @@ impl EditedTolerance {
             let Some(entity) = reader.entity(id) else {
                 return Err(refuse(id, "missing entity"));
             };
-            if boundary(entity) {
+            let context = shared_context(entity);
+            if context && !dependents {
                 continue;
             }
             let kind = entity.type_name();
@@ -5308,34 +5323,6 @@ impl EditedTolerance {
                     refuse(id, kind)
                 });
             }
-            if let Some(fields) = entity.part("REPRESENTATION_RELATIONSHIP").or_else(|| {
-                (entity.parts.len() == 1 && kind.contains("REPRESENTATION_RELATIONSHIP"))
-                    .then_some(entity.parts[0].1.as_slice())
-            }) && !(matches!(fields, [_, _, Param::Ref(_), Param::Ref(_)])
-                || matches!(fields, [_, _, Param::Ref(_), Param::Ref(_), Param::Ref(_)])
-                    && kind == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
-            {
-                return Err(refuse(id, kind));
-            }
-            let mut references = Vec::new();
-            for (_, params) in &entity.parts {
-                collect_references(params, &mut references);
-            }
-            pending.extend(references.into_iter().map(|target| {
-                let follows_dependents = (dependents
-                    && reader
-                        .aspect_params(target)
-                        .and_then(|fields| reference(fields.get(2)))
-                        == Some(self.owner))
-                    || reader.length_fields(target).is_some()
-                    || reader.entity(target).is_some_and(|record| {
-                        record.part("PROPERTY_DEFINITION").is_some()
-                            || record.part("REPRESENTATION").is_some()
-                            || record.type_name().ends_with("_REPRESENTATION")
-                            || record.type_name() == "SHAPE_REPRESENTATION_WITH_PARAMETERS"
-                    });
-                (target, follows_dependents, association)
-            }));
             if dependents {
                 pending.extend(
                     reader
@@ -5343,16 +5330,55 @@ impl EditedTolerance {
                         .get(&id)
                         .into_iter()
                         .flatten()
+                        .filter(|user| {
+                            !context || representation_relationship(&reader.g[*user]).is_some()
+                        })
                         .map(|&user| (user, true, association)),
                 );
             }
-        }
-        for id in unresolved {
-            if let Some((association, _)) = reader
-                .sharing_at(id, "DRAUGHTING_MODEL_ITEM_ASSOCIATION", 2)
-                .first()
-            {
-                presentation.get_or_insert(*association);
+            if context {
+                continue;
+            }
+            let mut representations = Vec::new();
+            if let Some(fields) = representation_relationship(entity) {
+                match fields {
+                    [_, _, Param::Ref(a), Param::Ref(b)] => representations.extend([*a, *b]),
+                    [_, _, Param::Ref(a), Param::Ref(b), Param::Ref(_)]
+                        if kind == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" =>
+                    {
+                        representations.extend([*a, *b]);
+                    }
+                    _ => return Err(refuse(id, kind)),
+                }
+            }
+            for carrier in [
+                "PROPERTY_DEFINITION_REPRESENTATION",
+                "SHAPE_DEFINITION_REPRESENTATION",
+                "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION",
+            ] {
+                representations.extend(
+                    entity
+                        .part(carrier)
+                        .and_then(|fields| reference(fields.get(1))),
+                );
+            }
+            let mut references = Vec::new();
+            for (_, params) in &entity.parts {
+                collect_references(params, &mut references);
+            }
+            for target in references {
+                let follows_dependents = if representations.contains(&target)
+                    || attached.contains(&target)
+                {
+                    true
+                } else if reader.entity(target).is_some_and(|record| {
+                    reader.aspect_params(target).is_some() || candidate(target, record).is_some()
+                }) {
+                    continue;
+                } else {
+                    reader.length_fields(target).is_some()
+                };
+                pending.push((target, follows_dependents, association));
             }
         }
         if let Some(id) = presentation {

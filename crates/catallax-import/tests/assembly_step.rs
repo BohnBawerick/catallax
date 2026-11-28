@@ -738,23 +738,39 @@ fn a_leaf_datum_target_round_trips_through_assembly_discovery() {
         .collect::<Vec<_>>()
         .join("\n")
         .replacen(*target, &target.replace(owner, wrong_owner), 1);
-    let recovered = read_step_assembly(orphan.as_bytes(), &mut Decider::default()).unwrap();
-    for (name, has_datum) in [("First", false), ("Second", true)] {
-        let part = recovered
-            .products
-            .iter()
-            .find_map(|product| match &product.content {
-                ProductContent::Part(part) if product.name == name => Some(part),
-                _ => None,
-            })
-            .unwrap();
-        assert!(part.pmi.sources.contains_key("Base flatness"));
-        assert_eq!(part.pmi.sources.contains_key("Base datum"), has_datum);
-        assert_eq!(part.pmi.sources.contains_key("Base centre"), has_datum);
-        assert_eq!(
-            part.pmi.skipped.iter().any(|skip| skip.entity == target_id),
-            !has_datum
-        );
+    let datum_link = |target: &str| {
+        output
+            .lines()
+            .find(|line| line.contains(&format!(",'datum target',{target},")))
+            .unwrap()
+    };
+    let first_link = datum_link(target_id);
+    let second_link = datum_link(other.split_once('=').unwrap().0);
+    let receiving = second_link.rsplit_once(',').unwrap().1;
+    let redirected = output.replacen(
+        first_link,
+        &format!("{},{receiving}", first_link.rsplit_once(',').unwrap().0),
+        1,
+    );
+    for specimen in [orphan, redirected] {
+        let recovered = read_step_assembly(specimen.as_bytes(), &mut Decider::default()).unwrap();
+        for (name, has_datum) in [("First", false), ("Second", true)] {
+            let part = recovered
+                .products
+                .iter()
+                .find_map(|product| match &product.content {
+                    ProductContent::Part(part) if product.name == name => Some(part),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(part.pmi.sources.contains_key("Base flatness"));
+            assert_eq!(part.pmi.sources.contains_key("Base datum"), has_datum);
+            assert_eq!(part.pmi.sources.contains_key("Base centre"), has_datum);
+            assert_eq!(
+                part.pmi.skipped.iter().any(|skip| skip.entity == target_id),
+                !has_datum
+            );
+        }
     }
 
     let features: Vec<_> = output

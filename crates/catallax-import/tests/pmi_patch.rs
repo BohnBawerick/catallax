@@ -556,32 +556,54 @@ fn tolerance_patch_scans_after_literal_entity_ids() {
 }
 
 #[test]
-fn tolerance_patch_compares_signed_text_values() {
+fn tolerance_patch_ignores_the_sign_of_text_values() {
     let file = source();
     let read = read_step_pmi(file.as_bytes()).unwrap();
     let edit = PmiEdit::ToleranceValue {
         source: read.sources["Base flatness"].clone(),
         value: q("0.02"),
     };
-    let with = |offset: &str| {
+    let with = |text: &str| {
         file.replacen(
             "FLATNESS_TOLERANCE('Base flatness','',",
-            &format!("FLATNESS_TOLERANCE('Base flatness','Probe offset Z = {offset} mm',"),
+            &format!("FLATNESS_TOLERANCE('Base flatness','{text}',"),
             1,
         )
     };
-    for offset in ["-0.05", "-5e-2", "- .05", "−0,05"] {
-        let patched = patch_step_pmi(with(offset).as_bytes(), Some(&edit)).unwrap();
+    // The old magnitude is stale whatever sign, range or plus-minus stands
+    // before it. A signed offset of the same size is refused too.
+    for text in [
+        "Probe offset Z = -0.05 mm",
+        "Probe offset Z = -5e-2 mm",
+        "Probe offset Z = - .05 mm",
+        "Probe offset Z = −0,05 mm",
+        "Limit +0.05 mm",
+        "Allowed flatness 0-0.05 mm",
+        "Flatness +/-0.05 mm",
+        "Flatness ±0.05 mm",
+        "Flatness ±50 µm",
+    ] {
+        let Err(refusal) = patch_step_pmi(with(text).as_bytes(), Some(&edit)) else {
+            panic!("patched a tolerance whose description still states {text}");
+        };
+        assert!(
+            refusal.detail.contains(&format!(
+                "{} (FLATNESS_TOLERANCE)",
+                read.sources["Base flatness"]
+            )),
+            "{text}: {refusal:?}"
+        );
+    }
+    // Another magnitude stays independent, signed or not.
+    for text in ["Probe offset Z = -0.06 mm", "Allowed range 0-0.5 mm"] {
+        let patched = patch_step_pmi(with(text).as_bytes(), Some(&edit)).unwrap();
         let read = read_step_pmi(&patched).unwrap();
         assert!(read.pmi.items.iter().any(|item| {
             item.id == "Base flatness"
                 && matches!(&item.kind, ItemKind::Tolerance(tolerance) if tolerance.value == q("0.02"))
         }));
+        assert!(String::from_utf8(patched).unwrap().contains(text));
     }
-    let Err(refusal) = patch_step_pmi(with("+0.05").as_bytes(), Some(&edit)) else {
-        panic!("patched a tolerance whose old value was still stated in its description");
-    };
-    assert!(refusal.detail.contains("FLATNESS_TOLERANCE"), "{refusal:?}");
 }
 
 #[test]
@@ -961,6 +983,48 @@ fn tolerance_patch_follows_related_representations() {
                     .contains("#900015 (DESCRIPTIVE_REPRESENTATION_ITEM)"),
                 "{refusal:?}"
             );
+        }
+    }
+    // The same property on an item nested in a compound member: in scope when
+    // it names this representation, refused when its scope cannot be read.
+    for linked in [
+        base.replace(
+            "PROPERTY_DEFINITION_REPRESENTATION(#900000,#900001)",
+            "PROPERTY_DEFINITION_REPRESENTATION(#900000,#900004)",
+        ),
+        base.clone(),
+        with("REPRESENTATION_RELATIONSHIP('','',#900004,#900001)", note),
+    ] {
+        let nested = |scope: &str| {
+            let property = format!(
+                "#900016=COMPOUND_REPRESENTATION_ITEM('pair',LIST_REPRESENTATION_ITEM((#900005)));\n\
+                 #900010=REPRESENTATION('Independent limit 0.05 mm',(#900005),{context});\n\
+                 #900011=CHARACTERIZED_ITEM_WITHIN_REPRESENTATION('','',#900005,{scope});\n\
+                 #900012=PROPERTY_DEFINITION('pmi validation property','',#900011);\n\
+                 #900013=PROPERTY_DEFINITION_REPRESENTATION(#900012,#900014);\n\
+                 #900014=REPRESENTATION('',(#900015),{context});\n\
+                 #900015=DESCRIPTIVE_REPRESENTATION_ITEM('note','MAX 0.05 mm');\n"
+            );
+            let changed = linked.replace(
+                "#900004=REPRESENTATION('',(#900005)",
+                "#900004=REPRESENTATION('',(#900016)",
+            );
+            assert_ne!(changed, linked);
+            changed.replacen(
+                "ENDSEC;\nEND-ISO",
+                &format!("{property}ENDSEC;\nEND-ISO"),
+                1,
+            )
+        };
+        patch_step_pmi(nested("#900010").as_bytes(), Some(&edit)).unwrap();
+        for (scope, dependent) in [
+            ("#900004", "#900015 (DESCRIPTIVE_REPRESENTATION_ITEM)"),
+            ("$", "#900011 (CHARACTERIZED_ITEM_WITHIN_REPRESENTATION)"),
+        ] {
+            let Err(refusal) = patch_step_pmi(nested(scope).as_bytes(), Some(&edit)) else {
+                panic!("patched a tolerance with stale validation on a nested member ({scope})");
+            };
+            assert!(refusal.detail.contains(dependent), "{scope}: {refusal:?}");
         }
     }
     let shape = file

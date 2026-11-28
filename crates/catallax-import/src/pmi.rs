@@ -5228,17 +5228,12 @@ impl EditedTolerance {
     fn stale_text(&self, text: &str) -> bool {
         let mut at = 0;
         while at < text.len() {
-            let text_at = &text[at..];
-            let (sign, tail) = if let Some(unsigned) = text_at.strip_prefix(['-', '−']) {
-                ("-", unsigned.trim_start())
-            } else if let Some(unsigned) = text_at.strip_prefix('+') {
-                ("+", unsigned.trim_start())
-            } else {
-                ("", text_at)
-            };
+            // A sign, a range dash or a plus-minus before a number is not
+            // read: any number of the old magnitude counts as stale.
+            let tail = &text[at..];
             let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
             let whole = digits(tail);
-            if sign.is_empty() && whole != 0 && at > 0 && text.as_bytes()[at - 1] == b'#' {
+            if whole != 0 && at > 0 && text.as_bytes()[at - 1] == b'#' {
                 at += whole;
                 if tail[whole..]
                     .strip_prefix(['.', ','])
@@ -5260,7 +5255,7 @@ impl EditedTolerance {
                 }
             }
             if whole == 0 && fraction.is_empty() {
-                at += text_at.chars().next().expect("nonempty text").len_utf8();
+                at += tail.chars().next().expect("nonempty text").len_utf8();
                 continue;
             }
             let mantissa_end = end;
@@ -5271,8 +5266,7 @@ impl EditedTolerance {
                     end += 1 + exponent.len() - unsigned.len() + count;
                 }
             }
-            let mut numeric = sign.to_owned();
-            numeric.push_str(if whole == 0 { "0" } else { &tail[..whole] });
+            let mut numeric = String::from(if whole == 0 { "0" } else { &tail[..whole] });
             if !fraction.is_empty() {
                 numeric.push('.');
                 numeric.push_str(fraction);
@@ -5305,7 +5299,7 @@ impl EditedTolerance {
                     return true;
                 }
             }
-            at += text_at.len() - tail.len() + end;
+            at += end;
         }
         false
     }
@@ -5507,22 +5501,46 @@ impl EditedTolerance {
                             return Err(refuse(member, record.type_name()));
                         }
                     }
-                    pending.extend(
-                        reader
-                            .sharing_at(member, "PROPERTY_DEFINITION", 2)
-                            .into_iter()
-                            .chain(
-                                reader
-                                    .sharing_at(
-                                        member,
+                    // A property can sit on the member or on an item nested in
+                    // a compound member. One scoped to this representation is
+                    // followed, and one whose scope cannot be read is refused.
+                    let mut items = vec![member];
+                    let mut nested = BTreeSet::new();
+                    while let Some(item) = items.pop() {
+                        if !nested.insert(item) {
+                            continue;
+                        }
+                        let record = reader
+                            .entity(item)
+                            .ok_or_else(|| refuse(item, "missing entity"))?;
+                        if record.part("COMPOUND_REPRESENTATION_ITEM").is_some() {
+                            for (_, params) in &record.parts {
+                                collect_references(params, &mut items);
+                            }
+                        }
+                        pending.extend(
+                            reader
+                                .sharing_at(item, "PROPERTY_DEFINITION", 2)
+                                .into_iter()
+                                .map(|(user, _)| (user, Visit::Dependent, association)),
+                        );
+                        for (user, fields) in
+                            reader.sharing_at(item, "CHARACTERIZED_ITEM_WITHIN_REPRESENTATION", 2)
+                        {
+                            match fields.get(3) {
+                                Some(Param::Ref(scope)) if *scope == id => {
+                                    pending.push((user, Visit::Dependent, association));
+                                }
+                                Some(Param::Ref(_)) => {}
+                                _ => {
+                                    return Err(refuse(
+                                        user,
                                         "CHARACTERIZED_ITEM_WITHIN_REPRESENTATION",
-                                        2,
-                                    )
-                                    .into_iter()
-                                    .filter(|(_, fields)| reference(fields.get(3)) == Some(id)),
-                            )
-                            .map(|(user, _)| (user, Visit::Dependent, association)),
-                    );
+                                    ));
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if context {

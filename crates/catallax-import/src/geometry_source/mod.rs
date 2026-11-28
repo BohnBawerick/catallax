@@ -279,6 +279,8 @@ pub struct RetainedGeometry {
     source: ParsedStep,
     entity: EntityId,
     length_mm: catallax_numbers::Rational,
+    /// The model this geometry belongs to; its context sets the plane-angle unit.
+    body: Option<EntityId>,
 }
 impl RetainedGeometry {
     pub(crate) fn identity(&self) -> String {
@@ -315,6 +317,7 @@ impl RetainedGeometry {
             self.entity,
             loops,
             &self.length_mm,
+            self.body,
             dec,
         )
     }

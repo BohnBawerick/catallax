@@ -236,6 +236,61 @@ fn no_edit_gives_the_same_bytes() {
 }
 
 #[test]
+fn a_flatness_patch_stays_with_its_datum_feature() {
+    let file = include_str!("../../catallax-step/tests/fixtures/p1-bracket-pmi.step");
+    let mut expected = read_step_pmi(file.as_bytes()).unwrap();
+    let flatness_edit = PmiEdit::ToleranceValue {
+        source: expected.sources["Flatness of A"].clone(),
+        value: q("0.02"),
+    };
+    let flatness = expected
+        .pmi
+        .items
+        .iter_mut()
+        .find(|item| item.id == "Flatness of A")
+        .unwrap();
+    let ItemKind::Tolerance(flatness) = &mut flatness.kind else {
+        panic!("expected the flatness tolerance");
+    };
+    assert_eq!(flatness.value, q("0.05"));
+    assert_eq!(flatness.features, [vec!["#23"]]);
+    flatness.value = q("0.02");
+    let bore = expected
+        .pmi
+        .items
+        .iter()
+        .find(|item| item.id == "Bore position")
+        .unwrap();
+    let ItemKind::Tolerance(bore) = &bore.kind else {
+        panic!("expected the bore position tolerance");
+    };
+    assert_eq!(bore.value, q("0.05"));
+    assert_eq!(bore.features, [vec!["#603"]]);
+
+    let out = patch_step_pmi(file.as_bytes(), Some(&flatness_edit)).unwrap();
+    assert_eq!(read_step_pmi(&out).unwrap(), expected);
+
+    let bore_edit = PmiEdit::ToleranceValue {
+        source: expected.sources["Bore position"].clone(),
+        value: q("0.02"),
+    };
+    let refusal = patch_step_pmi(file.as_bytes(), Some(&bore_edit)).unwrap_err();
+    assert!(
+        refusal.detail.contains("DRAUGHTING_MODEL_ITEM_ASSOCIATION"),
+        "{refusal:?}"
+    );
+
+    let stale_datum = file.replacen("DTM\\\\wA", "DTM\\\\wA 0.05 mm", 1);
+    let refusal = patch_step_pmi(stale_datum.as_bytes(), Some(&flatness_edit)).unwrap_err();
+    assert!(
+        refusal
+            .detail
+            .contains("#787 (DESCRIPTIVE_REPRESENTATION_ITEM)"),
+        "{refusal:?}"
+    );
+}
+
+#[test]
 fn a_tolerance_value_changes_its_own_records_only() {
     let file = assembly_source(false, false);
     let before = read_step_pmi(file.as_bytes()).unwrap();

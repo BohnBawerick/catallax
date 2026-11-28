@@ -5709,8 +5709,15 @@ impl EditedTolerance {
                         .get(&id)
                         .into_iter()
                         .flatten()
-                        .filter(|user| {
-                            let user = &reader.g[*user];
+                        .filter(|&&user_id| {
+                            let user = &reader.g[&user_id];
+                            if matches!(kind, "DATUM_REFERENCE" | "DATUM_SYSTEM")
+                                && !attached.contains(&user_id)
+                                && candidate(user_id, user)
+                                    .is_some_and(|item| matches!(item.kind, PmiKind::Tolerance(_)))
+                            {
+                                return false;
+                            }
                             let reached =
                                 if carried_representations(user).any(|target| target == id) {
                                     visit == Visit::Representation

@@ -292,7 +292,8 @@ fn a_flatness_patch_stays_with_its_datum_feature() {
 
 #[test]
 fn a_tolerance_value_changes_its_own_records_only() {
-    let file = assembly_source(false, false);
+    // Pin the AP242 source so the splice test is independent of the exporter.
+    let file = include_str!("fixtures/pmi-patch-assembly.step");
     let before = read_step_pmi(file.as_bytes()).unwrap();
     assert_eq!(before.skipped, Vec::new());
     let out = patch_step_pmi(
@@ -304,7 +305,7 @@ fn a_tolerance_value_changes_its_own_records_only() {
     )
     .unwrap();
     let out = String::from_utf8(out).unwrap();
-    for artifact in [&file, &out] {
+    for artifact in [file, out.as_str()] {
         assert!(!artifact.lines().any(|line| {
             line.split_once('=')
                 .is_some_and(|(_, entity)| entity.starts_with("DRAUGHTING_MODEL("))
@@ -312,13 +313,13 @@ fn a_tolerance_value_changes_its_own_records_only() {
     }
     if let Ok(directory) = std::env::var("CATALLAX_PMI_OUT") {
         let directory = std::path::Path::new(&directory);
-        std::fs::write(directory.join("c4d-source.step"), &file).unwrap();
+        std::fs::write(directory.join("c4d-source.step"), file).unwrap();
         std::fs::write(directory.join("c4d-flatness-0.02.step"), &out).unwrap();
     }
 
     // Exactly the tolerance record changed, its old value went and a new value
     // came under a fresh number.
-    let (old, new) = (lines(&file), lines(&out));
+    let (old, new) = (lines(file), lines(&out));
     let gone: Vec<&&str> = old.difference(&new).collect();
     let came: Vec<&&str> = new.difference(&old).collect();
     assert_eq!(gone.len(), 2, "{gone:?}");

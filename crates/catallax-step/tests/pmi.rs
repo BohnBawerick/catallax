@@ -490,6 +490,11 @@ fn the_bracket_pmi_reads_back_on_the_same_faces() {
         )
         .unwrap();
     }
+    // A part without views keeps these exact bytes: the agreed baseline.
+    assert!(
+        file == include_str!("fixtures/p1-bracket-pmi.step").replace("\r\n", "\n"),
+        "p1-bracket-pmi.step differs from tests/fixtures: rerun with CATALLAX_PMI_OUT set and copy it"
+    );
 
     let read = read_step_pmi(file.as_bytes()).unwrap();
     assert_eq!(read.skipped, Vec::new());
@@ -4914,14 +4919,19 @@ fn graphical_only_fixture_preserves_strokes_plane_face_and_view() {
 ENDSEC;
 END-ISO",
     );
-    let unsupported = read_step_pmi(unsupported.as_bytes()).unwrap();
-    assert_eq!(unsupported.graphics, read.graphics);
-    assert!(
-        unsupported
-            .skipped
-            .iter()
-            .any(|item| item.reason.contains("unsupported STEP encoding"))
-    );
+    // The equivalent text is a valid code-page escape and reads decoded, on
+    // the same plane, face and strokes, with nothing reported.
+    let cyrillic = read_step_pmi(unsupported.as_bytes()).unwrap();
+    assert!(cyrillic.skipped.is_empty(), "{:?}", cyrillic.skipped);
+    let [decoded] = cyrillic.graphics.as_slice() else {
+        panic!("expected one callout, got {:?}", cyrillic.graphics);
+    };
+    assert_eq!(decoded.text.as_deref(), Some("Њет"));
+    assert_eq!(decoded.name, callout.name);
+    assert_eq!(decoded.planes, callout.planes);
+    assert_eq!(decoded.faces, callout.faces);
+    assert_eq!(decoded.polylines_mm, callout.polylines_mm);
+    assert_eq!(decoded.views, callout.views);
 
     let scoped = mutate(
         source,

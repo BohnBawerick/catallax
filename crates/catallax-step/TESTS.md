@@ -265,7 +265,8 @@ rule's subtypes it still reads the views and cameras, but each callout arrives
 as a detached drawing with no view, plane or face.
 
 A part without views writes its finish callout the same way as a part with
-them. Against main, the P1 file without views changes in two records. The
+them. The P1 file without views is pinned as `tests/fixtures/p1-bracket-pmi.step`
+and compared byte for byte. Against main, that file changes in two records. The
 callout's geometry association is named `PMI presentation to geometry link`
 instead of the finish, and a second association,
 `PMI representation to presentation link`, ties the callout to its semantic

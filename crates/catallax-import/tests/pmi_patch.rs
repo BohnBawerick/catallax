@@ -44,15 +44,15 @@ fn tolerance(
 /// reference on the base product, a property, and a group that names the
 /// parallelism tolerance.
 fn source() -> String {
-    assembly_source(false)
+    assembly_source(false, true)
 }
 
-fn assembly_source(repeat_items: bool) -> String {
+fn assembly_source(repeat_items: bool, with_presentation: bool) -> String {
     let mut model = Model::new();
     let base = block(&mut model, [q("6"), q("8"), q("3")], &Pose::identity()).unwrap();
     let shaft = cylinder(&mut model, q("1"), q("5"), &Pose::identity()).unwrap();
     let faces = model.faces_of_body(base);
-    let base_pmi = Pmi {
+    let mut base_pmi = Pmi {
         items: vec![
             Item {
                 id: "Base datum".into(),
@@ -74,15 +74,6 @@ fn assembly_source(repeat_items: bool) -> String {
                 kind: tolerance(Characteristic::Position, "0.2", &[], faces[3]),
             },
             Item {
-                id: "Base finish".into(),
-                kind: ItemKind::Texture(SurfaceTexture {
-                    parameter: "Ra".into(),
-                    value: q("3.2"),
-                    process: Process::Any,
-                    feature: vec![faces[5]],
-                }),
-            },
-            Item {
                 id: "Base note".into(),
                 kind: ItemKind::FaceNote {
                     text: "Mask before painting".into(),
@@ -91,7 +82,19 @@ fn assembly_source(repeat_items: bool) -> String {
             },
         ],
         part: PartNotes::default(),
-        views: vec![SavedView {
+        views: Vec::new(),
+    };
+    if with_presentation {
+        base_pmi.items.push(Item {
+            id: "Base finish".into(),
+            kind: ItemKind::Texture(SurfaceTexture {
+                parameter: "Ra".into(),
+                value: q("3.2"),
+                process: Process::Any,
+                feature: vec![faces[5]],
+            }),
+        });
+        base_pmi.views.push(SavedView {
             name: "Profile".into(),
             camera: Camera {
                 eye: [q("3"), q("-50"), q("1.5")],
@@ -102,8 +105,8 @@ fn assembly_source(repeat_items: bool) -> String {
                 perspective: false,
             },
             items: vec!["Base position".into()],
-        }],
-    };
+        });
+    }
     let barrel = model
         .faces_of_body(shaft)
         .into_iter()
@@ -234,7 +237,7 @@ fn no_edit_gives_the_same_bytes() {
 
 #[test]
 fn a_tolerance_value_changes_its_own_records_only() {
-    let file = source();
+    let file = assembly_source(false, false);
     let before = read_step_pmi(file.as_bytes()).unwrap();
     assert_eq!(before.skipped, Vec::new());
     let out = patch_step_pmi(
@@ -246,6 +249,12 @@ fn a_tolerance_value_changes_its_own_records_only() {
     )
     .unwrap();
     let out = String::from_utf8(out).unwrap();
+    for artifact in [&file, &out] {
+        assert!(!artifact.lines().any(|line| {
+            line.split_once('=')
+                .is_some_and(|(_, entity)| entity.starts_with("DRAUGHTING_MODEL("))
+        }));
+    }
     if let Ok(directory) = std::env::var("CATALLAX_PMI_OUT") {
         let directory = std::path::Path::new(&directory);
         std::fs::write(directory.join("c4d-source.step"), &file).unwrap();
@@ -501,6 +510,10 @@ fn tolerance_patch_refuses_retained_magnitude_text() {
                 "{carrier}('{name}','{} um',",
                 (&q(magnitude) * &q("1000")).to_decimal_exact().unwrap()
             ),
+            format!(
+                "{carrier}('{name}','{} nm',",
+                (&q(magnitude) * &q("1000000")).to_decimal_exact().unwrap()
+            ),
         ] {
             let changed = line.replace(&base, &text);
             assert_ne!(changed, line);
@@ -534,6 +547,51 @@ fn tolerance_patch_refuses_retained_magnitude_text() {
     )
     .unwrap_err();
     assert!(error.detail.contains("#900000 (ID_ATTRIBUTE)"), "{error:?}");
+}
+
+#[test]
+fn tolerance_patch_checks_its_feature_usage_text() {
+    let file = source();
+    let read = read_step_pmi(file.as_bytes()).unwrap();
+    let source = &read.sources["Base flatness"];
+    let target = file
+        .lines()
+        .find(|line| line.starts_with(&format!("{source}=")))
+        .unwrap()
+        .rsplit_once(',')
+        .unwrap()
+        .1
+        .trim_end_matches(");");
+    let usage = file
+        .lines()
+        .find(|line| {
+            line.contains("=GEOMETRIC_ITEM_SPECIFIC_USAGE(")
+                && line.contains(&format!(",{target},"))
+        })
+        .unwrap();
+    let id = usage.split_once('=').unwrap().0;
+    let fields = usage.split_once("','',").unwrap().1;
+    let edit = PmiEdit::ToleranceValue {
+        source: source.clone(),
+        value: q("0.02"),
+    };
+    for carrier in [
+        "GEOMETRIC_ITEM_SPECIFIC_USAGE",
+        "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
+    ] {
+        let safe = file.replacen(usage, &format!("{id}={carrier}('','Reviewed',{fields}"), 1);
+        patch_step_pmi(safe.as_bytes(), Some(&edit)).unwrap();
+        let stale = file.replacen(
+            usage,
+            &format!("{id}={carrier}('','MAX 0.05 mm',{fields}"),
+            1,
+        );
+        let refusal = patch_step_pmi(stale.as_bytes(), Some(&edit)).unwrap_err();
+        assert!(
+            refusal.detail.contains(&format!("{id} ({carrier})")),
+            "{refusal:?}"
+        );
+    }
 }
 
 #[test]
@@ -639,7 +697,8 @@ fn tolerance_patch_follows_related_representations() {
              #900003=PROPERTY_DEFINITION_REPRESENTATION(#900000,#900001);\n\
              #900004=REPRESENTATION('',(#900005),{context});\n\
              #900005={item};\n\
-             #900006={relationship};\n"
+             #900006={relationship};\n\
+             #900007=ITEM_DEFINED_TRANSFORMATION('','',#900002,#900002);\n"
         );
         file.replacen("ENDSEC;\nEND-ISO", &format!("{added}ENDSEC;\nEND-ISO"), 1)
     };
@@ -681,6 +740,16 @@ fn tolerance_patch_follows_related_representations() {
             "REPRESENTATION_RELATIONSHIP('','',#900004,#900001)",
             "DESCRIPTIVE_REPRESENTATION_ITEM('note','MAX 0.05 mm')",
             "#900005 (DESCRIPTIVE_REPRESENTATION_ITEM)",
+        ),
+        (
+            "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION('','MAX 0.05 mm',#900001,#900004,#900007)",
+            note,
+            "#900006 (REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION)",
+        ),
+        (
+            "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION('','',#900004,#900001,#900007)",
+            stale_measure.as_str(),
+            "#900005 (MEASURE_REPRESENTATION_ITEM)",
         ),
         // A relationship whose other end cannot be read.
         (
@@ -804,7 +873,7 @@ fn nonempty_patches_refuse_unindexed_exchange_sections() {
 
 #[test]
 fn a_source_id_selects_the_second_parts_same_named_tolerance() {
-    let file = assembly_source(true);
+    let file = assembly_source(true, true);
     let mut dec = Decider::default();
     let read = |bytes: &[u8], dec: &mut Decider| {
         let assembly = read_step_assembly(bytes, dec).unwrap();
@@ -886,7 +955,7 @@ fn a_qualified_magnitude_cannot_be_replaced() {
 
 #[test]
 fn an_unrelated_assembly_dimension_and_id_comments_survive_a_leaf_edit() {
-    let file = assembly_source(true);
+    let file = assembly_source(true, true);
     let assembly = read_step_assembly(file.as_bytes(), &mut Decider::default()).unwrap();
     let ProductContent::Part(base) = &assembly
         .products

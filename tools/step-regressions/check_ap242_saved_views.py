@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 KNOWN_DEVIATION = "draughting_model_items_constraint"
 
 
-def validate(path, directory, classpath):
+def validate(path, directory, classpath, *, allow_draughting_deviation=False):
     log = directory / f"{path.stem}.log"
     subprocess.run(
         ["java", "-cp", classpath, "jsdai.util.Validate", str(path), "-stdout", str(log)],
@@ -29,7 +29,7 @@ def validate(path, directory, classpath):
         if not results:
             raise AssertionError(f"{path.name}: missing validator result for {label}\n{text}")
         total = sum(map(int, results))
-        if label == "violated global rules" and total:
+        if allow_draughting_deviation and label == "violated global rules" and total:
             # Only the known deviation may fail, and the log must name it.
             named = [line for line in text.splitlines()
                      if "violat" in line.lower() and not line.lower().startswith("count of")]
@@ -71,18 +71,24 @@ def main():
         counts, log = validate(invalid, directory, classpath)
         if not any(counts) or not re.search(r"camera_model[^\n]*violated", log, re.IGNORECASE):
             raise AssertionError(f"validator missed the deliberately unlinked camera\n{log}")
-        for artifact in (
+        view_artifacts = (
             graphical,
             directory / "c4c-bore-view.step",
             directory / "c4c-top-view.step",
             directory / "c4c-saved-views.step",
             directory / "c4c-assembly-views.step",
+        )
+        patch_artifacts = (
             directory / "c4d-source.step",
             directory / "c4d-flatness-0.02.step",
-        ):
+        )
+        for artifact in (*view_artifacts, *patch_artifacts):
             if "{ 1 0 10303 442 1 1 4 }" not in artifact.read_text().split("\nDATA;\n", 1)[0]:
                 raise AssertionError(f"{artifact.name}: expected AP242 Edition 1")
-            counts, log = validate(artifact, directory, classpath)
+            counts, log = validate(
+                artifact, directory, classpath,
+                allow_draughting_deviation=artifact in view_artifacts,
+            )
             if any(counts):
                 raise AssertionError(f"{artifact.name}: EXPRESS validation failed\n{log}")
 

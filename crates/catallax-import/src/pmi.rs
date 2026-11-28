@@ -25,7 +25,9 @@ use catallax_step::pmi::{
 use crate::ImportRefusal;
 use crate::assembly::RepresentationLinks;
 use crate::part21::{Entity, Graph, Param, parse};
-use crate::recognize::{Vec3, length_measure, placement_reference, unit_millimetres};
+use crate::recognize::{
+    Vec3, length_measure, placement_reference, si_millimetres, unit_millimetres,
+};
 
 /// The manufacturing information of a STEP file.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -684,6 +686,15 @@ impl<'a> Reader<'a> {
         }))
     }
 
+    fn pattern_member(&self, aspect: u64, relationship: u64) -> Option<u64> {
+        let entity = self.entity(relationship)?;
+        if entity.type_name() != "SHAPE_ASPECT_RELATIONSHIP" || entity.parts.len() != 1 {
+            return None;
+        }
+        let (_, relating, related) = self.relationship(relationship)?;
+        (relating == aspect && !self.has(related, "DATUM")).then_some(related)
+    }
+
     /// The features an aspect stands for: one, or the members of a pattern.
     fn features(&self, aspect: u64, depth: u32) -> Result<Vec<Feature<String>>, String> {
         if depth > 4 {
@@ -692,21 +703,13 @@ impl<'a> Reader<'a> {
         if let Some(faces) = self.used_faces(aspect)? {
             return Ok(vec![faces]);
         }
-        let mut members = Vec::new();
-        for user in self.sharing.get(&aspect).map_or(&[][..], Vec::as_slice) {
-            let Some(entity) = self.entity(*user) else {
-                continue;
-            };
-            if entity.type_name() != "SHAPE_ASPECT_RELATIONSHIP" || entity.parts.len() != 1 {
-                continue;
-            }
-            if let Some((_, relating, related)) = self.relationship(*user)
-                && relating == aspect
-                && !self.has(related, "DATUM")
-            {
-                members.push(related);
-            }
-        }
+        let members: Vec<_> = self
+            .sharing
+            .get(&aspect)
+            .into_iter()
+            .flatten()
+            .filter_map(|&user| self.pattern_member(aspect, user))
+            .collect();
         if members.is_empty() {
             return Err("it is attached to no face".into());
         }
@@ -2654,8 +2657,17 @@ impl<'a> Reader<'a> {
             ));
         }
         let (features, _) = self.position_features(upper.target)?;
-        if lower.target != upper.target && self.features(lower.target, 0)? != features {
-            return Err("the composite frame's segments control different features".into());
+        if lower.target != upper.target {
+            let sort_groups = |mut groups: Vec<Feature<String>>| {
+                for faces in &mut groups {
+                    faces.sort_unstable();
+                }
+                groups.sort_unstable();
+                groups
+            };
+            if sort_groups(self.features(lower.target, 0)?) != sort_groups(features.clone()) {
+                return Err("the composite frame's segments control different features".into());
+            }
         }
         let datum_sources = upper
             .datums
@@ -3160,10 +3172,8 @@ impl<'a> Reader<'a> {
                 return None;
             };
             let geometry = reference(Some(geometry))?;
-            if !matches!(
-                self.entity(geometry)?.type_name(),
-                "SHAPE_REPRESENTATION" | "ADVANCED_BREP_SHAPE_REPRESENTATION"
-            ) || self.representation_scale(geometry).ok()? != scale
+            if self.entity(geometry)?.type_name() != "ADVANCED_BREP_SHAPE_REPRESENTATION"
+                || self.representation_scale(geometry).ok()? != scale
             {
                 return None;
             }
@@ -3366,15 +3376,15 @@ impl<'a> Reader<'a> {
             let occurrence = self
                 .entity(*id)
                 .ok_or("an annotation occurrence is missing")?;
-            if !self.has(*id, "ANNOTATION_CURVE_OCCURRENCE") {
+            if occurrence.type_name() != "ANNOTATION_CURVE_OCCURRENCE"
+                || occurrence.parts.len() != 1
+            {
                 return Err(format!(
                     "a {} has no supported strokes",
                     occurrence.type_name()
                 ));
             }
-            let fields = occurrence
-                .part("STYLED_ITEM")
-                .unwrap_or(occurrence.parts[0].1.as_slice());
+            let fields = occurrence.parts[0].1.as_slice();
             let [Param::Str(_), styles, geometry] = fields else {
                 return Err("an annotation occurrence has invalid attributes".into());
             };
@@ -3382,21 +3392,19 @@ impl<'a> Reader<'a> {
             let item = reference(Some(geometry))
                 .and_then(|id| self.entity(id))
                 .ok_or("an annotation occurrence has no geometry")?;
-            let mut curves = vec![item];
-            if let Some(set) = item.part("GEOMETRIC_CURVE_SET") {
-                let [Param::Str(_), members] = set else {
-                    return Err("an annotation curve set has invalid attributes".into());
-                };
-                if kind.is_empty() {
-                    kind = string(set.first()).unwrap_or_default();
-                }
-                curves = reference_list(Some(members))
-                    .ok_or("an annotation curve set has unreadable members")?
-                    .into_iter()
-                    .map(|id| self.entity(id).ok_or("an annotation curve is missing"))
-                    .collect::<Result<_, _>>()?;
+            let set = item
+                .part("GEOMETRIC_CURVE_SET")
+                .ok_or_else(|| format!("a {} has no supported strokes", item.type_name()))?;
+            let [Param::Str(_), members] = set else {
+                return Err("an annotation curve set has invalid attributes".into());
+            };
+            if kind.is_empty() {
+                kind = string(set.first()).unwrap_or_default();
             }
-            for curve in curves {
+            for id in reference_list(Some(members))
+                .ok_or("an annotation curve set has unreadable members")?
+            {
+                let curve = self.entity(id).ok_or("an annotation curve is missing")?;
                 let polyline = curve.part("POLYLINE").ok_or_else(|| {
                     format!(
                         "an annotation curve is a {}, which is not read",
@@ -3604,6 +3612,11 @@ impl<'a> Reader<'a> {
                     .and_then(|fields| reference(fields.first()))
                     .unwrap_or(target),
             );
+        } else if let Some(fields) = entity.part("PLACED_DATUM_TARGET_FEATURE") {
+            let owner = reference(fields.get(2)).ok_or("its target has no owning part")?;
+            return self
+                .target_face_usage(id, owner)
+                .map(|usage| Some(usage.faces));
         } else if self.aspect_params(id).is_some() {
             aspects.push(id);
         } else {
@@ -3783,7 +3796,6 @@ impl<'a> Reader<'a> {
         let mut graphics = BTreeMap::new();
         let mut drawings = BTreeMap::new();
         let mut callout_scales = BTreeMap::new();
-        let mut occurrence_callouts = BTreeMap::<u64, Vec<u64>>::new();
         for (&callout, entity) in self.g {
             let Some(kind) = Self::graphic_callout(entity) else {
                 continue;
@@ -3813,9 +3825,7 @@ impl<'a> Reader<'a> {
                 .chain(occurrences.iter().copied())
                 .collect();
             let mut associations = BTreeMap::<_, Vec<_>>::new();
-            let mut models = BTreeSet::new();
             let mut associated = BTreeSet::new();
-            let mut planes = BTreeMap::new();
             for &subject in &subjects {
                 for (_, association) in
                     self.sharing_at(subject, "DRAUGHTING_MODEL_ITEM_ASSOCIATION", 4)
@@ -3825,22 +3835,15 @@ impl<'a> Reader<'a> {
                         associations.entry(model).or_default().push(association);
                     }
                 }
-                models.extend(self.draughting_models_containing(subject));
-                planes.extend(
-                    self.plane_membership
-                        .get(&subject)
-                        .into_iter()
-                        .flatten()
-                        .copied(),
-                );
             }
+            let models: BTreeSet<_> = self.draughting_models_containing(callout).collect();
             let geometry = (|| -> Result<_, String> {
                 let (kind, mut polylines) = self.graphic_geometry(&occurrences)?;
                 let first = &polylines[0][0];
                 let mut read_planes = BTreeMap::new();
                 let mut failures = Vec::new();
                 let mut model_planes = BTreeMap::<u64, Vec<u64>>::new();
-                for (id, valid) in planes {
+                for &(id, valid) in self.plane_membership.get(&callout).into_iter().flatten() {
                     for model in self.draughting_models_containing(id) {
                         model_planes.entry(model).or_default().push(id);
                     }
@@ -3962,12 +3965,6 @@ impl<'a> Reader<'a> {
                 })
                 .collect();
             callout_scales.insert(callout, (scale, valid_planes));
-            for &occurrence in &occurrences {
-                occurrence_callouts
-                    .entry(occurrence)
-                    .or_default()
-                    .push(callout);
-            }
             let unowned_planes: Vec<_> = planes
                 .keys()
                 .copied()
@@ -4136,19 +4133,13 @@ impl<'a> Reader<'a> {
                 };
                 if callout_scales.contains_key(member) {
                     shown.push(*member);
-                } else if let Some(callouts) = occurrence_callouts.get(member) {
-                    shown.extend_from_slice(callouts);
                 } else if let Some(plane) = entity.part("ANNOTATION_PLANE") {
                     for element in reference_list(plane.get(3)).unwrap_or_default() {
-                        let in_plane = |callout: &u64| {
-                            callout_scales
-                                .get(callout)
-                                .is_some_and(|(_, planes)| planes.contains(member))
-                        };
-                        if in_plane(&element) {
+                        if callout_scales
+                            .get(&element)
+                            .is_some_and(|(_, planes)| planes.contains(member))
+                        {
                             shown.push(element);
-                        } else if let Some(callouts) = occurrence_callouts.get(&element) {
-                            shown.extend(callouts.iter().copied().filter(in_plane));
                         }
                     }
                 }
@@ -5130,20 +5121,20 @@ impl EditedTolerance {
                 .trim_start()
                 .chars()
                 .take_while(|c| c.is_alphabetic())
-                .flat_map(char::to_lowercase)
                 .collect();
-            let scale = match unit.as_str() {
-                "mm" | "millimeter" | "millimeters" | "millimetre" | "millimetres" => {
-                    Some(Rational::one())
-                }
-                "cm" => Some(Rational::from_i64(10)),
-                "m" => Some(Rational::from_i64(1000)),
-                "μm" | "µm" | "um" | "micron" | "microns" => Rational::from_ratio(1, 1000),
-                "in" | "inch" | "inches" => Rational::from_ratio(254, 10),
-                "ft" | "foot" | "feet" => Rational::from_ratio(3048, 10),
-                "mil" | "mils" | "thou" => Rational::from_ratio(254, 10_000),
-                _ => None,
-            };
+            let scale =
+                si_millimetres(&unit, true).or_else(|| match unit.to_lowercase().as_str() {
+                    "mm" | "millimeter" | "millimeters" | "millimetre" | "millimetres" => {
+                        si_millimetres("mm", true)
+                    }
+                    "cm" => si_millimetres("cm", true),
+                    "m" => si_millimetres("m", true),
+                    "μm" | "µm" | "um" | "micron" | "microns" => si_millimetres("µm", true),
+                    "in" | "inch" | "inches" => Rational::from_ratio(254, 10),
+                    "ft" | "foot" | "feet" => Rational::from_ratio(3048, 10),
+                    "mil" | "mils" | "thou" => Rational::from_ratio(254, 10_000),
+                    _ => None,
+                });
             if !literal_id && let Ok(value) = Rational::parse(&numeric) {
                 let stale = match scale {
                     Some(scale) => self.matches_old(&(&value * &scale)),
@@ -5237,14 +5228,38 @@ impl EditedTolerance {
                     refuse(id, kind)
                 });
             }
+            let mut has_pattern = None;
             for &user in reader.sharing.get(&id).into_iter().flatten() {
                 let entity = &reader.g[&user];
+                if let Some(member) = reader.pattern_member(id, user)
+                    && reader
+                        .aspect_params(member)
+                        .and_then(|fields| reference(fields.get(2)))
+                        == Some(self.owner)
+                    && *has_pattern.get_or_insert_with(|| {
+                        reader.aspect_params(id).is_some()
+                            && reader.used_faces(id).is_ok_and(|faces| faces.is_none())
+                    })
+                {
+                    pending.extend([(user, association), (member, association)]);
+                }
+                if kind == "PROPERTY_DEFINITION"
+                    && entity
+                        .part("SHAPE_DEFINITION_REPRESENTATION")
+                        .is_some_and(|fields| reference(fields.first()) == Some(id))
+                {
+                    pending.push((user, association));
+                }
                 for (carrier, position) in [
                     ("ID_ATTRIBUTE", 1),
+                    ("GEOMETRIC_ITEM_SPECIFIC_USAGE", 2),
+                    ("ITEM_IDENTIFIED_REPRESENTATION_USAGE", 2),
+                    ("FEATURE_FOR_DATUM_TARGET_RELATIONSHIP", 3),
                     ("TOLERANCE_ZONE", 4),
                     ("PROPERTY_DEFINITION", 2),
                     ("PROPERTY_DEFINITION_REPRESENTATION", 0),
                     ("DIMENSIONAL_CHARACTERISTIC_REPRESENTATION", 0),
+                    ("PLUS_MINUS_TOLERANCE", 1),
                     ("DRAUGHTING_MODEL_ITEM_ASSOCIATION", 2),
                     ("CHARACTERIZED_ITEM_WITHIN_REPRESENTATION", 2),
                 ] {
@@ -5258,7 +5273,11 @@ impl EditedTolerance {
             }
             for (carrier, position) in [
                 ("TOLERANCE_ZONE", 5),
+                ("PLUS_MINUS_TOLERANCE", 0),
+                ("TOLERANCE_VALUE", 0),
+                ("TOLERANCE_VALUE", 1),
                 ("PROPERTY_DEFINITION_REPRESENTATION", 1),
+                ("SHAPE_DEFINITION_REPRESENTATION", 1),
                 ("DIMENSIONAL_CHARACTERISTIC_REPRESENTATION", 1),
                 ("DRAUGHTING_MODEL_ITEM_ASSOCIATION", 4),
                 ("DRAUGHTING_CALLOUT", 1),
@@ -5268,12 +5287,17 @@ impl EditedTolerance {
                 ("REPRESENTATION", 1),
                 ("SHAPE_DIMENSION_REPRESENTATION", 1),
                 ("SURFACE_TEXTURE_REPRESENTATION", 1),
+                (
+                    "COMPOUND_REPRESENTATION_ITEM",
+                    usize::from(entity.parts.len() == 1),
+                ),
             ] {
                 if let Some(params) = entity.part(carrier) {
                     for target in references(params.get(position)) {
                         if matches!(
                             carrier,
                             "PROPERTY_DEFINITION_REPRESENTATION"
+                                | "SHAPE_DEFINITION_REPRESENTATION"
                                 | "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION"
                         ) && representations.insert(target)
                         {
@@ -5301,12 +5325,20 @@ impl EditedTolerance {
                         .part("REPRESENTATION_RELATIONSHIP")
                         .or_else(|| {
                             (relationship.parts.len() == 1
-                                && relationship.type_name().ends_with("RELATIONSHIP"))
-                            .then(|| relationship.parts[0].1.as_slice())
+                                && (relationship.type_name().ends_with("RELATIONSHIP")
+                                    || relationship.type_name()
+                                        == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"))
+                                .then(|| relationship.parts[0].1.as_slice())
                         });
                     let ends = match fields {
                         None => continue,
                         Some([_, _, Param::Ref(a), Param::Ref(b)]) => [*a, *b],
+                        Some([_, _, Param::Ref(a), Param::Ref(b), Param::Ref(_)])
+                            if relationship.type_name()
+                                == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" =>
+                        {
+                            [*a, *b]
+                        }
                         Some(_) => return Err(refuse(user, relationship.type_name())),
                     };
                     pending.push((user, association));

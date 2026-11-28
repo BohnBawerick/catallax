@@ -784,6 +784,32 @@ fn unknown_unit(found: &str) -> ImportRefusal {
     }
 }
 
+pub(crate) fn si_millimetres(unit: &str, symbol: bool) -> Option<Rational> {
+    const PREFIXES: &[(&str, &str, i32)] = &[
+        ("EXA", "Em", 18),
+        ("PETA", "Pm", 15),
+        ("TERA", "Tm", 12),
+        ("GIGA", "Gm", 9),
+        ("MEGA", "Mm", 6),
+        ("KILO", "km", 3),
+        ("HECTO", "hm", 2),
+        ("DECA", "dam", 1),
+        ("", "m", 0),
+        ("DECI", "dm", -1),
+        ("CENTI", "cm", -2),
+        ("MILLI", "mm", -3),
+        ("MICRO", "µm", -6),
+        ("NANO", "nm", -9),
+        ("PICO", "pm", -12),
+        ("FEMTO", "fm", -15),
+        ("ATTO", "am", -18),
+    ];
+    let (_, _, exponent) = PREFIXES
+        .iter()
+        .find(|(prefix, metres, _)| unit == if symbol { *metres } else { *prefix })?;
+    Rational::from_i64(10).pow(exponent + 3)
+}
+
 /// Millimetres in one of the length unit `id`: an SI metre with any prefix, or a
 /// conversion-based unit worth its length measure of its own base unit. The
 /// factors stay exact; a chain deeper than `MAX_CONVERSION_DEPTH`, which includes a
@@ -805,30 +831,7 @@ pub(crate) fn unit_millimetres(g: &Graph, id: u64, depth: u32) -> Result<Rationa
         if unit != "METRE" || e.part("LENGTH_UNIT").is_none() {
             return Err(unknown_unit(unit));
         }
-        // Powers of ten in metres, so a bare metre is 10^3 millimetres.
-        let exponent: i32 = match prefix {
-            "EXA" => 18,
-            "PETA" => 15,
-            "TERA" => 12,
-            "GIGA" => 9,
-            "MEGA" => 6,
-            "KILO" => 3,
-            "HECTO" => 2,
-            "DECA" => 1,
-            "" => 0,
-            "DECI" => -1,
-            "CENTI" => -2,
-            "MILLI" => -3,
-            "MICRO" => -6,
-            "NANO" => -9,
-            "PICO" => -12,
-            "FEMTO" => -15,
-            "ATTO" => -18,
-            other => return Err(unknown_unit(other)),
-        };
-        return Rational::from_i64(10)
-            .pow(exponent + 3)
-            .ok_or_else(|| unknown_unit(prefix));
+        return si_millimetres(prefix, false).ok_or_else(|| unknown_unit(prefix));
     }
     let Some(c) = e.part("CONVERSION_BASED_UNIT") else {
         return Err(unknown_unit("length unit"));

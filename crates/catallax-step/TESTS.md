@@ -228,8 +228,8 @@ standalone files over the fixtures.
 OpenCASCADE 8.0.1 and runs with the other STEP regressions in CI. A file that
 only opens does not pass. Each view must come back with its name, projection,
 direction, up vector and window. Each callout the view shows must come back
-with its name, its drawing, the plane facing that view's camera and the faces
-of its item.
+with its name, every stroke at the written coordinates, the annotation
+plane's origin and axes, and its attachment to the expected face.
 
 Known OpenCASCADE limitations, recorded here and not asserted:
 
@@ -280,11 +280,12 @@ AP242 Edition 1 rules with JSDAI and excludes that one global rule by name. Set
 Edition 1 long-form schema from the
 [MBx-IF EXPRESS schema list](https://www.mbx-if.org/home/mbx/resources/express-schemas/).
 The check generates the P1, assembly and source-patch artifacts, then checks
-entity constraints, the remaining global rules and uniqueness rules. The
-unlinked-camera negative control must fail before the fixture results are
-accepted. The check needs that runtime and does not run in CI. The saved-view
-test asserts the named camera, map, style and name rules on every exported
-view file.
+entity constraints, global rules and uniqueness rules. The waiver applies
+only to the saved-view and graphical-only fixtures. Both source-patch files
+must pass every rule. The unlinked-camera negative control must fail before
+the fixture results are accepted. The check needs that runtime and does not
+run in CI. The saved-view test asserts the named camera, map, style and name
+rules on every exported view file.
 
 An independent walk of the emitted records checks the datum feature and
 tolerance associations, each plane and the extent of the labels and finish

@@ -2062,6 +2062,73 @@ fn kind_of<'a, F>(pmi: &'a Pmi<F>, id: &str) -> &'a ItemKind<F> {
 }
 
 #[test]
+fn composite_segments_match_feature_groups_in_either_order() {
+    let part = bracket();
+    let pmi = gdt_pmi(&gdt_faces(&part));
+    let (file, report) = write(&part, &pmi);
+    let (before, skipped) = read_back(&file, &report);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let all = records(&file);
+    let relationship = all
+        .values()
+        .find(|body| body.starts_with("GEOMETRIC_TOLERANCE_RELATIONSHIP('composite'"))
+        .unwrap();
+    let [upper, lower] = <[String; 2]>::try_from(references(relationship)).unwrap();
+    let target = &references(&all[&upper])[1];
+    let mut members: Vec<_> = file
+        .lines()
+        .filter_map(|line| line.split_once("=SHAPE_ASPECT_RELATIONSHIP("))
+        .map(|(_, fields)| references(fields))
+        .filter(|ids| ids.first() == Some(target))
+        .map(|ids| ids[1].clone())
+        .collect();
+    assert_eq!(members.len(), 4);
+    members.reverse();
+    let lower_body = &all[&lower];
+    let separate = mutate(
+        &file,
+        &format!("{lower}={lower_body}"),
+        &format!(
+            "{lower}={}",
+            lower_body.replace(&format!(",{target})"), ",#900000)")
+        ),
+    );
+    use std::fmt::Write;
+    let mut additions = format!("#900000={}\n", all[target]);
+    for (i, member) in members.iter().enumerate() {
+        writeln!(
+            additions,
+            "#{}=SHAPE_ASPECT_RELATIONSHIP('','',#900000,{member});",
+            900001 + i
+        )
+        .unwrap();
+    }
+    let reordered = mutate(
+        &separate,
+        "ENDSEC;\nEND-ISO",
+        &format!("{additions}ENDSEC;\nEND-ISO"),
+    );
+    let (after, skipped) = read_back(&reordered, &report);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(after, before);
+
+    let last = members.last().unwrap();
+    let first = &members[0];
+    let repeated = mutate(
+        &reordered,
+        &format!("#900004=SHAPE_ASPECT_RELATIONSHIP('','',#900000,{last});"),
+        &format!("#900004=SHAPE_ASPECT_RELATIONSHIP('','',#900000,{first});"),
+    );
+    let (after, skipped) = read_back(&repeated, &report);
+    assert!(after.items.iter().all(|item| item.id != "Bolt pattern"));
+    assert!(
+        skipped
+            .iter()
+            .any(|item| { item.reason.contains("segments control different features") })
+    );
+}
+
+#[test]
 fn datum_targets_and_position_frames_read_back_on_their_faces() {
     let part = bracket();
     let f = gdt_faces(&part);
@@ -5898,28 +5965,63 @@ fn shared_view_graphics_emit_one_copy_of_identical_strokes() {
 
 #[test]
 fn saved_view_mappings_require_supported_shape_representations() {
-    let source = include_str!("fixtures/graphical-only-pmi.step");
-    let mapped = mutate(source, "(#38,#49),#9", "(#38,#49,#61),#9");
-    let mapped = mutate(
-        &mapped,
-        "ENDSEC;\nEND-ISO",
-        "#60=REPRESENTATION_MAP(#15,#22);\n#61=MAPPED_ITEM('',#60,#15);\nENDSEC;\nEND-ISO",
-    );
-    assert_eq!(read_step_pmi(mapped.as_bytes()).unwrap().pmi.views.len(), 1);
+    let mapped = include_str!("fixtures/c4c-top-view.step");
+    let read = read_step_pmi(mapped.as_bytes()).unwrap();
+    assert_eq!(read.pmi.views[0].name, "Top");
+    assert!(read.skipped.is_empty(), "{:?}", read.skipped);
     for carrier in [
+        "SHAPE_REPRESENTATION",
         "MANIFOLD_SURFACE_SHAPE_REPRESENTATION",
         "EDGE_BASED_WIREFRAME_SHAPE_REPRESENTATION",
     ] {
         let changed = mutate(
-            &mapped,
-            "#22=SHAPE_REPRESENTATION(",
-            &format!("#22={carrier}("),
+            mapped,
+            "#16=ADVANCED_BREP_SHAPE_REPRESENTATION(",
+            &format!("#16={carrier}("),
+        );
+        let refused = read_step_pmi(changed.as_bytes()).unwrap();
+        assert!(refused.pmi.views.is_empty());
+        assert!(
+            refused
+                .skipped
+                .iter()
+                .any(|item| item.kind == "DRAUGHTING_MODEL"
+                    && item.reason.contains("unreadable geometry mapping"))
+        );
+        if carrier == "SHAPE_REPRESENTATION" {
+            assert_eq!(refused.pmi.items, read.pmi.items);
+        }
+    }
+}
+
+#[test]
+fn graphical_views_require_whole_callouts_with_curve_set_occurrences() {
+    let source = include_str!("fixtures/graphical-only-pmi.step");
+    for occurrence in [
+        "(ANNOTATION_CURVE_OCCURRENCE()ANNOTATION_OCCURRENCE()REPRESENTATION_ITEM('')STYLED_ITEM((#29),#34))",
+        "ANNOTATION_CURVE_OCCURRENCE('',(#29),#33)",
+    ] {
+        let changed = mutate(
+            source,
+            "#35=ANNOTATION_CURVE_OCCURRENCE('',(#29),#34);",
+            &format!("#35={occurrence};"),
         );
         let read = read_step_pmi(changed.as_bytes()).unwrap();
-        assert!(read.pmi.views.is_empty());
-        assert!(read.skipped.iter().any(
-            |item| item.entity == "#50" && item.reason.contains("unreadable geometry mapping")
-        ));
+        assert!(read.graphics.is_empty());
+        assert!(
+            read.skipped
+                .iter()
+                .any(|skip| skip.entity == "#36" && skip.reason.contains("no supported strokes"))
+        );
+    }
+    for (from, to) in [
+        ("'Top',(#38,#49)", "'Top',(#35,#49)"),
+        ("#16,(#36)", "#16,(#35)"),
+    ] {
+        let changed = mutate(source, from, to);
+        let read = read_step_pmi(changed.as_bytes()).unwrap();
+        assert_eq!(read.pmi.views[0].name, "Top");
+        assert!(read.graphics.iter().all(|graphic| graphic.views.is_empty()));
     }
 }
 
@@ -5963,11 +6065,12 @@ fn a_refused_view_keeps_shared_callouts_in_other_views() {
                 #71=AXIS2_PLACEMENT_3D('',#70,#13,#14);\n\
                 #72=CARTESIAN_POINT('',(5.,0.,0.));\n\
                 #73=AXIS2_PLACEMENT_3D('',#72,#13,#14);\n\
-                #74=REPRESENTATION_MAP(#71,#22);\n\
+                #74=REPRESENTATION_MAP(#71,#85);\n\
                 #75=MAPPED_ITEM('',#74,#73);\n\
                 #76=CAMERA_MODEL_D3('Side',#43,#48);\n\
                 #77=DRAUGHTING_MODEL('Side',(#38,#75,#76),#9);\n\
-                #78=MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP('','',#77,#39);\n";
+                #78=MECHANICAL_DESIGN_AND_DRAUGHTING_RELATIONSHIP('','',#77,#39);\n\
+                #85=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#71),#9);\n";
     let changed = mutate(
         source,
         "ENDSEC;\nEND-ISO",

@@ -832,6 +832,140 @@ fn base_representation(source: &str) -> (&str, &str, &str, &str) {
 }
 
 #[test]
+fn distinct_leaves_share_a_linked_solid_and_keep_their_placements() {
+    let mut model = Model::new();
+    let body = block(&mut model, [q("6"), q("8"), q("3")], &Pose::identity()).unwrap();
+    let pmi = annotation(&model, body, "Shared plate");
+    let part = || {
+        ProductContent::Part(Part {
+            model: &model,
+            body,
+            colour: None,
+            pmi: Some(&pmi),
+        })
+    };
+    let assembly = Assembly {
+        root: 0,
+        products: vec![
+            Product {
+                name: "Fixture".into(),
+                content: ProductContent::Assembly(vec![
+                    instance("First", 1, ["0", "0", "0"], Rotation::identity()),
+                    instance("Second", 2, ["10", "0", "0"], Rotation::identity()),
+                ]),
+            },
+            Product {
+                name: "Plate A".into(),
+                content: part(),
+            },
+            Product {
+                name: "Plate B".into(),
+                content: part(),
+            },
+        ],
+    };
+    let mut bytes = Vec::new();
+    write_step_assembly(
+        &assembly,
+        &StepOptions::default(),
+        &mut Decider::default(),
+        &mut bytes,
+    )
+    .unwrap();
+    let file = String::from_utf8(bytes).unwrap();
+    let parts: Vec<_> = file
+        .lines()
+        .filter_map(|line| {
+            let (id, record) = line.split_once("=ADVANCED_BREP_SHAPE_REPRESENTATION(")?;
+            let (_, items) = record.split_once(",(")?;
+            let (items, context) = items.split_once("),")?;
+            let (frame, _) = items.split_once(',')?;
+            Some((line, id, frame, context.trim_end_matches(");")))
+        })
+        .collect();
+    let [(first, a, frame_a, context), (second, b, frame_b, _)] = parts.as_slice() else {
+        panic!("expected two B-rep representations");
+    };
+    let geometry = format!("#{}", next_entity(&file));
+    let relationship = next_entity(&file) + 1;
+    let first_faces: Vec<_> = file
+        .lines()
+        .filter(|line| {
+            line.contains("=GEOMETRIC_ITEM_SPECIFIC_USAGE(") && line.contains(&format!(",{a},"))
+        })
+        .map(|line| line.rsplit_once(',').unwrap().1.trim_end_matches(");"))
+        .collect();
+    let mut second_faces = first_faces.iter();
+    let mut shared = String::new();
+    use std::fmt::Write;
+    for line in file.lines() {
+        if line == *first {
+            writeln!(
+                shared,
+                "{a}=SHAPE_REPRESENTATION('Shared frame',({frame_a},{frame_b}),{context});"
+            )
+            .unwrap();
+            writeln!(shared, "{geometry}={}", first.split_once('=').unwrap().1).unwrap();
+            writeln!(
+                shared,
+                "#{relationship}=SHAPE_REPRESENTATION_RELATIONSHIP('','',{a},{geometry});"
+            )
+            .unwrap();
+        } else if line == *second {
+            continue;
+        } else if line.contains("=GEOMETRIC_ITEM_SPECIFIC_USAGE(")
+            && line.contains(&format!(",{b},"))
+        {
+            let face = second_faces.next().unwrap();
+            let (usage, _) = line.split_once(&format!(",{b},")).unwrap();
+            writeln!(shared, "{usage},{geometry},{face});").unwrap();
+        } else if line.contains("=GEOMETRIC_ITEM_SPECIFIC_USAGE(") {
+            writeln!(
+                shared,
+                "{}",
+                line.replace(&format!(",{a},"), &format!(",{geometry},"))
+            )
+            .unwrap();
+        } else if line.contains("=SHAPE_DEFINITION_REPRESENTATION(")
+            || line.contains("REPRESENTATION_RELATIONSHIP(")
+        {
+            let line = line
+                .replace(&format!(",{b})"), &format!(",{a})"))
+                .replace(&format!(",{b},"), &format!(",{a},"));
+            writeln!(shared, "{line}").unwrap();
+        } else {
+            writeln!(shared, "{line}").unwrap();
+        }
+    }
+    assert!(second_faces.next().is_none());
+    let read = read_step_assembly(shared.as_bytes(), &mut Decider::default()).unwrap();
+    let ProductContent::Assembly(occurrences) = &read.products[read.root].content else {
+        panic!("expected an assembly");
+    };
+    assert_ne!(occurrences[0].product, occurrences[1].product);
+    for (occurrence, (name, x)) in occurrences
+        .iter()
+        .zip([("Plate A", "0"), ("Plate B", "10")])
+    {
+        let product = &read.products[occurrence.product];
+        assert_eq!(product.name, name);
+        assert_eq!(
+            occurrence.pose.translation.as_rational().unwrap(),
+            RVector3::new(q(x), q("0"), q("0"))
+        );
+        let ProductContent::Part(part) = &product.content else {
+            panic!("expected a leaf part");
+        };
+        assert_eq!(part.geometry.solids.len(), 1);
+        assert!(part.pmi.skipped.is_empty(), "{:?}", part.pmi.skipped);
+        assert_eq!(part.pmi.pmi.items.len(), first_faces.len());
+        for (item, face) in part.pmi.pmi.items.iter().zip(&first_faces) {
+            assert_eq!(item.kind.faces(), [*face]);
+        }
+    }
+}
+
+#[test]
 fn a_mapped_leaf_with_its_own_translation_is_refused() {
     let (first, _, _) = export_and_read(1);
     let source = String::from_utf8(first).unwrap();

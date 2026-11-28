@@ -435,10 +435,11 @@ impl RepresentationLinks {
                 let Some(owner) = self.owners.get(&root) else {
                     return false;
                 };
-                owner.len() == 1
-                    && self.links.get(id).into_iter().flatten().all(|neighbor| {
-                        self.owners.get(neighbor).is_none_or(|other| other == owner)
-                    })
+                self.links
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .all(|neighbor| self.owners.get(neighbor).is_none_or(|other| other == owner))
             },
         ))
     }

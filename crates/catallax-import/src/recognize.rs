@@ -84,7 +84,8 @@ pub enum Surface {
 pub struct SemiAngle {
     /// The written value.
     pub value: Rational,
-    /// Degrees when the file declares a degree unit, otherwise radians.
+    /// Degrees when the representation context of the body's geometry assigns a
+    /// degree unit, otherwise radians.
     pub degrees: bool,
 }
 
@@ -246,6 +247,7 @@ pub(crate) fn source_curve(
         g: graph,
         scale: scale.clone(),
         dec,
+        body: None,
     }
     .curve(id)
 }
@@ -259,20 +261,25 @@ pub(crate) fn source_placement(
         g: graph,
         scale: scale.clone(),
         dec,
+        body: None,
     }
     .placement(id)
 }
+/// Reads one surface of `body`, the model whose representation context sets the
+/// plane-angle unit; `None` reads it as a body no representation holds.
 pub(crate) fn source_surface(
     graph: &Graph,
     id: u64,
     loops: &[FaceLoop],
     scale: &Rational,
+    body: Option<u64>,
     dec: &Decider,
 ) -> Result<Surface, ImportRefusal> {
     let reader = Reader {
         g: graph,
         scale: scale.clone(),
         dec,
+        body,
     };
     if reader
         .entity(id)?
@@ -302,6 +309,8 @@ struct Reader<'a> {
     g: &'a Graph,
     scale: Rational,
     dec: &'a Decider,
+    /// The model being read. Its representation context sets the plane-angle unit.
+    body: Option<u64>,
 }
 
 impl<'a> Reader<'a> {
@@ -310,7 +319,18 @@ impl<'a> Reader<'a> {
             g,
             scale: length_scale(g, dec)?,
             dec,
+            body: None,
         })
+    }
+
+    /// A reader for the geometry of one model.
+    fn for_body(&self, body: u64) -> Self {
+        Self {
+            g: self.g,
+            scale: self.scale.clone(),
+            dec: self.dec,
+            body: Some(body),
+        }
     }
 
     fn entity(&self, id: u64) -> Result<&'a Entity, ImportRefusal> {
@@ -334,8 +354,10 @@ impl<'a> Reader<'a> {
         let mut surface_models = Vec::new();
         for (&id, e) in self.g {
             match e.type_name() {
-                "MANIFOLD_SOLID_BREP" => solids.push(self.solid(id)?),
-                "SHELL_BASED_SURFACE_MODEL" => surface_models.push(self.surface_model(id)?),
+                "MANIFOLD_SOLID_BREP" => solids.push(self.for_body(id).solid(id)?),
+                "SHELL_BASED_SURFACE_MODEL" => {
+                    surface_models.push(self.for_body(id).surface_model(id)?);
+                }
                 "BREP_WITH_VOIDS"
                 | "BREP_WITH_VOIDS_AND_BOUNDS"
                 | "NEXT_ASSEMBLY_USAGE_OCCURRENCE"
@@ -569,7 +591,8 @@ impl<'a> Reader<'a> {
                 Surface::Torus(pl()?, major, minor)
             }
             "CONICAL_SURFACE" => {
-                if is_45_degrees(a.get(3), self.g) {
+                let degrees = degree_context(self.g, self.body)?;
+                if is_45_degrees(a.get(3), degrees) {
                     Surface::Cone45(pl()?, self.length(a, 2)?)
                 } else {
                     let radius = self.length(a, 2)?;
@@ -577,14 +600,7 @@ impl<'a> Reader<'a> {
                     if radius.sign() == catallax_numbers::Sign::Negative {
                         return Err(malformed("cone radius must not be negative"));
                     }
-                    Surface::Cone(
-                        pl()?,
-                        radius,
-                        SemiAngle {
-                            value,
-                            degrees: degree_context(self.g),
-                        },
-                    )
+                    Surface::Cone(pl()?, radius, SemiAngle { value, degrees })
                 }
             }
             _ => return Err(unsupported(id, e)),
@@ -885,18 +901,66 @@ pub(crate) fn unit_millimetres(g: &Graph, id: u64, depth: u32) -> Result<Rationa
 }
 
 /// True when a semi-angle parameter is exactly 45 in a degree context, or pi/4 is
-/// never written exactly, so only degree files qualify.
-fn is_45_degrees(p: Option<&Param>, g: &Graph) -> bool {
-    degree_context(g) && p.and_then(|p| number(p).ok()) == Some(Rational::from_i64(45))
+/// never written exactly, so only degree contexts qualify.
+fn is_45_degrees(p: Option<&Param>, degrees: bool) -> bool {
+    degrees && p.and_then(|p| number(p).ok()) == Some(Rational::from_i64(45))
 }
 
-/// Whether the file declares a degree plane-angle unit.
-fn degree_context(g: &Graph) -> bool {
-    g.values().any(|e| {
-        e.part("CONVERSION_BASED_UNIT").is_some_and(
-            |c| matches!(c.first(), Some(Param::Str(s)) if s.eq_ignore_ascii_case("DEGREE")),
-        )
-    })
+/// Whether `body` writes plane angles in degrees. The unit is the one assigned by
+/// the context of each representation that holds the body. A body that no
+/// representation holds reads the units of the 3D geometric contexts instead. A
+/// degree unit that only a measure uses, such as a PMI angle, does not count.
+fn degree_context(g: &Graph, body: Option<u64>) -> Result<bool, ImportRefusal> {
+    let mut contexts = BTreeSet::new();
+    if let Some(body) = body {
+        for e in g.values() {
+            for (kind, args) in &e.parts {
+                if kind.ends_with("REPRESENTATION")
+                    && let (Some(Param::List(items)), Some(Param::Ref(context))) =
+                        (args.get(1), args.get(2))
+                    && items.contains(&Param::Ref(body))
+                {
+                    contexts.insert(*context);
+                }
+            }
+        }
+    }
+    if contexts.is_empty() {
+        contexts = g
+            .iter()
+            .filter(|(_, e)| {
+                e.part("GEOMETRIC_REPRESENTATION_CONTEXT")
+                    .and_then(|a| a.last())
+                    .and_then(|p| number(p).ok())
+                    == Some(Rational::from_i64(3))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+    }
+    let mut degrees = BTreeSet::new();
+    for context in contexts {
+        let Some(Param::List(units)) = g
+            .get(&context)
+            .and_then(|e| e.part("GLOBAL_UNIT_ASSIGNED_CONTEXT"))
+            .and_then(|a| a.last())
+        else {
+            continue;
+        };
+        for unit in units.iter().filter_map(|unit| match unit {
+            Param::Ref(id) => g.get(id),
+            _ => None,
+        }) {
+            if unit.part("PLANE_ANGLE_UNIT").is_some() {
+                degrees.insert(unit.part("CONVERSION_BASED_UNIT").is_some_and(
+                    |c| matches!(c.first(), Some(Param::Str(s)) if s.eq_ignore_ascii_case("DEGREE")),
+                ));
+            }
+        }
+    }
+    match degrees.len() {
+        0 | 1 => Ok(degrees.contains(&true)),
+        _ => Err(unknown_unit("conflicting plane-angle units")),
+    }
 }
 
 // Unsupported solid_model branches from the merged AP schema, including concrete
@@ -1017,11 +1081,46 @@ ENDSEC;",
             source_placement(&geometry, 4, &scale, &dec).unwrap().origin,
             origin
         );
-        let Surface::Plane(placement) = source_surface(&geometry, 7, &[], &scale, &dec).unwrap()
+        let Surface::Plane(placement) =
+            source_surface(&geometry, 7, &[], &scale, None, &dec).unwrap()
         else {
             panic!("plane")
         };
         assert_eq!(placement.origin, origin);
+    }
+
+    #[test]
+    fn each_body_reads_the_plane_angle_unit_of_its_own_context() {
+        let graph = parse(
+            b"DATA;
+#1=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#2=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.017453292519943295),#1);
+#3=(CONVERSION_BASED_UNIT('DEGREE',#2)NAMED_UNIT(*)PLANE_ANGLE_UNIT());
+#4=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1))REPRESENTATION_CONTEXT('',''));
+#5=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#3))REPRESENTATION_CONTEXT('',''));
+#6=MANIFOLD_SOLID_BREP('radians',#20);
+#7=MANIFOLD_SOLID_BREP('degrees',#20);
+#8=MANIFOLD_SOLID_BREP('both',#20);
+#9=MANIFOLD_SOLID_BREP('unbound',#20);
+#10=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#6,#8),#4);
+#11=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#7,#8),#5);
+#12=(MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(90.),#3)PLANE_ANGLE_MEASURE_WITH_UNIT()REPRESENTATION_ITEM('included angle'));
+#13=REPRESENTATION('',(#12),#4);
+ENDSEC;",
+        )
+        .unwrap();
+        assert_eq!(degree_context(&graph, Some(6)), Ok(false));
+        assert_eq!(degree_context(&graph, Some(7)), Ok(true));
+        let conflict = Err(unknown_unit("conflicting plane-angle units"));
+        assert_eq!(degree_context(&graph, Some(8)), conflict);
+        assert_eq!(degree_context(&graph, Some(9)), conflict);
+        assert_eq!(degree_context(&graph, None), conflict);
+        // One 3D context decides for a body that no representation holds.
+        let mut single = graph.clone();
+        single.remove(&5);
+        assert_eq!(degree_context(&single, Some(9)), Ok(false));
+        single.remove(&4);
+        assert_eq!(degree_context(&single, None), Ok(false));
     }
 
     #[test]

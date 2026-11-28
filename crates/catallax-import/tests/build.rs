@@ -273,6 +273,85 @@ fn cones_at_any_degree_angle_build_with_a_frustum_or_an_apex() {
     assert_near(&text, pi_times("0.192450089666666666"), 2, "1e-6");
 }
 
+/// SolidDraft's export of four holes with their hole PMI. The geometry context
+/// `#14` assigns radians; only the countersink's included angle uses the
+/// DEGREE unit `#637`.
+const HOLES_WITH_PMI: &str = include_str!("fixtures/holes-with-pmi.step");
+
+fn countersink(file: &catallax_import::StepFile) -> &catallax_import::Surface {
+    let [solid] = file.solids.as_slice() else {
+        panic!("one solid");
+    };
+    &solid
+        .faces
+        .iter()
+        .find(|face| face.name == "#411")
+        .expect("the countersink face")
+        .surface
+}
+
+fn import_exactly(text: &str) {
+    let imported = catallax_import::apply(
+        &mut Model::new(),
+        text.as_bytes(),
+        "holes-with-pmi.step",
+        &Default::default(),
+        &[],
+        None,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(imported.bodies.len(), 1);
+    assert!(imported.left_open.is_empty());
+    assert!(imported.derivative.is_none());
+}
+
+#[test]
+fn a_degree_unit_only_pmi_uses_leaves_cone_angles_in_radians() {
+    let file = read_step(HOLES_WITH_PMI.as_bytes()).unwrap();
+    let catallax_import::Surface::Cone(_, _, angle) = countersink(&file) else {
+        panic!("a cone at a general semi-angle");
+    };
+    assert_eq!(angle.value, r("0.7853981633974483"));
+    assert!(!angle.degrees);
+    import_exactly(HOLES_WITH_PMI);
+}
+
+#[test]
+fn a_geometry_context_that_assigns_degrees_reads_cone_angles_in_degrees() {
+    let units = "GLOBAL_UNIT_ASSIGNED_CONTEXT((#10,#11,#12))";
+    let cone = "#183=CONICAL_SURFACE('',#184,0.,0.7853981633974483);";
+    assert!(HOLES_WITH_PMI.contains(units) && HOLES_WITH_PMI.contains(cone));
+    let degrees = HOLES_WITH_PMI.replace(units, "GLOBAL_UNIT_ASSIGNED_CONTEXT((#10,#637,#12))");
+    // The same half angle written in degrees reads as the 45 degree cone.
+    let written = degrees.replace(cone, "#183=CONICAL_SURFACE('',#184,0.,45.);");
+    let file = read_step(written.as_bytes()).unwrap();
+    assert!(matches!(
+        countersink(&file),
+        catallax_import::Surface::Cone45(..)
+    ));
+    import_exactly(&written);
+    // Read in degrees, the radian value is a cone of 0.785 degrees, which misses
+    // the countersink's rims.
+    let file = read_step(degrees.as_bytes()).unwrap();
+    let catallax_import::Surface::Cone(_, _, angle) = countersink(&file) else {
+        panic!("a cone at a general semi-angle");
+    };
+    assert!(angle.degrees);
+    let refusal = catallax_import::apply(
+        &mut Model::new(),
+        degrees.as_bytes(),
+        "holes-with-pmi.step",
+        &Default::default(),
+        &[],
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&refusal, ImportRefusal::NotSolid { detail } if detail.contains("#411")),
+        "{refusal:?}"
+    );
+}
+
 #[test]
 fn cones_beyond_the_automatic_cap_are_refused_with_their_numbers() {
     let mut soup = Soup::new();

@@ -109,6 +109,9 @@ const ASPECT_PARTS: [&str; 9] = [
     "CONTINUOUS_SHAPE_ASPECT",
 ];
 
+/// The read finishes of each owning shape by name, each with its aspect.
+type Finishes<'b> = BTreeMap<u64, BTreeMap<String, Vec<(u64, &'b Item<String>)>>>;
+
 /// Dimension and datum entities this reader knows of and does not read.
 const UNREAD: [(&str, &str); 7] = [
     ("ANGULAR_SIZE", "an angular size is not read"),
@@ -3431,16 +3434,10 @@ impl<'a> Reader<'a> {
             return None;
         };
         reference_list(Some(styles))?;
-        let carrier = self.entity(reference(Some(carrier))?)?;
-        let placement = if let Some([Param::Str(_), frame]) = carrier.part("PLANE") {
-            reference(Some(frame))?
-        } else {
-            let [Param::Str(_), _, _, frame] = carrier.part("PLANAR_BOX")? else {
-                return None;
-            };
-            reference(Some(frame))?
+        let [Param::Str(_), frame] = self.entity(reference(Some(carrier))?)?.part("PLANE")? else {
+            return None;
         };
-        let frame = self.placement(placement)?;
+        let frame = self.placement(reference(Some(frame))?)?;
         Some(GraphicPlane {
             origin_mm: frame.origin,
             normal: frame.axis,
@@ -3555,13 +3552,12 @@ impl<'a> Reader<'a> {
             .find_map(|(kind, _)| CALLOUTS.contains(&kind.as_str()).then_some(kind.as_str()))
     }
 
+    /// The fields of a draughting model written as one simple record. The
+    /// complex form is not read.
     fn draughting_model(entity: &Entity) -> Option<&[Param]> {
-        let fields = entity.part("DRAUGHTING_MODEL")?;
-        let fields = if entity.parts.len() == 1 {
-            fields
-        } else {
-            entity.part("REPRESENTATION")?
-        };
+        let fields = entity
+            .part("DRAUGHTING_MODEL")
+            .filter(|_| entity.parts.len() == 1)?;
         matches!(fields, [Param::Str(_), Param::List(_), Param::Ref(_)]).then_some(fields)
     }
 
@@ -3623,12 +3619,38 @@ impl<'a> Reader<'a> {
         Ok(Some(faces))
     }
 
+    /// The read finishes of each owning shape by name, each with the aspect
+    /// it is on, for callouts that name their finish instead of linking it.
+    fn finishes<'b>(&self, items: &'b [(u64, Item<String>)]) -> Finishes<'b> {
+        let mut finishes = Finishes::new();
+        for (property, item) in items {
+            if matches!(item.kind, ItemKind::Texture(_))
+                && let Some(name) = self.id_attribute(*property)
+                && let Some(aspect) = self
+                    .entity(*property)
+                    .and_then(|e| e.part("PROPERTY_DEFINITION"))
+                    .and_then(|fields| reference(fields.get(2)))
+                && let Some(owner) = self
+                    .aspect_params(aspect)
+                    .and_then(|fields| reference(fields.get(2)))
+            {
+                finishes
+                    .entry(owner)
+                    .or_default()
+                    .entry(name)
+                    .or_default()
+                    .push((aspect, item));
+            }
+        }
+        finishes
+    }
+
     fn legacy_texture<'b>(
         &self,
         name: &str,
         text: Option<&str>,
         aspect: u64,
-        items: &'b [(u64, Item<String>)],
+        finishes: &Finishes<'b>,
     ) -> Result<Option<&'b str>, String> {
         let Some([Param::Str(aspect_name), _, owner, Param::Enum(flag)]) = self
             .entity(aspect)
@@ -3664,22 +3686,17 @@ impl<'a> Reader<'a> {
             return Ok(None);
         };
         faces.sort();
-        let mut matched = items.iter().filter(|(property, item)| {
+        let named = finishes
+            .get(&owner)
+            .and_then(|named| named.get(name))
+            .map_or(&[][..], Vec::as_slice);
+        let mut matched = named.iter().copied().filter(|(semantic_aspect, item)| {
+            #[cfg(test)]
+            count_finish_probe();
             let ItemKind::Texture(texture) = &item.kind else {
                 return false;
             };
-            let semantic_aspect = self
-                .entity(*property)
-                .and_then(|e| e.part("PROPERTY_DEFINITION"))
-                .and_then(|fields| reference(fields.get(2)));
-            self.id_attribute(*property).as_deref() == Some(name)
-                && semantic_aspect.is_some_and(|id| {
-                    id != aspect
-                        && self
-                            .aspect_params(id)
-                            .and_then(|fields| reference(fields.get(2)))
-                            == Some(owner)
-                })
+            *semantic_aspect != aspect
                 && texture.parameter == parameter
                 && texture.value == value
                 && texture.process == process
@@ -3711,6 +3728,7 @@ impl<'a> Reader<'a> {
             .iter()
             .map(|(entity, item)| (*entity, item.id.as_str()))
             .collect();
+        let finishes = std::cell::OnceCell::new();
         for (datum, item) in items {
             if matches!(item.kind, ItemKind::Datum(_)) {
                 for feature in self.datum_features(*datum).expect("the datum was read") {
@@ -4029,7 +4047,8 @@ impl<'a> Reader<'a> {
                 }
                 if kind == "surface roughness" && presents.is_empty() {
                     for aspect in legacy_aspects {
-                        match self.legacy_texture(&name, equivalent.as_deref(), aspect, items) {
+                        let finishes = finishes.get_or_init(|| self.finishes(items));
+                        match self.legacy_texture(&name, equivalent.as_deref(), aspect, finishes) {
                             Ok(Some(item)) => {
                                 presented.entry(key).or_default().push(item.to_owned())
                             }
@@ -5466,11 +5485,17 @@ pub fn patch_step_pmi(bytes: &[u8], edit: Option<&PmiEdit>) -> Result<Vec<u8>, R
 #[cfg(test)]
 thread_local! {
     static PLANE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FINISH_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 fn count_plane_lookup() {
     PLANE_LOOKUPS.with(|visits| visits.set(visits.get() + 1));
+}
+
+#[cfg(test)]
+fn count_finish_probe() {
+    FINISH_PROBES.with(|probes| probes.set(probes.get() + 1));
 }
 
 #[cfg(test)]
@@ -5506,6 +5531,98 @@ mod tests {
             visits <= 4 * (count + 1),
             "{visits} plane lookups for {} views",
             count + 1
+        );
+    }
+
+    #[test]
+    fn legacy_finish_matching_stays_linear() {
+        use super::{FINISH_PROBES, read_step_pmi};
+        use catallax_numbers::{Decider, Rational};
+        use catallax_shapes::{Pose, RVector3, Rotation};
+        use catallax_step::pmi::{Item, ItemKind, Pmi, Process, SurfaceTexture};
+        use catallax_step::{StepOptions, write_step_with_pmi};
+        use catallax_topology::{Model, block};
+        use std::collections::BTreeMap;
+
+        // Seven blocks apart in one body, with a finish on each of the 42 faces.
+        let q = |value: i64| Rational::from_i64(value);
+        let mut model = Model::new();
+        let mut dec = Decider::default();
+        let mut lumps = Vec::new();
+        for i in 0..7 {
+            let pose =
+                Pose::from_rational(Rotation::identity(), RVector3::new(q(20 * i), q(0), q(0)));
+            let body = block(&mut model, [q(10), q(10), q(10)], &pose).unwrap();
+            lumps.push(body);
+        }
+        let mut joined = model.body(lumps[0]).clone();
+        for body in &lumps[1..] {
+            joined.lumps.extend(&model.body(*body).lumps);
+        }
+        let body = model.add_body(joined);
+        let faces = model.faces_of_body(body);
+        let count = faces.len();
+        assert_eq!(count, 42);
+        let pmi = Pmi {
+            items: faces
+                .iter()
+                .enumerate()
+                .map(|(i, face)| Item {
+                    id: format!("Finish {i}"),
+                    kind: ItemKind::Texture(SurfaceTexture {
+                        parameter: "Ra".into(),
+                        value: Rational::from_ratio(16, 10).unwrap(),
+                        process: Process::Removal,
+                        feature: vec![*face],
+                    }),
+                })
+                .collect(),
+            ..Pmi::default()
+        };
+        let mut output = Vec::new();
+        write_step_with_pmi(
+            &model,
+            body,
+            &StepOptions::default(),
+            &pmi,
+            &mut dec,
+            &mut output,
+        )
+        .unwrap();
+        let file = String::from_utf8(output).unwrap();
+        // The form written before finishes were linked to their items: no
+        // semantic link, and the geometry link named for the finish.
+        let records: BTreeMap<&str, &str> = file
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        let mut legacy = String::new();
+        for line in file.lines() {
+            if line.contains("'PMI representation to presentation link'") {
+                continue;
+            }
+            match line.split_once("'PMI presentation to geometry link'") {
+                Some((head, tail)) => {
+                    let callout = tail.rsplit(',').next().unwrap().trim_end_matches(");");
+                    let name = records[callout].split('\'').nth(1).unwrap();
+                    legacy.push_str(&format!("{head}'{name}'{tail}\n"));
+                }
+                None => {
+                    legacy.push_str(line);
+                    legacy.push('\n');
+                }
+            }
+        }
+        assert_ne!(legacy, file);
+        FINISH_PROBES.with(|probes| probes.set(0));
+        let read = read_step_pmi(legacy.as_bytes()).unwrap();
+        let probes = FINISH_PROBES.with(std::cell::Cell::get);
+        assert!(read.skipped.is_empty(), "{:?}", read.skipped);
+        assert!(read.graphics.is_empty(), "{:?}", read.graphics);
+        assert_eq!(read.pmi.items.len(), count);
+        assert!(
+            (count..=2 * count).contains(&probes),
+            "{probes} finish probes for {count} legacy callouts"
         );
     }
 

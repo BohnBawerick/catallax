@@ -3952,11 +3952,20 @@ fn saved_views_write_their_callouts_and_read_back() {
     if let Some(directory) = &directory {
         std::fs::write(directory.join("c4c-saved-views.step"), &file).unwrap();
     }
-    for (view, filename) in pmi
-        .views
-        .iter()
-        .zip(["c4c-bore-view.step", "c4c-top-view.step"])
-    {
+    // The standalone files are pinned for the OpenCASCADE reader in
+    // tools/step-regressions/test_saved_view_consumer.py.
+    let pinned = [
+        (
+            "c4c-bore-view.step",
+            include_str!("fixtures/c4c-bore-view.step"),
+        ),
+        (
+            "c4c-top-view.step",
+            include_str!("fixtures/c4c-top-view.step"),
+        ),
+    ];
+    let mut stale = Vec::new();
+    for (view, (filename, pinned)) in pmi.views.iter().zip(pinned) {
         let mut one_view = pmi.clone();
         one_view.views = vec![view.clone()];
         let (fixture, _) = write(&part, &one_view);
@@ -3964,9 +3973,16 @@ fn saved_views_write_their_callouts_and_read_back() {
         let read = read_step_pmi(fixture.as_bytes()).unwrap();
         assert_eq!(read.pmi.views.as_slice(), std::slice::from_ref(view));
         if let Some(directory) = &directory {
-            std::fs::write(directory.join(filename), fixture).unwrap();
+            std::fs::write(directory.join(filename), &fixture).unwrap();
+        }
+        if fixture != pinned.replace("\r\n", "\n") {
+            stale.push(filename);
         }
     }
+    assert!(
+        stale.is_empty(),
+        "{stale:?} differ from tests/fixtures: rerun with CATALLAX_PMI_OUT set and copy them"
+    );
     let read = read_step_pmi(file.as_bytes()).unwrap();
     assert_eq!(read.skipped, Vec::new());
     // Every callout presents an item that was read, so none is graphics.
@@ -4626,10 +4642,20 @@ fn graphical_only_fixture_preserves_strokes_plane_face_and_view() {
         "#39=DRAUGHTING_MODEL('',(#38),#9);",
         "#39=(CHARACTERIZED_OBJECT(*,*)CHARACTERIZED_REPRESENTATION()DRAUGHTING_MODEL()REPRESENTATION('',(#38),#9));",
     );
+    // The complex form of a draughting model is not read: each model is
+    // reported and nothing is shown through it.
     let complex = read_step_pmi(complex.as_bytes()).unwrap();
-    assert!(complex.skipped.is_empty(), "{:?}", complex.skipped);
-    assert_eq!(complex.pmi.views, read.pmi.views);
-    assert_eq!(complex.graphics, read.graphics);
+    assert!(complex.pmi.views.is_empty(), "{:?}", complex.pmi.views);
+    assert!(complex.graphics.is_empty(), "{:?}", complex.graphics);
+    for model in ["#39", "#50"] {
+        assert!(
+            complex.skipped.iter().any(|item| item.entity == model
+                && item.kind == "DRAUGHTING_MODEL"
+                && item.reason.contains("no readable representation")),
+            "{model}: {:?}",
+            complex.skipped
+        );
+    }
 
     let two_units = mutate(
         source,
@@ -4673,9 +4699,20 @@ fn graphical_only_fixture_preserves_strokes_plane_face_and_view() {
         "ENDSEC;\nEND-ISO",
         "#54=PRESENTATION_STYLE_ASSIGNMENT((#28));\n#55=PLANAR_BOX('',10.,10.,#15);\nENDSEC;\nEND-ISO",
     );
+    // An annotation plane is read from a plane only; a box in its place is
+    // reported on the callout.
     let boxed = read_step_pmi(boxed.as_bytes()).unwrap();
-    assert!(boxed.skipped.is_empty());
-    assert_eq!(boxed.graphics, read.graphics);
+    assert!(boxed.graphics.is_empty(), "{:?}", boxed.graphics);
+    assert_eq!(boxed.pmi.views, read.pmi.views);
+    assert!(
+        boxed
+            .skipped
+            .iter()
+            .any(|item| item.entity == "#36"
+                && item.reason.contains("annotation plane is unreadable")),
+        "{:?}",
+        boxed.skipped
+    );
 
     let repeated = mutate(
         source,

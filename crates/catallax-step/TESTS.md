@@ -216,25 +216,75 @@ refused before writing, and a text variable the reader does not know is
 reported while the other items stay.
 
 The saved-view test writes the P1 items unchanged with two views, one parallel
-and one in perspective. With `CATALLAX_PMI_OUT` set, the test writes both
-standalone views as `c4c-bore-view.step` and `c4c-top-view.step` and the
-combined `c4c-saved-views.step`. It checks camera and map links, style
-assignments on mapped shapes and unique draughting model names. It reads back
-each view's camera, window and visible items.
+and one in perspective. It checks camera and map links, style assignments on
+mapped shapes and unique draughting model names. It reads back each view's
+camera, window and visible items. The two standalone views are pinned byte for
+byte as `tests/fixtures/c4c-bore-view.step` and `c4c-top-view.step`. With
+`CATALLAX_PMI_OUT` set, the test writes both and the combined
+`c4c-saved-views.step`. After a deliberate writer change, copy the two
+standalone files over the fixtures.
 
-With `cadquery-ocp` available, run
-`python3 tools/step-regressions/check_occt_saved_view_finishes.py <fixture-dir>`
-on that directory. The check reads the bore finish in each standalone view
-and the bore position in both views of the combined file. It checks the
-transferred label name, drawing, plane normal and bore face for each case.
+`tools/step-regressions/test_saved_view_consumer.py` reopens both fixtures in
+OpenCASCADE 8.0.1 and runs with the other STEP regressions in CI. A file that
+only opens does not pass. Each view must come back with its name, projection,
+direction, up vector and window. Each callout the view shows must come back
+with its name, its drawing, the plane facing that view's camera and the faces
+of its item.
 
-Run `python3 tools/step-regressions/check_ap242_saved_views.py` for full
-EXPRESS validation of the saved-view files. Set `JSDAI_AP242_E1_CLASSPATH` to
-the JSDAI Validate runtime and the compiled AP242 Edition 1 long-form schema
-from the [MBx-IF EXPRESS schema list](https://www.mbx-if.org/home/mbx/resources/express-schemas/).
+Known OpenCASCADE limitations, recorded here and not asserted:
+
+- The eye point reads as the origin. OpenCASCADE takes it from the view
+  volume's projection point, which the recommended practices (section
+  9.4.2.6) put at the origin of the view frame, and ignores the frame's own
+  origin.
+- A view lists the finish twice, once through its geometry link and once
+  through its semantic link. Both entries carry the same name, plane and bore
+  face.
+- One XDE item holds one drawing and one plane. In the combined
+  `c4c-saved-views.step` the bore position is shown in both views. Its
+  tolerance keeps the `Bore` view's drawing, and the `Top` view receives the
+  second drawing as a presentation of its own, on the `Top` plane and the bore
+  face, with no tie to the tolerance. The file still holds one semantic
+  position tolerance. The combined file is therefore outside this check. The
+  NIST STEP File Analyzer on a hosted runner is its independent reader, under
+  S-4I.
+
+Known deviation from AP242 Edition 1. These files do not claim general
+Edition 1 conformance. They break one global rule,
+`draughting_model_items_constraint`: WR1 wants each annotation occurrence among
+a draughting model's items to be a `DRAUGHTING_ANNOTATION_OCCURRENCE`, and WR2
+wants each callout there to be `DRAUGHTING_ELEMENTS`. Catallax writes plain
+`ANNOTATION_PLANE` and `DRAUGHTING_CALLOUT` items, as the recommended practices
+draw them. NIST's own Edition 1 files do the same:
+`nist_ctc_04_asme1_ap242-e1.stp` has 27 plain annotation planes and 27 plain
+callouts among its draughting model items, `nist_ctc_05_asme1_ap242-e1.stp` has
+7 and 23, and neither holds a `DRAUGHTING_ANNOTATION_OCCURRENCE` or
+`DRAUGHTING_ELEMENTS` record. The deviation is needed because OpenCASCADE 8.0.1
+keeps a callout's view, plane and face links only in the plain form. Given the
+rule's subtypes it still reads the views and cameras, but each callout arrives
+as a detached drawing with no view, plane or face.
+
+A part without views writes its finish callout the same way as a part with
+them. Against main, the P1 file without views changes in two records. The
+callout's geometry association is named `PMI presentation to geometry link`
+instead of the finish, and a second association,
+`PMI representation to presentation link`, ties the callout to its semantic
+finish. The annotation plane's style is a `FILL_AREA_STYLE` instead of
+`NULL_STYLE`, which `annotation_plane` WR3 asks for on a plane. A file written
+before those changes still reads: a finish callout named for its finish pairs
+with it.
+
+`python3 tools/step-regressions/check_ap242_saved_views.py` evaluates the other
+AP242 Edition 1 rules with JSDAI and excludes that one global rule by name. Set
+`JSDAI_AP242_E1_CLASSPATH` to the JSDAI Validate runtime and the compiled AP242
+Edition 1 long-form schema from the
+[MBx-IF EXPRESS schema list](https://www.mbx-if.org/home/mbx/resources/express-schemas/).
 The check generates the P1, assembly and source-patch artifacts, then checks
-entity constraints, global rules and uniqueness rules. The unlinked-camera
-negative control must fail before the fixture results are accepted.
+entity constraints, the remaining global rules and uniqueness rules. The
+unlinked-camera negative control must fail before the fixture results are
+accepted. The check needs that runtime and does not run in CI. The saved-view
+test asserts the named camera, map, style and name rules on every exported
+view file.
 
 An independent walk of the emitted records checks the datum feature and
 tolerance associations, each plane and the extent of the labels and finish
@@ -335,3 +385,15 @@ Review follow-ups each have a test that fails on the code before the fix:
 - In `catallax-import`: `a_face_usage_names_only_its_own_parts_faces`, the
   byte splice of a tolerance edit with both line ends, and broken targets or a
   root note in `a_leaf_datum_target_round_trips_through_assembly_discovery`.
+- `a_later_unreadable_trim_does_not_veto_a_free_projection`: a slanted bore
+  leaves an elliptic trim on the top of the C-shaped block's upper plate. The
+  2 mm zone below stays free on the model, on export and on import, because
+  its axis enters the plate first, and a 12 mm zone is still refused.
+- In `graphical_only_fixture_preserves_strokes_plane_face_and_view`: a
+  draughting model in complex form and an annotation plane on a planar box are
+  reported and show nothing.
+- In `catallax-import`: `tolerance_patch_follows_related_representations`
+  refuses an edit when a representation tied to an attached property's
+  representation, or the relationship itself, still states the old value.
+  `legacy_finish_matching_stays_linear` bounds the finish probes for 42 legacy
+  callouts at 84; the scan it replaces made 1,764.

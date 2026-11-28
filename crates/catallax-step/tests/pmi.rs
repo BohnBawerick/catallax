@@ -6891,6 +6891,85 @@ fn projected_zone_checks_the_other_solids_in_its_part() {
 }
 
 #[test]
+fn projected_zone_refuses_a_cone_tip_at_its_axis_start() {
+    use catallax_boolean::{BoolOp, boolean};
+    use catallax_shapes::{RVector3, Rotation};
+    use catallax_topology::{block, cone};
+
+    let mut model = Model::new();
+    let mut dec = Decider::default();
+    let at = |x, y, z| Pose::from_rational(Rotation::identity(), RVector3::new(q(x), q(y), q(z)));
+    let stock = block(&mut model, [q("10"), q("10"), q("5")], &Pose::identity()).unwrap();
+    let bore = cylinder(&mut model, q("2"), q("5"), &at("5", "5", "0")).unwrap();
+    let plate = boolean(&mut model, stock, bore, BoolOp::Subtract, &mut dec)
+        .unwrap()
+        .body;
+    let mut with_cone = |y| {
+        let blocker = cone(&mut model, q("1"), q("0"), q("2"), &at("5", y, "3")).unwrap();
+        let mut body = model.body(plate).clone();
+        body.lumps.extend(&model.body(blocker).lumps);
+        model.add_body(body)
+    };
+    let clear = with_cone("4.5");
+    let blocked = with_cone("5");
+    let rounded = with_cone("4.999999999999999999");
+    let mut part = Bracket { model, body: clear };
+    let [entry] = part.planes(2, "5").try_into().unwrap();
+    let pmi = Pmi {
+        items: vec![item(
+            "Bore projection",
+            ItemKind::Position(PositionControl {
+                features: vec![part.round(2, "2", ["5", "5"])],
+                frame: PositionFrame::Single {
+                    segment: segment("0.05", None, Vec::new()),
+                    projected_zone: Some(ProjectedZone {
+                        height_mm: q("2"),
+                        direction: v("0", "0", "1"),
+                        entry_faces: vec![entry],
+                    }),
+                },
+            }),
+        )],
+        ..Pmi::default()
+    };
+    let (file, report) = write(&part, &pmi);
+    assert_eq!(read_back(&file, &report), (pmi.clone(), Vec::new()));
+    let centered = file
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.contains("=CARTESIAN_POINT(") {
+                line.replace(",4.5,", ",5.,")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<String>();
+    assert_ne!(centered, file);
+    let imported = read_step_pmi(centered.as_bytes()).unwrap();
+    let native = catallax_step::pmi::check_on_model(&part.model, blocked, &pmi, &mut dec);
+    part.body = rounded;
+    catallax_step::pmi::check_on_model(&part.model, rounded, &pmi, &mut dec).unwrap();
+    let written = try_write(&part, &pmi);
+    assert_eq!(
+        [
+            native.is_err(),
+            written.is_err(),
+            imported.pmi.items.is_empty()
+        ],
+        [true; 3],
+        "the native, written, and imported cone tips must each block the zone"
+    );
+    assert!(native.unwrap_err().detail.contains("exterior start"));
+    assert!(written.unwrap_err().contains("written geometry"));
+    assert!(
+        imported
+            .skipped
+            .iter()
+            .any(|skip| skip.reason.contains("exterior start"))
+    );
+}
+
+#[test]
 fn projected_zone_ranks_a_tilted_cylinders_side_after_its_entry_cap() {
     use catallax_boolean::{BoolOp, boolean};
     use catallax_shapes::{RVector3, Rotation};

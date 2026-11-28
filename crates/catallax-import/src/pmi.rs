@@ -5326,7 +5326,7 @@ impl EditedTolerance {
 
     fn stale_text(&self, text: &str) -> bool {
         let mut at = 0;
-        let mut literal_end = 0;
+        let mut literal_end = None;
         while at < text.len() {
             // A sign, a range dash or a plus-minus before a number is not
             // read: any number of the old magnitude counts as stale.
@@ -5335,7 +5335,7 @@ impl EditedTolerance {
             let whole = digits(tail);
             if whole != 0 && at > 0 && text.as_bytes()[at - 1] == b'#' {
                 at += whole;
-                literal_end = at;
+                literal_end = Some(at);
                 if tail[whole..]
                     .strip_prefix(['.', ','])
                     .is_some_and(|after| after.starts_with(char::is_whitespace))
@@ -5347,24 +5347,23 @@ impl EditedTolerance {
             let separator = tail[whole..].trim_start();
             let mut end = whole;
             let mut fraction = "";
-            let mut after_comma = None;
-            if let Some(after) = separator.strip_prefix(['.', ',']) {
-                let after = after.trim_start();
+            let mut after_separator = None;
+            if let Some(fraction_text) = separator.strip_prefix(['.', ',']) {
+                let after = fraction_text.trim_start();
                 let count = digits(after);
                 if count != 0 {
                     fraction = &after[..count];
                     end = tail.len() - after.len() + count;
-                    if separator.starts_with(',')
-                        && (whole != 0
-                            || (at != literal_end
-                                && text[..at]
-                                    .trim_end()
-                                    .ends_with(|c: char| c.is_ascii_digit())))
+                    if literal_end != Some(at)
+                        && (separator.starts_with(',')
+                            || separator.len() != tail[whole..].len()
+                            || after.len() != fraction_text.len()
+                            || (whole == 0 && text[..at].ends_with(char::is_alphanumeric)))
                     {
                         if whole != 0 && self.matches_text_number(&tail[..whole], &tail[whole..]) {
                             return true;
                         }
-                        after_comma = Some(end - count);
+                        after_separator = Some(end - count);
                     }
                 }
             }
@@ -5372,13 +5371,12 @@ impl EditedTolerance {
                 at += tail.chars().next().expect("nonempty text").len_utf8();
                 continue;
             }
-            let mantissa_end = end;
             let mut numeric = String::from(if whole == 0 { "0" } else { &tail[..whole] });
             if !fraction.is_empty() {
                 numeric.push('.');
                 numeric.push_str(fraction);
             }
-            let suffix = &tail[mantissa_end..];
+            let suffix = &tail[end..];
             let exponent = suffix.trim_start();
             let mut after_mantissa = None;
             if let Some(exponent_body) = exponent.strip_prefix(['e', 'E']) {
@@ -5387,11 +5385,14 @@ impl EditedTolerance {
                 let exponent_digits = unsigned.trim_start();
                 let count = digits(exponent_digits);
                 if count != 0 {
-                    if suffix.len() != exponent.len() {
+                    if suffix.len() != exponent.len()
+                        || exponent_body.len() != signed.len()
+                        || unsigned.len() != exponent_digits.len()
+                    {
                         if self.matches_text_number(&numeric, suffix) {
                             return true;
                         }
-                        after_mantissa = Some(mantissa_end);
+                        after_mantissa = Some(end);
                     }
                     numeric.push('e');
                     numeric.push_str(&signed[..signed.len() - unsigned.len()]);
@@ -5402,7 +5403,7 @@ impl EditedTolerance {
             if self.matches_text_number(&numeric, &tail[end..]) {
                 return true;
             }
-            at += after_comma.or(after_mantissa).unwrap_or(end);
+            at += after_separator.or(after_mantissa).unwrap_or(end);
         }
         false
     }
@@ -5511,6 +5512,15 @@ impl EditedTolerance {
                     .then_some(fields.as_slice())
             })
         }
+        fn carried_representations(entity: &Entity) -> impl Iterator<Item = u64> + '_ {
+            [
+                "PROPERTY_DEFINITION_REPRESENTATION",
+                "SHAPE_DEFINITION_REPRESENTATION",
+                "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION",
+            ]
+            .into_iter()
+            .filter_map(|kind| reference(entity.part(kind)?.get(1)))
+        }
         let representation_uses_member = |entity: &Entity, member| {
             matches!(representation_layout(reader, entity), Some([_, Param::List(items), ..])
                 if items.contains(&Param::Ref(member)))
@@ -5615,10 +5625,16 @@ impl EditedTolerance {
                         .flatten()
                         .filter(|user| {
                             let user = &reader.g[*user];
+                            let reached =
+                                if carried_representations(user).any(|target| target == id) {
+                                    visit == Visit::Representation
+                                } else {
+                                    !context || relationship_fields(reader, user).is_some()
+                                };
                             user.part("CHARACTERIZED_ITEM_WITHIN_REPRESENTATION")
                                 .is_none()
                                 && !representation_uses_member(user, id)
-                                && (!context || relationship_fields(reader, user).is_some())
+                                && reached
                         })
                         .map(|&user| (user, Visit::Dependent, association)),
                 );
@@ -5723,17 +5739,7 @@ impl EditedTolerance {
                     _ => return Err(refuse(id, kind)),
                 }
             }
-            for carrier in [
-                "PROPERTY_DEFINITION_REPRESENTATION",
-                "SHAPE_DEFINITION_REPRESENTATION",
-                "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION",
-            ] {
-                representations.extend(
-                    entity
-                        .part(carrier)
-                        .and_then(|fields| reference(fields.get(1))),
-                );
-            }
+            representations.extend(carried_representations(entity));
             let mut references = Vec::new();
             for (_, params) in &entity.parts {
                 collect_references(params, &mut references);

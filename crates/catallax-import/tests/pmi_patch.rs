@@ -721,6 +721,42 @@ fn tolerance_patch_reads_spaced_exponents_and_uncertain_units() {
 }
 
 #[test]
+fn tolerance_patch_checks_limits_after_text_separators() {
+    let file = source();
+    let root = &read_step_pmi(file.as_bytes()).unwrap().sources["Base flatness"];
+    let edit = PmiEdit::ToleranceValue {
+        source: root.clone(),
+        value: q("0.02"),
+    };
+    for (old, description) in [
+        ("0.05", "Maximum flatness, 50 µm"),
+        ("0.05", "Maximum flatness,50 µm"),
+        ("0.05", "Audit point 5. 50 µm maximum"),
+        ("0.05", "Audit point 5 .50 µm maximum"),
+        ("2.", "Station 5E - 2 mm maximum"),
+        ("2.", "Station 5E- 2 mm maximum"),
+        ("2.", "Station 5E -2 mm maximum"),
+    ] {
+        let input = file
+            .replacen("LENGTH_MEASURE(0.05)", &format!("LENGTH_MEASURE({old})"), 1)
+            .replacen(
+                "FLATNESS_TOLERANCE('Base flatness','',",
+                &format!("FLATNESS_TOLERANCE('Base flatness','{description}',"),
+                1,
+            );
+        let Err(refusal) = patch_step_pmi(input.as_bytes(), Some(&edit)) else {
+            panic!("patched a tolerance whose description still states {description}");
+        };
+        assert!(
+            refusal
+                .detail
+                .contains(&format!("{root} (FLATNESS_TOLERANCE)")),
+            "{description}: {refusal:?}"
+        );
+    }
+}
+
+#[test]
 fn tolerance_patch_ignores_the_sign_of_text_values() {
     let file = source();
     let read = read_step_pmi(file.as_bytes()).unwrap();
@@ -1049,6 +1085,66 @@ fn tolerance_patch_refuses_unknown_representation_and_relationship_subtypes() {
         };
         assert!(refusal.detail.contains(expected), "{refusal:?}");
         assert_eq!(input.as_bytes(), original);
+    }
+}
+
+#[test]
+fn tolerance_patch_checks_properties_on_explicitly_linked_representations() {
+    let file = assembly_source(false, false);
+    let root = &read_step_pmi(file.as_bytes()).unwrap().sources["Base flatness"];
+    let aspect = file
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{root}=FLATNESS_TOLERANCE(")))
+        .unwrap()
+        .rsplit(',')
+        .next()
+        .unwrap()
+        .trim_end_matches(");");
+    let shape = file
+        .lines()
+        .find(|line| line.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION("))
+        .unwrap();
+    let (shape_id, _) = shape.split_once('=').unwrap();
+    let context = shape.rsplit(',').next().unwrap().trim_end_matches(");");
+    let owner = file
+        .lines()
+        .filter_map(|line| line.split_once("=SHAPE_DEFINITION_REPRESENTATION("))
+        .find_map(|(_, fields)| fields.strip_suffix(&format!(",{shape_id});")))
+        .unwrap();
+    let edit = PmiEdit::ToleranceValue {
+        source: root.clone(),
+        value: q("0.02"),
+    };
+    let with = |link: &str| {
+        let records = format!(
+            "#900000=PROPERTY_DEFINITION('pmi validation property','MAX 0.05 mm',{owner});\n\
+             #900001=PROPERTY_DEFINITION_REPRESENTATION(#900000,{shape_id});\n\
+             #900002=PROPERTY_DEFINITION('pmi validation property','',{aspect});\n\
+             #900003=REPRESENTATION('',(#900004),{context});\n\
+             #900004=DESCRIPTIVE_REPRESENTATION_ITEM('note','checked');\n\
+             {link}"
+        );
+        file.replacen("ENDSEC;\nEND-ISO", &format!("{records}ENDSEC;\nEND-ISO"), 1)
+    };
+    let unlinked = with("");
+    let patched = patch_step_pmi(unlinked.as_bytes(), Some(&edit)).unwrap();
+    assert_eq!(patched, flatness_splice(&unlinked, "\n").as_bytes());
+    for link in [
+        format!("#900005=PROPERTY_DEFINITION_REPRESENTATION(#900002,{shape_id});\n"),
+        format!(
+            "#900005=PROPERTY_DEFINITION_REPRESENTATION(#900002,#900003);\n#900006=REPRESENTATION_RELATIONSHIP('','',#900003,{shape_id});\n"
+        ),
+        format!(
+            "#900005=PROPERTY_DEFINITION_REPRESENTATION(#900002,#900003);\n#900006=REPRESENTATION_RELATIONSHIP('','',{shape_id},#900003);\n"
+        ),
+    ] {
+        let Err(refusal) = patch_step_pmi(with(&link).as_bytes(), Some(&edit)) else {
+            panic!("patched a tolerance while its linked representation retains an old limit");
+        };
+        assert!(
+            refusal.detail.contains("#900000 (PROPERTY_DEFINITION)"),
+            "{refusal:?}"
+        );
     }
 }
 

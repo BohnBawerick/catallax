@@ -775,6 +775,9 @@ impl ZoneSpan {
         apex: &Point3,
         dec: &mut Decider,
     ) -> Result<Option<Side>, Refusal> {
+        if is_zero_vector(&apex.minus(&self.at), dec)? {
+            return Ok(None);
+        }
         let mut sides = sides.to_vec();
         sides.push(self.point_side(apex, dec)?);
         Self::trim_side(&sides, dec)

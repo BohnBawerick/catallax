@@ -397,5 +397,8 @@ Review follow-ups each have a test that fails on the code before the fix:
 - In `catallax-import`: `tolerance_patch_follows_related_representations`
   refuses an edit when a representation tied to an attached property's
   representation, or the relationship itself, still states the old value.
+  `tolerance_patch_converts_text_in_declared_and_microinch_units` refuses an
+  edit when dependent text states the old value in a conversion-based unit the
+  file declares, or in microinches.
   `legacy_finish_matching_stays_linear` bounds the finish probes for 42 legacy
   callouts at 84; the scan it replaces made 1,764.

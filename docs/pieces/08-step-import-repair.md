@@ -374,9 +374,14 @@ records.
 
 The patch refuses with `step.pmi-patch` before returning output if safety
 cannot be proved, including when a callout or other dependent record could
-retain the old value. Read-back must match the requested edit and preserve the
-other PMI on the edited part. The patch also checks that the standalone reader
-returns the same saved views, graphical callouts and diagnostics.
+retain the old value. A number in dependent text counts as the old value when
+its magnitude matches in the tolerance's unit, in a metre with any SI prefix,
+in inches, feet, mils or microinches, or in a conversion-based length unit the
+file declares. A unit the text names is used alone, and a number with no
+readable unit is tried in all of them. Read-back must match the requested edit
+and preserve the other PMI on the edited part. The patch also checks that the
+standalone reader returns the same saved views, graphical callouts and
+diagnostics.
 
 ## Immutable source
 

@@ -5328,6 +5328,9 @@ struct EditedTolerance {
     old_mm: Rational,
     accuracy_mm: Rational,
     mm_per_unit: Rational,
+    /// The file's conversion-based length units: lower-case name and the
+    /// millimetres in one.
+    declared_units: Vec<(String, Rational)>,
 }
 
 impl EditedTolerance {
@@ -5348,9 +5351,14 @@ impl EditedTolerance {
             (&["in", "inch", "inches"], 254, 10),
             (&["ft", "foot", "feet"], 3048, 10),
             (&["mil", "mils", "thou"], 254, 10_000),
+            (
+                &["µin", "μin", "uin", "microinch", "microinches"],
+                254,
+                10_000_000,
+            ),
         ];
         let unit_lower = unit.to_lowercase();
-        let scale = si_millimetres(&unit, true)
+        let fixed = si_millimetres(&unit, true)
             .or_else(|| match unit_lower.as_str() {
                 "mm" | "cm" | "m" => si_millimetres(&unit_lower, true),
                 "μm" | "µm" | "um" | "micron" | "microns" => si_millimetres("µm", true),
@@ -5362,19 +5370,37 @@ impl EditedTolerance {
                     .find(|(names, _, _)| names.contains(&unit_lower.as_str()))?;
                 Rational::from_ratio(numerator, denominator)
             });
-        match scale {
-            Some(scale) => self.matches_old(&(&value * &scale)),
-            None => {
-                self.matches_old(&(&value * &self.mm_per_unit))
-                    || si_length_scales()
-                        .chain(
-                            imperial
-                                .iter()
-                                .filter_map(|&(_, n, d)| Rational::from_ratio(n, d)),
-                        )
-                        .any(|scale| self.matches_old(&(&value * &scale)))
-            }
+        // A unit the file declares converts by its declaration, whether the
+        // text spells it in the singular or the plural.
+        let declared = self.declared_units.iter().filter(|(name, _)| {
+            !unit_lower.is_empty()
+                && (unit_lower == *name
+                    || ["s", "es"].iter().any(|plural| {
+                        unit_lower.strip_suffix(*plural) == Some(name.as_str())
+                            || name.strip_suffix(*plural) == Some(unit_lower.as_str())
+                    }))
+        });
+        let mut named = fixed
+            .iter()
+            .chain(declared.map(|(_, scale)| scale))
+            .peekable();
+        if named.peek().is_some() {
+            return named.any(|scale| self.matches_old(&(&value * scale)));
         }
+        // No unit is named, or none that is known: every unit is tried, the
+        // file's declared ones included.
+        self.matches_old(&(&value * &self.mm_per_unit))
+            || si_length_scales()
+                .chain(
+                    imperial
+                        .iter()
+                        .filter_map(|&(_, n, d)| Rational::from_ratio(n, d)),
+                )
+                .any(|scale| self.matches_old(&(&value * &scale)))
+            || self
+                .declared_units
+                .iter()
+                .any(|(_, scale)| self.matches_old(&(&value * scale)))
     }
 
     fn stale_text(&self, text: &str) -> bool {
@@ -5945,6 +5971,13 @@ pub fn patch_step_pmi(bytes: &[u8], edit: Option<&PmiEdit>) -> Result<Vec<u8>, R
         old_mm: tolerance.value.clone(),
         accuracy_mm: reader.distance_accuracy(owner),
         mm_per_unit: scale,
+        declared_units: graph
+            .iter()
+            .filter_map(|(&id, entity)| {
+                let name = string(entity.part("CONVERSION_BASED_UNIT")?.first())?;
+                Some((name.to_lowercase(), unit_millimetres(&graph, id, 0).ok()?))
+            })
+            .collect(),
     };
     tolerance.value = value.clone();
     let out = records.apply(&splice);

@@ -721,6 +721,85 @@ fn tolerance_patch_reads_spaced_exponents_and_uncertain_units() {
 }
 
 #[test]
+fn tolerance_patch_converts_text_in_declared_and_microinch_units() {
+    let file = source();
+    let root = read_step_pmi(file.as_bytes()).unwrap().sources["Base flatness"].clone();
+    let edit = |value: &str| PmiEdit::ToleranceValue {
+        source: root.clone(),
+        value: q(value),
+    };
+    // A flatness of 0.00127 mm is 50 microinches, or half of a tenth (0.0001
+    // inch), a unit that only a declaration in the file explains.
+    let fine = patch_step_pmi(file.as_bytes(), Some(&edit("0.00127"))).unwrap();
+    let fine = String::from_utf8(fine).unwrap();
+    let record = |id: &str| {
+        fine.lines()
+            .find(|line| line.starts_with(&format!("{id}=")))
+            .unwrap()
+    };
+    let measure = record(&root).split(',').nth(2).unwrap();
+    let millimetre = record(measure)
+        .rsplit(',')
+        .next()
+        .unwrap()
+        .trim_end_matches(");");
+    let tenth = format!(
+        "#900000=(CONVERSION_BASED_UNIT('TENTH',#900001)LENGTH_UNIT()NAMED_UNIT(#900002));\n\
+         #900001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.00254),{millimetre});\n\
+         #900002=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n"
+    );
+    let with = |units: &str, description: &str| {
+        let noted = fine.replacen(
+            "FLATNESS_TOLERANCE('Base flatness','',",
+            &format!("FLATNESS_TOLERANCE('Base flatness','{description}',"),
+            1,
+        );
+        assert_ne!(noted, fine);
+        noted.replacen("ENDSEC;\nEND-ISO", &format!("{units}ENDSEC;\nEND-ISO"), 1)
+    };
+    for (units, description) in [
+        // The file declares the unit the text names, in either number.
+        (tenth.as_str(), "Maximum flatness 0.5 tenths"),
+        (tenth.as_str(), "Maximum flatness 0.5 TENTH"),
+        // The unit cannot be read from the text: every unit is tried, the
+        // declared one included.
+        (tenth.as_str(), "Maximum flatness 0.5 [T]"),
+        // Microinches need no declaration.
+        ("", "Maximum flatness 50 microinches"),
+        ("", "Maximum flatness 50 µin"),
+        ("", "Maximum flatness 50 micro-inch"),
+    ] {
+        let Err(refusal) =
+            patch_step_pmi(with(units, description).as_bytes(), Some(&edit("0.002")))
+        else {
+            panic!("patched a tolerance whose description still states {description}");
+        };
+        assert!(
+            refusal
+                .detail
+                .contains(&format!("{root} (FLATNESS_TOLERANCE)")),
+            "{description}: {refusal:?}"
+        );
+    }
+    // Without its declaration a tenth is unknown and no known unit gives the
+    // old value. Another magnitude in the declared unit is independent.
+    for (units, description) in [
+        ("", "Maximum flatness 0.5 tenths"),
+        (tenth.as_str(), "Maximum flatness 0.7 tenths"),
+    ] {
+        let patched =
+            patch_step_pmi(with(units, description).as_bytes(), Some(&edit("0.002"))).unwrap();
+        let text = String::from_utf8(patched).unwrap();
+        assert!(text.contains(description), "{description}");
+        let read = read_step_pmi(text.as_bytes()).unwrap();
+        assert!(read.pmi.items.iter().any(|item| {
+            item.id == "Base flatness"
+                && matches!(&item.kind, ItemKind::Tolerance(tolerance) if tolerance.value == q("0.002"))
+        }));
+    }
+}
+
+#[test]
 fn tolerance_patch_checks_limits_after_text_separators() {
     let file = source();
     let root = &read_step_pmi(file.as_bytes()).unwrap().sources["Base flatness"];

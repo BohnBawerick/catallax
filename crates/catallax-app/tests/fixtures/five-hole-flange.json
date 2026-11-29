@@ -1,0 +1,410 @@
+{
+  "format": "catallax-recipe/6",
+  "name": "SolidDraft",
+  "result": "op_151",
+  "steps": [
+    {
+      "id": "op_1",
+      "loops": [
+        [
+          {
+            "centre": [
+              "0",
+              "0"
+            ],
+            "id": "l0s0",
+            "kind": "circle",
+            "radius": "50"
+          }
+        ]
+      ],
+      "op": "sketch",
+      "plane": {
+        "rotation": [
+          "-1",
+          "0",
+          "0",
+          "0"
+        ],
+        "translation": [
+          "0",
+          "0",
+          "0"
+        ]
+      }
+    },
+    {
+      "distance": "10",
+      "id": "op_3",
+      "op": "extrude",
+      "profile": "op_1"
+    },
+    {
+      "id": "op_10",
+      "loops": [
+        [
+          {
+            "centre": [
+              "0",
+              "0"
+            ],
+            "id": "l0s0",
+            "kind": "circle",
+            "radius": "20"
+          }
+        ]
+      ],
+      "op": "sketch",
+      "plane": {
+        "rotation": [
+          "-1",
+          "0",
+          "0",
+          "0"
+        ],
+        "translation": [
+          "0",
+          "0",
+          "0"
+        ]
+      }
+    },
+    {
+      "distance": "25",
+      "id": "op_12",
+      "op": "extrude",
+      "profile": "op_10"
+    },
+    {
+      "id": "op_19",
+      "kind": "union",
+      "op": "boolean",
+      "target": "op_3",
+      "tool": "op_12"
+    },
+    {
+      "id": "op_25",
+      "loops": [
+        [
+          {
+            "centre": [
+              "0",
+              "0"
+            ],
+            "id": "l0s0",
+            "kind": "circle",
+            "radius": "10"
+          }
+        ]
+      ],
+      "op": "sketch",
+      "plane": {
+        "rotation": [
+          "-1",
+          "0",
+          "0",
+          "0"
+        ],
+        "translation": [
+          "0",
+          "0",
+          "-1"
+        ]
+      }
+    },
+    {
+      "distance": "27",
+      "id": "op_27",
+      "op": "extrude",
+      "profile": "op_25"
+    },
+    {
+      "id": "op_34",
+      "kind": "subtract",
+      "op": "boolean",
+      "target": "op_19",
+      "tool": "op_27"
+    },
+    {
+      "id": "op_41",
+      "loops": [
+        [
+          {
+            "centre": [
+              "0",
+              "0"
+            ],
+            "id": "l0s0",
+            "kind": "circle",
+            "radius": "5"
+          }
+        ]
+      ],
+      "op": "sketch",
+      "plane": {
+        "rotation": [
+          "-1",
+          "0",
+          "0",
+          "0"
+        ],
+        "translation": [
+          "35",
+          "0",
+          "-1"
+        ]
+      }
+    },
+    {
+      "distance": "12",
+      "id": "op_43",
+      "op": "extrude",
+      "profile": "op_41"
+    },
+    {
+      "id": "op_50",
+      "kind": "subtract",
+      "op": "boolean",
+      "target": "op_34",
+      "tool": "op_43"
+    },
+    {
+      "id": "op_57",
+      "loops": [
+        [
+          {
+            "centre": [
+              "0",
+              "0"
+            ],
+            "id": "l0s0",
+            "kind": "circle",
+            "radius": "5"
+          }
+        ]
+      ],
+      "op": "sketch",
+      "plane": {
+        "rotation": [
+          "-1",
+          "0",
+          "0",
+          "0"
+        ],
+        "translation": [
+          "10.815594803123162",
+          "33.28697807033037",
+          "-1"
+        ]
+      }
+    },
+    {
+      "distance": "12",
+      "id": "op_59",
+      "op": "extrude",
+      "profile": "op_57"
+    },
+    {
+      "id": "op_66",
+      "kind": "subtract",
+      "op": "boolean",
+      "target": "op_50",
+      "tool": "op_59"
+    },
+    {
+      "id": "op_73",
+      "loops": [
+        [
+          {
+            "centre": [
+              "0",
+              "0"
+            ],
+            "id": "l0s0",
+            "kind": "circle",
+            "radius": "5"
+          }
+        ]
+      ],
+      "op": "sketch",
+      "plane": {
+        "rotation": [
+          "-1",
+          "0",
+          "0",
+          "0"
+        ],
+        "translation": [
+          "-28.315594803123158",
+          "20.572483830236564",
+          "-1"
+        ]
+      }
+    },
+    {
+      "distance": "12",
+      "id": "op_75",
+      "op": "extrude",
+      "profile": "op_73"
+    },
+    {
+      "id": "op_82",
+      "kind": "subtract",
+      "op": "boolean",
+      "target": "op_66",
+      "tool": "op_75"
+    },
+    {
+      "id": "op_89",
+      "loops": [
+        [
+          {
+            "centre": [
+              "0",
+              "0"
+            ],
+            "id": "l0s0",
+            "kind": "circle",
+            "radius": "5"
+          }
+        ]
+      ],
+      "op": "sketch",
+      "plane": {
+        "rotation": [
+          "-1",
+          "0",
+          "0",
+          "0"
+        ],
+        "translation": [
+          "-28.315594803123165",
+          "-20.572483830236557",
+          "-1"
+        ]
+      }
+    },
+    {
+      "distance": "12",
+      "id": "op_91",
+      "op": "extrude",
+      "profile": "op_89"
+    },
+    {
+      "id": "op_98",
+      "kind": "subtract",
+      "op": "boolean",
+      "target": "op_82",
+      "tool": "op_91"
+    },
+    {
+      "id": "op_105",
+      "loops": [
+        [
+          {
+            "centre": [
+              "0",
+              "0"
+            ],
+            "id": "l0s0",
+            "kind": "circle",
+            "radius": "5"
+          }
+        ]
+      ],
+      "op": "sketch",
+      "plane": {
+        "rotation": [
+          "-1",
+          "0",
+          "0",
+          "0"
+        ],
+        "translation": [
+          "10.815594803123153",
+          "-33.28697807033038",
+          "-1"
+        ]
+      }
+    },
+    {
+      "distance": "12",
+      "id": "op_107",
+      "op": "extrude",
+      "profile": "op_105"
+    },
+    {
+      "id": "op_114",
+      "kind": "subtract",
+      "op": "boolean",
+      "target": "op_98",
+      "tool": "op_107"
+    },
+    {
+      "id": "op_121",
+      "loops": [
+        [
+          {
+            "id": "l0s0",
+            "kind": "line",
+            "to": [
+              "144.64540090096864",
+              "-144.64540090096864"
+            ]
+          },
+          {
+            "id": "l0s1",
+            "kind": "line",
+            "to": [
+              "144.64540090096864",
+              "144.64540090096864"
+            ]
+          },
+          {
+            "id": "l0s2",
+            "kind": "line",
+            "to": [
+              "-144.64540090096864",
+              "144.64540090096864"
+            ]
+          },
+          {
+            "id": "l0s3",
+            "kind": "line",
+            "to": [
+              "-144.64540090096864",
+              "-144.64540090096864"
+            ]
+          }
+        ]
+      ],
+      "op": "sketch",
+      "plane": {
+        "rotation": [
+          "-1",
+          "-1",
+          "0",
+          "0"
+        ],
+        "translation": [
+          "0",
+          "0",
+          "12.5"
+        ]
+      }
+    },
+    {
+      "distance": "194.65540090096863",
+      "id": "op_123",
+      "op": "extrude",
+      "profile": "op_121"
+    },
+    {
+      "id": "op_151",
+      "kind": "subtract",
+      "op": "boolean",
+      "target": "op_114",
+      "tool": "op_123"
+    }
+  ]
+}

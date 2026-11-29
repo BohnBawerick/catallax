@@ -340,6 +340,49 @@ fn conic_sections_draw_as_exact_conics() {
     }
 }
 
+/// A plane steep enough to leave a cylinder through its top and bottom cuts
+/// two arcs of an ellipse whose binary64 end angles lie far apart. Each is
+/// still drawn as a rational quadratic on the ellipse, never as its chord:
+/// the chord rule is only for arcs those angles cannot tell from none.
+#[test]
+fn clearly_curved_ellipse_arcs_stay_conics() {
+    let mut model = Model::new();
+    let tube = cylinder(&mut model, 2.into(), 10.into(), &Pose::identity()).unwrap();
+    // `z = 5 - 4 x`: the cut leaves the side where `x` passes 5 / 4 either way.
+    let (cut, _) = section(&model, tube, [0, 0, 5], [4, 0, 1]);
+    let mut arcs = 0;
+    for (arc, curve) in cut.curves.iter().zip(drawn(&cut)) {
+        let form = curve_form(cut.model.geom(), arc.curve, &mut Decider::default()).unwrap();
+        if !matches!(form, CurveForm::Ellipse { .. }) {
+            continue;
+        }
+        arcs += 1;
+        let DrawingCurve::Nurbs {
+            degree, weights, ..
+        } = &curve.curve
+        else {
+            panic!("a curved ellipse arc is drawn as {:?}", curve.curve);
+        };
+        assert_eq!(*degree, 2);
+        assert!(!weights.is_empty(), "an ellipse arc is rational");
+        let (a, b) = (first(&curve.curve), last(&curve.curve));
+        let chord = sub(b, a);
+        let mut bulge: f64 = 0.0;
+        for i in 0..=100 {
+            let p = eval(&curve.curve, i as f64 / 100.0);
+            assert!(
+                ((p[0] * p[0] + p[1] * p[1]).sqrt() - 2.0).abs() < 1e-12,
+                "{p:?}"
+            );
+            assert!((4.0 * p[0] + p[2] - 5.0).abs() < 1e-12, "{p:?}");
+            bulge = bulge.max(length(cross(sub(p, a), chord)) / length(chord));
+        }
+        // The arc reaches `y = 2` between ends at `y = 1.56`: 0.44 mm off.
+        assert!(bulge > 0.4, "the arc bends {bulge} mm off its chord");
+    }
+    assert_eq!(arcs, 2, "the plane cuts the side in two arcs");
+}
+
 #[test]
 fn face_loops_chain_and_strokes_keep_their_exact_ends_on_the_p1_bracket() {
     let (model, body) = part(include_str!("../../../parts/P1-bracket.json"));

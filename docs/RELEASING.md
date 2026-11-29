@@ -48,7 +48,7 @@ The freeze holds release scope, not `main`. Finish exact-pin application accepta
 
 For every release, an `X.Y.0` phase release or an `X.Y.Z` patch, use the previous release tag as the replay baseline: 0.1.2 replays against v0.1.1, and the next phase release against the latest tag before it. When no earlier release exists, use the candidate commit immediately before the version-and-release-note merge, the release commit's first parent. That first-release merge must change only release metadata and documentation, not kernel code or recipes. Record the selected baseline and why in the milestone review. Per-change preservation replays remain the cumulative evidence for the kernel work preceding that baseline.
 
-Every changed baseline case must be either a reviewed refusal-to-answer upgrade in `tools/release/replay-upgrades.json` or an enumerated correction in `tools/release/replay-corrections.json`: an invalid-to-valid STEP correction, a same-code refusal-stage move or an owner-reviewed refusal change. Both files must be committed. Refusals that change code, answers becoming refusals, unexplained successful-answer changes and unlisted differences fail. Each list must describe exactly its used approvals, with no duplicate or overlapping positions and no unused entries. An empty list approves nothing.
+Every changed baseline case must be either a reviewed refusal-to-answer upgrade in `tools/release/replay-upgrades.json` or an enumerated correction in `tools/release/replay-corrections.json`: an invalid-to-valid STEP correction, an affine pcurve STEP correction, a same-code refusal-stage move or an owner-reviewed refusal change. Both files must be committed. Refusals that change code, answers becoming refusals, unexplained successful-answer changes and unlisted differences fail. Each list must describe exactly its used approvals, with no duplicate or overlapping positions and no unused entries. An empty list approves nothing.
 
 ### Joint SolidDraft release handoff
 
@@ -283,7 +283,7 @@ also requires each corrected file to be a valid single solid, within the default
 1e-7 STEP deviation, with its converged imported volume inside the unchanged
 certified volume interval widened by imported face area x 1e-7 and integration
 spread. Other metadata changes still cannot authorize a new answer.
-Release correction rows and release qualification remain separate release work.
+Release correction rows and release qualification remain separate release work; a release lists each D1 change as an `affine-step-pcurve` row measured against its previous release tag.
 
 Phase 5 decision D1 also permits `affine-step-pcurve` corrections. Replay
 authenticates both answers and checks that only degree-one replacements of
@@ -407,7 +407,7 @@ The correction file has format `catallax-replay-corrections/1`, a `baseline_sha`
 | Field | Value |
 | --- | --- |
 | `index` | Unique zero-based position in the ordered 477-case replay |
-| `class` | `invalid-to-valid-step`, a reviewed invalid earlier STEP repaired into a valid STEP under the unchanged request; `stable-last-digit`; or a refusal class below |
+| `class` | `invalid-to-valid-step`, a reviewed invalid earlier STEP repaired into a valid STEP under the unchanged request; `stable-last-digit`; `affine-step-pcurve`; or a refusal class below |
 | `request_sha256` | Request fingerprint with only `out` removed |
 | `before_sha256`, `after_sha256` | `answer_digest` values for the original and corrected answers |
 | `manifest_fields` | Exact changed-field set, drawn only from `step.added_edges`, `step.added_vertices`, `step.max_deviation`, `step.approximated_curves`; empty for a byte-only correction |
@@ -417,6 +417,8 @@ The correction file has format `catallax-replay-corrections/1`, a `baseline_sha`
 Both answers and both STEP files must exist. The driver permits only the listed STEP reporting fields and STEP bytes to change. It rejects altered properties, topology/origin results, marks, request settings or any OBJ, STL or IGES change, even if a full answer fingerprint was listed. Export-added entity counts do not establish model-topology changes. Changed refusals and valid-to-different-valid exports are not corrections of this class.
 
 A `stable-last-digit` row uses the same fields and evidence to enumerate a decimal change inside the answer's stated accuracy. Both outputs must already be valid. The release comparator reuses `tools/checks/checks.py`'s `last_digit_errors`: non-numeric STEP text and token counts stay identical, changed decimals stay inside the candidate's stated bound, and that bound may only tighten. Status, topology, measurements and other output bytes cannot change. Identical STEP hashes are allowed when only `step.max_deviation` tightens. The row still pins the request, both complete answers, source commits and retained independent evidence. It does not claim byte equality or exempt candidate worker comparisons.
+
+An `affine-step-pcurve` row records phase 5 decision D1 for a release: exact degree-one UV lines replace fitted degree-seven pcurves in an otherwise identical STEP file. It uses the same fields and evidence. `manifest_fields` is empty or exactly `step.max_deviation`. The release comparator runs `tools/checks/step_pcurve.py`'s `affine_pcurves_only` on both files, so every other entity, the knot limits and the endpoints stay fixed. The stated deviation bound may not widen and must stay at most 1e-7 mm. A known raw-invalid index cannot use the class, and no other output may change. The evidence hash pins the retained report in which both OpenCASCADE readers, raw no-healing and standard, accept the corrected file.
 
 A `same-code-refusal-stage` row records a refusal that keeps its code but now stops at a different step or Boolean stage. It has the same fields except `evidence`, because a refusal publishes no STEP. `before_sha256` and `after_sha256` are the `answer_digest` values of the two refusals. `manifest_fields` is the exact nonempty changed set, drawn only from `refusal.step`, `refusal.stage` and `refusal.detail`. The driver requires both cases to be refusals with the same code, no output file on either side and every other manifest field unchanged. A refusal that changes its code fails unless it has a `reviewed-refusal-change` row.
 

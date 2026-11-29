@@ -3,6 +3,7 @@ import copy
 import os
 import shutil
 import subprocess
+import sys
 from types import SimpleNamespace
 import unittest
 
@@ -216,6 +217,23 @@ class ReplayPolicyTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     release.read_corrections()
 
+    def test_affine_pcurve_rows_keep_evidence_and_only_the_deviation_bound(self):
+        row = self.correction() | {"class": "affine-step-pcurve", "manifest_fields": []}
+        bound = row | {"index": 1, "manifest_fields": ["step.max_deviation"]}
+        self.save_corrections([row, bound])
+        self.assertEqual(len(release.read_corrections()["corrections"]), 2)
+        without_evidence = {key: value for key, value in row.items() if key != "evidence"}
+        for mutation in ({"manifest_fields": ["step.added_edges"]},
+                         {"manifest_fields": ["step.approximated_curves"]},
+                         {"manifest_fields": ["refusal.stage"]}, {"evidence": {}}, {"sources": []}):
+            with self.subTest(mutation=mutation):
+                self.save_corrections([row | mutation])
+                with self.assertRaises(ValueError):
+                    release.read_corrections()
+        self.save_corrections([without_evidence])
+        with self.assertRaisesRegex(ValueError, "correction fields"):
+            release.read_corrections()
+
     def test_upgrade_and_correction_cannot_share_a_position(self):
         self.save_corrections([self.correction()])
         release.write_json(release.UPGRADES, {"format": "catallax-replay-upgrades/2", "upgrades": [
@@ -296,6 +314,37 @@ class ReleaseSourceTests(unittest.TestCase):
                 git("update-ref", "refs/remotes/origin/main", "HEAD")
                 with self.assertRaises(subprocess.CalledProcessError):
                     release.prepare(args)
+
+
+class ReleaseNotesTests(unittest.TestCase):
+    def notes(self, corrections, upgrades=()):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "tools/release").mkdir(parents=True)
+            script = root / "tools/release/notes.py"
+            script.write_bytes((release.ROOT / "tools/release/notes.py").read_bytes())
+            release.write_json(root / "tools/release/replay-corrections.json",
+                               {"format": "catallax-replay-corrections/1", "baseline_sha": "a" * 40,
+                                "corrections": list(corrections)})
+            release.write_json(root / "tools/release/replay-upgrades.json",
+                               {"format": "catallax-replay-upgrades/2", "upgrades": list(upgrades)})
+            (root / "generated.md").write_text("* Merged change\n")
+            subprocess.run([sys.executable, "-B", str(script), str(root / "generated.md"), str(root / "notes.md"),
+                            "--tag", "v0.6.0", "--alpha", "true"], check=True)
+            return (root / "notes.md").read_text()
+
+    def test_notes_count_each_approved_change_class(self):
+        notes = self.notes([{"class": "affine-step-pcurve"}] * 3 + [{"class": "invalid-to-valid-step"}],
+                           [{"index": 9}])
+        self.assertIn("- 1 of 477: earlier refusals now answer.\n", notes)
+        self.assertIn("- 3 of 477: STEP exports now write exact degree-one UV lines", notes)
+        self.assertIn("- 1 of 477: invalid earlier STEP exports are now valid.\n", notes)
+        self.assertIn("No other earlier answer changed and no earlier answer became a refusal.", notes)
+        self.assertIn("blob/v0.6.0/docs/archive/milestones/M6.md", notes)
+        self.assertTrue(notes.endswith("## Merged pull requests\n\n* Merged change\n"))
+
+    def test_notes_state_an_unchanged_replay(self):
+        self.assertIn("None of the 477 earlier answers changed", self.notes([]))
 
 
 if __name__ == "__main__":

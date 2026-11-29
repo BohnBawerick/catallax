@@ -8,8 +8,10 @@
 //! quadratic form that represents a conic exactly (Piegl and Tiller, "The
 //! NURBS Book", 2nd ed., section 7.5 and algorithm A7.1, as OpenCASCADE's
 //! `Convert_EllipseToBSplineCurve` with its `TgtThetaOver2` parametrisation
-//! writes them); B-spline arcs as their carrier's Bezier spans between the
-//! ends (algorithm A5.6, the cut OpenCASCADE's `Geom_BSplineCurve::Segment`
+//! writes them), except an ellipse arc too short for its binary64 angles,
+//! drawn as its chord where that is proved as close as binary64 draws a
+//! line; B-spline arcs as their carrier's Bezier spans between the ends
+//! (algorithm A5.6, the cut OpenCASCADE's `Geom_BSplineCurve::Segment`
 //! makes by knot insertion). An arc's direction is decided exactly: from an
 //! exact point inside it, never from a rounded angle.
 //!
@@ -429,6 +431,16 @@ fn ellipse(
     let n = direction(&t.normal, dec)?;
     let (ps, pe) = (point(s, dec)?, point(e, dec)?);
     let (from, to) = (angle(ps, n), angle(pe, n));
+    if (t.sin, t.cos) == (1, 1) && unresolved(to - from) {
+        return flat_arc(
+            center,
+            normal,
+            (major_dir, major_sq, minor_sq),
+            [s, e],
+            [ps, pe],
+            dec,
+        );
+    }
     let swept = sweep(t.sin, t.cos, to - from)?;
     Ok(ellipse_nurbs(
         c,
@@ -437,6 +449,71 @@ fn ellipse(
         from,
         swept,
         Some([ps, pe]),
+    ))
+}
+
+/// Whether an arc's binary64 sweep `estimate`, the difference of its two
+/// end angles, lies within their rounding of no sweep at all, modulo a
+/// turn: within twice four units in the last place of a whole turn, as
+/// `hidden::conic_end` allows a conic stroke's end angles.
+fn unresolved(estimate: f64) -> bool {
+    use std::f64::consts::TAU;
+    let margin = 8.0 * f64::EPSILON * TAU;
+    let gap = estimate.rem_euclid(TAU);
+    gap <= margin || TAU - gap <= margin
+}
+
+/// The chord from `s` to `e`, binary64 `ps` and `pe`, of an arc of an
+/// ellipse whose binary64 end angles cannot tell its sweep from none. A plane
+/// that leans 2e-17 off a cylinder's axis cuts it in an ellipse some 1e18 mm
+/// long, and a 10 mm arc of it near an end of the minor axis spans less
+/// than a unit in the last place of its angle. The rational quadratic form drawn through
+/// those angles would put its middle control tens of millimetres off the
+/// arc.
+///
+/// The arc is a minor one under a quarter turn ([`turn`]), so where its end
+/// tangents `t0` and `t1` meet at an acute angle `theta` it lies inside the
+/// triangle they make with the chord. No point of that triangle is farther
+/// from the chord than `L tan(theta / 2) / 2`, `L` the chord's length, and
+/// `tan(theta / 2) <= |t0 x t1| / (2 t0 . t1)`. Where that bound is proved
+/// below `2^-54` of the ends' largest binary64 coordinate, under half a unit
+/// in its last place, the binary64 chord is as close to the arc as a line's own
+/// drawing is to the line, and it is drawn exactly. Otherwise the arc is
+/// refused: binary64 angles cannot draw it.
+fn flat_arc(
+    center: &Point3,
+    normal: &Vector3,
+    (major_dir, major_sq, minor_sq): (&Vector3, &Real, &Real),
+    [s, e]: [&Point3; 2],
+    [ps, pe]: [[f64; 3]; 2],
+    dec: &mut Decider,
+) -> Result<DrawingCurve, Refusal> {
+    // The tangent of `x^2 / major_sq + y^2 / minor_sq = 1` at `(x, y)` runs
+    // along `(-major_sq y, minor_sq x)`; here scaled by the lengths of
+    // `major_dir` and `minor_dir`.
+    let minor_dir = normal.cross(major_dir);
+    let tangent = |p: &Point3| {
+        let d = p.minus(center);
+        minor_dir
+            .scaled(&(minor_sq * &d.dot(major_dir)))
+            .minus(&major_dir.scaled(&(major_sq * &d.dot(&minor_dir))))
+    };
+    let (t0, t1) = (tangent(s), tangent(e));
+    let along = t0.dot(&t1);
+    if sign(&along, dec)? > 0 {
+        let largest = ps.iter().chain(&pe).fold(0.0_f64, |m, c| m.max(c.abs()));
+        // Four times the bound: `16 bound^2` below.
+        let bound = Rational::from_f64_exact(largest)
+            .ok_or_else(|| refused("a drawing coordinate is not finite"))?
+            .mul_pow2(-54 + 2);
+        let room = Real::from_rational(&bound * &bound) * (&along * &along);
+        let reach = e.minus(s).norm_squared() * t0.cross(&t1).norm_squared();
+        if sign(&(room - reach), dec)? > 0 {
+            return Ok(DrawingCurve::Line { a: ps, b: pe });
+        }
+    }
+    Err(refused(
+        "an ellipse arc too short for binary64 angles bends away from its chord",
     ))
 }
 

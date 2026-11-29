@@ -26,6 +26,8 @@ Done when: both docs PRs have owner approval, both roadmap copies match, SolidDr
 
 Profile first. Reduce the work before adding cores. GPU display and the manufacturing information tools can proceed alongside independent speed work. Release once, after the checkpoint.
 
+Status on 29 Nov 2026: [Catallax v0.6.0](https://github.com/BohnBawerick/catallax/releases/tag/v0.6.0) is published as an alpha prerelease from the phase 5 work on main. [The v0.6.0 release record](docs/checkpoints/v0.6.0.md) lists what landed for each step and the known limitations. The phase 5 checkpoint runs, including the STEP census under the rules below, come after the tag and are not yet recorded.
+
 | Step | Work | Done when |
 | --- | --- | --- |
 | 5.1 Profile everything | Measure the five slow operations, six slow clicks, 13 over-budget scenarios and frozen display corpus. Include spline previews, which use the checked path. | Results cover 1 and 24 threads on a timing system and a low-end system. Both kernels rerun the STEP census under the rules below. The GPU mesher test gives a go or no-go decision, and CI checks display answers on the frozen corpus. |

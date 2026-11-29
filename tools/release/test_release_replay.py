@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import release
 from record_topology import face_key
@@ -287,6 +288,82 @@ class ReplayTransitionTests(unittest.TestCase):
         after = self.case("after", step=b"corrected synthetic STEP", step_fields={"approximated_curves": 2})
         approval = self.correction(before, after, ("step.approximated_curves",))
         self.assertEqual(self.compare([before], [after], corrections=[approval])["corrections"], 1)
+
+    @staticmethod
+    def affine_step(degree, v="0."):
+        points = "#7,#8" if degree == 1 else "#7,#9,#9,#9,#9,#9,#9,#8"
+        multiplicities = "2,2" if degree == 1 else "8,8"
+        interior = "" if degree == 1 else "#9=CARTESIAN_POINT('',(1.,0.));\n"
+        return f"""ISO-10303-21;
+DATA;
+#1=CYLINDRICAL_SURFACE('',#2,1.);
+#2=AXIS2_PLACEMENT_3D('',#3,$,$);
+#3=CARTESIAN_POINT('',(0.,0.,0.));
+#4=PCURVE('',#1,#5);
+#5=DEFINITIONAL_REPRESENTATION('',(#6),#10);
+#6=B_SPLINE_CURVE_WITH_KNOTS('',{degree},({points}),.UNSPECIFIED.,.F.,.F.,({multiplicities}),(0.,2.),.UNSPECIFIED.);
+#7=CARTESIAN_POINT('',(0.,0.));
+#8=CARTESIAN_POINT('',(2.,{v}));
+{interior}#10=REPRESENTATION_CONTEXT('','');
+ENDSEC;
+END-ISO-10303-21;
+""".encode()
+
+    def affine_pair(self, before_bound="5e-9", after_bound="5e-9", after_step=None):
+        before = self.case("affine-before", step=self.affine_step(7),
+                           step_fields={"max_deviation": before_bound})
+        after = self.case("affine-after", step=self.affine_step(1) if after_step is None else after_step,
+                          step_fields={"max_deviation": after_bound})
+        return before, after
+
+    def affine_correction(self, before, after, fields=()):
+        return self.correction(before, after, fields) | {"class": "affine-step-pcurve"}
+
+    def test_affine_pcurve_correction_is_enumerated(self):
+        for after_bound, fields in (("5e-9", []), ("1e-16", ["step.max_deviation"])):
+            with self.subTest(after_bound=after_bound), tempfile.TemporaryDirectory() as directory:
+                previous_root, self.root = self.root, Path(directory)
+                try:
+                    before, after = self.affine_pair(after_bound=after_bound)
+                    approval = self.affine_correction(before, after, fields)
+                    self.assertEqual(self.compare([before], [after], corrections=[approval]),
+                                     {"cases": 1, "equal": False, "failures": [], "upgrades": 0,
+                                      "corrections": 1})
+                finally:
+                    self.root = previous_root
+
+    def test_affine_rows_cannot_authorize_other_changes(self):
+        cases = {
+            "moved endpoint": ({"after_step": self.affine_step(1, v="0.1")}, [], "affine pcurves"),
+            "spline kept": ({"after_step": self.affine_step(7) + b"\n"}, [], "affine pcurves"),
+            "wider bound": ({"after_bound": "6e-9"}, ["step.max_deviation"], "deviation bound"),
+            "bound over 1e-7": ({"before_bound": "1e-6", "after_bound": "2e-7"},
+                                ["step.max_deviation"], "deviation bound"),
+            "negative bound": ({"after_bound": "-1e-9"}, ["step.max_deviation"], "deviation bound"),
+            "added edges": ({}, ["step.added_edges"], "manifest scope"),
+            "other output": ({}, [], "another output"),
+            "known raw-invalid": ({}, [], "raw-invalid"),
+        }
+        for name, (pair, fields, message) in cases.items():
+            with self.subTest(mutation=name), tempfile.TemporaryDirectory() as directory:
+                previous_root, self.root = self.root, Path(directory)
+                try:
+                    before, after = self.affine_pair(**pair)
+                    path = Path(after["path"])
+                    if name == "added edges":
+                        manifest = release.read_json(path / "manifest.json")
+                        manifest["step"]["added_edges"] = 1
+                        release.write_json(path / "manifest.json", manifest)
+                    elif name == "other output":
+                        (path / "display.obj").write_bytes(b"changed")
+                    policy = self.root / "known-raw-invalid.json"
+                    release.write_json(policy, {"known_raw_invalid": [0] if name == "known raw-invalid" else []})
+                    approval = self.affine_correction(before, after, fields)
+                    with patch.object(release, "RAW_POLICY", policy), \
+                            self.assertRaisesRegex(ValueError, message):
+                        self.compare([before], [after], corrections=[approval])
+                finally:
+                    self.root = previous_root
 
     def refusal(self, name, code="numbers.operation-budget", stage="carrier", detail="ran out"):
         case = self.case(name, status="refused")

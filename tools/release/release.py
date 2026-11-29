@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prepare public release evidence without publishing replay inputs."""
 import argparse
+from fractions import Fraction
 import hashlib
 import importlib.util
 import json
@@ -24,6 +25,15 @@ REFUSAL_STAGE_FIELDS = {"refusal.step", "refusal.stage", "refusal.detail"}
 REVIEWED_REFUSAL_FIELDS = REFUSAL_STAGE_FIELDS | {"refusal.code", "question_id"}
 STEP_CLASS, REFUSAL_CLASS = "invalid-to-valid-step", "same-code-refusal-stage"
 LAST_DIGIT_CLASS = "stable-last-digit"
+# Phase 5 decision D1: exact degree-one UV lines replace fitted degree-seven
+# pcurves in otherwise identical STEP. The per-change replay applies the same
+# checks (tools/checks/checks.py); only the file's own deviation bound may move,
+# never above 1e-7 mm and never wider than before.
+AFFINE_CLASS = "affine-step-pcurve"
+AFFINE_FIELDS = {"step.max_deviation"}
+AFFINE_BOUND = Fraction(1, 10_000_000)
+EVIDENCE_CLASSES = (STEP_CLASS, LAST_DIGIT_CLASS, AFFINE_CLASS)
+RAW_POLICY = ROOT / "tools/checks/known-raw-invalid.json"
 REVIEWED_REFUSAL_CLASS = "reviewed-refusal-change"
 REFUSAL_SCOPES = {REFUSAL_CLASS: REFUSAL_STAGE_FIELDS, REVIEWED_REFUSAL_CLASS: REVIEWED_REFUSAL_FIELDS}
 # The wider release replay: every recipe in `parts/`, every application-loop
@@ -114,12 +124,12 @@ def read_corrections():
     require(isinstance(document["corrections"], list), "corrections must be a list")
     seen = set()
     for row in document["corrections"]:
-        require(isinstance(row, dict) and row.get("class") in (STEP_CLASS, LAST_DIGIT_CLASS, *REFUSAL_SCOPES),
+        require(isinstance(row, dict) and row.get("class") in (*EVIDENCE_CLASSES, *REFUSAL_SCOPES),
                 "unsupported correction class")
         # A refusal publishes no STEP, so a refusal-stage row has no STEP evidence to bind.
         keys = {"index", "class", "request_sha256", "before_sha256", "after_sha256",
                 "manifest_fields", "sources"}
-        require(set(row) == (keys | {"evidence"} if row["class"] in (STEP_CLASS, LAST_DIGIT_CLASS) else keys),
+        require(set(row) == (keys | {"evidence"} if row["class"] in EVIDENCE_CLASSES else keys),
                 "unexpected correction fields")
         require(type(row["index"]) is int and 0 <= row["index"] < COUNT and row["index"] not in seen,
                 "invalid or duplicate correction index")
@@ -128,11 +138,12 @@ def read_corrections():
                     for key in ("request_sha256", "before_sha256", "after_sha256")),
                 "invalid correction digest")
         fields = row["manifest_fields"]
-        scope = (STEP_CORRECTION_FIELDS if row["class"] in (STEP_CLASS, LAST_DIGIT_CLASS)
+        scope = (AFFINE_FIELDS if row["class"] == AFFINE_CLASS else
+                 STEP_CORRECTION_FIELDS if row["class"] in (STEP_CLASS, LAST_DIGIT_CLASS)
                  else REFUSAL_SCOPES[row["class"]])
         require(isinstance(fields, list) and all(isinstance(field, str) for field in fields) and
                 len(fields) == len(set(fields)) and set(fields) <= scope and
-                (row["class"] in (STEP_CLASS, LAST_DIGIT_CLASS) or fields) and
+                (row["class"] in EVIDENCE_CLASSES or fields) and
                 (row["class"] != REVIEWED_REFUSAL_CLASS or "refusal.code" in fields),
                 "unsupported correction manifest scope")
         sources = row["sources"]
@@ -144,7 +155,7 @@ def read_corrections():
                     isinstance(source["commit"], str) and re.fullmatch(r"[0-9a-f]{40}", source["commit"]),
                     "invalid correction source")
         require(len({source["pr"] for source in sources}) == len(sources), "duplicate correction source")
-        if row["class"] not in (STEP_CLASS, LAST_DIGIT_CLASS):
+        if row["class"] not in EVIDENCE_CLASSES:
             continue
         evidence = row["evidence"]
         require(isinstance(evidence, dict) and set(evidence) == {
@@ -174,10 +185,16 @@ def compare_baseline(driver, baseline, candidate, upgrades, corrections):
     require(len(approvals) == len(upgrades) and len(repairs) == len(corrections),
             "duplicate replay approval")
     require(not approvals.keys() & repairs.keys(), "overlapping replay approvals")
-    if any(row["class"] == LAST_DIGIT_CLASS for row in corrections):
+    if any(row["class"] in (LAST_DIGIT_CLASS, AFFINE_CLASS) for row in corrections):
         spec = importlib.util.spec_from_file_location("catallax_merge_checks", ROOT / "tools/checks/checks.py")
         digit_checks = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(digit_checks)
+    if any(row["class"] == AFFINE_CLASS for row in corrections):
+        spec = importlib.util.spec_from_file_location("catallax_step_pcurve", ROOT / "tools/checks/step_pcurve.py")
+        step_pcurve = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(step_pcurve)
+        raw_invalid = read_json(RAW_POLICY).get("known_raw_invalid")
+        require(isinstance(raw_invalid, list), "invalid known-raw-invalid policy")
     used, corrected = set(), set()
     for failure in result["failures"]:
         require(failure["cause"] in ("manifest", "step-bytes"),
@@ -221,7 +238,7 @@ def compare_baseline(driver, baseline, candidate, upgrades, corrections):
         elif old_manifest["status"] == new_manifest["status"] == "answered":
             require(index in repairs, "replay differs; unlisted output correction")
             row = repairs[index]
-            require(row["class"] in (STEP_CLASS, LAST_DIGIT_CLASS), "unsupported correction class")
+            require(row["class"] in EVIDENCE_CLASSES, "unsupported correction class")
             require(row["request_sha256"] == driver.digest(request) and
                     row["before_sha256"] == answer_digest(driver, old) and
                     row["after_sha256"] == answer_digest(driver, new), "approved correction differs")
@@ -232,7 +249,8 @@ def compare_baseline(driver, baseline, candidate, upgrades, corrections):
                     left_step.get("file") == right_step.get("file") == "answer.step",
                     "correction requires the same STEP publication")
             changed = {"step." + key for key in left_step if left_step[key] != right_step[key]}
-            require(changed == set(row["manifest_fields"]) and changed <= STEP_CORRECTION_FIELDS and
+            scope = AFFINE_FIELDS if row["class"] == AFFINE_CLASS else STEP_CORRECTION_FIELDS
+            require(changed == set(row["manifest_fields"]) and changed <= scope and
                     {key: value for key, value in left.items() if key != "step"} ==
                     {key: value for key, value in right.items() if key != "step"},
                     "correction changes unapproved manifest scope")
@@ -241,6 +259,15 @@ def compare_baseline(driver, baseline, candidate, upgrades, corrections):
             if row["class"] == LAST_DIGIT_CLASS:
                 require(not digit_checks.last_digit_errors(old, new, driver),
                         "stable-digit correction exceeds its stated accuracy")
+            if row["class"] == AFFINE_CLASS:
+                old_bound, new_bound = [digit_checks.stated_tolerance(manifest)
+                                        for manifest in (old_manifest, new_manifest)]
+                require(index not in raw_invalid, "affine correction of a known raw-invalid STEP")
+                require(old_bound is not None and new_bound is not None and
+                        new_bound <= min(old_bound, AFFINE_BOUND),
+                        "affine correction widens or exceeds its STEP deviation bound")
+                require(step_pcurve.affine_pcurves_only(old / "answer.step", new / "answer.step"),
+                        "STEP changed outside its affine pcurves")
             old_step, new_step = [sha256(path / "answer.step") for path in (old, new)]
             require((row["class"] == LAST_DIGIT_CLASS or old_step != new_step) and
                     old_step == row["evidence"]["before_step_sha256"] and

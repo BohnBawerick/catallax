@@ -4347,6 +4347,8 @@ fn saved_views_write_their_callouts_and_read_back() {
             let leader = references(&all[&lines[0]]);
             assert_eq!(numbers(&all[&leader[0]]), origin);
             let squared_radius = |x: f64, y: f64| (origin[0] - x).powi(2) + (origin[1] - y).powi(2);
+            // Each datum plane passes through the origin, so its coordinate is exactly zero.
+            #[allow(clippy::float_cmp)]
             match name {
                 "Datum A" => assert_eq!(origin[2], 0.0),
                 "Datum B" => assert_eq!(origin[1], 0.0),

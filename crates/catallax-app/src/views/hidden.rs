@@ -459,21 +459,23 @@ fn stroke(
         None => c.geo.whole(),
         Some(_) if anchored && matches!(c.geo, Geo::Spline { .. }) => c.geo.whole(),
         Some(_) if matches!(c.form, Form::OpenConic(_)) => [0.0, 1.0],
-        Some([a, b]) => {
-            let a = point64(&scratch.geom().position(a), floor, dec)?;
+        Some([a_end, b]) => {
+            let a = point64(&scratch.geom().position(a_end), floor, dec)?;
             let start = c.geo.param(a);
             if anchored {
                 [start, start + TAU]
             } else {
-                let mut end = c
+                let end = c
                     .geo
                     .param(point64(&scratch.geom().position(b), floor, dec)?);
                 if matches!(c.geo, Geo::Conic { .. }) {
-                    while end <= start {
-                        end += TAU;
-                    }
+                    [
+                        start,
+                        conic_end(scratch, &c, [a_end, b], start, end, floor, dec)?,
+                    ]
+                } else {
+                    [start, end]
                 }
-                [start, end]
             }
         }
     };
@@ -508,6 +510,69 @@ fn stroke(
         box3,
         on_sheet,
     ))
+}
+
+/// The binary64 end parameter of a conic stroke from `a` to `b`, its two
+/// distinct ends, taken past `start`.
+///
+/// Binary64 parameters decide where the stroke ends wherever its ends lie
+/// farther apart along the carrier than twice their parameter margin: rule
+/// T1's floor over the carrier's speed, and the rounding of a binary64 angle
+/// of a whole turn. Closer than that, the arc is either shorter than binary64
+/// parameters tell apart or a whole turn short of one, and exact cyclic order
+/// decides, as for an anchored loop in [`settle`]: the arc is the long one
+/// when it passes the carrier's point half a turn from its start. A short arc
+/// whose binary64 end does not come after its start is given no width.
+///
+/// A plane that leans 2e-17 off a cylinder's axis cuts it in an ellipse some
+/// 1e17 mm long, whose 20 mm arcs across the cylinder span about one unit in
+/// the last place of their angle, and whose binary64 end then lands on its
+/// start or one place either side of it, depending on the platform's
+/// arctangent's last bit.
+#[allow(clippy::too_many_arguments)]
+fn conic_end(
+    scratch: &mut Model,
+    c: &Carrier,
+    [a, b]: [PointId; 2],
+    start: f64,
+    end: f64,
+    floor: &Rational,
+    dec: &mut Decider,
+) -> Result<f64, Refusal> {
+    let mut wrapped = end;
+    while wrapped <= start {
+        wrapped += TAU;
+    }
+    let (_, dp) = c.geo.jet(start);
+    let speed = super::float::dot(dp, dp).sqrt();
+    let mu = floor.to_f64_nearest() / speed + 4.0 * f64::EPSILON * TAU;
+    let gap = wrapped - start;
+    if !(gap <= 2.0 * mu || TAU - gap <= 2.0 * mu) {
+        return Ok(wrapped);
+    }
+    let (Form::Conic { center, .. }, Some([u, w])) = (&c.form, c.axes.as_ref()) else {
+        unreachable!("a conic carrier keeps its centre and axes");
+    };
+    let opposite = conic_point(center, [u, w], start + PI)?;
+    let opposite = scratch
+        .geom_mut()
+        .add_point(catallax_shapes::PointDef::Explicit(opposite));
+    let long = match cyclic_order(scratch.geom(), c.curve, [a, opposite, b], dec) {
+        Outcome::Proven(order) => order == Cyclic::Forward,
+        Outcome::ProvenCoincident(_) => {
+            return Err(Refusal::new(
+                "app.view-curve",
+                "a conic stroke's end lies half a turn from its start",
+            ));
+        }
+        Outcome::NotExact(n) => return Err(Refusal::from(n)),
+        Outcome::Refused(r) => return Err(r),
+    };
+    Ok(match (long, gap > PI) {
+        (true, false) => start + TAU,
+        (false, true) => start,
+        _ => wrapped,
+    })
 }
 
 /// The outward normal's facing of a planar face: the sign of `n . d`, or

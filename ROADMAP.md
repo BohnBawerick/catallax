@@ -84,13 +84,13 @@ Catallax has ported the spline intersection code, about 6 to 9% of SMLib. No kno
 
 ### Phase 6 additions (5 Dec 2026)
 
-These items add to the steps above. None replaces a step or its done-when line. A P number names one item. Every item keeps the working rules. An item that adapts solidcore or SolidCraft code adds its THIRD-PARTY, NOTICE and manifest entries in the same PR.
+These items add to the steps above. None replaces a step or its done-when line. Every item keeps the working rules. An item that adapts solidcore or SolidCraft code adds its THIRD-PARTY, NOTICE and manifest entries in the same PR.
 
 **6.1 STEP import parity**
 
-- **P1 Census baseline.** Rerun the frozen 3,000-file census for Catallax main and OpenCASCADE 8.0.1 under the phase 5 protocol: no work limit, 10 minutes per file, refusals grouped by first blocker. Done when: both kernels' time, work and outcome per file are recorded, refusals are grouped by first blocker, and the 6.1 target from decision D1 is set from it.
+- **P1 Census baseline.** Rerun the frozen 3,000-file census for Catallax main and OpenCASCADE 8.0.1 under the phase 5 protocol with no work limit and 10 minutes per file. Record both kernels' time, work and outcome per file, and group refusals by first blocker. Use the census and the rule in D1 to calculate the checked-solid count. P1 is done when the census results are recorded and the owner confirms that count as the 6.1 target.
 - **P4 STEP import quick fixes.** Leave out the named face and read again, join loops that touch at one vertex, extend a spline patch up to 5% past its knots, move a closed patch's seam, and fix orientation by shared-edge parity. SolidDraft shows left-out faces in the import panel. Done when: each fix has a small STEP fixture that refused before and now opens as a checked solid, or for the leave-out fix as a surface body naming each left-out face. The census controls lose nothing, and work on untouched cases does not rise over 10%.
-- **P8 Swept and offset STEP surfaces.** Bound swept surfaces by their face, read axial circle extrusions as cylinders and revolved circles as ring tori, build exact offsets of analytic bases, and rebuild missing walls of shallow steps. Done when: census files whose first blocker is an unsupported swept or offset surface open as checked solids, with the count reported against P1.
+- **P8 Swept and offset STEP surfaces.** Bound swept surfaces by their face, read axial circle extrusions as cylinders and revolved circles as ring tori, build exact offsets of analytic bases, and rebuild missing walls of shallow steps. Done when: census files whose first blocker is an unsupported swept or offset surface open as checked solids, with the count reported against the P1 census baseline.
 - P12 under 6.10 also serves 6.1.
 
 **6.2 Freeform cuts, joins and fillets**
@@ -111,11 +111,11 @@ These items add to the steps above. None replaces a step or its done-when line. 
 
 **6.5 Pipes, springs and threads**
 
-- **P15 Exact sweep net along line-and-arc paths, and a screw sweep for P8.** Done when: curved and spline profiles sweep in SolidDraft, and the P8 spring and threaded boss build.
+- **P15 Exact sweep net along line-and-arc paths and a screw sweep for the P8 spring and threaded boss in 6.5.** P15 is done when curved and spline profiles sweep in SolidDraft and both parts build.
 
 **6.6 Measure and check**
 
-- **P10 Inertia of fitted blends.** Adapt the certified mass and moment enclosure, adding the fitted carrier's stated bound as slack. Done when: bodies with a fitted rolling-envelope band, such as the crossing-cylinder ring fillet and the P5 housing, report inertia enclosures, and SolidDraft shows inertia for them.
+- **P10 Inertia of fitted blends.** Adapt the certified mass and moment enclosure for bodies with fitted rolling-envelope bands, adding the fitted carrier's stated bound as slack. P10 is done when the kernel reports inertia enclosures for both the crossing-cylinder ring fillet and the P5 housing fixture, and SolidDraft shows inertia for both bodies.
 - **P11 Clash with no unresolved pairs.** Run staged contact proofs before the overlap Boolean: flush planar contact, pin in bore, tenon in window, and a boundary point strictly inside the other solid. The report lists leftovers with a reason instead of failing. Done when: on the 78-pair test assembly no pair stays unresolved outside the stated tolerance, or each remaining pair names its cause.
 
 **6.7 Direct edits**
@@ -147,6 +147,10 @@ These items add to the steps above. None replaces a step or its done-when line. 
 
 - **P20 Variable fillets on curved edges and G2 sections.** Done when: each works on the agreed cases through the app.
 - **P21 General bend and twist (decision D2).** Lift the planar-face limit with a refit of every face and edge under the deformation map, with the error enclosed and tolerances grown only to proved bounds. Adapt solidcore's deform code with attribution; the outcome is numerical. Done when: the app bends or twists any body, as general input rather than a first build, meeting the COVERAGE C12 bar.
+
+**6.14 Selected follow-ups**
+
+The owner's 5 Dec 2026 decision D6 counts as the checkpoint 5 selection of A, B and C. When work starts on each idea, record its acceptance line from that idea's done-when in the phase 6 research report.
 
 ## Phase 7: assemblies, scene parts and robotics
 
@@ -193,7 +197,7 @@ An assembly interference command is out of scope unless the kernel clash work ma
 
 ### Decided for phase 6 (owner, 5 Dec 2026)
 
-- **D1 STEP parity target.** Run the census once now as the 6.1 starting point (P1), not as a checkpoint. The target is checked solids on at least 75% of the files OpenCASCADE heals to valid under the same protocol, with no loss against the frozen baseline.
+- **D1 STEP parity target.** Run the P1 census once now as the 6.1 starting point. The target requires checked solids on at least 75% of the files OpenCASCADE heals to valid under the same protocol, with no loss against the frozen baseline. The owner confirms the count calculated from the census in P1.
 - **D2 Bend and twist (C12).** Add general bend and twist to 6.13 (P21).
 - **D3 Tangent contact (I4).** It is a real gap owned by 6.2 and 6.4, answered as cell-bounded touch points and tangent curves under the bounded-answer rule.
 - **D4 Curve intersections (I5).** Curve against surface is a real gap owned by 6.10 (projection, imprint, up-to-face rays). Curve against curve stays method-only, because the sketch solver covers the 2D cases.

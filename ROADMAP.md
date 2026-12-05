@@ -26,11 +26,11 @@ Done when: both docs PRs have owner approval, both roadmap copies match, SolidDr
 
 Profile first. Reduce the work before adding cores. GPU display and the manufacturing information tools can proceed alongside independent speed work. Release once, after the checkpoint.
 
-Status on 29 Nov 2026: [Catallax v0.6.0](https://github.com/BohnBawerick/catallax/releases/tag/v0.6.0) is published as an alpha prerelease from the phase 5 work on main. [The v0.6.0 release record](docs/checkpoints/v0.6.0.md) lists what landed for each step and the known limitations. The phase 5 checkpoint runs, including the STEP census under the rules below, come after the tag and are not yet recorded.
+Status on 29 Nov 2026: [Catallax v0.6.0](https://github.com/BohnBawerick/catallax/releases/tag/v0.6.0) is published as an alpha prerelease from the phase 5 work on main. [The v0.6.0 release record](docs/checkpoints/v0.6.0.md) lists what landed for each step and the known limitations. The phase 5 checkpoint runs come after the tag and are not yet recorded. For the STEP census, the checkpoint uses P1's results under decision D1.
 
 | Step | Work | Done when |
 | --- | --- | --- |
-| 5.1 Profile everything | Measure the five slow operations, six slow clicks, 13 over-budget scenarios and frozen display corpus. Include spline previews, which use the checked path. | Results cover 1 and 24 threads on a timing system and a low-end system. Both kernels rerun the STEP census under the rules below. The GPU mesher test gives a go or no-go decision, and CI checks display answers on the frozen corpus. |
+| 5.1 Profile everything | Measure the five slow operations, six slow clicks, 13 over-budget scenarios and frozen display corpus. Include spline previews, which use the checked path. | Results cover 1 and 24 threads on a timing system and a low-end system. Use both kernels' STEP census results from P1, which follows the rules below. The GPU mesher test gives a go or no-go decision, and CI checks display answers on the frozen corpus. |
 | 5.2 Skip repeated work | Rebuild from the edited feature, cache per face and feature, and reuse proofs. Use one display path for every face type, including saddles. | Point prediction matches the resulting count, independent dense checks confirm the bound, and before-and-after runs show which work the changes avoid. |
 | 5.3 Use more cores | Split import by body and meshing by face. Parallelize export where the work is independent. | The timing report shows the gains and the mesh bytes match at every tested worker count on both systems. |
 | 5.4 Move display work to the GPU | Keep the checked mesh on the CPU. After 5.2 provides closed meshes and per-face detail, move section caps, silhouettes, single-part culling and detail selection to the GPU. | The checked CPU mesh still passes the display gates, the GPU handles these viewer operations, and the detail budget scales with the hardware. Use a different browser path if WebGPU cannot meet the need. |
@@ -65,7 +65,7 @@ Ship the kernel capability and the SolidDraft command in the same step. Some gro
 
 | Step | Gap group | Done when |
 | --- | --- | --- |
-| 6.1 STEP import parity | Start from the post-phase-5 census. Address sewing, torus, offset and extrusion surfaces, voids and repair. | The comparable census meets the agreed checked-solid target and reports remaining refusals. |
+| 6.1 STEP import parity | Use P1's results as the post-phase-5 census baseline. Address sewing, torus, offset and extrusion surfaces, voids and repair. | A follow-up census under the same protocol meets the agreed checked-solid target and reports remaining refusals. |
 | 6.2 Freeform cuts, joins and fillets | Handle spline intersections, Booleans and fillets on modeled and imported parts. | The three phase-2 target edit chains build and export as they do in both reference kernels. |
 | 6.3 Edge and wall features | General shell, draft, chamfer and fillet. | The agreed imported and modeled parts take these edits, including spline faces and mixed corners. |
 | 6.4 Features that meet at an angle | General cone and torus pairs and off-axis countersinks. | The checked operations build on the angled acceptance parts. |
@@ -89,7 +89,7 @@ These items add to the steps above. None replaces a step or its done-when line. 
 **6.1 STEP import parity**
 
 - **P1 Census baseline for 6.1.** Rerun the frozen 3,000-file census for Catallax main and OpenCASCADE 8.0.1 under the phase 5 protocol with no work limit and 10 minutes per file. Record both kernels' time, work and outcome per file, and group refusals by first blocker. Use this run as the 6.1 baseline and apply the rule in D1 to calculate the checked-solid count. P1 is done when the census results are recorded and the owner confirms that count as the 6.1 target.
-- **P4 STEP import quick fixes.** Leave out the named face and read again, join loops that touch at one vertex, extend a spline patch up to 5% past its knots, move a closed patch's seam, and fix orientation by shared-edge parity. SolidDraft shows left-out faces in the import panel. Done when: each fix has a small STEP fixture that refused before and now opens as a checked solid, or for the leave-out fix as a surface body naming each left-out face. The census controls lose nothing, and work on untouched cases does not rise over 10%.
+- **P4 STEP import quick fixes.** Leave out the named face and read again, join loops that touch at one vertex, extend a spline patch up to 5% past its knots, move a closed patch's seam, and fix orientation by shared-edge parity. SolidDraft shows left-out faces in the import panel. Done when: each fix has a small STEP fixture that refused before and now opens as a checked solid, or for the leave-out fix as a surface body naming each left-out face. All 27 non-manifold census files in D5 open with the manifold part as a checked solid and the rest as named surface bodies. The census controls lose nothing, and work on untouched cases does not rise over 10%.
 - **P8 Swept and offset STEP surfaces.** Bound swept surfaces by their face, read axial circle extrusions as cylinders and revolved circles as ring tori, build exact offsets of analytic bases, and rebuild missing walls of shallow steps. Done when: census files whose first blocker is an unsupported swept or offset surface open as checked solids, with the count reported against the P1 census baseline.
 - P12 under 6.10 also serves 6.1.
 
@@ -150,7 +150,11 @@ These items add to the steps above. None replaces a step or its done-when line. 
 
 **6.14 Selected follow-ups**
 
-The owner's 5 Dec 2026 decision D6 counts as the checkpoint 5 selection of A, B and C. When work starts on each idea, record its acceptance line from that idea's done-when in the phase 6 research report.
+The owner's 5 Dec 2026 decision D6 counts as the checkpoint 5 selection of A, B and C. Record the corresponding acceptance line when work starts on each idea.
+
+- **A. Far-side hole stages and callouts.** Edit a two-stage counterbore plus spotface and a stack with a far-side countersink. Check that the core diameter, end identity and modified face roles hold after reopening the part and after STEP export. The drawing callout comes from the authored stack.
+- **B. Two-direction grid pattern.** Use a single feature as the seed and copy it across the grid. Save a 3 by 4 hole grid, omit a corner and change one spacing. Every surviving instance reference holds. Complete grids for the slot, pocket and section-recess fixtures also build.
+- **C. Slot and profile-cut presets.** Use straight sections only. Build a mounting slot, an edge-open rectangular recess, separate rounded-U and half-round blind slots, and a recess in cylindrical stock. Depth and stop edits keep face roles stable, and the recognizer identifies the cuts in exported STEP.
 
 ## Phase 7: assemblies, scene parts and robotics
 
@@ -201,6 +205,6 @@ An assembly interference command is out of scope unless the kernel clash work ma
 - **D2 Bend and twist (C12).** Add general bend and twist to 6.13 (P21).
 - **D3 Tangent contact (I4).** It is a real gap owned by 6.2 and 6.4, answered as cell-bounded touch points and tangent curves under the bounded-answer rule.
 - **D4 Curve intersections (I5).** Curve against surface is a real gap owned by 6.10 (projection, imprint, up-to-face rays). Curve against curve stays method-only, because the sketch solver covers the 2D cases.
-- **D5 Non-manifold bodies (S7).** No general non-manifold modelling in phase 6. Import keeps the manifold part and publishes the rest as named surface bodies (P4's leave-out fix).
+- **D5 Non-manifold bodies (S7).** No general non-manifold modelling in phase 6. P4's leave-out fix covers the 27 non-manifold census files. Import keeps the manifold part as a checked solid and publishes the rest as named surface bodies.
 - **D6 Deferred feature ideas A to K (6.14).** E, G, I and J stay inside 6.3, 6.5 and 6.8 as their app halves. A (far-side hole stages and callouts), B (two-direction grid pattern) and C (slot and profile-cut presets) join 6.14. D and F wait for later, H (sheet metal) gets its own decision for a later phase, and K is skipped.
 - **D7 Taking code from solidcore.** Lanes may adapt solidcore and SolidCraft code under Apache-2.0 with attribution (licence text, NOTICE and THIRD-PARTY rows). Never take OpenCASCADE code.

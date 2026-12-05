@@ -15,7 +15,7 @@ jobs:
   # Bootstrap on GitHub so an offline optional runner cannot block selection.
   # The health publisher writes epoch seconds only while the local runner is
   # online or boat has capacity and enough starts for a complete check run.
-  # Missing, future or >120-second-old leases fail closed to GitHub. Switches
+  # Missing, future or >420-second-old leases fail closed to GitHub. Switches
   # remain opt-ins. Every rerun uses GitHub, including watchdog recovery.
   route:
     runs-on: ubuntu-latest

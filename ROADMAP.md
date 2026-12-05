@@ -30,7 +30,7 @@ Status on 29 Nov 2026: [Catallax v0.6.0](https://github.com/BohnBawerick/catalla
 
 | Step | Work | Done when |
 | --- | --- | --- |
-| 5.1 Profile everything | Measure the five slow operations, six slow clicks, 13 over-budget scenarios and frozen display corpus. Include spline previews, which use the checked path. | Results cover 1 and 24 threads on a timing system and a low-end system. Use both kernels' STEP census results from P1, which follows the rules below. The GPU mesher test gives a go or no-go decision, and CI checks display answers on the frozen corpus. |
+| 5.1 Profile everything | Measure the five slow operations, six slow clicks, 13 over-budget scenarios and frozen display corpus. Include spline previews, which use the checked path. | Results cover 1 and 24 threads on a timing system and a low-end system. Use both kernels' STEP census results from P1. The GPU mesher test gives a go or no-go decision, and CI checks display answers on the frozen corpus. |
 | 5.2 Skip repeated work | Rebuild from the edited feature, cache per face and feature, and reuse proofs. Use one display path for every face type, including saddles. | Point prediction matches the resulting count, independent dense checks confirm the bound, and before-and-after runs show which work the changes avoid. |
 | 5.3 Use more cores | Split import by body and meshing by face. Parallelize export where the work is independent. | The timing report shows the gains and the mesh bytes match at every tested worker count on both systems. |
 | 5.4 Move display work to the GPU | Keep the checked mesh on the CPU. After 5.2 provides closed meshes and per-face detail, move section caps, silhouettes, single-part culling and detail selection to the GPU. | The checked CPU mesh still passes the display gates, the GPU handles these viewer operations, and the detail budget scales with the hardware. Use a different browser path if WebGPU cannot meet the need. |
@@ -56,12 +56,12 @@ Give the built-in assistant access to `pmi_recognise`, `pmi_interview`, `pmi_ans
 ### Limits and measurement
 
 - File open, edits and display have no app work limit. Keep cancel for file open; do not add a progress bar. Tests and speed runs flag edits and display over 20 million work units. This is a flag, not a refusal or a time target. Keep measurement in tests only if it noticeably slows the shipped app.
-- Give both Catallax and OpenCASCADE the same 3,000 STEP files, no work limit and 10 minutes per file. Record time and work per file; report an unavailable work count as such. Rerun the OpenCASCADE reference under this protocol. Do not compare the new result with the old one-minute OpenCASCADE run or the old Catallax run capped at 20 million work units per file. Track checked solid exports separately from partial or surface-only results.
+- For the STEP census protocol, give both Catallax and OpenCASCADE the same 3,000 frozen STEP files, no work limit and 10 minutes per file. Record time, work and outcome per file. Report when a work count is unavailable. Do not compare the new result with the old one-minute OpenCASCADE run or the old Catallax run capped at 20 million work units per file. Track checked solid exports separately from partial or surface-only results.
 - Use a three-minute cutoff per speed case, not a fixed target for every Boolean or feature. Record work and instruction counts on every speed PR. At each step end, measure wall time on the timing system and run the measured cases on both systems. Do not run these timings nightly. Compare total time with the prior run. If a step saves less than about 10%, the owner decides whether to continue.
 
 ## Phase 6: parity that helps users
 
-Ship the kernel capability and the SolidDraft command in the same step. Some groups only need an app command because the kernel already does the work. The public 61-line score remains a comparison, not a plan to hit 100%. The review found one full line, 16 method-only lines where users already get the result another way, 40 real gaps and four unclear lines.
+Ship the kernel capability and the SolidDraft command in the same step. Some groups only need an app command because the kernel already does the work. The public 61-line score remains a comparison, not a plan to hit 100%. Before decisions D2 through D5, the review found one full line, 16 method-only lines where users already get the result another way, 40 real gaps and four unclear lines.
 
 | Step | Gap group | Done when |
 | --- | --- | --- |
@@ -88,8 +88,8 @@ These items add to the steps above. None replaces a step or its done-when line. 
 
 **6.1 STEP import parity**
 
-- **P1 Census baseline for 6.1.** Rerun the frozen 3,000-file census for Catallax main and OpenCASCADE 8.0.1 under the phase 5 protocol with no work limit and 10 minutes per file. Record both kernels' time, work and outcome per file, and group refusals by first blocker. Use this run as the 6.1 baseline and apply the rule in D1 to calculate the checked-solid count. P1 is done when the census results are recorded and the owner confirms that count as the 6.1 target.
-- **P4 STEP import quick fixes.** Leave out the named face and read again, join loops that touch at one vertex, extend a spline patch up to 5% past its knots, move a closed patch's seam, and fix orientation by shared-edge parity. SolidDraft shows left-out faces in the import panel. Done when: each fix has a small STEP fixture that refused before and now opens as a checked solid, or for the leave-out fix as a surface body naming each left-out face. All 27 non-manifold census files in D5 open with the manifold part as a checked solid and the rest as named surface bodies. The census controls lose nothing, and work on untouched cases does not rise over 10%.
+- **P1 Census baseline for 6.1.** Run Catallax main and OpenCASCADE 8.0.1 under the [STEP census protocol](#limits-and-measurement). Group refusals by first blocker. Use this run as the 6.1 baseline and apply the rule in D1 to calculate the checked-solid count. P1 is done when the census results are recorded and the owner confirms that count as the 6.1 target.
+- **P4 STEP import quick fixes.** Leave out the named face and read again, join loops that touch at one vertex, extend a spline patch up to 5% past its knots, move a closed patch's seam, and fix orientation by shared-edge parity. SolidDraft shows left-out faces in the import panel. Done when: each fix has a small STEP fixture that refused before and now opens as a checked solid, or for the leave-out fix as a surface body naming each left-out face. Every file in D5's census cohort must meet its import requirements. The census controls lose nothing, and work on untouched cases does not rise over 10%.
 - **P8 Swept and offset STEP surfaces.** Bound swept surfaces by their face, read axial circle extrusions as cylinders and revolved circles as ring tori, build exact offsets of analytic bases, and rebuild missing walls of shallow steps. Done when: census files whose first blocker is an unsupported swept or offset surface open as checked solids, with the count reported against the P1 census baseline.
 - P12 under 6.10 also serves 6.1.
 
@@ -150,7 +150,7 @@ These items add to the steps above. None replaces a step or its done-when line. 
 
 **6.14 Selected follow-ups**
 
-The owner's 5 Dec 2026 decision D6 counts as the checkpoint 5 selection of A, B and C. Record the corresponding acceptance line when work starts on each idea.
+Decision D6 counts as the checkpoint 5 selection. The criteria below supply the acceptance lines for step 6.14. Record the corresponding line when work starts on each idea.
 
 - **A. Far-side hole stages and callouts.** Edit a two-stage counterbore plus spotface and a stack with a far-side countersink. Check that the core diameter, end identity and modified face roles hold after reopening the part and after STEP export. The drawing callout comes from the authored stack.
 - **B. Two-direction grid pattern.** Use a single feature as the seed and copy it across the grid. Save a 3 by 4 hole grid, omit a corner and change one spacing. Every surviving instance reference holds. Complete grids for the slot, pocket and section-recess fixtures also build.

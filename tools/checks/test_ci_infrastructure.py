@@ -27,7 +27,7 @@ class RunnerTests(unittest.TestCase):
                         LOCAL_OK_AT='1000', BOAT_OK_AT='1000', GITHUB_RUN_ATTEMPT='1')
 
     def test_fresh_leases_route_only_light_jobs_locally(self):
-        result = routing.route(self.env, 1100)
+        result = routing.route(self.env, 1420)
         self.assertIn('ci-linux-local', result['light'])
         self.assertEqual(result['boat'], 'true')
         workflow = (ROOT / '.github/workflows/check.yml').read_text()
@@ -36,7 +36,7 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn('outputs.light', scoreboard)
 
     def test_stale_missing_malformed_and_future_leases_fall_back(self):
-        for stamp in ('0', '979', '1101', '', None, 'true', 'NaN'):
+        for stamp in ('0', '679', '1101', '', None, 'true', 'NaN'):
             with self.subTest(stamp=stamp):
                 result = routing.route(dict(self.env, LOCAL_OK_AT=stamp, BOAT_OK_AT=stamp), 1100)
                 self.assertEqual(result, {'light': ['ubuntu-latest'], 'boat': 'false'})

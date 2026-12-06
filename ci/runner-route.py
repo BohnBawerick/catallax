@@ -8,7 +8,7 @@ import time
 
 def fresh(value, now):
     try:
-        return 0 <= now - int(value) <= 120
+        return 0 <= now - int(value) <= 420
     except (ValueError, TypeError):
         return False
 

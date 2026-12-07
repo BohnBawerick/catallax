@@ -762,6 +762,31 @@ mod tests {
     }
 
     #[test]
+    fn a_gap_between_plane_patches_produces_no_straight_curves() {
+        let first = json!({
+            "type": "plane", "origin": [0, 0, 0],
+            "xaxis": [1, 0, 0], "yaxis": [0, 1, 0],
+            "u": [0, 1], "v": [-100, 100],
+        });
+        for (yaxis, start, answer) in [
+            ([0, 0, 1], 1.0000000015, "meets"),
+            ([0, 1, 0], 1.0000000005, "coincident"),
+        ] {
+            let mut second = first.clone();
+            second["yaxis"] = json!(yaxis);
+            second["u"] = json!([start, 2]);
+            second["v"] = json!([-101, 101]);
+            let input = json!({"id": "line-gap", "surfaces": [first, second]}).to_string();
+            for name in ["as-given", "moved", "turned", "scaled"] {
+                let out = run(&input, &Pose::named(name).unwrap());
+                assert_eq!(out["status"], ANSWERED, "{name}: {out}");
+                assert_eq!(out["catallax"]["answer"], answer, "{name}: {out}");
+                assert_eq!(out["curves"], json!([]), "{name}: {out}");
+            }
+        }
+    }
+
+    #[test]
     fn declared_spline_seams_require_closed_control_rows() {
         let open = json!({
             "type": "nurbs",

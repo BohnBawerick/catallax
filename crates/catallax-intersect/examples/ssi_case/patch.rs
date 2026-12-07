@@ -229,8 +229,6 @@ impl AnalyticPatch {
         };
         let offset = sub(origin, frame.o);
         for (axis, [lo, hi]) in std::iter::once(first).chain(second) {
-            let lo = lo - LINEAR_TRIM_TOL;
-            let hi = hi + LINEAR_TRIM_TOL;
             if lo > hi {
                 return None;
             }

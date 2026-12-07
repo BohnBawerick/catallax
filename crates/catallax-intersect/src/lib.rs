@@ -660,6 +660,28 @@ pub fn bezier_section_normal_acceleration(
     bezier_curve::normal_acceleration(geom, section, position, tangent, dec)
 }
 
+pub fn add_shared_sphere_ellipse(
+    geom: &mut GeomStore,
+    definition: catallax_shapes::IntersectionCurve,
+    dec: &mut Decider,
+) -> Result<CurveId, Refusal> {
+    let plan = query::intersection_plan(geom, &definition, dec)?;
+    if !plan.shared_sphere
+        || !definition.surfaces.into_iter().all(|surface| {
+            geom.facts().holds(
+                catallax_numbers::FactKind::Incident,
+                catallax_shapes::GeomKey::Point(definition.witness),
+                catallax_shapes::GeomKey::Surface(surface),
+            )
+        })
+    {
+        return Err(math::refused_curve());
+    }
+    let curve = geom.add_curve(catallax_shapes::Curve::Intersection(definition));
+    geom.mark_shared_sphere_ellipse(curve);
+    Ok(curve)
+}
+
 /// The closed form of a curve's carrier.
 pub fn curve_form(geom: &GeomStore, c: CurveId, dec: &mut Decider) -> Result<CurveForm, Refusal> {
     query::form(geom, c, dec)

@@ -342,6 +342,8 @@ The points of the curve are those of its closure: for an intersection curve that
 
 For an ellipse or generator ray selected by the shared-sphere cone–cylinder construction, containment on a cone target uses the target's positive nappe. The ellipse retains this construction proof through an exact isometry or a proved curve coincidence. Other ellipses keep their carrier containment rule. The ray can lie entirely on that nappe, miss it, or share only an apex. A partial overlap with infinitely many points requires a trim and returns `intersect.partial-containment-required`.
 
+`add_shared_sphere_ellipse` records that proof at construction for a witness-defined ellipse. The witness must already have proved incidence on both supports and select a regular ellipse through the shared intersection plan. Recording coincidence with the checked curve carries the proof to its aliases.
+
 **Facts first.** When `holds(Incident, Curve(c), Surface(s))` is true, the answer is `Contained`, settled by one `Decider::note_fact_decision` call and no arithmetic. This covers every intersection curve against either of its own surfaces.
 
 **Circles far from a cone.** When a circle and a cone are not both rational, the circle's axis-aligned box, taken relative to the apex, is enclosed and the cone's equation is evaluated over it. A strictly signed enclosure answers `Disjoint` before any elimination: no point of the circle lies on either nappe. An enclosure that contains zero, including every touching or crossing circle, or one that cannot be settled, keeps the solver below. Rational pairs keep the solver and its accounting. This is what lets two blind drill points with irrational tip slopes share one hole feature.

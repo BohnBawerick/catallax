@@ -42,60 +42,66 @@ pub(super) fn validate(
         | Curve::BSpline(_)
         | Curve::PatchSection(_)
         | Curve::PatchPair(_) => Ok(None),
-        Curve::Intersection(i) => {
-            if !crate::supports(geom.surface(i.surfaces[0]), geom.surface(i.surfaces[1])) {
-                return Err(refused_curve());
-            }
-            let p = pair::plan(geom, i.surfaces, false, dec)?;
-            if p.shared_sphere
-                && let Some(divider) = &p.divider
-                && sign(&divider.value(&geom.position(i.witness)), dec)? != Sign::Negative
-            {
-                return Err(refused_curve());
-            }
-            if let Some(branch) = p.curves.iter().find_map(|spec| match &spec.form {
-                CurveForm::PatchSection(branch) => Some(branch),
-                _ => None,
-            }) {
-                return Err(Refusal::new(
-                    match branch.surface() {
-                        catallax_shapes::SectionSurface::Plane(_) => {
-                            "intersect.patch-plane-selector"
-                        }
-                        catallax_shapes::SectionSurface::Cylinder(_) => {
-                            "intersect.patch-cylinder-selector"
-                        }
-                        catallax_shapes::SectionSurface::Sphere(_) => {
-                            "intersect.patch-sphere-selector"
-                        }
-                        catallax_shapes::SectionSurface::Cone(_) => "intersect.patch-cone-selector",
-                        catallax_shapes::SectionSurface::Torus(_) => {
-                            "intersect.patch-torus-selector"
-                        }
-                    },
-                    "a raw intersection witness has no checked patch-parameter component binding",
-                ));
-            }
-            if p.divider.is_none()
-                && let [first, second] = p.curves.as_slice()
-                && matches!(first.form, CurveForm::Ellipse { .. })
-                && matches!(second.form, CurveForm::Ellipse { .. })
-            {
-                return Err(refused_curve());
-            }
-            if let (Surface::Cylinder(a), Surface::Cylinder(b)) =
-                (geom.surface(i.surfaces[0]), geom.surface(i.surfaces[1]))
-                && p.frame.is_none()
-                && sign(&a.axis.cross(&b.axis).norm_squared(), dec)? != Sign::Zero
-                && sign(&(&a.radius_sq - &b.radius_sq), dec)? == Sign::Zero
-            {
-                return Err(refused_curve());
-            }
-            Ok(Some(p))
-        }
+        Curve::Intersection(i) => intersection_plan(geom, i, dec).map(Some),
         _ => Err(refused_curve()),
     }
 }
+pub(super) fn intersection_plan(
+    geom: &GeomStore,
+    i: &catallax_shapes::IntersectionCurve,
+    dec: &mut Decider,
+) -> Result<Arc<Plan>, Refusal> {
+    if !crate::supports(geom.surface(i.surfaces[0]), geom.surface(i.surfaces[1])) {
+        return Err(refused_curve());
+    }
+    let p = pair::plan(geom, i.surfaces, false, dec)?;
+    if p.shared_sphere
+        && let Some(divider) = &p.divider
+        && sign(&divider.value(&geom.position(i.witness)), dec)? != Sign::Negative
+    {
+        return Err(refused_curve());
+    }
+    if let Some(branch) = p.curves.iter().find_map(|spec| match &spec.form {
+        CurveForm::PatchSection(branch) => Some(branch),
+        _ => None,
+    }) {
+        return Err(Refusal::new(
+            match branch.surface() {
+                catallax_shapes::SectionSurface::Plane(_) => {
+                    "intersect.patch-plane-selector"
+                }
+                catallax_shapes::SectionSurface::Cylinder(_) => {
+                    "intersect.patch-cylinder-selector"
+                }
+                catallax_shapes::SectionSurface::Sphere(_) => {
+                    "intersect.patch-sphere-selector"
+                }
+                catallax_shapes::SectionSurface::Cone(_) => "intersect.patch-cone-selector",
+                catallax_shapes::SectionSurface::Torus(_) => {
+                    "intersect.patch-torus-selector"
+                }
+            },
+            "a raw intersection witness has no checked patch-parameter component binding",
+        ));
+    }
+    if p.divider.is_none()
+        && let [first, second] = p.curves.as_slice()
+        && matches!(first.form, CurveForm::Ellipse { .. })
+        && matches!(second.form, CurveForm::Ellipse { .. })
+    {
+        return Err(refused_curve());
+    }
+    if let (Surface::Cylinder(a), Surface::Cylinder(b)) =
+        (geom.surface(i.surfaces[0]), geom.surface(i.surfaces[1]))
+        && p.frame.is_none()
+        && sign(&a.axis.cross(&b.axis).norm_squared(), dec)? != Sign::Zero
+        && sign(&(&a.radius_sq - &b.radius_sq), dec)? == Sign::Zero
+    {
+        return Err(refused_curve());
+    }
+    Ok(p)
+}
+
 pub(super) fn form(geom: &GeomStore, c: CurveId, dec: &mut Decider) -> Result<CurveForm, Refusal> {
     let p = validate(geom, c, dec)?;
     Ok(match geom.curve(c) {

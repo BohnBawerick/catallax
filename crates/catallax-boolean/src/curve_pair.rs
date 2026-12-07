@@ -10,7 +10,7 @@ use catallax_numbers::{
     Decider, Fact, FactKind, FactOrigin, MPoly, Outcome, Real, RealPoly, Refusal, Sign,
 };
 use catallax_shapes::{
-    Curve, CurveId, GeomKey, Meet, MeetOf, Point3, PointDef, PointId, Position, Vector3,
+    Curve, CurveId, GeomKey, Line, Meet, MeetOf, Point3, PointDef, PointId, Position, Vector3,
 };
 use catallax_topology::Model;
 
@@ -92,6 +92,9 @@ fn candidate(
     p: Point3,
     dec: &mut Decider,
 ) -> Result<Option<PointId>, Refusal> {
+    if !retains_ray_domains(model, [a, b], &p, dec)? {
+        return Ok(None);
+    }
     for curve in [a, b] {
         for equation in model.geom().curve_equations(curve).ok_or_else(|| {
             catallax_numbers::Refusal::new(
@@ -109,13 +112,32 @@ fn candidate(
             }
         }
     }
-    // Only explicit analytic carriers reach this path. Their common zero
-    // set is the curve itself, so the preceding exact equation proofs also
-    // certify membership. Intersection branches are handled separately.
     Ok(Some(model.geom_mut().add_point(PointDef::Meet(Meet {
         of: MeetOf::Curves(a, b),
         position: Position::Closed(p),
     }))))
+}
+
+fn retains_ray_domains(
+    model: &Model,
+    curves: [CurveId; 2],
+    point: &Point3,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    for curve in curves {
+        if let Curve::Ray(ray) = model.geom().curve(curve) && !ray.retains(point, dec)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn line_carrier(curve: &Curve) -> Option<&Line> {
+    match curve {
+        Curve::Line(line) => Some(line),
+        Curve::Ray(ray) => Some(ray.carrier()),
+        _ => None,
+    }
 }
 
 fn roots(poly: &RealPoly, dec: &mut Decider) -> Result<Vec<Real>, Refusal> {
@@ -299,7 +321,7 @@ pub(crate) fn meetings(
     if matches!(model.geom().curve(a), Curve::Intersection(_)) {
         return meetings(model, b, a, dec);
     }
-    if let Curve::Line(line) = model.geom().curve(a).clone() {
+    if let Some(line) = line_carrier(model.geom().curve(a)).cloned() {
         let mut common: Option<RealPoly> = None;
         let mut common_proven = true;
         for equation in model.geom().curve(b).equations(model.geom()).ok_or_else(|| catallax_numbers::Refusal::new("boolean.parametric-query", "curve equation unavailable; this boolean path needs a finite parametric solver"))? {
@@ -330,6 +352,9 @@ pub(crate) fn meetings(
             for t in roots(&poly, dec)? {
                 let position = affine(&line.origin, &line.dir, None, &t, None);
                 if common_proven {
+                    if !retains_ray_domains(model, [a, b], &position, dec)? {
+                        continue;
+                    }
                     // Every substituted equation is divisible by the retained
                     // GCD (or is the sole nonzero equation). Its certified root
                     // and the affine line definition prove both incidences.
@@ -346,7 +371,7 @@ pub(crate) fn meetings(
         }
         return Ok(Meetings::Points(result));
     }
-    if matches!(model.geom().curve(b), Curve::Line(_)) {
+    if line_carrier(model.geom().curve(b)).is_some() {
         return meetings(model, b, a, dec);
     }
     let (origin, u, normal) = match model.geom().curve(a) {
@@ -451,6 +476,40 @@ mod tests {
             .into_iter()
             .map(|p| model.geom().position(p))
             .collect()
+    }
+
+    #[test]
+    fn ray_meetings_do_not_record_the_backward_root() {
+        for reverse in [false, true] {
+            let mut model = Model::new();
+            let mut dec = Decider::default();
+            let ray = model.geom_mut().add_curve(Curve::Ray(
+                catallax_shapes::Ray::new(
+                    Point3::origin(),
+                    RVector3::new(r(1), r(0), r(0)).into(),
+                    &mut dec,
+                )
+                .unwrap(),
+            ));
+            let circle = model.geom_mut().add_curve(Curve::Circle(
+                Circle::new(
+                    Point3::origin(),
+                    RVector3::new(r(0), r(0), r(1)).into(),
+                    r(4).into(),
+                    RVector3::new(r(1), r(0), r(0)).into(),
+                    &mut dec,
+                )
+                .unwrap(),
+            ));
+            let before = model.geom().point_count();
+            let (a, b) = if reverse { (circle, ray) } else { (ray, circle) };
+            let hits = points(&mut model, a, b);
+            let [hit] = hits.as_slice() else {
+                panic!("expected only the forward circle crossing");
+            };
+            assert_eq!(hit.as_rational(), Some(RPoint3::new(r(2), r(0), r(0))));
+            assert_eq!(model.geom().point_count(), before + 1);
+        }
     }
 
     #[test]

@@ -589,31 +589,19 @@ fn shared_sphere_raw_ellipse_proof_survives_coincidence_and_replay() {
         );
     }
     let mut fork = g.clone();
+    let witness = closed(&mut g, p(["21/8", "0", "7/2"]).into(), &surfaces);
+    let checked = add_shared_sphere_ellipse(
+        &mut g,
+        IntersectionCurve { surfaces, witness },
+        &mut expired(),
+    )
+    .unwrap();
     g.record_fact(Fact {
         kind: FactKind::Coincident,
         a: GeomKey::Curve(alias),
-        b: GeomKey::Curve(raw),
+        b: GeomKey::Curve(checked),
         at: None,
         origin: FactOrigin::Proof(catallax_numbers::ZeroProof::Algebraic),
-    });
-    let mut queried = g.clone();
-    assert_eq!(
-        exact(intersect_curve_surface(&mut queried, raw, target, &mut expired())),
-        CurveSurface::Disjoint
-    );
-    assert_eq!(
-        exact(intersect_curve_surface(&mut queried, alias, target, &mut expired())),
-        CurveSurface::Contained
-    );
-    let Outcome::ProvenCoincident(proof) = same_curve(&g, raw, alias, &mut expired()) else {
-        panic!("expected the existing coincidence");
-    };
-    g.record_fact(Fact {
-        kind: FactKind::Coincident,
-        a: GeomKey::Curve(raw),
-        b: GeomKey::Curve(alias),
-        at: None,
-        origin: FactOrigin::Proof(proof.proof),
     });
     for hit in queries {
         assert_eq!(
@@ -621,6 +609,24 @@ fn shared_sphere_raw_ellipse_proof_survives_coincidence_and_replay() {
             CurveSurface::Disjoint
         );
     }
+    let mut existing = fork.clone();
+    let mut equality = Fact {
+        kind: FactKind::Coincident,
+        a: GeomKey::Curve(raw),
+        b: GeomKey::Curve(alias),
+        at: None,
+        origin: FactOrigin::Proof(catallax_numbers::ZeroProof::Algebraic),
+    };
+    existing.record_fact(equality);
+    let Outcome::ProvenCoincident(proof) = same_curve(&existing, raw, alias, &mut expired()) else {
+        panic!("expected the existing coincidence");
+    };
+    equality.origin = FactOrigin::Proof(proof.proof);
+    existing.record_fact(equality);
+    assert_eq!(
+        exact(intersect_curve_surface(&mut existing, alias, target, &mut expired())),
+        CurveSurface::Disjoint
+    );
     g = fork.clone();
     fork.journal_begin();
     for (source, alias) in [(raw, alias), (*curve, native_alias)] {

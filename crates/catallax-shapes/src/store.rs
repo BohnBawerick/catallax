@@ -259,7 +259,7 @@ impl fmt::Debug for EquationCells {
 }
 
 /// The write-once store of surfaces, curves and points, with its fact book.
-#[derive(Clone, Debug, Default, catallax_numbers::Transfer)]
+#[derive(Clone, Debug, Default)]
 pub struct GeomStore {
     surfaces: Arena<Surface>,
     curves: Arena<Curve>,
@@ -271,18 +271,14 @@ pub struct GeomStore {
     closed_conic_supports: OrdMap<CurveId, OrdSet<SurfaceId>>,
     shared_sphere_ellipses: OrdSet<usize>,
     // What has been added since `journal_begin`, while a journal is kept.
-    #[transfer(skip)]
     journal: Option<GeomJournal>,
     // What this store and its copies have been asked since `watch`.
-    #[transfer(skip)]
     watch: Watch<GeomRead>,
     // Work-span observation only: which copy of the store last changed each
     // curve's conic support entry.
     #[cfg(feature = "work-span")]
-    #[transfer(skip)]
     conic_span: catallax_numbers::work_span::Entries,
     #[cfg(feature = "work-span")]
-    #[transfer(skip)]
     shared_sphere_span: catallax_numbers::work_span::Entries,
 }
 

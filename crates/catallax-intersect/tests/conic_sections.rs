@@ -561,7 +561,7 @@ fn shared_sphere_rational_factor_selection_works_after_deadline() {
 }
 
 #[test]
-fn shared_sphere_raw_ellipse_proof_survives_coincidence_and_replay() {
+fn shared_sphere_raw_ellipse_proof_survives_replay_and_handover() {
     let (mut g, surfaces, answer) = section(
         cone(pi([0, 0, 0]), vi([0, 0, 1]), r("3/4")),
         cyl(pi([0, 0, 5]), vi([5, 0, 12]), n(3)),
@@ -605,12 +605,17 @@ fn shared_sphere_raw_ellipse_proof_survives_coincidence_and_replay() {
         });
     }
     g.replay(&fork.journal_end());
-    for handle in [alias, native_alias, raw, *curve] {
-        for hit in queries {
-            assert_eq!(
-                exact(hit(&mut g, handle, target, &mut expired())),
-                CurveSurface::Disjoint
-            );
+    let mut dec = Decider::default();
+    let saved = catallax_numbers::transfer::encode(&g, &mut dec).unwrap();
+    let mut restored: GeomStore = catallax_numbers::transfer::decode(&saved, &mut dec).unwrap();
+    for store in [&mut g, &mut restored] {
+        for handle in [alias, native_alias, raw, *curve] {
+            for hit in queries {
+                assert_eq!(
+                    exact(hit(store, handle, target, &mut expired())),
+                    CurveSurface::Disjoint
+                );
+            }
         }
     }
 }

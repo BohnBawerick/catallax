@@ -8,7 +8,7 @@ Milestone 2.3 adds library-level surface edits, free spline wires and constructe
 
 Wire paths may be open or closed. Consecutive directed endpoints must share a vertex; a ring edge is a complete one-edge path. Coedges and edges cannot be repeated within the body's wire paths. Crossings do not imply a material or face-regularity claim. Body traversal, counts, journal replay and isometries preserve wires. Reflection preserves a wire's directed traversal rather than applying the outward-face loop reversal rule.
 
-The `CXBODY` envelope now writes version 2 for certified and numerical handovers. Readers also accept the supported pre-wire version-1 layout and supply empty wire lists. Existing solid, surface and empty discriminants retain their values; wire is appended. Earlier numerical record layouts with obsolete positional native trims still refuse through their existing per-record tags.
+The `CXBODY` envelope writes version 4 for certified and numerical handovers. Version 2 added wire lists, version 3 added entity tolerances, and version 4 records shared-sphere ellipse proofs. Readers accept supported layouts from versions 1 through 4. Older records have empty wire lists or no ellipse proofs when their version predates those fields. Existing solid, surface and empty discriminants retain their values. Earlier numerical records with obsolete positional native trims still refuse through their existing per-record tags.
 
 STEP preserves the actual kind:
 

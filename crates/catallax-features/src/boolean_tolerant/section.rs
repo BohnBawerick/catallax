@@ -1730,9 +1730,8 @@ pub(super) fn physical_traces(
     Ok(traces)
 }
 
-/// Points round the one curve a plane and a cylinder share. None where the
-/// plane is parallel to the cylinder's axis, and shares lines with it.
-/// `None` for any other two surfaces.
+/// Points round the one curve a plane and a cylinder share. An empty vector
+/// signals that the pair needs a parallelism decision. Other pairs return `None`.
 fn ring(first: &Implicit, second: &Implicit) -> Option<Vec<V>> {
     let ((
         Implicit::Plane { origin: at, normal },
@@ -1918,6 +1917,27 @@ pub(super) fn unseen(
                 if traces.iter().any(|trace| trace.faces == [face, tool_index]) {
                     continue;
                 }
+                if ring.is_empty() {
+                    let ((Surface::Plane(plane), Surface::Cylinder(cylinder))
+                    | (Surface::Cylinder(cylinder), Surface::Plane(plane))) =
+                        (&target_face.surface, &tool_face.surface)
+                    else {
+                        unreachable!("a plane and cylinder produced the ring");
+                    };
+                    if matches!(
+                        dec.sign(&plane.normal.dot(&cylinder.axis)),
+                        Outcome::ProvenCoincident(_)
+                    ) {
+                        continue;
+                    }
+                    return Err(refuse(
+                        "boolean.tolerant-contact",
+                        format!(
+                            "faces {} and {} share a section too shallow to classify",
+                            target_face.key, tool_face.key
+                        ),
+                    ));
+                }
                 let mut state = Place::Inside;
                 'ring: for point in &ring {
                     for (operand, index) in [(target, face), (tool, tool_index)] {
@@ -1950,9 +1970,7 @@ pub(super) fn unseen(
                         ));
                     }
                     Place::Inside => {
-                        let Some(&point) = ring.first() else {
-                            continue;
-                        };
+                        let point = ring[0];
                         let points = round_trace(
                             first,
                             second,
@@ -1992,6 +2010,7 @@ pub(super) fn unseen(
                 let inner = (radius - other_radius).abs();
                 if axial_cross == [0.0; 3]
                     && (inner > radial + settings.floor
+                        || radial > radius + other_radius + settings.floor
                         || spans_apart(
                             axial_span(target, face, *origin, *axis),
                             axial_span(tool, tool_index, *origin, *axis),
@@ -2020,7 +2039,19 @@ pub(super) fn unseen(
             let low: V = std::array::from_fn(|axis| a[0][axis].max(b[0][axis]));
             let high: V = std::array::from_fn(|axis| a[1][axis].min(b[1][axis]));
             let mut pending = vec![(lerp(low, high, 0.5), mul(sub(high, low), 0.5))];
-            while let Some((centre, half)) = pending.pop() {
+            for visited in 0.. {
+                let Some((centre, half)) = pending.pop() else {
+                    break;
+                };
+                if visited == 1_000_000 {
+                    return Err(refuse(
+                        "boolean.tolerant-section",
+                        format!(
+                            "faces {} and {} exceed the closed section search limit",
+                            target_face.key, tool_face.key
+                        ),
+                    ));
+                }
                 dec.charge_work(1)?;
                 let reach = norm(half);
                 if first.signed(centre).abs() > reach + margin

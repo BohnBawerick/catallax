@@ -15,7 +15,7 @@ use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
 };
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
-use catallax_recipe::Recipe;
+use catallax_recipe::{Recipe, Role};
 use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -70,18 +70,34 @@ fn step(name: &str, body: &NumericalBody) -> usize {
     let (written, export) = with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();
         let written = catallax_step::numerical::build(body, &Default::default(), &mut dec)?;
-        let directory = std::env::var_os("CATALLAX_TOLERANT_BOOLEAN_STEP_DIR");
-        let file = match &directory {
-            Some(directory) => std::path::Path::new(directory).join(format!("{name}.step")),
-            None => std::env::temp_dir().join(format!(
-                "catallax-tolerant-boolean-{}-{name}.step",
-                std::process::id()
-            )),
-        };
+        let export = std::env::var_os("CATALLAX_TOLERANT_BOOLEAN_STEP_DIR");
+        let directory = export.as_ref().map_or_else(
+            || {
+                let nonce = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos();
+                let path = std::env::temp_dir().join(format!(
+                    "catallax-tolerant-boolean-{}-{nonce}-{name}",
+                    std::process::id()
+                ));
+                let mut builder = std::fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                builder.create(&path).unwrap();
+                path
+            },
+            std::path::PathBuf::from,
+        );
+        let file = directory.join(format!("{name}.step"));
         std::fs::write(&file, written.bytes()).unwrap();
         let read = std::fs::read(&file).unwrap();
-        if directory.is_none() {
+        if export.is_none() {
             std::fs::remove_file(&file).unwrap();
+            std::fs::remove_dir(&directory).unwrap();
         }
         written.check_written(&read, &mut dec)?;
         Ok::<_, catallax_numbers::Refusal>(read.len())
@@ -125,6 +141,35 @@ fn block(id: &str, corner: [&str; 3], size: [&str; 3]) -> Value {
         "pose": {"rotation": ["1", "0", "0", "0"], "translation": corner}})
 }
 
+fn assert_pattern_origins(
+    edited: &NumericalFilletEvaluation,
+    seed: &str,
+    pattern: &str,
+    expected: &[usize],
+) {
+    let mut counts = vec![0; expected.len()];
+    for origins in edited.face_origins().values() {
+        let mut instance_for_face = None;
+        for origin in origins {
+            let instance = match &origin.role {
+                Role::Copy { instance, of } if origin.step.as_str() == pattern => {
+                    assert_eq!(of.step.as_str(), seed);
+                    assert_ne!(*instance, 0);
+                    *instance as usize
+                }
+                _ if origin.step.as_str() == seed => 0,
+                _ => continue,
+            };
+            assert!(instance_for_face.is_none_or(|previous| previous == instance));
+            instance_for_face = Some(instance);
+        }
+        if let Some(instance) = instance_for_face {
+            counts[instance] += 1;
+        }
+    }
+    assert_eq!(counts, expected, "{pattern}");
+}
+
 fn boolean(id: &str, kind: &str, tool: &str) -> Value {
     json!({"id": id, "op": "boolean", "kind": kind, "target": "round", "tool": tool})
 }
@@ -149,16 +194,14 @@ fn edited(
     };
     let body = edited.body();
     assert_eq!(body.topology_faults(), Vec::new(), "{name}");
-    // A copy of a pattern wraps the origin of the body it copies, so the
-    // tool is looked for anywhere in an origin.
-    let named = format!("StepId(\"{tool}\")");
     let from_tool = edited
         .face_origins()
         .values()
         .filter(|origins| {
-            origins
-                .iter()
-                .any(|origin| format!("{origin:?}").contains(&named))
+            origins.iter().any(|origin| match &origin.role {
+                Role::Copy { of, .. } => of.step.as_str() == tool,
+                _ => origin.step.as_str() == tool,
+            })
         })
         .count();
     assert_eq!(from_tool, made, "{name}: faces of the tool");
@@ -363,7 +406,7 @@ fn a_boss_and_patterns_of_a_cut_build() {
     // where the rolled torus meets the rolled cylinder of the flat top, and
     // takes that end of the cylinder whole, so only the torus is left in
     // two parts.
-    edited(
+    let result = edited(
         "linear-pattern",
         vec![
             slot_tool("slot-tool"),
@@ -374,9 +417,10 @@ fn a_boss_and_patterns_of_a_cut_build() {
         "slot-tool",
         [8, 1],
     );
+    assert_pattern_origins(&result, "slot-tool", "slots", &[4, 4]);
     // Two narrower slots 15 degrees apart round the corner's own axis, so
     // the second is cut by planes at an angle to every face it meets.
-    edited(
+    let result = edited(
         "circular-pattern",
         vec![
             block("slot-tool", ["18", "-53", "55"], ["3", "7", "8"]),
@@ -389,6 +433,7 @@ fn a_boss_and_patterns_of_a_cut_build() {
         "slot-tool",
         [8, 2],
     );
+    assert_pattern_origins(&result, "slot-tool", "slots", &[4, 4]);
 }
 
 #[test]
@@ -592,7 +637,7 @@ fn raised_boss_does_not_imprint_the_top() {
 
 #[test]
 fn closely_spaced_flush_cuts_keep_each_footprint() {
-    edited(
+    let result = edited(
         "close-flush-pattern",
         vec![
             block("cut-tool", ["-12", "-70", "54"], ["2", "10", "6"]),
@@ -603,6 +648,7 @@ fn closely_spaced_flush_cuts_keep_each_footprint() {
         "cut-tool",
         [15, 0],
     );
+    assert_pattern_origins(&result, "cut-tool", "cuts", &[5, 5, 5]);
 }
 
 #[test]
@@ -1056,6 +1102,21 @@ fn a_parallel_cutter_can_contain_a_boss_chart_ruling() {
 }
 
 #[test]
+fn a_shallow_closed_section_refuses_instead_of_dropping_the_cut() {
+    let (outcome, _) = build(&rounded_pocket(vec![
+        json!({"id": "tool", "op": "cylinder", "radius": "0.00001", "height": "54",
+            "pose": {"rotation": ["1", "-1.0000008", "0", "0"],
+                "translation": ["-10", "-74", "60.0000216"]}}),
+        boolean("cut", "subtract", "tool"),
+    ]));
+    let Err(BuildError::Geometry { step, refusal }) = outcome else {
+        panic!("the nonparallel section must refuse");
+    };
+    assert_eq!(step.as_str(), "cut");
+    assert_eq!(refusal.code, "boolean.tolerant-contact");
+}
+
+#[test]
 fn a_long_parallel_cutter_does_not_search_for_closed_sections() {
     let boss = vec![
         json!({"id": "boss-tool", "op": "cylinder", "radius": "3", "height": "8000",
@@ -1068,15 +1129,20 @@ fn a_long_parallel_cutter_does_not_search_for_closed_sections() {
     };
     step("tall-round-boss", uncut.body());
 
-    let mut cut = boolean("channel", "subtract", "tool");
-    cut["target"] = json!("boss");
-    let mut steps = boss;
-    steps.extend([
-        json!({"id": "tool", "op": "cylinder", "radius": "0.0005", "height": "7998",
-            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-7.2", "-62.6", "61"]}}),
-        cut,
-    ]);
-    let (outcome, work) = build(&rounded_pocket(steps));
+    let cut = |rotation: [&str; 4], translation: [&str; 3]| {
+        let mut cut = boolean("channel", "subtract", "tool");
+        cut["target"] = json!("boss");
+        let mut steps = boss.clone();
+        steps.extend([
+            json!({"id": "tool", "op": "cylinder", "radius": "0.0005", "height": "7998",
+                "pose": {"rotation": rotation, "translation": translation}}),
+            cut,
+        ]);
+        build(&rounded_pocket(steps))
+    };
+    let parallel = ["1", "0", "0", "0"];
+    let crossing = ["-7.2", "-62.6", "61"];
+    let (outcome, work) = cut(parallel, crossing);
     assert!(!work.exhausted, "{work:?}");
     let EvaluationOutcome::Numerical(channel) = outcome.unwrap() else {
         panic!("the parallel channel stays numerical");
@@ -1089,6 +1155,22 @@ fn a_long_parallel_cutter_does_not_search_for_closed_sections() {
     );
     assert!(channel.body().topology_faults().is_empty());
     step("long-parallel-cylinder", channel.body());
+
+    let (outcome, work) = cut(parallel, ["-7.1996994", "-62.5995992", "61"]);
+    assert!(!work.exhausted, "{work:?}");
+    let EvaluationOutcome::Numerical(miss) = outcome.unwrap() else {
+        panic!("the separated cylinders leave the boss numerical");
+    };
+    assert_eq!(miss.face_origins(), uncut.face_origins());
+    step("long-parallel-miss", miss.body());
+
+    let (outcome, work) = cut(["1", "0.000000005", "0", "0"], crossing);
+    assert!(!work.exhausted, "{work:?}");
+    let Err(BuildError::Geometry { step, refusal }) = outcome else {
+        panic!("the long section of low curvature must refuse");
+    };
+    assert_eq!(step.as_str(), "channel");
+    assert_eq!(refusal.code, "boolean.tolerant-section");
 }
 
 /// A disk round the boss. Its two flat faces meet the boss's wall in whole

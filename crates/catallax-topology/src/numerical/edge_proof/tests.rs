@@ -170,7 +170,12 @@ fn an_unchanged_edge_carries_its_proved_bow() {
     }
 }
 
-fn check_main_format_handover(source: &NumericalBody, dec: &mut Decider) {
+#[test]
+fn ordinary_continuation_keeps_main_format_handover() {
+    use super::super::{
+        NumericalOptions, build_with_native_trims,
+        test_fixture::{bowed_copy, quarter},
+    };
     use catallax_numbers::transfer::{Codec, Reader, Registry, Writer, decode, encode, invalid};
 
     struct MainFormat(NumericalBody);
@@ -206,10 +211,48 @@ fn check_main_format_handover(source: &NumericalBody, dec: &mut Decider) {
         }
     }
 
-    let bytes = encode(&MainFormat(source.clone()), dec).unwrap();
-    let MainFormat(decoded) = decode(&bytes, dec).unwrap();
-    assert_eq!(decoded.counts(), source.counts());
-    assert_eq!(decoded.tolerances().entities, source.tolerances().entities);
+    let mut dec = Decider::default();
+    let mut definition = quarter();
+    definition.name = "original quarter".into();
+    let (original, _) = bowed_copy(&definition, "0.001");
+    let options = NumericalOptions::default();
+    let source = build_with_native_trims(
+        definition.clone(),
+        vec![original.clone()],
+        options.clone(),
+        &mut dec,
+    )
+    .unwrap();
+    definition.name = "edited quarter".into();
+    let (edited, _) = bowed_copy(&definition, "0.002");
+    let next = source
+        .rebuild_with_native_trims(definition, vec![edited.clone()], options, &mut dec)
+        .unwrap();
+
+    let bytes = encode(&MainFormat(next.clone()), &mut dec).unwrap();
+    let MainFormat(decoded) = decode(&bytes, &mut dec).unwrap();
+    assert_eq!(decoded.source_definition().name, "original quarter");
+    assert_eq!(decoded.definition().name, "edited quarter");
+    let [previous] = decoded.history() else {
+        panic!("one previous admission must be retained");
+    };
+    assert_eq!(previous.definition.name, "original quarter");
+    for (trims, expected) in [
+        (decoded.source_native_trims.as_slice(), &original),
+        (decoded.native_trims(), &edited),
+        (previous.native_trims.as_slice(), &original),
+    ] {
+        let [trim] = trims else {
+            panic!("one native trim must be retained");
+        };
+        assert_eq!(trim.face, expected.face);
+        assert_eq!(trim.edge, expected.edge);
+        assert_eq!(trim.boundary, expected.boundary);
+        assert_eq!(trim.use_index, expected.use_index);
+        assert!(trim.curve.same_definition(&expected.curve));
+    }
+    assert_eq!(decoded.counts(), next.counts());
+    assert_eq!(decoded.tolerances().entities, next.tolerances().entities);
 }
 
 #[test]
@@ -242,7 +285,6 @@ fn certified_boolean_admits_a_gap_just_under_the_cap() {
     let next = source
         .rebuild_with_certified_edges(definition, vec![copy], &proved, &mut dec)
         .unwrap();
-    check_main_format_handover(&source, &mut dec);
     let certified_bytes = catallax_numbers::transfer::encode(&next, &mut dec).unwrap();
     let next: NumericalBody =
         catallax_numbers::transfer::decode(&certified_bytes, &mut dec).unwrap();

@@ -5,6 +5,35 @@ use catallax_numbers::{NumericalCheck, NumericalEvidence, NumericalSample, Ratio
 use serde_json::json;
 
 #[test]
+fn edge_use_proofs_report_the_range_and_bound() {
+    for name in [
+        "trim.edge-surface-use-whole-range-bound",
+        "trim.edge-surface-use-whole-range-derived-bound",
+    ] {
+        let evidence = NumericalEvidence::new(
+            Rational::parse("0.01").unwrap(),
+            vec![NumericalCheck::Samples {
+                name: name.into(),
+                scope: "wall/rim:0".into(),
+                samples: vec![NumericalSample {
+                    parameters: vec![Rational::one(), Rational::zero()],
+                    distance_upper_mm: Rational::parse("0.0045").unwrap(),
+                }],
+            }],
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(
+            numerical_evidence_summary(&evidence)["checks"],
+            json!([{
+                "kind": "whole-range-bound", "name": name, "scope": "wall/rim:0",
+                "parameter_range": ["1", "0"], "upper_mm": "9/2000"
+            }])
+        );
+    }
+}
+
+#[test]
 fn zero_samples_retain_their_locations_and_do_not_become_a_complete_bound() {
     let evidence = NumericalEvidence::new(
         Rational::parse("0.01").unwrap(),

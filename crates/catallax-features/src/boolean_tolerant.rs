@@ -3,7 +3,8 @@
 //! Checkpoint 2 decisions, section 4.5: "Tolerant entities never reach the
 //! exact intersector" and "Any decision with a tolerant participant is
 //! 'distance against the sum of tolerances'". See RECIPE.md section 4.4
-//! for the supported recipe inputs.
+//! for the supported recipe inputs. Long sections of very low curvature can
+//! exceed the walk or closed section search limit and return a typed refusal.
 //!
 //! # The rule
 //!

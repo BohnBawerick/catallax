@@ -106,6 +106,8 @@ CASES = [
                                              for z in (61.01, 8058.99)
                                              for x, y, inside in ((-7.20015, -62.6002, False),
                                                                   (-7.2006, -62.6008, True)))),
+    case('long-parallel-miss', 'subtract', cylinder(0.0005, 7998, (-7.1996994, -62.5995992, 61)),
+         source='tall-round-boss'),
     case('linear-pattern', 'subtract', *linear(SLOT, (-10, 0, 0), 2)),
     case('circular-pattern', 'subtract',
          *circular(block((18, -53, 55), (3, 7, 8)), (15, 0, 35), (0, 1, 0), 15, 2)),
@@ -156,9 +158,6 @@ def reference(source, kind, shapes):
 
 class TolerantBooleanTests(unittest.TestCase):
     def test_every_edit_of_the_rounded_pocket_reads_raw_as_the_expected_solid(self):
-        if STEP_DIR in os.environ:
-            self.check_solids(Path(os.environ[STEP_DIR]))
-            return
         with tempfile.TemporaryDirectory(prefix='catallax-tolerant-boolean-') as temporary:
             subprocess.run(
                 ['cargo', 'test', '--locked', '--release', '-p', 'catallax-features',

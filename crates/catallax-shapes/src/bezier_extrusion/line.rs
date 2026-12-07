@@ -20,13 +20,6 @@ impl BezierExtrusion {
             .map(|(points, _)| points)
     }
 
-    /// Forward meetings of a ray with the finite patch, including its apex.
-    /// Interior tangencies and contained generators retain their refusal.
-    pub fn ray_hits(&self, ray: &crate::Ray, dec: &mut Decider) -> Result<Vec<Point3>, Refusal> {
-        self.ray_hits_with_contact(ray, dec)
-            .map(|(points, _)| points)
-    }
-
     #[doc(hidden)]
     pub fn ray_hits_with_contact(
         &self,

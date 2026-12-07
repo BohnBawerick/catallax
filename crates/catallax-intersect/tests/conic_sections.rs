@@ -660,6 +660,50 @@ fn shared_sphere_ellipse_proof_upgrades_existing_equality() {
 }
 
 #[test]
+fn standalone_shared_sphere_ellipse_transforms_use_carrier_containment() {
+    let (mut g, _, answer) = section(
+        cone(pi([0, 0, 0]), vi([0, 0, 1]), r("3/4")),
+        cyl(pi([0, 0, 5]), vi([5, 0, 12]), n(3)),
+    );
+    let SurfacePair::Meets(parts) = answer else {
+        panic!("expected a shared-sphere ellipse");
+    };
+    let [Component::Curve { curve, .. }] = parts.as_slice() else {
+        panic!("expected one ellipse");
+    };
+    let reversed = cone(pi([0, 0, 0]), vi([0, 0, -1]), r("3/4"));
+    let target = g.add_surface(reversed.clone());
+    let mut dec = Decider::default();
+    assert_eq!(
+        exact(intersect_curve_surface(&mut g, *curve, target, &mut dec)),
+        CurveSurface::Disjoint
+    );
+
+    let pose = Pose::from_rational(Rotation::identity(), vi([0, 0, 7]));
+    let map = Isometry::from(&pose);
+    for (ellipse, target) in [
+        (
+            g.curve(*curve).transformed(&pose),
+            reversed.transformed(&pose),
+        ),
+        (map.curve(g.curve(*curve)), map.surface(&reversed)),
+    ] {
+        let ellipse = g.add_curve(ellipse.unwrap());
+        let target = g.add_surface(target);
+        for query in [
+            intersect_curve_surface,
+            intersect_curve_surface_framed,
+            intersect_curve_surface_with_line_parameter,
+        ] {
+            assert_eq!(
+                exact(query(&mut g, ellipse, target, &mut dec)),
+                CurveSurface::Contained
+            );
+        }
+    }
+}
+
+#[test]
 fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
     let c = cone(pi([0, 0, 0]), vi([0, 0, 1]), r("3/4"));
     let y = cyl(pi([0, 0, 5]), vi([3, 0, 4]), n(3));

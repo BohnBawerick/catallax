@@ -345,7 +345,9 @@ The front end counts edges by `curve_form`, so an intersection curve with a line
 
 The points of the curve are those of its closure: for an intersection curve that ends at a singular point, the singular point counts.
 
-For a shared-sphere cone–cylinder ellipse, containment on a cone target uses the target's positive nappe. Other ellipses use carrier containment. Exact isometries preserve the shared-sphere provenance. To carry it from a witness-defined shared-sphere ellipse to a coincident curve, record the proof returned by `same_curve` as the fact's origin. Do this even if the equality is already recorded. The store can retain the provenance while keeping the original equality fact.
+For an ellipse with a shared-sphere cone–cylinder proof, containment on a cone target uses the target's positive nappe. Body isometries through `transformed_body` preserve the proof. Standalone ellipse transforms through `Curve::transformed` or `Isometry::curve` copy only the geometry. An ellipse inserted from either standalone transform uses carrier containment, as do other ellipses without the proof.
+
+To carry the proof from a shared-sphere ellipse to a coincident curve, record the proof returned by `same_curve` as the fact's origin. Do this even if the equality is already recorded. The store can retain the provenance while keeping the original equality fact.
 
 A ray on the target cone's carrier can lie entirely on the positive nappe, miss it, or share only the ray's apex. A partial overlap with infinitely many points requires a trim and returns `intersect.partial-containment-required`.
 

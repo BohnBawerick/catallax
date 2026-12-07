@@ -34,6 +34,43 @@ pub(super) fn from_rational_coefficients(
     convert(degrees, coefficients, true, dec)
 }
 
+fn collapse_constant_axes(polynomial: &mut Dense, dec: &mut Decider) -> Result<(), Refusal> {
+    for axis in 0..2 {
+        if polynomial.deg[axis] == 0 {
+            continue;
+        }
+        let stride = polynomial.deg[1] + 1;
+        dec.reserve_exact_steps(polynomial.c.len() as u64)?;
+        let mut constant = true;
+        for (index, value) in polynomial.c.iter().enumerate() {
+            let first = if axis == 0 {
+                index % stride
+            } else {
+                index / stride * stride
+            };
+            if first != index && !dec.exact_eq(value, &polynomial.c[first])? {
+                constant = false;
+                break;
+            }
+        }
+        if constant {
+            if axis == 0 {
+                polynomial.c.truncate(stride);
+            } else {
+                dec.reserve_exact_steps(polynomial.c.len() as u64)?;
+                let mut column = 0;
+                polynomial.c.retain(|_| {
+                    let keep = column == 0;
+                    column = (column + 1) % stride;
+                    keep
+                });
+            }
+            polynomial.deg[axis] = 0;
+        }
+    }
+    Ok(())
+}
+
 fn convert(
     degrees: [usize; 2],
     coefficients: [Vec<Rational>; 4],
@@ -41,26 +78,38 @@ fn convert(
     dec: &mut Decider,
 ) -> Result<[Dense; 4], Refusal> {
     let mut local = coefficients.map(|c| Dense { deg: degrees, c });
+    if certified {
+        // An axis with identical Bernstein slices contributes only a constant
+        // basis function. Convert its representative slice once.
+        for polynomial in &mut local {
+            collapse_constant_axes(polynomial, dec)?;
+        }
+    }
     let row_len = degrees[0].max(degrees[1]) + 1;
     if certified {
         dec.reserve_exact_steps(row_len as u64)?;
     }
     let mut work = Vec::with_capacity(row_len);
     for (axis, &degree) in degrees.iter().enumerate() {
-        let lines = degrees[1 - axis] + 1;
         let factors = if certified {
             binomials(degree, dec)?
         } else {
             Vec::new()
         };
         for polynomial in &mut local {
+            let degree = polynomial.deg[axis];
+            if certified && degree == 0 {
+                continue;
+            }
+            let stride = polynomial.deg[1] + 1;
+            let lines = polynomial.deg[1 - axis] + 1;
             for line in 0..lines {
                 dec.check_deadline()?;
                 let index = |k: usize| {
                     if axis == 0 {
-                        k * (degrees[1] + 1) + line
+                        k * stride + line
                     } else {
-                        line * (degrees[1] + 1) + k
+                        line * stride + k
                     }
                 };
                 work.clear();

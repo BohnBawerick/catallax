@@ -83,3 +83,14 @@ outputs of the pinned C++ SMLib above, recorded by a test-only driver, as are
 the [search gate fixtures](../crates/catallax-trace/tests/fixtures/search/README.md)
 for the general search solver and the solution array. Cargo reads the saved
 data and never builds or links SMLib.
+
+## SSI corpus
+
+The SSI corpus offers its source under MIT OR Apache-2.0. Catallax uses the
+MIT terms for the adapted routines. The `catallax-intersect` manifest declares
+MIT and [the donor licence](../licenses/ssi-corpus-MIT.txt) carries the
+SolidCraft contributors' copyright notice.
+
+| Catallax file | Donor unit | Adaptation |
+| --- | --- | --- |
+| `crates/catallax-intersect/examples/ssi_case/patch.rs` | [SSI corpus `scoring/ssi_geom.py`](https://github.com/jyviko/ssi-corpus/blob/b04c8a6093a8b3505d865d1dd874ec3879ccb1f9/scoring/ssi_geom.py) | Finite patch conventions, angle wrapping, frame setup, analytic membership and spline basis evaluation for trimming. |

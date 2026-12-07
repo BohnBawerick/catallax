@@ -2,8 +2,8 @@
 """Score Catallax on the public SSI corpus, in four poses.
 
 Fetches the pinned corpus, builds the runner example, runs the corpus's own
-scorer once per pose, and writes per-pair outcomes: answered, refused, wrong
-or crashed. See README.md in this folder.
+scorer once per pose, and writes per-pair outcomes: answered, refused, wrong,
+crashed, or runner error. See README.md in this folder.
 
     python3 -B tools/ssi-corpus/run.py --out /tmp/ssi-scores
 
@@ -15,6 +15,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import uuid
 
 CORPUS_URL = "https://github.com/jyviko/ssi-corpus.git"
 # A full SHA: a short prefix could later match a crafted commit.
@@ -22,6 +23,9 @@ CORPUS_COMMIT = "b04c8a6093a8b3505d865d1dd874ec3879ccb1f9"
 POSES = ("as-given", "moved", "turned", "scaled")
 MODE, TOL = "gsi", "1e-6"
 ANSWERED, REFUSED = 1000, 2
+WORK_ALLOWANCE = 100_000_000
+CASE_COUNT = 119
+OUTCOMES = ("answered", "refused", "wrong", "crashed", "runner error")
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
@@ -55,36 +59,49 @@ def fetch(dest):
         sys.exit("corpus pin mismatch")
 
 
+def clean_head():
+    if git("status", "--porcelain", "--untracked-files=no", cwd=ROOT):
+        sys.exit("Catallax has tracked changes; commit them before scoring")
+    return git("rev-parse", "HEAD", cwd=ROOT)
+
+
 def build():
-    subprocess.run(
-        ["cargo", "build", "--release", "-p", "catallax-intersect", "--example", "ssi_case"],
-        cwd=ROOT,
-        check=True,
-    )
-    target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
-    return target / "release" / "examples" / "ssi_case"
+    args = [
+        "cargo", "build", "--locked", "--release", "-p", "catallax-intersect",
+        "--example", "ssi_case", "--message-format=json-render-diagnostics",
+    ]
+    result = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
+    executables = [
+        artifact["executable"]
+        for artifact in map(json.loads, result.stdout.splitlines())
+        if artifact["reason"] == "compiler-artifact" and artifact.get("executable")
+        and artifact["target"]["name"] == "ssi_case"
+        and artifact["target"]["kind"] == ["example"]
+    ]
+    if len(executables) != 1:
+        sys.exit("Cargo did not report one ssi_case example executable")
+    return (ROOT / executables[0]).resolve()
 
 
-def score(corpus, runner, pose, jobs, pattern):
-    engine = f"catallax-{pose}"
+def score(corpus, runner, pose, jobs, namespace):
+    engine = f"catallax-{namespace}-{pose}"
     env = dict(os.environ, SSI_ENGINE=engine, SSI_RUNNER=str(runner), SSI_JOBS=str(jobs), CATALLAX_SSI_POSE=pose)
     env.pop("SSI_LABEL", None)
-    args = [sys.executable, "-I", "scoring/score.py", MODE, TOL] + ([pattern] if pattern != "*" else [])
-    subprocess.run(args, cwd=corpus, env=env, check=True)
+    subprocess.run([sys.executable, "-I", "scoring/score.py", MODE, TOL], cwd=corpus, env=env, check=True)
     run = f"{engine}_{MODE}_{TOL}"
-    suffix = "" if pattern == "*" else "_" + "".join(c for c in pattern if c.isalnum() or c == "_")
-    rows = json.loads((corpus / "results" / f"score_{run}{suffix}.json").read_text())
-    raw = corpus / "results" / "raw" / run
-    return rows, raw
+    rows = json.loads((corpus / "results" / f"score_{run}.json").read_text())
+    return rows, corpus / "results" / "raw" / run
 
 
 def outcome(row, raw):
-    """One pair in one pose: answered, refused, wrong or crashed, with why."""
+    """Read the runner status and scorer verdict for one pair in one pose."""
     if row["verdict"] == "CRASH":
         return "crashed", row.get("detail", ""), {}
     path = raw / f"{row['id']}.json"
     out = json.loads(path.read_text())
-    extra = out.get("catallax", {})
+    extra = out["catallax"]
+    if extra["allowance"] != WORK_ALLOWANCE:
+        sys.exit(f"{row['id']} reported an unexpected work allowance")
     facts = {"work": extra.get("work"), "time_ms": out.get("time_ms")}
     status = out.get("status")
     if status == REFUSED:
@@ -105,12 +122,9 @@ def table(cases):
     for case in cases:
         cells = []
         for pose in POSES:
-            o = case["poses"].get(pose)
-            if o is None:
-                cells.append("not run")
-            else:
-                cells.append(o["outcome"] + (f": {o['detail']}" if o["detail"] else "").replace("|", "/"))
-        work = case["poses"].get("as-given", {}).get("work")
+            o = case["poses"][pose]
+            cells.append(o["outcome"] + (f": {o['detail']}" if o["detail"] else "").replace("|", "/"))
+        work = case["poses"]["as-given"].get("work")
         lines.append(
             f"| {case['id']} | {case['class']} | " + " | ".join(cells) + f" | {'' if work is None else f'{work:,}'} |"
         )
@@ -121,51 +135,80 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--out", required=True, type=pathlib.Path, help="new folder for the summary")
     p.add_argument("--corpus", type=pathlib.Path, default=ROOT / "target" / "ssi-corpus")
-    p.add_argument("--runner", type=pathlib.Path, help="a built ssi_case example; built when absent")
-    p.add_argument("--pose", action="append", choices=POSES, help="repeat to pick poses; default all four")
-    p.add_argument("--cases", default="*", help="case glob, as the corpus scorer takes it")
     p.add_argument("--jobs", type=int, default=4)
     a = p.parse_args()
     if a.out.exists():
         sys.exit(f"{a.out} exists; give a new folder")
+    head = clean_head()
     corpus = a.corpus.resolve()
     fetch(corpus)
-    runner = (a.runner or build()).resolve()
-    poses = a.pose or list(POSES)
+    expected_ids = {
+        pathlib.Path(path).stem
+        for path in git("ls-tree", "-r", "--name-only", CORPUS_COMMIT, "--", "cases/data", cwd=corpus).splitlines()
+        if path.endswith(".json")
+    }
+    if len(expected_ids) != CASE_COUNT:
+        sys.exit(f"expected {CASE_COUNT} pinned corpus pairs, found {len(expected_ids)}")
+    runner = build()
+    namespace = uuid.uuid4().hex
     cases = {}
-    for pose in poses:
-        rows, raw = score(corpus, runner, pose, a.jobs, a.cases)
+    for pose in POSES:
+        rows, raw = score(corpus, runner, pose, a.jobs, namespace)
+        if len(rows) != CASE_COUNT or {row["id"] for row in rows} != expected_ids:
+            sys.exit(f"{pose}: expected one score for each of the {CASE_COUNT} pinned corpus pairs")
         for row in rows:
             meta = json.loads((corpus / "cases" / "data" / f"{row['id']}.json").read_text())
             case = cases.setdefault(row["id"], {"id": row["id"], "class": meta["class"], "title": meta["title"], "poses": {}})
             kind, detail, facts = outcome(row, raw)
             case["poses"][pose] = {"outcome": kind, "detail": detail, **facts}
+    if clean_head() != head:
+        sys.exit("Catallax HEAD changed during scoring")
     ordered = [cases[k] for k in sorted(cases)]
     counts = {
-        pose: {
-            kind: sum(1 for c in ordered if c["poses"].get(pose, {}).get("outcome") == kind)
-            for kind in ("answered", "refused", "wrong", "crashed", "runner error")
-        }
-        for pose in poses
+        pose: {kind: sum(c["poses"][pose]["outcome"] == kind for c in ordered) for kind in OUTCOMES}
+        for pose in POSES
     }
-    changed = [c["id"] for c in ordered if len({c["poses"][p]["outcome"] for p in poses if p in c["poses"]}) > 1]
+    changed = []
+    work_increased = {}
+    for case in ordered:
+        poses = case["poses"]
+        if len({o["outcome"] for o in poses.values()}) > 1:
+            changed.append(case["id"])
+        baseline = poses["as-given"].get("work")
+        if baseline is None:
+            continue
+        increased = [
+            pose for pose in POSES[1:]
+            if (work := poses[pose].get("work")) is not None and 10 * work > 11 * baseline
+        ]
+        if increased:
+            work_increased[case["id"]] = increased
     summary = {
         "corpus": {"url": CORPUS_URL, "commit": CORPUS_COMMIT, "mode": MODE, "approximation_tolerance": TOL},
-        "catallax": git("rev-parse", "HEAD", cwd=ROOT),
+        "catallax": head,
+        "work_allowance": WORK_ALLOWANCE,
         "counts": counts,
         "outcome_differs_by_pose": changed,
+        "work_increase_over_10_percent": work_increased,
         "cases": ordered,
     }
     a.out.mkdir(parents=True)
     (a.out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
-    lines = [f"Catallax {summary['catallax']} on the SSI corpus at {CORPUS_COMMIT[:12]}.", ""]
+    lines = [
+        f"Catallax {head} on the SSI corpus at {CORPUS_COMMIT[:12]}.",
+        f"Work allowance per pair and pose is {WORK_ALLOWANCE:,} units.",
+        "",
+    ]
     lines += ["| Pose | Answered | Refused | Wrong | Crashed | Runner error |", "| --- | ---: | ---: | ---: | ---: | ---: |"]
-    for pose in poses:
+    for pose in POSES:
         c = counts[pose]
         lines.append(f"| {pose} | {c['answered']} | {c['refused']} | {c['wrong']} | {c['crashed']} | {c['runner error']} |")
+    print("\n".join(lines))
+    lines += ["", "## Outcome changes", "", ", ".join(changed) or "None.", "",
+              "## Poses with over 10% more work than as given", ""]
+    lines += [f"- {case_id} ({', '.join(poses)})" for case_id, poses in work_increased.items()] or ["None."]
     lines += ["", table(ordered), ""]
     (a.out / "summary.md").write_text("\n".join(lines))
-    print("\n".join(lines[:3 + len(poses) + 1]))
 
 
 if __name__ == "__main__":

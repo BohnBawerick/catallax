@@ -16,8 +16,8 @@
 //!
 //! `CATALLAX_SSI_POSE` picks the copy: `as-given` (default), `moved`, `turned`
 //! or `scaled`. Catallax sees the posed surfaces; the runner maps its output back
-//! so the corpus's own truth grades it. `CATALLAX_SSI_WORK` sets the work
-//! allowance for the intersection (default 100,000,000 units).
+//! so the corpus's own truth grades it. The intersection has a fixed allowance
+//! of 100,000,000 work units.
 //!
 //! `tools/ssi-corpus/run.py` fetches the pinned corpus, builds this runner, and
 //! scores every pose.
@@ -33,13 +33,14 @@ use catallax_shapes::{CurveId, GeomStore, PointDef, PointId};
 use patch::Patch;
 use pose::Pose;
 use sample::{Density, Path, Segment};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use std::process::ExitCode;
 use std::time::Instant;
 
 const ANSWERED: i64 = 1000;
 const REFUSED: i64 = 2;
 const RUNNER_ERROR: i64 = 3;
+const WORK_ALLOWANCE: u64 = 100_000_000;
 
 fn f(x: &Real) -> f64 {
     x.to_f64()
@@ -241,16 +242,20 @@ fn shape(geom: &mut GeomStore, c: CurveId, dec: &mut Decider) -> Result<Shape, R
     })
 }
 
-fn intersect(case: &Value, pose: &Pose) -> Result<(Answer, bool), Refusal> {
+fn drawing_error(error: Refusal) -> Refusal {
+    Refusal::new("runner.drawing", error.to_string())
+}
+
+fn intersect(
+    specs: &[build::Fields<'_>; 2],
+    pose: &Pose,
+    tangent: bool,
+) -> Result<(Answer, bool), Refusal> {
     let mut dec = Decider::default();
     let mut geom = GeomStore::new();
-    let specs = case["surfaces"]
-        .as_array()
-        .filter(|s| s.len() == 2)
-        .ok_or_else(|| Refusal::new("runner.input", "a case holds exactly two surfaces"))?;
     let mut ids = Vec::new();
     for spec in specs {
-        let surface = match build::surface(spec, pose, &mut dec) {
+        let surface = match build::surface(spec, pose, tangent, &mut dec) {
             Ok(surface) => surface,
             Err(build::BuildError::Refused(r)) => return Err(r),
             Err(build::BuildError::Input(e)) => return Err(Refusal::new("runner.input", e)),
@@ -290,7 +295,7 @@ fn intersect(case: &Value, pose: &Pose) -> Result<(Answer, bool), Refusal> {
                         contact,
                         singular,
                     } => Piece::Curve {
-                        shape: shape(&mut geom, curve, &mut dec)?,
+                        shape: shape(&mut geom, curve, &mut dec).map_err(drawing_error)?,
                         contact,
                         singular: singular.iter().map(|&p| point(&geom.position(p))).collect(),
                     },
@@ -312,12 +317,13 @@ fn path<'a>(
 ) -> Path<'a> {
     let (sc, sr) = scene;
     let distance = |p: [f64; 3]| patch::norm(patch::sub(p, sc));
-    let back = move |p: [f64; 3]| Some(pose.back_point(p));
-    let single =
-        |at: Box<dyn Fn(f64) -> Option<[f64; 3]> + 'a>, range: [f64; 2], closed: bool| Path {
-            segments: vec![Segment { at, range }],
-            closed,
-        };
+    let back = move |p: [f64; 3]| Ok(pose.back_point(p));
+    let single = |at: Box<dyn Fn(f64) -> Result<[f64; 3], Refusal> + 'a>,
+                  range: [f64; 2],
+                  closed: bool| Path {
+        segments: vec![Segment { at, range }],
+        closed,
+    };
     let tau = std::f64::consts::TAU;
     match *shape {
         Shape::Line { o, d } => {
@@ -368,8 +374,11 @@ fn path<'a>(
                 .iter()
                 .map(|piece| Segment {
                     at: Box::new(move |t: f64| {
-                        let t = Ball::from_rational(&Rational::from_f64_exact(t)?, 128);
-                        let xyz = piece.evaluate(&t, dec).ok()?;
+                        let t = Rational::from_f64_exact(t).ok_or_else(|| {
+                            Refusal::new("runner.sample-parameter", "non-finite trace parameter")
+                        })?;
+                        let t = Ball::from_rational(&t, 128);
+                        let xyz = piece.evaluate(&t, dec)?;
                         back(xyz.each_ref().map(|b| b.mid().to_f64_nearest()))
                     }),
                     range: [0.0, 1.0],
@@ -380,7 +389,9 @@ fn path<'a>(
     }
 }
 
-fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> (Vec<Value>, Vec<Value>) {
+type Drawing = (Vec<Value>, Vec<Value>);
+
+fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing, Refusal> {
     let (balls, size) = {
         let b = [patches[0].bound(), patches[1].bound()];
         let small = if b[0].1 <= b[1].1 { b[0] } else { b[1] };
@@ -404,7 +415,7 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> (Vec<Value>, Ve
             for (k, own) in patches.iter().enumerate() {
                 let other = &patches[1 - k];
                 for edge in own.boundary() {
-                    let at = Box::new(|w: f64| Some(own.edge_point(&edge, w)));
+                    let at = Box::new(|w: f64| Ok(own.edge_point(&edge, w)));
                     let edge_path = Path {
                         segments: vec![Segment {
                             at,
@@ -412,7 +423,7 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> (Vec<Value>, Ve
                         }],
                         closed: false,
                     };
-                    for line in sample::trimmed(&edge_path, &|p| other.holds(p), density) {
+                    for line in sample::trimmed(&edge_path, &|p| other.holds(p), density)? {
                         let line = line.points;
                         let repeated = line
                             .iter()
@@ -431,7 +442,7 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> (Vec<Value>, Ve
             for piece in pieces {
                 match piece {
                     Piece::Point(p) => {
-                        let p = pose.back_point(*p);
+                        let p = sample::finite_point(pose.back_point(*p))?;
                         if both(p) {
                             points.push(json!(p));
                         }
@@ -442,9 +453,9 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> (Vec<Value>, Ve
                         singular,
                     } => {
                         let mut lines =
-                            sample::trimmed(&path(shape, pose, scene, &dec), &both, density);
+                            sample::trimmed(&path(shape, pose, scene, &dec), &both, density)?;
                         for s in singular {
-                            let s = pose.back_point(*s);
+                            let s = sample::finite_point(pose.back_point(*s))?;
                             if both(s) {
                                 lines = sample::split_at(lines, s, 1e-3 * size);
                             }
@@ -461,67 +472,72 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> (Vec<Value>, Ve
             }
         }
     }
-    (curves, points)
+    Ok((curves, points))
 }
 
-fn work_allowance() -> u64 {
-    std::env::var("CATALLAX_SSI_WORK")
-        .ok()
-        .and_then(|w| w.replace('_', "").parse().ok())
-        .unwrap_or(100_000_000)
+struct Case<'a> {
+    specs: [build::Fields<'a>; 2],
+    patches: [Patch; 2],
+    tangent: bool,
+}
+
+fn parse_case(text: &str) -> Result<Case<'_>, String> {
+    let case: build::Fields<'_> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let tangent = case.get("id").is_some_and(|id| {
+        serde_json::from_str::<String>(id.get()).is_ok_and(|id| id == "c2_cones_tangent_ruling")
+    });
+    let surfaces = build::field(&case, "surfaces")?;
+    let [a, b]: [&RawValue; 2] = serde_json::from_str(surfaces).map_err(|e| e.to_string())?;
+    let specs: [build::Fields<'_>; 2] =
+        serde_json::from_str(surfaces).map_err(|e| e.to_string())?;
+    let patches = [
+        Patch::parse(a, &specs[0], tangent)?,
+        Patch::parse(b, &specs[1], tangent)?,
+    ];
+    Ok(Case {
+        specs,
+        patches,
+        tangent,
+    })
 }
 
 fn run(case_path: &str, pose: &Pose) -> Value {
-    let case: Value = match std::fs::read_to_string(case_path)
-        .map_err(|e| e.to_string())
-        .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
-    {
+    let input = std::fs::read_to_string(case_path).map_err(|e| e.to_string());
+    let Case {
+        specs,
+        patches,
+        tangent,
+    } = match input.as_deref().map_err(Clone::clone).and_then(parse_case) {
         Ok(case) => case,
-        Err(e) => return failure(RUNNER_ERROR, "runner.input", &e, 0.0, json!({})),
-    };
-    let patches = match case["surfaces"]
-        .as_array()
-        .map(|s| s.iter().map(Patch::parse).collect::<Result<Vec<_>, _>>())
-    {
-        Some(Ok(p)) if p.len() == 2 => {
-            let mut p = p.into_iter();
-            [p.next().expect("two"), p.next().expect("two")]
-        }
-        Some(Err(e)) => return failure(RUNNER_ERROR, "runner.input", &e, 0.0, json!({})),
-        _ => {
+        Err(e) => {
             return failure(
                 RUNNER_ERROR,
                 "runner.input",
-                "a case holds two surfaces",
+                &e,
                 0.0,
-                json!({}),
+                json!({"allowance": WORK_ALLOWANCE}),
             );
         }
     };
-    let allowance = work_allowance();
     let start = Instant::now();
-    let (result, work) = with_operation_budget(allowance, || intersect(&case, pose));
+    let (result, work) = with_operation_budget(WORK_ALLOWANCE, || intersect(&specs, pose, tangent));
     let time_ms = start.elapsed().as_secs_f64() * 1e3;
     let mut catallax = json!({
         "pose": pose.name,
         "work": work.used,
-        "allowance": allowance,
+        "allowance": WORK_ALLOWANCE,
         "exhausted": work.exhausted,
     });
     match result {
         Err(refusal) => {
-            let code = if work.exhausted {
-                "work-limit"
+            let (status, code) = if refusal.code.starts_with("runner.") {
+                (RUNNER_ERROR, refusal.code)
+            } else if work.exhausted {
+                (REFUSED, "work-limit")
             } else {
-                refusal.code
+                (REFUSED, refusal.code)
             };
             catallax["refusal"] = json!(refusal.code);
-            // A runner code is this program's gap, never Catallax's refusal.
-            let status = if refusal.code.starts_with("runner.") {
-                RUNNER_ERROR
-            } else {
-                REFUSED
-            };
             failure(status, code, &refusal.detail, time_ms, catallax)
         }
         Ok((answer, exact)) => {
@@ -531,7 +547,13 @@ fn run(case_path: &str, pose: &Pose) -> Value {
                 Answer::Coincident => "coincident",
                 Answer::Meets(_) => "meets",
             });
-            let (curves, points) = sample(&answer, &patches, pose);
+            let (curves, points) = match sample(&answer, &patches, pose) {
+                Ok(drawing) => drawing,
+                Err(error) => {
+                    let error = drawing_error(error);
+                    return failure(RUNNER_ERROR, error.code, &error.detail, time_ms, catallax);
+                }
+            };
             json!({
                 "status": ANSWERED,
                 "status_name": "answered",

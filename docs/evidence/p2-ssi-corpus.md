@@ -10,6 +10,12 @@ plus the runner in `crates/catallax-intersect/examples/ssi_case` and
 `tools/ssi-corpus`. No kernel source differs from main. The full per-pair data,
 with work and time for every pose, is in [p2-ssi-corpus.json](p2-ssi-corpus.json).
 
+The tables below preserve that run. Its runner approximated the slope in
+`c2_cones_tangent_ruling`, so the recorded refusal does not measure Catallax
+on the intended tangent cones. A new run reconstructs the shared ruling and
+reports failures to represent input or draw an answered intersection as
+`runner error`.
+
 Reproduce with:
 
 ```sh
@@ -70,13 +76,17 @@ none of them.
 
 ## Pairs whose outcome depends on the pose
 
-Two spline pairs run out of work in one pose. The other poses answer, with
-about the same work as given.
+Two spline pairs run out of work in one pose and answer in the other poses.
 
 | Pair | As given | Moved | Turned | Scaled |
 | --- | --- | --- | --- | --- |
 | c9n_deg6_circle | answered, 21.7M | answered, 21.7M | work-limit | answered, 21.7M |
 | c9n_rational_deg5_cyl_arc | answered, 34.9M | work-limit | answered, 90.5M | answered, 35.1M |
+
+The scorer reports work increases over 10% separately from outcome changes.
+In the recorded run, turning `c9n_rational_deg5_cyl_arc` raised its work from
+34,934,611 to 90,522,227 units. Turning `c4_viviani_figure8` raised its work
+from 1,016 to 5,339 units. Both pairs answered as given and when turned.
 
 The work meter counts decisions only, so most closed-form pairs show 0.
 

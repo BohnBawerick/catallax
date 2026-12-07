@@ -2,6 +2,7 @@
 //!
 //! These follow the corpus's own conventions (`scoring/ssi_geom.py`), so the
 //! runner trims Catallax's whole-surface answer to the patch the case means.
+//! Adapted from `scoring/ssi_geom.py` under MIT (see `licenses/ssi-corpus-MIT.txt`).
 
 use serde_json::Value;
 
@@ -100,26 +101,26 @@ pub fn number(v: &Value, key: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("missing number {key}"))
 }
 
-pub fn numbers<const N: usize>(v: &Value, key: &str) -> Result<[f64; N], String> {
-    let list = v[key]
-        .as_array()
-        .ok_or_else(|| format!("missing list {key}"))?;
+fn numbers<const N: usize>(value: &Value) -> Result<[f64; N], String> {
+    let list = value.as_array().ok_or("missing numeric list")?;
     if list.len() != N {
-        return Err(format!("{key} has {} entries, not {N}", list.len()));
+        return Err(format!("expected {N} numbers, found {}", list.len()));
     }
     let mut out = [0.0; N];
     for (slot, item) in out.iter_mut().zip(list) {
-        *slot = item
-            .as_f64()
-            .ok_or_else(|| format!("{key} holds a non-number"))?;
+        *slot = item.as_f64().ok_or("list holds a non-number")?;
     }
     Ok(out)
 }
 
+fn vector<const N: usize>(v: &Value, key: &str) -> Result<[f64; N], String> {
+    numbers(&v[key]).map_err(|e| format!("{key}: {e}"))
+}
+
 fn frame(spec: &Value, origin: &str) -> Result<Frame, String> {
-    let o = numbers::<3>(spec, origin)?;
-    let x = unit(numbers::<3>(spec, "xaxis")?);
-    let y0 = numbers::<3>(spec, "yaxis")?;
+    let o = vector::<3>(spec, origin)?;
+    let x = unit(vector::<3>(spec, "xaxis")?);
+    let y0 = vector::<3>(spec, "yaxis")?;
     let along = dot(y0, x);
     let y = unit(std::array::from_fn(|i| y0[i] - along * x[i]));
     Ok(Frame {
@@ -149,37 +150,43 @@ fn full(range: [f64; 2]) -> bool {
 }
 
 impl Patch {
-    pub fn parse(spec: &Value) -> Result<Self, String> {
+    pub fn parse(
+        raw: &serde_json::value::RawValue,
+        fields: &crate::build::Fields<'_>,
+        tangent: bool,
+    ) -> Result<Self, String> {
+        let spec: Value = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
+        let spec = &spec;
         let kind = spec["type"].as_str().ok_or("surface without a type")?;
         Ok(match kind {
             "plane" => Self::Plane {
                 f: frame(spec, "origin")?,
-                u: numbers(spec, "u")?,
-                v: numbers(spec, "v")?,
+                u: vector(spec, "u")?,
+                v: vector(spec, "v")?,
             },
             "cylinder" => Self::Cylinder {
                 f: frame(spec, "origin")?,
                 r: number(spec, "radius")?,
-                angle: numbers(spec, "angle")?,
-                height: numbers(spec, "height")?,
+                angle: vector(spec, "angle")?,
+                height: vector(spec, "height")?,
             },
             "cone" => Self::Cone {
                 f: frame(spec, "apex")?,
-                tan: number(spec, "half_angle_deg")?.to_radians().tan(),
-                height: numbers(spec, "height")?,
+                tan: crate::build::cone_slope(fields, tangent)?.to_f64_nearest(),
+                height: vector(spec, "height")?,
             },
             "sphere" => Self::Sphere {
                 f: frame(spec, "center")?,
                 r: number(spec, "radius")?,
-                lon: numbers(spec, "lon")?,
-                lat: numbers(spec, "lat")?,
+                lon: vector(spec, "lon")?,
+                lat: vector(spec, "lat")?,
             },
             "torus" => Self::Torus {
                 f: frame(spec, "center")?,
                 major_r: number(spec, "R")?,
                 minor_r: number(spec, "r")?,
-                major: numbers(spec, "major")?,
-                minor: numbers(spec, "minor")?,
+                major: vector(spec, "major")?,
+                minor: vector(spec, "minor")?,
             },
             "nurbs" => Self::Nurbs(Nurbs::parse(spec)?),
             other => return Err(format!("unknown surface type {other}")),
@@ -388,7 +395,7 @@ pub struct Edge {
 
 impl Nurbs {
     fn parse(spec: &Value) -> Result<Self, String> {
-        let degree = numbers::<2>(spec, "degree")?.map(|d| d as usize);
+        let degree = vector::<2>(spec, "degree")?.map(|d| d as usize);
         let list = |key: &str| -> Result<Vec<f64>, String> {
             spec[key]
                 .as_array()
@@ -404,21 +411,16 @@ impl Nurbs {
         let count = [number(spec, "nu")? as usize, number(spec, "nv")? as usize];
         let weights = list("weights")?;
         let points = spec["points"].as_array().ok_or("missing points")?;
-        if points.len() != count[0] * count[1] || weights.len() != points.len() {
+        if count.contains(&0)
+            || count[0].checked_mul(count[1]) != Some(points.len())
+            || weights.len() != points.len()
+        {
             return Err("control net size does not match nu * nv".into());
         }
         let mut net = Vec::with_capacity(points.len());
         for (p, w) in points.iter().zip(&weights) {
-            let xyz: Vec<f64> = p
-                .as_array()
-                .ok_or("control point is not a list")?
-                .iter()
-                .filter_map(Value::as_f64)
-                .collect();
-            if xyz.len() != 3 {
-                return Err("control point is not three numbers".into());
-            }
-            net.push([w * xyz[0], w * xyz[1], w * xyz[2], *w]);
+            let [x, y, z] = numbers::<3>(p)?;
+            net.push([w * x, w * y, w * z, *w]);
         }
         Ok(Self {
             degree,

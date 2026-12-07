@@ -1,11 +1,29 @@
 //! Polylines from Catallax curves, trimmed to both patches.
 
 use crate::patch::{dot, norm, sub};
+use catallax_numbers::Refusal;
 
 /// One parametrised stretch of a curve, in the case's own frame.
 pub struct Segment<'a> {
-    pub at: Box<dyn Fn(f64) -> Option<[f64; 3]> + 'a>,
+    pub at: Box<dyn Fn(f64) -> Result<[f64; 3], Refusal> + 'a>,
     pub range: [f64; 2],
+}
+
+pub fn finite_point(p: [f64; 3]) -> Result<[f64; 3], Refusal> {
+    if p.iter().all(|x| x.is_finite()) {
+        Ok(p)
+    } else {
+        Err(Refusal::new(
+            "runner.sample-coordinate",
+            "non-finite sample coordinate",
+        ))
+    }
+}
+
+impl Segment<'_> {
+    fn evaluate(&self, t: f64) -> Result<[f64; 3], Refusal> {
+        finite_point((self.at)(t)?)
+    }
 }
 
 /// A curve as segments in order, closed or not.
@@ -36,11 +54,10 @@ fn refine(
     density: Density,
     depth: u32,
     out: &mut Vec<Sample>,
-) {
+) -> Result<(), Refusal> {
     let t = (a.t + b.t) / 2.0;
-    if depth < 18
-        && let Some(p) = (s.at)(t)
-    {
+    if depth < 18 {
+        let p = s.evaluate(t)?;
         let middle = [0, 1, 2].map(|i| (a.p[i] + b.p[i]) / 2.0);
         if norm(sub(p, middle)) > density.deviation || norm(sub(b.p, a.p)) > density.chord {
             let m = Sample {
@@ -48,41 +65,43 @@ fn refine(
                 t,
                 p,
             };
-            refine(s, index, a, m, density, depth + 1, out);
-            refine(s, index, m, b, density, depth + 1, out);
-            return;
+            refine(s, index, a, m, density, depth + 1, out)?;
+            return refine(s, index, m, b, density, depth + 1, out);
         }
     }
     out.push(b);
+    Ok(())
 }
 
-fn samples(path: &Path<'_>, density: Density) -> Vec<Sample> {
+fn samples(path: &Path<'_>, density: Density) -> Result<Vec<Sample>, Refusal> {
     let mut out = Vec::new();
     for (index, s) in path.segments.iter().enumerate() {
         let [lo, hi] = s.range;
-        let start: Vec<Sample> = (0..=16)
-            .filter_map(|k| {
+        let start = (0..=16)
+            .map(|k| {
                 let t = lo + (hi - lo) * f64::from(k) / 16.0;
-                (s.at)(t).map(|p| Sample {
+                Ok(Sample {
                     segment: index,
                     t,
-                    p,
+                    p: s.evaluate(t)?,
                 })
             })
-            .collect();
-        let Some(first) = start.first() else {
-            continue;
-        };
-        out.push(*first);
+            .collect::<Result<Vec<_>, Refusal>>()?;
+        out.push(start[0]);
         for w in start.windows(2) {
-            refine(s, index, w[0], w[1], density, 0, &mut out);
+            refine(s, index, w[0], w[1], density, 0, &mut out)?;
         }
     }
-    out
+    Ok(out)
 }
 
 /// The boundary point between an inside and an outside sample.
-fn crossing(s: &Segment<'_>, inside: &dyn Fn([f64; 3]) -> bool, a: Sample, b: Sample) -> [f64; 3] {
+fn crossing(
+    s: &Segment<'_>,
+    inside: &dyn Fn([f64; 3]) -> bool,
+    a: Sample,
+    b: Sample,
+) -> Result<[f64; 3], Refusal> {
     let (mut tin, mut pin, mut tout) = if inside(a.p) {
         (a.t, a.p, b.t)
     } else {
@@ -90,13 +109,14 @@ fn crossing(s: &Segment<'_>, inside: &dyn Fn([f64; 3]) -> bool, a: Sample, b: Sa
     };
     for _ in 0..60 {
         let t = (tin + tout) / 2.0;
-        match (s.at)(t) {
-            Some(p) if inside(p) => (tin, pin) = (t, p),
-            Some(_) => tout = t,
-            None => break,
+        let p = s.evaluate(t)?;
+        if inside(p) {
+            (tin, pin) = (t, p);
+        } else {
+            tout = t;
         }
     }
-    pin
+    Ok(pin)
 }
 
 /// A polyline, and whether it is a loop. A loop's last point equals its first.
@@ -106,8 +126,12 @@ pub struct Line {
 }
 
 /// The parts of a path inside both patches, as polylines.
-pub fn trimmed(path: &Path<'_>, inside: &dyn Fn([f64; 3]) -> bool, density: Density) -> Vec<Line> {
-    let all = samples(path, density);
+pub fn trimmed(
+    path: &Path<'_>,
+    inside: &dyn Fn([f64; 3]) -> bool,
+    density: Density,
+) -> Result<Vec<Line>, Refusal> {
+    let all = samples(path, density)?;
     let mut runs: Vec<Vec<[f64; 3]>> = Vec::new();
     let mut current: Option<Vec<[f64; 3]>> = None;
     let mut previous: Option<(Sample, bool)> = None;
@@ -117,7 +141,7 @@ pub fn trimmed(path: &Path<'_>, inside: &dyn Fn([f64; 3]) -> bool, density: Dens
             && p.segment == s.segment
             && was != here
         {
-            let b = crossing(&path.segments[s.segment], inside, p, *s);
+            let b = crossing(&path.segments[s.segment], inside, p, *s)?;
             if was {
                 if let Some(mut run) = current.take() {
                     run.push(b);
@@ -152,14 +176,15 @@ pub fn trimmed(path: &Path<'_>, inside: &dyn Fn([f64; 3]) -> bool, density: Dens
     {
         run.push(a);
     }
-    runs.into_iter()
+    Ok(runs
+        .into_iter()
         .map(dedup)
         .filter(|r| r.len() >= 2)
         .map(|points| Line {
             points,
             closed: path.closed && whole,
         })
-        .collect()
+        .collect())
 }
 
 fn dedup(run: Vec<[f64; 3]>) -> Vec<[f64; 3]> {
@@ -250,7 +275,7 @@ mod tests {
     fn unit_circle() -> Path<'static> {
         Path {
             segments: vec![Segment {
-                at: Box::new(|t: f64| Some([t.cos(), t.sin(), 0.0])),
+                at: Box::new(|t: f64| Ok([t.cos(), t.sin(), 0.0])),
                 range: [0.0, std::f64::consts::TAU],
             }],
             closed: true,
@@ -264,7 +289,7 @@ mod tests {
     #[test]
     fn a_loop_cut_by_a_patch_edge_is_one_arc_ending_on_the_edge() {
         // The kept arc runs across the loop's start, so its two runs join.
-        let lines = trimmed(&unit_circle(), &|p| p[0] >= 0.5, DENSITY);
+        let lines = trimmed(&unit_circle(), &|p| p[0] >= 0.5, DENSITY).unwrap();
         assert_eq!(lines.len(), 1);
         assert!(!lines[0].closed);
         for end in ends(&lines[0]) {
@@ -276,8 +301,25 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_sample_refuses_the_whole_polyline() {
+        let path = Path {
+            segments: vec![Segment {
+                at: Box::new(|t| {
+                    if (t - 0.03125).abs() < f64::EPSILON {
+                        return Err(Refusal::new("trace.test", "evaluation failed"));
+                    }
+                    Ok([t, 0.0, 0.0])
+                }),
+                range: [0.0, 1.0],
+            }],
+            closed: false,
+        };
+        assert!(matches!(trimmed(&path, &|_| true, DENSITY), Err(e) if e.code == "trace.test"));
+    }
+
+    #[test]
     fn a_loop_through_two_singular_points_becomes_two_branches_between_them() {
-        let lines = trimmed(&unit_circle(), &|_| true, DENSITY);
+        let lines = trimmed(&unit_circle(), &|_| true, DENSITY).unwrap();
         assert!(lines.len() == 1 && lines[0].closed);
         let points = [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]];
         let lines = split_at(split_at(lines, points[0], 1e-6), points[1], 1e-6);

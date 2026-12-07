@@ -1,26 +1,15 @@
 use super::*;
+use catallax_numbers::{MPoly, UPoly};
 
-/// A fitted spline and the generating law against which its error was proved.
+/// A fitted spline and its proved whole-face position error bound.
 /// This certificate makes no claim about offset regularity or solid topology.
 #[derive(Debug)]
-pub struct CertifiedSplineOffset<'a> {
-    source: &'a RationalSplineSurface,
-    distance_mm: Rational,
+pub struct CertifiedSplineOffset {
     net: RationalSplineSurface,
     error_upper_mm: Rational,
 }
 
-impl CertifiedSplineOffset<'_> {
-    /// The source, with its original orientation and parameter domain.
-    pub fn source(&self) -> &RationalSplineSurface {
-        self.source
-    }
-
-    /// Signed distance along the source's oriented unit normal, in millimetres.
-    pub fn distance_mm(&self) -> &Rational {
-        &self.distance_mm
-    }
-
+impl CertifiedSplineOffset {
     /// The fitted net, evaluated in the source's parameters.
     pub fn net(&self) -> &RationalSplineSurface {
         &self.net
@@ -33,92 +22,108 @@ impl CertifiedSplineOffset<'_> {
 }
 
 fn cubic_translation(
-    source: &RationalSplineSurface,
+    source: &BSplineSurface,
     axis: usize,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
-    let count = source.control_count();
-    let stride = [count[1], 1];
     let across = 1 - axis;
-    let degree = source.degrees()[axis];
-    let knots = source.knots()[axis];
-    let controls = source.controls();
-    let weights = source.weights();
-    let last = (count[axis] - 1) * stride[axis];
-    let displacement: RationalPoint = std::array::from_fn(|c| &controls[last][c] - &controls[0][c]);
-    let Some(component) = displacement.iter().position(|d| !d.is_zero()) else {
-        return Ok(false);
-    };
-    let width = &knots[count[axis]] - &knots[degree];
-    let scaled_width = &width * &Rational::from_i64(degree as i64);
-    for i in 1..count[axis] {
-        let knot_step = &knots[i + degree] - &knots[i];
-        let step: RationalPoint = std::array::from_fn(|c| {
-            &controls[i * stride[axis]][c] - &controls[(i - 1) * stride[axis]][c]
-        });
-        if degree <= 3 {
-            let along = &step[component];
-            let direction = &displacement[component];
-            if (0..3).any(|c| &step[c] * direction != &displacement[c] * along) {
+    let knots = source.knots();
+    let degrees = source.degrees();
+    let count = source.control_count();
+    let mut translations = reserve(count[axis] - degrees[axis], dec)?;
+    let mut direction: Option<RationalPoint> = None;
+    for j in degrees[across]..count[across] {
+        if knots[across][j] == knots[across][j + 1] {
+            continue;
+        }
+        let mut previous: Option<[UPoly; 3]> = None;
+        let fixed_across = MPoly::constant(2, knots[across][j].clone());
+        let spans = (degrees[axis]..count[axis]).filter(|&i| knots[axis][i] < knots[axis][i + 1]);
+        for (index, i) in spans.enumerate() {
+            dec.charge_work(1)?;
+            let lo = &knots[axis][i];
+            let mut span = [j, j];
+            span[axis] = i;
+            let [Some(x), Some(y), Some(z), Some(w)] = source
+                .span_polynomials(span, dec)?
+                .each_ref()
+                .map(|p| p.as_rational())
+            else {
+                return Ok(false);
+            };
+            let fixed_along = MPoly::constant(2, lo.clone());
+            let weight = w.substitute(across, &fixed_across).to_upoly(axis).unwrap();
+            let w_start = w.substitute(axis, &fixed_along);
+            let mut profile = [UPoly::zero(), UPoly::zero(), UPoly::zero()];
+            for (out, numerator) in profile.iter_mut().zip([x, y, z]) {
+                let slice = numerator.substitute(across, &fixed_across);
+                let Some((p, remainder)) = slice.to_upoly(axis).unwrap().div_rem(&weight) else {
+                    return Ok(false);
+                };
+                if !remainder.is_zero() || p.degree().is_some_and(|d| d > 3) {
+                    return Ok(false);
+                }
+                let shift = &p - &UPoly::constant(p.eval(lo));
+                let translation = MPoly::from_terms(
+                    2,
+                    shift
+                        .coefficients()
+                        .iter()
+                        .enumerate()
+                        .map(|(power, c)| {
+                            let mut exponents = vec![0; 2];
+                            exponents[axis] = power as u32;
+                            (exponents, c.clone())
+                        })
+                        .collect(),
+                );
+                if &(&numerator * &w_start) - &(&numerator.substitute(axis, &fixed_along) * &w)
+                    != &(&translation * &w) * &w_start
+                {
+                    return Ok(false);
+                }
+                *out = p;
+            }
+            if let Some(left) = previous {
+                for (old, new) in left.iter().zip(&profile) {
+                    let difference = old - new;
+                    let first = difference.derivative();
+                    if !difference.eval(lo).is_zero()
+                        || !first.eval(lo).is_zero()
+                        || !first.derivative().eval(lo).is_zero()
+                    {
+                        return Ok(false);
+                    }
+                }
+            }
+            for power in 1..=3 {
+                let coefficient: RationalPoint = profile.each_ref().map(|p| {
+                    p.coefficients()
+                        .get(power)
+                        .cloned()
+                        .unwrap_or_else(Rational::zero)
+                });
+                if let Some(reference) = &direction {
+                    if (0..3).any(|c| {
+                        let next = (c + 1) % 3;
+                        &reference[c] * &coefficient[next] != &reference[next] * &coefficient[c]
+                    }) {
+                        return Ok(false);
+                    }
+                } else if coefficient.iter().any(|c| !c.is_zero()) {
+                    direction = Some(coefficient);
+                }
+            }
+            let derivatives = profile.each_ref().map(UPoly::derivative);
+            if j == degrees[across] {
+                translations.push(derivatives);
+            } else if translations[index] != derivatives {
                 return Ok(false);
             }
-        } else if (0..3).any(|c| &step[c] * &scaled_width != &displacement[c] * &knot_step) {
-            return Ok(false);
-        }
-        for j in 0..count[across] {
-            dec.charge_work(13)?;
-            let index = i * stride[axis] + j * stride[across];
-            let prev = index - stride[axis];
-            if weights[index] != weights[prev]
-                || (0..3).any(|c| &controls[index][c] - &controls[prev][c] != step[c])
-            {
-                return Ok(false);
-            }
+            previous = Some(profile);
         }
     }
-    let interior = &knots[degree + 1..count[axis]];
-    if interior.is_empty()
-        || degree > 3
-        || (degree == 3 && interior.windows(2).all(|k| k[0] < k[1]))
-    {
-        return Ok(true);
-    }
-    let mut profile = reserve(count[axis], dec)?;
-    for i in 0..count[axis] {
-        profile.push([
-            controls[i * stride[axis]][component].clone(),
-            Rational::zero(),
-            Rational::zero(),
-        ]);
-    }
-    let profile = RationalSplineCurve::new(
-        degree,
-        knots.to_vec(),
-        profile,
-        vec![Rational::one(); count[axis]],
-        dec,
-    )?
-    .to_curve(dec)?;
-    let mut previous: Option<catallax_numbers::UPoly> = None;
-    for (span, [lo, _]) in profile.spans() {
-        dec.charge_work(1)?;
-        let poly = profile.span_polynomials(span, dec)?[0]
-            .as_rational()
-            .and_then(|p| p.to_upoly(0))
-            .ok_or_else(|| failure("expected a rational translation profile"))?;
-        if let Some(left) = previous {
-            let difference = &left - &poly;
-            let first = difference.derivative();
-            if !difference.eval(lo).is_zero()
-                || !first.eval(lo).is_zero()
-                || !first.derivative().eval(lo).is_zero()
-            {
-                return Ok(false);
-            }
-        }
-        previous = Some(poly);
-    }
-    Ok(true)
+    Ok(direction.is_some())
 }
 
 impl SplineSurfaceBody {
@@ -129,7 +134,7 @@ impl SplineSurfaceBody {
         &self,
         distance_mm: Rational,
         dec: &mut Decider,
-    ) -> Result<CertifiedSplineOffset<'_>, Refusal> {
+    ) -> Result<CertifiedSplineOffset, Refusal> {
         guarded(|| {
             if distance_mm.is_zero() {
                 return Err(failure("offset distance must be nonzero"));
@@ -138,8 +143,8 @@ impl SplineSurfaceBody {
             let carrier = source.to_surface(dec)?;
             let mut workspace = carrier.span_workspace();
             let refine = match [
-                cubic_translation(source, 0, dec)?,
-                cubic_translation(source, 1, dec)?,
+                cubic_translation(&carrier, 0, dec)?,
+                cubic_translation(&carrier, 1, dec)?,
             ] {
                 [true, false] => [false, true],
                 [false, true] => [true, false],
@@ -175,7 +180,7 @@ impl SplineSurfaceBody {
                             &fit,
                             [3 + i, 3 + j],
                             &distance_mm,
-                            Some(&self.body.options.tolerance_mm),
+                            &self.body.options.tolerance_mm,
                             dec,
                         )? {
                             Some(bound) if bound <= self.body.options.tolerance_mm => {
@@ -194,8 +199,6 @@ impl SplineSurfaceBody {
                 }
                 if splits.iter().all(|flags| !flags.contains(&true)) {
                     return Ok(CertifiedSplineOffset {
-                        source,
-                        distance_mm,
                         net,
                         error_upper_mm: maximum,
                     });

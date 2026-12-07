@@ -38,35 +38,67 @@ fn magnitude([lo, hi]: [Rational; 2], dec: &mut Decider) -> Result<Rational, Ref
 
 fn prove_cell(
     bounds: [[&Rational; 2]; 2],
+    result: Option<Rational>,
     depth: usize,
-    tolerance: Option<&Rational>,
+    splits_left: &mut usize,
+    tolerance: &Rational,
     bound: &mut impl FnMut([[&Rational; 2]; 2], &mut Decider) -> Result<Option<Rational>, Refusal>,
     dec: &mut Decider,
 ) -> Result<Option<Rational>, Refusal> {
-    let result = bound(bounds, dec)?;
-    if depth == 0
+    if *splits_left == 0
         || result
             .as_ref()
-            .is_some_and(|error| tolerance.is_none_or(|tol| error <= tol))
+            .is_some_and(|error| error <= tolerance || depth >= 3)
     {
         return Ok(result);
     }
+    *splits_left -= 1;
     let half = Rational::from_ratio(1, 2).unwrap();
     let mid = [
         mul(&add(bounds[0][0], bounds[0][1], dec)?, &half, dec)?,
         mul(&add(bounds[1][0], bounds[1][1], dec)?, &half, dec)?,
     ];
+    let mut split = |axis: usize| {
+        let mut low = bounds;
+        let mut high = bounds;
+        low[axis][1] = &mid[axis];
+        high[axis][0] = &mid[axis];
+        Ok::<_, Refusal>([(low, bound(low, dec)?), (high, bound(high, dec)?)])
+    };
+    let preferred_axis = depth % 2;
+    let preferred = split(preferred_axis)?;
+    let alternate = split(1 - preferred_axis)?;
+    let score = |children: &[(_, Option<Rational>); 2]| {
+        let resolved = children.iter().filter(|(_, error)| error.is_some()).count();
+        let within = children
+            .iter()
+            .filter(|(_, error)| error.as_ref().is_some_and(|error| error <= tolerance))
+            .count();
+        (within, resolved)
+    };
+    let children = if score(&alternate) > score(&preferred) {
+        alternate
+    } else {
+        preferred
+    };
     let mut maximum = Rational::zero();
-    for u in [[bounds[0][0], &mid[0]], [&mid[0], bounds[0][1]]] {
-        for v in [[bounds[1][0], &mid[1]], [&mid[1], bounds[1][1]]] {
-            let Some(child) = prove_cell([u, v], depth - 1, tolerance, bound, dec)? else {
-                return Ok(result);
-            };
-            if result.is_some() && tolerance.is_some_and(|tol| &child > tol) {
-                return Ok(result);
-            }
-            maximum = maximum.max(child);
+    for (child_bounds, child_bound) in children {
+        let Some(child) = prove_cell(
+            child_bounds,
+            child_bound,
+            depth + 1,
+            splits_left,
+            tolerance,
+            bound,
+            dec,
+        )?
+        else {
+            return Ok(result);
+        };
+        if result.is_some() && &child > tolerance {
+            return Ok(result);
         }
+        maximum = maximum.max(child);
     }
     Ok(Some(maximum))
 }
@@ -138,14 +170,14 @@ impl BSplineSurface {
     /// rectangle must lie in the given source span; homogeneous coefficients
     /// must be rational. `None` means the hulls did not separate a denominator
     /// or prove the requested side, not that the offset folds.
-    /// A tolerance also allows subdivision to tighten a finite bound.
+    /// The tolerance guides subdivision when a finite bound needs tightening.
     pub fn normal_offset_span_error(
         &self,
         source_span: [usize; 2],
         fit: &Self,
         fit_span: [usize; 2],
         distance: &Rational,
-        tolerance: Option<&Rational>,
+        tolerance: &Rational,
         dec: &mut Decider,
     ) -> Result<Option<Rational>, Refusal> {
         if distance.is_zero() {
@@ -154,24 +186,21 @@ impl BSplineSurface {
                 "expected a nonzero signed offset",
             ));
         }
-        prove_cell(
-            fit.span_domain(fit_span)?,
-            3,
-            tolerance,
-            &mut |bounds, dec| {
-                let s = unit::from_controls(
-                    self.degrees(),
-                    self.span_bezier_controls_on(source_span, bounds, dec)?,
-                    dec,
-                )?;
-                let g = unit::from_controls(
-                    fit.degrees(),
-                    fit.span_bezier_controls_on(fit_span, bounds, dec)?,
-                    dec,
-                )?;
-                cell_bound(&s, &g, distance, dec)
-            },
-            dec,
-        )
+        let mut bound = |bounds: [[&Rational; 2]; 2], dec: &mut Decider| {
+            let s = unit::from_controls(
+                self.degrees(),
+                self.span_bezier_controls_on(source_span, bounds, dec)?,
+                dec,
+            )?;
+            let g = unit::from_controls(
+                fit.degrees(),
+                fit.span_bezier_controls_on(fit_span, bounds, dec)?,
+                dec,
+            )?;
+            cell_bound(&s, &g, distance, dec)
+        };
+        let bounds = fit.span_domain(fit_span)?;
+        let result = bound(bounds, dec)?;
+        prove_cell(bounds, result, 0, &mut 21, tolerance, &mut bound, dec)
     }
 }

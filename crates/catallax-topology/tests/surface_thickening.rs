@@ -177,13 +177,13 @@ fn offset_hull_sees_a_tangential_excursion_between_all_check_nodes() {
     let wrong = patch(&[q("0"), q("1")], "-1", &mut dec);
     assert_eq!(
         plane
-            .normal_offset_span_error([1, 1], &wrong, [1, 1], &q("1"), None, &mut dec)
+            .normal_offset_span_error([1, 1], &wrong, [1, 1], &q("1"), &q("1"), &mut dec)
             .unwrap(),
         None
     );
     assert_eq!(
         plane
-            .normal_offset_span_error([1, 1], &wrong, [1, 1], &q("-1"), None, &mut dec)
+            .normal_offset_span_error([1, 1], &wrong, [1, 1], &q("-1"), &q("0"), &mut dec)
             .unwrap(),
         Some(q("0"))
     );
@@ -199,7 +199,7 @@ fn offset_hull_sees_a_tangential_excursion_between_all_check_nodes() {
         .collect();
     let fit = patch(&xs, "1", &mut dec);
     let bound = plane
-        .normal_offset_span_error([1, 1], &fit, [7, 1], &q("1"), None, &mut dec)
+        .normal_offset_span_error([1, 1], &fit, [7, 1], &q("1"), &q("1"), &mut dec)
         .unwrap()
         .unwrap();
     // At u=1/12 the tangential error is nonzero although the normal component is exact.
@@ -247,7 +247,7 @@ fn offset_hull_certifies_a_high_degree_rational_plane() {
         span[axis] = 17;
         assert_eq!(
             source
-                .normal_offset_span_error(span, &fit, [1, 1], &q("1"), None, &mut dec)
+                .normal_offset_span_error(span, &fit, [1, 1], &q("1"), &q("1"), &mut dec)
                 .unwrap(),
             Some(q("0"))
         );
@@ -279,26 +279,50 @@ fn polynomial_plane(profiles: [&[Rational]; 2], dec: &Decider) -> RationalSpline
 fn certified_offset_refines_only_the_quartic_axis() {
     let mut dec = Decider::default();
     let tolerance = q("1/10000000000");
-    for (degrees, distance) in [
-        ([4, 1], q("1")),
-        ([1, 4], q("-1")),
-        ([4, 2], q("1")),
-        ([2, 4], q("-1")),
-        ([4, 3], q("1")),
-        ([3, 4], q("-1")),
+    for (degrees, distance, elevated, weighted) in [
+        ([4, 1], q("1"), false, false),
+        ([1, 4], q("-1"), false, false),
+        ([4, 2], q("1"), false, false),
+        ([2, 4], q("-1"), false, false),
+        ([4, 3], q("1"), false, false),
+        ([3, 4], q("-1"), false, false),
+        ([4, 2], q("1"), true, false),
+        ([2, 4], q("-1"), true, false),
+        ([4, 3], q("1"), false, true),
+        ([3, 4], q("-1"), false, true),
     ] {
         let quartic = ["0", "1/4", "1/2", "3/4", "2"].map(q);
         let linear = ["0", "1"].map(q);
         let quadratic = ["0", "1/2", "2"].map(q);
         let cubic = ["0", "1", "1/2", "3/2"].map(q);
+        let rational = ["0", "1/4", "4/5", "2"].map(q);
         let profiles = degrees.map(|d| match d {
             4 => &quartic[..],
+            3 if weighted => &rational[..],
             3 => &cubic[..],
             2 => &quadratic[..],
             _ => &linear[..],
         });
         let mut source = polynomial_plane(profiles, &dec);
-        if let Some(axis) = degrees.iter().position(|&d| d == 2) {
+        let axis = usize::from(degrees[0] == 4);
+        if elevated {
+            source = source.raise_degree(axis, 4, &dec).unwrap();
+        } else if weighted {
+            let count = source.control_count();
+            let profile_weights = ["1", "4/3", "5/3", "2"].map(q);
+            let weights = (0..count[0] * count[1])
+                .map(|i| profile_weights[[i / count[1], i % count[1]][axis]].clone())
+                .collect();
+            source = RationalSplineSurface::new(
+                degrees,
+                source.knots().map(<[Rational]>::to_vec),
+                count,
+                source.controls().to_vec(),
+                weights,
+                &dec,
+            )
+            .unwrap();
+        } else if degrees[axis] == 2 {
             source = source.insert_knot(axis, &q("1/2"), 1, &dec).unwrap();
         }
         let sheet = SplineSurfaceBody::new(
@@ -383,5 +407,49 @@ fn certified_offset_tightens_a_finite_bound_without_refitting() {
             .knots()
             .map(|axis| axis.windows(2).filter(|k| k[0] < k[1]).count());
         assert_eq!(spans, expected_spans);
+    }
+}
+
+#[test]
+fn offset_proof_follows_a_narrow_normal_hull() {
+    let mut dec = Decider::default();
+    let eps = q("1/10000000");
+    let third_eps = &eps / &q("3");
+    let cubic = [
+        q("0"),
+        &q("1/27") + &third_eps,
+        &q("-1/27") + &(&q("2") * &third_eps),
+        &q("1/9") + &eps,
+    ];
+    let linear = ["0", "1"].map(q);
+    for (profiles, span, distance) in [
+        ([&cubic[..], &linear[..]], [3, 1], q("1")),
+        ([&linear[..], &cubic[..]], [1, 3], q("-1")),
+    ] {
+        let source = polynomial_plane(profiles, &dec);
+        let controls = source
+            .controls()
+            .iter()
+            .map(|[x, y, _]| [x.clone(), y.clone(), distance.clone()])
+            .collect();
+        let fit = RationalSplineSurface::new(
+            source.degrees(),
+            source.knots().map(<[Rational]>::to_vec),
+            source.control_count(),
+            controls,
+            source.weights().to_vec(),
+            &dec,
+        )
+        .unwrap()
+        .to_surface(&mut dec)
+        .unwrap();
+        assert_eq!(
+            source
+                .to_surface(&mut dec)
+                .unwrap()
+                .normal_offset_span_error(span, &fit, span, &distance, &q("0"), &mut dec)
+                .unwrap(),
+            Some(q("0"))
+        );
     }
 }

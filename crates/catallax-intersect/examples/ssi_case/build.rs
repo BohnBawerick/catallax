@@ -38,11 +38,16 @@ fn axis(spec: &Fields<'_>, key: &str) -> Result<[Rational; 3], String> {
     triple(tokens)
 }
 
-pub fn cone_slope(spec: &Fields<'_>, tangent: bool) -> Result<Option<Rational>, String> {
+pub enum SurfaceKind<'a> {
+    Cone(Rational),
+    Other(&'a str),
+}
+
+pub fn surface_kind<'a>(spec: &Fields<'a>, tangent: bool) -> Result<SurfaceKind<'a>, String> {
     let kind: &str =
         serde_json::from_str(field(spec, "type")?).map_err(|e| format!("surface type: {e}"))?;
     if kind != "cone" {
-        return Ok(None);
+        return Ok(SurfaceKind::Other(kind));
     }
     let slope = if tangent {
         let [x, _, z] = axis(spec, "xaxis")?;
@@ -55,7 +60,7 @@ pub fn cone_slope(spec: &Fields<'_>, tangent: bool) -> Result<Option<Rational>, 
         }
         Rational::parse("0.5773502691896257").map_err(|e| format!("cone slope: {e:?}"))?
     };
-    Ok(Some(slope))
+    Ok(SurfaceKind::Cone(slope))
 }
 
 fn point(p: [Rational; 3]) -> Point3 {
@@ -106,36 +111,35 @@ impl From<Refusal> for BuildError {
 pub fn surface(
     spec: &Fields<'_>,
     pose: &Pose,
-    cone_slope: Option<&Rational>,
+    kind: &SurfaceKind<'_>,
     dec: &mut Decider,
 ) -> Result<Surface, BuildError> {
-    let kind: &str =
-        serde_json::from_str(field(spec, "type")?).map_err(|e| format!("surface type: {e}"))?;
     let length =
         |key: &str| -> Result<Real, String> { Ok(pose.length(&scalar(spec, key)?).into()) };
     Ok(match kind {
-        "plane" => {
+        SurfaceKind::Other("plane") => {
             let (o, x, z) = frame(spec, "origin", pose)?;
             Surface::Plane(Plane::new(o, z, x, dec)?)
         }
-        "cylinder" => {
+        SurfaceKind::Other("cylinder") => {
             let (o, x, z) = frame(spec, "origin", pose)?;
             Surface::Cylinder(Cylinder::new(o, z, length("radius")?, x, dec)?)
         }
-        "cone" => {
+        SurfaceKind::Cone(slope) => {
             let (apex, x, z) = frame(spec, "apex", pose)?;
-            let slope = cone_slope.ok_or_else(|| "missing cone slope".to_string())?;
             Surface::Cone(Cone::new(apex, z, slope.clone().into(), x, dec)?)
         }
-        "sphere" => {
+        SurfaceKind::Other("sphere") => {
             let (c, x, z) = frame(spec, "center", pose)?;
             Surface::Sphere(Sphere::new(c, length("radius")?, z, x, dec)?)
         }
-        "torus" => {
+        SurfaceKind::Other("torus") => {
             let (c, x, z) = frame(spec, "center", pose)?;
             Surface::Torus(Torus::new(c, z, length("R")?, length("r")?, x, dec)?)
         }
-        other => return Err(BuildError::Input(format!("unknown surface type {other}"))),
+        SurfaceKind::Other(other) => {
+            return Err(BuildError::Input(format!("unknown surface type {other}")));
+        }
     })
 }
 

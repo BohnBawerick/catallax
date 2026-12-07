@@ -87,8 +87,8 @@ corpus's published reference results. Each pair gets one outcome per pose.
 `summary.json` records the work and time when the runner reports them. Both
 summaries list outcome changes and, separately, which poses use more than 10%
 more work than the as-given pose for each pair.
-Both summaries count and label pairs with approximated input. The JSON also
-records the runner's approximation flag for each pose that reported one.
+Both summaries count and label pairs with approximated input. The JSON records
+one approximation flag per pair, or `null` if the runner never reported one.
 
 In `y23_t6_ex4_tangential_point`, the written decimals separate the surfaces
 by about 5.9e-17 at the stated contact. The report records an exact disjoint

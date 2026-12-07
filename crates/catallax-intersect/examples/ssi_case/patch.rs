@@ -4,6 +4,7 @@
 //! runner trims Catallax's whole-surface answer to the patch the case means.
 //! Adapted from `scoring/ssi_geom.py` under MIT (see `licenses/ssi-corpus-MIT.txt`).
 
+use crate::build::SurfaceKind;
 use serde_json::Value;
 
 /// An orthonormal frame built the corpus's way: x normalised, then y made
@@ -143,45 +144,44 @@ fn within(x: f64, range: [f64; 2], tol: f64) -> bool {
 impl Patch {
     pub fn parse(
         raw: &serde_json::value::RawValue,
-        cone_slope: Option<&catallax_numbers::Rational>,
+        kind: &SurfaceKind<'_>,
     ) -> Result<Self, String> {
         let spec: Value = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
         let spec = &spec;
-        let kind = spec["type"].as_str().ok_or("surface without a type")?;
-        if kind == "nurbs" {
+        if matches!(kind, SurfaceKind::Other("nurbs")) {
             return Ok(Self::Nurbs(control_net_bound(spec)?));
         }
         Ok(Self::Analytic(match kind {
-            "plane" => AnalyticPatch::Plane {
+            SurfaceKind::Other("plane") => AnalyticPatch::Plane {
                 f: frame(spec, "origin")?,
                 u: vector(spec, "u")?,
                 v: vector(spec, "v")?,
             },
-            "cylinder" => AnalyticPatch::Cylinder {
+            SurfaceKind::Other("cylinder") => AnalyticPatch::Cylinder {
                 f: frame(spec, "origin")?,
                 r: number(spec, "radius")?,
                 angle: vector(spec, "angle")?,
                 height: vector(spec, "height")?,
             },
-            "cone" => AnalyticPatch::Cone {
+            SurfaceKind::Cone(slope) => AnalyticPatch::Cone {
                 f: frame(spec, "apex")?,
-                tan: cone_slope.ok_or("missing cone slope")?.to_f64_nearest(),
+                tan: slope.to_f64_nearest(),
                 height: vector(spec, "height")?,
             },
-            "sphere" => AnalyticPatch::Sphere {
+            SurfaceKind::Other("sphere") => AnalyticPatch::Sphere {
                 f: frame(spec, "center")?,
                 r: number(spec, "radius")?,
                 lon: vector(spec, "lon")?,
                 lat: vector(spec, "lat")?,
             },
-            "torus" => AnalyticPatch::Torus {
+            SurfaceKind::Other("torus") => AnalyticPatch::Torus {
                 f: frame(spec, "center")?,
                 major_r: number(spec, "R")?,
                 minor_r: number(spec, "r")?,
                 major: vector(spec, "major")?,
                 minor: vector(spec, "minor")?,
             },
-            other => return Err(format!("unknown surface type {other}")),
+            SurfaceKind::Other(other) => return Err(format!("unknown surface type {other}")),
         }))
     }
 

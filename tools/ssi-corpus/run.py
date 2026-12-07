@@ -160,18 +160,18 @@ def report(out, head, namespace, corpus):
             sys.exit(f"{pose}: expected one score for each of the {CASE_COUNT} pinned corpus pairs")
         for row in rows:
             meta = json.loads((corpus / "cases" / "data" / f"{row['id']}.json").read_text())
-            case = cases.setdefault(row["id"], {"id": row["id"], "class": meta["class"], "title": meta["title"], "poses": {}})
+            case = cases.setdefault(row["id"], {
+                "id": row["id"], "class": meta["class"], "title": meta["title"],
+                "poses": {}, "approximated_input": None,
+            })
             kind, detail, facts = outcome(row, raw)
+            approximation = facts.pop("approximated_input", None)
+            if approximation is not None:
+                case["approximated_input"] = bool(case["approximated_input"]) or approximation
             case["poses"][pose] = {"outcome": kind, "detail": detail, **facts}
     if clean_head() != head:
         sys.exit("Catallax HEAD changed during scoring")
     ordered = [cases[k] for k in sorted(cases)]
-    for case in ordered:
-        flags = [
-            pose["approximated_input"] for pose in case["poses"].values()
-            if "approximated_input" in pose
-        ]
-        case["approximated_input"] = any(flags) if flags else None
     approximated = sum(case["approximated_input"] is True for case in ordered)
     counts = {
         pose: {kind: sum(c["poses"][pose]["outcome"] == kind for c in ordered) for kind in OUTCOMES}

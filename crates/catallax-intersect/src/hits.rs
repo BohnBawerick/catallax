@@ -1079,10 +1079,19 @@ fn finite_hits(
     plan: &Option<Arc<Plan>>,
     dec: &mut Decider,
 ) -> Answered<CurveSurface> {
-    let mut hits = vec![];
+    let mut candidates = vec![];
     for position in positions {
         if keep_branch(geom, c, s, &position, plan, dec)? {
             let endpoint = ray_endpoint(geom, c, &position, dec)?;
+            candidates.push((position, endpoint));
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(Answer::exact(CurveSurface::Disjoint));
+    }
+    let hits = candidates
+        .into_iter()
+        .map(|(position, endpoint)| {
             let point = geom.add_point(PointDef::Meet(Meet {
                 of: MeetOf::CurveSurface(c, s),
                 position: Position::Closed(position),
@@ -1093,14 +1102,10 @@ fn finite_hits(
             } else {
                 Contact::Crossing
             };
-            hits.push(CurveHit { point, contact });
-        }
-    }
-    Ok(Answer::exact(if hits.is_empty() {
-        CurveSurface::Disjoint
-    } else {
-        CurveSurface::Meets(hits)
-    }))
+            CurveHit { point, contact }
+        })
+        .collect();
+    Ok(Answer::exact(CurveSurface::Meets(hits)))
 }
 
 pub(super) fn intersect(

@@ -1,10 +1,14 @@
 //! Exact curve queries retain their finite section proof.
 
 use catallax_intersect::{
-    Component, Contact, CurveSurface, SurfacePair, intersect_curve_surface, intersect_surfaces,
-    same_curve,
+    Component, Contact, CurveSurface, SurfacePair, intersect_curve_surface,
+    intersect_curve_surface_framed, intersect_curve_surface_with_line_parameter,
+    intersect_surfaces, same_curve,
 };
-use catallax_numbers::{Decider, Fact, FactKind, FactOrigin, Outcome, Rational, ZeroProof};
+use catallax_numbers::{
+    Decider, Fact, FactKind, FactOrigin, Outcome, Rational, Real, TestDeadline, TestDeadlinePoint,
+    ZeroProof,
+};
 use catallax_shapes::{
     Apart, BezierExtrusion, Curve, CurveId, GeomKey, GeomStore, Line, Plane, RPoint3, RVector3,
     Surface, SurfaceId,
@@ -230,6 +234,80 @@ fn ray_endpoint_contact_on_finite_bezier_support() {
     );
     assert_eq!(apex.contact, Contact::Tangent);
     assert_eq!(interior.contact, Contact::Crossing);
+}
+
+#[test]
+fn finite_ray_deadline_leaves_no_hits_or_incidence() {
+    let mut dec = Decider::default();
+    let mut geom = GeomStore::new();
+    let controls = [(0, 3), (8, -1), (16, -7), (24, 9)].map(|(x, y)| {
+        RPoint3::new(
+            Rational::from_ratio(x, 24).unwrap(),
+            Rational::from_ratio(y, 24).unwrap(),
+            0.into(),
+        )
+    });
+    let wall = geom.add_surface(Surface::BSpline(
+        BezierExtrusion::new(controls.into(), v(0, 0, 1), &mut dec)
+            .unwrap()
+            .into(),
+    ));
+    let apex = RPoint3::new(0.into(), 0.into(), Rational::from_ratio(1, 2).unwrap());
+    let ray = geom.add_curve(Curve::Ray(
+        catallax_shapes::Ray::new(apex.into(), v(1, 0, 0).into(), &mut dec).unwrap(),
+    ));
+    let before = (geom.point_count(), geom.facts().len());
+    for query in [
+        intersect_curve_surface,
+        intersect_curve_surface_framed,
+        intersect_curve_surface_with_line_parameter,
+    ] {
+        let run = |checks| {
+            let mut trial = geom.clone();
+            let mut dec = Decider::default();
+            let clock = TestDeadline::after(TestDeadlinePoint::Work, checks);
+            dec.set_deadline(Some(clock.instant()));
+            let answer = query(&mut trial, ray, wall, &mut dec);
+            drop(clock);
+            dec.set_deadline(None);
+            match answer {
+                Err(error) => {
+                    assert_eq!(error.code, "numbers.deadline");
+                    assert_eq!((trial.point_count(), trial.facts().len()), before);
+                    false
+                }
+                Ok(answer) => {
+                    let CurveSurface::Meets(hits) = answer.value else {
+                        panic!("expected finite ray hits");
+                    };
+                    let [first, second] = hits.as_slice() else {
+                        panic!("expected two ray hits");
+                    };
+                    let quarter = Real::from(Rational::from_ratio(1, 4).unwrap());
+                    let half = Real::from(Rational::from_ratio(1, 2).unwrap());
+                    for (hit, expected) in [(first, quarter), (second, half.sqrt())] {
+                        assert_eq!(hit.contact, Contact::Crossing);
+                        assert!(
+                            dec.compare(&trial.position(hit.point).x, &expected)
+                                .is_coincident()
+                        );
+                    }
+                    true
+                }
+            }
+        };
+        let (mut refuses, mut succeeds) = (2, 65_536);
+        assert!(!run(refuses));
+        assert!(run(succeeds));
+        while succeeds - refuses > 1 {
+            let checks = (refuses + succeeds) / 2;
+            if run(checks) {
+                succeeds = checks;
+            } else {
+                refuses = checks;
+            }
+        }
+    }
 }
 
 #[test]

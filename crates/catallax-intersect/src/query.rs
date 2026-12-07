@@ -76,7 +76,8 @@ pub(super) fn validate(
                     "a raw intersection witness has no checked patch-parameter component binding",
                 ));
             }
-            if p.divider.is_none()
+            if p.shared_sphere
+                && p.divider.is_none()
                 && let [first, second] = p.curves.as_slice()
                 && matches!(first.form, CurveForm::Ellipse { .. })
                 && matches!(second.form, CurveForm::Ellipse { .. })

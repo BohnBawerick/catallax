@@ -860,11 +860,9 @@ impl Junction<'_> {
                 d.mouth().clone(),
                 d.offset().clone(),
                 d.radius().clone(),
-                d.edge()[0].clone(),
-                d.edge()[1].clone(),
             ]
         };
-        let mut unique: Vec<([Real; 6], &catallax_shapes::RollingEnvelopeDefinition)> = Vec::new();
+        let mut unique: Vec<([Real; 4], &catallax_shapes::RollingEnvelopeDefinition)> = Vec::new();
         let mut sectors = Vec::with_capacity(self.envelopes.len());
         for envelope in &self.envelopes {
             let definition = envelope.definition();

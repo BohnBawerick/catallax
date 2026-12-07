@@ -547,27 +547,22 @@ impl RollingEnvelopeDefinition {
             let angle_ops = 2 * 64 + (4 + 6) * 4 * u64::from(guard_bits + 2).div_ceil(2);
             2 * (jet_ops * jet_cost + angle_ops * guard_cost) + 36 * jet_cost
         };
-        let mut remaining = work.min(dec.policy().max_work);
         let max_bits = 128.min(dec.policy().max_precision_bits);
-        let startup = FIRST_PANELS as u64 + 1;
-        let bits = if startup * panel_cost(max_bits) <= remaining {
-            max_bits
-        } else {
-            max_bits.min(64)
-        };
-        let panel_cost = panel_cost(bits);
-        if bits == 0 || remaining < startup * panel_cost {
+        let bits = max_bits.min(64);
+        let pass_cost = |panels: i64, bits| (panels as u64 + 1) * panel_cost(bits);
+        let mut remaining = work.min(dec.policy().max_work);
+        let mut panels = FIRST_PANELS;
+        let startup = pass_cost(panels, bits);
+        if bits == 0 || remaining < startup {
             return Err(Refusal::new(
                 "measure.budget-exhausted",
                 "sector second moments have no enclosure within the work allowance",
             ));
         }
-        let k = Constants::new(self, bits, dec)?;
-        let twelfth = b(&Rational::from_ratio(1, 12).unwrap(), bits);
-        let mut panels = FIRST_PANELS;
-        loop {
+        let integrate = |panels: i64, bits: u32| -> Result<[Ball; 4], Refusal> {
             dec.check_deadline()?;
-            remaining -= (panels as u64 + 1) * panel_cost;
+            let k = Constants::new(self, bits, dec)?;
+            let twelfth = b(&Rational::from_ratio(1, 12).unwrap(), bits);
             let h = q(1) / q(panels);
             let hb = b(&h, bits);
             let curvature = &(&hb * &(&hb * &hb)) * &twelfth;
@@ -591,31 +586,40 @@ impl RollingEnvelopeDefinition {
                     *sum = &*sum + &(&k.two * &panel);
                 }
             }
-            let needed = sums
-                .iter()
-                .map(|sum| sum.rad().mul_pow2(1))
-                .max()
-                .expect("four moments");
-            let affordable = (remaining / panel_cost)
-                .saturating_sub(1)
-                .min(MOST_PANELS as u64) as i64;
-            let mut next = panels;
-            let mut projected = needed;
-            while projected > *width && next * 2 <= affordable {
-                projected = projected.mul_pow2(-4);
-                next *= 2;
+            Ok(sums)
+        };
+        let keep_narrower = |best: &mut [Ball; 4], candidate: [Ball; 4]| {
+            for (best, candidate) in best.iter_mut().zip(candidate) {
+                if candidate.rad() <= best.rad() {
+                    *best = candidate;
+                }
             }
-            if next == panels {
-                let [axial, mixed, toward, across] = sums;
-                return Ok(SectorSecondMoments {
-                    axial,
-                    mixed,
-                    toward,
-                    across,
-                });
+        };
+        remaining -= startup;
+        let mut best = integrate(panels, bits)?;
+        loop {
+            if panels == MOST_PANELS || best.iter().all(|sum| sum.rad().mul_pow2(1) <= *width) {
+                if bits < max_bits && pass_cost(panels, max_bits) <= remaining {
+                    keep_narrower(&mut best, integrate(panels, max_bits)?);
+                }
+                break;
             }
+            let next = panels * 2;
+            let cost = pass_cost(next, bits);
+            if cost > remaining {
+                break;
+            }
+            remaining -= cost;
             panels = next;
+            keep_narrower(&mut best, integrate(panels, bits)?);
         }
+        let [axial, mixed, toward, across] = best;
+        Ok(SectorSecondMoments {
+            axial,
+            mixed,
+            toward,
+            across,
+        })
     }
 
     /// Exact per-radian second moments of the section, for the ring's

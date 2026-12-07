@@ -247,10 +247,7 @@ fn forms(law: &SaddleLaw, moments: bool, seconds: bool) -> Program {
     // The floor terms of the second moments: with `floor = (w - C u2) / S`,
     // primitives in `u2` of `u1^2 floor`, `u1 u2 floor`, `u1 floor^2 / 2`,
     // `u2^2 floor`, `u2 floor^2 / 2` and `floor^3 / 3`.
-    let second_potentials = |u1, u2, w| {
-        let plain = (w * u2 - c0 * u2 * u2 / two) / s0;
-        let round = (w * u2 * u2 / two - c0 * u2 * u2 * u2 / three) / s0;
-        let up = (w * w * u2 - w * c0 * u2 * u2 + c0 * c0 * u2 * u2 * u2 / three) / (two * s0 * s0);
+    let second_potentials = |u1, u2, w, [plain, _, round, up]| {
         let four = k.k(4);
         let (u2_2, u2_3) = (u2 * u2, u2 * u2 * u2);
         let u2_4 = u2_2 * u2_2;
@@ -297,10 +294,10 @@ fn forms(law: &SaddleLaw, moments: bool, seconds: bool) -> Program {
         outputs.extend([along + closed(1), round + closed(2), up + closed(3)]);
     }
     if let Some(band) = second_band {
-        let on_rail = second_potentials(rail_u1, rail_u2, rail_w);
-        let on_ring = second_potentials(ring_u1, ring_u2, ring_w);
+        let second_on_rail = second_potentials(rail_u1, rail_u2, rail_w, on_rail);
+        let second_on_ring = second_potentials(ring_u1, ring_u2, ring_w, on_ring);
         for (i, column) in band.into_iter().enumerate() {
-            outputs.push(column + sn * (on_rail[i] * rail_du - on_ring[i] * ring_du));
+            outputs.push(column + sn * (second_on_rail[i] * rail_du - second_on_ring[i] * ring_du));
         }
     }
     k.finish(&outputs)

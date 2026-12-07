@@ -252,6 +252,20 @@ fn sector_second_moments_match_columns_over_the_mouth_plane() {
         assert!(coarse.lo() <= refined.hi() && refined.lo() <= coarse.hi());
     }
 
+    let [below, above] = [18_400_000, 18_500_000].map(|work| {
+        definition
+            .contact_second_moments_with_work(&zero, work, &dec)
+            .unwrap()
+    });
+    for (below, above) in [
+        (&below.axial, &above.axial),
+        (&below.mixed, &above.mixed),
+        (&below.toward, &above.toward),
+        (&below.across, &above.across),
+    ] {
+        assert!(above.rad() <= below.rad(), "{below:?}, {above:?}");
+    }
+
     let half = moments.half_angle.mid().to_f64_nearest();
     let [volume, found @ ..] = columns.sector(half);
     // The columns first reproduce the independent quadrature's volume.

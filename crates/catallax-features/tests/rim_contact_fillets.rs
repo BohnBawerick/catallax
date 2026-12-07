@@ -28,6 +28,9 @@ use catallax_topology::{
 };
 use serde_json::{Value, json};
 
+#[path = "fixtures/p5_inertia_reference.rs"]
+mod p5_inertia_reference;
+
 const APPLICATION_ALLOWANCE: u64 = 20_000_000;
 
 fn canonical() -> Value {
@@ -830,6 +833,7 @@ fn volume_encloses_the_definition_and_the_fitted_carrier() {
     let [canonical, moved, small] = &tensors[..] else {
         panic!("three tensors");
     };
+    p5_inertia_reference::assert_axial_inertia(&canonical[1][1]);
     let thirty_two = Rational::from_i64(32);
     for i in 0..3 {
         for j in 0..3 {

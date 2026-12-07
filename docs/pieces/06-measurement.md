@@ -454,10 +454,12 @@ definition's and the carriers'. The base and ring each receive half of the
 tensor's refinement allowance. The base divides its share among the six
 unique entries. The ring reserves work for the transforms, then divides the
 remainder among the saddles and the envelope ring. Each distinct mouth shape
-gets one share of the envelope allowance. A sector uses at most 64 bits
-when its share cannot fund the first pass at the usual precision. Each
-panel reserves work for two density evaluations and the four sums. A five-coefficient jet product has 15
-multiply-add pairs. At either evaluation, there are at most 151 polynomial
+gets one share of the envelope allowance. A sector doubles panel resolution
+at up to 64 bits until it reaches the requested width, the panel cap or the
+work limit. After reaching the width or panel cap, it can use spare work
+to re-evaluate at the same resolution with higher precision. Each panel
+reserves work for two density evaluations and the four sums. A
+five-coefficient jet product has 15 multiply-add pairs. At either evaluation, there are at most 151 polynomial
 coefficient products, 21 trigonometric terms of degree at most five, and
 four integrals using the same cache of those terms. The arctangent and pi
 series are charged at their guard precision. Through saddles reuse the
@@ -467,6 +469,18 @@ has no second moments yet and refuses before any work. So do `face_area`,
 `face_centroid`, `edge_length` and `edge_midpoint` for a rail and the faces it
 trims, immediately and at no work, because a fitted rail has no certified arc
 integral. Every other face and edge of such a body measures as before.
+
+The P5 test bounds the axial inertia independently. It integrates the
+housing annuli minus the four drilled and countersunk holes, then bounds
+the added fillet material. In the half turn whose radial planes miss
+every mouth centre by more than 6 mm, the fillet has the ordinary
+quarter-circle profile. The test brackets its integral with endpoint
+rectangles of width 1/64 mm, using that the profile height falls as the
+radius cubed rises. On the other half turn, the added material has
+nonnegative inertia and lies between radii 12 and 16 mm and at most
+4 mm above the flange. That annular slab bounds the error from leaving
+those sectors unintegrated. Fourfold symmetry puts the exact centroid
+on the axis, so its height does not enter the reference.
 
 Ring bands read the same way. A rolling saddle's or a sphere band's pocket is one
 set of integrals round its ring, added to the base or taken from it by the rail's

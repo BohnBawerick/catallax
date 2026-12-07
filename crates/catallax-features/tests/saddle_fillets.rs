@@ -12,7 +12,7 @@ use catallax_measure::{
 };
 use catallax_mesh::{Mesh, MeshOptions, mesh_body};
 use catallax_numbers::{
-    BudgetPolicy, Decider, Outcome, Rational, with_operation_budget, with_operation_log,
+    Ball, BudgetPolicy, Decider, Outcome, Rational, Real, with_operation_budget, with_operation_log,
 };
 use catallax_recipe::{Recipe, Role};
 use catallax_shapes::{EnvelopeGrid, RPoint3, SplineSupport, Surface};
@@ -537,7 +537,7 @@ fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
         panic!("a saddle");
     };
     if setting.cos == 0.0 && side > 0.0 {
-        assert_carrier_inertia(built, band, saddle, &rounded_mass);
+        assert_carrier_inertia(built, saddle, &rounded_mass);
     }
     let grid = saddle
         .display_grid(&q("1/1000"), 4_000_000, &decider())
@@ -550,66 +550,116 @@ fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
 
 fn assert_carrier_inertia(
     built: &Built,
-    band: FaceId,
     saddle: &catallax_shapes::RollingSaddle,
     mass: &catallax_measure::MassProperties,
 ) {
-    let cross = |a: [f64; 3], c: [f64; 3]| {
-        [
-            a[1] * c[2] - a[2] * c[1],
-            a[2] * c[0] - a[0] * c[2],
-            a[0] * c[1] - a[1] * c[0],
-        ]
-    };
-    let integrate = |chord: &str| {
-        let options = MeshOptions {
-            chord_tolerance: q(chord),
-            max_vertices: 4_000_000,
-            ..Default::default()
-        };
-        let mesh = mesh_body(&built.model, built.result, &options, &mut decider())
-            .unwrap()
-            .value;
-        let (mut volume, mut first, mut second) = (0.0, [0.0; 2], 0.0);
-        let (mut band_area, mut band_height) = (0.0, f64::NEG_INFINITY);
-        for triangle in &mesh.triangles {
-            let [a, b, c] = triangle.vertices.map(|v| mesh.positions[v]);
-            let signed = dot(a, cross(b, c)) / 6.0;
-            volume += signed;
-            // Uniform tetrahedra with one vertex at the origin.
-            for (first, i) in first.iter_mut().zip(1..3) {
-                let sum = a[i] + b[i] + c[i];
-                *first += signed * sum / 4.0;
-                second += signed * (sum * sum + a[i] * a[i] + b[i] * b[i] + c[i] * c[i]) / 20.0;
-            }
-            if triangle.face == band {
-                let u = std::array::from_fn(|i| b[i] - a[i]);
-                let v = std::array::from_fn(|i| c[i] - a[i]);
-                let n = cross(u, v);
-                band_area += dot(n, n).sqrt() / 2.0;
-                band_height = band_height.max(a[2]).max(b[2]).max(c[2]);
-            }
-        }
-        assert!(volume > 0.0 && band_area > 0.0);
-        let centroidal = second - (first[0] * first[0] + first[1] * first[1]) / volume;
-        (centroidal, band_area, band_height)
-    };
-
-    let (coarse, _, _) = integrate("1/1000");
-    let (reference, area, height) = integrate("1/4000");
-    let entry = &mass.inertia.as_ref().unwrap()[0][0];
-    let mesh_error = 2.0 * (reference - coarse).abs();
+    let mut dec = decider();
+    let [wide_rail, _] = saddle.rails();
     assert!(
-        reference + mesh_error >= entry.lo.to_f64_nearest()
-            && reference - mesh_error <= entry.hi.to_f64_nearest(),
-        "carrier inertia {reference} with mesh difference {mesh_error}, enclosure {entry:?}"
+        (1..=8).any(|i| {
+            let u = Real::from(Rational::from_ratio(i, 17).unwrap());
+            let point = wide_rail.point_at(&u, &mut dec).unwrap();
+            let centre_x = &point.x * &Real::from(q("11/10"));
+            let residual =
+                &(&(&centre_x - &Real::one()).square() + &point.y.square()) - &Real::from_i64(25);
+            dec.enclose_at(&residual, 96)
+                .is_ok_and(|value| !value.contains_zero())
+        }),
+        "the fitted rail must differ from the exact rolling contact"
     );
 
-    let fit = saddle.bound().upper.to_f64_nearest();
-    let center = mass.centroid.as_ref().unwrap()[2].hi.to_f64_nearest();
-    let reach = (height - center).max(0.0);
-    assert!(fit > 0.0 && reach > 0.0);
-    assert!(entry.width().to_f64_nearest() >= fit * area * reach * reach);
+    let mesh = mesh_body(
+        &built.model,
+        built.result,
+        &MeshOptions {
+            chord_tolerance: q("1/4000"),
+            max_vertices: 4_000_000,
+            ..Default::default()
+        },
+        &mut dec,
+    )
+    .unwrap()
+    .value;
+    assert_closed(&mesh);
+    let ball = |q: &Rational| Ball::from_rational(q, 96);
+    let int = |i| ball(&Rational::from_i64(i));
+    let [two, five, six, twenty] = [2, 5, 6, 20].map(int);
+    let quarter = ball(&q("1/4"));
+    let cross = |a: &[Ball; 3], c: &[Ball; 3]| {
+        [
+            &(&a[1] * &c[2]) - &(&a[2] * &c[1]),
+            &(&a[2] * &c[0]) - &(&a[0] * &c[2]),
+            &(&a[0] * &c[1]) - &(&a[1] * &c[0]),
+        ]
+    };
+    let l1 = |v: &[Ball; 3]| {
+        v.iter().fold(Rational::zero(), |sum, i| {
+            sum + i.lo().abs().max(i.hi().abs())
+        })
+    };
+    let vertices: Vec<[Ball; 3]> = mesh
+        .positions
+        .iter()
+        .map(|p| p.map(|x| ball(&Rational::from_f64_exact(x).unwrap())))
+        .collect();
+    let mut sums = std::array::from_fn(|_| int(0));
+    let mut errors = std::array::from_fn(|_| int(0));
+    for face in &mesh.faces {
+        let chord = ball(&face.max_chord_error);
+        let chord2 = chord.square();
+        for triangle in &mesh.triangles[face.triangles.clone()] {
+            let [a, b, c] = triangle.vertices.map(|v| &vertices[v]);
+            let n = cross(b, c);
+            let signed = (&(&(&a[0] * &n[0]) + &(&a[1] * &n[1])) + &(&a[2] * &n[2]))
+                .checked_div(&six)
+                .unwrap();
+            let [ab, ac, bc] =
+                [(a, b), (a, c), (b, c)].map(|(a, b)| std::array::from_fn(|i| &b[i] - &a[i]));
+            let twice_area = ball(&l1(&cross(&ab, &ac)));
+            let perimeter = ball(&(l1(&ab) + l1(&ac) + l1(&bc)));
+            let tube = &(&(&chord * &twice_area) + &(&two * &(&chord2 * &perimeter)))
+                + &(&five * &(&chord2 * &chord));
+            let [volume, first_y, first_z, second] = &mut sums;
+            *volume = &*volume + &signed;
+            let [volume_error, y_error, z_error, second_error] = &mut errors;
+            *volume_error = &*volume_error + &tube;
+            for (i, (first, first_error)) in [(1, (first_y, y_error)), (2, (first_z, z_error))] {
+                let sum = &(&a[i] + &b[i]) + &c[i];
+                *first = &*first + &(&(&signed * &sum) * &quarter);
+                let squares =
+                    &(&sum.square() + &a[i].square()) + &(&b[i].square() + &c[i].square());
+                *second = &*second + &(&signed * &squares.checked_div(&twenty).unwrap());
+                let far = [a, b, c]
+                    .into_iter()
+                    .map(|v| v[i].lo().abs().max(v[i].hi().abs()))
+                    .max()
+                    .unwrap();
+                let reach = &ball(&far) + &chord;
+                *first_error = &*first_error + &(&tube * &reach);
+                *second_error = &*second_error + &(&tube * &reach.square());
+            }
+        }
+    }
+
+    let [volume, first_y, first_z, second] = std::array::from_fn(|i| {
+        let spread = ball(&errors[i].hi());
+        (&sums[i] - &spread).hull(&(&sums[i] + &spread))
+    });
+    let correction = (&first_y.square() + &first_z.square())
+        .checked_div(&volume)
+        .unwrap();
+    let reference = &second - &correction;
+    let entry = &mass.inertia.as_ref().unwrap()[0][0];
+    assert!(
+        reference.hi() >= entry.lo && entry.hi >= reference.lo(),
+        "carrier inertia {reference:?} misses the enclosure {entry:?}"
+    );
+
+    let projected_area = Ball::pi(96).lo() * q("74/11");
+    let centre = &mass.centroid.as_ref().unwrap()[2].hi;
+    let reach = (q("10") - centre).max(Rational::zero());
+    assert!(reach > Rational::zero());
+    assert!(entry.width() >= q("4") * &saddle.bound().upper * projected_area * &reach * reach);
 }
 
 fn assert_volume(built: &Built, setting: &Setting, side: f64) {

@@ -561,9 +561,6 @@ pub(crate) fn second_moments(
     allowance: u64,
     dec: &Decider,
 ) -> Result<[Ball; 6], Refusal> {
-    if !matches!(law.ring, SaddleRing::Through) {
-        return Err(refused("second moments of a saddle loop are not covered"));
-    }
     let policy = dec.policy();
     let bits = BITS.min(policy.max_precision_bits);
     if bits == 0 {

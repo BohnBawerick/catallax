@@ -679,7 +679,6 @@ impl Junction<'_> {
         traces: &mut engine::TraceCache,
         dec: &mut Decider,
     ) -> Result<[[Enclosure; 3]; 3], Refusal> {
-        self.refuse_second_moments()?;
         let faces = crate::solid_faces(model, self.base)?;
         let mut base: [[Enclosure; 3]; 3] =
             std::array::from_fn(|_| std::array::from_fn(|_| Enclosure::exact(Rational::zero())));

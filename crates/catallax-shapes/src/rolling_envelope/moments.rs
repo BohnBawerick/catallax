@@ -558,13 +558,27 @@ impl RollingEnvelopeDefinition {
                 "sector second moments have no enclosure within the work allowance",
             ));
         }
+        let precision_failure = |error: &Refusal| {
+            matches!(
+                error.code,
+                catallax_numbers::GEOMETRIC_GAP_UNPROVEN
+                    | "numbers.sqrt-not-separated"
+                    | "numbers.divisor-not-separated"
+            )
+        };
         if bits < max_bits && pass_cost(panels, max_bits) <= remaining {
-            let centre = dec.enclose_at(&(&self.body + &self.radius), bits)?;
-            let offset = dec.enclose_at(&self.offset, bits)?;
-            let nearest =
-                &(&centre.square() + &offset.square()) - &(&(&b(&q(2), bits) * &offset) * &centre);
-            if nearest.lo() <= Rational::zero() {
-                bits = max_bits;
+            let probe = || {
+                let centre = dec.enclose_at(&(&self.body + &self.radius), bits)?;
+                let offset = dec.enclose_at(&self.offset, bits)?;
+                let nearest = &(&centre.square() + &offset.square())
+                    - &(&(&b(&q(2), bits) * &offset) * &centre);
+                Ok(nearest.lo() <= Rational::zero())
+            };
+            match probe() {
+                Ok(false) => {}
+                Ok(true) => bits = max_bits,
+                Err(error) if precision_failure(&error) => bits = max_bits,
+                Err(error) => return Err(error),
             }
         }
         let integrate = |panels: i64, bits: u32| -> Result<[Ball; 4], Refusal> {
@@ -629,14 +643,7 @@ impl RollingEnvelopeDefinition {
                         break;
                     }
                 }
-                Err(error)
-                    if matches!(
-                        error.code,
-                        catallax_numbers::GEOMETRIC_GAP_UNPROVEN
-                            | "numbers.sqrt-not-separated"
-                            | "numbers.divisor-not-separated"
-                    ) =>
-                {
+                Err(error) if precision_failure(&error) => {
                     if bits == max_bits || pass_cost(panels, max_bits) > remaining {
                         if best.is_none() {
                             return Err(error);

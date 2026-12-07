@@ -483,6 +483,26 @@ nonnegative inertia and lies between radii 12 and 16 mm and at most
 those sectors unintegrated. Fourfold symmetry puts the exact centroid
 on the axis, so its height does not enter the reference.
 
+The square saddle test independently integrates the fitted body's closed
+mesh by oriented tetrahedra. The straight interpolation from each exact
+surface patch to its mesh triangle stays in that triangle's certified chord
+neighbourhood. Outside the union of those neighbourhoods, the shell's
+winding number cannot change. For a triangle of area A, perimeter P and
+chord bound d, its neighbourhood has volume at most
+`2 d A + 2 d^2 P + 5 d^3`. Weighting those volumes by the largest
+coordinate magnitudes in each neighbourhood bounds the errors in volume,
+first moments and raw inertia before the centroid shift.
+
+The same fixture's exact wide rail is supported by the cylinder of radius
+10. Multiplying its radial coordinates by 11/10 recovers the unit ball's
+centre, so its horizontal distance to the narrow axis must be 5. The test
+checks that the fitted rail departs from this condition. The exact band's
+projection normal to the narrow axis covers the ellipse bounded by the
+wide rail, less the narrow disk. The ellipse has semiaxes 50/11 and 5.
+Its area supplies a lower bound on the band area used in the tube allowance.
+The exact wide rail also reaches height 10, so its distance above the
+centroid supplies a lower bound on the tube's axial reach.
+
 Ring bands read the same way. A rolling saddle's or a sphere band's pocket is one
 set of integrals round its ring, added to the base or taken from it by the rail's
 neighbouring face. The sphere band, where a cylinder passes through a sphere off

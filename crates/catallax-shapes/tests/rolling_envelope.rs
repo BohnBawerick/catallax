@@ -233,6 +233,30 @@ fn sector_second_moments_resolve_a_large_ball_centre_radius() {
 }
 
 #[test]
+fn sector_second_moments_retry_an_inconclusive_startup_probe() {
+    let d = Real::from(Rational::one().mul_pow2(-80));
+    let root = (&q("2") + &d).sqrt();
+    let offset = &q("17") + &(&d / &(&q("4") * &(&root - &q("2").sqrt())));
+    let mut dec = Decider::default();
+    let definition = RollingEnvelopeDefinition::new(
+        Point3::origin(),
+        v(0, 1, 0),
+        v(1, 0, 0),
+        q("12"),
+        q("4"),
+        offset,
+        q("2"),
+        [Real::one(), Real::one()],
+        &mut dec,
+    )
+    .unwrap();
+    let moments = definition
+        .contact_second_moments_with_work(&Rational::zero(), 18_500_000, &dec)
+        .unwrap();
+    assert!(moments.axial.lo() > Rational::zero());
+}
+
+#[test]
 fn sector_second_moments_match_columns_over_the_mouth_plane() {
     let columns = Columns {
         body: 12.0,

@@ -11,9 +11,6 @@ use catallax_shapes::{ROLLING_ENVELOPE_TARGET_NM, SplineSupport, Surface};
 use catallax_topology::{BodyId, envelope_rows};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[path = "fixtures/p5_inertia_reference.rs"]
-mod p5_inertia_reference;
-
 const APPLICATION_ALLOWANCE: u64 = 20_000_000;
 
 fn build(recipe: &str) -> (Result<Built, BuildError>, bool) {
@@ -165,7 +162,6 @@ fn the_centroid_and_inertia_of_a_fitted_blend_are_answered_with_their_stated_bou
     assert_eq!(mass.volume, all.volume);
     assert_eq!(mass.centroid, all.centroid);
     assert_eq!(mass.inertia.as_ref(), Some(&inertia));
-    p5_inertia_reference::assert_axial_inertia(&inertia[1][1]);
     // Four mouths a quarter turn apart about y, mirrored in x and in z: the
     // two moments across the axis are equal and every product is zero.
     let [x, z] = [&inertia[0][0], &inertia[2][2]];

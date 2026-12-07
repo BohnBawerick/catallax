@@ -161,7 +161,13 @@ fn the_centroid_and_inertia_of_a_fitted_blend_are_answered_with_their_stated_bou
     .value;
     assert_eq!(mass.volume, all.volume);
     assert_eq!(mass.centroid, all.centroid);
-    assert_eq!(mass.inertia.as_ref(), Some(&inertia));
+    for (a, b) in inertia
+        .iter()
+        .flatten()
+        .zip(mass.inertia.unwrap().iter().flatten())
+    {
+        assert!(a.lo <= b.hi && b.lo <= a.hi, "{a:?} and {b:?}");
+    }
     // Four mouths a quarter turn apart about y, mirrored in x and in z: the
     // two moments across the axis are equal and every product is zero.
     let [x, z] = [&inertia[0][0], &inertia[2][2]];

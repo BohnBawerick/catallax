@@ -40,6 +40,36 @@ pub struct ContactMoments {
     pub turning: Rational,
 }
 
+/// Volume and first moments of a sector, with the band bounds for carrier slack.
+#[derive(Clone, Debug)]
+pub struct ContactBandMoments {
+    /// Half the sector's angle at the cylinder axis.
+    pub half_angle: Ball,
+    /// Added material.
+    pub volume: Ball,
+    /// First moment along the axis, from the mouth plane.
+    pub axial_moment: Ball,
+    /// First moment along `toward`, from the cylinder axis.
+    pub radial_moment: Ball,
+    /// Area bound of the exact envelope.
+    pub envelope_area: Ball,
+    /// Upper bound on the integral of non-tube principal curvature magnitude.
+    pub turning: Rational,
+}
+
+impl From<&ContactMoments> for ContactBandMoments {
+    fn from(moments: &ContactMoments) -> Self {
+        Self {
+            half_angle: moments.half_angle.clone(),
+            volume: moments.volume.clone(),
+            axial_moment: moments.axial_moment.clone(),
+            radial_moment: moments.radial_moment.clone(),
+            envelope_area: moments.envelope_area.clone(),
+            turning: moments.turning.clone(),
+        }
+    }
+}
+
 /// Per-radian constants of the untouched circular section between the plane,
 /// the cylinder and the ball.
 #[derive(Clone, Debug)]
@@ -301,12 +331,12 @@ impl Slice {
 // coefficient: volume, axial and radial moment, envelope, plane, cylinder area.
 // With them, a bound on the density of the curvature integral: the curvature is
 // (cos p a'.T + sin p b'.T) / A against the area element A r dp ds.
-fn densities(
+fn densities<const N: usize>(
     k: &Constants,
-    body: &Ball,
+    body: Option<&Ball>,
     s: &Jet,
     dec: &Decider,
-) -> Result<([Jet; 6], Rational), Refusal> {
+) -> Result<([Jet; N], Rational), Refusal> {
     let slice = Slice::at::<false>(k, s)?;
     let powers = slice.powers(k);
     let (lifted, height) = (&slice.lifted, &slice.height);
@@ -317,17 +347,27 @@ fn densities(
         .scale(&half);
     let moment = powers.total(&lifted.mul(height).mul(&slice.radial), k);
     let envelope = powers.total(&slice.area, k).scale(&k.radius);
-    let plane = powers.total(lifted, k);
-    // Cylinder strip: body * height * d(theta)/ds, theta = 2 atan(t s).
-    let u = s.scale(&k.t);
-    let dtheta =
-        Jet::constant(&k.two * &k.t).div(&Jet::constant(k.one.clone()).add(&u.square()))?;
-    let cylinder = slice.station_height.mul(&dtheta).scale(body);
+    let strips = if let Some(body) = body {
+        let plane = powers.total(lifted, k);
+        // Cylinder strip: body * height * d(theta)/ds, theta = 2 atan(t s).
+        let u = s.scale(&k.t);
+        let dtheta =
+            Jet::constant(&k.two * &k.t).div(&Jet::constant(k.one.clone()).add(&u.square()))?;
+        Some([plane, slice.station_height.mul(&dtheta).scale(body)])
+    } else {
+        None
+    };
     dec.check_deadline()?;
     let turning = (magnitude(&slice.turn_a.0[0]) + magnitude(&slice.turn_b.0[0]))
         * magnitude(&slice.alpha.0[0])
         * magnitude(&k.radius);
-    Ok(([volume, axial, moment, envelope, plane, cylinder], turning))
+    let mut values = [volume, axial, moment, envelope]
+        .into_iter()
+        .chain(strips.into_iter().flatten());
+    Ok((
+        std::array::from_fn(|_| values.next().expect("sector density")),
+        turning,
+    ))
 }
 
 // Four second-moment densities over the chart parameter, by the same
@@ -364,32 +404,57 @@ impl RollingEnvelope {
         width: &Rational,
         dec: &Decider,
     ) -> Result<Arc<ContactMoments>, Refusal> {
-        if !catallax_numbers::shared_caches() {
-            // A worker leaves the shared cache unfilled for the writer.
-            return Ok(Arc::new(self.data.definition.contact_moments(width, dec)?));
-        }
-        let mut known = self
-            .data
-            .net
-            .moments
-            .lock()
-            .expect("no panic holds this lock");
-        #[cfg(feature = "work-span")]
-        let span_owner = std::ptr::from_ref(&self.data.net.moments) as usize as u64;
-        if let Some((key, moments)) = known.as_ref()
-            && key == width
-        {
-            // A hit skips the moments' charge, so it waits for the fill.
-            #[cfg(feature = "work-span")]
-            catallax_numbers::work_span::read_at("shared cache: envelope moments", span_owner, 0);
-            return Ok(moments.clone());
-        }
-        let moments = Arc::new(self.data.definition.contact_moments(width, dec)?);
-        *known = Some((width.clone(), moments.clone()));
-        #[cfg(feature = "work-span")]
-        catallax_numbers::work_span::write_at("shared cache: envelope moments", span_owner, 0);
-        Ok(moments)
+        cached_moments(&self.data.net.moments, width, || {
+            self.data.definition.contact_moments(width, dec)
+        })
     }
+
+    /// Encloses volume and first moments, with the band bounds for carrier slack.
+    pub fn contact_band_moments(
+        &self,
+        width: &Rational,
+        dec: &Decider,
+    ) -> Result<Arc<ContactBandMoments>, Refusal> {
+        cached_moments(&self.data.net.band_moments, width, || {
+            let (half_angle, [volume, axial_moment, radial_moment, envelope_area], turning) =
+                self.data.definition.integrate_contact::<4>(width, dec)?;
+            Ok(ContactBandMoments {
+                half_angle,
+                volume,
+                axial_moment,
+                radial_moment,
+                envelope_area,
+                turning,
+            })
+        })
+    }
+}
+
+fn cached_moments<T>(
+    cache: &ContactCache<T>,
+    width: &Rational,
+    compute: impl FnOnce() -> Result<T, Refusal>,
+) -> Result<Arc<T>, Refusal> {
+    if !catallax_numbers::shared_caches() {
+        // A worker leaves the shared cache unfilled for the writer.
+        return Ok(Arc::new(compute()?));
+    }
+    let mut known = cache.lock().expect("no panic holds this lock");
+    #[cfg(feature = "work-span")]
+    let span_owner = std::ptr::from_ref(cache) as usize as u64;
+    if let Some((key, moments)) = known.as_ref()
+        && key == width
+    {
+        // A hit skips the moments' charge, so it waits for the fill.
+        #[cfg(feature = "work-span")]
+        catallax_numbers::work_span::read_at("shared cache: envelope moments", span_owner, 0);
+        return Ok(moments.clone());
+    }
+    let moments = Arc::new(compute()?);
+    *known = Some((width.clone(), moments.clone()));
+    #[cfg(feature = "work-span")]
+    catallax_numbers::work_span::write_at("shared cache: envelope moments", span_owner, 0);
+    Ok(moments)
 }
 
 impl RollingEnvelopeDefinition {
@@ -401,11 +466,42 @@ impl RollingEnvelopeDefinition {
         width: &Rational,
         dec: &Decider,
     ) -> Result<ContactMoments, Refusal> {
+        let (
+            half_angle,
+            [
+                volume,
+                axial_moment,
+                radial_moment,
+                envelope_area,
+                plane_area,
+                cylinder_area,
+            ],
+            turning,
+        ) = self.integrate_contact::<6>(width, dec)?;
+        Ok(ContactMoments {
+            half_angle,
+            volume,
+            axial_moment,
+            radial_moment,
+            envelope_area,
+            plane_area,
+            cylinder_area,
+            turning,
+        })
+    }
+
+    fn integrate_contact<const N: usize>(
+        &self,
+        width: &Rational,
+        dec: &Decider,
+    ) -> Result<(Ball, [Ball; N], Rational), Refusal> {
         let bits = 128.min(dec.policy().max_precision_bits);
         let k = Constants::new(self, bits, dec)?;
-        let body = dec.enclose_at(&self.body, bits)?;
+        let body = (N == 6)
+            .then(|| dec.enclose_at(&self.body, bits))
+            .transpose()?;
         let twelfth = b(&Rational::from_ratio(1, 12).unwrap(), bits);
-        let limits: [Rational; 6] = std::array::from_fn(|i| {
+        let limits: [Rational; N] = std::array::from_fn(|i| {
             if (1..=2).contains(&i) {
                 width.mul_pow2(3)
             } else {
@@ -421,7 +517,7 @@ impl RollingEnvelopeDefinition {
             let half = &h * &Rational::from_ratio(1, 2).unwrap();
             let tail =
                 &(&(&half * &half) * &(&half * &half)) * &Rational::from_ratio(1, 2).unwrap();
-            let mut sums: [Ball; 6] = std::array::from_fn(|_| b(&Rational::zero(), bits));
+            let mut sums: [Ball; N] = std::array::from_fn(|_| b(&Rational::zero(), bits));
             let mut turning = Rational::zero();
             for panel in 0..panels {
                 dec.check_deadline()?;
@@ -430,8 +526,8 @@ impl RollingEnvelopeDefinition {
                 let middle = (&lo + &hi) * Rational::from_ratio(1, 2).unwrap();
                 let point = Jet::linear(b(&middle, bits), k.one.clone());
                 let whole = Jet::linear(b(&lo, bits).hull(&b(&hi, bits)), k.one.clone());
-                let (at, _) = densities(&k, &body, &point, dec)?;
-                let (over, density) = densities(&k, &body, &whole, dec)?;
+                let (at, _) = densities::<N>(&k, body.as_ref(), &point, dec)?;
+                let (over, density) = densities::<N>(&k, body.as_ref(), &whole, dec)?;
                 turning = turning + (&h * &density).mul_pow2(1);
                 for (sum, (mid, full)) in sums.iter_mut().zip(at.iter().zip(&over)) {
                     let extent = &full.0[3].rad() * &tail;
@@ -446,28 +542,11 @@ impl RollingEnvelopeDefinition {
                 .zip(&limits)
                 .map(|(sum, limit)| sum.rad().mul_pow2(1) / limit.clone())
                 .max()
-                .expect("six moments");
+                .expect("sector moments");
             if ratio <= Rational::one() {
                 let t = dec.enclose_at(&self.transition().t, bits)?;
                 let half_angle = &k.two * &t.atan_checked(dec)?;
-                let [
-                    volume,
-                    axial_moment,
-                    radial_moment,
-                    envelope_area,
-                    plane_area,
-                    cylinder_area,
-                ] = sums;
-                return Ok(ContactMoments {
-                    half_angle,
-                    volume,
-                    axial_moment,
-                    radial_moment,
-                    envelope_area,
-                    plane_area,
-                    cylinder_area,
-                    turning,
-                });
+                return Ok((half_angle, sums, turning));
             }
             while ratio > Rational::one() {
                 ratio = ratio.mul_pow2(-4);
@@ -483,6 +562,26 @@ impl RollingEnvelopeDefinition {
 
     /// Exact per-radian section constants, for the ring's untouched arcs.
     pub fn section(&self, dec: &Decider) -> Result<JunctionSection, Refusal> {
+        let ([volume, axial_moment, radial_moment], area_change) =
+            self.section_values(true, dec)?;
+        Ok(JunctionSection {
+            volume,
+            axial_moment,
+            radial_moment,
+            area_change: area_change.expect("requested section area"),
+        })
+    }
+
+    /// Per-radian volume and axial and radial first moments of the untouched section.
+    pub fn section_volume_moments(&self, dec: &Decider) -> Result<[Ball; 3], Refusal> {
+        Ok(self.section_values(false, dec)?.0)
+    }
+
+    fn section_values(
+        &self,
+        area: bool,
+        dec: &Decider,
+    ) -> Result<([Ball; 3], Option<Ball>), Refusal> {
         let bits = 128.min(dec.policy().max_precision_bits);
         let r = dec.enclose_at(&self.radius, bits)?;
         let body = dec.enclose_at(&self.body, bits)?;
@@ -506,16 +605,13 @@ impl RollingEnvelopeDefinition {
                 - &(&(&r * &ratio(2, 1))
                     * &(&(&big * &(&quarter * &r2)) - &(&r3 * &ratio(1, 3))))))
             * &ratio(1, 2);
-        let torus = &r * &(&(&(&big * &pi) * &ratio(1, 2)) - &r);
-        let plane = &(&big.square() - &body.square()) * &ratio(1, 2);
-        let cylinder = &body * &r;
-        let area_change = &(&torus - &plane) - &cylinder;
-        Ok(JunctionSection {
-            volume,
-            axial_moment,
-            radial_moment,
-            area_change,
-        })
+        let area_change = area.then(|| {
+            let torus = &r * &(&(&(&big * &pi) * &ratio(1, 2)) - &r);
+            let plane = &(&big.square() - &body.square()) * &ratio(1, 2);
+            let cylinder = &body * &r;
+            &(&torus - &plane) - &cylinder
+        });
+        Ok(([volume, axial_moment, radial_moment], area_change))
     }
 
     /// Refines the sector's second moments toward `width` within the work

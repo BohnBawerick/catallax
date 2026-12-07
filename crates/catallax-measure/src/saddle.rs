@@ -129,7 +129,7 @@ fn world_second(
 // tensor pass returns volume, first moments and second moments in PAIRS order.
 // A second moment integrates a height primitive at the band, less its floor
 // potential in u2 around the two closed curves.
-fn forms(law: &SaddleLaw, moments: bool, seconds: bool) -> Program {
+fn forms(law: &SaddleLaw, moments: bool, area: bool, seconds: bool) -> Program {
     let k = Builder::default();
     let [wide, narrow, ball, gap, c0, s0] = [
         &law.wide,
@@ -265,11 +265,14 @@ fn forms(law: &SaddleLaw, moments: bool, seconds: bool) -> Program {
     };
 
     let mut outputs = if let Some(band_area) = band_area {
-        // The strips each cylinder loses.
-        let wide_rail = wide * rail_z * dx / root;
-        let ring_z = (c0 * ring_w - narrow * sin) / s0;
-        let wide_ring = wide * ring_z * ring_du / ring_root;
-        let narrow_strip = narrow * (height - (ring_w - c0 * narrow * sin) / s0);
+        let strips = area.then(|| {
+            // The strips each cylinder loses.
+            let wide_rail = wide * rail_z * dx / root;
+            let ring_z = (c0 * ring_w - narrow * sin) / s0;
+            let wide_ring = wide * ring_z * ring_du / ring_root;
+            let narrow_strip = narrow * (height - (ring_w - c0 * narrow * sin) / s0);
+            [wide_rail, wide_ring, narrow_strip]
+        });
 
         // Smooth upper bounds for the slack, by `|v| <= (1 + |v|^2) / 2`.
         let half = |squared| (k.k(1) + squared) / two;
@@ -278,15 +281,13 @@ fn forms(law: &SaddleLaw, moments: bool, seconds: bool) -> Program {
         let length = half(ratio * ratio * (dx * dx + dy * dy) + rail_rise * rail_rise)
             + half(narrow.square() + rise.square());
 
-        vec![
-            volume_band + closed(0),
-            band_area,
-            wide_rail,
-            wide_ring,
-            narrow_strip,
-            turning,
-            length,
-        ]
+        let volume = volume_band + closed(0);
+        match strips {
+            Some([rail, ring, strip]) => {
+                vec![volume, band_area, rail, ring, strip, turning, length]
+            }
+            None => vec![volume, band_area, turning, length],
+        }
     } else {
         vec![volume_band + closed(0)]
     };
@@ -463,11 +464,12 @@ pub(crate) fn change(
     saddle: &RollingSaddle,
     target: &Rational,
     moments: bool,
+    area: bool,
     dec: &mut Decider,
 ) -> Result<Change, Refusal> {
     let law = saddle.definition().law();
     let program = match law.ring {
-        SaddleRing::Through => forms(&law, moments, false),
+        SaddleRing::Through => forms(&law, moments, area, false),
         SaddleRing::Overlap | SaddleRing::Crossing { .. } => {
             loops::forms(&law, moments, !saddle.bound().upper.is_zero())
         }
@@ -503,17 +505,21 @@ pub(crate) fn change(
     if !matches!(law.ring, SaddleRing::Through) {
         return loop_change(saddle, &law, &values, dec);
     }
-    let [
-        volume,
-        band,
-        rail,
-        ring,
-        strip,
-        turning,
-        length,
-        moment @ ..,
-    ] = values.as_slice()
-    else {
+    let [volume, band, rest @ ..] = values.as_slice() else {
+        return Err(refused("a saddle's program has a fixed output count"));
+    };
+    let (area, rest) = if area {
+        let [rail, ring, strip, rest @ ..] = rest else {
+            return Err(refused("a saddle's program has a fixed output count"));
+        };
+        (
+            &(band - &magnitude(&(rail - ring))) - &magnitude(strip),
+            rest,
+        )
+    } else {
+        (Ball::from_rational(&Rational::zero(), BITS), rest)
+    };
+    let [turning, length, moment @ ..] = rest else {
         return Err(refused("a saddle's program has a fixed output count"));
     };
     let sign = Ball::from_rational(&Rational::from_i64(law.sides[0] * law.branch), BITS);
@@ -544,7 +550,6 @@ pub(crate) fn change(
             &(&foot[i] * &pocket) + &(&local * &sign)
         })
     });
-    let area = &(band - &magnitude(&(rail - ring))) - &magnitude(strip);
     Ok(Change {
         pocket,
         moment,
@@ -575,7 +580,7 @@ pub(crate) fn second_moments(
     let mut work = Work::new(policy, bits, allowance, dec).map_err(stop)?;
     let range = [Rational::zero(), Rational::from_i64(2)];
     let values = integrals(
-        &forms(law, true, true),
+        &forms(law, true, false, true),
         target,
         range,
         false,

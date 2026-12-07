@@ -538,7 +538,12 @@ fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
         panic!("a saddle");
     };
     if setting.cos == 0.0 && side > 0.0 {
-        assert_carrier_inertia(built, saddle, &rounded_mass);
+        let standalone =
+            catallax_measure::inertia(&built.model, built.result, &tight, &mut decider())
+                .unwrap()
+                .value
+                .unwrap();
+        assert_carrier_inertia(built, saddle, &rounded_mass, &standalone[0][0]);
     }
     let grid = saddle
         .display_grid(&q("1/1000"), 4_000_000, &decider())
@@ -553,6 +558,7 @@ fn assert_carrier_inertia(
     built: &Built,
     saddle: &catallax_shapes::RollingSaddle,
     mass: &catallax_measure::MassProperties,
+    standalone: &Enclosure,
 ) {
     let mut dec = decider();
     let [wide_rail, _] = saddle.rails();
@@ -650,18 +656,18 @@ fn assert_carrier_inertia(
         .checked_div(&volume)
         .unwrap();
     let reference = &second - &correction;
-    let entry = &mass.inertia.as_ref().unwrap()[0][0];
-    assert!(
-        reference.hi() >= entry.lo && entry.hi >= reference.lo(),
-        "carrier inertia {reference:?} misses the enclosure {entry:?}"
-    );
-
     let projected_area = Interval::pi(96).lo() * q("74/11");
     let centre = &mass.centroid.as_ref().unwrap()[2].hi;
     let reach = (&q("10") - centre).max(Rational::zero());
     assert!(reach > Rational::zero());
     let slack = &(&(&q("4") * &saddle.bound().upper) * &projected_area) * &(&reach * &reach);
-    assert!(entry.width() >= slack);
+    for entry in [&mass.inertia.as_ref().unwrap()[0][0], standalone] {
+        assert!(
+            reference.hi() >= entry.lo && entry.hi >= reference.lo(),
+            "carrier inertia {reference:?} misses the enclosure {entry:?}"
+        );
+        assert!(entry.width() >= slack);
+    }
 }
 
 fn assert_volume(built: &Built, setting: &Setting, side: f64) {

@@ -410,7 +410,7 @@ pub fn centroid(
 /// the body. Unsupported bodies retain the ordinary measurement refusal.
 ///
 /// A fitted blend's inertia encloses both its exact definition's and its
-/// fitted carriers', from the same volume and centre `mass_properties` gives.
+/// fitted carriers'. It uses certified volume and centre enclosures.
 pub fn inertia(
     model: &Model,
     body: BodyId,

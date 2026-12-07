@@ -67,7 +67,7 @@ pub use rational_patch::{
     SectionTracePiece,
 };
 pub use rolling_envelope::{
-    BoundaryRow, ContactMoments, EnvelopeGrid, JunctionSection, ParameterTable,
+    BoundaryRow, ContactBandMoments, ContactMoments, EnvelopeGrid, JunctionSection, ParameterTable,
     ROLLING_ENVELOPE_TARGET_NM, RollingEnvelope, RollingEnvelopeDefinition, SectionSecondMoments,
     SectorSecondMoments,
 };

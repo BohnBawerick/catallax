@@ -814,8 +814,15 @@ fn volume_encloses_the_definition_and_the_fitted_carrier() {
                 let standalone =
                     catallax_measure::inertia(&built.model, built.result, &accuracy, &mut dec)
                         .unwrap()
-                        .value;
-                assert_eq!(standalone, mass.inertia);
+                        .value
+                        .unwrap();
+                for (a, b) in standalone
+                    .iter()
+                    .flatten()
+                    .zip(mass.inertia.as_ref().unwrap().iter().flatten())
+                {
+                    assert!(a.lo <= b.hi && b.lo <= a.hi, "{a:?} and {b:?}");
+                }
             }
             tensors.push(mass.inertia.unwrap());
         }

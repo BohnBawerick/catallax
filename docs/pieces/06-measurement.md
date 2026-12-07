@@ -445,22 +445,25 @@ untouched angle; each mouth sector adds the squared height, height times the
 distance along `toward`, and the squared distances along `toward` and
 `across`, by the same axial divergence fields over the envelope alone. A
 through-ring saddle adds six more column integrals over its shadow, whose floor
-terms go round the two closed curves with polynomial potentials in `u2`. Each
+terms go round the two closed curves with polynomial potentials in `u2`. The
+tensor pass integrates volume and moments, then uses the difference between
+the saddle's foot and the anchor to express the moments in model axes. Each
 carrier's tube adds its volume times the largest product of two coordinates'
 distances from the centre that its band reaches, so the tensor encloses the
 definition's and the carriers'. The base and ring each receive half of the
 tensor's refinement allowance. The base divides its share among the six
 unique entries. The ring reserves work for the transforms, then divides the
 remainder among the saddles and the envelope ring. Each distinct mouth shape
-gets one share of the envelope allowance. Each panel reserves work for two
-density evaluations and the four sums. A five-coefficient jet product has 15
+gets one share of the envelope allowance. A sector uses at most 64 bits
+when its share cannot fund the first pass at the usual precision. Each
+panel reserves work for two density evaluations and the four sums. A five-coefficient jet product has 15
 multiply-add pairs. At either evaluation, there are at most 151 polynomial
 coefficient products, 21 trigonometric terms of degree at most five, and
 four integrals using the same cache of those terms. The arctangent and pi
 series are charged at their guard precision. Through saddles reuse the
 carrier ranges from the centroid calculation. A refinement that runs out of
-local work keeps the last complete enclosure. A saddle loop or a sphere band has no second moments yet and
-refuses before any work. So do `face_area`,
+local work keeps the last complete enclosure. A saddle loop or a sphere band
+has no second moments yet and refuses before any work. So do `face_area`,
 `face_centroid`, `edge_length` and `edge_midpoint` for a rail and the faces it
 trims, immediately and at no work, because a fitted rail has no certified arc
 integral. Every other face and edge of such a body measures as before.

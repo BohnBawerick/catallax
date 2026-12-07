@@ -807,6 +807,13 @@ fn volume_encloses_the_definition_and_the_fitted_carrier() {
                 .unwrap()
                 .value;
             assert_eq!(mass.volume, represented.volume);
+            if index == 0 {
+                let standalone =
+                    catallax_measure::inertia(&built.model, built.result, &accuracy, &mut dec)
+                        .unwrap()
+                        .value;
+                assert_eq!(standalone, mass.inertia);
+            }
             tensors.push(mass.inertia.unwrap());
         }
         // Exactly the five faces a rail trims refuse, before any work.

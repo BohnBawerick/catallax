@@ -534,20 +534,29 @@ impl RollingEnvelopeDefinition {
         }
         const FIRST_PANELS: i64 = 64;
         const MOST_PANELS: i64 = 1 << 12;
-        let bits = 128.min(dec.policy().max_precision_bits);
-        let jet_cost = u64::from(bits.div_ceil(64)).pow(2);
-        let guard_bits = bits + 96;
-        let guard_cost = u64::from(guard_bits.div_ceil(64)).pow(2);
-        let jet_product_ops = 30;
-        let jet_add_ops = 5;
-        let terms = 21;
-        let term_products = 151;
-        let jet_ops =
-            (jet_product_ops + jet_add_ops) * (80 + term_products + 4 * terms + terms * 8);
-        let angle_ops = 2 * 64 + (4 + 6) * 4 * u64::from(guard_bits + 2).div_ceil(2);
-        let panel_cost = 2 * (jet_ops * jet_cost + angle_ops * guard_cost) + 36 * jet_cost;
+        let panel_cost = |bits: u32| {
+            let jet_cost = u64::from(bits.div_ceil(64)).pow(2);
+            let guard_bits = bits + 96;
+            let guard_cost = u64::from(guard_bits.div_ceil(64)).pow(2);
+            let jet_product_ops = 30;
+            let jet_add_ops = 5;
+            let terms = 21;
+            let term_products = 151;
+            let jet_ops =
+                (jet_product_ops + jet_add_ops) * (80 + term_products + 4 * terms + terms * 8);
+            let angle_ops = 2 * 64 + (4 + 6) * 4 * u64::from(guard_bits + 2).div_ceil(2);
+            2 * (jet_ops * jet_cost + angle_ops * guard_cost) + 36 * jet_cost
+        };
         let mut remaining = work.min(dec.policy().max_work);
-        if bits == 0 || remaining < (FIRST_PANELS as u64 + 1) * panel_cost {
+        let max_bits = 128.min(dec.policy().max_precision_bits);
+        let startup = FIRST_PANELS as u64 + 1;
+        let bits = if startup * panel_cost(max_bits) <= remaining {
+            max_bits
+        } else {
+            max_bits.min(64)
+        };
+        let panel_cost = panel_cost(bits);
+        if bits == 0 || remaining < startup * panel_cost {
             return Err(Refusal::new(
                 "measure.budget-exhausted",
                 "sector second moments have no enclosure within the work allowance",

@@ -276,7 +276,7 @@ impl Junction<'_> {
             let change = match reused {
                 Some(change) => change,
                 None => {
-                    let change = crate::saddle::change(saddle, width, moments, None, dec)?;
+                    let change = crate::saddle::change(saddle, width, moments, dec)?;
                     if changes.len() < 32
                         && matches!(
                             saddle.definition().law().ring,
@@ -742,7 +742,7 @@ impl Junction<'_> {
         &self,
         measured_ring: &Ring,
         second_width: &Rational,
-        point: &RPoint3,
+        origin: &RPoint3,
         work: u64,
         dec: &mut Decider,
     ) -> Result<(Matrix, Slack), Refusal> {
@@ -760,12 +760,12 @@ impl Junction<'_> {
             let mouth_ops = 2 * series_ops + 32 + 6 * 6;
             (section_ops + envelope_count * mouth_ops) * u64::from((bits + 64).div_ceil(64)).pow(2)
         };
-        let saddle_ops = 9 * PAIRS.len() as u64 * self.saddles.len() as u64 * cost;
+        let saddle_ops = 2 * PAIRS.len() as u64 * self.saddles.len() as u64 * cost;
         let work = work
             .checked_sub(envelope_ops + saddle_ops)
             .ok_or_else(tensor_budget)?;
         let share = work / (self.saddles.len() + usize::from(envelope_count != 0)) as u64;
-        let point = [&point.x, &point.y, &point.z];
+        let point = [&origin.x, &origin.y, &origin.z];
         let anchor = point.map(|value| Ball::from_rational(value, bits));
         let anchor = &anchor;
         let zero = Ball::from_rational(&Rational::zero(), bits);
@@ -789,17 +789,16 @@ impl Junction<'_> {
         }
         for ((saddle, added), transfer) in self.saddles.iter().zip(&measured_ring.saddle_transfers)
         {
-            let change = crate::saddle::change(saddle, second_width, true, Some(share), dec)?;
-            let (Some(moment), Some(second)) = (&change.moment, &change.second) else {
-                return Err(refused("a saddle's program has a fixed output count"));
-            };
+            let second = crate::saddle::second_moments(
+                &saddle.definition().law(),
+                second_width,
+                origin,
+                share,
+                dec,
+            )?;
             let sign = Ball::from_rational(&Rational::from_i64(if *added { 1 } else { -1 }), bits);
-            // About the anchor: S - a m^T - m a^T + V a a^T.
-            let volume = &change.pocket;
             for (entry, (i, j)) in second.iter().zip(PAIRS) {
-                let shifted = &(&(entry - &(&anchor[i] * &moment[j])) - &(&moment[i] * &anchor[j]))
-                    + &(&(&anchor[i] * &anchor[j]) * volume);
-                ring[i][j] = &ring[i][j] + &(&shifted * &sign);
+                ring[i][j] = &ring[i][j] + &(entry * &sign);
             }
             if let Some((tube, ranges)) = transfer {
                 let bound = &saddle.bound().upper;

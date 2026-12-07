@@ -42,7 +42,7 @@
 //! tube bound its module note derives, so its volume also holds for the carrier.
 
 use catallax_numbers::{Ball, Decider, Integer, Rational, Refusal};
-use catallax_shapes::{RollingSaddle, SaddleLaw, SaddleRing};
+use catallax_shapes::{RPoint3, RollingSaddle, SaddleLaw, SaddleRing, Vector3};
 use std::collections::BTreeMap;
 
 use crate::integrate::{Builder, GaussRule, Program, Stop, Work};
@@ -60,15 +60,12 @@ const BITS: u32 = 96;
 const PANELS: u64 = 16;
 const MAX_DEPTH: u32 = 6;
 
-/// What one band changes, before its sign: the pocket's volume, its first and
-/// second moments about the world origin, and the change of area.
+/// What one band changes, before its sign: the pocket's volume and first
+/// moments about the world origin, and the change of area.
 #[derive(Clone)]
 pub(crate) struct Change {
     pub(crate) pocket: Ball,
     pub(crate) moment: Option<[Ball; 3]>,
-    /// Raw second moments, asked for only where a through ring is measured
-    /// for inertia.
-    pub(crate) second: Option<[Ball; 6]>,
     local_moment: Option<[Ball; 3]>,
     pub(crate) area: Ball,
     /// The band's area, its integrated curvature bound, and its rails' length.
@@ -96,7 +93,7 @@ fn stop(stop: Stop) -> Refusal {
 /// listed.
 pub(crate) const PAIRS: [(usize, usize); 6] = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
 
-/// Raw second moments about the world origin of a region with `volume`, and
+/// Raw second moments in model axes of a region with `volume`, and
 /// first moments `first` and second moments `second` (in [`PAIRS`] order)
 /// about `origin` along the orthonormal `axes`. With `x = o + sum e_a u_a`,
 /// the integral of `x_i x_j` is `o_i o_j V + o_i w_j + o_j w_i + sum e_ai e_bj L_ab`
@@ -127,12 +124,11 @@ fn world_second(
     })
 }
 
-// Outputs in order: signed volume, band area, the wide strip's two closed
-// integrals, the narrow strip, the turning bound and the rail length bound, then,
-// when asked for, the signed moments along `u1`, `u2` and `h`, and after them
-// the signed second moments in [`PAIRS`] order. A second moment of `g` takes
-// `G`, a primitive of `g` in `h` from zero, at the band, less its potential in
-// `u2` at the floor round the two closed curves.
+// The property pass returns volume, band area, both wide strip integrals,
+// the narrow strip, turning, rail length and optional first moments. The
+// tensor pass returns volume, first moments and second moments in PAIRS order.
+// A second moment integrates a height primitive at the band, less its floor
+// potential in u2 around the two closed curves.
 fn forms(law: &SaddleLaw, moments: bool, seconds: bool) -> Program {
     let k = Builder::default();
     let [wide, narrow, ball, gap, c0, s0] = [
@@ -220,7 +216,7 @@ fn forms(law: &SaddleLaw, moments: bool, seconds: bool) -> Program {
         }
         columns
     });
-    let band_area = primitives.integral(&density);
+    let band_area = (!seconds).then(|| primitives.integral(&density));
 
     // The wide rail and the input ring, in the shadow. Green's theorem takes each
     // shadow integral to these two, with the rail outermost for a ball outside
@@ -271,28 +267,32 @@ fn forms(law: &SaddleLaw, moments: bool, seconds: bool) -> Program {
         ]
     };
 
-    // The strips each cylinder loses.
-    let wide_rail = wide * rail_z * dx / root;
-    let ring_z = (c0 * ring_w - narrow * sin) / s0;
-    let wide_ring = wide * ring_z * ring_du / ring_root;
-    let narrow_strip = narrow * (height - (ring_w - c0 * narrow * sin) / s0);
+    let mut outputs = if let Some(band_area) = band_area {
+        // The strips each cylinder loses.
+        let wide_rail = wide * rail_z * dx / root;
+        let ring_z = (c0 * ring_w - narrow * sin) / s0;
+        let wide_ring = wide * ring_z * ring_du / ring_root;
+        let narrow_strip = narrow * (height - (ring_w - c0 * narrow * sin) / s0);
 
-    // Smooth upper bounds for the slack, by `|v| <= (1 + |v|^2) / 2`.
-    let half = |squared| (k.k(1) + squared) / two;
-    let turning = ball * angle * half(turn_first.square() + turn_second.square());
-    let rail_rise = (c0 * dy - small * cos) / s0;
-    let length = half(ratio * ratio * (dx * dx + dy * dy) + rail_rise * rail_rise)
-        + half(narrow.square() + rise.square());
+        // Smooth upper bounds for the slack, by `|v| <= (1 + |v|^2) / 2`.
+        let half = |squared| (k.k(1) + squared) / two;
+        let turning = ball * angle * half(turn_first.square() + turn_second.square());
+        let rail_rise = (c0 * dy - small * cos) / s0;
+        let length = half(ratio * ratio * (dx * dx + dy * dy) + rail_rise * rail_rise)
+            + half(narrow.square() + rise.square());
 
-    let mut outputs = vec![
-        volume_band + closed(0),
-        band_area,
-        wide_rail,
-        wide_ring,
-        narrow_strip,
-        turning,
-        length,
-    ];
+        vec![
+            volume_band + closed(0),
+            band_area,
+            wide_rail,
+            wide_ring,
+            narrow_strip,
+            turning,
+            length,
+        ]
+    } else {
+        vec![volume_band + closed(0)]
+    };
     if let Some([along, round, up]) = moment_band {
         outputs.extend([along + closed(1), round + closed(2), up + closed(3)]);
     }
@@ -459,23 +459,16 @@ fn integrals(
 }
 
 /// The band's change, each integral no wider than `target` where the budget
-/// reaches it. Second moments imply first moments, and only a through ring
-/// gives them.
+/// reaches it.
 pub(crate) fn change(
     saddle: &RollingSaddle,
     target: &Rational,
     moments: bool,
-    second_work: Option<u64>,
     dec: &mut Decider,
 ) -> Result<Change, Refusal> {
-    let second = second_work.is_some();
     let law = saddle.definition().law();
-    if second && !matches!(law.ring, SaddleRing::Through) {
-        return Err(refused("second moments of a saddle loop are not covered"));
-    }
-    let moments = moments || second;
     let program = match law.ring {
-        SaddleRing::Through => forms(&law, moments, second),
+        SaddleRing::Through => forms(&law, moments, false),
         SaddleRing::Overlap | SaddleRing::Crossing { .. } => {
             loops::forms(&law, moments, !saddle.bound().upper.is_zero())
         }
@@ -497,16 +490,8 @@ pub(crate) fn change(
     let policy = *dec.policy();
     let bits = BITS.min(policy.max_precision_bits);
     let values = {
-        let allowance = if let Some(limit) = second_work {
-            let transform_ops = 1 + 9 + 18 + 15 + 6 * (6 + 9 * 3) + 3 * (6 + 5 + 4) + 5;
-            limit
-                .checked_sub(transform_ops * u64::from(bits.div_ceil(64)).pow(2))
-                .ok_or_else(|| stop(Stop::Budget))?
-        } else {
-            policy.max_work
-        };
-        let mut work = Work::new(&policy, bits, allowance, dec).map_err(stop)?;
-        integrals(&program, &target, range, crossing, second, &mut work)
+        let mut work = Work::new(&policy, bits, policy.max_work, dec).map_err(stop)?;
+        integrals(&program, &target, range, crossing, false, &mut work)
             .and_then(|values| {
                 if !crossing {
                     return Ok(values);
@@ -532,48 +517,26 @@ pub(crate) fn change(
     else {
         return Err(refused("a saddle's program has a fixed output count"));
     };
-    let transform_bits = if second { bits } else { BITS };
-    let sign = Ball::from_rational(
-        &Rational::from_i64(law.sides[0] * law.branch),
-        transform_bits,
-    );
+    let sign = Ball::from_rational(&Rational::from_i64(law.sides[0] * law.branch), BITS);
     let pocket = volume * &sign;
     let vector = |v: &catallax_shapes::Vector3| -> Result<[Ball; 3], Refusal> {
         Ok([
-            dec.enclose_at(&v.x, transform_bits)?,
-            dec.enclose_at(&v.y, transform_bits)?,
-            dec.enclose_at(&v.z, transform_bits)?,
+            dec.enclose_at(&v.x, BITS)?,
+            dec.enclose_at(&v.y, BITS)?,
+            dec.enclose_at(&v.z, BITS)?,
         ])
     };
     let [across, side, axis] = [&law.across, &law.along, &law.axis].map(vector);
     let (across, side, axis) = (across?, side?, axis?);
     let (cosine, sine) = (
-        dec.enclose_at(&law.cosine, transform_bits)?,
-        dec.enclose_at(&law.sine, transform_bits)?,
+        dec.enclose_at(&law.cosine, BITS)?,
+        dec.enclose_at(&law.sine, BITS)?,
     );
     let foot = [
-        dec.enclose_at(&law.foot.x, transform_bits)?,
-        dec.enclose_at(&law.foot.y, transform_bits)?,
-        dec.enclose_at(&law.foot.z, transform_bits)?,
+        dec.enclose_at(&law.foot.x, BITS)?,
+        dec.enclose_at(&law.foot.y, BITS)?,
+        dec.enclose_at(&law.foot.z, BITS)?,
     ];
-    let second = match moment.get(3..9) {
-        Some(local) if second => {
-            let first: [Ball; 3] = std::array::from_fn(|i| &moment[i] * &sign);
-            let local: [Ball; 6] = std::array::from_fn(|i| &local[i] * &sign);
-            let round_axis: [Ball; 3] =
-                std::array::from_fn(|i| &(&side[i] * &cosine) - &(&axis[i] * &sine));
-            let narrow_axis: [Ball; 3] =
-                std::array::from_fn(|i| &(&side[i] * &sine) + &(&axis[i] * &cosine));
-            Some(world_second(
-                &foot,
-                [&across, &round_axis, &narrow_axis],
-                &pocket,
-                &first,
-                &local,
-            ))
-        }
-        _ => None,
-    };
     let moment = moment.first_chunk::<3>().map(|[along, round, up]| {
         std::array::from_fn(|i| {
             let round_axis = &(&side[i] * &cosine) - &(&axis[i] * &sine);
@@ -586,13 +549,73 @@ pub(crate) fn change(
     Ok(Change {
         pocket,
         moment,
-        second,
         local_moment: None,
         area,
         band: band.clone(),
         turning: turning.clone(),
         length: length.clone(),
     })
+}
+
+pub(crate) fn second_moments(
+    law: &SaddleLaw,
+    target: &Rational,
+    anchor: &RPoint3,
+    allowance: u64,
+    dec: &Decider,
+) -> Result<[Ball; 6], Refusal> {
+    if !matches!(law.ring, SaddleRing::Through) {
+        return Err(refused("second moments of a saddle loop are not covered"));
+    }
+    let policy = dec.policy();
+    let bits = BITS.min(policy.max_precision_bits);
+    if bits == 0 {
+        return Err(stop(Stop::Budget));
+    }
+    let transform_ops = 1 + 9 + 18 + 15 + 6 * (6 + 9 * 3);
+    let allowance = allowance
+        .checked_sub(transform_ops * u64::from(bits.div_ceil(64)).pow(2))
+        .ok_or_else(|| stop(Stop::Budget))?;
+    let mut work = Work::new(policy, bits, allowance, dec).map_err(stop)?;
+    let range = [Rational::zero(), Rational::from_i64(2)];
+    let values = integrals(
+        &forms(law, true, true),
+        target,
+        range,
+        false,
+        true,
+        &mut work,
+    )
+    .map_err(stop)?;
+    let [volume, u, v, h, second @ ..] = values.as_slice() else {
+        return Err(refused("a saddle's program has a fixed output count"));
+    };
+    let second: &[Ball; 6] = second
+        .try_into()
+        .map_err(|_| refused("a saddle's program has a fixed output count"))?;
+    let sign = Ball::from_rational(&Rational::from_i64(law.sides[0] * law.branch), bits);
+    let vector = |v: &Vector3| -> Result<[Ball; 3], Refusal> {
+        Ok([
+            dec.enclose_at(&v.x, bits)?,
+            dec.enclose_at(&v.y, bits)?,
+            dec.enclose_at(&v.z, bits)?,
+        ])
+    };
+    let across = vector(&law.across)?;
+    let side = vector(&law.along)?;
+    let axis = vector(&law.axis)?;
+    let cosine = dec.enclose_at(&law.cosine, bits)?;
+    let sine = dec.enclose_at(&law.sine, bits)?;
+    let origin = vector(&law.foot.minus(&anchor.to_real()))?;
+    let round_axis = std::array::from_fn(|i| &(&side[i] * &cosine) - &(&axis[i] * &sine));
+    let narrow_axis = std::array::from_fn(|i| &(&side[i] * &sine) + &(&axis[i] * &cosine));
+    Ok(world_second(
+        &origin,
+        [&across, &round_axis, &narrow_axis],
+        &(volume * &sign),
+        &[u * &sign, v * &sign, h * &sign],
+        &second.each_ref().map(|moment| moment * &sign),
+    ))
 }
 
 // A strict sign, or a refusal when the enclosure holds zero.
@@ -680,7 +703,6 @@ fn loop_change(
     Ok(Change {
         pocket,
         moment,
-        second: None,
         local_moment,
         area: &(band - &wide_strip) - &narrow_strip,
         band: band.clone(),

@@ -233,8 +233,9 @@ fn sector_second_moments_match_columns_over_the_mouth_plane() {
         "shapes.rolling-envelope"
     );
     let coarse = definition
-        .contact_second_moments_with_work(&zero, 32_000_000, &dec)
+        .contact_second_moments_with_work(&zero, 10_000_000, &dec)
         .unwrap();
+    assert_eq!(coarse.axial.precision(), 64);
     assert_eq!(
         definition
             .contact_second_moments_with_work(&zero, 4_194_304, &dec)

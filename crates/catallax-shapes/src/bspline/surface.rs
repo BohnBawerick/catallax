@@ -807,7 +807,7 @@ mod budget_tests {
         let degree = 8;
         let steps = degree * (degree + 1) / 2;
         let factors = [vec![[Rational::one(), Rational::zero()]; steps], vec![]];
-        let mut controls: Vec<_> = (0..=degree)
+        let mut controls: Vec<[Rc<Rational>; 4]> = (0..=degree)
             .map(|i| std::array::from_fn(|_| Rc::new(Rational::from_i64(i as i64))))
             .collect();
         let original = controls.clone();

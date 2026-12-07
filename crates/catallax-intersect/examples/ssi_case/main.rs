@@ -470,6 +470,7 @@ fn run(input: &str, pose: &Pose) -> Value {
     let as_given = Pose::named("as-given").expect("as-given pose");
     for kind in &kinds {
         if let SurfaceKind::Nurbs(spline) = kind
+            && spline.needs_seam_check()
             && let Err(build::BuildError::Input(detail)) =
                 spline.admit(&as_given, spline_pair, &mut Decider::default())
         {

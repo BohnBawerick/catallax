@@ -264,6 +264,20 @@ impl Nurbs {
         })
     }
 
+    pub fn needs_seam_check(&self) -> bool {
+        self.closed.contains(&true)
+            || (0..2).any(|axis| {
+                let degree = self.degree[axis];
+                let Some([lo, interior @ .., hi]) = self.knots[axis].get(degree..=self.count[axis])
+                else {
+                    return false;
+                };
+                interior
+                    .chunk_by(|a, b| a == b)
+                    .any(|run| run.len() >= degree && lo < &run[0] && &run[0] < hi)
+            })
+    }
+
     pub fn admit(&self, pose: &Pose, pair: bool, dec: &mut Decider) -> Result<Surface, BuildError> {
         let closed = self.closed;
         let mut homogeneous = Vec::with_capacity(self.points.len());

@@ -5,12 +5,11 @@ the public SSI corpus: 119 surface pairs with exact truth and their own scorer
 (<https://github.com/jyviko/ssi-corpus>, MIT OR Apache-2.0, commit
 `b04c8a6093a8`). Each pair ran as given and in moved, turned and scaled copies.
 
-Run on 7 Dec 2026 at commit `578bd1291f6b`, which is main `7a86b7cca` plus
+Run on 7 Dec 2026 at commit `5b7416cc50e8`, which is main `7a86b7cca` plus
 the runner in `crates/catallax-intersect/examples/ssi_case` and
-`tools/ssi-corpus`. No kernel source differs from main. The scores below
-predate exact decimal axes for the tangent cones and the spline admission
-check on the original control net before the per-pose work allowance starts.
-The full per-pair data, with work and time for every pose, is in
+`tools/ssi-corpus`. No kernel source differs from main. Later commits on this
+branch remove unreachable runner code only, so they do not change an outcome.
+The full per-pair data, with work and time for every pose the runner measured, is in
 [p2-ssi-corpus.json](p2-ssi-corpus.json).
 
 To score again:
@@ -30,13 +29,21 @@ allowance of 100,000,000 units per pair and pose.
 | Pose | Answered | Refused | Wrong | Crashed | Runner error |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | as given | 63 | 33 | 0 | 0 | 23 |
-| moved | 62 | 36 | 0 | 0 | 21 |
+| moved | 62 | 34 | 0 | 0 | 23 |
 | turned | 61 | 35 | 0 | 0 | 23 |
 | scaled | 63 | 33 | 0 | 0 | 23 |
 
 No pair is wrong in any pose. Every pair counted as answered passed the
 corpus's coverage, topology and accuracy checks, and every refusal names its
 code.
+
+Four pairs have approximated input: `c1_cone_plane_ellipse`,
+`c1_cone_plane_hyperbola`, `c4_cone_apex_plane` and `c8_cone_plane_seam`.
+Each declares a 30-degree cone, whose slope sqrt(1/3) is not rational, so the
+runner gives Catallax a rational slope within the corpus's scoring tolerance.
+All four answer in every pose. They are marked "approximated input" in the
+per-pair table and in [p2-ssi-corpus.json](p2-ssi-corpus.json), and are kept
+apart from the 115 exact-input pairs.
 
 A runner error is a pair the runner could not hand to Catallax faithfully, or
 could not draw. It says nothing about the kernel. As given, all 23 are input
@@ -45,7 +52,7 @@ limitations:
 | Runner code and detail | Pairs |
 | --- | ---: |
 | `runner.input`: a spline direction the case declares closed has unequal exact end rows | 20 |
-| `runner.input`: the spline patch is not one connected G1 face | 2 |
+| `runner.input`: the spline patch is not one connected G1 face, decided once from the case's unmoved control net for every pose | 2 |
 | `runner.input`: the written decimals separate the surfaces by about 5.9e-17 | 1 |
 
 The closed-direction rows are NURBS cylinders, spheres, tori and the fitted
@@ -63,12 +70,10 @@ two biquadratic patches converges (residual about 1e-79) with a gap of 5.9e-17
 along the first patch's normal, next to the stated point. Catallax answers an
 exact "disjoint", which is right for the input it was given.
 
-The measured runner used binary axis values for `c2_cones_tangent_ruling`.
-The current runner uses the exact written decimals and needs a fresh run
-for this row. The four 30-degree cone pairs are approximated input in the
-measured run and in the current runner. They are `c1_cone_plane_ellipse`,
-`c1_cone_plane_hyperbola`, `c4_cone_apex_plane`, and `c8_cone_plane_seam`.
-Fresh reports count and mark those pairs.
+`c2_cones_tangent_ruling` takes its cone frames and slopes from the exact
+written decimals of its axes, so the two cones share their ruling exactly, as
+the case intends. Catallax refuses that pair with
+`intersect.traced-pair-required` in every pose.
 
 The corpus's README reports, with the same scorer and tolerance, 81 passes for
 SMLib's `GlobalSurfaceIntersect` and 47 for SolidCraft's face/face
@@ -98,7 +103,7 @@ none of them that the runner can hand over.
 
 | Code | Pairs | What it means |
 | --- | ---: | --- |
-| `work-limit` | 15 | The intersection used the whole 100,000,000-unit allowance. |
+| `work-limit` | 15 | The intersection stopped at the 100,000,000-unit allowance. |
 | `intersect.rational-patch-section` | 11 | A spline patch's section by an analytic surface reached a point it cannot certify, such as a higher-order crossing. |
 | `intersect.traced-pair-required` | 2 | The analytic pair needs a traced proof, and the traced path refused too. |
 | `intersect.spline-pair-tangent` | 2 | Two spline patches meet at a nonregular contact the pair solver cannot certify. |
@@ -112,12 +117,6 @@ none of them that the runner can hand over.
 | c1n_parab_parab_circle | answered, 1.2M | answered, 1.2M | work-limit | answered, 0.6M |
 | c9n_deg6_circle | answered, 21.3M | answered, 21.3M | work-limit | answered, 21.3M |
 | c9n_rational_deg5_cyl_arc | answered, 36.1M | work-limit | answered, 91.2M | answered, 36.2M |
-| y23_t6_ex2_tangential_arc | runner error | work-limit | runner error | runner error |
-| y23_t6_ex3_two_crossing_curves | runner error | work-limit | runner error | runner error |
-
-In this run, the last two moved copies ran out of work during spline
-admission. The updated runner checks the original control net first and
-reports a disconnected G1 face as an input limitation in every pose.
 
 ## Work over 10% above the as-given run
 
@@ -145,18 +144,18 @@ pose costs more than 10% over the as-given work. Turned copies dominate.
 - c7_angle_planes_1e-8 (turned)
 - c9n_deg6_circle (turned)
 - c9n_rational_deg5_cyl_arc (moved, turned)
-- y23_t6_ex2_tangential_arc (moved)
-- y23_t6_ex3_two_crossing_curves (moved, turned)
 - y23_t6_ex5_four_boundary_curves (turned, scaled)
 
-The work meter counts decisions only, so most closed-form pairs show 0.
+Work counts accepted arithmetic reservations and cancellation checkpoints.
+Closed-form answers charge none, so most analytic pairs show 0. A pair that
+fails input checks before the intersection starts has no work or time.
 
 ## Every pair
 
 | Pair | Class | as-given | moved | turned | scaled | Work, as given |
 | --- | --- | --- | --- | --- | --- | ---: |
-| c1_cone_plane_ellipse | 1 transversal | answered | answered | answered | answered | 0 |
-| c1_cone_plane_hyperbola | 1 transversal | answered | answered | answered | answered | 0 |
+| c1_cone_plane_ellipse (approximated input) | 1 transversal | answered | answered | answered | answered | 0 |
+| c1_cone_plane_hyperbola (approximated input) | 1 transversal | answered | answered | answered | answered | 0 |
 | c1_cyl_cyl_two_loops | 1 transversal | answered | answered | answered | answered | 10 |
 | c1_plane_cyl_ellipse | 1 transversal | answered | answered | answered | answered | 0 |
 | c1_plane_halfcyl_arc | 1 transversal | answered | answered | answered | answered | 0 |
@@ -186,7 +185,7 @@ The work meter counts decisions only, so most closed-form pairs show 0.
 | c3n_four_points | 3 isolated point | refused: intersect.rational-patch-section | refused: intersect.rational-patch-section | refused: work-limit | refused: intersect.rational-patch-section | 785,020 |
 | c3n_parab_apex | 3 isolated point | answered | answered | answered | answered | 2,158 |
 | c3n_parab_parab_apex | 3 isolated point | refused: intersect.spline-pair-tangent | refused: intersect.spline-pair-tangent | refused: intersect.spline-pair-tangent | refused: intersect.spline-pair-tangent | 187,190 |
-| c4_cone_apex_plane | 4 singular | answered | answered | answered | answered | 0 |
+| c4_cone_apex_plane (approximated input) | 4 singular | answered | answered | answered | answered | 0 |
 | c4_steinmetz | 4 singular | answered | answered | answered | answered | 0 |
 | c4_viviani_figure8 | 4 singular | answered | answered | answered | answered | 1,016 |
 | c4n_cusp | 4 singular | refused: intersect.rational-patch-section | refused: intersect.rational-patch-section | refused: intersect.rational-patch-section | refused: intersect.rational-patch-section | 19,017 |
@@ -231,7 +230,7 @@ The work meter counts decisions only, so most closed-form pairs show 0.
 | c7_tiny_loop_sphere_1e-5 | 7 near-degenerate | answered | answered | answered | answered | 0 |
 | c7_tiny_loop_sphere_1e-6 | 7 near-degenerate | answered | answered | answered | answered | 0 |
 | c7_tiny_loop_sphere_1e-7 | 7 near-degenerate | answered | answered | answered | answered | 0 |
-| c8_cone_plane_seam | 8 periodic/seam/pole | answered | answered | answered | answered | 0 |
+| c8_cone_plane_seam (approximated input) | 8 periodic/seam/pole | answered | answered | answered | answered | 0 |
 | c8_cyl_plane_seam_line | 8 periodic/seam/pole | answered | answered | answered | answered | 0 |
 | c8_sphere_cyl_through_poles | 8 periodic/seam/pole | answered | answered | answered | answered | 66 |
 | c8_sphere_plane_poles | 8 periodic/seam/pole | answered | answered | answered | answered | 0 |
@@ -269,8 +268,8 @@ The work meter counts decisions only, so most closed-form pairs show 0.
 | y23_t3_ex4_torus_ellipsoid | Y23 published parameters | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows |  |
 | y23_t3_ex5_torus_ellipsoid | Y23 published parameters | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows |  |
 | y23_t6_ex1_tangent_line | Y23 reconstruction | refused: work-limit | refused: work-limit | refused: work-limit | refused: work-limit | 99,999,986 |
-| y23_t6_ex2_tangential_arc | Y23 reconstruction | runner error: runner.input: the spline patch is not one connected G1 face | refused: work-limit | runner error: runner.input: the spline patch is not one connected G1 face | runner error: runner.input: the spline patch is not one connected G1 face | 67,601 |
-| y23_t6_ex3_two_crossing_curves | Y23 reconstruction | runner error: runner.input: the spline patch is not one connected G1 face | refused: work-limit | runner error: runner.input: the spline patch is not one connected G1 face | runner error: runner.input: the spline patch is not one connected G1 face | 99,698 |
+| y23_t6_ex2_tangential_arc | Y23 reconstruction | runner error: runner.input: the spline patch is not one connected G1 face | runner error: runner.input: the spline patch is not one connected G1 face | runner error: runner.input: the spline patch is not one connected G1 face | runner error: runner.input: the spline patch is not one connected G1 face |  |
+| y23_t6_ex3_two_crossing_curves | Y23 reconstruction | runner error: runner.input: the spline patch is not one connected G1 face | runner error: runner.input: the spline patch is not one connected G1 face | runner error: runner.input: the spline patch is not one connected G1 face | runner error: runner.input: the spline patch is not one connected G1 face |  |
 | y23_t6_ex4_tangential_point | Y23 reconstruction | runner error: runner.input: the written decimals separate the surfaces by about 5.9e-17 | runner error: runner.input: the written decimals separate the surfaces by about 5.9e-17 | runner error: runner.input: the written decimals separate the surfaces by about 5.9e-17 | runner error: runner.input: the written decimals separate the surfaces by about 5.9e-17 | 20,144,578 |
 | y23_t6_ex5_four_boundary_curves | Y23 reconstruction | refused: intersect.spline-pair-tangent | refused: intersect.spline-pair-tangent | refused: intersect.spline-pair-tangent | refused: intersect.spline-pair-tangent | 775,444 |
 | y23_t6_ex6_four_boundary_curves | Y23 reconstruction | refused: shapes.rational-atlas-unproven | refused: shapes.rational-atlas-unproven | refused: shapes.rational-atlas-unproven | refused: shapes.rational-atlas-unproven | 4,712,386 |

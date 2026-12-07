@@ -12,8 +12,10 @@ python3 -B tools/ssi-corpus/run.py --out /tmp/ssi-scores
 The script checks out the corpus under `target/ssi-corpus`, builds the runner
 (`cargo build --locked --release -p catallax-intersect --example ssi_case`), and runs the
 corpus's `scoring/score.py` once per pose with a unique result name for each
-run. The scorer needs Python 3 with numpy and scipy. It reads its worker count
-from `SSI_JOBS`. Catallax must have a clean tracked tree. `--out` must be a new folder.
+run. The scorer uses the same Python 3 interpreter in isolated mode. Install
+NumPy and SciPy in that interpreter's virtual environment or system
+site-packages. Isolated mode ignores user site-packages. The scorer reads its
+worker count from `SSI_JOBS`. Catallax must have a clean tracked tree. `--out` must be a new folder.
 It gets `summary.json` and `summary.md` only after all 119 pairs have a result
 in each of the four poses.
 
@@ -31,8 +33,10 @@ contract. The supported invocation is `ssi_case <case.json> gsi 1e-6 <out.json>`
    uses that same slope rounded to a double. Spline pairs use
    `RationalAtlas` for both operands. An open spline paired with an analytic
    surface tries `RationalPatch` first. The runner takes spline closure from
-   the corpus declarations. A missing declaration or a seam that the exact
-   control net cannot represent is a runner input error.
+   the corpus declarations. Where closure is unspecified, distinct exact
+   corners on opposite clamped ends establish an open direction. Unresolved
+   closure or a seam the exact control net cannot represent is a runner input
+   error.
 2. It intersects the two whole surfaces the way the Boolean does: the plain
    pair first, then the traced proof for pairs that need one. The work
    allowance is fixed at 100,000,000 units and recorded in both summaries.

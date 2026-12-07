@@ -363,21 +363,19 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
     match answer {
         Answer::Disjoint => {}
         Answer::Coincident => {
+            let boundary_error = || {
+                Refusal::new(
+                    "runner.coincident-form",
+                    "coincident patch has no boundary renderer",
+                )
+            };
             let [Patch::Analytic(first), Patch::Analytic(second)] = patches else {
-                return Err(Refusal::new(
-                    "runner.coincident-spline",
-                    "cannot draw a coincident spline",
-                ));
+                return Err(boundary_error());
             };
             // The overlap's boundary: each patch's edges inside the other.
             let mut drawn: Vec<Vec<[f64; 3]>> = Vec::new();
             for (own, other) in [(first, second), (second, first)] {
-                let edges = own.boundary().ok_or_else(|| {
-                    Refusal::new(
-                        "runner.coincident-form",
-                        "coincident patch has no boundary renderer",
-                    )
-                })?;
+                let edges = own.boundary().ok_or_else(boundary_error)?;
                 for edge in edges {
                     let at = Box::new(|w: f64| Ok(own.edge_point(&edge, w)));
                     let edge_path = Path {
@@ -578,6 +576,32 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinct_clamped_corners_admit_an_unlabelled_open_spline() {
+        let spline = json!({
+            "type": "nurbs",
+            "degree": [1, 1],
+            "nu": 2,
+            "nv": 2,
+            "knots_u": [0, 0, 1, 1],
+            "knots_v": [0, 0, 1, 1],
+            "points": [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0]],
+            "weights": [1, 1, 1, 1],
+        });
+        let plane = json!({
+            "type": "plane",
+            "origin": [0, 0, 1],
+            "xaxis": [1, 0, 0],
+            "yaxis": [0, 1, 0],
+            "u": [0, 1],
+            "v": [0, 1],
+        });
+        let source = json!({"id": "open-test", "surfaces": [spline, plane]}).to_string();
+        let out = run(&source, &Pose::named("as-given").unwrap());
+        assert_eq!(out["status_name"], "answered", "{out}");
+        assert_eq!(out["catallax"]["answer"], "disjoint");
+    }
 
     #[test]
     fn declared_spline_seams_require_closed_control_rows() {

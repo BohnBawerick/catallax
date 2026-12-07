@@ -7,8 +7,9 @@ the public SSI corpus: 119 surface pairs with exact truth and their own scorer
 
 Run on 7 Dec 2026 at commit `282e785bfbd6`, which is main `7a86b7cca` plus
 the runner in `crates/catallax-intersect/examples/ssi_case` and
-`tools/ssi-corpus`. No kernel source differs from main. Later commits on this
-branch remove unreachable runner code only, so they do not change an outcome.
+`tools/ssi-corpus`. No kernel source differs from main. The tables describe that
+run. The current runner also accepts splines whose unspecified closure can be
+resolved from distinct exact corners on opposite clamped ends.
 The full per-pair data, with work and time for every pose, is in
 [p2-ssi-corpus.json](p2-ssi-corpus.json).
 
@@ -33,7 +34,7 @@ allowance of 100,000,000 units per pair and pose.
 | turned | 61 | 34 | 0 | 0 | 24 |
 | scaled | 63 | 32 | 0 | 0 | 24 |
 
-No pair is wrong in any pose. Every answer Catallax gave passed the corpus's
+No pair is wrong in any pose. Every pair counted as answered passed the corpus's
 coverage, topology and accuracy checks, and every refusal names its code.
 
 A runner error is a pair the runner could not hand to Catallax faithfully, or

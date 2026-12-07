@@ -7,7 +7,8 @@ crashed, or runner error. See README.md in this folder.
 
     python3 -B tools/ssi-corpus/run.py --out /tmp/ssi-scores
 
-The scorer needs Python 3 with numpy and scipy.
+The scorer runs in isolated mode. Use a Python 3 interpreter with NumPy and
+SciPy in its virtual environment or system site-packages.
 """
 import argparse
 import json

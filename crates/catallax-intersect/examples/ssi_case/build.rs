@@ -147,7 +147,7 @@ pub fn surface(
     })
 }
 
-fn spline_closure(spec: &Fields<'_>, case: &str) -> Result<[bool; 2], String> {
+fn spline_closure(spec: &Fields<'_>, case: &str, name: &str) -> Result<Option<[bool; 2]>, String> {
     let flags = |key| {
         spec.get(key)
             .map(|raw| {
@@ -159,25 +159,22 @@ fn spline_closure(spec: &Fields<'_>, case: &str) -> Result<[bool; 2], String> {
         (Some(a), Some(b)) if a != b => {
             return Err("conflicting spline closure declarations".into());
         }
-        (Some(closed), _) | (_, Some(closed)) => return Ok(closed),
+        (Some(closed), _) | (_, Some(closed)) => return Ok(Some(closed)),
         _ => {}
     }
-    let label: String =
-        serde_json::from_str(field(spec, "label")?).map_err(|e| format!("spline label: {e}"))?;
-    let name = label.as_str();
     if name == "torus" || name.starts_with("torus R=") {
-        return Ok([true, true]);
+        return Ok(Some([true, true]));
     }
     if name == "sphere"
         || (name == "cylinder" && case != "c6n_cyl_vs_nurbscyl")
         || name.starts_with("ellipsoid a=")
     {
-        return Ok([true, false]);
+        return Ok(Some([true, false]));
     }
     if matches!(case, "y23_fig1a_two_loops_cross" | "y23_t2_ex5_two_loops")
         || name.starts_with("spool (closed tube)")
     {
-        return Ok([false, true]);
+        return Ok(Some([false, true]));
     }
     if matches!(
         name,
@@ -214,9 +211,9 @@ fn spline_closure(spec: &Fields<'_>, case: &str) -> Result<[bool; 2], String> {
         .iter()
         .any(|prefix| name.starts_with(prefix))
     {
-        return Ok([false, false]);
+        return Ok(Some([false, false]));
     }
-    Err(format!("spline closure is unspecified for {label}"))
+    Ok(None)
 }
 
 pub struct Nurbs {
@@ -235,7 +232,12 @@ impl Nurbs {
         if kind != "nurbs" {
             return Ok(None);
         }
-        let closed = spline_closure(spec, case)?;
+        let label: String = spec
+            .get("label")
+            .map(|raw| serde_json::from_str(raw.get()).map_err(|e| format!("spline label: {e}")))
+            .transpose()?
+            .unwrap_or_default();
+        let declared = spline_closure(spec, case, &label)?;
         let degree: [usize; 2] =
             serde_json::from_str(field(spec, "degree")?).map_err(|e| format!("degree: {e}"))?;
         let count: [usize; 2] = [
@@ -259,27 +261,50 @@ impl Nurbs {
             return Err("control net size does not match nu * nv".into());
         }
         let [nu, nv] = count;
-        for (axis, direction) in ["u", "v"].into_iter().enumerate() {
-            if !closed[axis] {
-                continue;
-            }
+        let clamped = [0, 1].map(|axis| {
             let k = &knots[axis];
-            if k.first() != k.get(degree[axis]) || k.last() != k.get(count[axis]) {
-                return Err(format!(
-                    "closed {direction} spline direction has unclamped ends"
-                ));
-            }
+            let p = degree[axis];
+            let n = count[axis];
+            p < n
+                && k.get(..=p)
+                    .is_some_and(|end| end.iter().all(|x| Some(x) == k.first()))
+                && k.get(n..).is_some_and(|end| {
+                    end.len() == p + 1 && end.iter().all(|x| Some(x) == k.last())
+                })
+        });
+        for (axis, direction) in ["u", "v"].into_iter().enumerate() {
             let (rows, stride, offset) = if axis == 0 {
                 (nv, 1, (nu - 1) * nv)
             } else {
                 (nu, nv, nv - 1)
             };
-            if (0..rows).any(|i| points[i * stride] != points[i * stride + offset]) {
-                return Err(format!(
-                    "closed {direction} spline direction has unequal exact end rows"
-                ));
+            match declared {
+                Some(closed) if closed[axis] => {
+                    if !clamped[axis] {
+                        return Err(format!(
+                            "closed {direction} spline direction has unclamped ends"
+                        ));
+                    }
+                    if (0..rows).any(|i| points[i * stride] != points[i * stride + offset]) {
+                        return Err(format!(
+                            "closed {direction} spline direction has unequal exact end rows"
+                        ));
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    let last = (rows - 1) * stride;
+                    if !clamped.iter().all(|&end| end)
+                        || (points[0] == points[offset] && points[last] == points[last + offset])
+                    {
+                        return Err(format!(
+                            "spline closure is unspecified in {direction} for {label}"
+                        ));
+                    }
+                }
             }
         }
+        let closed = declared.unwrap_or([false, false]);
         Ok(Some(Self {
             degree,
             knots,

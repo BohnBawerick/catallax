@@ -126,6 +126,7 @@ impl UPoly {
         divisor: &Self,
         dec: &mut Decider,
     ) -> Result<Option<(Self, Self)>, Refusal> {
+        dec.reserve_rational_copies(&self.coefficients)?;
         self.divide_with(divisor, |a, b, subtract| {
             if let Some(current) = subtract {
                 let product = dec.exact_mul(a, b)?;
@@ -149,11 +150,11 @@ impl UPoly {
         while let Some(n) = r.degree().filter(|n| *n >= d) {
             let c = operation(r.leading().unwrap(), divisor.leading().unwrap(), None)?;
             let k = n - d;
-            q[k] = c.clone();
             for i in 0..=d {
                 let current = &r.coefficients[i + k];
                 r.coefficients[i + k] = operation(&c, &divisor.coefficients[i], Some(current))?;
             }
+            q[k] = c;
             r = Self::new(r.coefficients);
         }
         Ok(Some((Self::new(q), r)))
@@ -593,7 +594,7 @@ impl MPoly {
                 powers.push(dec.exact_mul(powers.last().unwrap(), value)?);
             }
             let c = if exponent == 0 {
-                a.clone()
+                dec.exact_clone(a)?
             } else {
                 dec.exact_mul(a, &powers[exponent])?
             };
@@ -602,12 +603,18 @@ impl MPoly {
         Ok(p)
     }
 
+    /// Copies the polynomial within the current work allowance.
+    pub fn clone_budgeted(&self, dec: &mut Decider) -> Result<Self, Refusal> {
+        dec.reserve_rational_copies(self.terms.values())?;
+        Ok(self.clone())
+    }
+
     /// Polynomial sum within the current work allowance.
     pub fn add_budgeted(&self, rhs: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
         assert_eq!(self.nvars, rhs.nvars);
-        let mut p = self.clone();
+        let mut p = self.clone_budgeted(dec)?;
         for (m, c) in &rhs.terms {
-            p.accumulate_with(m.clone(), c.clone(), |a, b| dec.exact_add(a, b))?;
+            p.accumulate_with(m.clone(), dec.exact_clone(c)?, |a, b| dec.exact_add(a, b))?;
         }
         Ok(p)
     }
@@ -615,9 +622,11 @@ impl MPoly {
     /// Polynomial difference within the current work allowance.
     pub fn sub_budgeted(&self, rhs: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
         assert_eq!(self.nvars, rhs.nvars);
-        let mut p = self.clone();
+        let mut p = self.clone_budgeted(dec)?;
         for (m, c) in &rhs.terms {
-            p.accumulate_with(m.clone(), -c, |a, b| dec.exact_add(a, b))?;
+            p.accumulate_with(m.clone(), dec.exact_sub(&Rational::zero(), c)?, |a, b| {
+                dec.exact_add(a, b)
+            })?;
         }
         Ok(p)
     }
@@ -792,6 +801,26 @@ impl MPoly {
     }
     /// Converts to a univariate polynomial if all other variables are absent.
     pub fn to_upoly(&self, var: usize) -> Option<UPoly> {
+        self.to_upoly_with(var, |value| {
+            Ok::<_, std::convert::Infallible>(value.clone())
+        })
+        .unwrap()
+    }
+
+    /// Copies the coefficients into a univariate polynomial within the allowance.
+    pub fn to_upoly_budgeted(
+        &self,
+        var: usize,
+        dec: &mut Decider,
+    ) -> Result<Option<UPoly>, Refusal> {
+        self.to_upoly_with(var, |value| dec.exact_clone(value))
+    }
+
+    fn to_upoly_with<E>(
+        &self,
+        var: usize,
+        mut copy: impl FnMut(&Rational) -> Result<Rational, E>,
+    ) -> Result<Option<UPoly>, E> {
         assert!(var < self.nvars);
         if self.terms.keys().any(|m| {
             m.exponents
@@ -799,7 +828,7 @@ impl MPoly {
                 .enumerate()
                 .any(|(i, e)| i != var && *e != 0)
         }) {
-            return None;
+            return Ok(None);
         }
         let degree = self
             .terms
@@ -809,9 +838,9 @@ impl MPoly {
             .unwrap_or(0);
         let mut c = vec![Rational::zero(); degree + 1];
         for (m, a) in &self.terms {
-            c[m.exponents[var] as usize] = a.clone();
+            c[m.exponents[var] as usize] = copy(a)?;
         }
-        Some(UPoly::new(c))
+        Ok(Some(UPoly::new(c)))
     }
     pub(crate) fn coefficients_in(&self, var: usize) -> Vec<Self> {
         let degree = self

@@ -491,6 +491,14 @@ fn offset_intervals_with(
 }
 
 fn offset_knots(intervals: &[OffsetInterval], dec: &mut Decider) -> Result<Vec<Rational>, Refusal> {
+    offset_knots_with(intervals, dec, |_, value| Ok(value.clone()))
+}
+
+fn offset_knots_with(
+    intervals: &[OffsetInterval],
+    dec: &mut Decider,
+    mut copy: impl FnMut(&mut Decider, &Rational) -> Result<Rational, Refusal>,
+) -> Result<Vec<Rational>, Refusal> {
     let first = intervals
         .first()
         .ok_or_else(|| failure("source has no active knot span"))?;
@@ -499,17 +507,16 @@ fn offset_knots(intervals: &[OffsetInterval], dec: &mut Decider) -> Result<Vec<R
         .checked_add(7)
         .ok_or_else(|| failure("offset knot count overflows"))?;
     let mut knots = reserve(count, dec)?;
-    knots.extend(std::iter::repeat_n(first.bounds[0].clone(), 4));
-    knots.extend(
-        intervals
-            .iter()
-            .skip(1)
-            .map(|interval| interval.bounds[0].clone()),
-    );
-    knots.extend(std::iter::repeat_n(
-        intervals.last().expect("active intervals exist").bounds[1].clone(),
-        4,
-    ));
+    for _ in 0..4 {
+        knots.push(copy(dec, &first.bounds[0])?);
+    }
+    for interval in &intervals[1..] {
+        knots.push(copy(dec, &interval.bounds[0])?);
+    }
+    let last = intervals.last().expect("active intervals exist");
+    for _ in 0..4 {
+        knots.push(copy(dec, &last.bounds[1])?);
+    }
     Ok(knots)
 }
 

@@ -75,6 +75,10 @@ fn what_the_decider_has_no_price_for_is_not_counted() {
 #[test]
 fn budgeted_rational_identities_reserve_their_copies() {
     let value = &Rational::one() + &Rational::one().mul_pow2(-65_536);
+    let (copy, _) = with_operation_budget(100, || Decider::default().exact_clone(&value));
+    assert_eq!(copy.unwrap_err().code, "numbers.operation-budget");
+    let (copy, _) = with_operation_budget(10_000, || Decider::default().exact_clone(&value));
+    assert_eq!(copy.unwrap(), value);
     let mut expression = Real::from(value.clone());
     for _ in 0..32 {
         expression = &expression + &Real::zero();

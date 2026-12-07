@@ -122,23 +122,18 @@ impl Dense {
         loop {
             let [m, n] = self.deg;
             if m > 0 && (0..=n).all(|j| self.at(m, j).is_zero()) {
-                let mut next = Self::zero([m - 1, n]);
-                for i in 0..m {
-                    for j in 0..=n {
-                        *next.at_mut(i, j) = self.at(i, j).clone();
-                    }
-                }
-                self = next;
+                self.c.truncate(m * (n + 1));
+                self.deg[0] -= 1;
                 continue;
             }
             if n > 0 && (0..=m).all(|i| self.at(i, n).is_zero()) {
-                let mut next = Self::zero([m, n - 1]);
-                for i in 0..=m {
-                    for j in 0..n {
-                        *next.at_mut(i, j) = self.at(i, j).clone();
-                    }
-                }
-                self = next;
+                let mut j = 0;
+                self.c.retain(|_| {
+                    let keep = j != n;
+                    j = if keep { j + 1 } else { 0 };
+                    keep
+                });
+                self.deg[1] -= 1;
                 continue;
             }
             return self;
@@ -160,8 +155,8 @@ impl Dense {
                             continue;
                         }
                         let term = mul(a, b, dec)?;
-                        let slot = out.at(i + k, j + l).clone();
-                        *out.at_mut(i + k, j + l) = add(&slot, &term, dec)?;
+                        let slot = out.at_mut(i + k, j + l);
+                        *slot = add(slot, &term, dec)?;
                     }
                 }
             }
@@ -170,6 +165,14 @@ impl Dense {
     }
 
     pub(super) fn sub(&self, other: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
+        self.sub_with(other, false, dec)
+    }
+
+    fn sub_offset(&self, other: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
+        self.sub_with(other, true, dec)
+    }
+
+    fn sub_with(&self, other: &Self, certified: bool, dec: &mut Decider) -> Result<Self, Refusal> {
         let deg = [self.deg[0].max(other.deg[0]), self.deg[1].max(other.deg[1])];
         let mut out = Self::zero(deg);
         for i in 0..=deg[0] {
@@ -178,6 +181,8 @@ impl Dense {
                 let b = (i <= other.deg[0] && j <= other.deg[1]).then(|| other.at(i, j));
                 *out.at_mut(i, j) = match (a, b) {
                     (Some(a), Some(b)) if !b.is_zero() => sub(a, b, dec)?,
+                    (Some(a), _) if certified => dec.exact_clone(a)?,
+                    (None, Some(b)) if certified => dec.exact_sub(&Rational::zero(), b)?,
                     (Some(a), _) => a.clone(),
                     (None, Some(b)) => -b.clone(),
                     (None, None) => Rational::zero(),
@@ -223,6 +228,9 @@ impl Dense {
         dec: &mut Decider,
     ) -> Result<Grid, Refusal> {
         let [m, n] = self.deg;
+        if certified {
+            dec.reserve_rational_copies(&self.c)?;
+        }
         let mut values = self.c.clone();
         // b_i = sum_{k <= i} C(i,k) / C(m,k) a_k along each axis.
         for (axis, &d) in self.deg.iter().enumerate() {
@@ -238,6 +246,9 @@ impl Dense {
                         line * (n + 1) + k
                     }
                 };
+                if certified {
+                    dec.reserve_rational_copies((0..=d).map(|k| &values[index(k)]))?;
+                }
                 let source: Vec<Rational> = (0..=d).map(|k| values[index(k)].clone()).collect();
                 for i in usize::from(certified)..=d {
                     let mut total = Rational::zero();
@@ -345,8 +356,9 @@ impl Grid<Rational> {
             },
             |a, b, dec| {
                 dec.charge_work(1)?;
-                Ok(a == b)
+                dec.exact_eq(a, b)
             },
+            |values, dec| dec.reserve_rational_copies(values),
             dec,
         )
     }
@@ -360,7 +372,7 @@ impl<T: Value> Grid<T> {
     /// de Casteljau at local parameter `t` along `axis`: the nets on `[0,t]`
     /// and `[t,1]`.
     fn split(&self, axis: usize, t: &Rational, dec: &mut Decider) -> Result<[Self; 2], Refusal> {
-        self.split_with(axis, t, T::lerp, T::same, dec)
+        self.split_with(axis, t, T::lerp, T::same, |_, _| Ok(()), dec)
     }
 
     fn split_with(
@@ -369,11 +381,14 @@ impl<T: Value> Grid<T> {
         t: &Rational,
         blend: impl Fn(&T, &T, &Rational, &mut Decider) -> Result<T, Refusal>,
         same: impl Fn(&T, &T, &mut Decider) -> Result<bool, Refusal>,
+        reserve_copies: impl Fn(&[T], &mut Decider) -> Result<(), Refusal>,
         dec: &mut Decider,
     ) -> Result<[Self; 2], Refusal> {
         let [m, n] = self.deg;
         let d = self.deg[axis];
+        reserve_copies(&self.v, dec)?;
         let mut low = self.clone();
+        reserve_copies(&self.v, dec)?;
         let mut high = self.clone();
         let lines = if axis == 0 { n + 1 } else { m + 1 };
         for line in 0..lines {
@@ -384,12 +399,9 @@ impl<T: Value> Grid<T> {
                     line * (n + 1) + k
                 }
             };
-            let mut work: Vec<T> = (0..=d).map(|k| self.v[index(k)].clone()).collect();
-            // A constant line, such as a constant weight or a coordinate that
-            // does not change along `axis`, splits to itself.
             let mut constant = true;
             for k in 1..=d {
-                if !same(&work[0], &work[k], dec)? {
+                if !same(&self.v[index(0)], &self.v[index(k)], dec)? {
                     constant = false;
                     break;
                 }
@@ -397,13 +409,19 @@ impl<T: Value> Grid<T> {
             if constant {
                 continue;
             }
-            low.v[index(0)] = work[0].clone();
-            high.v[index(d)] = work[d].clone();
+            let mut work = Vec::with_capacity(d + 1);
+            for k in 0..=d {
+                let value = &self.v[index(k)];
+                reserve_copies(std::slice::from_ref(value), dec)?;
+                work.push(value.clone());
+            }
             for level in 1..=d {
                 for k in 0..=d - level {
                     work[k] = blend(&work[k], &work[k + 1], t, dec)?;
                 }
+                reserve_copies(std::slice::from_ref(&work[0]), dec)?;
                 low.v[index(level)] = work[0].clone();
+                reserve_copies(std::slice::from_ref(&work[d - level]), dec)?;
                 high.v[index(d - level)] = work[d - level].clone();
             }
         }

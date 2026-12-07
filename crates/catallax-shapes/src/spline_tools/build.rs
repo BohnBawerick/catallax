@@ -311,7 +311,9 @@ fn basis(
         values[j] = saved;
     }
     let mut all = filled(count, Rational::zero(), dec)?;
-    all[span - degree..=span].clone_from_slice(&values);
+    for (slot, value) in all[span - degree..=span].iter_mut().zip(values) {
+        *slot = value;
+    }
     Ok(all)
 }
 
@@ -373,30 +375,6 @@ fn cardinals(
     cardinals_on_knots(nodes, degree, knots, dec)
 }
 
-fn validate_interpolation_knots(
-    nodes: &[Rational],
-    degree: usize,
-    knots: &[Rational],
-    dec: &Decider,
-) -> Result<(), Refusal> {
-    let n = nodes.len();
-    axis(degree, knots, n, dec)?;
-    if knots.first() != Some(&knots[degree]) || knots.last() != Some(&knots[n]) {
-        return Err(invalid(
-            "prescribed interpolation requires clamped knot ends",
-        ));
-    }
-    if nodes.windows(2).any(|pair| pair[0] >= pair[1])
-        || nodes[0] < knots[degree]
-        || nodes[n - 1] > knots[n]
-    {
-        return Err(invalid(
-            "interpolation nodes must increase inside the active knot domain",
-        ));
-    }
-    Ok(())
-}
-
 fn cardinals_on_knots(
     nodes: &[Rational],
     degree: usize,
@@ -411,7 +389,20 @@ fn cardinals_on_knots(
     dec.charge_work(
         u64::try_from(entries).map_err(|_| invalid("interpolation work count overflows"))?,
     )?;
-    validate_interpolation_knots(nodes, degree, &knots, dec)?;
+    axis(degree, &knots, n, dec)?;
+    if knots.first() != Some(&knots[degree]) || knots.last() != Some(&knots[n]) {
+        return Err(invalid(
+            "prescribed interpolation requires clamped knot ends",
+        ));
+    }
+    if nodes.windows(2).any(|pair| pair[0] >= pair[1])
+        || nodes[0] < knots[degree]
+        || nodes[n - 1] > knots[n]
+    {
+        return Err(invalid(
+            "interpolation nodes must increase inside the active knot domain",
+        ));
+    }
     let mut matrix = capacity(n, dec)?;
     for (i, t) in nodes.iter().enumerate() {
         let mut row = basis(degree, &knots, n, t, false, dec)?;
@@ -477,7 +468,7 @@ fn solve_interpolation(matrix: &mut [Vec<Rational>], dec: &mut Decider) -> Resul
             .find(|i| !matrix[*i][pivot].is_zero())
             .ok_or_else(|| invalid("singular interpolation parameters"))?;
         matrix.swap(pivot, source);
-        let divisor = matrix[pivot][pivot].clone();
+        let divisor = dec.exact_clone(&matrix[pivot][pivot])?;
         nonzero.clear();
         for j in pivot..width {
             let value = &mut matrix[pivot][j];
@@ -489,10 +480,10 @@ fn solve_interpolation(matrix: &mut [Vec<Rational>], dec: &mut Decider) -> Resul
             }
         }
         for i in pivot + 1..n {
-            let factor = matrix[i][pivot].clone();
-            if factor.is_zero() {
+            if matrix[i][pivot].is_zero() {
                 continue;
             }
+            let factor = dec.exact_clone(&matrix[i][pivot])?;
             for &j in &nonzero {
                 let product = dec.exact_mul(&factor, &matrix[pivot][j])?;
                 matrix[i][j] = dec.exact_sub(&matrix[i][j], &product)?;
@@ -502,10 +493,10 @@ fn solve_interpolation(matrix: &mut [Vec<Rational>], dec: &mut Decider) -> Resul
     for pivot in (1..n).rev() {
         dec.charge_work(pivot as u64)?;
         for i in 0..pivot {
-            let factor = matrix[i][pivot].clone();
-            if factor.is_zero() {
+            if matrix[i][pivot].is_zero() {
                 continue;
             }
+            let factor = dec.exact_clone(&matrix[i][pivot])?;
             for j in n..width {
                 if matrix[pivot][j].is_zero() {
                     continue;
@@ -752,14 +743,19 @@ impl RationalSplineSurface {
                     Refusal::new("shapes.spline-construction-memory", e.to_string())
                 })?;
                 for j in 0..count[across] {
+                    dec.reserve_rational_copies(
+                        &controls[i * strides[axis] + j * strides[across]],
+                    )?;
                     row.extend_from_slice(&controls[i * strides[axis] + j * strides[across]]);
                 }
                 matrix.push(row);
             }
             solve_interpolation(&mut matrix, dec)?;
-            for (i, row) in matrix.iter().enumerate() {
-                for (j, point) in row[n..].chunks_exact(3).enumerate() {
-                    controls[i * strides[axis] + j * strides[across]].clone_from_slice(point);
+            for (i, row) in matrix.into_iter().enumerate() {
+                let mut values = row.into_iter().skip(n);
+                for j in 0..count[across] {
+                    controls[i * strides[axis] + j * strides[across]] =
+                        [(); 3].map(|_| values.next().unwrap());
                 }
             }
         }

@@ -1463,7 +1463,7 @@ impl Decider {
 
     /// Subtracts exact rationals within the current work allowance.
     pub fn exact_sub(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
-        if a == b {
+        if self.exact_eq(a, b)? {
             self.check_deadline_if_set()?;
             return Ok(Rational::zero());
         }
@@ -1506,7 +1506,7 @@ impl Decider {
             self.reserve_rational_copy(a)?;
             return Ok(a.clone());
         }
-        if a == b && !b.is_zero() {
+        if !b.is_zero() && self.exact_eq(a, b)? {
             self.check_deadline_if_set()?;
             return Ok(one);
         }
@@ -1516,12 +1516,20 @@ impl Decider {
 
     /// Compares two rationals, reserving any cross-products before computing them.
     pub fn exact_cmp(&mut self, a: &Rational, b: &Rational) -> Result<std::cmp::Ordering, Refusal> {
-        if a.denominator() == b.denominator() || a.sign() != b.sign() {
+        let sign = a.sign().cmp(&b.sign());
+        if !sign.is_eq() {
             self.charge_work(1)?;
-        } else {
-            self.reserve_uncounted_arithmetic(a, b, true)?;
-            self.reserve_uncounted_arithmetic(a, b, true)?;
+            return Ok(sign);
         }
+        if self.exact_integer_eq(a.denominator(), b.denominator())? {
+            let limbs = a.numerator().bit_length().div_ceil(64);
+            if a.numerator().bit_length() == b.numerator().bit_length() && limbs > 1 {
+                self.reserve_numeric_work(|work| work.charge(limbs))?;
+            }
+            return Ok(a.numerator().cmp(b.numerator()));
+        }
+        self.reserve_uncounted_arithmetic(a, b, true)?;
+        self.reserve_uncounted_arithmetic(a, b, true)?;
         Ok(a.cmp(b))
     }
 
@@ -1553,6 +1561,70 @@ impl Decider {
             }
         }
         Ok(Real::from_rational(value))
+    }
+
+    /// Copies an exact rational after reserving its limb work.
+    pub fn exact_clone(&mut self, value: &Rational) -> Result<Rational, Refusal> {
+        self.reserve_rational_copies([value])?;
+        Ok(value.clone())
+    }
+
+    /// Reserves limb work for a batch of rational copies.
+    pub fn reserve_rational_copies<'a>(
+        &mut self,
+        values: impl IntoIterator<Item = &'a Rational>,
+    ) -> Result<(), Refusal> {
+        let limbs = values
+            .into_iter()
+            .map(Rational::limbs)
+            .filter(|&limbs| limbs > 2)
+            .fold(0u64, u64::saturating_add);
+        if limbs == 0 {
+            return self.check_deadline_if_set();
+        }
+        self.reserve_numeric_work(|work| work.charge(limbs))
+    }
+
+    /// Compares canonical rationals with a reservation for wide integer scans.
+    pub fn exact_eq(&mut self, a: &Rational, b: &Rational) -> Result<bool, Refusal> {
+        Ok(self.exact_integer_eq(a.numerator(), b.numerator())?
+            && self.exact_integer_eq(a.denominator(), b.denominator())?)
+    }
+
+    fn exact_integer_eq(
+        &mut self,
+        a: &crate::Integer,
+        b: &crate::Integer,
+    ) -> Result<bool, Refusal> {
+        if std::ptr::eq(a, b) {
+            return Ok(true);
+        }
+        if a.sign() != b.sign() || a.bit_length() != b.bit_length() {
+            return Ok(false);
+        }
+        let limbs = a.bit_length().div_ceil(64);
+        if limbs > 1 {
+            self.reserve_numeric_work(|work| work.charge(limbs))?;
+        }
+        Ok(a == b)
+    }
+
+    /// Returns a rational square root when both reduced components are squares.
+    pub fn exact_rational_sqrt(&mut self, value: &Rational) -> Result<Option<Rational>, Refusal> {
+        if value.sign() == Sign::Negative {
+            return Ok(None);
+        }
+        let limbs = value.limbs();
+        self.reserve_numeric_work(|work| work.charge(limbs.saturating_mul(limbs)))?;
+        let n = value.numerator().0.sqrt();
+        let d = value.denominator().0.sqrt();
+        if &n * &n != value.numerator().0 || &d * &d != value.denominator().0 {
+            return Ok(None);
+        }
+        Ok(Some(Rational {
+            n: crate::Integer(n),
+            d: crate::Integer(d),
+        }))
     }
 
     pub(crate) fn reserve_rational_copy(&mut self, value: &Rational) -> Result<(), Refusal> {

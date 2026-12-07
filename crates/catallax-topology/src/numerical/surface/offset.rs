@@ -100,7 +100,7 @@ fn cubic_planar_direction(
                         return Ok(false);
                     }
                 } else {
-                    let mut derivative = coordinate.clone();
+                    let mut derivative = coordinate.clone_budgeted(dec)?;
                     for order in 1..=4 {
                         let scaled = dw.scale_budgeted(&Rational::from_i64(order), dec)?;
                         let left = derivative
@@ -164,7 +164,7 @@ fn cubic_translation(
             let [x, y, z, w] = source.rational_span_polynomials(span, dec)?;
             let weight = w
                 .at_coordinate(across, fixed_across, dec)?
-                .to_upoly(axis)
+                .to_upoly_budgeted(axis, dec)?
                 .unwrap();
             let w_start = w.at_coordinate(axis, lo, dec)?;
             let mut profile = [(); 3].map(|_| MPoly::zero(2));
@@ -174,7 +174,7 @@ fn cubic_translation(
             {
                 let slice = numerator.at_coordinate(across, fixed_across, dec)?;
                 let Some((p, remainder)) = slice
-                    .to_upoly(axis)
+                    .to_upoly_budgeted(axis, dec)?
                     .unwrap()
                     .div_rem_budgeted(&weight, dec)?
                 else {
@@ -183,6 +183,7 @@ fn cubic_translation(
                 if !remainder.is_zero() || p.degree().is_some_and(|d| d > 3) {
                     return Ok(false);
                 }
+                dec.reserve_rational_copies(p.coefficients())?;
                 let polynomial = MPoly::from_terms(
                     2,
                     p.coefficients()
@@ -226,6 +227,9 @@ fn cubic_translation(
                 }
             }
             for power in 1..=3 {
+                dec.reserve_rational_copies(
+                    quotients.iter().filter_map(|p| p.coefficients().get(power)),
+                )?;
                 let coefficient: RationalPoint = quotients.each_ref().map(|p| {
                     p.coefficients()
                         .get(power)
@@ -269,10 +273,10 @@ fn exact_parameter(
     dec: &mut Decider,
 ) -> Result<Rational, Refusal> {
     if i == 0 {
-        return Ok(lo.clone());
+        return dec.exact_clone(lo);
     }
     if i == subdivisions {
-        return Ok(hi.clone());
+        return dec.exact_clone(hi);
     }
     let width = dec.exact_sub(hi, lo)?;
     let fraction = Rational::from_ratio(i as i64, subdivisions as i64).unwrap();
@@ -314,8 +318,9 @@ fn certified_normal(
 fn certified_displacement(
     mut normal: RationalPoint,
     distance: &Rational,
+    tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<RationalPoint, Refusal> {
+) -> Result<(RationalPoint, bool), Refusal> {
     let mut squared = Rational::zero();
     for component in &normal {
         let square = dec.exact_mul(component, component)?;
@@ -324,16 +329,31 @@ fn certified_displacement(
     if squared.is_zero() {
         return Err(failure("surface normal may vanish"));
     }
-    let enclosed = dec.exact_ball(&squared, BITS)?;
-    let length = dec
-        .exact_ball_sqrt(&enclosed)?
-        .ok_or_else(|| failure("surface normal magnitude is unresolved"))?;
-    let length = dec.exact_ball_mid(&length)?;
+    let exact = dec.exact_rational_sqrt(&squared)?;
+    let approximate = exact.is_none();
+    let length = if let Some(length) = exact {
+        length
+    } else {
+        let precision = sampling_precision(distance, tolerance, dec);
+        let enclosed = dec.exact_ball(&squared, precision)?;
+        let length = dec
+            .exact_ball_sqrt(&enclosed)?
+            .ok_or_else(|| failure("surface normal magnitude is unresolved"))?;
+        dec.exact_ball_mid(&length)?
+    };
     let scale = dec.exact_div(distance, &length)?;
     for component in &mut normal {
         *component = dec.exact_mul(component, &scale)?;
     }
-    Ok(normal)
+    Ok((normal, approximate))
+}
+
+fn sampling_precision(value: &Rational, tolerance: &Rational, dec: &Decider) -> u32 {
+    let exponent = |q: &Rational| {
+        i128::from(q.numerator().bit_length()) - i128::from(q.denominator().bit_length())
+    };
+    let needed = (exponent(value) - exponent(tolerance) + 16).max(i128::from(BITS));
+    needed.min(i128::from(dec.policy().max_precision_bits)) as u32
 }
 
 impl SplineSurfaceBody {
@@ -350,6 +370,7 @@ impl SplineSurfaceBody {
                 return Err(failure("offset distance must be nonzero"));
             }
             let source = &self.source;
+            let tolerance = &self.body.options.tolerance_mm;
             let Surface::BSpline(SplineSupport::RationalPatch(patch)) =
                 &self.body.definition().faces[0].surface
             else {
@@ -383,13 +404,13 @@ impl SplineSurfaceBody {
                     let axis = normal.iter().position(|x| !x.is_zero()).unwrap();
                     let mut step = [(); 3].map(|_| Rational::zero());
                     step[axis] = match corner_normal[axis].sign() {
-                        Sign::Positive => distance_mm.clone(),
-                        Sign::Negative => -&distance_mm,
+                        Sign::Positive => dec.exact_clone(&distance_mm)?,
+                        Sign::Negative => dec.exact_sub(&Rational::zero(), &distance_mm)?,
                         Sign::Zero => return Err(failure("surface normal may vanish")),
                     };
                     Some(step)
                 } else {
-                    Some(certified_displacement(corner_normal, &distance_mm, dec)?)
+                    Some(certified_displacement(corner_normal, &distance_mm, tolerance, dec)?.0)
                 }
             } else {
                 None
@@ -401,8 +422,8 @@ impl SplineSurfaceBody {
                 }
                 let net = RationalSplineSurface::bicubic_grid_on_knots(
                     [
-                        offset_knots(&intervals[0], dec)?,
-                        offset_knots(&intervals[1], dec)?,
+                        offset_knots_with(&intervals[0], dec, |dec, knot| dec.exact_clone(knot))?,
+                        offset_knots_with(&intervals[1], dec, |dec, knot| dec.exact_clone(knot))?,
                     ],
                     |u, v, dec| {
                         let uv = [u, v];
@@ -420,11 +441,17 @@ impl SplineSurfaceBody {
                             let (mut point, first) =
                                 carrier.rational_first_on_span(span, uv, dec)?;
                             let normal = certified_normal(first, dec)?;
-                            let step = certified_displacement(normal, &distance_mm, dec)?;
+                            let (step, approximate) =
+                                certified_displacement(normal, &distance_mm, tolerance, dec)?;
                             for (coordinate, displacement) in point.iter_mut().zip(&step) {
                                 let sample = dec.exact_add(coordinate, displacement)?;
-                                let rounded = dec.exact_ball(&sample, BITS)?;
-                                *coordinate = dec.exact_ball_mid(&rounded)?;
+                                *coordinate = if approximate {
+                                    let precision = sampling_precision(&sample, tolerance, dec);
+                                    let rounded = dec.exact_ball(&sample, precision)?;
+                                    dec.exact_ball_mid(&rounded)?
+                                } else {
+                                    sample
+                                };
                             }
                             Ok(point)
                         }
@@ -478,7 +505,7 @@ impl SplineSurfaceBody {
                         if split {
                             let [lo, hi] = interval.bounds;
                             let mid = exact_parameter(&lo, &hi, 1, 2, dec)?;
-                            for bounds in [[lo, mid.clone()], [mid, hi]] {
+                            for bounds in [[lo, dec.exact_clone(&mid)?], [mid, hi]] {
                                 next.push(OffsetInterval {
                                     source_span: interval.source_span,
                                     bounds,
@@ -496,5 +523,32 @@ impl SplineSurfaceBody {
                 "could not prove the whole-face offset tolerance within 14 fits and 2048 cells per fit",
             ))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn irrational_offset_sampling_resolves_requested_tolerance() {
+        let tolerance = Rational::one().mul_pow2(-166);
+        let normal = [0, -1, 1].map(Rational::from_i64);
+        let (sample, approximate) = certified_displacement(
+            normal,
+            &Rational::one(),
+            &tolerance,
+            &mut Decider::default(),
+        )
+        .unwrap();
+        assert!(approximate);
+        assert!(sample[0].is_zero());
+        assert_eq!(sample[1], -&sample[2]);
+        assert!(sample[2].sign() == Sign::Positive);
+
+        let length_squared = &Rational::from_i64(2) * &(&sample[2] * &sample[2]);
+        let lower = &Rational::one() - &tolerance;
+        let upper = &Rational::one() + &tolerance;
+        assert!((&lower * &lower..=&upper * &upper).contains(&length_squared));
     }
 }

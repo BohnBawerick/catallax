@@ -142,6 +142,42 @@ fn coordinate_plane_offsets_follow_the_corner_orientation() {
 }
 
 #[test]
+fn oblique_plane_offset_preserves_an_exact_normal_length() {
+    let mut dec = Decider::default();
+    let surface = RationalSplineSurface::new(
+        [1, 1],
+        [(); 2].map(|_| ["0", "0", "1", "1"].map(q).to_vec()),
+        [2, 2],
+        vec![
+            ["0", "0", "0"].map(q),
+            ["0", "3", "4"].map(q),
+            ["1", "0", "0"].map(q),
+            ["1", "3", "4"].map(q),
+        ],
+        vec![q("1"); 4],
+        &dec,
+    )
+    .unwrap();
+    let sheet = SplineSurfaceBody::new(
+        "oblique plane",
+        surface,
+        NumericalOptions {
+            tolerance_mm: q("1/1000"),
+            vertex_tolerance_mm: None,
+        },
+        &mut dec,
+    )
+    .unwrap();
+
+    let fit = sheet.certified_offset(q("1"), &mut dec).unwrap();
+    assert_eq!(
+        fit.net().point_at(&q("1/2"), &q("1/2"), &dec).unwrap(),
+        ["1/2", "7/10", "13/5"].map(q),
+    );
+    assert!(fit.error_upper_mm().is_zero());
+}
+
+#[test]
 fn certified_offsets_bound_both_sides_of_rational_saddles() {
     with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();

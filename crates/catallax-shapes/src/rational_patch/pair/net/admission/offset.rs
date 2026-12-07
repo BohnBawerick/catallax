@@ -12,9 +12,11 @@ fn three<T>(mut f: impl FnMut(usize) -> Result<T, Refusal>) -> Result<[T; 3], Re
 
 fn product(a: &Dense, b: &Dense, dec: &mut Decider) -> Result<Dense, Refusal> {
     if a.deg == [0; 2] && a.c[0] == Rational::one() {
+        dec.reserve_rational_copies(&b.c)?;
         return Ok(b.clone());
     }
     if b.deg == [0; 2] && b.c[0] == Rational::one() {
+        dec.reserve_rational_copies(&a.c)?;
         return Ok(a.clone());
     }
     a.mul(b, dec)
@@ -31,7 +33,7 @@ fn bounds_of(values: &[Rational], dec: &mut Decider) -> Result<[Rational; 2], Re
             max = value;
         }
     }
-    Ok([min.clone(), max.clone()])
+    Ok([dec.exact_clone(min)?, dec.exact_clone(max)?])
 }
 
 fn side_interval(
@@ -66,7 +68,7 @@ fn difference(
     d: &Dense,
     dec: &mut Decider,
 ) -> Result<Dense, Refusal> {
-    product(a, b, dec)?.sub(&product(c, d, dec)?, dec)
+    product(a, b, dec)?.sub_offset(&product(c, d, dec)?, dec)
 }
 
 fn cross(a: &[Dense; 3], b: &[Dense; 3], dec: &mut Decider) -> Result<[Dense; 3], Refusal> {
@@ -80,8 +82,16 @@ fn range(p: &Dense, dec: &mut Decider) -> Result<[Rational; 2], Refusal> {
     bounds_of(&p.offset_bernstein(dec)?.v, dec)
 }
 
+fn absolute(value: Rational, dec: &mut Decider) -> Result<Rational, Refusal> {
+    if value.sign() == Sign::Negative {
+        dec.exact_sub(&Rational::zero(), &value)
+    } else {
+        Ok(value)
+    }
+}
+
 fn magnitude([lo, hi]: [Rational; 2], dec: &mut Decider) -> Result<Rational, Refusal> {
-    let lo = -lo;
+    let lo = dec.exact_sub(&Rational::zero(), &lo)?;
     Ok(if dec.exact_cmp(&lo, &hi)?.is_lt() {
         hi
     } else {
@@ -209,6 +219,7 @@ fn split_net(
 }
 
 fn offset_polynomials(net: &[Grid; 4], dec: &mut Decider) -> Result<[Dense; 4], Refusal> {
+    dec.reserve_rational_copies(net.iter().flat_map(|grid| &grid.v))?;
     unit::from_rational_coefficients(net[0].deg, net.each_ref().map(|grid| grid.v.clone()), dec)
 }
 
@@ -234,10 +245,16 @@ fn scaled_weights(grid: &Grid, dec: &mut Decider) -> Result<Vec<Rational>, Refus
 }
 
 fn weight_product_min(a: &Grid, b: &Grid, dec: &mut Decider) -> Result<Rational, Refusal> {
-    if [a, b]
-        .iter()
-        .all(|grid| grid.v[1..].iter().all(|w| w == &grid.v[0]))
-    {
+    let mut constant = true;
+    for grid in [a, b] {
+        for value in &grid.v[1..] {
+            if !dec.exact_eq(value, &grid.v[0])? {
+                constant = false;
+                break;
+            }
+        }
+    }
+    if constant {
         return dec.exact_mul(&a.v[0], &b.v[0]);
     }
     let [m, n] = [a.deg[0] + b.deg[0], a.deg[1] + b.deg[1]];
@@ -309,15 +326,20 @@ fn cell_bound(
             .all(|p| p.c.iter().all(Rational::is_zero))
     {
         let signed = if n_box[axis][0].sign() == Sign::Positive {
-            distance.clone()
+            dec.exact_clone(distance)?
         } else {
-            -distance
+            dec.exact_sub(&Rational::zero(), distance)?
         };
-        let mut axial = w.clone();
-        for c in &mut axial.c {
-            *c = dec.exact_mul(c, &signed)?;
+        let mut axial = Dense::zero(w.deg);
+        for (target, c) in axial.c.iter_mut().zip(&w.c) {
+            *target = dec.exact_mul(c, &signed)?;
         }
-        if axial.sub(&a[axis], dec)?.c.iter().all(Rational::is_zero) {
+        if axial
+            .sub_offset(&a[axis], dec)?
+            .c
+            .iter()
+            .all(Rational::is_zero)
+        {
             // The exact axial displacement leaves only tangential error.
             // Its square also bounds the squared-length residual.
             let [i, j] = [(axis + 1) % 3, (axis + 2) % 3];
@@ -330,8 +352,8 @@ fn cell_bound(
             if dec.exact_cmp(&error, tolerance)?.is_gt() {
                 let weight = midpoint(&w, dec)?;
                 let limit = dec.exact_mul(tolerance, &weight)?;
-                let x = midpoint(&a[i], dec)?.abs();
-                let y = midpoint(&a[j], dec)?.abs();
+                let x = absolute(midpoint(&a[i], dec)?, dec)?;
+                let y = absolute(midpoint(&a[j], dec)?, dec)?;
                 if dec.exact_cmp(&x, &limit)?.is_gt() || dec.exact_cmp(&y, &limit)?.is_gt() {
                     // The exact centre already exceeds tolerance, so splitting cannot help.
                     varies = [false; 2];
@@ -347,7 +369,11 @@ fn cell_bound(
     // product above, at least one component's interval excludes zero.
     let mut n_min = Rational::zero();
     for [lo, hi] in n_box {
-        let lower = if lo.sign() == Sign::Positive { lo } else { -hi };
+        let lower = if lo.sign() == Sign::Positive {
+            lo
+        } else {
+            dec.exact_sub(&Rational::zero(), &hi)?
+        };
         if dec.exact_cmp(&n_min, &lower)?.is_lt() {
             n_min = lower;
         }
@@ -366,7 +392,7 @@ fn cell_bound(
     }
     let mut defect = product(&w, &w, dec)?;
     for p in &a {
-        defect = defect.sub(&product(p, p, dec)?, dec)?;
+        defect = defect.sub_offset(&product(p, p, dec)?, dec)?;
     }
     let defect = magnitude(range(&defect, dec)?, dec)?;
     let weight_squared = dec.exact_mul(w_min, w_min)?;
@@ -375,7 +401,12 @@ fn cell_bound(
     // |h - |d|| = |h² - d²| / (h + |d|) <= (e + t²) / |d|.
     let t_squared = dec.exact_mul(&t, &t)?;
     let axial = dec.exact_add(&e, &t_squared)?;
-    let axial = dec.exact_div(&axial, &distance.abs())?;
+    let magnitude = if distance.sign() == Sign::Negative {
+        dec.exact_sub(&Rational::zero(), distance)?
+    } else {
+        dec.exact_clone(distance)?
+    };
+    let axial = dec.exact_div(&axial, &magnitude)?;
     Ok(CellProof {
         error: Some(dec.exact_add(&t, &axial)?),
         varies: [true; 2],

@@ -495,6 +495,11 @@ impl BSplineSurface {
         source: &crate::spline_tools::RationalSplineSurface,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        fn budgeted_leaf(value: &Rational, dec: &mut Decider) -> Result<Real, Refusal> {
+            let value = dec.exact_clone(value)?;
+            dec.exact_real(value)
+        }
+
         let degrees = source.degrees();
         let knots = source.knots();
         let count = source.control_count();
@@ -517,13 +522,14 @@ impl BSplineSurface {
                 return Err(invalid("fitted spline carrier requires unit weights"));
             }
             let [x, y, z] = [
-                dec.exact_real(x.clone())?,
-                dec.exact_real(y.clone())?,
-                dec.exact_real(z.clone())?,
+                budgeted_leaf(x, dec)?,
+                budgeted_leaf(y, dec)?,
+                budgeted_leaf(z, dec)?,
             ];
             homogeneous.push([x.clone(), y.clone(), z.clone(), weight.clone()]);
             controls.push(Point3::new(x, y, z));
         }
+        dec.reserve_rational_copies(knots.into_iter().flatten())?;
         Self::from_net_with(
             Net {
                 degrees,
@@ -536,6 +542,8 @@ impl BSplineSurface {
             one,
             true,
             |net, axis| {
+                let knots = &net.knots[axis];
+                dec.reserve_rational_copies(&knots[1..knots.len() - 1])?;
                 net.derivative_with(axis, |a, b| {
                     let width = dec.exact_sub(a, b)?;
                     if width.is_zero() {

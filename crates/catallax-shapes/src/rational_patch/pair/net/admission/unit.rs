@@ -73,6 +73,9 @@ fn convert(
                     }
                 };
                 work.clear();
+                if certified {
+                    dec.reserve_rational_copies((0..=degree).map(|k| &polynomial.c[index(k)]))?;
+                }
                 work.extend((0..=degree).map(|k| polynomial.c[index(k)].clone()));
                 let mut factor = Rational::one();
                 // Power coefficient k is C(degree,k) times forward difference k.
@@ -92,7 +95,7 @@ fn convert(
                     for value in &work[1..active] {
                         let equal = if certified {
                             dec.charge_work(1)?;
-                            &work[0] == value
+                            dec.exact_eq(&work[0], value)?
                         } else {
                             <Rational as Value>::same(&work[0], value, dec)?
                         };

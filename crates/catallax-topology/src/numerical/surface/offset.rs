@@ -573,8 +573,8 @@ impl SplineSurfaceBody {
                                 }
                             }
                             Some(_) => {
-                                splits[0][i] = refine[0];
-                                splits[1][j] = refine[1];
+                                splits[0][i] |= refine[0];
+                                splits[1][j] |= refine[1];
                             }
                             None => {
                                 splits[0][i] = true;
@@ -640,6 +640,33 @@ mod tests {
                 )
             });
             assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+        }
+    }
+
+    #[test]
+    fn classifier_reservation_prices_degree_after_the_term_scan() {
+        let weight = MPoly::constant(2, Rational::one());
+        for exponent in [vec![257, 0], vec![0, 257]] {
+            let polynomial = MPoly::from_terms(
+                2,
+                vec![(vec![0; 2], Rational::one()), (exponent, Rational::one())],
+            );
+            for planar in [false, true] {
+                let reserve = |limit| {
+                    with_operation_budget(limit, || {
+                        reserve_classifier_span(
+                            [&polynomial, &weight].into_iter(),
+                            &weight,
+                            planar,
+                            &mut Decider::default(),
+                        )
+                    })
+                };
+                let (result, work) = reserve(16_384);
+                assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+                assert_eq!(work.used, 5);
+                reserve(100_000_000).0.unwrap();
+            }
         }
     }
 

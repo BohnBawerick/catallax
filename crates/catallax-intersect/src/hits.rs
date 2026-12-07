@@ -980,7 +980,12 @@ fn outer_sheet(
         minor: sheet.minor.clone(),
         ref_dir: sheet.ref_dir.clone(),
     }));
-    let answer = intersect_with(geom, c, carrier, construction, dec)?;
+    let contact_surface = if matches!(geom.curve(c), Curve::Ray(_)) {
+        s
+    } else {
+        carrier
+    };
+    let answer = intersect_with(geom, c, carrier, contact_surface, construction, dec)?;
     let hits = match answer.value {
         CurveSurface::Disjoint => return Ok(answer),
         CurveSurface::Contained => {
@@ -1057,6 +1062,28 @@ fn ray_endpoint(
     Ok(sign(&position.minus(&line.origin).dot(&line.dir), dec)? == Sign::Zero)
 }
 
+fn ray_hit_is_tangent(
+    geom: &GeomStore,
+    c: CurveId,
+    s: SurfaceId,
+    position: &Point3,
+    at_apex: bool,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    if !matches!(geom.curve(c), Curve::Ray(_)) {
+        return Ok(false);
+    }
+    if geom
+        .facts()
+        .holds(FactKind::Tangent, GeomKey::Curve(c), GeomKey::Surface(s))
+        && known_tangent(geom, c, s, position)
+    {
+        dec.note_fact_decision();
+        return Ok(true);
+    }
+    Ok(at_apex || ray_endpoint(geom, c, position, dec)?)
+}
+
 fn record_tangent(geom: &mut GeomStore, c: CurveId, s: SurfaceId, point: catallax_shapes::PointId) {
     geom.record_fact(Fact {
         kind: FactKind::Tangent,
@@ -1065,6 +1092,26 @@ fn record_tangent(geom: &mut GeomStore, c: CurveId, s: SurfaceId, point: catalla
         at: Some(GeomKey::Point(point)),
         origin: FactOrigin::Construction("intersect.curve-surface"),
     });
+}
+
+fn publish_finite_hit(
+    geom: &mut GeomStore,
+    c: CurveId,
+    s: SurfaceId,
+    position: Point3,
+    tangent: bool,
+) -> CurveHit {
+    let point = geom.add_point(PointDef::Meet(Meet {
+        of: MeetOf::CurveSurface(c, s),
+        position: Position::Closed(position),
+    }));
+    let contact = if tangent {
+        record_tangent(geom, c, s, point);
+        Contact::Tangent
+    } else {
+        Contact::Crossing
+    };
+    CurveHit { point, contact }
 }
 
 // A finite support's proved crossings with a curve's whole supporting line. The
@@ -1082,8 +1129,8 @@ fn finite_hits(
     let mut candidates = vec![];
     for position in positions {
         if keep_branch(geom, c, s, &position, plan, dec)? {
-            let endpoint = ray_endpoint(geom, c, &position, dec)?;
-            candidates.push((position, endpoint));
+            let tangent = ray_hit_is_tangent(geom, c, s, &position, false, dec)?;
+            candidates.push((position, tangent));
         }
     }
     if candidates.is_empty() {
@@ -1091,19 +1138,7 @@ fn finite_hits(
     }
     let hits = candidates
         .into_iter()
-        .map(|(position, endpoint)| {
-            let point = geom.add_point(PointDef::Meet(Meet {
-                of: MeetOf::CurveSurface(c, s),
-                position: Position::Closed(position),
-            }));
-            let contact = if endpoint {
-                record_tangent(geom, c, s, point);
-                Contact::Tangent
-            } else {
-                Contact::Crossing
-            };
-            CurveHit { point, contact }
-        })
+        .map(|(position, tangent)| publish_finite_hit(geom, c, s, position, tangent))
         .collect();
     Ok(Answer::exact(CurveSurface::Meets(hits)))
 }
@@ -1118,6 +1153,7 @@ pub(super) fn intersect(
     intersect_with(
         geom,
         c,
+        s,
         s,
         if framed {
             PointConstruction::Framed
@@ -1134,7 +1170,7 @@ pub(super) fn with_line_parameter(
     s: SurfaceId,
     dec: &mut Decider,
 ) -> Answered<CurveSurface> {
-    intersect_with(geom, c, s, PointConstruction::LineParameter, dec)
+    intersect_with(geom, c, s, s, PointConstruction::LineParameter, dec)
 }
 
 pub(super) fn plane_points(
@@ -1167,7 +1203,7 @@ pub(super) fn plane_points(
         Curve::Line(_) | Curve::Ray(_) => PointConstruction::LineParameter,
         _ => PointConstruction::Framed,
     };
-    let hits = intersect_with(geom, curve, surface, construction, dec)?;
+    let hits = intersect_with(geom, curve, surface, surface, construction, dec)?;
     let points = match hits.value {
         CurveSurface::Disjoint => Some(Vec::new()),
         CurveSurface::Contained => None,
@@ -1208,15 +1244,9 @@ fn contained_carrier(
                     (false, Sign::Negative) => return Ok(Answer::exact(CurveSurface::Disjoint)),
                     (false, Sign::Zero) => {
                         let position = apex.clone();
-                        let point = geom.add_point(PointDef::Meet(Meet {
-                            of: MeetOf::CurveSurface(c, s),
-                            position: Position::Closed(position),
-                        }));
-                        record_tangent(geom, c, s, point);
-                        return Ok(Answer::exact(CurveSurface::Meets(vec![CurveHit {
-                            point,
-                            contact: Contact::Tangent,
-                        }])));
+                        let tangent = ray_hit_is_tangent(geom, c, s, &position, true, dec)?;
+                        let hit = publish_finite_hit(geom, c, s, position, tangent);
+                        return Ok(Answer::exact(CurveSurface::Meets(vec![hit])));
                     }
                     _ => {}
                 }
@@ -1239,6 +1269,7 @@ fn intersect_with(
     geom: &mut GeomStore,
     c: CurveId,
     s: SurfaceId,
+    contact_surface: SurfaceId,
     construction: PointConstruction,
     dec: &mut Decider,
 ) -> Answered<CurveSurface> {
@@ -1398,11 +1429,13 @@ fn intersect_with(
     } else {
         query::charts(geom, c, dec).map_err(Refusal::from)?
     };
-    let recorded_contact =
-        geom.facts()
-            .holds(FactKind::Tangent, GeomKey::Curve(c), GeomKey::Surface(s));
+    let recorded_contact = geom.facts().holds(
+        FactKind::Tangent,
+        GeomKey::Curve(c),
+        GeomKey::Surface(contact_surface),
+    );
     for candidate in &mut candidates {
-        if recorded_contact && known_tangent(geom, c, s, &candidate.position) {
+        if recorded_contact && known_tangent(geom, c, contact_surface, &candidate.position) {
             dec.note_fact_decision();
             candidate.contact = Contact::Tangent;
             candidate.proven_tangent = true;

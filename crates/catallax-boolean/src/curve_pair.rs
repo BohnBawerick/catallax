@@ -3,8 +3,8 @@
 //! shared certified operations and every candidate is checked before incidence.
 
 use catallax_intersect::{
-    Component, CurveSurface, SurfacePair, intersect_curve_surface, intersect_surfaces, on_curve,
-    same_curve,
+    Component, CurveForm, CurveSurface, SurfacePair, curve_form, intersect_curve_surface,
+    intersect_surfaces, on_curve, same_curve,
 };
 use catallax_numbers::{
     Decider, Fact, FactKind, FactOrigin, MPoly, Outcome, Real, RealPoly, Refusal, Sign,
@@ -205,6 +205,73 @@ pub(crate) fn finite_line_cover(
     patch::finite_line_cover(model, a, b, dec)
 }
 
+fn collinear_ray_meetings(
+    model: &mut Model,
+    a: CurveId,
+    b: CurveId,
+    dec: &mut Decider,
+) -> Result<Option<Meetings>, Refusal> {
+    let (ray, other_id) = match (model.geom().curve(a), model.geom().curve(b)) {
+        (Curve::Ray(ray), _) => (ray.carrier(), b),
+        (_, Curve::Ray(ray)) => (ray.carrier(), a),
+        _ => return Ok(None),
+    };
+    let code = "boolean.imprint-ambiguous";
+    let (other, half_line) = match model.geom().curve(other_id) {
+        Curve::Line(line) => (line.clone(), false),
+        Curve::Ray(ray) => (ray.carrier().clone(), true),
+        Curve::Intersection(branch) => {
+            let Some(cone) = branch.surfaces.iter().find_map(|&surface| {
+                if let catallax_shapes::Surface::Cone(cone) = model.geom().surface(surface) {
+                    Some(cone)
+                } else {
+                    None
+                }
+            }) else {
+                return Ok(None);
+            };
+            let CurveForm::Line { mut dir, .. } = curve_form(model.geom(), other_id, dec)? else {
+                return Ok(None);
+            };
+            if sign(&dir.dot(&cone.axis), dec, code)? == Sign::Negative {
+                dir = dir.scaled(&(-Real::one()));
+            }
+            (
+                Line {
+                    origin: cone.apex.clone(),
+                    dir,
+                },
+                true,
+            )
+        }
+        _ => return Ok(None),
+    };
+    let offset = other.origin.minus(&ray.origin);
+    if sign(&ray.dir.cross(&other.dir).norm_squared(), dec, code)? != Sign::Zero
+        || sign(&offset.cross(&ray.dir).norm_squared(), dec, code)? != Sign::Zero
+    {
+        return Ok(None);
+    }
+    if half_line && sign(&ray.dir.dot(&other.dir), dec, code)? == Sign::Negative {
+        match sign(&offset.dot(&ray.dir), dec, code)? {
+            Sign::Negative => return Ok(Some(Meetings::Points(vec![]))),
+            Sign::Zero => {
+                let position = ray.origin.clone();
+                let point = model.geom_mut().add_point(PointDef::Meet(Meet {
+                    of: MeetOf::Curves(a, b),
+                    position: Position::Closed(position),
+                }));
+                return Ok(Some(Meetings::Points(vec![point])));
+            }
+            Sign::Positive => {}
+        }
+    }
+    Err(refusal(
+        code,
+        "collinear ray domains overlap in more than one point",
+    ))
+}
+
 pub(crate) fn meetings(
     model: &mut Model,
     a: CurveId,
@@ -235,6 +302,9 @@ pub(crate) fn meetings(
         "boolean.imprint-ambiguous",
     )? {
         return Ok(Meetings::Coincident);
+    }
+    if let Some(answer) = collinear_ray_meetings(model, a, b, dec)? {
+        return Ok(answer);
     }
     if let Some(answer) = patch::native_line_meetings(model, a, b, dec)? {
         return Ok(answer);
@@ -370,36 +440,6 @@ pub(crate) fn meetings(
                     result.push(point);
                 }
             }
-        } else if let Some(other) = line_carrier(model.geom().curve(b))
-            && (matches!(model.geom().curve(a), Curve::Ray(_))
-                || matches!(model.geom().curve(b), Curve::Ray(_)))
-        {
-            if matches!(
-                (model.geom().curve(a), model.geom().curve(b)),
-                (Curve::Ray(_), Curve::Ray(_))
-            ) && sign(&line.dir.dot(&other.dir), dec, "boolean.imprint-ambiguous")?
-                == Sign::Negative
-            {
-                match sign(
-                    &other.origin.minus(&line.origin).dot(&line.dir),
-                    dec,
-                    "boolean.imprint-ambiguous",
-                )? {
-                    Sign::Negative => return Ok(Meetings::Points(result)),
-                    Sign::Zero => {
-                        result.push(model.geom_mut().add_point(PointDef::Meet(Meet {
-                            of: MeetOf::Curves(a, b),
-                            position: Position::Closed(line.origin),
-                        })));
-                        return Ok(Meetings::Points(result));
-                    }
-                    Sign::Positive => {}
-                }
-            }
-            return Err(refusal(
-                "boolean.imprint-ambiguous",
-                "collinear ray domains overlap in more than one point",
-            ));
         }
         return Ok(Meetings::Points(result));
     }
@@ -622,6 +662,64 @@ mod tests {
                 (model.geom().point_count(), model.geom().facts().len()),
                 before
             );
+        }
+    }
+
+    #[test]
+    fn native_ray_uses_the_cone_apex_of_a_witness_generator() {
+        let mut model = Model::new();
+        let mut dec = Decider::default();
+        let apex = RPoint3::new(r(-3), r(0), r(-4)).to_real();
+        let cone = model
+            .geom_mut()
+            .add_surface(Surface::Cone(catallax_shapes::Cone {
+                apex: apex.clone(),
+                axis: RVector3::new(r(0), r(0), r(1)).into(),
+                slope: (r(3) / r(4)).into(),
+                ref_dir: RVector3::new(r(1), r(0), r(0)).into(),
+            }));
+        let plane = model.geom_mut().add_surface(Surface::Plane(Plane {
+            origin: Point3::origin(),
+            normal: RVector3::new(r(0), r(1), r(0)).into(),
+            ref_dir: RVector3::new(r(1), r(0), r(0)).into(),
+        }));
+        let witness = model.geom_mut().add_point(PointDef::Meet(Meet {
+            of: MeetOf::Surfaces(vec![plane, cone]),
+            position: Position::Closed(RPoint3::new(r(3), r(0), r(4)).into()),
+        }));
+        let generator = model
+            .geom_mut()
+            .add_curve(Curve::Intersection(IntersectionCurve {
+                surfaces: [plane, cone],
+                witness,
+            }));
+        for (origin, direction, singleton) in [
+            (Point3::origin(), 1, false),
+            (Point3::origin(), -1, false),
+            (apex.clone(), -1, true),
+        ] {
+            let ray = model.geom_mut().add_curve(Curve::Ray(
+                catallax_shapes::Ray::new(
+                    origin,
+                    RVector3::new(r(3 * direction), r(0), r(4 * direction)).into(),
+                    &mut dec,
+                )
+                .unwrap(),
+            ));
+            for (a, b) in [(ray, generator), (generator, ray)] {
+                if singleton {
+                    let hits = points(&mut model, a, b);
+                    assert_eq!(hits.len(), 1);
+                    assert_eq!(hits[0].as_rational(), apex.as_rational());
+                } else {
+                    let before = model.geom().point_count();
+                    let Err(error) = meetings(&mut model, a, b, &mut dec) else {
+                        panic!("expected refusal for an overlap interval");
+                    };
+                    assert_eq!(error.code, "boolean.imprint-ambiguous");
+                    assert_eq!(model.geom().point_count(), before);
+                }
+            }
         }
     }
 

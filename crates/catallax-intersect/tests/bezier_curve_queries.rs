@@ -396,6 +396,69 @@ fn finite_ray_keeps_only_forward_hits_and_admits_a_tangent_apex() {
 }
 
 #[test]
+fn bezier_generator_hits_follow_the_finite_forward_interval() {
+    let mut dec = Decider::default();
+    let mut geom = GeomStore::new();
+    let wall = wall(&mut geom, &mut dec);
+    for (direction, endpoint, beyond) in [(1, 2, 3), (-1, 0, -1)] {
+        let [touch, miss, overlap] = [endpoint, beyond, 1].map(|height| {
+            geom.add_curve(Curve::Ray(
+                catallax_shapes::Ray::new(
+                    p(2, 3, height).into(),
+                    v(0, 0, direction).into(),
+                    &mut dec,
+                )
+                .unwrap(),
+            ))
+        });
+        let line = geom.add_curve(Curve::Line(
+            Line::new(
+                p(2, 3, endpoint).into(),
+                v(0, 0, direction).into(),
+                &mut dec,
+            )
+            .unwrap(),
+        ));
+        for query in [
+            intersect_curve_surface,
+            intersect_curve_surface_framed,
+            intersect_curve_surface_with_line_parameter,
+        ] {
+            assert_eq!(
+                query(&mut geom, miss, wall, &mut dec).unwrap().value,
+                CurveSurface::Disjoint
+            );
+            for curve in [line, overlap] {
+                assert_eq!(
+                    query(&mut geom, curve, wall, &mut dec).unwrap_err().code,
+                    "intersect.parametric-surface"
+                );
+            }
+            for cached in [false, true] {
+                let mut contact_decider = Decider::default();
+                let CurveSurface::Meets(hits) = query(&mut geom, touch, wall, &mut contact_decider)
+                    .unwrap()
+                    .value
+                else {
+                    panic!("expected the shared endpoint of the ray and generator");
+                };
+                let [hit] = hits.as_slice() else {
+                    panic!("expected exactly one endpoint");
+                };
+                assert_eq!(
+                    geom.position(hit.point).as_rational(),
+                    Some(p(2, 3, endpoint))
+                );
+                assert_eq!(hit.contact, Contact::Tangent);
+                if cached {
+                    assert_eq!(contact_decider.stats().coincident_fact, 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn section_normal_acceleration_matches_independent_arch_curvatures() {
     use catallax_numbers::{Rational, Real};
     for reverse in [false, true] {

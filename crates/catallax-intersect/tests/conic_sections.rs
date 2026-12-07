@@ -781,6 +781,13 @@ fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
         };
         point_eq(&g.position(at.point), &Point3::origin());
         assert_eq!(at.contact, Contact::Tangent);
+        let mut repeat = Decider::default();
+        let CurveSurface::Meets(hits) = exact(hit(&mut g, *ray, apex_only, &mut repeat)) else {
+            panic!("expected the repeated apex hit");
+        };
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].contact, Contact::Tangent);
+        assert_eq!(repeat.stats().coincident_fact, 1);
         for (curve, surface) in [(*ray, partial), (line, target)] {
             assert_eq!(
                 hit(&mut g, curve, surface, &mut dec).unwrap_err().code,

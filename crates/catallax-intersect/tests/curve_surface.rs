@@ -603,6 +603,14 @@ fn outer_spindle_sheet_ray_publishes_only_sheet_hits() {
                 && fact.at == Some(point)
                 && ((fact.a, fact.b) == (ray, surface) || (fact.a, fact.b) == (surface, ray))
         }));
+        let mut repeat = Decider::default();
+        let CurveSurface::Meets(hits) = exact(query(&mut geom, radial, sheet, &mut repeat)) else {
+            panic!("expected the repeated apex hit");
+        };
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].contact, Contact::Tangent);
+        assert_eq!(repeat.stats().coincident_fact, 1);
+        assert_eq!(geom.surface_count(), before.0);
     }
 }
 

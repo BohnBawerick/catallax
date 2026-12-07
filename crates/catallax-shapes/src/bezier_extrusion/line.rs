@@ -43,13 +43,24 @@ impl BezierExtrusion {
         if exact_sign(&shadow.norm_squared(), dec)? == Sign::Zero {
             let height = &origin.minus(&self.controls()[0]).dot(axis) / &axis_sq;
             let projected = origin.plus(&axis.scaled(&(-height)));
-            return if curve.unique_parameter_of(&projected, dec)?.is_some() {
-                Err(unresolved(
-                    "the line contains a generator of the finite Bezier patch",
-                ))
-            } else {
-                Ok(Vec::new())
-            };
+            if curve.unique_parameter_of(&projected, dec)?.is_none() {
+                return Ok(Vec::new());
+            }
+            if forward_only {
+                let reach = if exact_sign(&direction.dot(axis), dec)? == Sign::Positive {
+                    &Real::one() - &height
+                } else {
+                    height
+                };
+                match exact_sign(&reach, dec)? {
+                    Sign::Negative => return Ok(Vec::new()),
+                    Sign::Zero => return Ok(vec![origin.clone()]),
+                    Sign::Positive => {}
+                }
+            }
+            return Err(unresolved(
+                "the line contains a generator of the finite Bezier patch",
+            ));
         }
         let along = direction.minus(&axis.scaled(&(&direction.dot(axis) / &axis_sq)));
         let along_sq = along.norm_squared();

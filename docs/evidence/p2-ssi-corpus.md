@@ -5,14 +5,10 @@ the public SSI corpus: 119 surface pairs with exact truth and their own scorer
 (<https://github.com/jyviko/ssi-corpus>, MIT OR Apache-2.0, commit
 `b04c8a6093a8`). Each pair ran as given and in moved, turned and scaled copies.
 
-Run on 7 Dec 2026 at commit `5b7416cc50e8`, which is main `7a86b7cca` plus
+Run on 7 Dec 2026 at commit `f3d2b116935b`, which is main `7a86b7cca` plus
 the runner in `crates/catallax-intersect/examples/ssi_case` and
-`tools/ssi-corpus`. No kernel source differs from main. A later commit skips
-the unmetered admission precheck for smooth open splines such as those in
-`c9n_deg6_circle`. The runner now checks exact spline joins before chart
-admission for both mixed and spline-only pairs. It also preserves a kernel
-answer when drawing fails. The tables below predate those changes and still
-count `c6n_cyl_vs_nurbscyl` as a kernel refusal.
+`tools/ssi-corpus`. No kernel source differs from main. Later commits on this
+branch change only these evidence files.
 The full per-pair data, with work and time for every pose the runner measured, is in
 [p2-ssi-corpus.json](p2-ssi-corpus.json).
 
@@ -32,10 +28,10 @@ allowance of 100,000,000 units per pair and pose.
 
 | Pose | Answered | Refused | Wrong | Crashed | Runner error |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| as given | 63 | 33 | 0 | 0 | 23 |
-| moved | 62 | 34 | 0 | 0 | 23 |
-| turned | 61 | 35 | 0 | 0 | 23 |
-| scaled | 63 | 33 | 0 | 0 | 23 |
+| as given | 63 | 32 | 0 | 0 | 24 |
+| moved | 62 | 33 | 0 | 0 | 24 |
+| turned | 61 | 34 | 0 | 0 | 24 |
+| scaled | 63 | 32 | 0 | 0 | 24 |
 
 No pair is wrong in any pose. Every pair counted as answered passed the
 corpus's coverage, topology and accuracy checks, and every refusal names its
@@ -50,13 +46,13 @@ per-pair table and in [p2-ssi-corpus.json](p2-ssi-corpus.json), and are kept
 apart from the 115 exact-input pairs.
 
 A runner error is a pair the runner could not hand to Catallax faithfully, or
-could not draw. It says nothing about the kernel. As given, all 23 are input
+could not draw. It says nothing about the kernel. As given, all 24 are input
 limitations:
 
 | Runner code and detail | Pairs |
 | --- | ---: |
 | `runner.input`: a spline direction the case declares closed has unequal exact end rows | 20 |
-| `runner.input`: the spline patch is not one connected G1 face, decided once from the case's unmoved control net for every pose | 2 |
+| `runner.input`: a join of the written spline control net is not exactly G1, checked once on the unmoved net before any chart admission | 3 |
 | `runner.input`: the written decimals separate the surfaces by about 5.9e-17 | 1 |
 
 The closed-direction rows are NURBS cylinders, spheres, tori and the fitted
@@ -67,6 +63,10 @@ threshold, so it does not treat these as closed. A clamped direction whose
 exact end corners differ is open by the same reading of the case, so
 `y23_appendix_ex2` reaches Catallax. It refuses on the work allowance in every
 pose.
+
+`c6n_cyl_vs_nurbscyl` pairs a cylinder with a NURBS cylinder that has a double
+knot at u = 0.5. Its written control points miss G1 at that join by about
+1e-16, so the runner reports it as an input limitation in every pose.
 
 `y23_t6_ex4_tangential_point` states a tangential point. Its written decimals
 do not touch: at 80 significant digits the closest-point system between the
@@ -92,7 +92,7 @@ intersection. It does not split their other pairs into wrong and refused.
 | 3 isolated point | 7 | 4 | 3 | 0 |
 | 4 singular | 6 | 3 | 2 | 1 |
 | 5 boundary | 8 | 6 | 2 | 0 |
-| 6 coincident | 7 | 4 | 3 | 0 |
+| 6 coincident | 7 | 4 | 2 | 1 |
 | 7 near-degenerate | 24 | 20 | 4 | 0 |
 | 8 periodic/seam/pole | 12 | 8 | 0 | 4 |
 | 9 high degree/rational | 6 | 2 | 3 | 1 |
@@ -112,7 +112,6 @@ none of them that the runner can hand over.
 | `intersect.traced-pair-required` | 2 | The analytic pair needs a traced proof, and the traced path refused too. |
 | `intersect.spline-pair-tangent` | 2 | Two spline patches meet at a nonregular contact the pair solver cannot certify. |
 | `shapes.rational-atlas-unproven` | 2 | Catallax could not prove the spline patch as a rational atlas. |
-| `shapes.rational-patch-unproven` | 1 | Catallax could not prove the spline patch as one rational patch. |
 
 ## Pairs whose outcome depends on the pose
 
@@ -137,7 +136,6 @@ pose costs more than 10% over the as-given work. Turned copies dominate.
 - c4_viviani_figure8 (moved, turned, scaled)
 - c4n_cusp (turned)
 - c4n_saddle_tangent_plane (turned)
-- c6n_cyl_vs_nurbscyl (moved, turned)
 - c6n_plane_vs_nurbsplane (turned)
 - c6n_sphere_vs_nurbssphere (moved)
 - c7_angle_planes_1e-3 (turned)
@@ -207,7 +205,7 @@ fails input checks before the intersection starts has no work or time.
 | c6_planes_identical | 6 coincident | answered | answered | answered | answered | 0 |
 | c6_planes_overlap | 6 coincident | answered | answered | answered | answered | 0 |
 | c6_spheres_overlap | 6 coincident | answered | answered | answered | answered | 0 |
-| c6n_cyl_vs_nurbscyl | 6 coincident | refused: shapes.rational-patch-unproven | refused: shapes.rational-patch-unproven | refused: shapes.rational-patch-unproven | refused: shapes.rational-patch-unproven | 135,074 |
+| c6n_cyl_vs_nurbscyl | 6 coincident | runner error: runner.input: the spline patch has a join that is not G1 | runner error: runner.input: the spline patch has a join that is not G1 | runner error: runner.input: the spline patch has a join that is not G1 | runner error: runner.input: the spline patch has a join that is not G1 |  |
 | c6n_plane_vs_nurbsplane | 6 coincident | refused: intersect.rational-patch-section | refused: intersect.rational-patch-section | refused: intersect.rational-patch-section | refused: intersect.rational-patch-section | 1,486 |
 | c6n_sphere_vs_nurbssphere | 6 coincident | refused: intersect.rational-patch-section | refused: intersect.rational-patch-section | refused: intersect.rational-patch-section | refused: intersect.rational-patch-section | 135,385 |
 | c7_angle_planes_1e-3 | 7 near-degenerate | answered | answered | answered | answered | 1,681 |
@@ -272,8 +270,8 @@ fails input checks before the intersection starts has no work or time.
 | y23_t3_ex4_torus_ellipsoid | Y23 published parameters | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows |  |
 | y23_t3_ex5_torus_ellipsoid | Y23 published parameters | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows |  |
 | y23_t6_ex1_tangent_line | Y23 reconstruction | refused: work-limit | refused: work-limit | refused: work-limit | refused: work-limit | 99,999,986 |
-| y23_t6_ex2_tangential_arc | Y23 reconstruction | runner error: runner.input: the spline patch is not one connected G1 face | runner error: runner.input: the spline patch is not one connected G1 face | runner error: runner.input: the spline patch is not one connected G1 face | runner error: runner.input: the spline patch is not one connected G1 face |  |
-| y23_t6_ex3_two_crossing_curves | Y23 reconstruction | runner error: runner.input: the spline patch is not one connected G1 face | runner error: runner.input: the spline patch is not one connected G1 face | runner error: runner.input: the spline patch is not one connected G1 face | runner error: runner.input: the spline patch is not one connected G1 face |  |
+| y23_t6_ex2_tangential_arc | Y23 reconstruction | runner error: runner.input: the spline patch has a join that is not G1 | runner error: runner.input: the spline patch has a join that is not G1 | runner error: runner.input: the spline patch has a join that is not G1 | runner error: runner.input: the spline patch has a join that is not G1 |  |
+| y23_t6_ex3_two_crossing_curves | Y23 reconstruction | runner error: runner.input: the spline patch has a join that is not G1 | runner error: runner.input: the spline patch has a join that is not G1 | runner error: runner.input: the spline patch has a join that is not G1 | runner error: runner.input: the spline patch has a join that is not G1 |  |
 | y23_t6_ex4_tangential_point | Y23 reconstruction | runner error: runner.input: the written decimals separate the surfaces by about 5.9e-17 | runner error: runner.input: the written decimals separate the surfaces by about 5.9e-17 | runner error: runner.input: the written decimals separate the surfaces by about 5.9e-17 | runner error: runner.input: the written decimals separate the surfaces by about 5.9e-17 | 20,144,578 |
 | y23_t6_ex5_four_boundary_curves | Y23 reconstruction | refused: intersect.spline-pair-tangent | refused: intersect.spline-pair-tangent | refused: intersect.spline-pair-tangent | refused: intersect.spline-pair-tangent | 775,444 |
 | y23_t6_ex6_four_boundary_curves | Y23 reconstruction | refused: shapes.rational-atlas-unproven | refused: shapes.rational-atlas-unproven | refused: shapes.rational-atlas-unproven | refused: shapes.rational-atlas-unproven | 4,712,386 |

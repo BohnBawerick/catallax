@@ -317,7 +317,7 @@ fn build(
     } = modes;
     if let Some(context) = numerical.as_deref_mut() {
         // A hole in a body with tolerant entities has a construction
-        // of its own. Nothing else that reads one does yet.
+        // of its own.
         if let Operation::Hole {
             target,
             at,
@@ -339,6 +339,19 @@ fn build(
                 recipe,
                 dec,
             )?;
+            return Ok(Value::Numerical);
+        }
+        // So does a subtraction or a union of an exact tool with one: a
+        // cut, a boss, and a pattern of a cut, which is a patterned tool
+        // subtracted once (RECIPE.md section 4.13).
+        if let Operation::Boolean { kind, target, tool } = &step.op
+            && context.has(target)
+            && !context.has(tool)
+            && matches!(kind, BooleanKind::Subtract | BooleanKind::Union)
+        {
+            let tool = &bodies[tool];
+            require_material(model, &[tool.body])?;
+            context.boolean(model, target, tool.body, *kind, &step.id, recipe, dec)?;
             return Ok(Value::Numerical);
         }
         context.exact_inputs(step)?;

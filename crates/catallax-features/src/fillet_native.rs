@@ -109,14 +109,14 @@ fn exact_point(point: V) -> Result<Point3, Refusal> {
         Real::from_rational(rational(point[2])?),
     ))
 }
-fn exact_vector(vector: V) -> Result<[Rational; 3], Refusal> {
+pub(crate) fn exact_vector(vector: V) -> Result<[Rational; 3], Refusal> {
     Ok([
         rational(tidy(vector[0]))?,
         rational(tidy(vector[1]))?,
         rational(tidy(vector[2]))?,
     ])
 }
-fn real_vector(vector: [Rational; 3]) -> Vector3 {
+pub(crate) fn real_vector(vector: [Rational; 3]) -> Vector3 {
     let [x, y, z] = vector;
     Vector3::new(
         Real::from_rational(x),
@@ -126,7 +126,7 @@ fn real_vector(vector: [Rational; 3]) -> Vector3 {
 }
 /// `reference` less its part along `axis`, exactly: a seam direction has to
 /// be perpendicular to its axis, and rounded binary64 directions are not.
-fn perpendicular(axis: &[Rational; 3], reference: V) -> Result<Vector3, Refusal> {
+pub(crate) fn perpendicular(axis: &[Rational; 3], reference: V) -> Result<Vector3, Refusal> {
     let reference = exact_vector(reference)?;
     let along = (0..3).fold(q(0), |sum, i| sum + &reference[i] * &axis[i]);
     let length = (0..3).fold(q(0), |sum, i| sum + &axis[i] * &axis[i]);
@@ -744,7 +744,7 @@ fn root_near(f: impl Fn(f64) -> Option<f64>, guess: f64, step: f64) -> Option<f6
 }
 
 /// Position, first and second derivative of a junction curve at its knots.
-type Samples = (Vec<V>, Vec<V>, Vec<V>);
+pub(crate) type Samples = (Vec<V>, Vec<V>, Vec<V>);
 
 /// Samples a curve over 0..1, given with its derivative, for a C2 quintic.
 /// Spans are halved until the quintic is within [`FIT`] of the curve at the
@@ -879,7 +879,10 @@ fn by_length(f: impl Fn(f64) -> Option<(V, V)>) -> Option<impl Fn(f64) -> Option
 
 /// The C2 quintic through the samples over uniform spans of 0..1, its ends
 /// exactly the first and last point.
-fn quintic((points, slopes, bends): &Samples, dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
+pub(crate) fn quintic(
+    (points, slopes, bends): &Samples,
+    dec: &mut Decider,
+) -> Result<BSplineCurve, Refusal> {
     let spans = points.len() - 1;
     let width = 1.0 / spans as f64;
     let (fifth, twentieth) = (width / 5.0, width * width / 20.0);

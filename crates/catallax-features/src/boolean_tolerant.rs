@@ -1,0 +1,1058 @@
+//! A Boolean of a body with tolerant entities against an exact tool.
+//!
+//! Checkpoint 2 decisions, section 4.5: "Tolerant entities never reach the
+//! exact intersector" and "Any decision with a tolerant participant is
+//! 'distance against the sum of tolerances'". The exact Boolean refuses a
+//! body with a tolerant edge, so a cut, a boss or a pattern of a cut after a
+//! fillet the rolling ball built has this construction of its own. A pattern
+//! of a cut is a patterned tool subtracted once (RECIPE.md section 4.13),
+//! so the tool may be several lumps.
+//!
+//! # The rule
+//!
+//! 1. Nothing fitted is fitted again. A face that is kept keeps its
+//!    surface. An edge that is kept keeps its curve, and an edge the tool
+//!    cuts becomes pieces of the same curve over parts of its range. Each
+//!    keeps the u/v curve the source retained for it on each face.
+//! 2. What is new is solved on the definitions. A new vertex on an old edge
+//!    is the point that edge's two faces and the tool's face share, next to
+//!    where the edge's own curve goes through the tool face's surface. A
+//!    new edge is the curve an old face's surface and a tool face's surface
+//!    share: a line or a circle where it is one, and otherwise a curve
+//!    walked on the two surfaces themselves and fitted once. A rolling
+//!    ball's face between planes and cylinders is a cylinder or a torus, so
+//!    its surface is its definition.
+//! 3. Every decision keeps a margin of the tolerances of what it compares
+//!    and of rule T1's floor. An edge that comes within the margin of a face
+//!    of the other body without going through it, that goes through within
+//!    the margin of that face's boundary, or that goes through at too flat
+//!    an angle to place the crossing, refuses by name.
+//! 4. No tolerance is carried over. The result is embedded and admitted as
+//!    a continuation of the source body, so every edge use and every vertex
+//!    is measured again against the surfaces as they are, under the source
+//!    body's cap (rules T4 and T7). A new vertex on a tolerant edge takes
+//!    the tolerance that its measured distance to the ends of the edges
+//!    meeting there gives it.
+//! 5. A kept face keeps its key, and so its origins. Where the tool cuts a
+//!    face into several parts, the first keeps the key and the others are
+//!    named by the key, the step and a number. A face of the tool is named
+//!    by the step and its own key and brings the tool's origins.
+//!
+//! # How it is built
+//!
+//! OpenCASCADE's Boolean reaches its decisions as interferences of vertex,
+//! edge and face pairs, each a distance against a sum of tolerances
+//! (`BOPAlgo_PaveFiller`), builds section edges on the faces' surfaces
+//! (`IntTools_FaceFace`) and splits the faces with them
+//! (`BOPAlgo_BuilderFace`). This follows that outline. It differs in what it
+//! refuses: OpenCASCADE absorbs a near miss into a larger tolerance, and
+//! here a near miss refuses, because rule T2's cap for own geometry is
+//! 1e-5 mm.
+//!
+//! - Both bodies are read as tables of edges and faces (`operand`). A face
+//!   that goes all the way round a cylinder or a cone is cut in two along a
+//!   second ruling first, as the tolerant hole makes quarter cylinders, so
+//!   that no part of the result uses an edge twice.
+//! - A face of the tool that lies in a plane face of the target, with its
+//!   whole boundary inside that face, is a contact (`section::contacts`):
+//!   a boss that stands on a face, or a cut that starts flush with one. The
+//!   tool's face is not in the result, and where the tool takes that part
+//!   of the target's face away, its boundary becomes a hole of the face.
+//! - Every edge of each body is read against every face of the other for
+//!   the points where it goes through (`section::crossings`). The signed
+//!   distance to a plane, a cylinder, a cone, a sphere or a torus changes by
+//!   at most one per millimetre, so a piece of an edge whose middle is
+//!   farther from the surface than the piece reaches is clear of it.
+//! - The crossings of two faces are the ends of the curves the faces share
+//!   (`section::chords`). Each curve is walked on the two signed distances
+//!   from one end until it arrives at another.
+//! - A closed curve inside two faces crosses no edge. Pairs of faces that
+//!   can share one, a sphere or a torus with anything and two curved faces,
+//!   are searched for it (`section::unseen`).
+//! - Each face is cut along its curves into regions, and a region is inside
+//!   or outside the other body by the side of the other body's face its
+//!   curve leaves it on (`regions`). A region no curve bounds takes the
+//!   side of a neighbour across an uncut edge, and a part with no curve at
+//!   all is placed by counting a ray's crossings.
+//! - The kept regions are assembled as a model, embedded and admitted. The
+//!   embedding is given the parameters of every piece of an old edge and
+//!   the u/v curves the source retained, and the u/v curves of new edges on
+//!   cylinders and tori, which are fitted here in binary64.
+//!
+//! # What is built, and what refuses
+//!
+//! A subtraction or a union where the two boundaries cross cleanly or the
+//! tool stands on a plane face, on planes, cylinders, cones, spheres and
+//! tori, with one closed shell as the result. Each of these refuses by
+//! name:
+//!
+//! | Case | Refusal |
+//! |---|---|
+//! | an edge within tolerance of a face of the other body without a clean crossing, two faces that touch, or two faces in one plane whose boundaries cross | `boolean.tolerant-contact` |
+//! | a tool that reaches a face on a fitted spline carrier | `boolean.tolerant-fitted-face` |
+//! | crossings that do not pair into shared curves, or a cut face that does not close | `boolean.tolerant-section` |
+//! | a shared curve with no fit within its bound | `boolean.tolerant-fit` |
+//! | a part of either body that the other's boundary does not reach and that no ray places | `boolean.tolerant-side` |
+//! | a face that goes all the way round a torus or a sphere, or round a cylinder with more than one boundary at an end | `boolean.tolerant-seam` |
+//! | a result of several shells: a void, or separate pieces | `boolean.tolerant-shells` |
+//! | a result with no material | `boolean.tolerant-empty` |
+//!
+//! An intersection, a tool with tolerant entities and a tool the embedding
+//! does not take (a sphere, a body with a void) refuse as before, by
+//! `features.tolerant-input` or the embedding's own name.
+//!
+//! Every position here is a binary64 proposal, as in the native rolling-ball
+//! strips. Admission is the authority for every incidence. The decisions
+//! that admission does not see, which entities cross and which side a
+//! region is on, are the ones rule 3 guards.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use catallax_numbers::{Ball, Decider, Rational, Refusal};
+use catallax_recipe::{BooleanKind, Origin};
+use catallax_shapes::{Point3, PointDef};
+use catallax_topology::{
+    Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, Loop, Lump, Model, Sense, Shell, Vertex,
+    numerical::{
+        NumericalBody, NumericalDefinition, NumericalNativeTrim,
+        tolerance::{self, EntityKind},
+    },
+};
+
+mod geometry;
+mod operand;
+mod regions;
+mod section;
+
+use geometry::{FLATTEST, Meeting, Path, V, distance, meetings, unit};
+use operand::{Operand, Place};
+use regions::{Cuts, Rail, Region};
+
+fn refuse(code: &'static str, detail: impl Into<String>) -> Refusal {
+    Refusal::new(code, detail)
+}
+
+/// Which of the two bodies.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Side {
+    Target = 0,
+    Tool = 1,
+}
+
+/// The lengths the decisions are taken against.
+struct Settings {
+    /// Rule T1's floor in the source body's frame, in millimetres.
+    floor: f64,
+    /// How far a crossing on a tolerant edge may lie from the curve its two
+    /// faces share.
+    reach: f64,
+    /// The size of the two bodies together.
+    size: f64,
+    /// Rule T2's fit target, which the chart inverses are taken at.
+    tolerance: Rational,
+    /// Rule T2's fit target in millimetres.
+    target: f64,
+}
+
+impl Settings {
+    /// What a fitted curve two faces share may stray from the curve it
+    /// samples.
+    ///
+    /// A quarter of the fit target, as the embedding fits, where both faces
+    /// are planes or have a binary64 reading of their chart: the curve's
+    /// u/v copies are then fitted here to the same bound. On any other face
+    /// the embedding fits the u/v copy, and it takes a point of an edge for
+    /// a point of its face only within a sixty-fourth of the target, so the
+    /// curve keeps to half of that.
+    fn fit(&self, operands: [&Operand; 2], faces: [usize; 2]) -> f64 {
+        if operands[0].read_fast(faces[0]) && operands[1].read_fast(faces[1]) {
+            self.target / 4.0
+        } else {
+            self.target / 128.0
+        }
+    }
+}
+
+/// The vertices of both bodies, the target's first, then the ones made
+/// where the boundaries cross.
+struct Vertices {
+    points: Vec<V>,
+    exact: Vec<[Rational; 3]>,
+    tolerance: Vec<f64>,
+    keys: Vec<Option<String>>,
+    tool_starts: usize,
+    made_start: usize,
+}
+
+impl Vertices {
+    fn of(&self, side: Side, index: usize) -> usize {
+        match side {
+            Side::Target => index,
+            Side::Tool => self.tool_starts + index,
+        }
+    }
+
+    fn add(&mut self, point: V, tolerance: f64) -> usize {
+        self.points.push(point);
+        // A coordinate that is not finite is refused before anything is
+        // built from the table.
+        self.exact.push(
+            point.map(|value| Rational::from_f64_exact(value).unwrap_or_else(Rational::zero)),
+        );
+        self.tolerance.push(tolerance);
+        self.keys.push(None);
+        self.points.len() - 1
+    }
+
+    fn position(&self, index: usize) -> &[Rational; 3] {
+        &self.exact[index]
+    }
+}
+
+/// The result and the origins of its faces by their keys.
+pub(crate) struct Built {
+    pub body: NumericalBody,
+    pub origins: BTreeMap<String, Vec<Origin>>,
+}
+
+/// One closed shell of the tool as a definition, with the origins of its
+/// faces by their keys.
+pub(crate) struct ToolShell {
+    pub definition: NumericalDefinition,
+    pub native_trims: Vec<NumericalNativeTrim>,
+    pub origins: BTreeMap<String, Vec<Origin>>,
+}
+
+/// Whether a point is inside a body: the crossings of a ray from it with the
+/// body's faces, counted. A ray that meets a face within tolerance of its
+/// boundary, or runs along one, is given up for the next.
+fn contains(
+    operand: &Operand,
+    point: V,
+    settings: &Settings,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    // Directions with no simple relation to the axes or to each other.
+    const RAYS: [V; 4] = [
+        [0.537_7, 0.291_3, 0.791_1],
+        [-0.301_9, 0.863_1, 0.404_9],
+        [0.713_9, -0.604_2, 0.353_6],
+        [-0.433_8, -0.250_1, -0.865_6],
+    ];
+    'rays: for ray in RAYS {
+        let direction = unit(ray).expect("a ray direction");
+        let path = Path::Line {
+            origin: point,
+            direction,
+        };
+        let length = 4.0 * settings.size;
+        let mut count = 0usize;
+        let far = geometry::add(point, geometry::mul(direction, length));
+        let ray_box = [
+            std::array::from_fn(|axis| point[axis].min(far[axis]) - settings.floor),
+            std::array::from_fn(|axis| point[axis].max(far[axis]) + settings.floor),
+        ];
+        for (face, operand_face) in operand.faces.iter().enumerate() {
+            if section::boxes_apart(&ray_box, &operand_face.bounds) {
+                continue;
+            }
+            // A ray that comes to the box of a fitted face is given up.
+            let Some(implicit) = &operand_face.implicit else {
+                continue 'rays;
+            };
+            let mut evaluations = 0;
+            let met = meetings(
+                &path,
+                [0.0, length],
+                &|p| implicit.signed(p),
+                settings.floor,
+                &mut evaluations,
+            );
+            dec.charge_work(1 + evaluations / 8)?;
+            for meeting in met {
+                let at = match meeting {
+                    Meeting::Through { at, .. } => at,
+                    Meeting::Along { from, to } => 0.5 * (from + to),
+                };
+                let place = operand.place(
+                    face,
+                    path.point(at),
+                    settings.floor,
+                    &settings.tolerance,
+                    dec,
+                )?;
+                match (meeting, place) {
+                    (_, Place::Outside) => {}
+                    (Meeting::Through { .. }, Place::Inside) => count += 1,
+                    _ => continue 'rays,
+                }
+            }
+        }
+        return Ok(count % 2 == 1);
+    }
+    Err(refuse(
+        "boolean.tolerant-side",
+        "no ray from a part the other body's boundary does not reach crosses that body cleanly",
+    ))
+}
+
+/// The Boolean of `source` with the tool's shells. `key` names the new
+/// entities, and `origins` gives the origins of a face of the source by its
+/// key.
+pub(crate) fn boolean(
+    source: &NumericalBody,
+    tool: &[ToolShell],
+    kind: BooleanKind,
+    key: &str,
+    origins: &dyn Fn(&str) -> Vec<Origin>,
+    dec: &mut Decider,
+) -> Result<Built, Refusal> {
+    if !matches!(kind, BooleanKind::Subtract | BooleanKind::Union) {
+        return Err(refuse(
+            "features.tolerant-input",
+            "an intersection reads a body with tolerant entities, and has no construction on such a body",
+        ));
+    }
+    // The tool's shells as one table.
+    let mut tool_definition = NumericalDefinition {
+        name: String::new(),
+        vertices: Vec::new(),
+        edges: Vec::new(),
+        faces: Vec::new(),
+    };
+    let mut tool_natives = Vec::new();
+    let mut tool_origins: BTreeMap<&str, &Vec<Origin>> = BTreeMap::new();
+    for shell in tool {
+        dec.charge_work(
+            (shell.definition.vertices.len()
+                + shell.definition.edges.len()
+                + shell.definition.faces.len()) as u64,
+        )?;
+        let (vertices, edges) = (tool_definition.vertices.len(), tool_definition.edges.len());
+        tool_definition
+            .vertices
+            .extend(shell.definition.vertices.iter().cloned());
+        for edge in &shell.definition.edges {
+            let mut edge = edge.clone();
+            edge.vertices = edge.vertices.map(|vertex| vertex + vertices);
+            tool_definition.edges.push(edge);
+        }
+        for face in &shell.definition.faces {
+            let mut face = face.clone();
+            for trim in face.loops.iter_mut().flatten() {
+                trim.edge += edges;
+            }
+            tool_definition.faces.push(face);
+        }
+        tool_natives.extend(shell.native_trims.iter().cloned());
+        for (face, found) in &shell.origins {
+            tool_origins.insert(face.as_str(), found);
+        }
+    }
+    let stored = |vertex: bool, key: &str| -> f64 {
+        source
+            .stored_tolerance(
+                if vertex {
+                    EntityKind::Vertex
+                } else {
+                    EntityKind::Edge
+                },
+                key,
+            )
+            .map_or(0.0, |tolerance| tolerance.mm().to_f64_nearest())
+    };
+    let floor = source.tolerances().floor_mm.to_f64_nearest();
+    let target = Operand::read(source.definition(), source.native_trims(), &stored, dec)?
+        .unseamed(floor, dec)?;
+    let tool =
+        Operand::read(&tool_definition, &tool_natives, &|_, _| 0.0, dec)?.unseamed(floor, dec)?;
+    let operands = [&target, &tool];
+
+    let widest = target
+        .edges
+        .iter()
+        .map(|edge| edge.tolerance)
+        .chain(target.vertex_tolerance.iter().copied())
+        .fold(0.0f64, f64::max);
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
+    for p in target.vertices.iter().chain(&tool.vertices) {
+        for axis in 0..3 {
+            low[axis] = low[axis].min(p[axis]);
+            high[axis] = high[axis].max(p[axis]);
+        }
+    }
+    let size = distance(low, high);
+    if !size.is_finite() || size <= 0.0 {
+        return Err(refuse(
+            "boolean.tolerant-range",
+            "the two bodies have no finite size",
+        ));
+    }
+    let settings = Settings {
+        floor,
+        reach: 4.0 * (widest + floor) / FLATTEST,
+        size,
+        target: tolerance::own_fitted(&source.tolerances().floor_mm, None)
+            .target_mm
+            .to_f64_nearest(),
+        tolerance: tolerance::own_fitted(&source.tolerances().floor_mm, None).target_mm,
+    };
+
+    let mut vertices = Vertices {
+        points: target
+            .vertices
+            .iter()
+            .chain(&tool.vertices)
+            .copied()
+            .collect(),
+        exact: target
+            .positions
+            .iter()
+            .chain(&tool.positions)
+            .cloned()
+            .collect(),
+        tolerance: target
+            .vertex_tolerance
+            .iter()
+            .chain(&tool.vertex_tolerance)
+            .copied()
+            .collect(),
+        keys: target
+            .vertex_keys
+            .iter()
+            .cloned()
+            .map(Some)
+            .chain(
+                tool.vertex_keys
+                    .iter()
+                    .map(|old| Some(format!("{key}/{old}"))),
+            )
+            .collect(),
+        tool_starts: target.vertices.len(),
+        made_start: target.vertices.len() + tool.vertices.len(),
+    };
+
+    // Faces of the tool that lie in a face of the target. Where the two
+    // bodies are on opposite sides of the plane, a union takes that part of
+    // the target's face away, as a boss standing on it does; where they are
+    // on the same side, a subtraction does, as a cut that starts flush with
+    // it. In the other two cases the target's face stays whole. The tool's
+    // face is in the result in none of the four.
+    let contacts = section::contacts(operands, &settings, dec)?;
+    let mut imprints: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut lying = BTreeSet::new();
+    let mut resting = BTreeSet::new();
+    for contact in &contacts {
+        let [face, tool_face] = contact.faces;
+        lying.insert(tool_face);
+        if contact.same == (kind == BooleanKind::Subtract) {
+            imprints.entry(face).or_default().push(tool_face);
+        }
+        for (edge, _) in tool.faces[tool_face].loops.iter().flatten() {
+            resting.insert(Rail::Piece {
+                side: Side::Tool,
+                edge: *edge,
+                piece: 0,
+            });
+        }
+    }
+    let crossings = section::crossings(operands, &contacts, &mut vertices, &settings, dec)?;
+    let mut cuts = Cuts([
+        vec![Vec::new(); target.edges.len()],
+        vec![Vec::new(); tool.edges.len()],
+    ]);
+    for crossing in &crossings {
+        cuts.0[crossing.side as usize][crossing.edge].push((crossing.at, crossing.vertex));
+    }
+    for side in [Side::Target, Side::Tool] {
+        for (edge, row) in cuts.0[side as usize].iter_mut().enumerate() {
+            let operand_edge = &operands[side as usize].edges[edge];
+            let rising = operand_edge.range[1] >= operand_edge.range[0];
+            row.sort_by(|a, b| {
+                if rising {
+                    a.0.total_cmp(&b.0)
+                } else {
+                    b.0.total_cmp(&a.0)
+                }
+            });
+            // Two crossings of one edge, or a crossing and an end of the
+            // edge, nearer than the margin are one place.
+            let margin = settings.floor + 2.0 * operand_edge.tolerance;
+            let mut places = vec![operand_edge.path.point(operand_edge.range[0])];
+            places.extend(row.iter().map(|(_, vertex)| vertices.points[*vertex]));
+            places.push(operand_edge.path.point(operand_edge.range[1]));
+            if !row.is_empty()
+                && places
+                    .windows(2)
+                    .any(|pair| distance(pair[0], pair[1]) <= margin)
+            {
+                return Err(refuse(
+                    "boolean.tolerant-contact",
+                    format!(
+                        "edge {} is crossed within tolerance of one of its ends or of another crossing",
+                        operand_edge.key
+                    ),
+                ));
+            }
+        }
+    }
+    let mut chords = section::chords(operands, &crossings, &mut vertices, &settings, dec)?;
+    section::unseen(operands, &mut chords, &mut vertices, &settings, dec)?;
+    if vertices
+        .points
+        .iter()
+        .flatten()
+        .any(|value| !value.is_finite())
+    {
+        return Err(refuse(
+            "boolean.tolerant-range",
+            "a new vertex has no finite position",
+        ));
+    }
+    let mut found = regions::regions(
+        operands, &cuts, &chords, &imprints, &lying, &vertices, &settings, dec,
+    )?;
+
+    // Two regions of one body that share a piece of an old edge are on the
+    // same side of the other body, because no piece crosses its boundary.
+    // An edge of a tool face that lies in a face of the target is on the
+    // target's boundary, and says nothing of the faces either side of it.
+    let mut users: BTreeMap<Rail, Vec<usize>> = BTreeMap::new();
+    for (index, region) in found.iter().enumerate() {
+        if region.coincident {
+            continue;
+        }
+        for dart in region.loops.iter().flatten() {
+            if matches!(dart.rail, Rail::Piece { .. }) && !resting.contains(&dart.rail) {
+                users.entry(dart.rail).or_default().push(index);
+            }
+        }
+    }
+    let mut group: Vec<usize> = (0..found.len()).collect();
+    fn root(group: &mut [usize], mut index: usize) -> usize {
+        while group[index] != index {
+            group[index] = group[group[index]];
+            index = group[index];
+        }
+        index
+    }
+    for sharing in users.values() {
+        dec.charge_work(1)?;
+        for other in &sharing[1..] {
+            let (a, b) = (root(&mut group, sharing[0]), root(&mut group, *other));
+            group[a] = b;
+        }
+    }
+    let mut sides: BTreeMap<usize, bool> = BTreeMap::new();
+    let mut members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for index in 0..found.len() {
+        let at = root(&mut group, index);
+        members.entry(at).or_default().push(index);
+    }
+    for index in 0..found.len() {
+        if let Some(inside) = found[index].inside {
+            let at = root(&mut group, index);
+            if sides
+                .insert(at, inside)
+                .is_some_and(|known| known != inside)
+            {
+                return Err(refuse(
+                    "boolean.tolerant-section",
+                    "two parts joined by an uncut edge are on different sides of the other body",
+                ));
+            }
+        }
+    }
+    for index in 0..found.len() {
+        if found[index].coincident {
+            continue;
+        }
+        let at = root(&mut group, index);
+        let inside = match sides.get(&at) {
+            Some(inside) => *inside,
+            None => {
+                // Nothing of this part reaches the other body's boundary:
+                // one of its vertices says where all of it is. A vertex of
+                // an edge that lies in the other body's face is on that
+                // boundary, and is not asked.
+                let side = found[index].side;
+                let mut asked = None;
+                'search: for member in &members[&at] {
+                    for dart in found[*member].loops.iter().flatten() {
+                        let Rail::Piece { side, edge, piece } = dart.rail else {
+                            continue;
+                        };
+                        if resting.contains(&dart.rail) {
+                            continue;
+                        }
+                        let ends = cuts.ends(operands, &vertices, side, edge, piece);
+                        let on_boundary = |vertex: usize| {
+                            resting.iter().any(|rail| {
+                                let Rail::Piece { side, edge, piece } = *rail else {
+                                    return false;
+                                };
+                                cuts.ends(operands, &vertices, side, edge, piece)
+                                    .contains(&vertex)
+                            })
+                        };
+                        if let Some(vertex) = ends.into_iter().find(|vertex| !on_boundary(*vertex))
+                        {
+                            asked = Some(vertex);
+                            break 'search;
+                        }
+                    }
+                }
+                let Some(vertex) = asked else {
+                    return Err(refuse(
+                        "boolean.tolerant-side",
+                        "a part the other body's boundary does not cross has no vertex off that boundary",
+                    ));
+                };
+                let inside = contains(
+                    operands[1 - side as usize],
+                    vertices.points[vertex],
+                    &settings,
+                    dec,
+                )?;
+                sides.insert(at, inside);
+                inside
+            }
+        };
+        found[index].inside = Some(inside);
+    }
+
+    // What is kept: the target outside the tool, and the tool's boundary
+    // inside the target for a subtraction, turned over, or outside it for a
+    // union.
+    let keep = |region: &Region| -> bool {
+        if region.coincident {
+            return false;
+        }
+        let inside = region.inside.expect("every region has a side");
+        match (kind, region.side) {
+            (BooleanKind::Subtract, Side::Tool) => inside,
+            _ => !inside,
+        }
+    };
+    let flipped = |region: &Region| kind == BooleanKind::Subtract && region.side == Side::Tool;
+    let kept: Vec<&Region> = found.iter().filter(|region| keep(region)).collect();
+    if kept.iter().all(|region| region.side == Side::Target)
+        && found
+            .iter()
+            .filter(|region| region.side == Side::Target)
+            .all(keep)
+    {
+        // The tool takes nothing away and adds nothing.
+        return Ok(Built {
+            body: source.clone(),
+            origins: source
+                .definition()
+                .faces
+                .iter()
+                .map(|face| (face.key.clone(), origins(&face.key)))
+                .collect(),
+        });
+    }
+    if !kept.iter().any(|region| region.side == Side::Target) && kind == BooleanKind::Subtract {
+        return Err(refuse(
+            "boolean.tolerant-empty",
+            "the tool removes the whole body",
+        ));
+    }
+
+    // One closed shell: every rail used once each way, and every kept
+    // region reached from the first across shared rails.
+    let mut uses: BTreeMap<Rail, [usize; 2]> = BTreeMap::new();
+    let mut joined: Vec<usize> = (0..kept.len()).collect();
+    let mut first_user: BTreeMap<Rail, usize> = BTreeMap::new();
+    for (index, region) in kept.iter().enumerate() {
+        for dart in region.loops.iter().flatten() {
+            let way = usize::from(dart.forward != flipped(region));
+            uses.entry(dart.rail).or_default()[way] += 1;
+            match first_user.get(&dart.rail) {
+                Some(other) => {
+                    let (a, b) = (root(&mut joined, index), root(&mut joined, *other));
+                    joined[a] = b;
+                }
+                None => {
+                    first_user.insert(dart.rail, index);
+                }
+            }
+        }
+    }
+    if uses.values().any(|count| *count != [1, 1]) {
+        return Err(refuse(
+            "boolean.tolerant-section",
+            "the kept faces do not close: an edge of the result is not used once each way",
+        ));
+    }
+    let shells: BTreeSet<usize> = (0..kept.len())
+        .map(|index| root(&mut joined, index))
+        .collect();
+    if shells.len() != 1 {
+        return Err(refuse(
+            "boolean.tolerant-shells",
+            format!(
+                "the result has {} shells, a void or separate pieces, and a body with tolerant entities holds one",
+                shells.len()
+            ),
+        ));
+    }
+
+    // The result as a model beside the source: old points, curves and
+    // surfaces as they are, and the new ones.
+    let mut model = Model::new();
+    let mut vertex_ids = BTreeMap::new();
+    let mut vertex_keys: BTreeMap<String, String> = BTreeMap::new();
+    let mut edge_ids: BTreeMap<Rail, EdgeId> = BTreeMap::new();
+    let mut edge_keys: BTreeMap<String, String> = BTreeMap::new();
+    let mut curve_ids = BTreeMap::new();
+    let mut known: BTreeMap<EdgeId, [Rational; 2]> = BTreeMap::new();
+    let exact = |value: f64| {
+        Rational::from_f64_exact(value)
+            .ok_or_else(|| refuse("boolean.tolerant-range", "a parameter is not finite"))
+    };
+    for rail in uses.keys() {
+        dec.charge_work(1)?;
+        let mut vertex = |model: &mut Model, index: usize| {
+            *vertex_ids.entry(index).or_insert_with(|| {
+                let [x, y, z] = vertices.position(index).clone();
+                let point = model.geom_mut().add_point(PointDef::Explicit(Point3::new(
+                    x.into(),
+                    y.into(),
+                    z.into(),
+                )));
+                let id = model.add_vertex(Vertex {
+                    point,
+                    tolerance: None,
+                });
+                vertex_keys.insert(
+                    format!("{id:?}"),
+                    vertices.keys[index]
+                        .clone()
+                        .unwrap_or_else(|| format!("{key}/v{}", index - vertices.made_start)),
+                );
+                id
+            })
+        };
+        let (id, name) = match *rail {
+            Rail::Piece { side, edge, piece } => {
+                let operand_edge = &operands[side as usize].edges[edge];
+                let curve = *curve_ids
+                    .entry((side, edge))
+                    .or_insert_with(|| model.geom_mut().add_curve(operand_edge.curve.clone()));
+                let ends = cuts.ends(operands, &vertices, side, edge, piece);
+                let range = cuts.range(operands, side, edge, piece);
+                let pieces = cuts.pieces(side, edge);
+                let parameters = [
+                    if piece == 0 {
+                        operand_edge.parameters[0].clone()
+                    } else {
+                        exact(range[0])?
+                    },
+                    if piece + 1 == pieces {
+                        operand_edge.parameters[1].clone()
+                    } else {
+                        exact(range[1])?
+                    },
+                ];
+                let (start, end) = (vertex(&mut model, ends[0]), vertex(&mut model, ends[1]));
+                let id = model.add_edge(Edge {
+                    curve,
+                    sense: if parameters[0] < parameters[1] {
+                        Sense::Same
+                    } else {
+                        Sense::Reversed
+                    },
+                    start: Some(start),
+                    end: Some(end),
+                    tolerance: None,
+                });
+                known.insert(id, parameters);
+                (
+                    id,
+                    match (side, pieces) {
+                        (Side::Target, 1) => operand_edge.key.clone(),
+                        (Side::Target, _) => format!("{}/{key}/{piece}", operand_edge.key),
+                        (Side::Tool, 1) => format!("{key}/{}", operand_edge.key),
+                        (Side::Tool, _) => format!("{key}/{}/{piece}", operand_edge.key),
+                    },
+                )
+            }
+            Rail::Chord { chord, segment } => {
+                let part = &chords[chord].segments[segment];
+                let curve = model.geom_mut().add_curve(part.curve.clone());
+                let chain = &chords[chord].chain;
+                let (start, end) = (
+                    vertex(&mut model, chain[segment]),
+                    vertex(&mut model, chain[segment + 1]),
+                );
+                let id = model.add_edge(Edge {
+                    curve,
+                    sense: Sense::Same,
+                    start: Some(start),
+                    end: Some(end),
+                    tolerance: None,
+                });
+                if let Some(parameters) = &part.parameters {
+                    known.insert(id, parameters.clone());
+                }
+                (id, format!("{key}/c{chord}/{segment}"))
+            }
+        };
+        edge_ids.insert(*rail, id);
+        edge_keys.insert(format!("{id:?}"), name);
+    }
+    // The u/v curve each body retained for an edge on a face, where the
+    // face uses the edge once. A kept piece of the edge on a kept part of
+    // the face takes it again.
+    let mut retained: [BTreeMap<(&str, &str), Option<&catallax_shapes::BSplineCurve>>; 2] =
+        [BTreeMap::new(), BTreeMap::new()];
+    for (side, natives) in [source.native_trims(), tool_natives.as_slice()]
+        .into_iter()
+        .enumerate()
+    {
+        for native in natives {
+            retained[side]
+                .entry((native.face.as_str(), native.edge.as_str()))
+                .and_modify(|curve| *curve = None)
+                .or_insert(Some(&native.curve));
+        }
+    }
+    let mut kept_curves = BTreeMap::new();
+    let mut surface_ids = BTreeMap::new();
+    let mut face_keys: BTreeMap<String, String> = BTreeMap::new();
+    let mut face_counts: BTreeMap<(Side, usize), usize> = BTreeMap::new();
+    let mut faces = Vec::with_capacity(kept.len());
+    for region in &kept {
+        dec.charge_work(1)?;
+        let operand_face = &operands[region.side as usize].faces[region.face];
+        let surface = *surface_ids
+            .entry((region.side, region.face))
+            .or_insert_with(|| model.geom_mut().add_surface(operand_face.surface.clone()));
+        let turned = flipped(region);
+        let mut loops = Vec::with_capacity(region.loops.len());
+        for cycle in &region.loops {
+            let mut coedges: Vec<_> = cycle
+                .iter()
+                .map(|dart| Coedge {
+                    edge: edge_ids[&dart.rail],
+                    sense: if dart.forward != turned {
+                        Sense::Same
+                    } else {
+                        Sense::Reversed
+                    },
+                })
+                .collect();
+            if turned {
+                coedges.reverse();
+            }
+            let coedges = coedges
+                .into_iter()
+                .map(|coedge| model.add_coedge(coedge))
+                .collect();
+            loops.push(model.add_loop(Loop::Coedges(coedges)));
+        }
+        let (old, found_origins) = match region.side {
+            Side::Target => (operand_face.key.clone(), origins(&operand_face.origin)),
+            Side::Tool => (
+                format!("{key}/{}", operand_face.key),
+                tool_origins
+                    .get(operand_face.origin.as_str())
+                    .map(|found| (*found).clone())
+                    .unwrap_or_default(),
+            ),
+        };
+        let id = model.add_named_face(
+            Face {
+                surface,
+                sense: if (operand_face.sense == Sense::Same) != turned {
+                    Sense::Same
+                } else {
+                    Sense::Reversed
+                },
+                loops,
+                tolerance: None,
+            },
+            found_origins,
+        );
+        for dart in region.loops.iter().flatten() {
+            if let Rail::Piece { side, edge, .. } = dart.rail
+                && side == region.side
+                && let Some(Some(curve)) = retained[side as usize].get(&(
+                    operand_face.origin.as_str(),
+                    operands[side as usize].edges[edge].origin.as_str(),
+                ))
+            {
+                kept_curves.insert((id, edge_ids[&dart.rail]), (*curve).clone());
+                continue;
+            }
+            // Any other edge on a face with a binary64 reading of its chart
+            // gets its u/v curve here, to the embedding's own fit bound: a
+            // new shared curve, a seam, or the second seam of a face that
+            // was cut in two. A circle's parameters are the embedding's to
+            // find, so its u/v curve is too.
+            let edge_id = edge_ids[&dart.rail];
+            let Some(parameters) = known.get(&edge_id) else {
+                continue;
+            };
+            let read;
+            let path = match dart.rail {
+                Rail::Piece { side, edge, .. } => &operands[side as usize].edges[edge].path,
+                Rail::Chord { chord, segment } => {
+                    match Path::read(&chords[chord].segments[segment].curve, dec)? {
+                        Some(path) => {
+                            read = path;
+                            &read
+                        }
+                        None => continue,
+                    }
+                }
+            };
+            if let Some(curve) = operands[region.side as usize].uv_curve(
+                region.face,
+                path,
+                parameters,
+                settings.target / 4.0,
+                dec,
+            )? {
+                kept_curves.insert((id, edge_id), curve);
+            }
+        }
+        // The first part of a face keeps the face's key.
+        let count = face_counts.entry((region.side, region.face)).or_insert(0);
+        face_keys.insert(
+            format!("{id:?}"),
+            if *count == 0 {
+                old
+            } else {
+                format!("{old}/{key}/{count}")
+            },
+        );
+        *count += 1;
+        faces.push(id);
+    }
+    let shell = model.add_shell(Shell {
+        faces: faces.clone(),
+    });
+    let lump = model.add_lump(Lump {
+        shells: vec![shell],
+    });
+    let body = model.add_body(Body {
+        kind: BodyKind::Solid,
+        lumps: vec![lump],
+        wires: Vec::new(),
+        marks: Default::default(),
+    });
+    // The proposals claim no exact incidence: admission measures every one.
+    let faults: Vec<_> = model
+        .check(body)
+        .into_iter()
+        .filter(|fault| fault.code != "topology.missing-incidence")
+        .collect();
+    if !faults.is_empty() {
+        return Err(refuse(
+            "boolean.tolerant-section",
+            format!("the kept faces are not a closed body: {faults:?}"),
+        ));
+    }
+    let staged = |stage: &str, mut refusal: Refusal| {
+        refusal.detail = format!("Boolean with a tolerant body, {stage}: {}", refusal.detail);
+        refusal
+    };
+    let (mut definition, mut native_trims) = Ball::with_series_reciprocals(|| {
+        crate::numerical_embedding::definition_from_exact_model_with(
+            &model,
+            body,
+            source.definition().name.clone(),
+            &settings.tolerance,
+            &known,
+            &kept_curves,
+            dec,
+        )
+    })
+    .map_err(|refusal| staged("embedding", refusal))?;
+    // The source's keys for what was kept, and the step's for what is new.
+    let renamed = |names: &BTreeMap<String, String>, old: &str| {
+        names
+            .get(old)
+            .cloned()
+            .unwrap_or_else(|| format!("{key}/{old}"))
+    };
+    for vertex in &mut definition.vertices {
+        vertex.key = renamed(&vertex_keys, &vertex.key);
+    }
+    for edge in &mut definition.edges {
+        edge.key = renamed(&edge_keys, &edge.key);
+    }
+    for face in &mut definition.faces {
+        face.key = renamed(&face_keys, &face.key);
+    }
+    for native in &mut native_trims {
+        native.face = renamed(&face_keys, &native.face);
+        native.edge = renamed(&edge_keys, &native.edge);
+    }
+    let admitted = source
+        .rebuild_with_native_trims(definition, native_trims, source.options().clone(), dec)
+        .map_err(|refusal| staged("admission", refusal))?;
+    let origins = faces
+        .into_iter()
+        .map(|face| {
+            (
+                renamed(&face_keys, &format!("{face:?}")),
+                model.face_origins(face).to_vec(),
+            )
+        })
+        .collect();
+    Ok(Built {
+        body: admitted,
+        origins,
+    })
+}
+
+/// The shells of an exact tool as definitions, each embedded on its own.
+pub(crate) fn tool_shells(
+    model: &Model,
+    tool: BodyId,
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Result<Vec<ToolShell>, Refusal> {
+    let mut shells = Vec::new();
+    let lumps = model.body(tool).lumps.clone();
+    for lump in lumps {
+        dec.charge_work(1)?;
+        // Each lump is embedded as a body of its own, beside the model.
+        let mut scratch = model.clone();
+        let single = scratch.add_body(Body {
+            kind: BodyKind::Solid,
+            lumps: vec![lump],
+            wires: Vec::new(),
+            marks: Default::default(),
+        });
+        let (definition, native_trims) = Ball::with_series_reciprocals(|| {
+            crate::numerical_embedding::definition_from_exact_model(
+                &scratch,
+                single,
+                String::new(),
+                tolerance,
+                dec,
+            )
+        })
+        .map_err(|mut refusal| {
+            refusal.detail = format!("Boolean with a tolerant body, the tool: {}", refusal.detail);
+            refusal
+        })?;
+        let origins = scratch
+            .faces_of_body(single)
+            .into_iter()
+            .map(|face| (format!("{face:?}"), scratch.face_origins(face).to_vec()))
+            .collect();
+        shells.push(ToolShell {
+            definition,
+            native_trims,
+            origins,
+        });
+    }
+    Ok(shells)
+}

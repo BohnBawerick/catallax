@@ -4,6 +4,36 @@ use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_shapes::spline_tools::{RationalPoint, RationalSplineSurface};
 
 #[test]
+fn bilinear_grid_fits_within_its_original_work_allowance() {
+    let nodes = [Rational::zero(), Rational::one()];
+    let points = nodes
+        .iter()
+        .flat_map(|u| {
+            nodes
+                .iter()
+                .map(move |v| [u.clone(), v.clone(), Rational::zero()])
+        })
+        .collect::<Vec<_>>();
+    let (surface, work) = with_operation_budget(256, || {
+        RationalSplineSurface::through_grid(
+            [&nodes, &nodes],
+            [1, 1],
+            &points,
+            &mut Decider::default(),
+        )
+    });
+    assert!(!work.exhausted);
+    let middle = Rational::from_ratio(1, 2).unwrap();
+    assert_eq!(
+        surface
+            .unwrap()
+            .point_at(&middle, &middle, &Decider::default())
+            .unwrap(),
+        [middle.clone(), middle, Rational::zero()]
+    );
+}
+
+#[test]
 fn dense_grid_construction_refuses_when_its_rational_work_exhausts_the_allowance() {
     let nodes: Vec<_> = (0..4)
         .map(|i| Rational::from_ratio(i, 3).unwrap())

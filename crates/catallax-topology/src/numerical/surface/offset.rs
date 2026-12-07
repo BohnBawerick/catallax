@@ -32,7 +32,7 @@ impl CertifiedSplineOffset<'_> {
     }
 }
 
-fn affine_translation(
+fn cubic_translation(
     source: &RationalSplineSurface,
     axis: usize,
     dec: &mut Decider,
@@ -46,19 +46,34 @@ fn affine_translation(
     let weights = source.weights();
     let last = (count[axis] - 1) * stride[axis];
     let displacement: RationalPoint = std::array::from_fn(|c| &controls[last][c] - &controls[0][c]);
+    let Some(component) = displacement.iter().position(|d| !d.is_zero()) else {
+        return Ok(false);
+    };
+    let cubic_profile = degree <= 3 && count[axis] == degree + 1;
     let width = &knots[count[axis]] - &knots[degree];
     let scaled_width = &width * &Rational::from_i64(degree as i64);
     for i in 1..count[axis] {
         let knot_step = &knots[i + degree] - &knots[i];
-        let expected = displacement.each_ref().map(|d| d * &knot_step);
+        let step: RationalPoint = std::array::from_fn(|c| {
+            &controls[i * stride[axis]][c] - &controls[(i - 1) * stride[axis]][c]
+        });
+        if cubic_profile {
+            let along = &step[component];
+            let direction = &displacement[component];
+            if (!along.is_zero() && along.sign() != direction.sign())
+                || (0..3).any(|c| &step[c] * direction != &displacement[c] * along)
+            {
+                return Ok(false);
+            }
+        } else if (0..3).any(|c| &step[c] * &scaled_width != &displacement[c] * &knot_step) {
+            return Ok(false);
+        }
         for j in 0..count[across] {
             dec.charge_work(13)?;
             let index = i * stride[axis] + j * stride[across];
             let prev = index - stride[axis];
             if weights[index] != weights[prev]
-                || (0..3).any(|c| {
-                    &(&controls[index][c] - &controls[prev][c]) * &scaled_width != expected[c]
-                })
+                || (0..3).any(|c| &controls[index][c] - &controls[prev][c] != step[c])
             {
                 return Ok(false);
             }
@@ -84,8 +99,8 @@ impl SplineSurfaceBody {
             let carrier = source.to_surface(dec)?;
             let mut workspace = carrier.span_workspace();
             let refine = match [
-                affine_translation(source, 0, dec)?,
-                affine_translation(source, 1, dec)?,
+                cubic_translation(source, 0, dec)?,
+                cubic_translation(source, 1, dec)?,
             ] {
                 [true, false] => [false, true],
                 [false, true] => [true, false],
@@ -101,8 +116,14 @@ impl SplineSurfaceBody {
                 if product(nu, nv)? > 2048 {
                     break;
                 }
-                let net =
-                    offset_candidate(&carrier, &distance_mm, &intervals, &mut workspace, dec)?;
+                let net = offset_candidate(
+                    &carrier,
+                    &distance_mm,
+                    &intervals,
+                    &mut workspace,
+                    true,
+                    dec,
+                )?;
                 let fit = net.to_surface(dec)?;
                 let mut splits = [vec![false; nu], vec![false; nv]];
                 let mut maximum = Rational::zero();

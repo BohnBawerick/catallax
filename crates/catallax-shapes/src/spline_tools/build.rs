@@ -407,7 +407,33 @@ fn cardinals_on_knots(
         row.extend((0..n).map(|j| Rational::from_i64(i64::from(i == j))));
         matrix.push(row);
     }
-    solve_interpolation(&mut matrix, dec)?;
+    for pivot in 0..n {
+        dec.charge_work(
+            u64::try_from(n - pivot).map_err(|_| invalid("interpolation pivot work overflows"))?,
+        )?;
+        let source = (pivot..n)
+            .find(|i| !matrix[*i][pivot].is_zero())
+            .ok_or_else(|| invalid("singular interpolation parameters"))?;
+        matrix.swap(pivot, source);
+        let divisor = matrix[pivot][pivot].clone();
+        for j in pivot..width {
+            dec.charge_work(1)?;
+            matrix[pivot][j] = &matrix[pivot][j] / &divisor;
+        }
+        for i in 0..n {
+            if i == pivot {
+                continue;
+            }
+            let factor = matrix[i][pivot].clone();
+            if factor.is_zero() {
+                continue;
+            }
+            for j in pivot..width {
+                dec.charge_work(2)?;
+                matrix[i][j] = &matrix[i][j] - &(&factor * &matrix[pivot][j]);
+            }
+        }
+    }
     let mut result = capacity(n, dec)?;
     for i in 0..n {
         let mut controls = capacity(n, dec)?;
@@ -572,6 +598,28 @@ impl RationalSplineSurface {
         points: &[RationalPoint],
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        Self::interpolate_grid(parameters, degrees, points, None, dec)
+    }
+
+    /// Interpolates a u-major grid in a prescribed clamped expanded knot basis.
+    /// Parameters must increase inside each active domain; singular systems refuse.
+    pub fn through_grid_on_knots(
+        parameters: [&[Rational]; 2],
+        degrees: [usize; 2],
+        knots: [Vec<Rational>; 2],
+        points: &[RationalPoint],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        Self::interpolate_grid(parameters, degrees, points, Some(knots), dec)
+    }
+
+    fn interpolate_grid(
+        parameters: [&[Rational]; 2],
+        degrees: [usize; 2],
+        points: &[RationalPoint],
+        knots: Option<[Vec<Rational>; 2]>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         let count = parameters.map(<[Rational]>::len);
         if count[0] < 2 || count[1] < 2 || count[0].checked_mul(count[1]) != Some(points.len()) {
             return Err(invalid(
@@ -579,20 +627,27 @@ impl RationalSplineSurface {
             ));
         }
         let _tensor_work = size(&[points.len(), points.len(), 7])?;
-        let bases = [
-            cardinals(
-                parameters[0],
-                degrees[0],
-                [&parameters[0][0], &parameters[0][count[0] - 1]],
-                dec,
-            )?,
-            cardinals(
-                parameters[1],
-                degrees[1],
-                [&parameters[1][0], &parameters[1][count[1] - 1]],
-                dec,
-            )?,
-        ];
+        let bases = if let Some([u, v]) = knots {
+            [
+                cardinals_on_knots(parameters[0], degrees[0], u, dec)?,
+                cardinals_on_knots(parameters[1], degrees[1], v, dec)?,
+            ]
+        } else {
+            [
+                cardinals(
+                    parameters[0],
+                    degrees[0],
+                    [&parameters[0][0], &parameters[0][count[0] - 1]],
+                    dec,
+                )?,
+                cardinals(
+                    parameters[1],
+                    degrees[1],
+                    [&parameters[1][0], &parameters[1][count[1] - 1]],
+                    dec,
+                )?,
+            ]
+        };
         let mut controls = filled(points.len(), std::array::from_fn(|_| Rational::zero()), dec)?;
         for u in 0..count[0] {
             for v in 0..count[1] {
@@ -618,9 +673,8 @@ impl RationalSplineSurface {
         )
     }
 
-    /// Interpolates a u-major grid in a prescribed clamped expanded knot basis.
-    /// Parameters must increase inside each active domain; singular systems refuse.
-    pub fn through_grid_on_knots(
+    /// Interpolates in a prescribed clamped basis by solving for the grid controls directly.
+    pub fn through_grid_on_knots_direct(
         parameters: [&[Rational]; 2],
         degrees: [usize; 2],
         knots: [Vec<Rational>; 2],

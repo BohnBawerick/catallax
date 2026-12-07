@@ -259,11 +259,21 @@ fn certified_offset_refines_only_the_quartic_axis() {
     let mut dec = Decider::default();
     let tolerance = q("1/10000000000");
     let knots = |d| [vec![q("0"); d + 1], vec![q("1"); d + 1]].concat();
-    for (degrees, distance) in [([4, 1], q("1")), ([1, 4], q("-1"))] {
+    for (degrees, distance) in [
+        ([4, 1], q("1")),
+        ([1, 4], q("-1")),
+        ([4, 2], q("1")),
+        ([2, 4], q("-1")),
+    ] {
         let count = degrees.map(|d| d + 1);
         let quartic = ["0", "1/4", "1/2", "3/4", "2"].map(q);
         let linear = ["0", "1"].map(q);
-        let controls = degrees.map(|d| if d == 4 { &quartic[..] } else { &linear[..] });
+        let quadratic = ["0", "1/2", "2"].map(q);
+        let controls = degrees.map(|d| match d {
+            4 => &quartic[..],
+            2 => &quadratic[..],
+            _ => &linear[..],
+        });
         let points = controls[0]
             .iter()
             .flat_map(|x| {
@@ -277,7 +287,7 @@ fn certified_offset_refines_only_the_quartic_axis() {
             degrees.map(knots),
             count,
             points,
-            vec![q("1"); 10],
+            vec![q("1"); count[0] * count[1]],
             &dec,
         )
         .unwrap();
@@ -295,7 +305,7 @@ fn certified_offset_refines_only_the_quartic_axis() {
         assert!(offset.error_upper_mm() <= &tolerance);
         for (degree, knots) in degrees.into_iter().zip(offset.net().knots()) {
             let spans = knots.windows(2).filter(|pair| pair[0] < pair[1]).count();
-            if degree == 1 {
+            if degree != 4 {
                 assert_eq!(spans, 1);
             } else {
                 assert!(spans >= 65);

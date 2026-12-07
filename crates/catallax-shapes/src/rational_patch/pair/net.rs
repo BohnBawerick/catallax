@@ -209,6 +209,18 @@ impl Dense {
 
     /// Tensor Bernstein coefficients on the unit square.
     pub(super) fn bernstein(&self, dec: &mut Decider) -> Result<Grid, Refusal> {
+        self.bernstein_with(ordinary_bernstein_factor, dec)
+    }
+
+    pub(super) fn offset_bernstein(&self, dec: &mut Decider) -> Result<Grid, Refusal> {
+        self.bernstein_with(offset_bernstein_factor, dec)
+    }
+
+    fn bernstein_with(
+        &self,
+        factor: impl Fn(usize, usize, usize, &mut Decider) -> Result<Rational, Refusal>,
+        dec: &mut Decider,
+    ) -> Result<Grid, Refusal> {
         let [m, n] = self.deg;
         let mut values = self.c.clone();
         // b_i = sum_{k <= i} C(i,k) / C(m,k) a_k along each axis.
@@ -229,7 +241,7 @@ impl Dense {
                         if a.is_zero() {
                             continue;
                         }
-                        let factor = bernstein_factor(i, d, k, dec)?;
+                        let factor = factor(i, d, k, dec)?;
                         let term = mul(a, &factor, dec)?;
                         total = add(&total, &term, dec)?;
                     }
@@ -245,12 +257,26 @@ impl Dense {
 }
 
 fn choose(n: usize, k: usize) -> i64 {
-    (0..k.min(n - k)).fold(1i64, |a, i| a * (n - i) as i64 / (i + 1) as i64)
+    (0..k).fold(1i64, |a, i| a * (n - i) as i64 / (i + 1) as i64)
 }
 
-fn bernstein_factor(i: usize, d: usize, k: usize, dec: &mut Decider) -> Result<Rational, Refusal> {
-    if d <= 60 {
-        return Ok(Rational::from_ratio(choose(i, k), choose(d, k)).expect("positive binomial"));
+fn ordinary_bernstein_factor(
+    i: usize,
+    d: usize,
+    k: usize,
+    _: &mut Decider,
+) -> Result<Rational, Refusal> {
+    Ok(Rational::from_ratio(choose(i, k), choose(d, k)).expect("positive binomial"))
+}
+
+fn offset_bernstein_factor(
+    i: usize,
+    d: usize,
+    k: usize,
+    dec: &mut Decider,
+) -> Result<Rational, Refusal> {
+    if d <= 61 {
+        return ordinary_bernstein_factor(i, d, k, dec);
     }
     let mut factor = Rational::one();
     if i != d {

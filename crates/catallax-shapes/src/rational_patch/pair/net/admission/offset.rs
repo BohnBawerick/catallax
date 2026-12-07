@@ -28,7 +28,7 @@ fn cross(a: &[Dense; 3], b: &[Dense; 3], dec: &mut Decider) -> Result<[Dense; 3]
 }
 
 fn range(p: &Dense, dec: &mut Decider) -> Result<[Rational; 2], Refusal> {
-    p.bernstein(dec)?.range(dec)
+    p.offset_bernstein(dec)?.range(dec)
 }
 
 fn magnitude([lo, hi]: [Rational; 2], dec: &mut Decider) -> Result<Rational, Refusal> {

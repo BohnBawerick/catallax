@@ -514,6 +514,7 @@ fn offset_candidate(
     thickness: &Rational,
     intervals: &[Vec<OffsetInterval>; 2],
     workspace: &mut [Vec<[Ball; 4]>; 2],
+    direct: bool,
     dec: &mut Decider,
 ) -> Result<RationalSplineSurface, Refusal> {
     let knots = [
@@ -532,7 +533,12 @@ fn offset_candidate(
             );
         }
     }
-    RationalSplineSurface::through_grid_on_knots(
+    let interpolate = if direct {
+        RationalSplineSurface::through_grid_on_knots_direct
+    } else {
+        RationalSplineSurface::through_grid_on_knots
+    };
+    interpolate(
         [&parameters[0], &parameters[1]],
         [3, 3],
         knots,
@@ -555,7 +561,7 @@ fn fit_normal_offset(
             offset_intervals(source, 0, divisions[0], dec)?,
             offset_intervals(source, 1, divisions[1], dec)?,
         ];
-        let offset = offset_candidate(&carrier, thickness, &intervals, &mut workspace, dec)?;
+        let offset = offset_candidate(&carrier, thickness, &intervals, &mut workspace, false, dec)?;
         let candidate = offset.to_surface(dec)?;
         let mut candidate_work = candidate.span_workspace();
         let mut checks = reserve(product(intervals[0].len(), intervals[1].len())?, dec)?;

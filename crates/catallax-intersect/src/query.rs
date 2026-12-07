@@ -538,18 +538,6 @@ pub(super) fn same(geom: &GeomStore, a: CurveId, b: CurveId, dec: &mut Decider) 
             result
         };
     }
-    if matches!(
-        (geom.curve(a), geom.curve(b)),
-        (
-            Curve::Ray(_),
-            Curve::BSpline(_) | Curve::PatchSection(_) | Curve::PatchPair(_)
-        ) | (
-            Curve::BSpline(_) | Curve::PatchSection(_) | Curve::PatchPair(_),
-            Curve::Ray(_)
-        )
-    ) {
-        return Outcome::Proven(Apart);
-    }
     if geom.curve(a).same_definition(geom.curve(b)) {
         if shared_sphere {
             return shared_sphere_proof;

@@ -176,11 +176,11 @@ pub(super) fn same(
         (None, None) => return rational_boundary_same(geom, a, b, dec),
     };
     let Curve::BSpline(other) = other else {
-        // A complete embedded finite open arc is neither an unbounded line nor
-        // a closed circle or ellipse.
-        return Ok(
-            matches!(other, Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)).then_some(false),
-        );
+        return Ok(matches!(
+            other,
+            Curve::Line(_) | Curve::Ray(_) | Curve::Circle(_) | Curve::Ellipse(_)
+        )
+        .then_some(false));
     };
     if polynomial(other, dec)? && curve.control_count() == other.control_count() {
         for reverse in [false, true] {

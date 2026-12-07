@@ -327,6 +327,13 @@ fn whole_line_bezier_query_declines_a_ray() {
     for (a, b) in [(curve, ray), (ray, curve)] {
         assert_eq!(same_curve(&geom, a, b, &mut dec), Outcome::Proven(Apart));
     }
+    let unproved = geom.add_curve(geom.curve(curve).clone());
+    for (a, b) in [(unproved, ray), (ray, unproved)] {
+        assert!(matches!(
+            same_curve(&geom, a, b, &mut dec),
+            Outcome::Refused(error) if error.code == "intersect.parametric-coincidence"
+        ));
+    }
 }
 
 #[test]

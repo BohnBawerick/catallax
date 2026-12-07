@@ -28,12 +28,12 @@ pub fn norm(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
-fn unit(a: [f64; 3]) -> [f64; 3] {
+pub fn unit(a: [f64; 3]) -> [f64; 3] {
     let n = norm(a);
     a.map(|c| c / n)
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -138,10 +138,6 @@ fn angle_in(theta: f64, range: [f64; 2], tol: f64) -> bool {
 
 fn within(x: f64, range: [f64; 2], tol: f64) -> bool {
     x >= range[0] - tol && x <= range[1] + tol
-}
-
-fn full(range: [f64; 2]) -> bool {
-    range[1] - range[0] >= 360.0 - 1e-12
 }
 
 impl Patch {
@@ -268,12 +264,12 @@ impl AnalyticPatch {
         }
     }
 
-    /// The parameter rectangle, and which directions close on themselves.
-    fn parameters(&self) -> Option<([[f64; 2]; 2], [bool; 2])> {
+    /// The parameter rectangle.
+    fn parameters(&self) -> Option<[[f64; 2]; 2]> {
         Some(match self {
-            Self::Plane { u, v, .. } => ([*u, *v], [false, false]),
-            Self::Cylinder { angle, height, .. } => ([*angle, *height], [full(*angle), false]),
-            Self::Sphere { lon, lat, .. } => ([*lon, *lat], [full(*lon), false]),
+            Self::Plane { u, v, .. } => [*u, *v],
+            Self::Cylinder { angle, height, .. } => [*angle, *height],
+            Self::Sphere { lon, lat, .. } => [*lon, *lat],
             Self::Cone { .. } | Self::Torus { .. } => return None,
         })
     }
@@ -298,66 +294,31 @@ impl AnalyticPatch {
         }
     }
 
-    /// The patch's boundary edges: no seam of a closed direction, no edge
-    /// that collapses to a point, and no edge glued to another one.
-    pub fn boundary(&self) -> Option<Vec<Edge>> {
-        let ([u, v], closed) = self.parameters()?;
-        let mut edges = Vec::new();
-        if !closed[0] {
-            edges.push(Edge {
+    /// Edges of the parameter rectangle for coincidence drawing.
+    pub fn boundary(&self) -> Option<[Edge; 4]> {
+        let [u, v] = self.parameters()?;
+        Some([
+            Edge {
                 axis: 0,
                 value: u[0],
                 range: v,
-            });
-            edges.push(Edge {
+            },
+            Edge {
                 axis: 0,
                 value: u[1],
                 range: v,
-            });
-        }
-        if !closed[1] {
-            edges.push(Edge {
+            },
+            Edge {
                 axis: 1,
                 value: v[0],
                 range: u,
-            });
-            edges.push(Edge {
+            },
+            Edge {
                 axis: 1,
                 value: v[1],
                 range: u,
-            });
-        }
-        let size = self.bound().1.max(1e-300);
-        let polyline = |e: &Edge| -> Vec<[f64; 3]> {
-            (0..=64)
-                .map(|k| self.edge_point(e, f64::from(k) / 64.0))
-                .collect()
-        };
-        let lines: Vec<_> = edges.iter().map(polyline).collect();
-        let length = |l: &Vec<[f64; 3]>| l.windows(2).map(|w| norm(sub(w[1], w[0]))).sum::<f64>();
-        let same = |a: &Vec<[f64; 3]>, b: &Vec<[f64; 3]>| {
-            a.iter()
-                .zip(b)
-                .all(|(p, q)| norm(sub(*p, *q)) <= 1e-9 * size)
-                || a.iter()
-                    .zip(b.iter().rev())
-                    .all(|(p, q)| norm(sub(*p, *q)) <= 1e-9 * size)
-        };
-        let mut kept = Vec::new();
-        for (i, edge) in edges.into_iter().enumerate() {
-            if length(&lines[i]) <= 1e-9 * size {
-                continue;
-            }
-            if lines
-                .iter()
-                .enumerate()
-                .any(|(j, other)| j != i && same(&lines[i], other))
-            {
-                continue;
-            }
-            kept.push(edge);
-        }
-        Some(kept)
+            },
+        ])
     }
 
     /// The point a fraction `w` along a boundary edge.

@@ -30,7 +30,7 @@ mod sample;
 use catallax_intersect::{Component, Contact, CurveForm, SurfacePair};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, StrictSign, with_operation_budget};
 use catallax_shapes::{CurveId, GeomStore, PointDef, PointId};
-use patch::Patch;
+use patch::{Patch, cross, unit};
 use pose::Pose;
 use sample::{Density, Path, Segment};
 use serde_json::{Value, json, value::RawValue};
@@ -52,19 +52,6 @@ fn point(p: &catallax_shapes::Point3) -> [f64; 3] {
 
 fn vector(v: &catallax_shapes::Vector3) -> [f64; 3] {
     [f(&v.x), f(&v.y), f(&v.z)]
-}
-
-fn unit(v: [f64; 3]) -> [f64; 3] {
-    let n = patch::norm(v);
-    v.map(|c| c / n)
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 fn along(o: [f64; 3], terms: &[([f64; 3], f64)]) -> [f64; 3] {
@@ -191,17 +178,7 @@ fn shape(geom: &mut GeomStore, c: CurveId, dec: &mut Decider) -> Result<Shape, R
                 Some([a, b])
             }
         }
-        CurveForm::PatchSection(_) | CurveForm::PatchPair(_) => None,
-        CurveForm::Branch => {
-            if catallax_intersect::curve_is_closed(geom, c, dec)? {
-                None
-            } else {
-                return Err(Refusal::new(
-                    "runner.open-branch",
-                    "an open intersection branch has no endpoints to trace between",
-                ));
-            }
-        }
+        CurveForm::PatchSection(_) | CurveForm::PatchPair(_) | CurveForm::Branch => None,
         _ => {
             return Err(Refusal::new(
                 "runner.curve-form",

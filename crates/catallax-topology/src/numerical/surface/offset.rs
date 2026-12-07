@@ -59,9 +59,7 @@ fn cubic_translation(
         if degree <= 3 {
             let along = &step[component];
             let direction = &displacement[component];
-            if (!along.is_zero() && along.sign() != direction.sign())
-                || (0..3).any(|c| &step[c] * direction != &displacement[c] * along)
-            {
+            if (0..3).any(|c| &step[c] * direction != &displacement[c] * along) {
                 return Ok(false);
             }
         } else if (0..3).any(|c| &step[c] * &scaled_width != &displacement[c] * &knot_step) {
@@ -177,6 +175,7 @@ impl SplineSurfaceBody {
                             &fit,
                             [3 + i, 3 + j],
                             &distance_mm,
+                            Some(&self.body.options.tolerance_mm),
                             dec,
                         )? {
                             Some(bound) if bound <= self.body.options.tolerance_mm => {

@@ -39,11 +39,16 @@ fn magnitude([lo, hi]: [Rational; 2], dec: &mut Decider) -> Result<Rational, Ref
 fn prove_cell(
     bounds: [[&Rational; 2]; 2],
     depth: usize,
+    tolerance: Option<&Rational>,
     bound: &mut impl FnMut([[&Rational; 2]; 2], &mut Decider) -> Result<Option<Rational>, Refusal>,
     dec: &mut Decider,
 ) -> Result<Option<Rational>, Refusal> {
     let result = bound(bounds, dec)?;
-    if result.is_some() || depth == 0 {
+    if depth == 0
+        || result
+            .as_ref()
+            .is_some_and(|error| tolerance.is_none_or(|tol| error <= tol))
+    {
         return Ok(result);
     }
     let half = Rational::from_ratio(1, 2).unwrap();
@@ -54,9 +59,12 @@ fn prove_cell(
     let mut maximum = Rational::zero();
     for u in [[bounds[0][0], &mid[0]], [&mid[0], bounds[0][1]]] {
         for v in [[bounds[1][0], &mid[1]], [&mid[1], bounds[1][1]]] {
-            let Some(child) = prove_cell([u, v], depth - 1, bound, dec)? else {
-                return Ok(None);
+            let Some(child) = prove_cell([u, v], depth - 1, tolerance, bound, dec)? else {
+                return Ok(result);
             };
+            if result.is_some() && tolerance.is_some_and(|tol| &child > tol) {
+                return Ok(result);
+            }
             maximum = maximum.max(child);
         }
     }
@@ -130,12 +138,14 @@ impl BSplineSurface {
     /// rectangle must lie in the given source span; homogeneous coefficients
     /// must be rational. `None` means the hulls did not separate a denominator
     /// or prove the requested side, not that the offset folds.
+    /// A tolerance also allows subdivision to tighten a finite bound.
     pub fn normal_offset_span_error(
         &self,
         source_span: [usize; 2],
         fit: &Self,
         fit_span: [usize; 2],
         distance: &Rational,
+        tolerance: Option<&Rational>,
         dec: &mut Decider,
     ) -> Result<Option<Rational>, Refusal> {
         if distance.is_zero() {
@@ -147,6 +157,7 @@ impl BSplineSurface {
         prove_cell(
             fit.span_domain(fit_span)?,
             3,
+            tolerance,
             &mut |bounds, dec| {
                 let s = unit::from_controls(
                     self.degrees(),

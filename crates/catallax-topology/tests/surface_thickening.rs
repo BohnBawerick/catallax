@@ -177,13 +177,13 @@ fn offset_hull_sees_a_tangential_excursion_between_all_check_nodes() {
     let wrong = patch(&[q("0"), q("1")], "-1", &mut dec);
     assert_eq!(
         plane
-            .normal_offset_span_error([1, 1], &wrong, [1, 1], &q("1"), &mut dec)
+            .normal_offset_span_error([1, 1], &wrong, [1, 1], &q("1"), None, &mut dec)
             .unwrap(),
         None
     );
     assert_eq!(
         plane
-            .normal_offset_span_error([1, 1], &wrong, [1, 1], &q("-1"), &mut dec)
+            .normal_offset_span_error([1, 1], &wrong, [1, 1], &q("-1"), None, &mut dec)
             .unwrap(),
         Some(q("0"))
     );
@@ -199,7 +199,7 @@ fn offset_hull_sees_a_tangential_excursion_between_all_check_nodes() {
         .collect();
     let fit = patch(&xs, "1", &mut dec);
     let bound = plane
-        .normal_offset_span_error([1, 1], &fit, [7, 1], &q("1"), &mut dec)
+        .normal_offset_span_error([1, 1], &fit, [7, 1], &q("1"), None, &mut dec)
         .unwrap()
         .unwrap();
     // At u=1/12 the tangential error is nonzero although the normal component is exact.
@@ -247,7 +247,7 @@ fn offset_hull_certifies_a_high_degree_rational_plane() {
         span[axis] = 17;
         assert_eq!(
             source
-                .normal_offset_span_error(span, &fit, [1, 1], &q("1"), &mut dec)
+                .normal_offset_span_error(span, &fit, [1, 1], &q("1"), None, &mut dec)
                 .unwrap(),
             Some(q("0"))
         );
@@ -284,12 +284,16 @@ fn certified_offset_refines_only_the_quartic_axis() {
         ([1, 4], q("-1")),
         ([4, 2], q("1")),
         ([2, 4], q("-1")),
+        ([4, 3], q("1")),
+        ([3, 4], q("-1")),
     ] {
         let quartic = ["0", "1/4", "1/2", "3/4", "2"].map(q);
         let linear = ["0", "1"].map(q);
         let quadratic = ["0", "1/2", "2"].map(q);
+        let cubic = ["0", "1", "1/2", "3/2"].map(q);
         let profiles = degrees.map(|d| match d {
             4 => &quartic[..],
+            3 => &cubic[..],
             2 => &quadratic[..],
             _ => &linear[..],
         });
@@ -312,7 +316,7 @@ fn certified_offset_refines_only_the_quartic_axis() {
         for (degree, knots) in degrees.into_iter().zip(offset.net().knots()) {
             let spans = knots.windows(2).filter(|pair| pair[0] < pair[1]).count();
             if degree != 4 {
-                assert_eq!(spans, degree);
+                assert_eq!(spans, if degree == 2 { 2 } else { 1 });
             } else {
                 assert!(spans >= 65);
             }
@@ -333,6 +337,37 @@ fn certified_offset_subdivides_the_proof_without_refitting() {
         let source = polynomial_plane(profiles, &dec);
         let sheet = SplineSurfaceBody::new(
             "loose-normal-hull",
+            source,
+            NumericalOptions {
+                tolerance_mm: tolerance.clone(),
+                vertex_tolerance_mm: None,
+            },
+            &mut dec,
+        )
+        .unwrap();
+        let offset = sheet.certified_offset(distance, &mut dec).unwrap();
+        assert!(offset.error_upper_mm() <= &tolerance);
+        let spans = offset
+            .net()
+            .knots()
+            .map(|axis| axis.windows(2).filter(|k| k[0] < k[1]).count());
+        assert_eq!(spans, expected_spans);
+    }
+}
+
+#[test]
+fn certified_offset_tightens_a_finite_bound_without_refitting() {
+    let mut dec = Decider::default();
+    let linear = ["0", "1"].map(q);
+    let quartic = ["0", "1/4", "1/2", "3/4", "2"].map(q);
+    let tolerance = q("3/1000");
+    for (profiles, expected_spans, distance) in [
+        ([&linear[..], &quartic[..]], [1, 2], q("1")),
+        ([&quartic[..], &linear[..]], [2, 1], q("-1")),
+    ] {
+        let source = polynomial_plane(profiles, &dec);
+        let sheet = SplineSurfaceBody::new(
+            "finite-offset-bound",
             source,
             NumericalOptions {
                 tolerance_mm: tolerance.clone(),

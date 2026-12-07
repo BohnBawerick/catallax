@@ -41,13 +41,16 @@ contract. The supported invocation is `ssi_case <case.json> gsi 1e-6 <out.json>`
    pair first, then the traced proof for pairs that need one. The work
    allowance is fixed at 100,000,000 units and recorded in both summaries.
 3. It samples each answer curve. Lines, circles, ellipses and hyperbola
-   branches use their closed forms. Other curves use Catallax's certified
-   trace. Sampling stops when the chord sag is under a millionth of the
-   smaller patch's size.
+   branches use their closed forms. Other supported curves use Catallax's
+   certified trace. The sampler bisects intervals when the midpoint deviates
+   from the chord midpoint by more than 1e-6 of the smaller patch's bounding
+   radius or the chord exceeds 1e-2 of that radius. It subdivides at most 18
+   levels beyond its initial samples.
 4. It trims the samples to the two finite patches in doubles, with the
-   corpus's own patch conventions. Each boundary crossing is found by
-   bisection on the curve. Analytic coincidence is drawn as the boundary of
-   the overlap. Spline control nets supply bounds for sampling.
+   corpus's own patch conventions. It uses bisection when two adjacent samples
+   on the same curve segment straddle a patch boundary. For coincident planes,
+   cylinders and spheres, it draws the overlap boundary. Other coincidence
+   forms yield a runner error. Spline control nets supply bounds for sampling.
 
 The answer and its topology are Catallax's. Steps 3 and 4 are the runner's,
 in doubles, so a "wrong" pair can also be a runner fault. Read the flag before
@@ -60,7 +63,7 @@ maps its output back, so the corpus's own truth grades every pose.
 
 | Pose | Map |
 | --- | --- |
-| `as-given` | none |
+| `as-given` (default) | none |
 | `moved` | shift by (125.4, -80.2, 40.6) |
 | `turned` | the exact rotation of the unit quaternion (4, 1, 2, 2) / 5 |
 | `scaled` | scale by 25.4 |

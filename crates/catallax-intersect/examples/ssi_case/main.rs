@@ -1,26 +1,6 @@
 //! Runs one case of the public SSI corpus through Catallax's surface intersection.
 //!
-//! The corpus (<https://github.com/jyviko/ssi-corpus>, MIT OR Apache-2.0) holds
-//! 119 surface pairs with exact truth and a scorer, `scoring/score.py`. The
-//! scorer calls a runner as
-//!
-//! ```text
-//! ssi_case <case.json> gsi 1e-6 <out.json>
-//! ```
-//!
-//! and grades the polylines it writes. Catallax reads the case's numbers as the
-//! decimals they were written as, intersects the two whole surfaces exactly, and
-//! traces each answer curve. This runner then samples those curves and trims them
-//! to the two finite patches the case describes. Trimming and sampling are the
-//! runner's, in doubles; the answer and its topology are Catallax's.
-//!
-//! `CATALLAX_SSI_POSE` picks the copy: `as-given` (default), `moved`, `turned`
-//! or `scaled`. Catallax sees the posed surfaces; the runner maps its output back
-//! so the corpus's own truth grades it. The intersection has a fixed allowance
-//! of 100,000,000 work units.
-//!
-//! `tools/ssi-corpus/run.py` fetches the pinned corpus, builds this runner, and
-//! scores every pose.
+//! See `tools/ssi-corpus/README.md` for the runner contract and scoring workflow.
 
 mod build;
 mod patch;

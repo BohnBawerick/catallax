@@ -36,7 +36,7 @@ mod native;
 pub mod predicate;
 mod retighten;
 pub use native::{
-    NumericalNativeTrim, boolean_operand_bounds, build_with_native_trims,
+    BooleanEdgeBounds, NumericalNativeTrim, boolean_operand_bounds, build_with_native_trims,
     build_with_sampled_carriers,
 };
 mod source;
@@ -1890,25 +1890,9 @@ fn build_inner_kind_on(
             &native_trims,
             &certificates.check,
             &options.tolerance_mm,
-            true,
             dec,
         )?;
         bounds.extend(certificates.keep);
-        if !certificates.probe.is_empty() {
-            // An unchanged edge the caller brought no proof for: certified
-            // where its gap is over the floor, and left alone where it is
-            // not.
-            let probed = edge_proof::certified_bounds(
-                &definition,
-                &native_trims,
-                &certificates.probe,
-                &options.tolerance_mm,
-                true,
-                dec,
-            )?;
-            let floor = &previous.tolerances().floor_mm;
-            bounds.extend(probed.into_iter().filter(|(_, bound)| bound > floor));
-        }
         bounds
     } else {
         std::collections::BTreeMap::new()

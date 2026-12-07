@@ -74,8 +74,8 @@ pub(super) struct Chord {
     /// the loop and place of the use the chord leaves from. `None` for a
     /// closed curve that crosses no edge: its chain ends where it starts.
     pub ends: Option<[FaceUses; 2]>,
-    /// The chart ruling the whole curve lies along, and the body it is of.
-    pub ruling: Option<(Side, usize)>,
+    /// The chart ruling of each operand that the whole curve lies along.
+    pub rulings: [Option<usize>; 2],
 }
 
 type FaceUses = [Option<(usize, usize)>; 2];
@@ -2304,7 +2304,7 @@ pub(super) fn chords(
 
         // Where the curve passes a ruling of either face, and the ruling
         // it lies along where it is one.
-        let mut shared = None;
+        let mut shared = [None, None];
         let mut stops: Vec<Stop> = Vec::new();
         for side in [Side::Target, Side::Tool] {
             let operand = operands[side as usize];
@@ -2316,7 +2316,7 @@ pub(super) fn chords(
                         .iter()
                         .all(|p| edge.path.nearest(*p, edge.range).0 <= CHART_JOIN)
                 {
-                    shared = Some((side, ruling));
+                    shared[side as usize] = Some(ruling);
                     continue;
                 }
                 let passed = passes(
@@ -2409,7 +2409,7 @@ pub(super) fn chords(
                     chain,
                     segments,
                     ends: None,
-                    ruling: None,
+                    rulings: [None, None],
                 });
                 continue;
             }
@@ -2455,7 +2455,7 @@ pub(super) fn chords(
             let mut ends = [[None, None]; 2];
             for (end, stop) in [from, to].into_iter().enumerate() {
                 for side in [Side::Target, Side::Tool] {
-                    if shared.is_some_and(|(owner, _)| owner == side) {
+                    if shared[side as usize].is_some() {
                         continue;
                     }
                     let (operand, chart) = (operands[side as usize], faces[side as usize]);
@@ -2501,7 +2501,7 @@ pub(super) fn chords(
                 chain,
                 segments,
                 ends: Some(ends),
-                ruling: shared,
+                rulings: shared,
             });
         }
     }

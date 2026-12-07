@@ -194,7 +194,6 @@ pub fn prove_numerical_edges(
         work_cap,
         cancel,
         None,
-        false,
         &mut Decider::default(),
     )
 }
@@ -207,7 +206,6 @@ fn prove_numerical_selection(
     work_cap: u64,
     cancel: &AtomicBool,
     selected: Option<&BTreeSet<usize>>,
-    tight_bound: bool,
     dec: &mut Decider,
 ) -> EdgeProofReport {
     let native: BTreeMap<_, _> = native_trims
@@ -267,7 +265,6 @@ fn prove_numerical_selection(
                     work,
                     dec,
                     selected.is_some(),
-                    tight_bound,
                 )?);
             }
             let rounded = ball(&upper).sqrt().expect("nonnegative squared gap").hi();
@@ -290,7 +287,6 @@ pub(super) fn certified_bounds(
     native_trims: &[NumericalNativeTrim],
     selected: &BTreeSet<usize>,
     limit: &Rational,
-    tight_bound: bool,
     dec: &mut Decider,
 ) -> Result<BTreeMap<usize, Rational>, Refusal> {
     if selected.is_empty() {
@@ -312,7 +308,6 @@ pub(super) fn certified_bounds(
         super::DEFAULT_WORK,
         &AtomicBool::new(false),
         Some(selected),
-        tight_bound,
         dec,
     );
     dec.charge_traversal(0)?;
@@ -516,7 +511,7 @@ fn prove_use(
     work: &mut Work<'_>,
     dec: &mut Decider,
 ) -> Result<Rational, EdgeProofFailure> {
-    prove_use_on(edge, face, trim, native, limit_sq, work, dec, false, false)
+    prove_use_on(edge, face, trim, native, limit_sq, work, dec, false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -529,7 +524,6 @@ fn prove_use_on(
     work: &mut Work<'_>,
     dec: &mut Decider,
     optimized: bool,
-    tight_bound: bool,
 ) -> Result<Rational, EdgeProofFailure> {
     if !matches!(
         edge.curve,
@@ -634,11 +628,7 @@ fn prove_use_on(
         && matches!(face.surface, Surface::Cylinder(_) | Surface::Torus(_))
         && let (Curve::BSpline(curve), ParameterMap::Native(uv)) = (&edge.curve, &map)
     {
-        let preferred = if tight_bound {
-            limit_sq / &Rational::from(10_000)
-        } else {
-            limit_sq.clone()
-        };
+        let preferred = limit_sq / &Rational::from(10_000);
         return RoundFit::new(&face.surface, curve, uv, dec)
             .map_err(|_| EdgeProofFailure::Unresolved)?
             .prove(lo, hi, limit_sq, &preferred, work, dec);

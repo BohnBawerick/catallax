@@ -28,15 +28,25 @@ pub struct NumericalNativeTrim {
     pub tag: CopyTag,
 }
 
+/// Continuous edge bounds tied to the body that supplied the face copies.
+pub struct BooleanEdgeBounds<'a> {
+    source: &'a NumericalBody,
+    bounds: BTreeMap<&'a str, Rational>,
+}
+
+impl<'a> BooleanEdgeBounds<'a> {
+    /// The proved bounds by stable edge key.
+    pub fn as_map(&self) -> &BTreeMap<&'a str, Rational> {
+        &self.bounds
+    }
+}
+
 #[derive(Default)]
 pub(super) struct EdgeCertificates {
     /// Edges to prove: new, changed, or certified with no bound to keep.
     pub check: BTreeSet<usize>,
     /// Unchanged edges and the proved bound each keeps.
     pub keep: BTreeMap<usize, Rational>,
-    /// Unchanged edges with no certificate and no proof from the caller.
-    /// Each is proved, and certified only where its gap is not zero.
-    pub probe: BTreeSet<usize>,
 }
 
 pub(super) struct Index<'a> {
@@ -465,7 +475,7 @@ fn boolean_operand_bounds_on<'a>(
         }
     }
     for (index, bound) in
-        super::edge_proof::certified_bounds(definition, native_trims, &check, limit, true, dec)?
+        super::edge_proof::certified_bounds(definition, native_trims, &check, limit, dec)?
     {
         bounds.insert(definition.edges[index].key.as_str(), bound);
     }
@@ -517,35 +527,42 @@ impl NumericalBody {
     /// not: an edge that ordinary admission stored as exact from its samples
     /// is published with the gap that was proved for it. An unchanged edge
     /// with a proved gap inside the floor stays as ordinary admission stores
-    /// it. An unchanged edge that `proved` does not name is proved here.
+    /// it.
     pub fn rebuild_with_certified_edges(
         &self,
         definition: NumericalDefinition,
         native_trims: Vec<NumericalNativeTrim>,
-        proved: &BTreeMap<&str, Rational>,
+        proved: &BooleanEdgeBounds<'_>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        if !std::ptr::eq(self, proved.source) {
+            return Err(Refusal::new(
+                "numerical.edge-proof",
+                "the bounds belong to a different source body",
+            ));
+        }
         self.rebuild_native(
             definition,
             native_trims,
             self.options.clone(),
-            Some(proved),
+            Some(proved.as_map()),
             dec,
         )
     }
 
     /// Bounds the face copies of edges for a numerical Boolean's classification.
-    pub fn boolean_edge_bounds(
-        &self,
-        dec: &mut Decider,
-    ) -> Result<BTreeMap<&str, Rational>, Refusal> {
-        boolean_operand_bounds_on(
+    pub fn boolean_edge_bounds(&self, dec: &mut Decider) -> Result<BooleanEdgeBounds<'_>, Refusal> {
+        let bounds = boolean_operand_bounds_on(
             &self.definition,
             &self.native_trims,
             &self.options.tolerance_mm,
             &self.proved_edge_bounds,
             dec,
-        )
+        )?;
+        Ok(BooleanEdgeBounds {
+            source: self,
+            bounds,
+        })
     }
 
     pub(super) fn edge_certificates(
@@ -623,22 +640,11 @@ impl NumericalBody {
                     })
                 });
             if unchanged && !certified {
-                // An edge this body holds no certificate for, left as it
-                // is. The proof the caller read it with is carried where it
-                // found a gap over rule T1's floor. Under the floor nothing
-                // stored changes: a tolerant edge stores the floor at
-                // least, and an exact edge is exact in its curve.
-                match certify.and_then(|proved| proved.get(old.key.as_str())) {
-                    Some(bound) if bound <= &self.tolerances.floor_mm => {}
-                    Some(bound) if bound <= &options.tolerance_mm => {
-                        result.keep.insert(index, bound.clone());
-                    }
-                    Some(_) => {
-                        result.check.insert(index);
-                    }
-                    None => {
-                        result.probe.insert(index);
-                    }
+                let bound = &certify
+                    .expect("uncertified edges are selected only for a certified rebuild")
+                    [old.key.as_str()];
+                if bound > &self.tolerances.floor_mm {
+                    result.keep.insert(index, bound.clone());
                 }
                 continue;
             }

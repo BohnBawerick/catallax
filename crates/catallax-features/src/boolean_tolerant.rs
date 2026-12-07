@@ -371,7 +371,7 @@ pub(crate) fn boolean(
     let target = Operand::read(
         source.definition(),
         source.native_trims(),
-        &|key| bounds[key].to_f64_nearest().next_up(),
+        &|key| bounds.as_map()[key].to_f64_nearest().next_up(),
         dec,
     )?;
     let tool = Operand::read(
@@ -1176,7 +1176,7 @@ mod tests {
             .rebuild_with_certified_edges(
                 shell.definition.clone(),
                 shell.native_trims.clone(),
-                &BTreeMap::new(),
+                &original.boolean_edge_bounds(&mut dec).unwrap(),
                 &mut dec,
             )
             .unwrap();
@@ -1184,13 +1184,12 @@ mod tests {
             .rebuild_with_certified_edges(
                 shell.definition,
                 shell.native_trims,
-                &BTreeMap::new(),
+                &certified.boolean_edge_bounds(&mut dec).unwrap(),
                 &mut dec,
             )
             .unwrap();
         let stored = retained.stored_tolerance(EntityKind::Edge, &key).unwrap();
-        let padded = &fit * &Rational::from_ratio(11, 10).unwrap();
-        assert!((stored.mm() - &padded).abs() < Rational::parse("0.000000000001").unwrap());
+        assert!((stored.mm() - &fit).abs() < Rational::parse("0.000000000001").unwrap());
         let gap =
             &retained.tolerances().floor_mm + &(&fit * &Rational::from_ratio(21, 10).unwrap());
         let cos = Rational::from_ratio(3, 5).unwrap();

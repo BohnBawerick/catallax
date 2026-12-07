@@ -9,7 +9,7 @@
 //!
 //! Every body built here is written as STEP to a file, and the bytes read
 //! back are checked against the body. `tools/step-regressions/
-//! test_tolerant_boolean.py` builds the same cases through the verifier and
+//! test_tolerant_boolean.py` runs this test with an export directory and
 //! reads each file with OpenCASCADE.
 use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
@@ -70,13 +70,19 @@ fn step(name: &str, body: &NumericalBody) -> usize {
     let (written, export) = with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();
         let written = catallax_step::numerical::build(body, &Default::default(), &mut dec)?;
-        let file = std::env::temp_dir().join(format!(
-            "catallax-tolerant-boolean-{}-{name}.step",
-            std::process::id()
-        ));
+        let directory = std::env::var_os("CATALLAX_TOLERANT_BOOLEAN_STEP_DIR");
+        let file = match &directory {
+            Some(directory) => std::path::Path::new(directory).join(format!("{name}.step")),
+            None => std::env::temp_dir().join(format!(
+                "catallax-tolerant-boolean-{}-{name}.step",
+                std::process::id()
+            )),
+        };
         std::fs::write(&file, written.bytes()).unwrap();
         let read = std::fs::read(&file).unwrap();
-        std::fs::remove_file(&file).unwrap();
+        if directory.is_none() {
+            std::fs::remove_file(&file).unwrap();
+        }
         written.check_written(&read, &mut dec)?;
         Ok::<_, catallax_numbers::Refusal>(read.len())
     });
@@ -107,8 +113,9 @@ fn rounded_bounds() -> &'static BTreeMap<String, Rational> {
             .body()
             .boolean_edge_bounds(&mut Decider::default())
             .unwrap()
-            .into_iter()
-            .map(|(key, bound)| (key.to_owned(), bound))
+            .as_map()
+            .iter()
+            .map(|(key, bound)| ((*key).to_owned(), bound.clone()))
             .collect()
     })
 }
@@ -328,7 +335,7 @@ fn a_boss_and_patterns_of_a_cut_build() {
     // and is cut in two for the Boolean, so the boss has two half walls and
     // its top.
     let round_boss = edited(
-        "round-boss",
+        "offset-round-boss",
         vec![
             json!({"id": "boss-tool", "op": "cylinder", "radius": "3.0001", "height": "5",
                 "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-9.001", "-65.002", "60"]}}),
@@ -618,12 +625,15 @@ fn a_later_boss_or_hole_keeps_the_slot_certificates() {
         .filter(|edge| has_edge_certificate(slot.body(), &edge.key))
         .collect();
     assert!(!certified.is_empty());
-    for more in [
-        vec![
-            block("boss-tool", ["-12", "-70", "60"], ["6", "10", "6"]),
-            add,
-        ],
-        vec![hole],
+    for (name, more) in [
+        (
+            "boss-after-slot",
+            vec![
+                block("boss-tool", ["-12", "-70", "60"], ["6", "10", "6"]),
+                add,
+            ],
+        ),
+        ("hole-after-slot", vec![hole]),
     ] {
         let mut steps = slot_steps();
         steps.extend(more);
@@ -631,10 +641,7 @@ fn a_later_boss_or_hole_keeps_the_slot_certificates() {
         let EvaluationOutcome::Numerical(edited) = edited.unwrap() else {
             panic!("both edits stay numerical")
         };
-        step(
-            "a-later-boss-or-hole-keeps-the-slot-certificates",
-            edited.body(),
-        );
+        step(name, edited.body());
         for edge in &certified {
             assert!(
                 has_edge_certificate(edited.body(), &edge.key),
@@ -709,7 +716,10 @@ fn disjoint_coaxial_cylinders_stay_clear() {
         round("boss-tool", "60"),
         boolean("boss", "union", "boss-tool"),
     ]));
-    alone.unwrap();
+    let EvaluationOutcome::Numerical(alone) = alone.unwrap() else {
+        panic!("the round boss stays numerical")
+    };
+    step("round-boss", alone.body());
     let (outcome, work) = build(&rounded_pocket(vec![
         round("boss-tool", "60"),
         boolean("boss", "union", "boss-tool"),
@@ -757,7 +767,12 @@ fn close_concentric_rims_and_walls_are_clear() {
         else {
             panic!("{kind}: the edit stays numerical");
         };
-        step("close-concentric-rims-and-walls-are-clear", body.body());
+        let name = if kind == "union" {
+            "concentric-boss"
+        } else {
+            "concentric-cut"
+        };
+        step(name, body.body());
         assert!(work.used < 25_000_000, "{kind}: {work:?}");
         assert_eq!(
             body.body().counts().faces,
@@ -936,23 +951,29 @@ fn a_parallel_cutter_can_contain_a_boss_chart_ruling() {
             "pose":{"rotation":["1","0","0","0"], "translation":[x,y,z]}
         })
     };
-    let mut cut = boolean("cut", "subtract", "drill");
-    cut["target"] = json!("boss");
-    let (outcome, _) = build(&rounded_pocket(vec![
-        round("boss-tool", "3", "5", "-9", "-65", "60"),
-        boolean("boss", "union", "boss-tool"),
-        round("drill", "2", "1", "-12", "-63", "62"),
-        cut,
-    ]));
-    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
-        panic!("the cut radial to the boss stays numerical");
-    };
-    step(
-        "a-parallel-cutter-can-contain-a-boss-chart-ruling",
-        cut.body(),
-    );
-    assert!(cut.face_origins().keys().any(|key| key.starts_with("cut/")));
-    assert!(cut.body().topology_faults().is_empty());
+    for (name, rotation) in [
+        ("parallel-cutter", ["1", "0", "0", "0"]),
+        ("parallel-cutter-coincident-rulings", ["1", "0", "0", "-1"]),
+    ] {
+        let mut cut = boolean("cut", "subtract", "drill");
+        cut["target"] = json!("boss");
+        let mut drill = round("drill", "2", "1", "-12", "-63", "62");
+        drill["pose"]["rotation"] = json!(rotation);
+        let (outcome, _) = build(&rounded_pocket(vec![
+            round("boss-tool", "3", "5", "-9", "-65", "60"),
+            boolean("boss", "union", "boss-tool"),
+            drill,
+            cut,
+        ]));
+        let EvaluationOutcome::Numerical(cut) =
+            outcome.unwrap_or_else(|error| panic!("{name}: {error:?}"))
+        else {
+            panic!("{name}: the cut radial to the boss stays numerical");
+        };
+        step(name, cut.body());
+        assert!(cut.face_origins().keys().any(|key| key.starts_with("cut/")));
+        assert!(cut.body().topology_faults().is_empty());
+    }
 }
 
 /// A disk round the boss. Its two flat faces meet the boss's wall in whole

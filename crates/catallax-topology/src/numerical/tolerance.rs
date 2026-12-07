@@ -673,7 +673,8 @@ pub(super) fn use_records(evidence: &NumericalEvidence) -> Vec<(Rational, bool)>
 /// evidence in the order admission wrote it.
 ///
 /// - An edge's tolerance is the largest stored record of its uses: rule T4's
-///   1.1 times the measured gap, or a derived copy's bound.
+///   1.1 times the measured gap, or a derived copy's bound. Certified edges
+///   use the whole-range bound.
 /// - A vertex's tolerance is at least each of its edges' (vertex >= edge, the
 ///   order of Jackson 1995 that section 4.5 of the decisions keeps), and at
 ///   least rule T4's margin on the measured distance from each edge end to
@@ -722,7 +723,7 @@ pub(super) fn entity_tolerances(
         }
     }
     for (&index, bound) in bounds {
-        edges[index] = edges[index].clone().max(bound.clone());
+        edges[index] = floor.max(bound).clone();
     }
     for (index, edge) in definition.edges.iter().enumerate() {
         let (name, samples) = vertex_records[index];

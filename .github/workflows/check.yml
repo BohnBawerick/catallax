@@ -256,6 +256,7 @@ jobs:
         with:
           name: check-binary
           path: target/release
+      - uses: ./.github/actions/rust-toolchain
       - name: OpenCASCADE STEP regressions
         run: |
           chmod +x target/release/catallax-verify

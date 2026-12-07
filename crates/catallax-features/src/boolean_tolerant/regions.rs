@@ -269,41 +269,41 @@ pub(super) fn regions(
     let mut by_ruling = BTreeMap::new();
     let mut aliases = BTreeMap::new();
     for (index, chord) in chords.iter().enumerate() {
-        let Some((side, edge)) = chord.ruling else {
-            continue;
-        };
         let from = chord.chain[0];
         let to = *chord.chain.last().expect("a section has ends");
-        let (piece, forward) = (0..cuts.pieces(side, edge))
-            .find_map(|piece| {
-                let ends = cuts.ends(operands, vertices, side, edge, piece);
-                if ends == [from, to] {
-                    Some((piece, true))
-                } else if ends == [to, from] {
-                    Some((piece, false))
-                } else {
-                    None
-                }
-            })
-            .ok_or_else(|| {
-                broken(
-                    operands[side as usize],
-                    chord.faces[side as usize],
-                    "a section does not match its chart ruling",
-                )
-            })?;
-        let rail = Rail::Piece { side, edge, piece };
-        resting.insert(rail);
-        aliases.insert(index, Dart { rail, forward });
-        by_ruling.insert(rail, (index, forward));
+        for side in [Side::Target, Side::Tool] {
+            let Some(edge) = chord.rulings[side as usize] else {
+                continue;
+            };
+            let (piece, forward) = (0..cuts.pieces(side, edge))
+                .find_map(|piece| {
+                    let ends = cuts.ends(operands, vertices, side, edge, piece);
+                    if ends == [from, to] {
+                        Some((piece, true))
+                    } else if ends == [to, from] {
+                        Some((piece, false))
+                    } else {
+                        None
+                    }
+                })
+                .ok_or_else(|| {
+                    broken(
+                        operands[side as usize],
+                        chord.faces[side as usize],
+                        "a section does not match its chart ruling",
+                    )
+                })?;
+            let rail = Rail::Piece { side, edge, piece };
+            resting.insert(rail);
+            aliases.entry(index).or_insert(Dart { rail, forward });
+            by_ruling.insert(rail, (index, forward));
+        }
     }
     for side in [Side::Target, Side::Tool] {
         let operand = operands[side as usize];
         let mut by_face: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (index, chord) in chords.iter().enumerate() {
-            if let Some((owner, edge)) = chord.ruling
-                && side == owner
-            {
+            if let Some(edge) = chord.rulings[side as usize] {
                 for &(face, ..) in &operand.edges[edge].uses {
                     by_face.entry(face).or_default();
                 }
@@ -731,6 +731,16 @@ pub(super) fn regions(
                     coincident: under || (side == Side::Tool && lying.contains(&face)),
                 });
             }
+        }
+    }
+    for dart in found
+        .iter_mut()
+        .flat_map(|region| region.loops.iter_mut().flatten())
+    {
+        if let Some(&(chord, forward)) = by_ruling.get(&dart.rail) {
+            let alias = aliases[&chord];
+            dart.rail = alias.rail;
+            dart.forward = dart.forward == (forward == alias.forward);
         }
     }
     Ok(found)

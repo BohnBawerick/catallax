@@ -642,7 +642,7 @@ fn shared_sphere_ellipse_proof_upgrades_existing_equality() {
         at: None,
         origin: FactOrigin::Proof(catallax_numbers::ZeroProof::Algebraic),
     };
-    g.record_fact(equality.clone());
+    g.record_fact(equality);
     let mut dec = Decider::default();
     let Outcome::ProvenCoincident(proof) = same_curve(&g, alias, raw, &mut dec) else {
         panic!("expected the recorded equality");

@@ -234,11 +234,11 @@ impl Setting {
     }
     // The pocket's volume, then its first moments about the world origin.
     fn pocket(&self, side: f64) -> [f64; 4] {
-        self.moments(side).0
+        self.moments::<false>(side).0
     }
     // The pocket's volume and first moments, then its raw second moments, all
     // about the world origin.
-    fn moments(&self, side: f64) -> ([f64; 4], [[f64; 3]; 3]) {
+    fn moments<const SECOND: bool>(&self, side: f64) -> ([f64; 4], [[f64; 3]; 3]) {
         const ANGLES: usize = 720;
         const RADII: usize = 480;
         let width = 2.0 * self.ball / RADII as f64;
@@ -264,23 +264,26 @@ impl Setting {
                 round += size * u2;
                 // A column runs from the floor up by `side * height`.
                 up += size * (floor + side * height / 2.0);
-                // Along the column a point is `a + up h`, so the integral of
-                // its coordinates' product over `h` is a cubic's.
-                let (low, high) = if side > 0.0 {
-                    (floor, floor + height)
-                } else {
-                    (floor - height, floor)
-                };
-                let point: [f64; 3] = std::array::from_fn(|i| {
-                    self.foot[i] + self.across[i] * u1 + self.round[i] * u2
-                });
-                let [one, two, three] = [1, 2, 3].map(|n| (high.powi(n) - low.powi(n)) / n as f64);
-                for i in 0..3 {
-                    for j in 0..3 {
-                        second[i][j] += base
-                            * (point[i] * point[j] * one
-                                + (point[i] * self.up[j] + point[j] * self.up[i]) * two
-                                + self.up[i] * self.up[j] * three);
+                if SECOND {
+                    // Along the column a point is `a + up h`, so the integral of
+                    // its coordinates' product over `h` is a cubic's.
+                    let (low, high) = if side > 0.0 {
+                        (floor, floor + height)
+                    } else {
+                        (floor - height, floor)
+                    };
+                    let point: [f64; 3] = std::array::from_fn(|i| {
+                        self.foot[i] + self.across[i] * u1 + self.round[i] * u2
+                    });
+                    let [one, two, three] =
+                        [1, 2, 3].map(|n| (high.powi(n) - low.powi(n)) / n as f64);
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            second[i][j] += base
+                                * (point[i] * point[j] * one
+                                    + (point[i] * self.up[j] + point[j] * self.up[i]) * two
+                                    + self.up[i] * self.up[j] * three);
+                        }
                     }
                 }
             }
@@ -435,7 +438,7 @@ fn leaning(ball: f64) -> Setting {
 // be out by more than 0.04 mm3 from the mesh alone, and it is far closer.
 // The solid's volume and centroid against its base and the pocket's sections.
 fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
-    let ([want, moment @ ..], second) = setting.moments(side);
+    let ([want, moment @ ..], second) = setting.moments::<true>(side);
     let accuracy = Accuracy {
         relative: q("1/1000000"),
         absolute: q("1/1000"),
@@ -487,6 +490,9 @@ fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
         let volume = mid(&mass.volume);
         let centre = mass.centroid.unwrap().each_ref().map(mid);
         let tensor = mass.inertia.unwrap();
+        for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+            assert_eq!(tensor[i][j], tensor[j][i]);
+        }
         let tensor: [[f64; 3]; 3] =
             std::array::from_fn(|i| std::array::from_fn(|j| mid(&tensor[i][j])));
         let half = (tensor[0][0] + tensor[1][1] + tensor[2][2]) / 2.0;

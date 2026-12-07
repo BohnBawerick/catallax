@@ -448,8 +448,14 @@ through-ring saddle adds six more column integrals over its shadow, whose floor
 terms go round the two closed curves with polynomial potentials in `u2`. Each
 carrier's tube adds its volume times the largest product of two coordinates'
 distances from the centre that its band reaches, so the tensor encloses the
-definition's and the carriers'. A saddle loop or a sphere band has no second
-moments yet and refuses before any work. So do `face_area`,
+definition's and the carriers'. The base and ring each receive half of the
+tensor's refinement allowance. The base divides its share among the six
+unique entries. The ring divides its share among its bands, and a repeated
+mouth shape reuses the sector's result. Each envelope panel reserves a fixed
+upper bound for its midpoint and interval jet arithmetic at the working
+precision. A refinement that runs out of local work keeps the last complete
+enclosure. A saddle loop or a sphere band has no second moments yet and
+refuses before any work. So do `face_area`,
 `face_centroid`, `edge_length` and `edge_midpoint` for a rail and the faces it
 trims, immediately and at no work, because a fitted rail has no certified arc
 integral. Every other face and edge of such a body measures as before.

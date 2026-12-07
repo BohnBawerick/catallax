@@ -243,6 +243,26 @@ pub(crate) fn measure(
     traces: &mut TraceCache,
     dec: &mut Decider,
 ) -> Answered<Vec<Enclosure>> {
+    let max_work = dec.policy().max_work;
+    let work = if matches!(property, Property::SecondMoment(_, _)) {
+        max_work / 6
+    } else {
+        max_work
+    };
+    measure_with_work(model, faces, anchor, accuracy, property, work, traces, dec)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn measure_with_work(
+    model: &Model,
+    faces: &[FaceId],
+    anchor: &RPoint3,
+    accuracy: &Accuracy,
+    property: Property,
+    work: u64,
+    traces: &mut TraceCache,
+    dec: &mut Decider,
+) -> Answered<Vec<Enclosure>> {
     let indices = match property {
         Property::Area => vec![0],
         Property::Volume => vec![1],
@@ -308,7 +328,7 @@ pub(crate) fn measure(
         return finish(result, anchor, property);
     }
     let policy = *dec.policy();
-    if policy.max_precision_bits == 0 || policy.max_work == 0 {
+    if policy.max_precision_bits == 0 || work == 0 {
         return Err(budget());
     }
     // An outer torus sheet uses the ring torus's (u, v) chart and forms. Its
@@ -626,12 +646,7 @@ pub(crate) fn measure(
     // A band sets its effort by what the other faces leave, so it comes last.
     prepared.sort_by_key(|face| matches!(face, Prepared::Band(_) | Prepared::RationalPatch(_)));
     let mut best = None;
-    // Six independent scalar refinements share the tensor's arithmetic allowance.
-    let mut remaining = if matches!(property, Property::SecondMoment(_, _)) {
-        policy.max_work / 6
-    } else {
-        policy.max_work
-    };
+    let mut remaining = work;
     let mut depth = 0u32;
     let mut rectangle = true;
     let mut working_precision =

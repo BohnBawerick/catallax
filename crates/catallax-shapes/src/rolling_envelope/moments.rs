@@ -512,8 +512,9 @@ impl RollingEnvelopeDefinition {
         })
     }
 
-    /// Encloses one sector's second moments, each no wider than `width` where
-    /// at most 4096 panels reach it and as wide as they leave it otherwise.
+    /// Refines the sector's second moments toward `width` within the work
+    /// allowance and 4096-panel cap. A zero width refines up to either limit.
+    /// Negative widths are invalid.
     /// The integrals are even in the chart parameter, as in
     /// [`Self::contact_moments`].
     pub fn contact_second_moments(
@@ -521,13 +522,37 @@ impl RollingEnvelopeDefinition {
         width: &Rational,
         dec: &Decider,
     ) -> Result<SectorSecondMoments, Refusal> {
+        self.contact_second_moments_with_work(width, dec.policy().max_work, dec)
+    }
+
+    /// Second moments with a caller's share of the refinement allowance.
+    pub fn contact_second_moments_with_work(
+        &self,
+        width: &Rational,
+        work: u64,
+        dec: &Decider,
+    ) -> Result<SectorSecondMoments, Refusal> {
+        if width < &Rational::zero() {
+            return Err(refusal("sector second-moment width must be nonnegative"));
+        }
+        const FIRST_PANELS: i64 = 64;
         const MOST_PANELS: i64 = 1 << 12;
+        const BALL_OPS_PER_PANEL: u64 = 1 << 14;
         let bits = 128.min(dec.policy().max_precision_bits);
+        let panel_cost = BALL_OPS_PER_PANEL * u64::from(bits.div_ceil(64)).pow(2);
+        let mut remaining = work.min(dec.policy().max_work);
+        if bits == 0 || remaining / panel_cost < FIRST_PANELS as u64 {
+            return Err(Refusal::new(
+                "measure.budget-exhausted",
+                "sector second moments have no enclosure within the work allowance",
+            ));
+        }
         let k = Constants::new(self, bits, dec)?;
         let twelfth = b(&Rational::from_ratio(1, 12).unwrap(), bits);
-        let mut panels = 64i64;
+        let mut panels = FIRST_PANELS;
         loop {
             dec.check_deadline()?;
+            remaining -= panels as u64 * panel_cost;
             let h = q(1) / q(panels);
             let hb = b(&h, bits);
             let curvature = &(&hb * &(&hb * &hb)) * &twelfth;
@@ -551,13 +576,19 @@ impl RollingEnvelopeDefinition {
                     *sum = &*sum + &(&k.two * &panel);
                 }
             }
-            // Each halving of a panel gains a factor of sixteen.
-            let mut ratio = sums
+            let needed = sums
                 .iter()
-                .map(|sum| sum.rad().mul_pow2(1) / width.clone())
+                .map(|sum| sum.rad().mul_pow2(1))
                 .max()
                 .expect("four moments");
-            if ratio <= Rational::one() || panels >= MOST_PANELS {
+            let affordable = (remaining / panel_cost).min(MOST_PANELS as u64) as i64;
+            let mut next = panels;
+            let mut projected = needed;
+            while projected > *width && next * 2 <= affordable {
+                projected = projected.mul_pow2(-4);
+                next *= 2;
+            }
+            if next == panels {
                 let [axial, mixed, toward, across] = sums;
                 return Ok(SectorSecondMoments {
                     axial,
@@ -566,10 +597,7 @@ impl RollingEnvelopeDefinition {
                     across,
                 });
             }
-            while ratio > Rational::one() && panels < MOST_PANELS {
-                ratio = ratio.mul_pow2(-4);
-                panels *= 2;
-            }
+            panels = next;
         }
     }
 

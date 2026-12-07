@@ -36,7 +36,7 @@ use catallax_shapes::{
     SaddleRing, SplineSupport, Surface, Vector3,
 };
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, saddle_added};
-use std::sync::{Condvar, Mutex, atomic::AtomicUsize};
+use std::sync::{Arc, Condvar, Mutex, atomic::AtomicUsize};
 
 use crate::saddle::PAIRS;
 use crate::{Accuracy, Enclosure, VolumeAreaCentroid, engine, product, surface};
@@ -96,7 +96,7 @@ pub(crate) struct Junction<'a> {
 }
 
 // What the ring adds, in world coordinates.
-struct Ring {
+pub(crate) struct Ring {
     volume: Ball,
     area: Ball,
     moment: [Ball; 3],
@@ -104,8 +104,14 @@ struct Ring {
     // first moment it can carry along each axis.
     tube: Rational,
     moment_slack: [Rational; 3],
-    // Each envelope's exact definition area, in the junction's order.
-    envelope_areas: Vec<Ball>,
+    envelope_moments: Vec<Arc<ContactMoments>>,
+}
+
+struct Measured {
+    properties: VolumeAreaCentroid,
+    marks: MarkLog,
+    covered: bool,
+    ring: Ring,
 }
 
 fn exact(value: &Rational) -> Ball {
@@ -241,7 +247,7 @@ impl Junction<'_> {
                 moment: std::array::from_fn(|_| zero_ball()),
                 tube: Rational::zero(),
                 moment_slack: std::array::from_fn(|_| Rational::zero()),
-                envelope_areas: Vec::new(),
+                envelope_moments: Vec::new(),
             }
         } else {
             self.envelope_ring(width, dec)?
@@ -258,7 +264,7 @@ impl Junction<'_> {
             let change = match reused {
                 Some(change) => change,
                 None => {
-                    let change = crate::saddle::change(saddle, width, moments, false, dec)?;
+                    let change = crate::saddle::change(saddle, width, moments, None, dec)?;
                     if changes.len() < 32
                         && matches!(
                             saddle.definition().law().ring,
@@ -343,7 +349,7 @@ impl Junction<'_> {
         let mut axial = zero_ball();
         let mut radial: [Ball; 3] = std::array::from_fn(|_| zero_ball());
         let mut tube = Rational::zero();
-        let mut envelope_areas = Vec::with_capacity(self.envelopes.len());
+        let mut envelope_moments = Vec::with_capacity(self.envelopes.len());
         for envelope in &self.envelopes {
             let definition = envelope.definition();
             for (a, c) in [
@@ -362,7 +368,6 @@ impl Junction<'_> {
             let half = &moments.half_angle;
             angle = &angle - &(&two * half);
             volume = &volume + &moments.volume;
-            envelope_areas.push(moments.envelope_area.clone());
             area =
                 &(&area + &moments.envelope_area) - &(&moments.plane_area + &moments.cylinder_area);
             axial = &axial + &moments.axial_moment;
@@ -373,6 +378,7 @@ impl Junction<'_> {
                 radial[i] = &radial[i] + &(&toward[i] * &arm);
             }
             tube = tube + transfer(envelope, &moments, dec)?;
+            envelope_moments.push(moments);
         }
         let volume = &volume + &(&section.volume * &angle);
         let area = &area + &(&section.area_change * &angle);
@@ -395,7 +401,7 @@ impl Junction<'_> {
             moment,
             tube,
             moment_slack,
-            envelope_areas,
+            envelope_moments,
         })
     }
 
@@ -444,8 +450,24 @@ impl Junction<'_> {
         traces: &mut engine::TraceCache,
         dec: &mut Decider,
     ) -> Answered<VolumeAreaCentroid> {
-        let (properties, mut marks, covered) =
-            self.measured(model, accuracy, scope, traces, dec)?;
+        self.properties_with_ring(model, accuracy, scope, traces, dec)
+            .map(|(answer, _)| answer)
+    }
+
+    pub(crate) fn properties_with_ring(
+        &self,
+        model: &Model,
+        accuracy: &Accuracy,
+        scope: Scope,
+        traces: &mut engine::TraceCache,
+        dec: &mut Decider,
+    ) -> Result<(Answer<VolumeAreaCentroid>, Ring), Refusal> {
+        let Measured {
+            properties,
+            mut marks,
+            covered,
+            ring,
+        } = self.measured(model, accuracy, scope, traces, dec)?;
         let centroid = properties
             .centroid
             .as_ref()
@@ -456,7 +478,7 @@ impl Junction<'_> {
             self.mark_area_scope(&mut marks);
         }
         accuracy.mark(&mut marks, &centroid.each_ref(), "centroid");
-        Ok(Answer::with_marks(properties, marks))
+        Ok((Answer::with_marks(properties, marks), ring))
     }
 
     /// The centre of gravity alone, with the same stated bound as in
@@ -468,8 +490,11 @@ impl Junction<'_> {
         traces: &mut engine::TraceCache,
         dec: &mut Decider,
     ) -> Answered<[Enclosure; 3]> {
-        let (properties, mut marks, _) =
-            self.measured(model, accuracy, Scope::Represented, traces, dec)?;
+        let Measured {
+            properties,
+            mut marks,
+            ..
+        } = self.measured(model, accuracy, Scope::Represented, traces, dec)?;
         let centroid = properties.centroid.expect("a blend has a centroid");
         accuracy.mark(&mut marks, &centroid.each_ref(), "centroid");
         Ok(Answer::with_marks(centroid, marks))
@@ -483,7 +508,7 @@ impl Junction<'_> {
         scope: Scope,
         traces: &mut engine::TraceCache,
         dec: &mut Decider,
-    ) -> Result<(VolumeAreaCentroid, MarkLog, bool), Refusal> {
+    ) -> Result<Measured, Refusal> {
         let base = traces.with_native_conics(!self.saddles.is_empty(), |traces| {
             crate::base_properties(model, self.base, accuracy, traces, dec)
         })?;
@@ -501,19 +526,66 @@ impl Junction<'_> {
             None
         };
         let area = represented.clone().unwrap_or(area);
-        let center = base
-            .value
-            .centroid
-            .as_ref()
-            .ok_or_else(|| refused("a blend base is a nonempty solid"))?;
+        let centroid = Self::center(
+            base.value.centroid.as_ref(),
+            &base.value.volume,
+            &volume,
+            &ring,
+        )?;
+        Ok(Measured {
+            properties: VolumeAreaCentroid {
+                volume,
+                area,
+                centroid: Some(centroid),
+            },
+            marks: base.marks,
+            covered: represented.is_some(),
+            ring,
+        })
+    }
+
+    pub(crate) fn volume_and_center(
+        &self,
+        model: &Model,
+        accuracy: &Accuracy,
+        traces: &mut engine::TraceCache,
+        dec: &mut Decider,
+    ) -> Result<(Enclosure, [Enclosure; 3], Ring), Refusal> {
+        let (base, center) = traces.with_native_conics(!self.saddles.is_empty(), |traces| {
+            let base = crate::scalar(
+                model,
+                self.base,
+                accuracy,
+                surface::Property::Volume,
+                traces,
+                dec,
+            )?
+            .value;
+            let center = crate::base_centroid(model, self.base, accuracy, &base, traces, dec)?;
+            Ok::<_, Refusal>((base, center))
+        })?;
+        let width = self.sector_width(&base, accuracy, Scope::Represented);
+        let ring = self.ring(&width, true, dec)?;
+        let volume = add(&base, &ring.volume, &ring.tube);
+        let center = Self::center(center.as_ref(), &base, &volume, &ring)?;
+        Ok((volume, center, ring))
+    }
+
+    fn center(
+        center: Option<&[Enclosure; 3]>,
+        base_volume: &Enclosure,
+        volume: &Enclosure,
+        ring: &Ring,
+    ) -> Result<[Enclosure; 3], Refusal> {
+        let center = center.ok_or_else(|| refused("a blend base is a nonempty solid"))?;
         let mut centroid = Vec::with_capacity(3);
         for (i, center) in center.iter().enumerate() {
             let moment = add(
-                &product(center, &base.value.volume),
+                &product(center, base_volume),
                 &ring.moment[i],
                 &ring.moment_slack[i],
             );
-            let quotient = ball(&moment).checked_div(&ball(&volume)).ok_or_else(|| {
+            let quotient = ball(&moment).checked_div(&ball(volume)).ok_or_else(|| {
                 Refusal::new(
                     "measure.centroid-not-separated",
                     "public volume enclosure includes zero after exhausting its budget",
@@ -521,16 +593,7 @@ impl Junction<'_> {
             })?;
             centroid.push(Enclosure::from_ball(&quotient));
         }
-        let centroid: [Enclosure; 3] = centroid.try_into().expect("three coordinates");
-        Ok((
-            VolumeAreaCentroid {
-                volume,
-                area,
-                centroid: Some(centroid),
-            },
-            base.marks,
-            represented.is_some(),
-        ))
+        Ok(centroid.try_into().expect("three coordinates"))
     }
 }
 
@@ -553,11 +616,9 @@ fn zero_matrix() -> Matrix {
 
 // Adds `value` times `a_i c_j + c_i a_j` to every entry.
 fn add_symmetric(matrix: &mut Matrix, a: &[Ball; 3], c: &[Ball; 3], value: &Ball) {
-    for i in 0..3 {
-        for j in 0..3 {
-            let both = &(&a[i] * &c[j]) + &(&c[i] * &a[j]);
-            matrix[i][j] = &matrix[i][j] + &(&both * value);
-        }
+    for (i, j) in PAIRS {
+        let both = &(&a[i] * &c[j]) + &(&c[i] * &a[j]);
+        matrix[i][j] = &matrix[i][j] + &(&both * value);
     }
 }
 
@@ -584,11 +645,13 @@ impl Junction<'_> {
     /// its volume bound, each point within its band's reach, so it moves an
     /// entry by at most that volume times the two coordinates' largest
     /// distances from `anchor`. `volume` is the body's volume enclosure.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn second_moments(
         &self,
         model: &Model,
         accuracy: &Accuracy,
         volume: &Enclosure,
+        measured_ring: &Ring,
         anchor: &RPoint3,
         traces: &mut engine::TraceCache,
         dec: &mut Decider,
@@ -597,27 +660,34 @@ impl Junction<'_> {
         let faces = crate::solid_faces(model, self.base)?;
         let mut base: [[Enclosure; 3]; 3] =
             std::array::from_fn(|_| std::array::from_fn(|_| Enclosure::exact(Rational::zero())));
+        let total_work = dec.policy().max_work;
+        let base_work = total_work / 2;
+        let ring_work = total_work - base_work;
         for (i, j) in PAIRS {
             let mut answer = traces.with_native_conics(!self.saddles.is_empty(), |traces| {
-                engine::measure(
+                engine::measure_with_work(
                     model,
                     &faces,
                     anchor,
                     accuracy,
                     surface::Property::SecondMoment(i, j),
+                    base_work / PAIRS.len() as u64,
                     traces,
                     dec,
                 )
             })?;
             base[i][j] = answer.value.remove(0);
-            base[j][i] = base[i][j].clone();
         }
-        let width = self.sector_width(volume, accuracy, Scope::Represented);
         let second_width = self.second_width(&base, volume, accuracy);
-        let (ring, slack) = self.second_ring(&width, &second_width, anchor, dec)?;
-        Ok(std::array::from_fn(|i| {
-            std::array::from_fn(|j| add(&base[i][j], &ring[i][j], &slack[i][j]))
-        }))
+        let (ring, slack) =
+            self.second_ring(measured_ring, &second_width, anchor, ring_work, dec)?;
+        for (i, j) in PAIRS {
+            base[i][j] = add(&base[i][j], &ring[i][j], &slack[i][j]);
+            if i != j {
+                base[j][i] = base[i][j].clone();
+            }
+        }
+        Ok(base)
     }
 
     // The ring's share of a second moment's width. Below the carriers' own
@@ -647,48 +717,46 @@ impl Junction<'_> {
     // The ring's raw second moments about `anchor`, with each entry's tube slack.
     fn second_ring(
         &self,
-        width: &Rational,
+        measured_ring: &Ring,
         second_width: &Rational,
         point: &RPoint3,
+        work: u64,
         dec: &mut Decider,
     ) -> Result<(Matrix, Slack), Refusal> {
+        let share = work / (self.envelopes.len() + self.saddles.len()) as u64;
         let point = [&point.x, &point.y, &point.z];
         let anchor = point.map(exact);
         let anchor = &anchor;
         let mut ring = zero_matrix();
         let mut slack: Slack = std::array::from_fn(|_| std::array::from_fn(|_| Rational::zero()));
         let mut spend = |tube: &Rational, far: &[Rational; 3]| {
-            for i in 0..3 {
-                for j in 0..3 {
-                    slack[i][j] = &slack[i][j] + &(tube * &(&far[i] * &far[j]));
-                }
+            for (i, j) in PAIRS {
+                slack[i][j] = &slack[i][j] + &(tube * &(&far[i] * &far[j]));
             }
         };
         if !self.envelopes.is_empty() {
-            let EnvelopeSecond { moments, tube, far } =
-                self.envelope_second(width, second_width, anchor, dec)?;
-            for i in 0..3 {
-                for j in 0..3 {
-                    ring[i][j] = &ring[i][j] + &moments[i][j];
-                }
-            }
+            let EnvelopeSecond { moments, tube, far } = self.envelope_second(
+                &measured_ring.envelope_moments,
+                second_width,
+                anchor,
+                share,
+                dec,
+            )?;
+            ring = moments;
             spend(&tube, &far);
         }
         for (saddle, added) in &self.saddles {
-            let change = crate::saddle::change(saddle, second_width, true, true, dec)?;
+            let change = crate::saddle::change(saddle, second_width, true, Some(share), dec)?;
             let (Some(moment), Some(second)) = (&change.moment, &change.second) else {
                 return Err(refused("a saddle's program has a fixed output count"));
             };
             let sign = exact(&Rational::from_i64(if *added { 1 } else { -1 }));
             // About the anchor: S - a m^T - m a^T + V a a^T.
             let volume = &change.pocket;
-            for i in 0..3 {
-                for j in 0..3 {
-                    let shifted = &(&(&second[i][j] - &(&anchor[i] * &moment[j]))
-                        - &(&moment[i] * &anchor[j]))
-                        + &(&(&anchor[i] * &anchor[j]) * volume);
-                    ring[i][j] = &ring[i][j] + &(&shifted * &sign);
-                }
+            for (entry, (i, j)) in second.iter().zip(PAIRS) {
+                let shifted = &(&(entry - &(&anchor[i] * &moment[j])) - &(&moment[i] * &anchor[j]))
+                    + &(&(&anchor[i] * &anchor[j]) * volume);
+                ring[i][j] = &ring[i][j] + &(&shifted * &sign);
             }
             let tube = saddle_tube(saddle, &change, dec)?;
             if !tube.is_zero() {
@@ -715,9 +783,10 @@ impl Junction<'_> {
     // (h - sin(h) cos(h)) a a^T per sector, for `a` its `across`.
     fn envelope_second(
         &self,
-        width: &Rational,
+        envelope_moments: &[Arc<ContactMoments>],
         second_width: &Rational,
         anchor: &[Ball; 3],
+        work: u64,
         dec: &mut Decider,
     ) -> Result<EnvelopeSecond, Refusal> {
         let first = self.envelopes[0].definition();
@@ -751,21 +820,8 @@ impl Junction<'_> {
             ]
         };
         let mut measured: Vec<([Real; 6], catallax_shapes::SectorSecondMoments)> = Vec::new();
-        for envelope in &self.envelopes {
+        for (envelope, moments) in self.envelopes.iter().zip(envelope_moments) {
             let definition = envelope.definition();
-            for (a, c) in [
-                (&definition.origin().x, &first.origin().x),
-                (&definition.origin().y, &first.origin().y),
-                (&definition.origin().z, &first.origin().z),
-                (&definition.axis().x, &first.axis().x),
-                (&definition.axis().y, &first.axis().y),
-                (&definition.axis().z, &first.axis().z),
-                (definition.body(), first.body()),
-                (definition.radius(), first.radius()),
-            ] {
-                same_ring(a, c, dec)?;
-            }
-            let moments = envelope.contact_moments(width, dec)?;
             let constants = shape(definition);
             let known = measured.iter().find(|(source, _)| {
                 source
@@ -776,7 +832,8 @@ impl Junction<'_> {
             let sector = match known {
                 Some((_, sector)) => sector.clone(),
                 None => {
-                    let sector = definition.contact_second_moments(second_width, dec)?;
+                    let sector =
+                        definition.contact_second_moments_with_work(second_width, work, dec)?;
                     measured.push((constants, sector.clone()));
                     sector
                 }
@@ -797,13 +854,13 @@ impl Junction<'_> {
             for i in 0..3 {
                 radial[i] = &radial[i] + &(&toward[i] * &arm);
                 leaning[i] = &leaning[i] + &(&toward[i] * &lean);
-                for j in 0..3 {
-                    let entry = &(&(&toward[i] * &toward[j]) * &along)
-                        + &(&(&across[i] * &across[j]) * &sideways);
-                    plane[i][j] = &plane[i][j] + &entry;
-                }
             }
-            tube = tube + transfer(envelope, &moments, dec)?;
+            for (i, j) in PAIRS {
+                let entry = &(&(&toward[i] * &toward[j]) * &along)
+                    + &(&(&across[i] * &across[j]) * &sideways);
+                plane[i][j] = &plane[i][j] + &entry;
+            }
+            tube = tube + transfer(envelope, moments, dec)?;
         }
         let volume = &volume + &(&section.volume * &angle);
         let axial = &axial + &(&section.axial_moment * &angle);
@@ -812,25 +869,21 @@ impl Junction<'_> {
         let first_moment: [Ball; 3] = std::array::from_fn(|i| &(&axis[i] * &axial) + &radial[i]);
         let mut second = plane;
         add_symmetric(&mut second, &axis, &leaning, &exact(&Rational::one()));
-        for i in 0..3 {
-            for j in 0..3 {
-                let flat = if i == j {
-                    &exact(&Rational::one()) - &(&axis[i] * &axis[j])
-                } else {
-                    &zero_ball() - &(&axis[i] * &axis[j])
-                };
-                let entry = &(&(&axis[i] * &axis[j]) * &axial_second)
-                    + &(&(&pi * &flat) * &section_second.radial);
-                second[i][j] = &second[i][j] + &entry;
-            }
+        for (i, j) in PAIRS {
+            let flat = if i == j {
+                &exact(&Rational::one()) - &(&axis[i] * &axis[j])
+            } else {
+                &zero_ball() - &(&axis[i] * &axis[j])
+            };
+            let entry = &(&(&axis[i] * &axis[j]) * &axial_second)
+                + &(&(&pi * &flat) * &section_second.radial);
+            second[i][j] = &second[i][j] + &entry;
         }
         // About the anchor, with d = O - anchor: S + d m^T + m d^T + V d d^T.
         let d: [Ball; 3] = std::array::from_fn(|i| &origin[i] - &anchor[i]);
         add_symmetric(&mut second, &d, &first_moment, &exact(&Rational::one()));
-        for i in 0..3 {
-            for j in 0..3 {
-                second[i][j] = &second[i][j] + &(&(&d[i] * &d[j]) * &volume);
-            }
+        for (i, j) in PAIRS {
+            second[i][j] = &second[i][j] + &(&(&d[i] * &d[j]) * &volume);
         }
         let reach = {
             let radius = dec.enclose_at(first.radius(), BITS)?.hi();
@@ -873,7 +926,7 @@ impl Junction<'_> {
     ) -> Result<Option<Enclosure>, Refusal> {
         if !self.saddles.is_empty()
             || !self.spheres.is_empty()
-            || ring.envelope_areas.len() != self.envelopes.len()
+            || ring.envelope_moments.len() != self.envelopes.len()
         {
             return Ok(None);
         }
@@ -897,13 +950,13 @@ impl Junction<'_> {
             Err(refusal) if refusal.code == "shapes.area-cell-budget" => return Ok(None),
             Err(refusal) => return Err(refusal),
         };
-        for ((envelope, exact_area), carrier) in self
+        for ((envelope, moments), carrier) in self
             .envelopes
             .iter()
-            .zip(&ring.envelope_areas)
+            .zip(&ring.envelope_moments)
             .zip(carriers)
         {
-            change = &change + &(&carrier - exact_area);
+            change = &change + &(&carrier - &moments.envelope_area);
             let body = dec
                 .enclose_at(envelope.definition().body(), BITS)?
                 .hi()

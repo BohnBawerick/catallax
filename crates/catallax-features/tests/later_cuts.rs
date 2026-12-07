@@ -142,23 +142,18 @@ fn the_centroid_and_inertia_of_a_fitted_blend_are_answered_with_their_stated_bou
     .value
     .unwrap();
     assert_eq!(Some(centroid), all.centroid);
-    let inertia = catallax_measure::inertia(
-        &built.model,
-        built.result,
-        &accuracy,
-        &mut Decider::default(),
-    )
-    .unwrap()
-    .value
-    .unwrap();
-    let mass = catallax_measure::mass_properties(
-        &built.model,
-        built.result,
-        &accuracy,
-        &mut Decider::default(),
-    )
-    .unwrap()
-    .value;
+    let mut inertia_dec = Decider::default();
+    let inertia =
+        catallax_measure::inertia(&built.model, built.result, &accuracy, &mut inertia_dec)
+            .unwrap()
+            .value
+            .unwrap();
+    let mut mass_dec = Decider::default();
+    let mass =
+        catallax_measure::mass_properties(&built.model, built.result, &accuracy, &mut mass_dec)
+            .unwrap()
+            .value;
+    assert!(inertia_dec.stats().work < mass_dec.stats().work);
     assert_eq!(mass.volume, all.volume);
     assert_eq!(mass.centroid, all.centroid);
     assert_eq!(mass.inertia.as_ref(), Some(&inertia));

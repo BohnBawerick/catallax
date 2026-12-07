@@ -68,7 +68,7 @@ pub(crate) struct Change {
     pub(crate) moment: Option<[Ball; 3]>,
     /// Raw second moments, asked for only where a through ring is measured
     /// for inertia.
-    pub(crate) second: Option<[[Ball; 3]; 3]>,
+    pub(crate) second: Option<[Ball; 6]>,
     local_moment: Option<[Ball; 3]>,
     pub(crate) area: Ball,
     /// The band's area, its integrated curvature bound, and its rails' length.
@@ -101,13 +101,13 @@ pub(crate) const PAIRS: [(usize, usize); 6] = [(0, 0), (0, 1), (0, 2), (1, 1), (
 /// about `origin` along the orthonormal `axes`. With `x = o + sum e_a u_a`,
 /// the integral of `x_i x_j` is `o_i o_j V + o_i w_j + o_j w_i + sum e_ai e_bj L_ab`
 /// for `w = sum e_a m_a`.
-pub(crate) fn world_second(
+fn world_second(
     origin: &[Ball; 3],
     axes: [&[Ball; 3]; 3],
     volume: &Ball,
     first: &[Ball; 3],
     second: &[Ball; 6],
-) -> [[Ball; 3]; 3] {
+) -> [Ball; 6] {
     let local = |a: usize, c: usize| {
         let pair = (a.min(c), a.max(c));
         &second[PAIRS.iter().position(|p| *p == pair).expect("a pair")]
@@ -115,17 +115,15 @@ pub(crate) fn world_second(
     let shift: [Ball; 3] = std::array::from_fn(|i| {
         &(&(&axes[0][i] * &first[0]) + &(&axes[1][i] * &first[1])) + &(&axes[2][i] * &first[2])
     });
-    std::array::from_fn(|i| {
-        std::array::from_fn(|j| {
-            let mut sum = &(&(&(&origin[i] * &origin[j]) * volume) + &(&origin[i] * &shift[j]))
-                + &(&origin[j] * &shift[i]);
-            for a in 0..3 {
-                for c in 0..3 {
-                    sum = &sum + &(&(&axes[a][i] * &axes[c][j]) * local(a, c));
-                }
+    PAIRS.map(|(i, j)| {
+        let mut sum = &(&(&(&origin[i] * &origin[j]) * volume) + &(&origin[i] * &shift[j]))
+            + &(&origin[j] * &shift[i]);
+        for a in 0..3 {
+            for c in 0..3 {
+                sum = &sum + &(&(&axes[a][i] * &axes[c][j]) * local(a, c));
             }
-            sum
-        })
+        }
+        sum
     })
 }
 
@@ -380,6 +378,7 @@ fn integrals(
     target: &Rational,
     range: [Rational; 2],
     crossing: bool,
+    keep_best: bool,
     work: &mut Work,
 ) -> Result<Vec<Ball>, Stop> {
     let count = if crossing { PANELS / 2 } else { PANELS };
@@ -398,6 +397,7 @@ fn integrals(
     let rule = crossing.then(|| GaussRule::new(work)).transpose()?;
     // A panel's share, per unit of turn, with `pi < 4` for the closing product.
     let share = target.mul_pow2(-3);
+    let mut best = None;
     loop {
         let mut next = Vec::with_capacity(panels.len());
         let mut halved = false;
@@ -413,6 +413,7 @@ fn integrals(
                         halved = true;
                         continue;
                     }
+                    Err(Stop::Budget) => return best.ok_or(Stop::Budget),
                     Err(other) => return Err(other),
                 }
             }
@@ -422,7 +423,11 @@ fn integrals(
         if halved {
             continue;
         }
-        let found = sums(&panels, work)?;
+        let found = match sums(&panels, work) {
+            Ok(found) => found,
+            Err(Stop::Budget) => return best.ok_or(Stop::Budget),
+            Err(other) => return Err(other),
+        };
         if found.iter().all(|value| width(value) <= *target) {
             return Ok(found);
         }
@@ -436,6 +441,9 @@ fn integrals(
         };
         if !panels.iter().any(wide) {
             return Ok(found);
+        }
+        if keep_best {
+            best = Some(found);
         }
         panels = panels
             .into_iter()
@@ -457,9 +465,10 @@ pub(crate) fn change(
     saddle: &RollingSaddle,
     target: &Rational,
     moments: bool,
-    second: bool,
+    second_work: Option<u64>,
     dec: &mut Decider,
 ) -> Result<Change, Refusal> {
+    let second = second_work.is_some();
     let law = saddle.definition().law();
     if second && !matches!(law.ring, SaddleRing::Through) {
         return Err(refused("second moments of a saddle loop are not covered"));
@@ -488,8 +497,9 @@ pub(crate) fn change(
     let policy = *dec.policy();
     let bits = BITS.min(policy.max_precision_bits);
     let values = {
-        let mut work = Work::new(&policy, bits, policy.max_work, dec).map_err(stop)?;
-        integrals(&program, &target, range, crossing, &mut work)
+        let allowance = second_work.unwrap_or(policy.max_work);
+        let mut work = Work::new(&policy, bits, allowance, dec).map_err(stop)?;
+        integrals(&program, &target, range, crossing, second, &mut work)
             .and_then(|values| {
                 if !crossing {
                     return Ok(values);

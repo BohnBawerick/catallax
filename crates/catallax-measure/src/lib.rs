@@ -200,18 +200,31 @@ pub fn mass_properties(
 ) -> Answered<MassProperties> {
     require_solid(model, body)?;
     let junction = junction::of(model, body)?;
-    if let Some(junction) = &junction {
-        junction.refuse_second_moments()?;
-    }
     let mut traces = engine::TraceCache::grouped();
-    let base = base_properties(model, body, accuracy, &mut traces, dec)?;
+    let (base, ring) = if let Some(junction) = &junction {
+        junction.refuse_second_moments()?;
+        accuracy.validate();
+        let (base, ring) = junction.properties_with_ring(
+            model,
+            accuracy,
+            junction::Scope::Represented,
+            &mut traces,
+            dec,
+        )?;
+        (base, Some(ring))
+    } else {
+        (
+            base_properties(model, body, accuracy, &mut traces, dec)?,
+            None,
+        )
+    };
     let inertia = inertia_from_centroid(
         model,
         body,
         accuracy,
         &base.value.volume,
         base.value.centroid.as_ref(),
-        junction.as_ref(),
+        junction.as_ref().zip(ring.as_ref()),
         &mut traces,
         dec,
     )?;
@@ -281,30 +294,10 @@ fn base_properties(
     let area = scalar(model, body, accuracy, surface::Property::Area, traces, dec)?;
     let mut marks = volume.marks;
     marks.extend(&area.marks);
-    let centroid = if model.body(body).kind == BodyKind::Empty {
-        None
-    } else {
-        if volume.value.contains(&Rational::zero()) {
-            return Err(Refusal::new(
-                "measure.centroid-not-separated",
-                "public volume enclosure includes zero after exhausting its budget",
-            ));
-        }
-        let faces = solid_faces(model, body)?;
-        let anchor = engine::anchor(model, &faces);
-        let answer = engine::measure(
-            model,
-            &faces,
-            &anchor,
-            accuracy,
-            surface::Property::Centroid,
-            traces,
-            dec,
-        )?;
-        let values: [Enclosure; 3] = answer.value.try_into().unwrap();
+    let centroid = base_centroid(model, body, accuracy, &volume.value, traces, dec)?;
+    if let Some(values) = &centroid {
         accuracy.mark(&mut marks, &values.each_ref(), "centroid");
-        Some(values)
-    };
+    }
     Ok(Answer::with_marks(
         VolumeAreaCentroid {
             volume: volume.value,
@@ -313,6 +306,37 @@ fn base_properties(
         },
         marks,
     ))
+}
+
+fn base_centroid(
+    model: &Model,
+    body: BodyId,
+    accuracy: &Accuracy,
+    volume: &Enclosure,
+    traces: &mut engine::TraceCache,
+    dec: &mut Decider,
+) -> Result<Option<[Enclosure; 3]>, Refusal> {
+    if model.body(body).kind == BodyKind::Empty {
+        return Ok(None);
+    }
+    if volume.contains(&Rational::zero()) {
+        return Err(Refusal::new(
+            "measure.centroid-not-separated",
+            "public volume enclosure includes zero after exhausting its budget",
+        ));
+    }
+    let faces = solid_faces(model, body)?;
+    let anchor = engine::anchor(model, &faces);
+    let answer = engine::measure(
+        model,
+        &faces,
+        &anchor,
+        accuracy,
+        surface::Property::Centroid,
+        traces,
+        dec,
+    )?;
+    Ok(Some(answer.value.try_into().unwrap()))
 }
 
 /// Volume, area and centroid of a fitted blend's exact definition, without the
@@ -397,20 +421,15 @@ pub fn inertia(
         junction.refuse_second_moments()?;
         accuracy.validate();
         let mut traces = engine::TraceCache::grouped();
-        let base = junction.properties(
-            model,
-            accuracy,
-            junction::Scope::Represented,
-            &mut traces,
-            dec,
-        )?;
+        let (volume, center, ring) =
+            junction.volume_and_center(model, accuracy, &mut traces, dec)?;
         return inertia_from_centroid(
             model,
             body,
             accuracy,
-            &base.value.volume,
-            base.value.centroid.as_ref(),
-            Some(&junction),
+            &volume,
+            Some(&center),
+            Some((&junction, &ring)),
             &mut traces,
             dec,
         );
@@ -436,7 +455,7 @@ fn inertia_from_centroid(
     accuracy: &Accuracy,
     volume: &Enclosure,
     center: Option<&[Enclosure; 3]>,
-    junction: Option<&junction::Junction<'_>>,
+    junction: Option<(&junction::Junction<'_>, &junction::Ring)>,
     traces: &mut engine::TraceCache,
     dec: &mut Decider,
 ) -> Answered<Option<InertiaTensor>> {
@@ -451,9 +470,9 @@ fn inertia_from_centroid(
     // A fitted blend's centre is as wide as its carriers' moment slack makes
     // it, which no tighter request narrows, and the engine cannot chart its
     // fitted faces, so it keeps the centre it has.
-    if let Some(junction) = junction {
+    if let Some((junction, ring)) = junction {
         return centroidal(accuracy, volume, center, |anchor| {
-            junction.second_moments(model, &raw_accuracy, volume, anchor, traces, dec)
+            junction.second_moments(model, &raw_accuracy, volume, ring, anchor, traces, dec)
         });
     }
     // A centroid accurate enough for position need not be accurate enough for
@@ -493,20 +512,17 @@ fn inertia_from_centroid(
     centroidal(accuracy, volume, center, |anchor| {
         let mut moments: InertiaTensor =
             std::array::from_fn(|_| std::array::from_fn(|_| Enclosure::exact(Rational::zero())));
-        for i in 0..3 {
-            for j in i..3 {
-                let mut answer = engine::measure(
-                    model,
-                    &faces,
-                    anchor,
-                    &raw_accuracy,
-                    surface::Property::SecondMoment(i, j),
-                    traces,
-                    dec,
-                )?;
-                moments[i][j] = answer.value.remove(0);
-                moments[j][i] = moments[i][j].clone();
-            }
+        for (i, j) in saddle::PAIRS {
+            let mut answer = engine::measure(
+                model,
+                &faces,
+                anchor,
+                &raw_accuracy,
+                surface::Property::SecondMoment(i, j),
+                traces,
+                dec,
+            )?;
+            moments[i][j] = answer.value.remove(0);
         }
         Ok(moments)
     })
@@ -532,30 +548,29 @@ fn centroidal(
         lo: &center[i].lo - &midpoint[i],
         hi: &center[i].hi - &midpoint[i],
     });
-    let raw = raw(&anchor)?;
-    let moments: InertiaTensor = std::array::from_fn(|i| {
-        std::array::from_fn(|j| {
-            let correction = product(volume, &product(&offset[i], &offset[j]));
-            difference(&raw[i][j], &correction)
-        })
-    });
-    let tensor: InertiaTensor = std::array::from_fn(|i| {
-        std::array::from_fn(|j| {
-            if i == j {
-                let a = &moments[(i + 1) % 3][(i + 1) % 3];
-                let b = &moments[(i + 2) % 3][(i + 2) % 3];
-                Enclosure {
-                    lo: &a.lo + &b.lo,
-                    hi: &a.hi + &b.hi,
-                }
-            } else {
-                Enclosure {
-                    lo: -&moments[i][j].hi,
-                    hi: -&moments[i][j].lo,
-                }
-            }
-        })
-    });
+    let mut tensor = raw(&anchor)?;
+    for (i, j) in saddle::PAIRS {
+        let correction = product(volume, &product(&offset[i], &offset[j]));
+        let moment = difference(&tensor[i][j], &correction);
+        if i == j {
+            tensor[i][i] = moment;
+        } else {
+            tensor[i][j] = Enclosure {
+                lo: -&moment.hi,
+                hi: -&moment.lo,
+            };
+            tensor[j][i] = tensor[i][j].clone();
+        }
+    }
+    let diagonal = std::array::from_fn::<_, 3, _>(|i| tensor[i][i].clone());
+    for (i, row) in tensor.iter_mut().enumerate() {
+        let a = &diagonal[(i + 1) % 3];
+        let b = &diagonal[(i + 2) % 3];
+        row[i] = Enclosure {
+            lo: &a.lo + &b.lo,
+            hi: &a.hi + &b.hi,
+        };
+    }
     let mut marks = MarkLog::new();
     accuracy.mark(
         &mut marks,

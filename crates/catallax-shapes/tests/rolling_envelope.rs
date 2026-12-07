@@ -222,6 +222,39 @@ fn sector_second_moments_match_columns_over_the_mouth_plane() {
     let moments = definition.contact_moments(&width, &dec).unwrap();
     let width = Rational::from_ratio(1, 10_000).unwrap();
     let second = definition.contact_second_moments(&width, &dec).unwrap();
+    let zero = Rational::zero();
+    assert_eq!(
+        definition
+            .contact_second_moments(&(-&width), &dec)
+            .unwrap_err()
+            .code,
+        "shapes.rolling-envelope"
+    );
+    let limited = Decider::new(catallax_numbers::BudgetPolicy {
+        max_work: 8_000_000,
+        ..Default::default()
+    });
+    let coarse = definition.contact_second_moments(&zero, &limited).unwrap();
+    let no_work = Decider::new(catallax_numbers::BudgetPolicy {
+        max_work: 0,
+        ..Default::default()
+    });
+    assert_eq!(
+        definition
+            .contact_second_moments(&width, &no_work)
+            .unwrap_err()
+            .code,
+        "measure.budget-exhausted"
+    );
+    for (coarse, refined) in [
+        (&coarse.axial, &second.axial),
+        (&coarse.mixed, &second.mixed),
+        (&coarse.toward, &second.toward),
+        (&coarse.across, &second.across),
+    ] {
+        assert!(coarse.lo() <= refined.hi() && refined.lo() <= coarse.hi());
+    }
+
     let half = moments.half_angle.mid().to_f64_nearest();
     let [volume, found @ ..] = columns.sector(half);
     // The columns first reproduce the independent quadrature's volume.

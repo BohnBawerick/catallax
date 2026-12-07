@@ -69,7 +69,7 @@ For a body `b` and its material `M` (the closure of the open set its shells boun
 The model-based APIs below measure the body as built. When that body carries marks (it was built through not-exact decisions), the enclosures are proven for that body, which may differ from the true answer within those marks (`JUDGE-INTERFACE.md`, ND10). This piece does not add the body's marks to its answer; they stay on the body, and the front end reports both. The certified-prism APIs above instead measure the explicitly retained original target and keep its represented-model error separate.
 
 An `Empty` body has volume and area exactly 0 (`lo = hi = 0`), centroid `None` and inertia `None`.
-A `Solid` body whose faces lie on planes, circular or elliptic cylinders, cones, spheres or tori, and whose edges lie on curves that piece 4 can trace, is measured. That covers every supported primitive and boolean result; uncovered surfaces retain `measure.unsupported-surface`.
+A `Solid` body whose faces lie on planes, circular or elliptic cylinders, cones, spheres or tori, and whose edges lie on curves that piece 4 can trace, is measured. See [fitted rolling-envelope blends](#fitted-rolling-envelope-blends) for coverage of fitted bodies. Uncovered surfaces return `measure.unsupported-surface`.
 
 ## Rules
 
@@ -89,7 +89,7 @@ This piece's arithmetic is `Ball` arithmetic, which piece 1 does not count. It c
 
 The exact quantities it needs from other pieces (vertex positions through `GeomStore::enclose_point`, arcs through piece 4's `trace`) go through the `Decider`, which counts them and refuses them after the deadline. So after the deadline a measurement refuses with `numbers.deadline` at its first such call, and one that needs none (a block with `Explicit` vertices, a builder sphere, whose properties need only `Ball::pi`) may answer as usual (ARCHITECTURE.md, "The time budget").
 
-Inertia uses the radial divergence field `F = p p_i p_j / 5` for each raw second moment, since `div F = p_i p_j`. The six scalar refinements each receive one sixth of the tensor's Ball-work allowance. Exact planar moments use rational triangle integrals. Curved moments use the same analytic forms, whole-surface corrections and certified quadrature as volume and centroid. The centroid enclosure's midpoint supplies a translated integration frame; interval parallel-axis subtraction retains its uncertainty. A missed final tensor width produces the inertia accuracy mark, never an unproved point value.
+Inertia uses the radial divergence field `F = p p_i p_j / 5` for each raw second moment, since `div F = p_i p_j`. For a body without fitted blends, the six scalar refinements each receive one sixth of the tensor's Ball-work allowance. Exact planar moments use rational triangle integrals. Curved moments use the same analytic forms, whole-surface corrections and certified quadrature as volume and centroid. The centroid enclosure's midpoint supplies a translated integration frame. Interval parallel-axis subtraction retains its uncertainty. A missed final tensor width produces the inertia accuracy mark.
 
 ## How the integrals may be computed
 
@@ -421,7 +421,6 @@ Checked by `crates/catallax-features/tests/recognition.rs` (the P1 bracket's bor
 
 ## Out of scope for this piece
 
-- Moments of inertia and other integrals (later, on the same machinery).
 - Measuring meshes or sampled geometry, ever.
 - Any tolerance. This piece has none.
 
@@ -438,22 +437,35 @@ integral is enclosed panel by panel, and the volume between an envelope and its
 carrier is bounded by the tube argument in `junction.rs`. Area stays the
 definition's, because a position bound says nothing about a carrier's area.
 
-`mass_properties` and `inertia` read the second moments the same way: the
-base's from the engine, about the centre enclosure's midpoint, plus the ring's.
+`mass_properties` and `inertia` support rolling envelopes and through-ring
+rolling saddles. A saddle loop or sphere band returns
+`measure.unsupported-surface` before measurement work starts. The detail is
+`second moments of a saddle loop are not covered` or
+`second moments of a sphere band are not covered`, respectively.
+
+Standalone `inertia` certifies volume and first moments for the parallel-axis
+shift. It uses band area bounds for carrier slack and skips surface area
+certification.
+
+Both functions combine the base's raw second moments with the ring's.
+The integration anchor is the midpoint of the centroid enclosure, formed
+using first moments and carrier slack relative to a body-local frame.
 The untouched section has closed per-radian second moments, turned through the
-untouched angle; each mouth sector adds the squared height, height times the
+untouched angle. Each mouth sector adds the squared height, height times the
 distance along `toward`, and the squared distances along `toward` and
 `across`, by the same axial divergence fields over the envelope alone. A
 through-ring saddle adds six more column integrals over its shadow, whose floor
 terms go round the two closed curves with polynomial potentials in `u2`. The
 tensor pass integrates volume and moments, then uses the difference between
 the saddle's foot and the anchor to express the moments in model axes. Each
-carrier's tube adds its volume times the largest product of two coordinates'
-distances from the centre that its band reaches, so the tensor encloses the
-definition's and the carriers'. The base and ring each receive half of the
-tensor's refinement allowance. The base divides its share among the six
-unique entries. The ring reserves work for the transforms, then divides the
-remainder among the saddles and the envelope ring. Each distinct mouth shape
+carrier tube bounds the difference between the exact and fitted solids.
+Its volume bound times the product of the two coordinate reaches from the
+anchor bounds the change in each raw second moment. The resulting tensor
+encloses the centroidal inertia of both solids. The base receives half the
+tensor's refinement allowance, rounded down, and divides it among the six
+unique entries. The ring reserves work for the transforms from the remaining
+allowance, then splits its share among the saddles and the envelope ring.
+Each distinct mouth shape
 gets one share of the envelope allowance. A sector normally begins at up
 to 64 bits. It uses a funded higher precision if the chart needs it or
 panel refinement stalls before reaching the requested width. It keeps
@@ -464,12 +476,11 @@ multiply-add pairs. At either evaluation, there are at most 151 polynomial
 coefficient products, 21 trigonometric terms of degree at most five, and
 four integrals using the same cache of those terms. The arctangent and pi
 series are charged at their guard precision. Through saddles reuse the
-carrier ranges from the centroid calculation. A refinement that runs out of
-local work keeps the last complete enclosure. A saddle loop or a sphere band
-has no second moments yet and refuses before any work. So do `face_area`,
-`face_centroid`, `edge_length` and `edge_midpoint` for a rail and the faces it
-trims, immediately and at no work, because a fitted rail has no certified arc
-integral. Every other face and edge of such a body measures as before.
+carrier ranges from the centroid calculation.
+
+`face_area`, `face_centroid`, `edge_length` and `edge_midpoint` refuse for a
+fitted rail or a face it trims because the rail has no certified arc integral.
+These queries refuse before measurement work starts.
 
 The P5 test bounds the axial inertia independently. It integrates the
 housing annuli minus the four drilled and countersunk holes, then bounds

@@ -440,9 +440,12 @@ family, and an envelope face reports `AngularDeviation` as an unavailable contro
 because its grid certifies position only.
 
 `properties.values` enclose the original definition, measured as the unfilleted
-base plus the exact ring, and contain nothing from the carrier. `inertia:true`
-refuses with `measure.unsupported-surface`. `field_points` refuse with
-`field.certified-prism-branch`.
+base plus the exact ring, and contain nothing from the carrier.
+`CertifiedApplicationBody::mass_properties`, used for `inertia:true` here,
+returns `measure.unsupported-surface` because definition-only inertia is
+unavailable. For model-based calls, see
+[measurement coverage for fitted blends](pieces/06-measurement.md#fitted-rolling-envelope-blends).
+`field_points` refuse with `field.certified-prism-branch`.
 
 ## Whole-face local tolerances
 

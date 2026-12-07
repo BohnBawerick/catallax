@@ -460,7 +460,6 @@ fn inertia_from_centroid(
     traces: &mut engine::TraceCache,
     dec: &mut Decider,
 ) -> Answered<Option<InertiaTensor>> {
-    let faces = solid_faces(model, body)?;
     let Some(center) = center else {
         return Ok(Answer::exact(None));
     };
@@ -476,6 +475,7 @@ fn inertia_from_centroid(
             junction.second_moments(model, &raw_accuracy, volume, ring, anchor, traces, dec)
         });
     }
+    let faces = solid_faces(model, body)?;
     // A centroid accurate enough for position need not be accurate enough for
     // inertia: its error is squared and multiplied by volume. Tighten only when
     // that parallel-axis uncertainty could exceed the tensor's absolute floor.

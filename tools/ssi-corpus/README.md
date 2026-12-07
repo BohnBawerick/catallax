@@ -39,9 +39,11 @@ contract. The supported invocation is `ssi_case <case.json> gsi 1e-6 <out.json>`
    the corpus's own declarations: each surface's label and the case. Where closure is unspecified, distinct exact
    corners on opposite clamped ends establish an open direction. Unresolved
    closure or a seam the exact control net cannot represent is a runner input
-   error. Before applying the pose or starting the work allowance, the runner
-   checks the original control net for declared seams and possible G1 breaks
-   at interior knots whose multiplicity reaches the degree.
+   error. Before the pose, chart admission and work allowance, the runner
+   checks declared seams and interior knots whose multiplicity reaches the
+   degree. This check uses the original spline for both mixed and spline-only
+   pairs. If it finds a break in tangent-plane continuity (G1), the runner
+   reports `runner.input`.
 2. It intersects the two whole surfaces the way the Boolean does: the plain
    pair first, then the traced proof for pairs that need one. The work
    allowance is fixed at 100,000,000 units and recorded in both summaries.
@@ -84,7 +86,11 @@ corpus's published reference results. Each pair gets one outcome per pose.
 | refused | Catallax refused, with the refusal code. `work-limit` means the allowance ran out. A refusal is never counted as an answer, even where the case expects no intersection. |
 | wrong | Catallax answered and the scorer failed it: INCOMPLETE, WRONG TOPOLOGY or INACCURATE, with the scorer's first flag. |
 | crashed | The runner died or passed the scorer's 300 s limit. |
-| runner error | The runner could not read or represent the case, or could not draw what Catallax answered. Its code starts with `runner.`. |
+| runner error | The runner could not read or represent the case, or could not draw what Catallax answered. The code starts with `runner.`. |
+
+If drawing fails after Catallax answers, the direct runner reports
+`runner.drawing`. Its JSON keeps `catallax.answer` and `catallax.exact`,
+omits `catallax.refusal`, and returns empty `curves` and `points` arrays.
 
 `summary.json` records the work and time when the runner reports them. Both
 summaries list outcome changes and, separately, which poses use more than 10%

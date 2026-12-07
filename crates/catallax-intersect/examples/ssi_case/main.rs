@@ -262,8 +262,8 @@ fn intersect(
     })
 }
 
-/// The segments of a curve in the case's own frame. `scene` is a posed ball
-/// that holds both patches; unbounded curves are cut to it.
+/// Curve segments in the case's own frame. `scene` is the smaller patch's
+/// posed bounding ball, which bounds the needed part of an unbounded curve.
 fn path<'a>(
     shape: &'a Shape,
     pose: &'a Pose,

@@ -45,7 +45,7 @@ use catallax_numbers::{Ball, Decider, Integer, Rational, Refusal};
 use catallax_shapes::{RPoint3, RollingSaddle, SaddleLaw, SaddleRing, Vector3};
 use std::collections::BTreeMap;
 
-use crate::integrate::{Builder, GaussRule, Program, Stop, Work};
+use crate::integrate::{Builder, Expr, GaussRule, Program, Stop, Work};
 use crate::pipe::{Primitives, Section};
 
 #[path = "saddle/loops.rs"]
@@ -247,7 +247,7 @@ fn forms(law: &SaddleLaw, moments: bool, seconds: bool) -> Program {
     // The floor terms of the second moments: with `floor = (w - C u2) / S`,
     // primitives in `u2` of `u1^2 floor`, `u1 u2 floor`, `u1 floor^2 / 2`,
     // `u2^2 floor`, `u2 floor^2 / 2` and `floor^3 / 3`.
-    let second_potentials = |u1, u2, w, [plain, _, round, up]| {
+    let second_potentials = |u1, u2, w, [plain, _, round, up]: [Expr<'_>; 4]| {
         let four = k.k(4);
         let (u2_2, u2_3) = (u2 * u2, u2 * u2 * u2);
         let u2_4 = u2_2 * u2_2;

@@ -800,7 +800,8 @@ impl Junction<'_> {
                 let bound = &saddle.bound().upper;
                 let far = std::array::from_fn(|i| {
                     let [low, high] = &ranges[i];
-                    (low - point[i]).abs().max((high - point[i]).abs()) + bound
+                    let distance = (low - point[i]).abs().max((high - point[i]).abs());
+                    &distance + bound
                 });
                 spend(tube, &far);
             }

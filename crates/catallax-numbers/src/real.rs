@@ -583,11 +583,6 @@ impl Real {
         self.node.rational_ref()
     }
 
-    /// Whether the exact rational expression result is already memoized.
-    pub fn rational_memoized(&self) -> bool {
-        self.node.rational.get().is_some()
-    }
-
     /// Whether immutable construction definitions agree. Different definitions
     /// do not prove different values. This does not preserve expression-node sharing.
     pub fn same_definition(&self, other: &Self) -> bool {
@@ -771,5 +766,30 @@ impl From<i64> for Real {
 impl From<Algebraic> for Real {
     fn from(a: Algebraic) -> Self {
         Self::from_algebraic(a)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::with_operation_budget;
+
+    #[test]
+    fn budgeted_realization_keeps_a_wide_product_memo_cold() {
+        let scale = Real::from(Rational::one().mul_pow2(8192));
+        let product = &scale * &scale;
+        assert!(product.node.rational.get().is_none());
+
+        let (result, work) =
+            with_operation_budget(512, || product.rational_budgeted(&mut Decider::default()));
+        assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+        assert!(work.uncharged < 130 * 130);
+        assert!(product.node.rational.get().is_none());
+
+        let (result, _) = with_operation_budget(100_000, || {
+            product.rational_budgeted(&mut Decider::default())
+        });
+        assert_eq!(result.unwrap(), Some(Rational::one().mul_pow2(16_384)));
+        assert!(product.node.rational.get().is_none());
     }
 }

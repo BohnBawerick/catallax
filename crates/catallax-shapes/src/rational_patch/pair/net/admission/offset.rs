@@ -2,7 +2,7 @@
 //! exact tensor Bernstein coefficients on the same closed parameter rectangle.
 
 use super::super::{Dense, Grid};
-use super::unit;
+use super::{binomials, unit};
 use crate::{
     BSplineSurface, OffsetFit,
     bspline::{Net, OffsetCoefficient},
@@ -240,16 +240,6 @@ fn offset_polynomials(net: &[Grid; 4], dec: &mut Decider) -> Result<[Dense; 4], 
     dec.reserve_exact_steps(net.iter().map(|grid| grid.v.len() as u64).sum())?;
     dec.reserve_rational_copies(net.iter().flat_map(|grid| &grid.v))?;
     unit::from_rational_coefficients(net[0].deg, net.each_ref().map(|grid| grid.v.clone()), dec)
-}
-
-fn binomials(degree: usize, dec: &mut Decider) -> Result<Vec<Rational>, Refusal> {
-    dec.reserve_exact_steps(degree as u64 + 1)?;
-    let mut factors = vec![Rational::one()];
-    for k in 0..degree {
-        let ratio = Rational::from_ratio((degree - k) as i64, (k + 1) as i64).unwrap();
-        factors.push(dec.exact_mul(&factors[k], &ratio)?);
-    }
-    Ok(factors)
 }
 
 fn scaled_weights(grid: &Grid, dec: &mut Decider) -> Result<Vec<Rational>, Refusal> {
@@ -615,7 +605,7 @@ mod tests {
         let tolerance = &lower + &Rational::one();
         for bounds in [[&lower, &tolerance], [&tolerance, &lower]] {
             for (complete_axis, allowance) in [(0, 390), (1, 520)] {
-                let (bound, _) = with_operation_budget(allowance, || {
+                let (bound, work) = with_operation_budget(allowance, || {
                     prove_cell(
                         (),
                         CellProof {
@@ -641,6 +631,7 @@ mod tests {
                     )
                 });
                 assert_eq!(bound.unwrap(), Some(tolerance.clone()));
+                assert_eq!(work.used, allowance);
             }
         }
     }

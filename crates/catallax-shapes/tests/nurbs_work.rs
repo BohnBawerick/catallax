@@ -37,15 +37,9 @@ fn weighted_span_refuses_before_realizing_a_large_control_product() {
 
     let scale = Rational::one().mul_pow2(8192);
     let large = corner(&scale);
-    let controls = large
-        .span_bezier_controls([1, 1], &Decider::default())
-        .unwrap();
-    let weighted_x = &controls[3][0];
-    assert!(!weighted_x.rational_memoized());
     let (refused, work) = check(&large, 512);
     assert_eq!(refused.unwrap_err().code, "numbers.operation-budget");
     assert!(work.uncharged < 130 * 130);
-    assert!(!weighted_x.rational_memoized());
 
     let (result, full) = check(&large, 100_000);
     assert_eq!(result.unwrap(), origin);

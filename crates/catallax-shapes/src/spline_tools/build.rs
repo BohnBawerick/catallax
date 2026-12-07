@@ -502,6 +502,7 @@ fn solve_interpolation(matrix: &mut [Vec<Rational>], dec: &mut Decider) -> Resul
             if matrix[i][pivot].is_zero() {
                 continue;
             }
+            dec.reserve_exact_steps((width - n) as u64)?;
             let factor = dec.exact_clone(&matrix[i][pivot])?;
             for j in n..width {
                 if matrix[pivot][j].is_zero() {
@@ -1118,5 +1119,34 @@ mod work_tests {
             "numbers.operation-budget"
         );
         assert!(work.exhausted);
+    }
+}
+
+#[cfg(test)]
+mod interpolation_tests {
+    use super::*;
+    use catallax_numbers::with_operation_budget;
+
+    #[test]
+    fn back_substitution_reserves_a_zero_right_hand_side() {
+        let zero = Rational::zero();
+        let one = Rational::one();
+        let mut matrix = [vec![zero.clone(); 130], vec![zero; 130]];
+        matrix[0][0] = one.clone();
+        matrix[0][1] = one.clone();
+        matrix[1][1] = one;
+        matrix[0][2] = Rational::from_i64(42);
+        let (refused, _) = with_operation_budget(410, || {
+            solve_interpolation(&mut matrix.clone(), &mut Decider::default())
+        });
+        assert_eq!(refused.unwrap_err().code, "numbers.operation-budget");
+
+        let (result, _) = with_operation_budget(700, || {
+            solve_interpolation(&mut matrix, &mut Decider::default())
+        });
+        result.unwrap();
+        assert_eq!(matrix[0][2], Rational::from_i64(42));
+        assert!(matrix[0][3..].iter().all(Rational::is_zero));
+        assert!(matrix[1][2..].iter().all(Rational::is_zero));
     }
 }

@@ -8,6 +8,16 @@ mod unit;
 #[cfg(test)]
 mod unit_tests;
 
+fn binomials(degree: usize, dec: &mut Decider) -> Result<Vec<Rational>, Refusal> {
+    dec.reserve_exact_steps(degree as u64 + 1)?;
+    let mut factors = vec![Rational::one()];
+    for k in 0..degree {
+        let ratio = Rational::from_ratio((degree - k) as i64, (k + 1) as i64).unwrap();
+        factors.push(dec.exact_mul(&factors[k], &ratio)?);
+    }
+    Ok(factors)
+}
+
 /// Derivative numerators in the original span's unit parameters. The atlas
 /// cover uses these only for exact Bezier restrictions of that same span.
 pub(crate) struct PolynomialBounds {

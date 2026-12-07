@@ -112,7 +112,6 @@ fn reserve_classifier_span<'a>(
 fn cubic_planar_direction(
     source: &BSplineSurface,
     axis: usize,
-    mut equations_on: impl FnMut([usize; 2], &mut Decider) -> Result<[MPoly; 4], Refusal>,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
     let across = 1 - axis;
@@ -133,7 +132,7 @@ fn cubic_planar_direction(
             }
             let mut span = [j, j];
             span[axis] = i;
-            let equations = equations_on(span, dec)?;
+            let equations = source.rational_span_polynomials(span, dec)?;
             reserve_classifier_span(
                 equations.iter().chain(
                     previous
@@ -194,7 +193,6 @@ fn cubic_planar_direction(
 fn cubic_translation(
     source: &BSplineSurface,
     axis: usize,
-    mut equations_on: impl FnMut([usize; 2], &mut Decider) -> Result<[MPoly; 4], Refusal>,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
     let across = 1 - axis;
@@ -219,7 +217,7 @@ fn cubic_translation(
             }
             let mut span = [j, j];
             span[axis] = i;
-            let equations = equations_on(span, dec)?;
+            let equations = source.rational_span_polynomials(span, dec)?;
             reserve_classifier_span(
                 equations.iter().chain(previous.iter().flatten()),
                 &equations[3],
@@ -475,12 +473,10 @@ impl SplineSurfaceBody {
             let carrier = patch.carrier();
             let normal = planar_normal(source, dec)?;
             let mut representable = |axis| {
-                let equations_on =
-                    |span, dec: &mut Decider| carrier.rational_span_polynomials(span, dec);
                 if normal.is_some() {
-                    cubic_planar_direction(carrier, axis, equations_on, dec)
+                    cubic_planar_direction(carrier, axis, dec)
                 } else {
-                    cubic_translation(carrier, axis, equations_on, dec)
+                    cubic_translation(carrier, axis, dec)
                 }
             };
             let refine = match [representable(0)?, representable(1)?] {
@@ -626,7 +622,29 @@ mod tests {
     use catallax_numbers::with_operation_budget;
 
     #[test]
-    fn classifier_refuses_sparse_input_before_polynomial_work() {
+    fn classifier_reservation_refuses_large_sparse_input() {
+        let polynomial = MPoly::from_terms(
+            2,
+            (0..=100_000)
+                .map(|i| (vec![0, i], Rational::one()))
+                .collect(),
+        );
+        let weight = MPoly::constant(2, Rational::one());
+        for planar in [false, true] {
+            let (result, _) = with_operation_budget(0, || {
+                reserve_classifier_span(
+                    [&polynomial, &weight].into_iter(),
+                    &weight,
+                    planar,
+                    &mut Decider::default(),
+                )
+            });
+            assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+        }
+    }
+
+    #[test]
+    fn classifiers_reserve_work_after_extracting_affine_span() {
         let knots = [0, 0, 1, 1].map(Rational::from_i64).to_vec();
         let controls =
             [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0]].map(|point| point.map(Rational::from_i64));
@@ -641,49 +659,32 @@ mod tests {
         .unwrap()
         .to_surface(&mut Decider::default())
         .unwrap();
+        let (equations, extraction) = with_operation_budget(100_000, || {
+            source.rational_span_polynomials([1; 2], &mut Decider::default())
+        });
+        assert_eq!(
+            equations.unwrap(),
+            [
+                MPoly::var(2, 0),
+                MPoly::var(2, 1),
+                MPoly::zero(2),
+                MPoly::constant(2, Rational::one()),
+            ]
+        );
         for axis in 0..2 {
-            let polynomial = MPoly::from_terms(
-                2,
-                (0..=100_000)
-                    .map(|i| {
-                        let mut term = vec![0; 2];
-                        term[axis] = i;
-                        (term, Rational::one())
-                    })
-                    .collect(),
-            );
-            let mut exponent = vec![0; 2];
-            exponent[axis] = 1;
-            let weight = MPoly::from_terms(
-                2,
-                vec![
-                    (vec![0; 2], Rational::one()),
-                    (exponent, Rational::one().mul_pow2(8192)),
-                ],
-            );
             for planar in [false, true] {
-                let mut equations = Some([
-                    polynomial.clone(),
-                    MPoly::zero(2),
-                    MPoly::zero(2),
-                    weight.clone(),
-                ]);
-                let input = |span, dec: &mut Decider| {
-                    assert_eq!(span, [1, 1]);
-                    dec.take_stats();
-                    Ok(equations.take().unwrap())
-                };
-                let mut dec = Decider::default();
-                let (result, _) = with_operation_budget(512, || {
+                let classify = || {
+                    let mut dec = Decider::default();
                     if planar {
-                        cubic_planar_direction(&source, axis, input, &mut dec)
+                        cubic_planar_direction(&source, axis, &mut dec)
                     } else {
-                        cubic_translation(&source, axis, input, &mut dec)
+                        cubic_translation(&source, axis, &mut dec)
                     }
-                });
+                };
+                let (result, _) = with_operation_budget(extraction.used + 1024, classify);
                 assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
-                assert!(equations.is_none());
-                assert_eq!(dec.stats().work, 0);
+                let (result, _) = with_operation_budget(100_000, classify);
+                assert!(result.unwrap());
             }
         }
     }

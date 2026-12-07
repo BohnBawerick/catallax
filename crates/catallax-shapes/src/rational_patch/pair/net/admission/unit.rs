@@ -1,6 +1,6 @@
 //! Exact Bernstein-to-power conversion without a global parameter round trip.
 
-use super::{Dense, Value, mul, quotient, sub};
+use super::{Dense, Value, binomials, mul, quotient, sub};
 use crate::BSplineSurface;
 use catallax_numbers::{Decider, Rational, Refusal};
 
@@ -48,15 +48,11 @@ fn convert(
     let mut work = Vec::with_capacity(row_len);
     for (axis, &degree) in degrees.iter().enumerate() {
         let lines = degrees[1 - axis] + 1;
-        let mut factors = vec![Rational::one()];
-        if certified {
-            dec.reserve_exact_steps(degree as u64 + 1)?;
-            for k in 0..degree {
-                let numerator =
-                    dec.exact_mul(&factors[k], &Rational::from_i64((degree - k) as i64))?;
-                factors.push(dec.exact_div(&numerator, &Rational::from_i64((k + 1) as i64))?);
-            }
-        }
+        let factors = if certified {
+            binomials(degree, dec)?
+        } else {
+            Vec::new()
+        };
         for polynomial in &mut local {
             for line in 0..lines {
                 dec.check_deadline()?;

@@ -17,11 +17,22 @@ impl BezierExtrusion {
         dec: &mut Decider,
     ) -> Result<Vec<Point3>, Refusal> {
         self.line_hits_in_domain(origin, direction, false, dec)
+            .map(|(points, _)| points)
     }
 
     /// Forward meetings of a ray with the finite patch, including its apex.
     /// Interior tangencies and contained generators retain their refusal.
     pub fn ray_hits(&self, ray: &crate::Ray, dec: &mut Decider) -> Result<Vec<Point3>, Refusal> {
+        self.ray_hits_with_contact(ray, dec)
+            .map(|(points, _)| points)
+    }
+
+    #[doc(hidden)]
+    pub fn ray_hits_with_contact(
+        &self,
+        ray: &crate::Ray,
+        dec: &mut Decider,
+    ) -> Result<(Vec<Point3>, bool), Refusal> {
         let crate::Line { origin, dir } = ray.carrier();
         self.line_hits_in_domain(origin, dir, true, dec)
     }
@@ -32,7 +43,7 @@ impl BezierExtrusion {
         direction: &Vector3,
         forward_only: bool,
         dec: &mut Decider,
-    ) -> Result<Vec<Point3>, Refusal> {
+    ) -> Result<(Vec<Point3>, bool), Refusal> {
         math::validate_point(origin, dec)?;
         math::validate_vector(direction, dec)?;
         math::positive(&direction.norm_squared(), "shapes.zero-direction", dec)?;
@@ -44,7 +55,7 @@ impl BezierExtrusion {
             let height = &origin.minus(&self.controls()[0]).dot(axis) / &axis_sq;
             let projected = origin.plus(&axis.scaled(&(-&height)));
             if curve.unique_parameter_of(&projected, dec)?.is_none() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), false));
             }
             if forward_only {
                 let reach = if exact_sign(&direction.dot(axis), dec)? == Sign::Positive {
@@ -53,8 +64,8 @@ impl BezierExtrusion {
                     height
                 };
                 match exact_sign(&reach, dec)? {
-                    Sign::Negative => return Ok(Vec::new()),
-                    Sign::Zero => return Ok(vec![origin.clone()]),
+                    Sign::Negative => return Ok((Vec::new(), false)),
+                    Sign::Zero => return Ok((vec![origin.clone()], false)),
                     Sign::Positive => {}
                 }
             }
@@ -73,9 +84,50 @@ impl BezierExtrusion {
                 equation + (&coordinates[i] - &coordinates[3].scale(targets[i])).scale(normal[i]);
         }
         if equation.is_zero(dec)? {
-            return Err(unresolved(
-                "the line is coplanar with an entire Bezier generator family",
-            ));
+            let overlap =
+                || unresolved("the line is coplanar with an entire Bezier generator family");
+            if forward_only {
+                for (_, coefficient) in equation.terms() {
+                    if exact_sign(&coefficient, dec)? != Sign::Zero {
+                        return Err(overlap());
+                    }
+                }
+                let station = |point: &Point3| &point.minus(origin).dot(&along) / &along_sq;
+                let mut start = station(curve.control(0));
+                let mut end = station(curve.control(curve.control_count() - 1));
+                if exact_sign(&(&end - &start), dec)? == Sign::Negative {
+                    std::mem::swap(&mut start, &mut end);
+                }
+                if exact_sign(&start, dec)? == Sign::Negative {
+                    start = Real::zero();
+                }
+                let height = &origin.minus(&self.controls()[0]).dot(axis) / &axis_sq;
+                let rise = &direction.dot(axis) / &axis_sq;
+                let rise_sign = exact_sign(&rise, dec)?;
+                if rise_sign == Sign::Zero {
+                    if !in_unit(&height, dec)? {
+                        return Ok((Vec::new(), false));
+                    }
+                } else {
+                    let mut lower = -&height / &rise;
+                    let mut upper = (&Real::one() - &height) / &rise;
+                    if rise_sign == Sign::Negative {
+                        std::mem::swap(&mut lower, &mut upper);
+                    }
+                    if exact_sign(&(&lower - &start), dec)? == Sign::Positive {
+                        start = lower;
+                    }
+                    if exact_sign(&(&upper - &end), dec)? == Sign::Negative {
+                        end = upper;
+                    }
+                }
+                match exact_sign(&(&end - &start), dec)? {
+                    Sign::Negative => return Ok((Vec::new(), false)),
+                    Sign::Zero => return Ok((vec![origin.plus(&direction.scaled(&start))], true)),
+                    Sign::Positive => {}
+                }
+            }
+            return Err(overlap());
         }
         let mut hits: Vec<(Real, Point3)> = Vec::new();
         for parameter in equation.real_roots(dec)? {
@@ -127,6 +179,6 @@ impl BezierExtrusion {
                 hits.insert(position, (station, point));
             }
         }
-        Ok(hits.into_iter().map(|(_, point)| point).collect())
+        Ok((hits.into_iter().map(|(_, point)| point).collect(), false))
     }
 }

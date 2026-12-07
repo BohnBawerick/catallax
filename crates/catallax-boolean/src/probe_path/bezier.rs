@@ -268,6 +268,59 @@ mod tests {
     }
 
     #[test]
+    fn collinear_bezier_section_rays_clip_the_finite_interval() {
+        let mut model = Model::new();
+        let mut dec = Decider::default();
+        let wall = BezierExtrusion::new(
+            [0, 2, 4]
+                .map(|x| RPoint3::new(x.into(), 0.into(), 0.into()))
+                .into(),
+            RVector3::new(0.into(), 0.into(), 2.into()),
+            &mut dec,
+        )
+        .unwrap();
+        let wall = model.geom_mut().add_surface(Surface::BSpline(wall.into()));
+        let plane = model.geom_mut().add_surface(Surface::Plane(
+            Plane::new(p(0, 0, 1), v(0, 0, 1), v(1, 0, 0), &mut dec).unwrap(),
+        ));
+        let SurfacePair::Meets(parts) = intersect_surfaces(model.geom_mut(), plane, wall, &mut dec)
+            .unwrap()
+            .value
+        else {
+            panic!("expected a finite section");
+        };
+        let Component::Curve { curve, .. } = parts[0] else {
+            panic!("expected a curve");
+        };
+        for (direction, end, past) in [(1, 4, 5), (-1, 0, -1)] {
+            for (x, count) in [(end, 1), (past, 0), (2, 0)] {
+                let ray = model.geom_mut().add_curve(Curve::Ray(
+                    catallax_shapes::Ray::new(p(x, 0, 1), v(direction, 0, 0), &mut dec).unwrap(),
+                ));
+                for (a, b) in [(curve, ray), (ray, curve)] {
+                    let before = model.geom().point_count();
+                    let answer = meetings(&mut model, a, b, &mut dec);
+                    if x == 2 {
+                        assert_eq!(answer.err().unwrap().code, "intersect.bezier-line-overlap");
+                    } else {
+                        let Meetings::Points(points) = answer.unwrap() else {
+                            panic!("expected isolated meetings");
+                        };
+                        assert_eq!(points.len(), count);
+                        for point in points {
+                            assert_eq!(
+                                model.geom().position(point).as_rational(),
+                                Some(RPoint3::new(end.into(), 0.into(), 1.into()))
+                            );
+                        }
+                    }
+                    assert_eq!(model.geom().point_count(), before + count);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn complete_paths_stop_at_the_baseline_and_added_arrangement_barriers() {
         let (mut model, plane, source, curve, mut barriers) = fixture();
         let position = model.geom().position(source);

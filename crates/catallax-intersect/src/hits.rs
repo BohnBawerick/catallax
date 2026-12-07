@@ -1067,7 +1067,7 @@ fn ray_hit_is_tangent(
     c: CurveId,
     s: SurfaceId,
     position: &Point3,
-    at_apex: bool,
+    proved_tangent: bool,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
     if !matches!(geom.curve(c), Curve::Ray(_)) {
@@ -1081,7 +1081,7 @@ fn ray_hit_is_tangent(
         dec.note_fact_decision();
         return Ok(true);
     }
-    Ok(at_apex || ray_endpoint(geom, c, position, dec)?)
+    Ok(proved_tangent || ray_endpoint(geom, c, position, dec)?)
 }
 
 fn record_tangent(geom: &mut GeomStore, c: CurveId, s: SurfaceId, point: catallax_shapes::PointId) {
@@ -1123,13 +1123,14 @@ fn finite_hits(
     c: CurveId,
     s: SurfaceId,
     positions: Vec<Point3>,
+    coplanar_touch: bool,
     plan: &Option<Arc<Plan>>,
     dec: &mut Decider,
 ) -> Answered<CurveSurface> {
     let mut candidates = vec![];
     for position in positions {
         if keep_branch(geom, c, s, &position, plan, dec)? {
-            let tangent = ray_hit_is_tangent(geom, c, s, &position, false, dec)?;
+            let tangent = ray_hit_is_tangent(geom, c, s, &position, coplanar_touch, dec)?;
             candidates.push((position, tangent));
         }
     }
@@ -1348,16 +1349,14 @@ fn intersect_with(
         if support.misses_line(origin, dir, dec)? {
             return Ok(Answer::exact(CurveSurface::Disjoint));
         }
-        let positions =
-            if let (Curve::Ray(ray), catallax_shapes::SplineSupport::BezierExtrusion(patch)) =
-                (geom.curve(c), support)
-            {
-                Some(patch.ray_hits(ray, dec)?)
-            } else {
-                support.line_hits(origin, dir, dec)?
-            };
-        if let Some(positions) = positions {
-            return finite_hits(geom, c, s, positions, &plan, dec);
+        if let (Curve::Ray(ray), catallax_shapes::SplineSupport::BezierExtrusion(patch)) =
+            (geom.curve(c), support)
+        {
+            let (positions, coplanar_touch) = patch.ray_hits_with_contact(ray, dec)?;
+            return finite_hits(geom, c, s, positions, coplanar_touch, &plan, dec);
+        }
+        if let Some(positions) = support.line_hits(origin, dir, dec)? {
+            return finite_hits(geom, c, s, positions, false, &plan, dec);
         }
     }
     if let Curve::PatchSection(branch) = geom.curve(c)
@@ -1372,7 +1371,7 @@ fn intersect_with(
         return match branch.surface_hits(&surface, dec)? {
             catallax_shapes::SectionHits::Contained => Ok(Answer::exact(CurveSurface::Contained)),
             catallax_shapes::SectionHits::Points(positions) => {
-                finite_hits(geom, c, s, positions, &plan, dec)
+                finite_hits(geom, c, s, positions, false, &plan, dec)
             }
         };
     }

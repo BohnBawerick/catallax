@@ -459,6 +459,71 @@ fn bezier_generator_hits_follow_the_finite_forward_interval() {
 }
 
 #[test]
+fn coplanar_bezier_rays_clip_the_finite_patch() {
+    let mut dec = Decider::default();
+    let mut geom = GeomStore::new();
+    let patch = BezierExtrusion::new(
+        vec![p(0, 0, 0), p(2, 0, 0), p(4, 0, 0)],
+        v(0, 0, 2),
+        &mut dec,
+    )
+    .unwrap();
+    let wall = geom.add_surface(Surface::BSpline(patch.into()));
+    for (origin, direction, expected) in [
+        (p(5, 0, 1), v(1, 0, 0), None),
+        (p(4, 0, 1), v(1, 0, 0), Some(p(4, 0, 1))),
+        (p(-1, 0, 1), v(-1, 0, 0), None),
+        (p(0, 0, 1), v(-1, 0, 0), Some(p(0, 0, 1))),
+        (p(0, 0, 3), v(1, 0, 0), None),
+        (p(3, 0, 3), v(1, 0, -1), Some(p(4, 0, 2))),
+        (p(1, 0, -1), v(-1, 0, 1), Some(p(0, 0, 0))),
+    ] {
+        let ray = geom.add_curve(Curve::Ray(
+            catallax_shapes::Ray::new(origin.into(), direction.into(), &mut dec).unwrap(),
+        ));
+        for query in [
+            intersect_curve_surface,
+            intersect_curve_surface_framed,
+            intersect_curve_surface_with_line_parameter,
+        ] {
+            let answer = query(&mut geom, ray, wall, &mut dec).unwrap();
+            assert!(answer.marks.is_empty());
+            if let Some(expected) = &expected {
+                let CurveSurface::Meets(hits) = answer.value else {
+                    panic!("expected a shared endpoint or corner");
+                };
+                let [hit] = hits.as_slice() else {
+                    panic!("expected exactly one hit");
+                };
+                assert_eq!(
+                    geom.position(hit.point).as_rational().as_ref(),
+                    Some(expected)
+                );
+                assert_eq!(hit.contact, Contact::Tangent);
+            } else {
+                assert_eq!(answer.value, CurveSurface::Disjoint);
+            }
+        }
+    }
+    let line = Line::new(p(2, 0, 1).into(), v(1, 0, 0).into(), &mut dec).unwrap();
+    let ray = catallax_shapes::Ray::new(line.origin.clone(), line.dir.clone(), &mut dec).unwrap();
+    let overlap = geom.add_curve(Curve::Ray(ray));
+    let whole = geom.add_curve(Curve::Line(line));
+    for query in [
+        intersect_curve_surface,
+        intersect_curve_surface_framed,
+        intersect_curve_surface_with_line_parameter,
+    ] {
+        for curve in [overlap, whole] {
+            assert_eq!(
+                query(&mut geom, curve, wall, &mut dec).unwrap_err().code,
+                "intersect.parametric-surface"
+            );
+        }
+    }
+}
+
+#[test]
 fn section_normal_acceleration_matches_independent_arch_curvatures() {
     use catallax_numbers::{Rational, Real};
     for reverse in [false, true] {

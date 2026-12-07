@@ -403,12 +403,30 @@ pub(super) fn line_points(
             break;
         }
     }
-    let equation = selected.ok_or_else(|| {
-        Refusal::new(
-            "intersect.bezier-line-overlap",
-            "a collinear finite section needs a bounded-overlap result",
-        )
-    })?;
+    let Some(equation) = selected else {
+        let overlap = || {
+            Refusal::new(
+                "intersect.bezier-line-overlap",
+                "a collinear finite section needs a bounded-overlap result",
+            )
+        };
+        if let Curve::Ray(ray) = geom.curve(line) {
+            let mut points = Vec::new();
+            for index in [0, curve.control_count() - 1] {
+                let point = curve.control(index);
+                match sign(
+                    &point.minus(&ray.carrier().origin).dot(&ray.carrier().dir),
+                    dec,
+                )? {
+                    Sign::Negative => {}
+                    Sign::Zero => points.push(point.clone()),
+                    Sign::Positive => return Err(overlap()),
+                }
+            }
+            return Ok(Some(points));
+        }
+        return Err(overlap());
+    };
     let mut result = Vec::new();
     for parameter in equation.real_roots(dec)? {
         if sign(&parameter, dec)? == Sign::Negative

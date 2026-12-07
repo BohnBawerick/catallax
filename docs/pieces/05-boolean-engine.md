@@ -109,7 +109,7 @@ Finite trim membership is required on both operands. The smaller face set is que
 
 Two carriers meet only on surfaces containing them. A carrier records the surfaces proven to contain it: both supports of a section component, or the face surface of a coincident face's edge. When another carrier's meeting with one of those surfaces was disjoint or a complete hit list, every meeting point of the pair is already canonical, so the pair query is skipped. A contained result never covers a pair.
 
-For a ray and another analytic curve, the pair solver checks the ray's forward domain before adding a section point, including when an exact root proves a meeting of the carriers.
+The curve-pair solver checks a ray's forward domain before adding a section point, including when an exact root proves a meeting of the carriers. With a ray and another linear component, the solver uses the selected domains in either operand order. This includes witness-defined whole lines and cone generators. A shared endpoint yields one point, and disjoint domains yield an empty list. Equal curves return coincidence. Unequal collinear domains with infinitely many shared points return `boolean.imprint-ambiguous`.
 
 `edges()` lists the section edges and `points()` the isolated points, in a deterministic order that is not part of the contract.
 

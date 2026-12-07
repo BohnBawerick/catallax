@@ -66,6 +66,12 @@ keeps `intersect.parametric-surface`, as does a line in the mouth plane. Any
 other line against a spline support keeps that refusal too, so an elliptic
 offset has no finite solver yet. An empty hit list always means a proved miss.
 
+For a ray against a finite Bézier extrusion, the solver keeps only forward hits
+on the closed patch. A hit at the ray's apex, including a tangent touch or the
+sole shared endpoint of a generator, follows the [endpoint contact rule](#where-a-curve-meets-a-surface).
+Interior tangencies and overlap along a generator interval return
+`intersect.parametric-surface`.
+
 `trace_elliptic_offset_quarter` traces the retained exact normal-offset law on
 the principal quarter `0 <= theta <= pi/2` for nominal property integration.
 It is not a trace of the fitted boundary. The fitter's centred quarter charts
@@ -77,7 +83,7 @@ substitute one for the other.
 
 Piece 4 answers "where do these meet?" exactly, for the initial analytic set: planes, cylinders and spheres, in every pair and every pose.
 
-- Where two surfaces meet: nothing, the same point set, or a list of components (curves and isolated points). Each curve is added to the store as a definition: a line, circle or ellipse with exact rational data where one exists, and an intersection curve (piece 2's `Curve::Intersection`) otherwise.
+- Where two surfaces meet: nothing, the same point set, or a list of components (curves and isolated points). See the [closed-form storage rules](#rules-shared-by-every-configuration) for how the store represents a component.
 - Where a stored curve meets a surface: nothing, the whole curve, or a list of points along the curve, each added as a meeting point (`PointDef::Meet`).
 - Questions about stored curves: the closed form a curve has, whether a point lies on it, whether two curves are the same, the order of points along it, its tangents, a point strictly inside an arc.
 - Certified traces of arcs: parametrised pieces with proven `Ball` enclosures of the point and its Taylor coefficients, for measurement (piece 6) and export (piece 7).
@@ -88,8 +94,8 @@ It works on geometry only. It never sees faces or edges; trimming curves to face
 
 | What | Type | Meaning |
 | --- | --- | --- |
-| Configuration quantities: dot and cross products, squared distances, squared radii | `Rational` | Exact. Every configuration of a plane, cylinder and sphere pair is decided by the sign of a rational, with no `Decider` call |
-| Fields of the lines, circles and ellipses this piece adds | `Real`, `Point3`, `Vector3` | Exact values, including algebraic ellipse fields |
+| Configuration quantities: dot and cross products, squared distances, squared radii | `Real` | Exact. See the [configuration rules](#rules-shared-by-every-configuration) for the rational fast path |
+| Fields of the native analytic curves this piece adds | `Real`, `Point3`, `Vector3` | Exact values, including algebraic ellipse and ray fields |
 | Positions of the points this piece adds (witnesses, singular points, tangent points, hits) | `Point3`, whose coordinates are `Real` | Exact real numbers built from rationals, square roots and `Algebraic` leaves, or certified system roots |
 | Closed forms returned by `curve_form` | `Point3` for points, `Vector3` for directions, `Real` for squared lengths and focal length | Exact; points, directions and dimensions may be irrational |
 | Traces | `Ball` | Proven enclosures at the caller's precision |
@@ -152,7 +158,7 @@ A component is either `Component::Curve { curve, contact, singular }` or `Compon
 
 ### Rules shared by every configuration
 
-**Exact configuration.** The plane/cylinder/sphere tables decide configuration boundaries with exact rational arithmetic, without a `Decider` call, statistics or marks, even after the deadline. CC6 uses an exact square root for the axis-length product when the product is irrational. New cone/torus paths use the caller's decider where an algebraic sign is needed; a refused pair adds no partial components and returns no marks.
+**Exact configuration.** With rational inputs, the plane/cylinder/sphere tables decide configuration boundaries with exact rational arithmetic, without a `Decider` call, statistics or marks, even after the deadline. New cone/torus paths use the caller's decider where an algebraic sign is needed. A refused pair adds no partial components and returns no marks.
 
 **Closed form.** The plane, cylinder and sphere tables store rational lines, circles and ellipses as analytic curves. CC6 also stores ellipses with exact algebraic fields. Other components in those tables with irrational fields use a witness-defined `IntersectionCurve`, and `curve_form` returns its closed form. A line origin `F + sqrt(h2) v` is rational exactly when the rational `h2` is the square of a rational, and similarly for the other square roots. Tangent curves in those tables have rational fields. A shared-sphere cone–cylinder pair stores its ellipses and generator ray as native curves even when their fields are irrational.
 
@@ -339,7 +345,7 @@ The front end counts edges by `curve_form`, so an intersection curve with a line
 
 The points of the curve are those of its closure: for an intersection curve that ends at a singular point, the singular point counts.
 
-For a shared-sphere cone–cylinder ellipse, containment on a cone target uses the target's positive nappe. Other ellipses keep their carrier containment rule. Exact isometries preserve this construction proof. When `same_curve` proves a witness-defined shared-sphere ellipse coincident with another curve, record the returned proof as the fact's origin to carry that provenance across the coincidence.
+For a shared-sphere cone–cylinder ellipse, containment on a cone target uses the target's positive nappe. Other ellipses use carrier containment. Exact isometries preserve the shared-sphere provenance. To carry it from a witness-defined shared-sphere ellipse to a coincident curve, record the proof returned by `same_curve` as the fact's origin. Do this even if the equality is already recorded. The store can retain the provenance while keeping the original equality fact.
 
 A ray on the target cone's carrier can lie entirely on the positive nappe, miss it, or share only the ray's apex. A partial overlap with infinitely many points requires a trim and returns `intersect.partial-containment-required`.
 
@@ -379,7 +385,9 @@ These take `&GeomStore` and never add to it or record facts. A caller that wants
 
 The quantity is zero only at a singular point, which lies on both branches. The configurations with one curve component (CC3, CS6) need no branch decision. It is settled by fact when `holds(Incident, Point(p), Curve(c))` is true, with one `note_fact_decision`. A `NotExact` carries a `Distance` bound: piece 2's `point_on_curve` bound when a surface was undecided, and otherwise a proven upper bound on the point's distance to the dividing plane (piece 1's bound on the quantity divided by a rational lower bound on the length of its vector). The surfaces are decided first.
 
-**`same_curve(geom, a, b, dec) -> Outcome<Apart>`**: whether the closures of the two curves are the same point set. Settled by fact when `holds(Coincident, Curve(a), Curve(b))` is true, which includes `a == b`. Two analytic curves are compared with exact rational arithmetic, like piece 2's `same_surface`: two lines when their directions are parallel and one origin lies on the other line; two circles when the centres, the squared radii and the normal lines agree; two ellipses when the centres, the normal lines, `major_sq`, `minor_sq` and the major axis lines agree. Two rays coincide when their apexes and forward directions agree geometrically. A ray and a whole line have different point sets. A circle is never the same as an ellipse, and kinds of `curve_form` that differ are never the same. Otherwise it compares the closed forms with decisions, or for two branches, checks that both lie on the same two surfaces (up to `same_surface`) and that one witness is `on_curve` of the other. A `NotExact` carries the `Distance` bound of the first comparison that ended `NotExact`: a proven upper bound on the distance between the two points it compared, or the bound of `on_curve` of one witness on the other curve.
+**`same_curve(geom, a, b, dec) -> Outcome<Apart>`**: whether the closures of the two curves are the same point set. Settled by fact when `holds(Coincident, Curve(a), Curve(b))` is true, which includes `a == b`. It compares analytic forms with exact decisions, with a rational fast path. Two whole lines coincide when their directions are parallel and one origin lies on the other line. Two circles coincide when their centres, squared radii and normal lines agree. Two ellipses coincide when their centres, normal lines, `major_sq`, `minor_sq` and major axis lines agree. For two branches, it checks that both lie on the same two surfaces (up to `same_surface`) and that one witness is `on_curve` of the other. A `NotExact` carries the `Distance` bound of the first comparison that ended `NotExact`: a proven upper bound on the distance between the two points it compared, or the bound of `on_curve` of one witness on the other curve.
+
+Different analytic forms describe different point sets. Ray equality compares the apex and forward direction. A native ray can coincide with a witness-defined cone generator with the same apex and forward direction on the cone's retained nappe. A whole line has a different point set even if the line forms agree.
 
 For circular carriers, recorded `Coaxial` settles parallel normals and recorded `Concentric` settles centre equality. Each used relation counts as one fact decision without arithmetic. Neither relation settles radius equality, and shared axes alone do not settle centre equality.
 

@@ -309,7 +309,7 @@ impl LinearPatch {
                 .transpose()?
                 .is_none_or(Ordering::is_gt)
             {
-                range[0] = first;
+                range[0] = Some(first);
             }
             if range[1]
                 .as_ref()
@@ -317,7 +317,7 @@ impl LinearPatch {
                 .transpose()?
                 .is_none_or(Ordering::is_lt)
             {
-                range[1] = last;
+                range[1] = Some(last);
             }
             if let [Some(lo), Some(hi)] = range
                 && compare(dec, lo, hi)?.is_gt()

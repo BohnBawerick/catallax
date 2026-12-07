@@ -62,7 +62,7 @@ pub fn case_coordinates(
 
 pub enum LineDomain {
     Edge,
-    Scene([f64; 3], f64),
+    Intersection,
 }
 
 pub fn clip_line<'p>(
@@ -75,32 +75,12 @@ pub fn clip_line<'p>(
 ) -> Result<LineClip, Refusal> {
     let mut range = match domain {
         LineDomain::Edge => [Some(Real::zero()), Some(Real::one())],
-        LineDomain::Scene(..) => [None, None],
+        LineDomain::Intersection => [None, None],
     };
     for patch in patches {
         if !patch.clip_line(origin, direction, &mut range, dec)? {
             return Ok(LineClip::Empty);
         }
-    }
-    if let LineDomain::Scene(center, radius) = domain
-        && range.iter().any(Option::is_none)
-    {
-        let roundoff =
-            center.into_iter().map(f64::abs).fold(radius, f64::max) * (8.0 * f64::EPSILON);
-        let finite = |value| {
-            Rational::from_f64_exact(value)
-                .map(Real::from)
-                .ok_or_else(|| {
-                    Refusal::new("runner.sample-coordinate", "non-finite line search bounds")
-                })
-        };
-        let [x, y, z] = center.map(finite);
-        let center = Point3::new(x?, y?, z?);
-        let dd = direction.norm_squared();
-        let middle = center.minus(origin).dot(direction) / dd.clone();
-        let half = finite(1.01 * radius + roundoff)? / dd.sqrt();
-        range[0].get_or_insert_with(|| &middle - &half);
-        range[1].get_or_insert_with(|| &middle + &half);
     }
     let [lo, hi] = range.map(|end| end.expect("bounded drawing interval"));
     let order = compare(dec, &lo, &hi)?;

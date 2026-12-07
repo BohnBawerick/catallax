@@ -460,7 +460,7 @@ fn sample(
                                     origin,
                                     direction,
                                     linear.iter().flatten(),
-                                    LineDomain::Scene(scene.0, scene.1),
+                                    LineDomain::Intersection,
                                     pose,
                                     &mut clip_dec,
                                 )? {

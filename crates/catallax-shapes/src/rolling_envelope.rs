@@ -768,7 +768,8 @@ struct Data {
     reversing: bool,
 }
 
-type ContactCache<T, K = Rational> = Mutex<Option<(K, Arc<T>)>>;
+type ContactCacheEntry<T, K = Rational> = (K, Arc<T>);
+type ContactCache<T, K> = Mutex<Option<ContactCacheEntry<T, K>>>;
 
 // Enclosed homogeneous controls in the definition frame, u-major. Rigid copies
 // share one net, so no consumer pays to re-enclose a patterned carrier.
@@ -777,9 +778,9 @@ struct Net {
     bits: u32,
     controls: Vec<[Ball; 4]>,
     grid: Mutex<Option<(Rational, Arc<EnvelopeGrid>)>>,
-    moments: ContactCache<ContactMoments>,
+    moments: Mutex<Option<ContactCacheEntry<ContactMoments>>>,
     #[transfer(skip)]
-    band_moments: ContactCache<ContactBandMoments, (Rational, u32)>,
+    band_moments: Mutex<Option<ContactCacheEntry<ContactBandMoments, (Rational, u32)>>>,
 }
 
 impl Net {

@@ -1,6 +1,7 @@
 //! Polylines from Catallax curves, trimmed to both patches.
 
-use crate::patch::{LinearPatch, compare, dot, norm, sub};
+use crate::build::compare;
+use crate::patch::{LinearPatch, dot, norm, sub};
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::{Point3, Vector3};
 
@@ -45,6 +46,7 @@ impl Segment<'_> {
                 "non-finite line range",
             ));
         };
+        let width = (&hi - &lo).abs().mul_pow2(-64);
         let mut range = [lo.into(), hi.into()];
         for patch in patches {
             if !patch.clip_line(origin, direction, &mut range, dec)? {
@@ -56,7 +58,20 @@ impl Segment<'_> {
                 .norm_squared()
                 .rational_ref()
                 .is_some_and(Rational::is_zero);
-        self.range = range.each_ref().map(Real::to_f64);
+        let parameter = |dec: &mut Decider, endpoint: &Real| {
+            if let Some(value) = endpoint.rational_ref() {
+                return Ok(value.to_f64_nearest());
+            }
+            let ball = dec.enclose(endpoint, &width)?;
+            if ball.rad().mul_pow2(1) > width {
+                return Err(Refusal::new(
+                    "runner.sample-parameter",
+                    "clipped endpoint could not be enclosed at sampling precision",
+                ));
+            }
+            Ok(ball.mid().to_f64_nearest())
+        };
+        self.range = [parameter(dec, &range[0])?, parameter(dec, &range[1])?];
         if singleton {
             return self.evaluate(self.range[0]).map(LineClip::Point);
         }

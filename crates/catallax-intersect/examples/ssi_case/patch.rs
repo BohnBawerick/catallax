@@ -4,9 +4,9 @@
 //! runner trims Catallax's whole-surface answer to the patch the case means.
 //! Adapted from `scoring/ssi_geom.py` under MIT (see `licenses/ssi-corpus-MIT.txt`).
 
-use crate::build::{self, Fields, SurfaceKind};
+use crate::build::{self, Fields, SurfaceKind, compare};
 use crate::pose::Pose;
-use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, StrictOrder};
+use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::{Point3, Vector3};
 use serde_json::Value;
 use std::cmp::Ordering;
@@ -201,9 +201,9 @@ impl Patch {
         }))
     }
 
-    pub fn inside(&self, p: [f64; 3]) -> bool {
+    pub fn inside(&self, p: [f64; 3], linear_clipped: bool) -> bool {
         match self {
-            Self::Analytic(patch) => patch.inside(p),
+            Self::Analytic(patch) => patch.inside(p, linear_clipped),
             Self::Nurbs(_) => true,
         }
     }
@@ -216,16 +216,6 @@ impl Patch {
     }
 }
 
-pub fn compare(dec: &mut Decider, a: &Real, b: &Real) -> Result<Ordering, Refusal> {
-    match dec.compare(a, b) {
-        Outcome::Proven(StrictOrder::Less) => Ok(Ordering::Less),
-        Outcome::Proven(StrictOrder::Greater) => Ok(Ordering::Greater),
-        Outcome::ProvenCoincident(_) => Ok(Ordering::Equal),
-        Outcome::NotExact(error) => Err(error.into()),
-        Outcome::Refused(error) => Err(error),
-    }
-}
-
 pub struct LinearPatch {
     origin: Point3,
     bounds: [Option<(Vector3, [Real; 2])>; 2],
@@ -233,7 +223,7 @@ pub struct LinearPatch {
 
 impl LinearPatch {
     pub fn parse(patch: &Patch, spec: &Fields<'_>, pose: &Pose) -> Result<Option<Self>, String> {
-        let unit = |axis: Vector3| axis.scaled(&(&Real::one() / axis.norm_squared().sqrt()));
+        let unit = |axis: Vector3| axis.scaled(&(Real::one() / axis.norm_squared().sqrt()));
         let (origin, x, z) = match patch {
             Patch::Analytic(AnalyticPatch::Plane { .. } | AnalyticPatch::Cylinder { .. }) => {
                 build::frame(spec, "origin", pose)?
@@ -253,13 +243,15 @@ impl LinearPatch {
         Ok(Some(Self { origin, bounds }))
     }
 
-    pub fn edge_line(&self, edge: &Edge) -> Option<(Point3, Vector3)> {
-        let (axis, [lo, hi]) = self.bounds[1 - edge.axis].as_ref()?;
+    pub fn edge_line(&self, edge: &Edge) -> (Point3, Vector3) {
+        let (axis, [lo, hi]) = self.bounds[1 - edge.axis]
+            .as_ref()
+            .expect("straight edge axis");
         let base = match &self.bounds[edge.axis] {
             Some((fixed, bounds)) => self.origin.plus(&fixed.scaled(&bounds[edge.end])),
             None => self.origin.clone(),
         };
-        Some((base.plus(&axis.scaled(lo)), axis.scaled(&(hi - lo))))
+        (base.plus(&axis.scaled(lo)), axis.scaled(&(hi - lo)))
     }
 
     pub fn clip_line(
@@ -286,8 +278,8 @@ impl LinearPatch {
                     continue;
                 }
             };
-            let first = (first - &start) / &slope;
-            let last = (last - &start) / &slope;
+            let first = &(first - &start) / &slope;
+            let last = &(last - &start) / &slope;
             if compare(dec, &first, &range[0])?.is_gt() {
                 range[0] = first;
             }
@@ -304,8 +296,9 @@ impl LinearPatch {
 
 impl AnalyticPatch {
     /// Membership in the trimmed patch, with the corpus's tolerances.
-    pub fn inside(&self, p: [f64; 3]) -> bool {
+    pub fn inside(&self, p: [f64; 3], linear_clipped: bool) -> bool {
         match self {
+            Self::Plane { .. } | Self::Cone { .. } if linear_clipped => true,
             Self::Plane { f, u, v } => {
                 let l = f.local(p);
                 within(l[0], *u, LINEAR_TRIM_TOL) && within(l[1], *v, LINEAR_TRIM_TOL)
@@ -315,7 +308,7 @@ impl AnalyticPatch {
             } => {
                 let l = f.local(p);
                 angle_in(l[1].atan2(l[0]).to_degrees(), *angle, 1e-7)
-                    && within(l[2], *height, LINEAR_TRIM_TOL)
+                    && (linear_clipped || within(l[2], *height, LINEAR_TRIM_TOL))
             }
             Self::Cone { f, height, .. } => within(f.local(p)[2], *height, LINEAR_TRIM_TOL),
             Self::Sphere { f, r, lon, lat } => {
@@ -425,6 +418,11 @@ impl AnalyticPatch {
                 range: u,
             },
         ])
+    }
+
+    pub fn edge_is_linear(&self, edge: &Edge) -> bool {
+        matches!(self, Self::Plane { .. })
+            || (matches!(self, Self::Cylinder { .. }) && edge.axis == 0)
     }
 
     /// The point a fraction `w` along a boundary edge.

@@ -15,6 +15,7 @@ use patch::{LinearPatch, Patch, cross, unit};
 use pose::Pose;
 use sample::{Density, LineClip, Path, Segment};
 use serde_json::{Value, json, value::RawValue};
+use std::cell::LazyCell;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -346,6 +347,7 @@ fn sample(
         LinearPatch::parse(&patches[i], &specs[i], pose)
             .map_err(|detail| Refusal::new("runner.clip-input", detail))
     };
+    let linear = LazyCell::new(|| -> Result<_, Refusal> { Ok([clip_patch(0)?, clip_patch(1)?]) });
     let mut clip_dec = Decider::default();
     let (balls, size) = {
         let b = [patches[0].bound(), patches[1].bound()];
@@ -357,7 +359,9 @@ fn sample(
         deviation: 1e-6 * size,
         chord: 1e-2 * size,
     };
-    let both = |p: [f64; 3]| patches[0].inside(p) && patches[1].inside(p);
+    let both = |p: [f64; 3], linear_clipped| {
+        patches[0].inside(p, linear_clipped) && patches[1].inside(p, linear_clipped)
+    };
     let dec = Decider::default();
     let mut curves = Vec::new();
     let mut points = Vec::new();
@@ -374,22 +378,28 @@ fn sample(
             let [Patch::Analytic(first), Patch::Analytic(second)] = patches else {
                 return Err(boundary_error());
             };
+            let edges = [
+                first.boundary().ok_or_else(boundary_error)?,
+                second.boundary().ok_or_else(boundary_error)?,
+            ];
             // The overlap's boundary: each patch's edges inside the other.
             let mut drawn: Vec<Vec<[f64; 3]>> = Vec::new();
             let mut touches = Vec::new();
             let duplicate_tol = 1e-9 * size;
-            let linear = [clip_patch(0)?, clip_patch(1)?];
             for (i, (own, other)) in [(first, second), (second, first)].into_iter().enumerate() {
-                let edges = own.boundary().ok_or_else(boundary_error)?;
-                for edge in edges {
-                    let at = Box::new(|w: f64| Ok(own.edge_point(&edge, w)));
+                for edge in &edges[i] {
+                    let at = Box::new(|w: f64| Ok(own.edge_point(edge, w)));
                     let mut segment = Segment {
                         at,
                         range: [0.0, 1.0],
                     };
-                    if let Some((origin, direction)) =
-                        linear[i].as_ref().and_then(|patch| patch.edge_line(&edge))
-                    {
+                    let linear_clipped = own.edge_is_linear(edge);
+                    if linear_clipped {
+                        let linear = linear.as_ref().map_err(Clone::clone)?;
+                        let (origin, direction) = linear[i]
+                            .as_ref()
+                            .expect("straight edge patch")
+                            .edge_line(edge);
                         match segment.clip_line(
                             &origin,
                             &direction,
@@ -398,7 +408,7 @@ fn sample(
                         )? {
                             LineClip::Empty => continue,
                             LineClip::Point(p) => {
-                                if both(p)
+                                if both(p, true)
                                     && !touches
                                         .iter()
                                         .any(|&q| patch::norm(patch::sub(p, q)) <= duplicate_tol)
@@ -414,7 +424,9 @@ fn sample(
                         segments: vec![segment],
                         closed: false,
                     };
-                    for line in sample::trimmed(&edge_path, &|p| other.inside(p), density)? {
+                    for line in
+                        sample::trimmed(&edge_path, &|p| other.inside(p, linear_clipped), density)?
+                    {
                         let line = line.points;
                         let repeated = line.iter().all(|p| {
                             drawn
@@ -440,12 +452,11 @@ fn sample(
             }
         }
         Answer::Meets(pieces) => {
-            let linear = [clip_patch(0)?, clip_patch(1)?];
             for piece in pieces {
                 match piece {
                     Piece::Point(p) => {
                         let p = sample::finite_point(pose.back_point(*p))?;
-                        if both(p) {
+                        if both(p, false) {
                             points.push(json!(p));
                         }
                     }
@@ -455,7 +466,8 @@ fn sample(
                         singular,
                     } => {
                         let mut path = path(shape, pose, scene, &dec);
-                        if let Shape::Line { origin, direction } = shape {
+                        let linear_clipped = if let Shape::Line { origin, direction } = shape {
+                            let linear = linear.as_ref().map_err(Clone::clone)?;
                             match path.segments[0].clip_line(
                                 origin,
                                 direction,
@@ -464,18 +476,21 @@ fn sample(
                             )? {
                                 LineClip::Empty => continue,
                                 LineClip::Point(p) => {
-                                    if both(p) {
+                                    if both(p, true) {
                                         points.push(json!(p));
                                     }
                                     continue;
                                 }
-                                LineClip::Segment => {}
+                                LineClip::Segment => true,
                             }
-                        }
-                        let mut lines = sample::trimmed(&path, &both, density)?;
+                        } else {
+                            false
+                        };
+                        let mut lines =
+                            sample::trimmed(&path, &|p| both(p, linear_clipped), density)?;
                         for s in singular {
                             let s = sample::finite_point(pose.back_point(*s))?;
-                            if both(s) {
+                            if both(s, false) {
                                 lines = sample::split_at(lines, s, 1e-3 * size);
                             }
                         }
@@ -915,6 +930,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn exact_corner_contact_survives_rounded_coordinates() {
+        let source = r#"{"id":"rounded-corner","surfaces":[
+            {"type":"plane","origin":[134217728,134217728,0],"xaxis":[1,0,0],
+             "yaxis":[0,1,0],"u":[0,1e-8],"v":[0,1e-8]},
+            {"type":"plane","origin":[134217728,134217728,0],"xaxis":[1,0,0],
+             "yaxis":[0,1,0],"u":[1e-8,1],"v":[1e-8,1]}]}"#;
+        let out = run(source, &Pose::named("as-given").unwrap());
+        assert_eq!(out["status"], ANSWERED, "{out}");
+        assert_eq!(out["curves"], json!([]), "{out}");
+        assert_eq!(
+            out["points"],
+            json!([[134217728.0, 134217728.0, 0.0]]),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn near_parallel_line_starts_at_the_exact_clip_bound() {
+        let source = r#"{"id":"near-parallel","surfaces":[
+            {"type":"plane","origin":[0,0,0],"xaxis":[1,1,0],
+             "yaxis":[-1,1,0],"u":[5e-19,1],"v":[-2,2]},
+            {"type":"plane","origin":[0,0,0],"xaxis":[1,-0.999999999999999999,0],
+             "yaxis":[0,0,1],"u":[-2,2],"v":[-1,1]}]}"#;
+        let out = run(source, &Pose::named("as-given").unwrap());
+        assert_eq!(out["status"], ANSWERED, "{out}");
+        let curves = out["curves"].as_array().unwrap();
+        assert_eq!(curves.len(), 1, "{out}");
+        let xyz = curves[0]["xyz"].as_array().unwrap();
+        let min_x = xyz
+            .iter()
+            .map(|p| p[0].as_f64().unwrap())
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            (min_x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-10,
+            "{out}"
+        );
     }
 
     #[test]

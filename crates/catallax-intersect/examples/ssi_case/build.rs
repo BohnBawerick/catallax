@@ -7,9 +7,20 @@ use catallax_shapes::{
     Torus, Vector3,
 };
 use serde_json::value::RawValue;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 pub type Fields<'a> = BTreeMap<String, &'a RawValue>;
+
+pub fn compare(dec: &mut Decider, a: &Real, b: &Real) -> Result<Ordering, Refusal> {
+    match dec.compare(a, b) {
+        Outcome::Proven(StrictOrder::Less) => Ok(Ordering::Less),
+        Outcome::Proven(StrictOrder::Greater) => Ok(Ordering::Greater),
+        Outcome::ProvenCoincident(_) => Ok(Ordering::Equal),
+        Outcome::NotExact(error) => Err(error.into()),
+        Outcome::Refused(error) => Err(error),
+    }
+}
 
 pub fn field<'a>(fields: &Fields<'a>, key: &str) -> Result<&'a str, String> {
     fields
@@ -438,17 +449,11 @@ fn g1_join(
         Outcome::NotExact(error) => return Err(error.into()),
         Outcome::ProvenCoincident(_) => unreachable!("nonzero normal dot product"),
     };
-    let less = |dec: &mut Decider, a: &Real, b: &Real| match dec.compare(a, b) {
-        Outcome::Proven(order) => Ok(order == StrictOrder::Less),
-        Outcome::ProvenCoincident(_) => Ok(false),
-        Outcome::Refused(error) => Err(error),
-        Outcome::NotExact(error) => Err(error.into()),
-    };
     let lo = Real::from(lo.clone());
     let hi = Real::from(hi.clone());
     for root in roots {
         let root = Real::from(root.value);
-        if less(dec, &lo, &root)? && less(dec, &root, &hi)? {
+        if compare(dec, &lo, &root)?.is_lt() && compare(dec, &root, &hi)?.is_lt() {
             return Ok(false);
         }
     }

@@ -610,18 +610,12 @@ impl SplineSurfaceBody {
                 ));
             }
             let normal = planar_normal(source, dec)?;
-            let mut representable = |axis| {
-                if normal.is_some() {
-                    cubic_planar_direction(carrier, axis, dec)
-                } else {
-                    cubic_translation(carrier, axis, dec)
-                }
+            let classify = if normal.is_some() {
+                cubic_planar_direction
+            } else {
+                cubic_translation
             };
-            let refine = match [representable(0)?, representable(1)?] {
-                [true, false] => [false, true],
-                [false, true] => [true, false],
-                _ => [true, true],
-            };
+            let mut refine = None;
             let displacement = if let Some(normal) = normal {
                 let corner = carrier.domain().map(|axis| axis[0]);
                 let span = certified_span_at(carrier, corner, dec)?;
@@ -724,8 +718,23 @@ impl SplineSurfaceBody {
                                 }
                             }
                             Some(_) => {
-                                splits[0][i] |= refine[0];
-                                splits[1][j] |= refine[1];
+                                let directions = match refine {
+                                    Some(directions) => directions,
+                                    None => {
+                                        let directions = match [
+                                            classify(carrier, 0, dec)?,
+                                            classify(carrier, 1, dec)?,
+                                        ] {
+                                            [true, false] => [false, true],
+                                            [false, true] => [true, false],
+                                            _ => [true, true],
+                                        };
+                                        refine = Some(directions);
+                                        directions
+                                    }
+                                };
+                                splits[0][i] |= directions[0];
+                                splits[1][j] |= directions[1];
                             }
                             None => {
                                 splits[0][i] = true;

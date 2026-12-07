@@ -9,7 +9,7 @@ Milestone 2.2 constructs exact rational surface definitions. It does not create 
 `RationalSplineSurface` has `through_grid`, `coons`, `gordon`, `guided_skin`, `n_sided_fill`, tensor-direction `insert_knot`, `raise_degree`, `split` and exact rational `point_at`. Controls and grid points are u-major, v-minor.
 
 - `through_grid` takes explicit increasing u/v parameters and degrees. Averaged knots and rational linear solves interpolate every supplied point.
-- `BicubicGrid::prepare` takes clamped cubic knot vectors with simple interior knots. Before allocating grid storage, it checks the reservation for both sample and weight slots against `BudgetPolicy::max_work` and any enclosing operation allowance. It builds and factors both banded systems before exposing the Greville nodes through `nodes()`. Pass u-major, v-minor samples to `interpolate` to obtain a unit-weight bicubic spline. The solver charges the remaining work per operation.
+- `BicubicGrid::prepare` takes clamped cubic knot vectors with simple interior knots. It reserves both sample and weight slots before allocating grid storage, then builds and factors both banded systems before exposing the Greville nodes through `nodes()`. Pass u-major, v-minor samples to `interpolate` to obtain a unit-weight bicubic spline. Each phase charges as it works against its own cumulative `BudgetPolicy::max_work` cap and shares any enclosing operation allowance.
 - Coons takes two u-running boundaries at v-min/v-max and two v-running boundaries at u-min/u-max. Domains map affinely to [0,1]. Corners must agree exactly.
 - Gordon takes u-running profiles at explicit v parameters and v-running guides at explicit u parameters. Both skins use cubic interpolation, or lower degree for fewer curves. All supplied intersections must agree exactly. The result is the sum of the skins minus the interpolating intersection grid.
 - Guided skin applies that Gordon construction to cross sections and one or more guide curves. A single guide is supported. The guide must meet each profile at the stated parameters.
@@ -17,7 +17,7 @@ Milestone 2.2 constructs exact rational surface definitions. It does not create 
 
 No input curve moves, no knot snaps to a nearby value, and no numerical fit is labelled exact. Rational Gordon networks use Bernstein numerator/denominator products instead of replacing rational curves with polynomial approximations.
 
-Surface constructors take `&mut Decider`. Matrix and tensor dimension products are checked before allocation. Dense storage uses fallible reservation, and elimination, tensor interpolation, Bernstein elevation and Bernstein products debit the active operation allowance before their inner rational work. Exhausting that allowance returns `numbers.operation-budget`. Exceeding the policy cap on a bicubic reservation returns `numbers.budget-exhausted`. Allocation failure returns `shapes.spline-construction-memory`.
+Surface constructors take `&mut Decider`. Matrix and tensor dimension products are checked before allocation. Dense storage uses fallible reservation, and elimination, tensor interpolation, Bernstein elevation and Bernstein products debit the active operation allowance before their inner rational work. Exhausting that allowance returns `numbers.operation-budget`. Exceeding the policy cap in either bicubic phase returns `numbers.budget-exhausted`. Allocation failure returns `shapes.spline-construction-memory`.
 
 ## Reference methods
 

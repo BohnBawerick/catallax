@@ -83,6 +83,28 @@ fn weighted_span_refuses_before_realizing_a_large_control_product() {
 }
 
 #[test]
+fn symbolic_span_admits_the_active_tensor_before_gathering_controls() {
+    let count = 7;
+    let knots = [vec![Rational::zero(); count], vec![Rational::one(); count]].concat();
+    let surface = BSplineSurface::new(
+        [count - 1; 2],
+        [knots.clone(), knots],
+        [count; 2],
+        vec![Point3::origin(); count * count],
+        vec![Real::one(); count * count],
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let mut dec = Decider::new(BudgetPolicy {
+        max_work: 32,
+        ..BudgetPolicy::default()
+    });
+    let result = surface.rational_span_polynomials([count - 1; 2], &mut dec);
+    assert_eq!(result.unwrap_err().code, "numbers.budget-exhausted");
+    assert_eq!(dec.stats().work, 2);
+}
+
+#[test]
 fn degree_elevated_affine_span_keeps_sparse_equations() {
     let mut dec = Decider::default();
     for axis in 0..2 {
@@ -207,7 +229,7 @@ fn clamped_cubic_knots(count: i64) -> Vec<Rational> {
 
 #[test]
 fn prescribed_bicubic_obeys_the_decision_cap_before_sampling() {
-    for (count, max_work) in [(1000, 1000), (16, 7 * 16)] {
+    for (count, max_work) in [(1000, 1000), (16, 7 * 16), (4, 32)] {
         let mut dec = Decider::new(BudgetPolicy {
             max_work,
             ..BudgetPolicy::default()
@@ -217,10 +239,19 @@ fn prescribed_bicubic_obeys_the_decision_cap_before_sampling() {
         assert_eq!(refusal.code, "numbers.budget-exhausted");
     }
     let mut dec = Decider::new(BudgetPolicy {
-        max_work: 2 * 16 * 16,
+        max_work: 4096,
         ..BudgetPolicy::default()
     });
-    BicubicGrid::prepare([16; 2].map(clamped_cubic_knots), &mut dec).unwrap();
+    let grid = BicubicGrid::prepare([4; 2].map(clamped_cubic_knots), &mut dec).unwrap();
+    let mut solve_dec = Decider::new(BudgetPolicy {
+        max_work: 32,
+        ..BudgetPolicy::default()
+    });
+    let samples = vec![[(); 3].map(|_| Rational::zero()); 16];
+    assert_eq!(
+        grid.interpolate(samples, &mut solve_dec).unwrap_err().code,
+        "numbers.budget-exhausted"
+    );
 }
 
 #[test]
@@ -232,6 +263,9 @@ fn prescribed_bicubic_prepares_both_axes_before_exposing_nodes() {
             })
             .0
         };
+        if counts.contains(&1000) {
+            prepare(100_000).unwrap();
+        }
         let allowance = first_allowance(|limit| prepare(limit).is_ok());
         let grid_slots = 2 * counts[0] * counts[1];
         let axis_setup = counts.map(|n| n + 7 * n + (n - 1));
@@ -252,17 +286,22 @@ fn prescribed_bicubic_prepares_both_axes_before_exposing_nodes() {
 #[test]
 fn prepared_bicubic_interpolates_a_rectangular_grid_exactly() {
     let mut dec = Decider::default();
-    let grid = BicubicGrid::prepare([9, 6].map(clamped_cubic_knots), &mut dec).unwrap();
-    let [u, v] = grid.nodes();
     let point = |u: &Rational, v: &Rational| [u * &(u * u), v * v, u * v];
-    let samples: Vec<_> = u
-        .iter()
-        .flat_map(|u| v.iter().map(move |v| point(u, v)))
-        .collect();
-    let surface = grid.interpolate(samples, &mut dec).unwrap();
-    let u = Rational::from_ratio(7, 2).unwrap();
-    let v = Rational::from_ratio(5, 2).unwrap();
-    assert_eq!(surface.point_at(&u, &v, &dec).unwrap(), point(&u, &v));
+    for count in [[9, 6], [6, 9]] {
+        let grid = BicubicGrid::prepare(count.map(clamped_cubic_knots), &mut dec).unwrap();
+        let [u, v] = grid.nodes();
+        let samples = u
+            .iter()
+            .flat_map(|u| v.iter().map(move |v| point(u, v)))
+            .collect();
+        let surface = grid.interpolate(samples, &mut dec).unwrap();
+        let interior = |n| (0..n - 3).map(|i| Rational::from_ratio(2 * i + 1, 2).unwrap());
+        for u in interior(count[0]) {
+            for v in interior(count[1]) {
+                assert_eq!(surface.point_at(&u, &v, &dec).unwrap(), point(&u, &v));
+            }
+        }
+    }
 }
 
 #[test]

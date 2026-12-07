@@ -11,7 +11,11 @@ use catallax_numbers::{Decider, Rational, Refusal};
 
 const DEGREE: usize = 3;
 const BAND: usize = 2 * DEGREE + 1;
-type BandRow = [Rational; BAND];
+#[derive(Debug, Default)]
+struct BandRow {
+    values: [Rational; BAND],
+    scaled_pivot: bool,
+}
 
 /// Factored interpolation at the Greville nodes of a clamped, simple-knot bicubic basis.
 #[derive(Debug)]
@@ -25,6 +29,10 @@ pub struct BicubicGrid {
 impl BicubicGrid {
     /// Validates the knots and charges sample-independent work before exposing the nodes.
     pub fn prepare(knots: [Vec<Rational>; 2], dec: &mut Decider) -> Result<Self, Refusal> {
+        dec.with_exact_work_limit(|dec| Self::prepare_exact(knots, dec))
+    }
+
+    fn prepare_exact(knots: [Vec<Rational>; 2], dec: &mut Decider) -> Result<Self, Refusal> {
         let count = knots.each_ref().map(|k| k.len().saturating_sub(DEGREE + 1));
         for (knots, count) in knots.iter().zip(count) {
             validate_bicubic_axis(knots, count, dec)?;
@@ -66,16 +74,19 @@ impl BicubicGrid {
         }
         let count = self.nodes.each_ref().map(Vec::len);
         let strides = [count[1], 1];
-        for axis in 0..2 {
-            solve_axis(
-                &self.factors[axis],
-                &mut samples,
-                strides[axis],
-                count[1 - axis],
-                strides[1 - axis],
-                dec,
-            )?;
-        }
+        dec.with_exact_work_limit(|dec| {
+            for axis in 0..2 {
+                solve_axis(
+                    &self.factors[axis],
+                    &mut samples,
+                    strides[axis],
+                    count[1 - axis],
+                    strides[1 - axis],
+                    dec,
+                )?;
+            }
+            Ok(())
+        })?;
         Ok(RationalSplineSurface {
             degrees: [DEGREE; 2],
             knots: self.knots,
@@ -138,34 +149,89 @@ fn prepare_axis(
 ) -> Result<(Vec<Rational>, Vec<BandRow>), Refusal> {
     let (mut nodes, mut factors) = allocate_axis(count, dec)?;
     let three = Rational::from_i64(3);
-    for (row, window) in knots.windows(DEGREE).skip(1).take(count).enumerate() {
-        let sum = dec.exact_add(&window[0], &window[1])?;
-        let sum = dec.exact_add(&sum, &window[2])?;
-        let node = dec.exact_div(&sum, &three)?;
-        factors.push(collocation_row(knots, count, row, &node, dec)?);
+    let six = Rational::from_i64(6);
+    let sixth = Rational::from_ratio(1, 6).unwrap();
+    let two_thirds = Rational::from_ratio(2, 3).unwrap();
+    let mut width = Rational::zero();
+    let mut equal_widths = 0;
+    for (index, pair) in knots.windows(2).enumerate() {
+        let next = dec.exact_sub(&pair[1], &pair[0])?;
+        equal_widths = if dec.exact_eq(&width, &next)? {
+            equal_widths + 1
+        } else {
+            1
+        };
+        width = next;
+        let Some(row) = index.checked_sub(DEGREE) else {
+            continue;
+        };
+        let window = &knots[row + 1..row + 4];
+        let (node, band) = if equal_widths > DEGREE && !width.is_zero() {
+            dec.reserve_exact_steps(1)?;
+            let mut band = BandRow::default();
+            band.values[DEGREE - 1] = sixth.clone();
+            band.values[DEGREE] = two_thirds.clone();
+            band.values[DEGREE + 1] = sixth.clone();
+            (dec.exact_clone(&window[1])?, band)
+        } else {
+            let sum = dec.exact_add(&window[0], &window[1])?;
+            let sum = dec.exact_add(&sum, &window[2])?;
+            let node = dec.exact_div(&sum, &three)?;
+            let band = collocation_row(knots, count, row, &node, dec)?;
+            (node, band)
+        };
+        factors.push(band);
         nodes.push(node);
     }
     for pivot in 0..count {
         let end = (pivot + DEGREE + 1).min(count);
         let (upper, lower) = factors.split_at_mut(pivot + 1);
         let diagonal = &upper[pivot];
-        if diagonal[DEGREE].is_zero() {
+        if diagonal.values[DEGREE].is_zero() {
             return Err(invalid("singular bicubic collocation matrix"));
         }
         dec.reserve_exact_steps((end - pivot) as u64)?;
         for (row, band) in (pivot + 1..end).zip(lower) {
             let slot = DEGREE + pivot - row;
-            if band[slot].is_zero() {
+            if band.values[slot].is_zero() {
                 continue;
             }
-            let factor = dec.exact_div(&band[slot], &diagonal[DEGREE])?;
             dec.reserve_exact_steps((end - pivot - 1) as u64)?;
-            for column in pivot + 1..end {
-                let slot = DEGREE + column - row;
-                let product = dec.exact_mul(&factor, &diagonal[DEGREE + column - pivot])?;
-                band[slot] = dec.exact_sub(&band[slot], &product)?;
+            if row == pivot + 1
+                && band.values[slot] == sixth
+                && band.values[DEGREE] == two_thirds
+                && diagonal.values[DEGREE + 1] == sixth
+                && diagonal.values[DEGREE + 2..].iter().all(Rational::is_zero)
+            {
+                let scaled;
+                let previous = if diagonal.scaled_pivot {
+                    &diagonal.values[DEGREE]
+                } else {
+                    scaled = dec.exact_mul(&diagonal.values[DEGREE], &six)?;
+                    &scaled
+                };
+                band.values[DEGREE] = dec.exact_integer_minus_reciprocal(4, previous)?;
+                band.scaled_pivot = true;
+                continue;
             }
-            band[slot] = factor;
+            let unscaled;
+            let divisor = if diagonal.scaled_pivot {
+                unscaled = dec.exact_div(&diagonal.values[DEGREE], &six)?;
+                &unscaled
+            } else {
+                &diagonal.values[DEGREE]
+            };
+            let factor = dec.exact_div(&band.values[slot], divisor)?;
+            for column in pivot + 1..end {
+                let upper = &diagonal.values[DEGREE + column - pivot];
+                if upper.is_zero() {
+                    continue;
+                }
+                let slot = DEGREE + column - row;
+                let product = dec.exact_mul(&factor, upper)?;
+                band.values[slot] = dec.exact_sub(&band.values[slot], &product)?;
+            }
+            band.values[slot] = factor;
         }
     }
     Ok((nodes, factors))
@@ -199,12 +265,12 @@ fn collocation_row(
         }
         values[j] = saved;
     }
-    let mut band = [(); BAND].map(|_| Rational::zero());
+    let mut band = BandRow::default();
     for (col, value) in (span - DEGREE..=span).zip(values) {
         if !value.is_zero() {
             let slot = (DEGREE + col)
                 .checked_sub(row)
-                .and_then(|i| band.get_mut(i))
+                .and_then(|i| band.values.get_mut(i))
                 .ok_or_else(|| invalid("bicubic collocation exceeds its band"))?;
             *slot = value;
         }
@@ -220,13 +286,14 @@ fn solve_axis(
     across_stride: usize,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
+    let six = Rational::from_i64(6);
     let apply = |row: usize,
                  columns: std::ops::Range<usize>,
                  samples: &mut [RationalPoint],
                  dec: &mut Decider| {
         dec.reserve_exact_steps(columns.len() as u64)?;
         for column in columns {
-            let factor = &factors[row][DEGREE + column - row];
+            let factor = &factors[row].values[DEGREE + column - row];
             if factor.is_zero() {
                 continue;
             }
@@ -242,7 +309,17 @@ fn solve_axis(
                 };
                 for (target, source) in target.iter_mut().zip(source) {
                     if !source.is_zero() {
-                        let product = dec.exact_mul(factor, source)?;
+                        let product = if factors[row].scaled_pivot && column + 1 == row {
+                            let previous = &factors[column];
+                            if previous.scaled_pivot {
+                                dec.exact_div(source, &previous.values[DEGREE])?
+                            } else {
+                                let source = dec.exact_mul(factor, source)?;
+                                dec.exact_div(&source, &previous.values[DEGREE])?
+                            }
+                        } else {
+                            dec.exact_mul(factor, source)?
+                        };
                         *target = dec.exact_sub(target, &product)?;
                     }
                 }
@@ -261,12 +338,17 @@ fn solve_axis(
             samples,
             dec,
         )?;
-        let diagonal = &factors[row][DEGREE];
-        if diagonal != &one {
+        let diagonal = &factors[row].values[DEGREE];
+        if factors[row].scaled_pivot || diagonal != &one {
             dec.reserve_exact_steps((across as u64).saturating_mul(3))?;
             for line in 0..across {
                 for value in &mut samples[row * stride + line * across_stride] {
-                    *value = dec.exact_div(value, diagonal)?;
+                    if factors[row].scaled_pivot {
+                        let scaled = dec.exact_mul(value, &six)?;
+                        *value = dec.exact_div(&scaled, diagonal)?;
+                    } else {
+                        *value = dec.exact_div(value, diagonal)?;
+                    }
                 }
             }
         }

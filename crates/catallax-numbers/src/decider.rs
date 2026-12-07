@@ -225,6 +225,7 @@ pub struct Decider {
     policy: BudgetPolicy,
     deadline: Option<Instant>,
     stats: DecisionStats,
+    exact_work_remaining: Option<u64>,
     root_cache: HashMap<Arc<UPoly>, Arc<CachedRoots>>,
     root_cache_order: VecDeque<Arc<UPoly>>,
 }
@@ -274,6 +275,7 @@ impl Decider {
             policy,
             deadline: None,
             stats: DecisionStats::default(),
+            exact_work_remaining: None,
             root_cache: HashMap::new(),
             root_cache_order: VecDeque::new(),
         }
@@ -290,6 +292,35 @@ impl Decider {
     pub fn set_deadline(&mut self, deadline: Option<Instant>) {
         self.deadline = deadline;
     }
+
+    /// Runs an exact construction with one policy cap for all its reservations.
+    pub fn with_exact_work_limit<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let mut scoped = Self::new(self.exact_work_policy());
+        scoped.deadline = self.deadline;
+        scoped.exact_work_remaining = Some(scoped.policy.max_work);
+        let result = run(&mut scoped);
+        self.debit_exact_work(scoped.policy.max_work - scoped.exact_work_policy().max_work);
+        self.stats.absorb(&scoped.stats);
+        result
+    }
+
+    fn exact_work_policy(&self) -> BudgetPolicy {
+        let mut policy = self.policy;
+        if let Some(remaining) = self.exact_work_remaining {
+            policy.max_work = remaining;
+        }
+        policy
+    }
+
+    fn debit_exact_work(&mut self, used: u64) {
+        if let Some(remaining) = &mut self.exact_work_remaining {
+            *remaining = remaining.saturating_sub(used);
+        }
+    }
+
     /// Certified sign, exact coincidence, bounded uncertainty, or named refusal.
     #[cfg_attr(feature = "work-profile", track_caller)]
     pub fn sign(&mut self, x: &Real) -> Outcome<StrictSign> {
@@ -1397,9 +1428,19 @@ impl Decider {
     }
 
     fn debit_work(&mut self, units: u64) -> Result<(), Refusal> {
+        if self
+            .exact_work_remaining
+            .is_some_and(|remaining| units > remaining)
+        {
+            return Err(Refusal::new(
+                "numbers.budget-exhausted",
+                "exact geometric proof arithmetic stopped",
+            ));
+        }
         if crate::operation::charge(units) {
             return Err(deadline());
         }
+        self.debit_exact_work(units);
         self.stats.work = self.stats.work.saturating_add(units);
         Ok(())
     }
@@ -1512,6 +1553,30 @@ impl Decider {
         }
         self.reserve_exact_arithmetic(a, b, true)?;
         Ok(a / b)
+    }
+
+    /// Subtracts the reciprocal of a positive rational from an integer.
+    pub fn exact_integer_minus_reciprocal(
+        &mut self,
+        integer: i32,
+        value: &Rational,
+    ) -> Result<Rational, Refusal> {
+        if value.sign() != Sign::Positive {
+            return Err(Refusal::new(
+                "numbers.domain",
+                "expected a positive rational",
+            ));
+        }
+        let numerator_bits = value.n.bit_length();
+        let multiplier_bits = u64::from(u32::BITS - integer.unsigned_abs().leading_zeros());
+        let difference_bits = (numerator_bits + multiplier_bits)
+            .max(value.d.bit_length())
+            .saturating_add(1);
+        self.reserve_exact_steps(2 * numerator_bits.div_ceil(64) + difference_bits.div_ceil(64))?;
+        Ok(Rational {
+            n: crate::Integer(&value.n.0 * integer - &value.d.0),
+            d: value.n.clone(),
+        })
     }
 
     /// Compares two rationals, reserving any cross-products before computing them.
@@ -1660,7 +1725,7 @@ impl Decider {
         &mut self,
         reserve: impl FnOnce(&mut Work) -> Result<(), &'static str>,
     ) -> Result<(), Refusal> {
-        let mut work = Work::new(self.policy, self.deadline);
+        let mut work = Work::new(self.exact_work_policy(), self.deadline);
         let result = reserve(&mut work);
         self.account(&work);
         result.map_err(|code| Refusal::new(code, "exact geometric proof arithmetic stopped"))
@@ -1695,7 +1760,7 @@ impl Decider {
         multiply: bool,
         counts_itself: bool,
     ) -> Result<(), Refusal> {
-        let mut work = Work::new(self.policy, self.deadline);
+        let mut work = Work::new(self.exact_work_policy(), self.deadline);
         let result = work.exact(a, b, multiply);
         self.account(&work);
         drop(work);
@@ -1714,6 +1779,7 @@ impl Decider {
         Outcome::Refused(r)
     }
     fn account(&mut self, w: &Work) {
+        self.debit_exact_work(w.used);
         self.stats.work = self.stats.work.saturating_add(w.used);
         self.stats.max_bits = self.stats.max_bits.max(w.bits);
     }

@@ -172,10 +172,13 @@ impl BSplineSurface {
         span: [usize; 2],
         dec: &mut Decider,
     ) -> Result<Vec<[Rational; 4]>, Refusal> {
+        let count = (source.degrees[0] + 1) * (source.degrees[1] + 1);
+        dec.reserve_exact_steps(count as u64)?;
         let mut net = Vec::new();
+        net.try_reserve_exact(count)
+            .map_err(|err| Refusal::new("shapes.spline-construction-memory", err.to_string()))?;
         for u in span[0] - source.degrees[0]..=span[0] {
             for v in span[1] - source.degrees[1]..=span[1] {
-                dec.charge_work(1)?;
                 let mut point = [(); 4].map(|_| Rational::zero());
                 for (out, value) in point
                     .iter_mut()

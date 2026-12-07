@@ -7,6 +7,7 @@ mod patch;
 mod pose;
 mod sample;
 
+use build::SurfaceKind;
 use catallax_intersect::{Component, Contact, CurveForm, SurfacePair};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, StrictSign, with_operation_budget};
 use catallax_shapes::{CurveId, GeomStore, PointDef, PointId};
@@ -184,20 +185,15 @@ fn drawing_error(error: Refusal) -> Refusal {
 
 fn intersect(
     specs: &[build::Fields<'_>; 2],
-    splines: [Option<build::Nurbs>; 2],
     pose: &Pose,
-    kinds: &[build::SurfaceKind<'_>; 2],
+    kinds: &[SurfaceKind; 2],
+    spline_pair: bool,
 ) -> Result<(Answer, bool), Refusal> {
     let mut dec = Decider::default();
     let mut geom = GeomStore::new();
     let mut ids = Vec::new();
-    let spline_pair = splines.iter().all(Option::is_some);
-    for ((spec, spline), kind) in specs.iter().zip(splines).zip(kinds) {
-        let built = match spline {
-            Some(spline) => spline.admit(pose, spline_pair, &mut dec),
-            None => build::surface(spec, pose, kind, &mut dec),
-        };
-        let surface = match built {
+    for (spec, kind) in specs.iter().zip(kinds) {
+        let surface = match build::surface(spec, pose, kind, spline_pair, &mut dec) {
             Ok(surface) => surface,
             Err(build::BuildError::Refused(r)) => return Err(r),
             Err(build::BuildError::Input(e)) => return Err(Refusal::new("runner.input", e)),
@@ -307,9 +303,7 @@ fn path<'a>(
                 .iter()
                 .map(|piece| Segment {
                     at: Box::new(move |t: f64| {
-                        let t = Rational::from_f64_exact(t).ok_or_else(|| {
-                            Refusal::new("runner.sample-parameter", "non-finite trace parameter")
-                        })?;
+                        let t = Rational::from_f64_exact(t).expect("subdivision of [0, 1]");
                         let t = Ball::from_rational(&t, 128);
                         let xyz = piece.evaluate(&t, dec)?;
                         back(xyz.each_ref().map(|b| b.mid().to_f64_nearest()))
@@ -419,9 +413,8 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
 
 struct Case<'a> {
     specs: [build::Fields<'a>; 2],
-    splines: [Option<build::Nurbs>; 2],
     patches: [Patch; 2],
-    kinds: [build::SurfaceKind<'a>; 2],
+    kinds: [SurfaceKind; 2],
     approximated_input: bool,
 }
 
@@ -434,22 +427,17 @@ fn parse_case(text: &str) -> Result<Case<'_>, String> {
     let [a, b]: [&RawValue; 2] = serde_json::from_str(surfaces).map_err(|e| e.to_string())?;
     let specs: [build::Fields<'_>; 2] =
         serde_json::from_str(surfaces).map_err(|e| e.to_string())?;
-    let splines = [
-        build::Nurbs::read(&specs[0], id)?,
-        build::Nurbs::read(&specs[1], id)?,
-    ];
     let kinds = [
-        build::surface_kind(&specs[0], tangent)?,
-        build::surface_kind(&specs[1], tangent)?,
+        build::surface_kind(&specs[0], id, tangent)?,
+        build::surface_kind(&specs[1], id, tangent)?,
     ];
     let patches = [Patch::parse(a, &kinds[0])?, Patch::parse(b, &kinds[1])?];
     let approximated_input = !tangent
         && kinds
             .iter()
-            .any(|kind| matches!(kind, build::SurfaceKind::Cone(_)));
+            .any(|kind| matches!(kind, SurfaceKind::Cone(_)));
     Ok(Case {
         specs,
-        splines,
         patches,
         kinds,
         approximated_input,
@@ -469,7 +457,6 @@ fn input_error(detail: &str) -> Value {
 fn run(input: &str, pose: &Pose) -> Value {
     let Case {
         specs,
-        splines,
         patches,
         kinds,
         approximated_input,
@@ -477,9 +464,32 @@ fn run(input: &str, pose: &Pose) -> Value {
         Ok(case) => case,
         Err(e) => return input_error(&e),
     };
+    let spline_pair = kinds
+        .iter()
+        .all(|kind| matches!(kind, SurfaceKind::Nurbs(_)));
+    let as_given = Pose::named("as-given").expect("as-given pose");
+    for kind in &kinds {
+        if let SurfaceKind::Nurbs(spline) = kind
+            && let Err(build::BuildError::Input(detail)) =
+                spline.admit(&as_given, spline_pair, &mut Decider::default())
+        {
+            return failure(
+                RUNNER_ERROR,
+                "runner.input",
+                &detail,
+                0.0,
+                json!({
+                    "pose": pose.name,
+                    "approximated_input": approximated_input,
+                    "allowance": WORK_ALLOWANCE,
+                }),
+            );
+        }
+    }
     let start = Instant::now();
-    let (result, work) =
-        with_operation_budget(WORK_ALLOWANCE, || intersect(&specs, splines, pose, &kinds));
+    let (result, work) = with_operation_budget(WORK_ALLOWANCE, || {
+        intersect(&specs, pose, &kinds, spline_pair)
+    });
     let time_ms = start.elapsed().as_secs_f64() * 1e3;
     let mut catallax = json!({
         "pose": pose.name,
@@ -571,7 +581,9 @@ mod tests {
         for x in ["-0.3420201433256687", "0.3420201433256687"] {
             let source = format!(r#"{{"type":"cone","xaxis":[{x},0,0.9396926207859084]}}"#);
             let spec = serde_json::from_str(&source).unwrap();
-            let build::SurfaceKind::Cone(slope) = build::surface_kind(&spec, true).unwrap() else {
+            let SurfaceKind::Cone(slope) =
+                build::surface_kind(&spec, "c2_cones_tangent_ruling", true).unwrap()
+            else {
                 panic!("expected a cone");
             };
             let expected = Rational::parse("3420201433256687/9396926207859084").unwrap();
@@ -603,6 +615,31 @@ mod tests {
         let out = run(&source, &Pose::named("as-given").unwrap());
         assert_eq!(out["status_name"], "answered", "{out}");
         assert_eq!(out["catallax"]["answer"], "disjoint");
+    }
+
+    #[test]
+    fn disconnected_g1_spline_is_an_input_error_before_pose_work() {
+        let creased = json!({
+            "type": "nurbs",
+            "degree": [1, 1],
+            "nu": 3,
+            "nv": 2,
+            "knots_u": [0, 0, 1, 2, 2],
+            "knots_v": [0, 0, 1, 1],
+            "points": [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0], [2, 0, 1], [2, 1, 1]],
+            "weights": [1, 1, 1, 1, 1, 1],
+        });
+        let source = json!({"id": "crease-test", "surfaces": [creased, creased]}).to_string();
+        for name in ["as-given", "moved", "turned", "scaled"] {
+            let out = run(&source, &Pose::named(name).unwrap());
+            assert_eq!(out["status"], RUNNER_ERROR, "{name}: {out}");
+            assert_eq!(out["status_name"], "runner.input", "{name}: {out}");
+            assert_eq!(
+                out["detail"],
+                "the spline patch is not one connected G1 face"
+            );
+            assert!(out["catallax"].get("work").is_none(), "{name}: {out}");
+        }
     }
 
     #[test]

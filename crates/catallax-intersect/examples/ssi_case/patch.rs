@@ -142,22 +142,16 @@ fn within(x: f64, range: [f64; 2], tol: f64) -> bool {
 }
 
 impl Patch {
-    pub fn parse(
-        raw: &serde_json::value::RawValue,
-        kind: &SurfaceKind<'_>,
-    ) -> Result<Self, String> {
+    pub fn parse(raw: &serde_json::value::RawValue, kind: &SurfaceKind) -> Result<Self, String> {
         let spec: Value = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
         let spec = &spec;
-        if matches!(kind, SurfaceKind::Other("nurbs")) {
-            return Ok(Self::Nurbs(control_net_bound(spec)?));
-        }
         Ok(Self::Analytic(match kind {
-            SurfaceKind::Other("plane") => AnalyticPatch::Plane {
+            SurfaceKind::Plane => AnalyticPatch::Plane {
                 f: frame(spec, "origin")?,
                 u: vector(spec, "u")?,
                 v: vector(spec, "v")?,
             },
-            SurfaceKind::Other("cylinder") => AnalyticPatch::Cylinder {
+            SurfaceKind::Cylinder => AnalyticPatch::Cylinder {
                 f: frame(spec, "origin")?,
                 r: number(spec, "radius")?,
                 angle: vector(spec, "angle")?,
@@ -168,20 +162,20 @@ impl Patch {
                 tan: slope.to_f64_nearest(),
                 height: vector(spec, "height")?,
             },
-            SurfaceKind::Other("sphere") => AnalyticPatch::Sphere {
+            SurfaceKind::Sphere => AnalyticPatch::Sphere {
                 f: frame(spec, "center")?,
                 r: number(spec, "radius")?,
                 lon: vector(spec, "lon")?,
                 lat: vector(spec, "lat")?,
             },
-            SurfaceKind::Other("torus") => AnalyticPatch::Torus {
+            SurfaceKind::Torus => AnalyticPatch::Torus {
                 f: frame(spec, "center")?,
                 major_r: number(spec, "R")?,
                 minor_r: number(spec, "r")?,
                 major: vector(spec, "major")?,
                 minor: vector(spec, "minor")?,
             },
-            SurfaceKind::Other(other) => return Err(format!("unknown surface type {other}")),
+            SurfaceKind::Nurbs(_) => return Ok(Self::Nurbs(control_net_bound(spec)?)),
         }))
     }
 

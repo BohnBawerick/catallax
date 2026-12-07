@@ -8,7 +8,8 @@ the public SSI corpus: 119 surface pairs with exact truth and their own scorer
 Run on 7 Dec 2026 at commit `578bd1291f6b`, which is main `7a86b7cca` plus
 the runner in `crates/catallax-intersect/examples/ssi_case` and
 `tools/ssi-corpus`. No kernel source differs from main. The scores below
-predate the switch to exact decimal axes for the tangent cones.
+predate exact decimal axes for the tangent cones and the spline admission
+check on the original control net before the per-pose work allowance starts.
 The full per-pair data, with work and time for every pose, is in
 [p2-ssi-corpus.json](p2-ssi-corpus.json).
 
@@ -114,8 +115,9 @@ none of them that the runner can hand over.
 | y23_t6_ex2_tangential_arc | runner error | work-limit | runner error | runner error |
 | y23_t6_ex3_two_crossing_curves | runner error | work-limit | runner error | runner error |
 
-In the last two, the moved copy's spline admission runs out of work before
-the runner can tell that the patch is not one G1 face.
+In this run, the last two moved copies ran out of work during spline
+admission. The updated runner checks the original control net first and
+reports a disconnected G1 face as an input limitation in every pose.
 
 ## Work over 10% above the as-given run
 

@@ -39,7 +39,8 @@ contract. The supported invocation is `ssi_case <case.json> gsi 1e-6 <out.json>`
    the corpus's own declarations: each surface's label and the case. Where closure is unspecified, distinct exact
    corners on opposite clamped ends establish an open direction. Unresolved
    closure or a seam the exact control net cannot represent is a runner input
-   error.
+   error. The runner checks the original spline control net for input
+   limitations before applying the pose or starting the work allowance.
 2. It intersects the two whole surfaces the way the Boolean does: the plain
    pair first, then the traced proof for pairs that need one. The work
    allowance is fixed at 100,000,000 units and recorded in both summaries.

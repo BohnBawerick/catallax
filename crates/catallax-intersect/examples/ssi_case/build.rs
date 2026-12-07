@@ -38,16 +38,26 @@ fn axis(spec: &Fields<'_>, key: &str) -> Result<[Rational; 3], String> {
     triple(tokens)
 }
 
-pub enum SurfaceKind<'a> {
+pub enum SurfaceKind {
+    Plane,
+    Cylinder,
     Cone(Rational),
-    Other(&'a str),
+    Sphere,
+    Torus,
+    Nurbs(Nurbs),
 }
 
-pub fn surface_kind<'a>(spec: &Fields<'a>, tangent: bool) -> Result<SurfaceKind<'a>, String> {
+pub fn surface_kind(spec: &Fields<'_>, case: &str, tangent: bool) -> Result<SurfaceKind, String> {
     let kind: &str =
         serde_json::from_str(field(spec, "type")?).map_err(|e| format!("surface type: {e}"))?;
-    if kind != "cone" {
-        return Ok(SurfaceKind::Other(kind));
+    match kind {
+        "plane" => return Ok(SurfaceKind::Plane),
+        "cylinder" => return Ok(SurfaceKind::Cylinder),
+        "sphere" => return Ok(SurfaceKind::Sphere),
+        "torus" => return Ok(SurfaceKind::Torus),
+        "nurbs" => return Ok(SurfaceKind::Nurbs(Nurbs::read(spec, case)?)),
+        "cone" => {}
+        other => return Err(format!("unknown surface type {other}")),
     }
     let slope = if tangent {
         let [x, _, z] = axis(spec, "xaxis")?;
@@ -111,17 +121,18 @@ impl From<Refusal> for BuildError {
 pub fn surface(
     spec: &Fields<'_>,
     pose: &Pose,
-    kind: &SurfaceKind<'_>,
+    kind: &SurfaceKind,
+    spline_pair: bool,
     dec: &mut Decider,
 ) -> Result<Surface, BuildError> {
     let length =
         |key: &str| -> Result<Real, String> { Ok(pose.length(&scalar(spec, key)?).into()) };
     Ok(match kind {
-        SurfaceKind::Other("plane") => {
+        SurfaceKind::Plane => {
             let (o, x, z) = frame(spec, "origin", pose)?;
             Surface::Plane(Plane::new(o, z, x, dec)?)
         }
-        SurfaceKind::Other("cylinder") => {
+        SurfaceKind::Cylinder => {
             let (o, x, z) = frame(spec, "origin", pose)?;
             Surface::Cylinder(Cylinder::new(o, z, length("radius")?, x, dec)?)
         }
@@ -129,17 +140,15 @@ pub fn surface(
             let (apex, x, z) = frame(spec, "apex", pose)?;
             Surface::Cone(Cone::new(apex, z, slope.clone().into(), x, dec)?)
         }
-        SurfaceKind::Other("sphere") => {
+        SurfaceKind::Sphere => {
             let (c, x, z) = frame(spec, "center", pose)?;
             Surface::Sphere(Sphere::new(c, length("radius")?, z, x, dec)?)
         }
-        SurfaceKind::Other("torus") => {
+        SurfaceKind::Torus => {
             let (c, x, z) = frame(spec, "center", pose)?;
             Surface::Torus(Torus::new(c, z, length("R")?, length("r")?, x, dec)?)
         }
-        SurfaceKind::Other(other) => {
-            return Err(BuildError::Input(format!("unknown surface type {other}")));
-        }
+        SurfaceKind::Nurbs(spline) => return spline.admit(pose, spline_pair, dec),
     })
 }
 
@@ -171,12 +180,7 @@ pub struct Nurbs {
 }
 
 impl Nurbs {
-    pub fn read(spec: &Fields<'_>, case: &str) -> Result<Option<Self>, String> {
-        let kind: &str =
-            serde_json::from_str(field(spec, "type")?).map_err(|e| format!("surface type: {e}"))?;
-        if kind != "nurbs" {
-            return Ok(None);
-        }
+    fn read(spec: &Fields<'_>, case: &str) -> Result<Self, String> {
         let label: String = spec
             .get("label")
             .map(|raw| serde_json::from_str(raw.get()).map_err(|e| format!("spline label: {e}")))
@@ -250,32 +254,31 @@ impl Nurbs {
             }
         }
         let closed = declared.unwrap_or([false, false]);
-        Ok(Some(Self {
+        Ok(Self {
             degree,
             knots,
             count,
             points,
             weights,
             closed,
-        }))
+        })
     }
 
-    pub fn admit(self, pose: &Pose, pair: bool, dec: &mut Decider) -> Result<Surface, BuildError> {
-        let Self {
-            degree,
-            knots,
-            count,
-            points,
-            weights,
-            closed,
-        } = self;
-        let mut homogeneous = Vec::with_capacity(points.len());
-        for (p, w) in points.iter().zip(&weights) {
+    pub fn admit(&self, pose: &Pose, pair: bool, dec: &mut Decider) -> Result<Surface, BuildError> {
+        let closed = self.closed;
+        let mut homogeneous = Vec::with_capacity(self.points.len());
+        for (p, w) in self.points.iter().zip(&self.weights) {
             let posed = pose.point(p);
             let [hx, hy, hz] = posed.each_ref().map(|c| Real::from(c * w));
             homogeneous.push([hx, hy, hz, Real::from(w.clone())]);
         }
-        let carrier = BSplineSurface::from_homogeneous(degree, knots, count, homogeneous, dec)?;
+        let carrier = BSplineSurface::from_homogeneous(
+            self.degree,
+            self.knots.clone(),
+            self.count,
+            homogeneous,
+            dec,
+        )?;
         let patch_refusal = if !pair && !closed.contains(&true) {
             match RationalPatch::new(carrier.clone(), dec) {
                 Ok(patch) => return Ok(Surface::BSpline(patch.into())),

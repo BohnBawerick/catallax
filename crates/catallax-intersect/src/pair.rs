@@ -376,7 +376,7 @@ fn cylinder_ellipse(
         major_dir: c
             .axis
             .minus(&plane_normal.scaled(&(axial_dot / &normal_sq))),
-        major_sq: &c.radius_sq * normal_sq * c.axis.norm_squared() / axial_dot.square(),
+        major_sq: (&c.radius_sq * &normal_sq) * c.axis.norm_squared() / axial_dot.square(),
         minor_sq: c.radius_sq.clone(),
     }
 }

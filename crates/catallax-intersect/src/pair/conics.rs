@@ -265,12 +265,12 @@ pub(super) fn cone_cylinder(
             ));
         }
     } else if is_zero(&offset.dot(&cross), dec)? {
-        let t = offset.cross(&y.axis).dot(&cross) / &cross_sq;
+        let t = &offset.cross(&y.axis).dot(&cross) / &cross_sq;
         let slope_sq = c.slope.square();
         let height_sq = t.square() * c.axis.norm_squared();
         if compare(
-            &(height_sq * &slope_sq),
-            &(&y.radius_sq * (s(1) + slope_sq)),
+            &(&height_sq * &slope_sq),
+            &(&y.radius_sq * &(s(1) + slope_sq)),
             dec,
         )? == Sign::Zero
             && sign(&t, dec)? == Sign::Positive
@@ -296,7 +296,7 @@ fn shared_sphere_sections(
     let radius = y.radius();
     let axis = unit(&y.axis);
     let cone = axial.scaled(&(&c.slope / &radius));
-    let offset = &c.slope * radius;
+    let offset = &c.slope * &radius;
 
     // About the common sphere center, each quadric is sphere power minus
     // an affine square. Subtracting gives the two planes
@@ -309,11 +309,11 @@ fn shared_sphere_sections(
         // Intersect the resulting line with that cylinder equator.
         let radial = cone.minus(&axis.scaled(&axial_cos));
         let radial_sq = radial.norm_squared();
-        let foot = center.plus(&radial.scaled(&(-&offset / &radial_sq)));
+        let foot = center.plus(&radial.scaled(&-(&offset / &radial_sq)));
         if crossing == Sign::Zero {
             plan.points.push(foot);
         } else {
-            let gap = &y.radius_sq - offset.square() / radial_sq;
+            let gap = &y.radius_sq - &(offset.square() / radial_sq);
             let shift = transverse.scaled(&root(&(gap / transverse.norm_squared())));
             plan.points
                 .extend([foot.plus(&shift), foot.plus(&shift.scaled(&s(-1)))]);

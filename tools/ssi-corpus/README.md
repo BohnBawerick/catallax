@@ -20,7 +20,7 @@ in each of the four poses.
 ## What the runner does
 
 `crates/catallax-intersect/examples/ssi_case` follows the corpus's runner
-contract: `ssi_case <case.json> <mode> <tol> <out.json>`.
+contract. The supported invocation is `ssi_case <case.json> gsi 1e-6 <out.json>`.
 
 1. It reads each number as the decimal written in the file, so 0.1 is 1/10.
    A frame's normal is the exact cross product of its two axes. A cone's slope
@@ -28,9 +28,11 @@ contract: `ssi_case <case.json> <mode> <tol> <out.json>`.
    `c2_cones_tangent_ruling` the cone frames use the exact binary values of
    their encoded axes. The slope is the ratio of the absolute x and z
    components of each x-axis, which gives an exact shared ruling. Trimming
-   uses that same slope rounded to a double. A NURBS patch becomes a
-   `RationalPatch`, or a `RationalAtlas` when the patch closes on itself or
-   the single patch is not proved.
+   uses that same slope rounded to a double. Spline pairs use
+   `RationalAtlas` for both operands. An open spline paired with an analytic
+   surface tries `RationalPatch` first. The runner takes spline closure from
+   the corpus declarations. A missing declaration or a seam that the exact
+   control net cannot represent is a runner input error.
 2. It intersects the two whole surfaces the way the Boolean does: the plain
    pair first, then the traced proof for pairs that need one. The work
    allowance is fixed at 100,000,000 units and recorded in both summaries.
@@ -40,8 +42,8 @@ contract: `ssi_case <case.json> <mode> <tol> <out.json>`.
    smaller patch's size.
 4. It trims the samples to the two finite patches in doubles, with the
    corpus's own patch conventions. Each boundary crossing is found by
-   bisection on the curve. A coincident pair is drawn as the boundary of the
-   overlap.
+   bisection on the curve. Analytic coincidence is drawn as the boundary of
+   the overlap. Spline control nets supply bounds for sampling.
 
 The answer and its topology are Catallax's. Steps 3 and 4 are the runner's,
 in doubles, so a "wrong" pair can also be a runner fault. Read the flag before

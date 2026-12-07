@@ -14,9 +14,11 @@ The tables below preserve that run. Its runner approximated the slope in
 `c2_cones_tangent_ruling`, so the recorded refusal does not measure Catallax
 on the intended tangent cones. A new run reconstructs the shared ruling and
 reports failures to represent input or draw an answered intersection as
-`runner error`.
+`runner error`. This includes declared spline seams that the encoded control
+net cannot represent exactly. The tables below still need a run with the
+corrected runner.
 
-Reproduce with:
+To score the current runner:
 
 ```sh
 python3 -B tools/ssi-corpus/run.py --out /tmp/ssi-scores

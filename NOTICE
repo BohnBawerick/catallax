@@ -36,7 +36,7 @@ These dependencies are not vendored or distributed by this repository.
 Catallax does not include the donor oracle, C++ runtime emulation or TBB.
 
 Catallax adapts patch conventions, angle wrapping, frame setup, analytic
-membership and spline basis evaluation from the SSI corpus (scoring/ssi_geom.py).
+membership and control-net bounds from the SSI corpus (scoring/ssi_geom.py).
 Donor revision: b04c8a6093a8b3505d865d1dd874ec3879ccb1f9
 Donor repository: https://github.com/jyviko/ssi-corpus
 Copyright (c) 2026 SolidCraft contributors

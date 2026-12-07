@@ -134,13 +134,12 @@ def table(cases):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--out", required=True, type=pathlib.Path, help="new folder for the summary")
-    p.add_argument("--corpus", type=pathlib.Path, default=ROOT / "target" / "ssi-corpus")
     p.add_argument("--jobs", type=int, default=4)
     a = p.parse_args()
     if a.out.exists():
         sys.exit(f"{a.out} exists; give a new folder")
     head = clean_head()
-    corpus = a.corpus.resolve()
+    corpus = ROOT / "target" / "ssi-corpus"
     fetch(corpus)
     expected_ids = {
         pathlib.Path(path).stem

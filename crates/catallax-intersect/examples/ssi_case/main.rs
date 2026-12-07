@@ -5,7 +5,7 @@
 //! scorer calls a runner as
 //!
 //! ```text
-//! ssi_case <case.json> <mode> <tol> <out.json>
+//! ssi_case <case.json> gsi 1e-6 <out.json>
 //! ```
 //!
 //! and grades the polylines it writes. Catallax reads the case's numbers as the
@@ -248,14 +248,20 @@ fn drawing_error(error: Refusal) -> Refusal {
 
 fn intersect(
     specs: &[build::Fields<'_>; 2],
+    splines: [Option<build::Nurbs>; 2],
     pose: &Pose,
     tangent: bool,
 ) -> Result<(Answer, bool), Refusal> {
     let mut dec = Decider::default();
     let mut geom = GeomStore::new();
     let mut ids = Vec::new();
-    for spec in specs {
-        let surface = match build::surface(spec, pose, tangent, &mut dec) {
+    let spline_pair = splines.iter().all(Option::is_some);
+    for (spec, spline) in specs.iter().zip(splines) {
+        let built = match spline {
+            Some(spline) => spline.admit(pose, spline_pair, &mut dec),
+            None => build::surface(spec, pose, tangent, &mut dec),
+        };
+        let surface = match built {
             Ok(surface) => surface,
             Err(build::BuildError::Refused(r)) => return Err(r),
             Err(build::BuildError::Input(e)) => return Err(Refusal::new("runner.input", e)),
@@ -410,10 +416,15 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
     match answer {
         Answer::Disjoint => {}
         Answer::Coincident => {
+            let [Patch::Analytic(first), Patch::Analytic(second)] = patches else {
+                return Err(Refusal::new(
+                    "runner.coincident-spline",
+                    "cannot draw a coincident spline",
+                ));
+            };
             // The overlap's boundary: each patch's edges inside the other.
             let mut drawn: Vec<Vec<[f64; 3]>> = Vec::new();
-            for (k, own) in patches.iter().enumerate() {
-                let other = &patches[1 - k];
+            for (own, other) in [(first, second), (second, first)] {
                 for edge in own.boundary() {
                     let at = Box::new(|w: f64| Ok(own.edge_point(&edge, w)));
                     let edge_path = Path {
@@ -423,7 +434,7 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
                         }],
                         closed: false,
                     };
-                    for line in sample::trimmed(&edge_path, &|p| other.holds(p), density)? {
+                    for line in sample::trimmed(&edge_path, &|p| other.inside(p), density)? {
                         let line = line.points;
                         let repeated = line
                             .iter()
@@ -477,25 +488,31 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
 
 struct Case<'a> {
     specs: [build::Fields<'a>; 2],
+    splines: [Option<build::Nurbs>; 2],
     patches: [Patch; 2],
     tangent: bool,
 }
 
 fn parse_case(text: &str) -> Result<Case<'_>, String> {
     let case: build::Fields<'_> = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let tangent = case.get("id").is_some_and(|id| {
-        serde_json::from_str::<String>(id.get()).is_ok_and(|id| id == "c2_cones_tangent_ruling")
-    });
+    let id: &str =
+        serde_json::from_str(build::field(&case, "id")?).map_err(|e| format!("case id: {e}"))?;
+    let tangent = id == "c2_cones_tangent_ruling";
     let surfaces = build::field(&case, "surfaces")?;
     let [a, b]: [&RawValue; 2] = serde_json::from_str(surfaces).map_err(|e| e.to_string())?;
     let specs: [build::Fields<'_>; 2] =
         serde_json::from_str(surfaces).map_err(|e| e.to_string())?;
+    let splines = [
+        build::Nurbs::read(&specs[0], id)?,
+        build::Nurbs::read(&specs[1], id)?,
+    ];
     let patches = [
         Patch::parse(a, &specs[0], tangent)?,
         Patch::parse(b, &specs[1], tangent)?,
     ];
     Ok(Case {
         specs,
+        splines,
         patches,
         tangent,
     })
@@ -505,6 +522,7 @@ fn run(case_path: &str, pose: &Pose) -> Value {
     let input = std::fs::read_to_string(case_path).map_err(|e| e.to_string());
     let Case {
         specs,
+        splines,
         patches,
         tangent,
     } = match input.as_deref().map_err(Clone::clone).and_then(parse_case) {
@@ -520,7 +538,8 @@ fn run(case_path: &str, pose: &Pose) -> Value {
         }
     };
     let start = Instant::now();
-    let (result, work) = with_operation_budget(WORK_ALLOWANCE, || intersect(&specs, pose, tangent));
+    let (result, work) =
+        with_operation_budget(WORK_ALLOWANCE, || intersect(&specs, splines, pose, tangent));
     let time_ms = start.elapsed().as_secs_f64() * 1e3;
     let mut catallax = json!({
         "pose": pose.name,
@@ -580,8 +599,8 @@ fn failure(status: i64, name: &str, detail: &str, time_ms: f64, catallax: Value)
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() != 5 {
-        eprintln!("usage: ssi_case <case.json> <mode> <tol> <out.json>");
+    if args.len() != 5 || args[2] != "gsi" || args[3] != "1e-6" {
+        eprintln!("usage: ssi_case <case.json> gsi 1e-6 <out.json>");
         return ExitCode::from(2);
     }
     let pose_name = std::env::var("CATALLAX_SSI_POSE").unwrap_or_else(|_| "as-given".into());
@@ -596,5 +615,36 @@ fn main() -> ExitCode {
             eprintln!("cannot write {}: {e}", args[4]);
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declared_spline_seams_require_closed_control_rows() {
+        let open = json!({
+            "type": "nurbs",
+            "label": "plane",
+            "degree": [1, 1],
+            "nu": 2,
+            "nv": 2,
+            "knots_u": [0, 0, 1, 1],
+            "knots_v": [0, 0, 1, 1],
+            "points": [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0]],
+            "weights": [1, 1, 1, 1],
+        });
+        for (closed, axis) in [([true, false], "u"), ([false, true], "v")] {
+            let mut gapped = open.clone();
+            gapped["closed"] = json!(closed);
+            let source = json!({"id": "seam-test", "surfaces": [open, gapped]}).to_string();
+            assert!(matches!(
+                parse_case(&source),
+                Err(e) if e == format!("closed {axis} spline direction has unequal exact end rows")
+            ));
+        }
+        let source = json!({"id": "open-test", "surfaces": [open, open]}).to_string();
+        assert!(parse_case(&source).is_ok());
     }
 }

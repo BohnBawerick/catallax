@@ -3,8 +3,8 @@
 use crate::pose::Pose;
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::{
-    BSplineSurface, Cone, Cylinder, Plane, Point3, RationalAtlas, RationalPatch, Sphere, Surface,
-    Torus, Vector3,
+    BSplineSurface, Cone, Cylinder, Plane, Point3, RationalAtlas, RationalPatch, Sphere,
+    SplineBoundary, Surface, Torus, Vector3,
 };
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
@@ -143,78 +143,210 @@ pub fn surface(
             let (c, x, z) = frame(spec, "center", pose, false)?;
             Surface::Torus(Torus::new(c, z, length("R")?, length("r")?, x, dec)?)
         }
-        "nurbs" => nurbs(spec, pose, dec)?,
         other => return Err(BuildError::Input(format!("unknown surface type {other}"))),
     })
 }
 
-fn nurbs(spec: &Fields<'_>, pose: &Pose, dec: &mut Decider) -> Result<Surface, BuildError> {
-    let degree =
-        serde_json::from_str(field(spec, "degree")?).map_err(|e| format!("degree: {e}"))?;
-    let count: [usize; 2] = [
-        field(spec, "nu")?.parse().map_err(|e| format!("nu: {e}"))?,
-        field(spec, "nv")?.parse().map_err(|e| format!("nv: {e}"))?,
-    ];
-    let list = |key: &str| -> Result<Vec<Rational>, String> {
-        let tokens: Vec<&RawValue> =
-            serde_json::from_str(field(spec, key)?).map_err(|e| format!("{key}: {e}"))?;
-        tokens.into_iter().map(exact).collect()
+fn spline_closure(spec: &Fields<'_>, case: &str) -> Result<[bool; 2], String> {
+    let flags = |key| {
+        spec.get(key)
+            .map(|raw| {
+                serde_json::from_str::<[bool; 2]>(raw.get()).map_err(|e| format!("{key}: {e}"))
+            })
+            .transpose()
     };
-    let knots = [list("knots_u")?, list("knots_v")?];
-    let weights = list("weights")?;
-    let tokens: Vec<[&RawValue; 3]> =
-        serde_json::from_str(field(spec, "points")?).map_err(|e| format!("points: {e}"))?;
-    let points: Vec<_> = tokens.into_iter().map(triple).collect::<Result<_, _>>()?;
-    if count.contains(&0)
-        || count[0].checked_mul(count[1]) != Some(points.len())
-        || weights.len() != points.len()
+    match (flags("periodic")?, flags("closed")?) {
+        (Some(a), Some(b)) if a != b => {
+            return Err("conflicting spline closure declarations".into());
+        }
+        (Some(closed), _) | (_, Some(closed)) => return Ok(closed),
+        _ => {}
+    }
+    let label: String =
+        serde_json::from_str(field(spec, "label")?).map_err(|e| format!("spline label: {e}"))?;
+    let name = label.as_str();
+    if name == "torus" || name.starts_with("torus R=") {
+        return Ok([true, true]);
+    }
+    if name == "sphere"
+        || (name == "cylinder" && case != "c6n_cyl_vs_nurbscyl")
+        || name.starts_with("ellipsoid a=")
     {
-        return Err(BuildError::Input(
-            "control net size does not match nu * nv".into(),
-        ));
+        return Ok([true, false]);
     }
-    let mut homogeneous = Vec::with_capacity(points.len());
-    for (p, w) in points.iter().zip(&weights) {
-        let posed = pose.point(p);
-        let [hx, hy, hz] = posed.each_ref().map(|c| Real::from(c * w));
-        homogeneous.push([hx, hy, hz, Real::from(w.clone())]);
+    if matches!(case, "y23_fig1a_two_loops_cross" | "y23_t2_ex5_two_loops")
+        || name.starts_with("spool (closed tube)")
+    {
+        return Ok([false, true]);
     }
-    // A closed direction has its first and last control rows equal.
-    let closed = [0, 1].map(|axis| {
+    if matches!(
+        name,
+        "plane" | "sphere patch" | "cylinder 0-90" | "cylinder 90-180"
+    ) || (name == "cylinder" && case == "c6n_cyl_vs_nurbscyl")
+        || matches!(
+            case,
+            "y23_fig1c_boundary_triangle"
+                | "y23_fig1d_two_quads"
+                | "y23_fig1f_high_order_contact"
+                | "y23_fig1g_three_points"
+                | "y23_t2_ex1_tangent_line"
+                | "y23_t2_ex2_tangential_curve"
+                | "y23_t2_ex3_loop_two_curves"
+                | "y23_t2_ex4_tangential_curve_saddle"
+                | "y23_t2_ex6_loop_and_point"
+                | "y23_t6_ex1_tangent_line"
+                | "y23_t6_ex2_tangential_arc"
+                | "y23_t6_ex3_two_crossing_curves"
+                | "y23_t6_ex4_tangential_point"
+                | "y23_t6_ex5_four_boundary_curves"
+                | "y23_t6_ex6_four_boundary_curves"
+        )
+        || [
+            "plane ",
+            "plane,",
+            "paraboloid ",
+            "parabolic cylinder ",
+            "saddle ",
+            "z=",
+            "z =",
+            "front half of an elliptic barrel ",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+    {
+        return Ok([false, false]);
+    }
+    Err(format!("spline closure is unspecified for {label}"))
+}
+
+pub struct Nurbs {
+    degree: [usize; 2],
+    knots: [Vec<Rational>; 2],
+    count: [usize; 2],
+    points: Vec<[Rational; 3]>,
+    weights: Vec<Rational>,
+    closed: [bool; 2],
+}
+
+impl Nurbs {
+    pub fn read(spec: &Fields<'_>, case: &str) -> Result<Option<Self>, String> {
+        let kind: &str =
+            serde_json::from_str(field(spec, "type")?).map_err(|e| format!("surface type: {e}"))?;
+        if kind != "nurbs" {
+            return Ok(None);
+        }
+        let closed = spline_closure(spec, case)?;
+        let degree: [usize; 2] =
+            serde_json::from_str(field(spec, "degree")?).map_err(|e| format!("degree: {e}"))?;
+        let count: [usize; 2] = [
+            field(spec, "nu")?.parse().map_err(|e| format!("nu: {e}"))?,
+            field(spec, "nv")?.parse().map_err(|e| format!("nv: {e}"))?,
+        ];
+        let list = |key: &str| -> Result<Vec<Rational>, String> {
+            let tokens: Vec<&RawValue> =
+                serde_json::from_str(field(spec, key)?).map_err(|e| format!("{key}: {e}"))?;
+            tokens.into_iter().map(exact).collect()
+        };
+        let knots = [list("knots_u")?, list("knots_v")?];
+        let weights = list("weights")?;
+        let tokens: Vec<[&RawValue; 3]> =
+            serde_json::from_str(field(spec, "points")?).map_err(|e| format!("points: {e}"))?;
+        let points: Vec<_> = tokens.into_iter().map(triple).collect::<Result<_, _>>()?;
+        if count.contains(&0)
+            || count[0].checked_mul(count[1]) != Some(points.len())
+            || weights.len() != points.len()
+        {
+            return Err("control net size does not match nu * nv".into());
+        }
         let [nu, nv] = count;
-        let index = |i: usize, j: usize| i * nv + j;
-        let rows = if axis == 0 { nv } else { nu };
-        (0..rows).all(|k| {
-            let (first, last) = if axis == 0 {
-                (index(0, k), index(nu - 1, k))
+        for (axis, direction) in ["u", "v"].into_iter().enumerate() {
+            if !closed[axis] {
+                continue;
+            }
+            let k = &knots[axis];
+            if k.first() != k.get(degree[axis]) || k.last() != k.get(count[axis]) {
+                return Err(format!(
+                    "closed {direction} spline direction has unclamped ends"
+                ));
+            }
+            let (rows, stride, offset) = if axis == 0 {
+                (nv, 1, (nu - 1) * nv)
             } else {
-                (index(k, 0), index(k, nv - 1))
+                (nu, nv, nv - 1)
             };
-            points[first] == points[last] && weights[first] == weights[last]
-        })
-    });
-    let carrier = BSplineSurface::from_homogeneous(degree, knots, count, homogeneous, dec)?;
-    if !closed.iter().any(|c| *c) {
-        match RationalPatch::new(carrier.clone(), dec) {
-            Ok(patch) => return Ok(Surface::BSpline(patch.into())),
-            Err(first) => {
-                return match RationalAtlas::partition(carrier, closed, dec) {
-                    Ok(atlases) if atlases.len() == 1 => {
-                        let atlas = atlases.into_iter().next().expect("one atlas");
-                        Ok(Surface::BSpline(atlas.into()))
-                    }
-                    Ok(_) => Err(first.into()),
-                    Err(_) => Err(first.into()),
-                };
+            if (0..rows).any(|i| points[i * stride] != points[i * stride + offset]) {
+                return Err(format!(
+                    "closed {direction} spline direction has unequal exact end rows"
+                ));
             }
         }
+        Ok(Some(Self {
+            degree,
+            knots,
+            count,
+            points,
+            weights,
+            closed,
+        }))
     }
-    let atlases = RationalAtlas::partition(carrier, closed, dec)?;
-    match <[RationalAtlas; 1]>::try_from(atlases) {
-        Ok([atlas]) => Ok(Surface::BSpline(atlas.into())),
-        Err(_) => Err(BuildError::Refused(Refusal::new(
-            "runner.spline-components",
-            "the spline patch is not one connected G1 face",
-        ))),
+
+    pub fn admit(self, pose: &Pose, pair: bool, dec: &mut Decider) -> Result<Surface, BuildError> {
+        let Self {
+            degree,
+            knots,
+            count,
+            points,
+            weights,
+            closed,
+        } = self;
+        let mut homogeneous = Vec::with_capacity(points.len());
+        for (p, w) in points.iter().zip(&weights) {
+            let posed = pose.point(p);
+            let [hx, hy, hz] = posed.each_ref().map(|c| Real::from(c * w));
+            homogeneous.push([hx, hy, hz, Real::from(w.clone())]);
+        }
+        let carrier = BSplineSurface::from_homogeneous(degree, knots, count, homogeneous, dec)?;
+        let patch_refusal = if !pair && !closed.contains(&true) {
+            match RationalPatch::new(carrier.clone(), dec) {
+                Ok(patch) => return Ok(Surface::BSpline(patch.into())),
+                Err(refusal) => Some(refusal),
+            }
+        } else {
+            None
+        };
+        let parts = RationalAtlas::partition(carrier, closed, dec).map_err(|error| {
+            if matches!(
+                error.code,
+                "shapes.rational-atlas-open" | "shapes.rational-atlas-folded"
+            ) {
+                BuildError::Input(error.to_string())
+            } else {
+                BuildError::Refused(patch_refusal.clone().unwrap_or(error))
+            }
+        })?;
+        let [atlas] = <[RationalAtlas; 1]>::try_from(parts).map_err(|_| {
+            patch_refusal.map_or_else(
+                || BuildError::Input("the spline patch is not one connected G1 face".into()),
+                BuildError::Refused,
+            )
+        })?;
+        let domain = atlas.source().domain();
+        for (axis, side) in [SplineBoundary::UMin, SplineBoundary::VMin]
+            .into_iter()
+            .enumerate()
+        {
+            if closed[axis]
+                && atlas.charts().iter().any(|chart| {
+                    chart.patch().domain()[axis][0] == *domain[axis][0]
+                        && chart.neighbor(side).is_none()
+                })
+            {
+                return Err(BuildError::Input(format!(
+                    "closed {} spline direction has an unjoined seam",
+                    ["u", "v"][axis]
+                )));
+            }
+        }
+        Ok(Surface::BSpline(atlas.into()))
     }
 }

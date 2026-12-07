@@ -621,6 +621,45 @@ fn shared_sphere_raw_ellipse_proof_survives_replay_and_handover() {
 }
 
 #[test]
+fn shared_sphere_ellipse_proof_upgrades_existing_equality() {
+    let (mut g, surfaces, answer) = section(
+        cone(pi([0, 0, 0]), vi([0, 0, 1]), r("3/4")),
+        cyl(pi([0, 0, 5]), vi([5, 0, 12]), n(3)),
+    );
+    let SurfacePair::Meets(parts) = answer else {
+        panic!("expected a shared-sphere ellipse");
+    };
+    let [Component::Curve { curve, .. }] = parts.as_slice() else {
+        panic!("expected one ellipse");
+    };
+    let alias = g.add_curve(g.curve(*curve).clone());
+    let witness = explicit(&mut g, p(["21/8", "0", "7/2"]));
+    let raw = g.add_curve(Curve::Intersection(IntersectionCurve { surfaces, witness }));
+    let equality = Fact {
+        kind: FactKind::Coincident,
+        a: GeomKey::Curve(alias),
+        b: GeomKey::Curve(raw),
+        at: None,
+        origin: FactOrigin::Proof(catallax_numbers::ZeroProof::Algebraic),
+    };
+    g.record_fact(equality.clone());
+    let mut dec = Decider::default();
+    let Outcome::ProvenCoincident(proof) = same_curve(&g, alias, raw, &mut dec) else {
+        panic!("expected the recorded equality");
+    };
+    g.record_fact(Fact {
+        origin: FactOrigin::Proof(proof.proof),
+        ..equality
+    });
+
+    let target = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, -1]), r("3/4")));
+    assert_eq!(
+        exact(intersect_curve_surface(&mut g, alias, target, &mut dec)),
+        CurveSurface::Disjoint
+    );
+}
+
+#[test]
 fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
     let c = cone(pi([0, 0, 0]), vi([0, 0, 1]), r("3/4"));
     let y = cyl(pi([0, 0, 5]), vi([3, 0, 4]), n(3));

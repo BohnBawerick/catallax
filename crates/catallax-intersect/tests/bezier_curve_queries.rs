@@ -224,7 +224,10 @@ fn ray_endpoint_contact_on_finite_bezier_support() {
         panic!("expected the apex and one interior hit");
     };
     assert_eq!(geom.position(apex.point).as_rational(), Some(p(0, 0, 1)));
-    assert_eq!(geom.position(interior.point).as_rational(), Some(p(4, 0, 1)));
+    assert_eq!(
+        geom.position(interior.point).as_rational(),
+        Some(p(4, 0, 1))
+    );
     assert_eq!(apex.contact, Contact::Tangent);
     assert_eq!(interior.contact, Contact::Crossing);
 }
@@ -238,9 +241,11 @@ fn whole_line_bezier_query_declines_a_ray() {
     let ray = geom.add_curve(Curve::Ray(
         catallax_shapes::Ray::new(p(5, 0, 1).into(), v(1, 0, 0).into(), &mut dec).unwrap(),
     ));
-    assert!(catallax_intersect::bezier_section_line_points(&geom, curve, ray, &mut dec)
-        .unwrap()
-        .is_none());
+    assert!(
+        catallax_intersect::bezier_section_line_points(&geom, curve, ray, &mut dec)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

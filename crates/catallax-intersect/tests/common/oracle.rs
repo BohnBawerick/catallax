@@ -382,7 +382,10 @@ fn cc(a: &RCylinder, b: &RCylinder) -> Expected {
                 ellipse(fb, plus, minus, n(2) * sq(rb) / (n(1) + cos), sq(rb)),
             ];
             for part in &mut parts {
-                if let Part::Curve { singular: nodes, .. } = part {
+                if let Part::Curve {
+                    singular: nodes, ..
+                } = part
+                {
                     *nodes = singular.clone();
                 }
             }

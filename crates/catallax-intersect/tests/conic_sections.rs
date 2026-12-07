@@ -591,7 +591,8 @@ fn shared_sphere_raw_ellipse_proof_survives_coincidence_and_replay() {
     let mut fork = g.clone();
     fork.journal_begin();
     for (source, alias) in [(raw, alias), (*curve, native_alias)] {
-        let Outcome::ProvenCoincident(proof) = same_curve(&fork, alias, source, &mut Decider::default())
+        let Outcome::ProvenCoincident(proof) =
+            same_curve(&fork, alias, source, &mut Decider::default())
         else {
             panic!("expected coincident ellipse definitions");
         };
@@ -815,8 +816,10 @@ fn translated_generator_and_ellipse_hits_use_the_selected_component() {
         let SurfacePair::Meets(parts) = answer else {
             panic!("expected a ray and an ellipse");
         };
-        let [Component::Curve { curve: ray, .. }, Component::Curve { curve: ellipse, .. }] =
-            parts.as_slice()
+        let [
+            Component::Curve { curve: ray, .. },
+            Component::Curve { curve: ellipse, .. },
+        ] = parts.as_slice()
         else {
             panic!("expected two curve components");
         };
@@ -895,7 +898,9 @@ fn translated_single_ellipse_uses_the_retained_factor() {
             CurveSurface::Contained
         ));
         assert!(matches!(
-            exact(intersect_curve_surface_framed(&mut g, raw, target, &mut dec)),
+            exact(intersect_curve_surface_framed(
+                &mut g, raw, target, &mut dec
+            )),
             CurveSurface::Contained
         ));
         assert!(matches!(

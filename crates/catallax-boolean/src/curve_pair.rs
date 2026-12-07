@@ -504,7 +504,11 @@ mod tests {
                 .unwrap(),
             ));
             let before = model.geom().point_count();
-            let (a, b) = if reverse { (circle, ray) } else { (ray, circle) };
+            let (a, b) = if reverse {
+                (circle, ray)
+            } else {
+                (ray, circle)
+            };
             let hits = points(&mut model, a, b);
             let [hit] = hits.as_slice() else {
                 panic!("expected only the forward circle crossing");

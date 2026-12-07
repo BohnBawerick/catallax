@@ -374,8 +374,10 @@ fn cc6_oblique_ellipses_match_both_cylinder_equations() {
         let SurfacePair::Meets(parts) = answer else {
             panic!("expected two exact ellipses");
         };
-        let [Component::Curve { curve: first, .. }, Component::Curve { curve: second, .. }] =
-            parts.as_slice()
+        let [
+            Component::Curve { curve: first, .. },
+            Component::Curve { curve: second, .. },
+        ] = parts.as_slice()
         else {
             panic!("expected two curve components");
         };

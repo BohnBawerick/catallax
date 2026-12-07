@@ -439,7 +439,9 @@ fn tangent_countersink_and_bore_export_exact_intersection() {
 fn first_ellipse_coincidence_keeps_provenance_through_isometry() {
     use catallax_intersect::{Component, SurfacePair, intersect_surfaces, same_curve};
     use catallax_numbers::{Fact, FactKind, FactOrigin, Outcome};
-    use catallax_shapes::{Cone, Cylinder, GeomKey, IntersectionCurve, Meet, MeetOf, PointDef, Position};
+    use catallax_shapes::{
+        Cone, Cylinder, GeomKey, IntersectionCurve, Meet, MeetOf, PointDef, Position,
+    };
 
     let mut model = Model::new();
     let geom = model.geom_mut();
@@ -484,9 +486,15 @@ fn first_ellipse_coincidence_keeps_provenance_through_isometry() {
         at: None,
         origin: FactOrigin::Proof(proof.proof),
     });
-    let opposite = Surface::Cone(Cone { axis: vector(0, 0, -1), ..cone });
+    let opposite = Surface::Cone(Cone {
+        axis: vector(0, 0, -1),
+        ..cone
+    });
     let target = geom.add_surface(opposite.clone());
-    let vertex = model.add_vertex(topology::Vertex { point: witness, tolerance: None });
+    let vertex = model.add_vertex(topology::Vertex {
+        point: witness,
+        tolerance: None,
+    });
     let edge = model.add_edge(topology::Edge {
         curve: alias,
         sense: Sense::Same,
@@ -494,11 +502,16 @@ fn first_ellipse_coincidence_keeps_provenance_through_isometry() {
         end: Some(vertex),
         tolerance: None,
     });
-    let coedge = model.add_coedge(topology::Coedge { edge, sense: Sense::Same });
+    let coedge = model.add_coedge(topology::Coedge {
+        edge,
+        sense: Sense::Same,
+    });
     let body = model.add_body(topology::Body {
         kind: topology::BodyKind::Wire,
         lumps: vec![],
-        wires: vec![topology::Wire { coedges: vec![coedge] }],
+        wires: vec![topology::Wire {
+            coedges: vec![coedge],
+        }],
         marks: Default::default(),
     });
     let map = Isometry::from(&shifted(&Pose::identity(), [2, -3, 7]));
@@ -561,10 +574,12 @@ fn angled_countersink_and_bore_export_exact_intersection() {
     let mut opposite = model
         .faces_of_body(moved)
         .into_iter()
-        .find_map(|face| match model.geom().surface(model.face(face).surface) {
-            Surface::Cone(cone) => Some(cone.clone()),
-            _ => None,
-        })
+        .find_map(
+            |face| match model.geom().surface(model.face(face).surface) {
+                Surface::Cone(cone) => Some(cone.clone()),
+                _ => None,
+            },
+        )
         .expect("transformed countersink face");
     opposite.axis = opposite.axis.scaled(&(-r(1)).into());
     let target = model.geom_mut().add_surface(Surface::Cone(opposite));

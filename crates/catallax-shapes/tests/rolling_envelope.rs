@@ -152,6 +152,15 @@ fn scaled_p5_sector_does_not_refine_band_area_for_inertia() {
     )
     .unwrap();
     let envelope = RollingEnvelope::fit(definition, &mut dec).unwrap();
+    let tiny = Rational::one().mul_pow2(-1024);
+    assert_eq!(
+        envelope.contact_band_moments(&tiny, &dec).unwrap_err().code,
+        "numbers.geometric-gap-unproven"
+    );
+    assert_eq!(
+        envelope.contact_moments(&tiny, &dec).unwrap_err().code,
+        "numbers.geometric-gap-unproven"
+    );
     for invalid in [Rational::zero(), Rational::from_i64(-1)] {
         for code in [
             envelope

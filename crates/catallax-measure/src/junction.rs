@@ -361,7 +361,7 @@ impl Junction<'_> {
     fn envelope_ring<const AREA: bool>(
         &self,
         width: &Rational,
-        retain_moments: bool,
+        retain_transfers: bool,
         dec: &mut Decider,
     ) -> Result<Ring, Refusal> {
         let first = self.envelopes[0].definition();
@@ -444,7 +444,7 @@ impl Junction<'_> {
                 radial[i] = &radial[i] + &(&toward[i] * &arm);
             }
             tube = tube + transfer(envelope, band_area, turning, dec)?;
-            if retain_moments {
+            if retain_transfers {
                 envelope_moments
                     .push([half, sector_volume, sector_axial, sector_radial].map(Ball::clone));
             }
@@ -470,7 +470,11 @@ impl Junction<'_> {
             volume,
             area,
             moment,
-            envelope_tube: tube.clone(),
+            envelope_tube: if retain_transfers {
+                tube.clone()
+            } else {
+                Rational::zero()
+            },
             tube,
             moment_slack,
             envelope_areas,

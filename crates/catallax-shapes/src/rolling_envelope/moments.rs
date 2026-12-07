@@ -544,13 +544,13 @@ impl RollingEnvelopeDefinition {
                 return Ok((half_angle, sums, turning));
             }
             while ratio > Rational::one() {
+                if panels == 1 << 16 {
+                    return Err(unresolved(
+                        "envelope moments do not reach the requested width",
+                    ));
+                }
                 ratio = ratio.mul_pow2(-4);
                 panels *= 2;
-            }
-            if panels > 1 << 16 {
-                return Err(unresolved(
-                    "envelope moments do not reach the requested width",
-                ));
             }
         }
     }

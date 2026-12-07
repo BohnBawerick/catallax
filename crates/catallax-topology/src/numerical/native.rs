@@ -570,9 +570,6 @@ impl NumericalBody {
     }
 
     fn proved_uses(&self) -> EdgeUseBounds {
-        if self.proved_edge_bounds.is_empty() {
-            return EdgeUseBounds::new();
-        }
         tolerance::proved_uses(&self.definition, &self.evidence)
     }
 
@@ -586,17 +583,21 @@ impl NumericalBody {
     ) -> Result<EdgeCertificates, Refusal> {
         let certify_changes = certify.is_some();
         let mut result = EdgeCertificates::default();
-        let keys: BTreeSet<_> = certified_edge_keys(&self.evidence).collect();
         let stored;
         let previous = match certify {
             Some(proof) => &proof.uses,
             None => {
                 stored = self.proved_uses();
-                if keys.is_empty() && stored.is_empty() {
+                if stored.is_empty() {
                     return Ok(result);
                 }
                 &stored
             }
+        };
+        let keys: BTreeSet<_> = if certify_changes {
+            BTreeSet::new()
+        } else {
+            certified_edge_keys(&self.evidence).collect()
         };
         let uses = |definition: &NumericalDefinition, dec: &mut Decider| -> Result<_, Refusal> {
             let mut by_edge = vec![Vec::new(); definition.edges.len()];

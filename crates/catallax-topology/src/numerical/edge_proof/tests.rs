@@ -200,6 +200,13 @@ fn certified_boolean_admits_a_gap_just_under_the_cap() {
     let next = source
         .rebuild_with_certified_edges(definition, vec![copy], &proved, &mut dec)
         .unwrap();
+    let ordinary_bytes = catallax_numbers::transfer::encode(&source, &mut dec).unwrap();
+    let certified_bytes = catallax_numbers::transfer::encode(&next, &mut dec).unwrap();
+    for bytes in [&ordinary_bytes, &certified_bytes] {
+        assert!(bytes.windows(8).any(|field| field == b"CXNUMB04"));
+    }
+    let next: NumericalBody =
+        catallax_numbers::transfer::decode(&certified_bytes, &mut dec).unwrap();
     let stored = next.stored_tolerance(EntityKind::Edge, &key).unwrap().mm();
     let midpoint_gap = Rational::parse("0.0057").unwrap();
     assert!(stored >= &midpoint_gap && stored <= &options.tolerance_mm);

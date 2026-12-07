@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal};
+use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, StrictSign};
 use catallax_shapes::{Circle, Curve, Line, Point3, Surface};
 
 use super::geometry::{
@@ -1816,6 +1816,28 @@ fn round_trace(
     Ok(points)
 }
 
+fn transverse_parallel_cylinders(first: &Surface, second: &Surface, dec: &mut Decider) -> bool {
+    let (Surface::Cylinder(a), Surface::Cylinder(b)) = (first, second) else {
+        return false;
+    };
+    if !matches!(
+        dec.sign(&a.axis.cross(&b.axis).norm_squared()),
+        Outcome::ProvenCoincident(_)
+    ) {
+        return false;
+    }
+    let offset = b.origin.minus(&a.origin).cross(&a.axis);
+    let distance_sq = &offset.norm_squared() / &a.axis.norm_squared();
+    let radial_dot = &(&distance_sq - &a.radius_sq) - &b.radius_sq;
+    let scale = &a.radius_sq * &b.radius_sq;
+    let threshold = rational(4.0 * (1.0 - FLATTEST * FLATTEST)).expect("finite angular threshold");
+    let limit = &scale * &Real::from_rational(threshold);
+    matches!(
+        dec.sign(&(&limit - &(&radial_dot * &radial_dot))),
+        Outcome::Proven(StrictSign::Positive)
+    )
+}
+
 /// Adds the curves two faces share that cross no edge of either body: a
 /// closed curve inside both faces, such as the outline a shallow cut leaves in a round.
 ///
@@ -1964,16 +1986,27 @@ pub(super) fn unseen(
                     radius: other_radius,
                 },
             ) = (first, second)
-                && cross(*axis, *other_axis) == [0.0; 3]
-                && ((radius - other_radius).abs()
-                    > norm(cross(sub(*origin, *other_origin), *axis)) + settings.floor
-                    || spans_apart(
-                        axial_span(target, face, *origin, *axis),
-                        axial_span(tool, tool_index, *origin, *axis),
-                        settings.floor,
-                    ))
             {
-                continue;
+                let axial_cross = cross(*axis, *other_axis);
+                let radial = norm(cross(sub(*origin, *other_origin), *axis));
+                let inner = (radius - other_radius).abs();
+                if axial_cross == [0.0; 3]
+                    && (inner > radial + settings.floor
+                        || spans_apart(
+                            axial_span(target, face, *origin, *axis),
+                            axial_span(tool, tool_index, *origin, *axis),
+                            settings.floor,
+                        ))
+                {
+                    continue;
+                }
+                if norm(axial_cross) <= 32.0 * f64::EPSILON
+                    && inner + settings.floor < radial
+                    && radial + settings.floor < radius + other_radius
+                    && transverse_parallel_cylinders(&target_face.surface, &tool_face.surface, dec)
+                {
+                    continue;
+                }
             }
             let margin = settings.floor;
             // A cell this small holds one shared curve at most: a sixteenth

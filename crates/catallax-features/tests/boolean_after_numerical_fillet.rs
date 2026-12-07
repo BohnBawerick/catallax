@@ -1028,6 +1028,42 @@ fn a_parallel_cutter_can_contain_a_boss_chart_ruling() {
     }
 }
 
+#[test]
+fn a_long_parallel_cutter_does_not_search_for_closed_sections() {
+    let boss = vec![
+        json!({"id": "boss-tool", "op": "cylinder", "radius": "3", "height": "8000",
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-9", "-65", "60"]}}),
+        boolean("boss", "union", "boss-tool"),
+    ];
+    let (uncut, _) = build(&rounded_pocket(boss.clone()));
+    let EvaluationOutcome::Numerical(uncut) = uncut.unwrap() else {
+        panic!("the tall boss stays numerical");
+    };
+    step("tall-round-boss", uncut.body());
+
+    let mut cut = boolean("channel", "subtract", "tool");
+    cut["target"] = json!("boss");
+    let mut steps = boss;
+    steps.extend([
+        json!({"id": "tool", "op": "cylinder", "radius": "0.0005", "height": "7998",
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-7.2", "-62.6", "61"]}}),
+        cut,
+    ]);
+    let (outcome, work) = build(&rounded_pocket(steps));
+    assert!(!work.exhausted, "{work:?}");
+    let EvaluationOutcome::Numerical(channel) = outcome.unwrap() else {
+        panic!("the parallel channel stays numerical");
+    };
+    assert!(
+        channel
+            .face_origins()
+            .keys()
+            .any(|key| key.starts_with("channel/"))
+    );
+    assert!(channel.body().topology_faults().is_empty());
+    step("long-parallel-cylinder", channel.body());
+}
+
 /// A disk round the boss. Its two flat faces meet the boss's wall in whole
 /// circles that cross no edge of either body, so no rim crossing leads to
 /// them: each is read on the wall as one face, and cut where it passes the

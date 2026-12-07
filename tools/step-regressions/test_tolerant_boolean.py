@@ -92,12 +92,20 @@ CASES = [
     case('far-subtraction', 'subtract', block((100, 0, 0), (2, 2, 2))),
     case('contained-union', 'union', block((-25, -55, 15), (2, 2, 2))),
     case('long-narrow-cylinder', 'subtract', cylinder(0.0005, 60, (-40, -10, 15), (0, -1, 0)),
-         points=(((-39.99975, -40, 15), False), ((-39.99975, -40, 15.001), True))),
+         points=tuple(((-39.99975, y, z), inside)
+                      for y in (-10.01, -69.99)
+                      for z, inside in ((15, False), (15.001, True)))),
     case('boss', 'union', block((-8, -45, 55), (12, 5, 8))),
     case('standing-boss', 'union', block((-12, -70, 60), (6, 10, 6))),
     case('flush-cut', 'subtract', block((-12, -70, 54), (6, 10, 6))),
     case('offset-round-boss', 'union', cylinder(3.0001, 5, (-9.001, -65.002, 60))),
     case('round-boss', 'union', cylinder(3, 5, (-9, -65, 60))),
+    case('tall-round-boss', 'union', cylinder(3, 8000, (-9, -65, 60))),
+    case('long-parallel-cylinder', 'subtract', cylinder(0.0005, 7998, (-7.2, -62.6, 61)),
+         source='tall-round-boss', points=tuple(((x, y, z), inside)
+                                             for z in (61.01, 8058.99)
+                                             for x, y, inside in ((-7.20015, -62.6002, False),
+                                                                  (-7.2006, -62.6008, True)))),
     case('linear-pattern', 'subtract', *linear(SLOT, (-10, 0, 0), 2)),
     case('circular-pattern', 'subtract',
          *circular(block((18, -53, 55), (3, 7, 8)), (15, 0, 35), (0, 1, 0), 15, 2)),

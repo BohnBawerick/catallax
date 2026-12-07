@@ -633,8 +633,6 @@ fn is_edge_surface_record(name: &str) -> bool {
             | "trim.edge-surface-derived-bound"
             | "trim.numerical-pair-edge-surface-derived-bound"
             | RECORDED_USE
-            | "trim.edge-surface-whole-range-bound"
-            | "trim.edge-surface-whole-range-derived-bound"
             | PROVED_USE
             | PROVED_DERIVED_USE
     )
@@ -662,6 +660,12 @@ pub(super) fn proved_uses(
     definition: &NumericalDefinition,
     evidence: &NumericalEvidence,
 ) -> super::edge_proof::EdgeUseBounds {
+    if !evidence.checks().iter().any(|check| {
+        matches!(check, NumericalCheck::Samples { name, .. }
+            if matches!(name.as_str(), PROVED_USE | PROVED_DERIVED_USE))
+    }) {
+        return super::edge_proof::EdgeUseBounds::new();
+    }
     let addresses = definition.faces.iter().enumerate().flat_map(|(face, f)| {
         f.loops.iter().enumerate().flat_map(move |(boundary, row)| {
             row.iter()

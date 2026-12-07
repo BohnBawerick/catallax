@@ -75,13 +75,13 @@ fn cubic_planar_direction(
     let degrees = source.degrees();
     let count = source.control_count();
     for j in degrees[across]..count[across] {
-        if knots[across][j] == knots[across][j + 1] {
+        if dec.exact_eq(&knots[across][j], &knots[across][j + 1])? {
             continue;
         }
         let mut previous: Option<([MPoly; 3], MPoly)> = None;
         for i in degrees[axis]..count[axis] {
             let lo = &knots[axis][i];
-            if lo == &knots[axis][i + 1] {
+            if dec.exact_eq(lo, &knots[axis][i + 1])? {
                 continue;
             }
             dec.charge_work(1)?;
@@ -92,11 +92,7 @@ fn cubic_planar_direction(
             let dw = w.partial_budgeted(axis, dec)?;
             for coordinate in &coords {
                 if dw.is_zero() {
-                    if coordinate
-                        .terms()
-                        .iter()
-                        .any(|(m, _)| m.exponents()[axis] > 3)
-                    {
+                    if coordinate.degree_in(axis).is_some_and(|degree| degree > 3) {
                         return Ok(false);
                     }
                 } else {
@@ -150,15 +146,18 @@ fn cubic_translation(
     let mut translations = reserve(count[axis] - degrees[axis], dec)?;
     let mut direction: Option<RationalPoint> = None;
     for j in degrees[across]..count[across] {
-        if knots[across][j] == knots[across][j + 1] {
+        if dec.exact_eq(&knots[across][j], &knots[across][j + 1])? {
             continue;
         }
         let mut previous: Option<[MPoly; 3]> = None;
         let fixed_across = &knots[across][j];
-        let spans = (degrees[axis]..count[axis]).filter(|&i| knots[axis][i] != knots[axis][i + 1]);
-        for (index, i) in spans.enumerate() {
-            dec.charge_work(1)?;
+        let mut index = 0;
+        for i in degrees[axis]..count[axis] {
             let lo = &knots[axis][i];
+            if dec.exact_eq(lo, &knots[axis][i + 1])? {
+                continue;
+            }
+            dec.charge_work(1)?;
             let mut span = [j, j];
             span[axis] = i;
             let [x, y, z, w] = source.rational_span_polynomials(span, dec)?;
@@ -205,7 +204,7 @@ fn cubic_translation(
                 let right = translation
                     .mul_budgeted(&w, dec)?
                     .mul_budgeted(&w_start, dec)?;
-                if left.sub_budgeted(&start, dec)? != right {
+                if !left.sub_budgeted(&start, dec)?.eq_budgeted(&right, dec)? {
                     return Ok(false);
                 }
                 *out = polynomial;
@@ -241,7 +240,7 @@ fn cubic_translation(
                         let next = (c + 1) % 3;
                         let left = dec.exact_mul(&reference[c], &coefficient[next])?;
                         let right = dec.exact_mul(&reference[next], &coefficient[c])?;
-                        if left != right {
+                        if !dec.exact_eq(&left, &right)? {
                             return Ok(false);
                         }
                     }
@@ -256,9 +255,14 @@ fn cubic_translation(
             ];
             if j == degrees[across] {
                 translations.push(derivatives);
-            } else if translations[index] != derivatives {
-                return Ok(false);
+            } else {
+                for (before, after) in translations[index].iter().zip(&derivatives) {
+                    if !before.eq_budgeted(after, dec)? {
+                        return Ok(false);
+                    }
+                }
             }
+            index += 1;
             previous = Some(profile);
         }
     }
@@ -291,7 +295,7 @@ fn certified_span_at(
 ) -> Result<[usize; 2], Refusal> {
     let mut span = [0; 2];
     for axis in 0..2 {
-        span[axis] = if uv[axis] == source.domain()[axis][1] {
+        span[axis] = if dec.exact_eq(uv[axis], source.domain()[axis][1])? {
             source.control_count()[axis] - 1
         } else {
             dec.exact_knot_upper_bound(source.knots()[axis], uv[axis])? - 1
@@ -392,8 +396,22 @@ impl SplineSurfaceBody {
             };
             let divisions = source.degrees().map(|d| d.div_ceil(3).max(1));
             let mut intervals = [
-                offset_intervals_with(source, 0, divisions[0], dec, exact_parameter)?,
-                offset_intervals_with(source, 1, divisions[1], dec, exact_parameter)?,
+                offset_intervals_with(
+                    source,
+                    0,
+                    divisions[0],
+                    dec,
+                    exact_parameter,
+                    Decider::exact_eq,
+                )?,
+                offset_intervals_with(
+                    source,
+                    1,
+                    divisions[1],
+                    dec,
+                    exact_parameter,
+                    Decider::exact_eq,
+                )?,
             ];
             let displacement = if let Some(normal) = normal {
                 let corner = carrier.domain().map(|axis| axis[0]);
@@ -458,16 +476,16 @@ impl SplineSurfaceBody {
                     },
                     dec,
                 )?;
-                let fit = net.to_unit_surface_budgeted(dec)?;
+                let fit = net.to_offset_fit(dec)?;
                 let mut splits = [vec![false; nu], vec![false; nv]];
                 let mut maximum = Rational::zero();
                 for (i, u) in intervals[0].iter().enumerate() {
                     for (j, v) in intervals[1].iter().enumerate() {
                         // Open clamped cubics with simple internal knots: the
                         // first nonempty knot span in either axis has index 3.
-                        match carrier.normal_offset_span_error(
+                        match fit.normal_offset_span_error(
+                            carrier,
                             [u.source_span, v.source_span],
-                            &fit,
                             [3 + i, 3 + j],
                             &distance_mm,
                             &self.body.options.tolerance_mm,

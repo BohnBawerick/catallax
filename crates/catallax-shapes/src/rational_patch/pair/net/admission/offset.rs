@@ -3,7 +3,7 @@
 
 use super::super::{Dense, Grid};
 use super::unit;
-use crate::BSplineSurface;
+use crate::{BSplineSurface, OffsetFit, bspline::Net};
 use catallax_numbers::{Decider, Rational, Refusal, Sign};
 
 fn three<T>(mut f: impl FnMut(usize) -> Result<T, Refusal>) -> Result<[T; 3], Refusal> {
@@ -190,7 +190,7 @@ fn prove_cell<T>(
 }
 
 fn offset_nets(
-    surface: &BSplineSurface,
+    surface: &Net,
     span: [usize; 2],
     bounds: [[&Rational; 2]; 2],
     dec: &mut Decider,
@@ -202,7 +202,7 @@ fn offset_nets(
             column.push(value);
         }
     }
-    let deg = surface.degrees();
+    let deg = surface.degrees;
     Ok(coefficients.map(|v| Grid { deg, v }))
 }
 
@@ -420,6 +420,49 @@ impl BSplineSurface {
     /// must be rational. `None` means the hulls did not prove the requested side.
     /// The tolerance guides subdivision when a finite bound needs tightening.
     pub fn normal_offset_span_error(
+        &self,
+        source_span: [usize; 2],
+        fit: &Self,
+        fit_span: [usize; 2],
+        distance: &Rational,
+        tolerance: &Rational,
+        dec: &mut Decider,
+    ) -> Result<Option<Rational>, Refusal> {
+        self.value_net().normal_offset_span_error(
+            source_span,
+            fit.value_net(),
+            fit_span,
+            distance,
+            tolerance,
+            dec,
+        )
+    }
+}
+
+impl OffsetFit {
+    /// Bounds position error over a fitted span inside the specified source span.
+    pub fn normal_offset_span_error(
+        &self,
+        source: &BSplineSurface,
+        source_span: [usize; 2],
+        fit_span: [usize; 2],
+        distance: &Rational,
+        tolerance: &Rational,
+        dec: &mut Decider,
+    ) -> Result<Option<Rational>, Refusal> {
+        source.value_net().normal_offset_span_error(
+            source_span,
+            &self.0,
+            fit_span,
+            distance,
+            tolerance,
+            dec,
+        )
+    }
+}
+
+impl Net {
+    fn normal_offset_span_error(
         &self,
         source_span: [usize; 2],
         fit: &Self,

@@ -6,8 +6,8 @@
 //! `src/operation.rs`, "The count the number types keep".
 
 use catallax_numbers::{
-    Ball, BudgetPolicy, Decider, OperationAllowance, OperationTask, OperationWork, Rational, Real,
-    uncounted_memo, with_operation_budget,
+    Ball, BudgetPolicy, Decider, MPoly, OperationAllowance, OperationTask, OperationWork, Rational,
+    Real, uncounted_memo, with_operation_budget,
 };
 
 fn r(text: &str) -> Rational {
@@ -101,6 +101,25 @@ fn budgeted_rational_identities_reserve_their_copies() {
         });
         assert_eq!(refused.unwrap_err().code, "numbers.operation-budget");
     }
+}
+
+#[test]
+fn polynomial_degree_borrows_and_equality_reserves_wide_coefficients() {
+    let value = &Rational::one() + &Rational::one().mul_pow2(-8192);
+    let left = MPoly::from_terms(2, vec![(vec![3, 1], value.clone())]);
+    let same = MPoly::from_terms(2, vec![(vec![3, 1], value)]);
+    assert_eq!([left.degree_in(0), left.degree_in(1)], [Some(3), Some(1)]);
+
+    let (result, _) =
+        with_operation_budget(100, || left.eq_budgeted(&same, &mut Decider::default()));
+    assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+    assert!(left.eq_budgeted(&same, &mut Decider::default()).unwrap());
+    let different = MPoly::from_terms(2, vec![(vec![3, 1], Rational::one())]);
+    assert!(
+        !left
+            .eq_budgeted(&different, &mut Decider::default())
+            .unwrap()
+    );
 }
 
 #[test]

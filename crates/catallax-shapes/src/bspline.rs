@@ -51,12 +51,16 @@ fn validate_axis_with(
     if !compare(&knots[degree], &knots[n])?.is_lt() {
         return Err(invalid("zero-width active knot domain"));
     }
-    if !knots[..=degree].iter().all(|x| x == &knots[degree])
-        || !knots[n..].iter().all(|x| x == &knots[n])
-    {
-        return Err(invalid("finite spline endpoints must be clamped"));
+    for end in [&knots[..=degree], &knots[n..]] {
+        for knot in &end[1..] {
+            if !compare(knot, &end[0])?.is_eq() {
+                return Err(invalid("finite spline endpoints must be clamped"));
+            }
+        }
     }
-    if knots[degree + 1] == knots[degree] || knots[n - 1] == knots[n] {
+    if compare(&knots[degree + 1], &knots[degree])?.is_eq()
+        || compare(&knots[n - 1], &knots[n])?.is_eq()
+    {
         return Err(invalid(
             "endpoint knot multiplicity exceeds degree plus one",
         ));
@@ -64,10 +68,9 @@ fn validate_axis_with(
     let mut multiplicity = 0;
     let mut previous = None;
     for knot in &knots[degree + 1..n] {
-        multiplicity = if previous == Some(knot) {
-            multiplicity + 1
-        } else {
-            1
+        multiplicity = match previous {
+            Some(last) if compare(last, knot)?.is_eq() => multiplicity + 1,
+            _ => 1,
         };
         if multiplicity > degree {
             return Err(invalid("discontinuous internal knot"));
@@ -168,8 +171,8 @@ fn positive_weight_bound(weight: &Real, dec: &mut Decider) -> Result<Rational, R
 }
 
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
-struct Net {
-    degrees: [usize; 2],
+pub(crate) struct Net {
+    pub(crate) degrees: [usize; 2],
     knots: [Arc<[Rational]>; 2],
     count: [usize; 2],
     controls: Vec<[Real; 4]>,
@@ -177,23 +180,9 @@ struct Net {
 
 impl Net {
     fn derivative(&self, axis: usize) -> Option<Self> {
-        self.derivative_with(axis, |a, b| {
-            let width = a - b;
-            Ok::<_, std::convert::Infallible>(
-                (!width.is_zero()).then(|| Real::from_rational(width)),
-            )
-        })
-        .unwrap()
-    }
-
-    fn derivative_with<E>(
-        &self,
-        axis: usize,
-        mut denominator: impl FnMut(&Rational, &Rational) -> Result<Option<Real>, E>,
-    ) -> Result<Option<Self>, E> {
         let degree = self.degrees[axis];
         if degree == 0 {
-            return Ok(None);
+            return None;
         }
         let mut count = self.count;
         count[axis] -= 1;
@@ -202,17 +191,16 @@ impl Net {
         for u in 0..count[0] {
             for v in 0..count[1] {
                 let i = if axis == 0 { u } else { v };
-                let width =
-                    denominator(&self.knots[axis][i + degree + 1], &self.knots[axis][i + 1])?;
+                let denominator = &self.knots[axis][i + degree + 1] - &self.knots[axis][i + 1];
                 let a = &self.controls[u * self.count[1] + v];
                 let b = &self.controls
                     [(u + usize::from(axis == 0)) * self.count[1] + v + usize::from(axis == 1)];
-                controls.push(if let Some(width) = width {
-                    let factor = &scale / &width;
-                    std::array::from_fn(|k| &(&b[k] - &a[k]) * &factor)
-                } else {
+                controls.push(if denominator.is_zero() {
                     // A repeated-knot zero-support basis contributes nothing.
                     std::array::from_fn(|_| Real::zero())
+                } else {
+                    let factor = &scale / &Real::from_rational(denominator);
+                    std::array::from_fn(|k| &(&b[k] - &a[k]) * &factor)
                 });
             }
         }
@@ -220,12 +208,12 @@ impl Net {
         degrees[axis] -= 1;
         let mut knots = self.knots.clone();
         knots[axis] = Arc::from(&self.knots[axis][1..self.knots[axis].len() - 1]);
-        Ok(Some(Self {
+        Some(Self {
             degrees,
             knots,
             count,
             controls,
-        }))
+        })
     }
 
     fn spans(&self, axis: usize) -> impl Iterator<Item = usize> + '_ {
@@ -395,6 +383,57 @@ struct Data {
     jets: [Option<Net>; 6],
 }
 
+/// Clamped unit-weight value net prepared for offset position proofs.
+#[derive(Debug)]
+pub struct OffsetFit(pub(crate) Net);
+
+impl OffsetFit {
+    pub(crate) fn from_unit_rational_spline(
+        source: &crate::spline_tools::RationalSplineSurface,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        fn budgeted_leaf(value: &Rational, dec: &mut Decider) -> Result<Real, Refusal> {
+            let value = dec.exact_clone(value)?;
+            dec.exact_real(value)
+        }
+
+        let degrees = source.degrees();
+        let knots = source.knots();
+        let count = source.control_count();
+        for axis in 0..2 {
+            validate_axis_with(
+                degrees[axis],
+                knots[axis],
+                count[axis],
+                || Ok(()),
+                |a, b| dec.exact_cmp(a, b),
+            )?;
+        }
+        let one = Rational::one();
+        let weight = Real::one();
+        let mut homogeneous = Vec::with_capacity(source.controls().len());
+        for ([x, y, z], w) in source.controls().iter().zip(source.weights()) {
+            dec.charge_work(1)?;
+            if !dec.exact_eq(w, &one)? {
+                return Err(invalid("fitted spline carrier requires unit weights"));
+            }
+            let [x, y, z] = [
+                budgeted_leaf(x, dec)?,
+                budgeted_leaf(y, dec)?,
+                budgeted_leaf(z, dec)?,
+            ];
+            homogeneous.push([x, y, z, weight.clone()]);
+        }
+        dec.reserve_rational_copies(knots.into_iter().flatten())?;
+        Ok(Self(Net {
+            degrees,
+            knots: knots.map(Arc::from),
+            count,
+            controls: homogeneous,
+        }))
+    }
+}
+
 /// Exact definition of a finite rational tensor-product B-spline surface.
 ///
 /// Positive weights prove a positive rational denominator over every span.
@@ -480,105 +519,15 @@ impl BSplineSurface {
         weight_lower: Rational,
         constant_weight: bool,
     ) -> Self {
-        Self::from_net_with(
-            net,
-            controls,
-            weights,
-            weight_lower,
-            constant_weight,
-            |net, axis| Ok::<_, std::convert::Infallible>(net.derivative(axis)),
-        )
-        .unwrap()
-    }
-
-    pub(crate) fn from_unit_rational_spline(
-        source: &crate::spline_tools::RationalSplineSurface,
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        fn budgeted_leaf(value: &Rational, dec: &mut Decider) -> Result<Real, Refusal> {
-            let value = dec.exact_clone(value)?;
-            dec.exact_real(value)
-        }
-
-        let degrees = source.degrees();
-        let knots = source.knots();
-        let count = source.control_count();
-        for axis in 0..2 {
-            validate_axis_with(
-                degrees[axis],
-                knots[axis],
-                count[axis],
-                || Ok(()),
-                |a, b| dec.exact_cmp(a, b),
-            )?;
-        }
-        let one = Rational::one();
-        let weight = Real::one();
-        let mut homogeneous = Vec::with_capacity(source.controls().len());
-        let mut controls = Vec::with_capacity(source.controls().len());
-        for ([x, y, z], w) in source.controls().iter().zip(source.weights()) {
-            dec.charge_work(1)?;
-            if w != &one {
-                return Err(invalid("fitted spline carrier requires unit weights"));
-            }
-            let [x, y, z] = [
-                budgeted_leaf(x, dec)?,
-                budgeted_leaf(y, dec)?,
-                budgeted_leaf(z, dec)?,
-            ];
-            homogeneous.push([x.clone(), y.clone(), z.clone(), weight.clone()]);
-            controls.push(Point3::new(x, y, z));
-        }
-        dec.reserve_rational_copies(knots.into_iter().flatten())?;
-        Self::from_net_with(
-            Net {
-                degrees,
-                knots: knots.map(Arc::from),
-                count,
-                controls: homogeneous,
-            },
-            controls,
-            vec![weight; source.weights().len()].into(),
-            one,
-            true,
-            |net, axis| {
-                let knots = &net.knots[axis];
-                dec.reserve_rational_copies(&knots[1..knots.len() - 1])?;
-                net.derivative_with(axis, |a, b| {
-                    let width = dec.exact_sub(a, b)?;
-                    if width.is_zero() {
-                        Ok(None)
-                    } else {
-                        Ok(Some(dec.exact_real(width)?))
-                    }
-                })
-            },
-        )
-    }
-
-    fn from_net_with<E>(
-        net: Net,
-        controls: Vec<Point3>,
-        weights: Arc<[Real]>,
-        weight_lower: Rational,
-        constant_weight: bool,
-        mut derivative: impl FnMut(&Net, usize) -> Result<Option<Net>, E>,
-    ) -> Result<Self, E> {
         let degrees = net.degrees;
         let knots = net.knots.clone();
         let count = net.count;
-        let u = derivative(&net, 0)?;
-        let v = derivative(&net, 1)?;
-        let mut further = |net: &Option<Net>, axis| {
-            net.as_ref()
-                .map(|n| derivative(n, axis))
-                .transpose()
-                .map(Option::flatten)
-        };
-        let uu = further(&u, 0)?;
-        let uv = further(&u, 1)?;
-        let vv = further(&v, 1)?;
-        Ok(Self {
+        let u = net.derivative(0);
+        let v = net.derivative(1);
+        let uu = u.as_ref().and_then(|n| n.derivative(0));
+        let uv = u.as_ref().and_then(|n| n.derivative(1));
+        let vv = v.as_ref().and_then(|n| n.derivative(1));
+        Self {
             data: Arc::new(Data {
                 degrees,
                 knots,
@@ -589,7 +538,11 @@ impl BSplineSurface {
                 constant_weight,
                 jets: [Some(net), u, v, uu, uv, vv],
             }),
-        })
+        }
+    }
+
+    pub(crate) fn value_net(&self) -> &Net {
+        self.data.jets[0].as_ref().expect("surface value net")
     }
 
     /// Tensor degrees, with no inference from control-point count.

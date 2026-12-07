@@ -449,9 +449,14 @@ fn offset_intervals(
     divisions: usize,
     dec: &mut Decider,
 ) -> Result<Vec<OffsetInterval>, Refusal> {
-    offset_intervals_with(source, axis, divisions, dec, |lo, hi, i, n, _| {
-        Ok(parameter(lo, hi, i, n))
-    })
+    offset_intervals_with(
+        source,
+        axis,
+        divisions,
+        dec,
+        |lo, hi, i, n, _| Ok(parameter(lo, hi, i, n)),
+        |_, a, b| Ok(a == b),
+    )
 }
 
 fn offset_intervals_with(
@@ -466,15 +471,19 @@ fn offset_intervals_with(
         usize,
         &mut Decider,
     ) -> Result<Rational, Refusal>,
+    mut equal: impl FnMut(&mut Decider, &Rational, &Rational) -> Result<bool, Refusal>,
 ) -> Result<Vec<OffsetInterval>, Refusal> {
     let knots = source.knots()[axis];
     let first = source.degrees()[axis];
     let last = source.control_count()[axis];
     dec.charge_work(((last - first) as u64).saturating_mul(2))?;
-    let count = (first..last).filter(|i| knots[*i] != knots[*i + 1]).count();
+    let mut count = 0;
+    for i in first..last {
+        count += usize::from(!equal(dec, &knots[i], &knots[i + 1])?);
+    }
     let mut intervals = reserve(product(count, divisions)?, dec)?;
     for span in first..last {
-        if knots[span] == knots[span + 1] {
+        if equal(dec, &knots[span], &knots[span + 1])? {
             continue;
         }
         for part in 0..divisions {

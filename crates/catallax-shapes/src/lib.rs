@@ -45,7 +45,8 @@ mod tests;
 
 pub use bezier_extrusion::BezierExtrusion;
 pub use bspline::{
-    BSplineCurve, BSplineCurveJet, BSplineJet, BSplineSurface, SplineBoundary, SplineCurveParameter,
+    BSplineCurve, BSplineCurveJet, BSplineJet, BSplineSurface, OffsetFit, SplineBoundary,
+    SplineCurveParameter,
 };
 pub use curve::{Circle, Curve, CurveKind, Ellipse, IntersectionCurve, Line};
 pub use isometry::Isometry;

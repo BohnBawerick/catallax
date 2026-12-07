@@ -493,6 +493,24 @@ impl MPoly {
     pub fn total_degree(&self) -> Option<u32> {
         self.terms.last_key_value().map(|(m, _)| m.degree())
     }
+    /// Highest exponent of the given variable, or `None` for zero.
+    pub fn degree_in(&self, axis: usize) -> Option<u32> {
+        self.terms.keys().map(|m| m.exponents()[axis]).max()
+    }
+
+    /// Tests polynomial equality with reservations for wide coefficients.
+    pub fn eq_budgeted(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
+        if self.nvars != other.nvars || self.terms.len() != other.terms.len() {
+            return Ok(false);
+        }
+        for ((a, x), (b, y)) in self.terms.iter().zip(&other.terms) {
+            if a != b || !dec.exact_eq(x, y)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Terms in graded lexicographic order.
     pub fn terms(&self) -> Vec<(Monomial, Rational)> {
         self.terms

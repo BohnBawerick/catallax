@@ -197,7 +197,11 @@ impl BSplineSurface {
     ) -> Result<[Vec<[Rational; 2]>; 2], Refusal> {
         let one = Rational::one();
         let mut factors = [Vec::new(), Vec::new()];
-        let sides = if bounds[0] == bounds[1] { 1 } else { 2 };
+        let sides = if dec.exact_eq(bounds[0], bounds[1])? {
+            1
+        } else {
+            2
+        };
         for r in 1..=degree {
             for j in (r..=degree).rev() {
                 let index = span - degree + j;
@@ -259,49 +263,6 @@ impl BSplineSurface {
             }
         }
         Ok(())
-    }
-
-    pub(crate) fn rational_bezier_controls_on(
-        &self,
-        span: [usize; 2],
-        bounds: [[&Rational; 2]; 2],
-        dec: &mut Decider,
-    ) -> Result<Vec<[Rational; 4]>, Refusal> {
-        for (part, whole) in bounds.iter().zip(self.span_domain_budgeted(span, dec)?) {
-            if dec.exact_cmp(part[0], whole[0])?.is_lt()
-                || dec.exact_cmp(part[1], whole[1])?.is_gt()
-                || !dec.exact_cmp(part[0], part[1])?.is_lt()
-            {
-                return Err(Refusal::new(
-                    "shapes.bspline-domain",
-                    "a Bezier subrectangle must lie within its nonzero knot span",
-                ));
-            }
-        }
-        let net = Self::rational_span_net(self.data.jets[0].as_ref().unwrap(), span, dec)?;
-        let mut factors = [None, None];
-        self.restrict_bezier_net(
-            span,
-            bounds,
-            net.into_iter().map(|point| point.map(Rc::new)).collect(),
-            dec,
-            |dec, row, axis, knots, span, bounds, i| {
-                if factors[axis].is_none() {
-                    factors[axis] = Some(Self::rational_blossom_factors(
-                        row.len() - 1,
-                        knots,
-                        span,
-                        bounds,
-                        dec,
-                    )?);
-                }
-                Self::rational_blossom(row, factors[axis].as_ref().unwrap(), i, dec)
-            },
-            Decider::exact_eq,
-        )?
-        .into_iter()
-        .map(|point| Self::own_rational_point(point, dec))
-        .collect()
     }
 
     /// Evaluates a rational point in the selected closed knot span.
@@ -545,42 +506,15 @@ impl BSplineSurface {
     }
 
     fn span_domain(&self, span: [usize; 2]) -> Result<[[&Rational; 2]; 2], Refusal> {
-        self.span_domain_with(span, |a, b| Ok(a < b))
+        self.value_net().span_domain_with(span, |a, b| Ok(a < b))
     }
 
-    pub(crate) fn span_domain_budgeted(
+    fn span_domain_budgeted(
         &self,
         span: [usize; 2],
         dec: &mut Decider,
     ) -> Result<[[&Rational; 2]; 2], Refusal> {
-        self.span_domain_with(span, |a, b| Ok(dec.exact_cmp(a, b)?.is_lt()))
-    }
-
-    fn span_domain_with(
-        &self,
-        span: [usize; 2],
-        mut less: impl FnMut(&Rational, &Rational) -> Result<bool, Refusal>,
-    ) -> Result<[[&Rational; 2]; 2], Refusal> {
-        for (axis, &index) in span.iter().enumerate() {
-            if index < self.data.degrees[axis]
-                || index >= self.data.count[axis]
-                || !less(
-                    &self.data.knots[axis][index],
-                    &self.data.knots[axis][index + 1],
-                )?
-            {
-                return Err(Refusal::new(
-                    "shapes.bspline-domain",
-                    "not a nonzero surface knot span",
-                ));
-            }
-        }
-        Ok(std::array::from_fn(|axis| {
-            [
-                &self.data.knots[axis][span[axis]],
-                &self.data.knots[axis][span[axis] + 1],
-            ]
-        }))
+        self.value_net().span_domain_budgeted(span, dec)
     }
 
     fn bezier_controls_on(
@@ -598,7 +532,7 @@ impl BSplineSurface {
                 net.push(source.controls[u * self.data.count[1] + v].clone());
             }
         }
-        self.restrict_bezier_net(
+        source.restrict_bezier_net(
             span,
             bounds,
             net,
@@ -606,63 +540,6 @@ impl BSplineSurface {
             |dec, row, _, knots, span, bounds, i| blossom(row, knots, span, bounds, i, dec),
             |_, a, b| Ok(a == b),
         )
-    }
-
-    fn restrict_bezier_net<T: Clone, D>(
-        &self,
-        span: [usize; 2],
-        bounds: [[&Rational; 2]; 2],
-        mut net: Vec<[T; 4]>,
-        dec: &mut D,
-        mut blend: impl FnMut(
-            &mut D,
-            &mut [[T; 4]],
-            usize,
-            &[Rational],
-            usize,
-            [&Rational; 2],
-            usize,
-        ) -> Result<(), Refusal>,
-        mut equal: impl FnMut(&mut D, &Rational, &Rational) -> Result<bool, Refusal>,
-    ) -> Result<Vec<[T; 4]>, Refusal> {
-        let count = self.data.degrees.map(|degree| degree + 1);
-        let maximum = count[0].max(count[1]);
-        let mut row = Vec::new();
-        let mut work = Vec::new();
-        for axis in 0..2 {
-            let degree = self.data.degrees[axis];
-            let knots = &self.data.knots[axis];
-            if equal(dec, bounds[axis][0], &knots[span[axis]])?
-                && equal(dec, bounds[axis][1], &knots[span[axis] + 1])?
-                && equal(dec, &knots[span[axis] - degree], &knots[span[axis]])?
-                && equal(dec, &knots[span[axis] + 1], &knots[span[axis] + degree + 1])?
-            {
-                continue;
-            }
-            if row.capacity() == 0 {
-                row.reserve_exact(maximum);
-                work.reserve_exact(maximum);
-            }
-            for fixed in 0..count[1 - axis] {
-                let at = |i| {
-                    if axis == 0 {
-                        i * count[1] + fixed
-                    } else {
-                        fixed * count[1] + i
-                    }
-                };
-                row.clear();
-                for i in 0..count[axis] {
-                    row.push(net[at(i)].clone());
-                }
-                for i in 0..count[axis] {
-                    work.clone_from(&row);
-                    blend(dec, &mut work, axis, knots, span[axis], bounds[axis], i)?;
-                    net[at(i)] = work.pop().expect("positive degree");
-                }
-            }
-        }
-        Ok(net)
     }
 
     /// Reusable scratch storage for finite-span evaluation. The evaluator grows
@@ -764,5 +641,139 @@ impl BSplineSurface {
         let (values, denominator) =
             self.homogeneous_span(span, domain, precision, dec, workspace)?;
         Self::cartesian_jet(values, denominator, precision)
+    }
+}
+
+impl Net {
+    pub(crate) fn span_domain_budgeted(
+        &self,
+        span: [usize; 2],
+        dec: &mut Decider,
+    ) -> Result<[[&Rational; 2]; 2], Refusal> {
+        self.span_domain_with(span, |a, b| Ok(dec.exact_cmp(a, b)?.is_lt()))
+    }
+
+    fn span_domain_with(
+        &self,
+        span: [usize; 2],
+        mut less: impl FnMut(&Rational, &Rational) -> Result<bool, Refusal>,
+    ) -> Result<[[&Rational; 2]; 2], Refusal> {
+        for (axis, &index) in span.iter().enumerate() {
+            if index < self.degrees[axis]
+                || index >= self.count[axis]
+                || !less(&self.knots[axis][index], &self.knots[axis][index + 1])?
+            {
+                return Err(Refusal::new(
+                    "shapes.bspline-domain",
+                    "not a nonzero surface knot span",
+                ));
+            }
+        }
+        Ok(std::array::from_fn(|axis| {
+            [
+                &self.knots[axis][span[axis]],
+                &self.knots[axis][span[axis] + 1],
+            ]
+        }))
+    }
+
+    pub(crate) fn rational_bezier_controls_on(
+        &self,
+        span: [usize; 2],
+        bounds: [[&Rational; 2]; 2],
+        dec: &mut Decider,
+    ) -> Result<Vec<[Rational; 4]>, Refusal> {
+        for (part, whole) in bounds.iter().zip(self.span_domain_budgeted(span, dec)?) {
+            if dec.exact_cmp(part[0], whole[0])?.is_lt()
+                || dec.exact_cmp(part[1], whole[1])?.is_gt()
+                || !dec.exact_cmp(part[0], part[1])?.is_lt()
+            {
+                return Err(Refusal::new(
+                    "shapes.bspline-domain",
+                    "a Bezier subrectangle must lie within its nonzero knot span",
+                ));
+            }
+        }
+        let net = BSplineSurface::rational_span_net(self, span, dec)?;
+        let mut factors = [None, None];
+        self.restrict_bezier_net(
+            span,
+            bounds,
+            net.into_iter().map(|point| point.map(Rc::new)).collect(),
+            dec,
+            |dec, row, axis, knots, span, bounds, i| {
+                if factors[axis].is_none() {
+                    factors[axis] = Some(BSplineSurface::rational_blossom_factors(
+                        row.len() - 1,
+                        knots,
+                        span,
+                        bounds,
+                        dec,
+                    )?);
+                }
+                BSplineSurface::rational_blossom(row, factors[axis].as_ref().unwrap(), i, dec)
+            },
+            Decider::exact_eq,
+        )?
+        .into_iter()
+        .map(|point| BSplineSurface::own_rational_point(point, dec))
+        .collect()
+    }
+
+    fn restrict_bezier_net<T: Clone, D>(
+        &self,
+        span: [usize; 2],
+        bounds: [[&Rational; 2]; 2],
+        mut net: Vec<[T; 4]>,
+        dec: &mut D,
+        mut blend: impl FnMut(
+            &mut D,
+            &mut [[T; 4]],
+            usize,
+            &[Rational],
+            usize,
+            [&Rational; 2],
+            usize,
+        ) -> Result<(), Refusal>,
+        mut equal: impl FnMut(&mut D, &Rational, &Rational) -> Result<bool, Refusal>,
+    ) -> Result<Vec<[T; 4]>, Refusal> {
+        let count = self.degrees.map(|degree| degree + 1);
+        let maximum = count[0].max(count[1]);
+        let mut row = Vec::new();
+        let mut work = Vec::new();
+        for axis in 0..2 {
+            let degree = self.degrees[axis];
+            let knots = &self.knots[axis];
+            if equal(dec, bounds[axis][0], &knots[span[axis]])?
+                && equal(dec, bounds[axis][1], &knots[span[axis] + 1])?
+                && equal(dec, &knots[span[axis] - degree], &knots[span[axis]])?
+                && equal(dec, &knots[span[axis] + 1], &knots[span[axis] + degree + 1])?
+            {
+                continue;
+            }
+            if row.capacity() == 0 {
+                row.reserve_exact(maximum);
+                work.reserve_exact(maximum);
+            }
+            for fixed in 0..count[1 - axis] {
+                let at = |i| {
+                    if axis == 0 {
+                        i * count[1] + fixed
+                    } else {
+                        fixed * count[1] + i
+                    }
+                };
+                row.clear();
+                for i in 0..count[axis] {
+                    row.push(net[at(i)].clone());
+                }
+                for i in 0..count[axis] {
+                    work.clone_from(&row);
+                    blend(dec, &mut work, axis, knots, span[axis], bounds[axis], i)?;
+                    net[at(i)] = work.pop().expect("positive degree");
+                }
+            }
+        }
+        Ok(net)
     }
 }

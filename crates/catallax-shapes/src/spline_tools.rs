@@ -7,7 +7,7 @@
 //! Exact rational spline construction and finite-domain editing. These definitions
 //! carry no regularity, trim, incidence or solid certificate.
 
-use crate::{BSplineCurve, BSplineSurface, Point3};
+use crate::{BSplineCurve, BSplineSurface, OffsetFit, Point3};
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 
 mod build;
@@ -51,14 +51,11 @@ fn axis_with(
     let mut multiplicity = 1;
     for pair in knots.windows(2) {
         check()?;
-        if compare(&pair[0], &pair[1])?.is_gt() {
+        let order = compare(&pair[0], &pair[1])?;
+        if order.is_gt() {
             return Err(invalid("decreasing knots"));
         }
-        multiplicity = if pair[0] == pair[1] {
-            multiplicity + 1
-        } else {
-            1
-        };
+        multiplicity = if order.is_eq() { multiplicity + 1 } else { 1 };
         if multiplicity > degree + 1 {
             return Err(invalid("knot multiplicity exceeds degree plus one"));
         }
@@ -400,9 +397,9 @@ impl RationalSplineSurface {
             self.extracted(self.domain(), dec)
         }
     }
-    /// Constructs a carrier from a clamped, unit-weight fit using budgeted exact arithmetic.
-    pub fn to_unit_surface_budgeted(&self, dec: &mut Decider) -> Result<BSplineSurface, Refusal> {
-        BSplineSurface::from_unit_rational_spline(self, dec)
+    /// Prepares the value net of a clamped unit-weight fit for position proofs.
+    pub fn to_offset_fit(&self, dec: &mut Decider) -> Result<OffsetFit, Refusal> {
+        OffsetFit::from_unit_rational_spline(self, dec)
     }
 
     /// Catallax's existing certified interval evaluator over the exact source

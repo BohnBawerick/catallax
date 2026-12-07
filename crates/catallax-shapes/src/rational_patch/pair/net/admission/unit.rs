@@ -2,25 +2,15 @@
 
 use super::{Dense, Value, mul, quotient, sub};
 use crate::BSplineSurface;
-use catallax_numbers::{Decider, Rational, Real, Refusal};
+use catallax_numbers::{Decider, Rational, Refusal};
 
 pub(super) fn polynomials(
     source: &BSplineSurface,
     span: [usize; 2],
     dec: &mut Decider,
 ) -> Result<[Dense; 4], Refusal> {
-    from_controls(
-        source.degrees(),
-        source.span_bezier_controls(span, dec)?,
-        dec,
-    )
-}
-
-fn from_controls(
-    degrees: [usize; 2],
-    controls: Vec<[Real; 4]>,
-    dec: &mut Decider,
-) -> Result<[Dense; 4], Refusal> {
+    let degrees = source.degrees();
+    let controls = source.span_bezier_controls(span, dec)?;
     let mut coefficients: [Vec<Rational>; 4] =
         std::array::from_fn(|_| Vec::with_capacity(controls.len()));
     for row in controls {

@@ -279,7 +279,12 @@ fn basis(
     certified: bool,
     dec: &mut Decider,
 ) -> Result<Vec<Rational>, Refusal> {
-    let span = if t == &knots[count] {
+    let at_end = if certified {
+        dec.exact_eq(t, &knots[count])?
+    } else {
+        t == &knots[count]
+    };
+    let span = if at_end {
         count - 1
     } else if certified {
         dec.exact_knot_upper_bound(knots, t)? - 1
@@ -701,7 +706,7 @@ impl RationalSplineSurface {
                 nodes.push(dec.exact_div(&sum, &three)?);
             }
             axis_with(3, k, n, || Ok(()), |a, b| dec.exact_cmp(a, b))?;
-            if k.first() != Some(&k[3]) || k.last() != Some(&k[n]) {
+            if !dec.exact_eq(&k[0], &k[3])? || !dec.exact_eq(&k[n + 3], &k[n])? {
                 return Err(invalid(
                     "prescribed interpolation requires clamped knot ends",
                 ));

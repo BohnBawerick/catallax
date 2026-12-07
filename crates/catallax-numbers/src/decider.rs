@@ -1541,6 +1541,7 @@ impl Decider {
     ) -> Result<usize, Refusal> {
         let (mut lo, mut hi) = (0, knots.len());
         while lo < hi {
+            self.reserve_exact_steps(1)?;
             let mid = lo + (hi - lo) / 2;
             if self.exact_cmp(&knots[mid], t)?.is_gt() {
                 hi = mid;

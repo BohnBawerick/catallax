@@ -163,7 +163,7 @@ fn dense_division_reserves_work_for_zero_coefficients() {
         })
         .0
     };
-    assert_eq!(divide(4).unwrap_err().code, "numbers.operation-budget");
+    assert_eq!(divide(400).unwrap_err().code, "numbers.operation-budget");
     assert_eq!(
         divide(1024).unwrap(),
         Some((UPoly::constant(Rational::one()), UPoly::zero()))

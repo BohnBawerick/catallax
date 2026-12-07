@@ -394,6 +394,7 @@ impl BSplineSurface {
     ) -> Result<[T; 4], Refusal> {
         let mut net = Self::rational_span_net(source, span, dec)?;
         let [nu, nv] = source.degrees.map(|degree| degree + 1);
+        dec.reserve_exact_steps((nu as u64).saturating_add(nv as u64))?;
         let mut columns = Vec::with_capacity(nv);
         let mut line = Vec::with_capacity(nu);
         for v in 0..nv {
@@ -704,6 +705,8 @@ impl Net {
             }
         }
         let net = BSplineSurface::rational_span_net(self, span, dec)?;
+        let row_len = self.degrees[0].max(self.degrees[1]) as u64 + 1;
+        dec.reserve_exact_steps((net.len() as u64).saturating_add(row_len).saturating_mul(2))?;
         let mut factors = [None, None];
         self.restrict_bezier_net(
             span,

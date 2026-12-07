@@ -3,10 +3,28 @@ use catallax_numbers::{Ball, Decider, Rational, Real, with_operation_budget};
 use catallax_shapes::{
     BSplineSurface, SplineSupport, Surface, spline_tools::RationalSplineSurface,
 };
-use catallax_topology::numerical::{NumericalBody, NumericalOptions, surface::SplineSurfaceBody};
+use catallax_topology::numerical::{
+    NumericalBody, NumericalOptions,
+    surface::{CertifiedSplineOffset, SplineSurfaceBody},
+};
 
 fn q(text: &str) -> Rational {
     Rational::parse(text).unwrap()
+}
+
+fn assert_offset_point(
+    offset: &CertifiedSplineOffset,
+    uv: [&Rational; 2],
+    expected: [Rational; 3],
+    dec: &Decider,
+) {
+    let actual = offset.net().point_at(uv[0], uv[1], dec).unwrap();
+    let squared_error = actual.iter().zip(expected).fold(q("0"), |sum, (a, b)| {
+        let delta = a - &b;
+        &sum + &(&delta * &delta)
+    });
+    let bound = offset.error_upper_mm();
+    assert!(squared_error <= bound * bound);
 }
 
 fn cap_point(body: &NumericalBody, key: &str, dec: &mut Decider) -> [Rational; 3] {
@@ -564,11 +582,29 @@ fn certified_offset_refines_only_the_quartic_axis() {
         )
         .unwrap();
         let offset = sheet
-            .certified_offset(distance, &mut dec)
+            .certified_offset(distance.clone(), &mut dec)
             .unwrap_or_else(|error| {
                 panic!("quartic offset {degrees:?}, elevated={elevated}, weighted={weighted}: {error:?}")
             });
         assert!(offset.error_upper_mm() <= &tolerance);
+        let uv = [q("2/7"), q("3/11")];
+        let position = |i: usize| {
+            let t = &uv[i];
+            let t2 = t * t;
+            match degrees[i] {
+                4 => t + &(&t2 * &t2),
+                2 => t + &t2,
+                3 if weighted => t + &t2,
+                3 => t * &(&q("3") + &(t * &(&q("-9/2") + &(t * &q("3"))))),
+                _ => t.clone(),
+            }
+        };
+        assert_offset_point(
+            &offset,
+            [&uv[0], &uv[1]],
+            [position(0), position(1), distance],
+            &dec,
+        );
         for (degree, knots) in degrees.into_iter().zip(offset.net().knots()) {
             let spans = knots.windows(2).filter(|pair| pair[0] < pair[1]).count();
             if degree != 4 {
@@ -601,13 +637,28 @@ fn certified_offset_subdivides_the_proof_without_refitting() {
             &mut dec,
         )
         .unwrap();
-        let offset = sheet.certified_offset(distance, &mut dec).unwrap();
+        let offset = sheet.certified_offset(distance.clone(), &mut dec).unwrap();
         assert!(offset.error_upper_mm() <= &tolerance);
         let spans = offset
             .net()
             .knots()
             .map(|axis| axis.windows(2).filter(|k| k[0] < k[1]).count());
         assert_eq!(spans, expected_spans);
+        let uv = [q("2/7"), q("3/11")];
+        let position = |i: usize| {
+            let t = &uv[i];
+            if expected_spans[i] == 2 {
+                t + &(t * t)
+            } else {
+                t * &(&q("3") + &(t * &(&q("-3") + &(t * &q("2")))))
+            }
+        };
+        assert_offset_point(
+            &offset,
+            [&uv[0], &uv[1]],
+            [position(0), position(1), distance],
+            &dec,
+        );
     }
 }
 
@@ -632,13 +683,29 @@ fn certified_offset_tightens_a_finite_bound_without_refitting() {
             &mut dec,
         )
         .unwrap();
-        let offset = sheet.certified_offset(distance, &mut dec).unwrap();
+        let offset = sheet.certified_offset(distance.clone(), &mut dec).unwrap();
         assert!(offset.error_upper_mm() <= &tolerance);
         let spans = offset
             .net()
             .knots()
             .map(|axis| axis.windows(2).filter(|k| k[0] < k[1]).count());
         assert_eq!(spans, expected_spans);
+        let uv = [q("2/7"), q("3/11")];
+        let position = |i: usize| {
+            let t = &uv[i];
+            if expected_spans[i] == 2 {
+                let t2 = t * t;
+                t + &(&t2 * &t2)
+            } else {
+                t.clone()
+            }
+        };
+        assert_offset_point(
+            &offset,
+            [&uv[0], &uv[1]],
+            [position(0), position(1), distance],
+            &dec,
+        );
     }
 }
 
@@ -750,5 +817,18 @@ fn certified_offset_preserves_the_coupled_planar_direction() {
             .map(|axis| axis.windows(2).filter(|k| k[0] < k[1]).count());
         assert_eq!(spans[1 - quartic_axis], 1);
         assert!(spans[quartic_axis] >= 65);
+        let uv = [q("2/7"), q("3/11")];
+        let t = &uv[quartic_axis];
+        let t2 = t * t;
+        assert_offset_point(
+            &offset,
+            [&uv[0], &uv[1]],
+            [
+                &uv[1 - quartic_axis] * &(&q("1") + &(t / &q("8"))),
+                t + &(&t2 * &t2),
+                q("1"),
+            ],
+            &dec,
+        );
     }
 }

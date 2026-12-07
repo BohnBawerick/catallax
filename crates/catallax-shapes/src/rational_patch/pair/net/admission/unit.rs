@@ -41,7 +41,11 @@ fn convert(
     dec: &mut Decider,
 ) -> Result<[Dense; 4], Refusal> {
     let mut local = coefficients.map(|c| Dense { deg: degrees, c });
-    let mut work = Vec::with_capacity(degrees[0].max(degrees[1]) + 1);
+    let row_len = degrees[0].max(degrees[1]) + 1;
+    if certified {
+        dec.reserve_exact_steps(row_len as u64)?;
+    }
+    let mut work = Vec::with_capacity(row_len);
     for (axis, &degree) in degrees.iter().enumerate() {
         let lines = degrees[1 - axis] + 1;
         let mut factors = vec![Rational::one()];

@@ -75,16 +75,17 @@ fn cubic_planar_direction(
     let degrees = source.degrees();
     let count = source.control_count();
     for j in degrees[across]..count[across] {
+        dec.reserve_exact_steps(1)?;
         if dec.exact_eq(&knots[across][j], &knots[across][j + 1])? {
             continue;
         }
         let mut previous: Option<([MPoly; 3], MPoly)> = None;
         for i in degrees[axis]..count[axis] {
+            dec.reserve_exact_steps(1)?;
             let lo = &knots[axis][i];
             if dec.exact_eq(lo, &knots[axis][i + 1])? {
                 continue;
             }
-            dec.charge_work(1)?;
             let mut span = [j, j];
             span[axis] = i;
             let [x, y, z, w] = source.rational_span_polynomials(span, dec)?;
@@ -146,6 +147,7 @@ fn cubic_translation(
     let mut translations = reserve(count[axis] - degrees[axis], dec)?;
     let mut direction: Option<RationalPoint> = None;
     for j in degrees[across]..count[across] {
+        dec.reserve_exact_steps(1)?;
         if dec.exact_eq(&knots[across][j], &knots[across][j + 1])? {
             continue;
         }
@@ -153,11 +155,11 @@ fn cubic_translation(
         let fixed_across = &knots[across][j];
         let mut index = 0;
         for i in degrees[axis]..count[axis] {
+            dec.reserve_exact_steps(1)?;
             let lo = &knots[axis][i];
             if dec.exact_eq(lo, &knots[axis][i + 1])? {
                 continue;
             }
-            dec.charge_work(1)?;
             let mut span = [j, j];
             span[axis] = i;
             let [x, y, z, w] = source.rational_span_polynomials(span, dec)?;
@@ -295,6 +297,7 @@ fn certified_span_at(
 ) -> Result<[usize; 2], Refusal> {
     let mut span = [0; 2];
     for axis in 0..2 {
+        dec.reserve_exact_steps(1)?;
         span[axis] = if dec.exact_eq(uv[axis], source.domain()[axis][1])? {
             source.control_count()[axis] - 1
         } else {
@@ -477,6 +480,7 @@ impl SplineSurfaceBody {
                     dec,
                 )?;
                 let fit = net.to_offset_fit(dec)?;
+                dec.reserve_exact_steps((nu as u64).saturating_add(nv as u64))?;
                 let mut splits = [vec![false; nu], vec![false; nv]];
                 let mut maximum = Rational::zero();
                 for (i, u) in intervals[0].iter().enumerate() {

@@ -294,6 +294,7 @@ impl Dense {
                     }
                 };
                 if certified {
+                    dec.reserve_exact_steps(d as u64 + 1)?;
                     dec.reserve_rational_copies((0..=d).map(|k| &values[index(k)]))?;
                 }
                 let source: Vec<Rational> = (0..=d).map(|k| values[index(k)].clone()).collect();
@@ -409,8 +410,10 @@ impl Grid<Rational> {
                 dec.charge_work(1)?;
                 dec.exact_eq(a, b)
             },
-            |values, dec| {
-                dec.reserve_exact_steps(values.len() as u64)?;
+            |values, entries, dec| {
+                if entries != 0 {
+                    dec.reserve_exact_steps(entries as u64)?;
+                }
                 dec.reserve_rational_copies(values)
             },
             dec,
@@ -426,7 +429,7 @@ impl<T: Value> Grid<T> {
     /// de Casteljau at local parameter `t` along `axis`: the nets on `[0,t]`
     /// and `[t,1]`.
     fn split(&self, axis: usize, t: &Rational, dec: &mut Decider) -> Result<[Self; 2], Refusal> {
-        self.split_with(axis, t, T::lerp, T::same, |_, _| Ok(()), dec)
+        self.split_with(axis, t, T::lerp, T::same, |_, _, _| Ok(()), dec)
     }
 
     fn split_with(
@@ -435,14 +438,14 @@ impl<T: Value> Grid<T> {
         t: &Rational,
         blend: impl Fn(&T, &T, &Rational, &mut Decider) -> Result<T, Refusal>,
         same: impl Fn(&T, &T, &mut Decider) -> Result<bool, Refusal>,
-        reserve_copies: impl Fn(&[T], &mut Decider) -> Result<(), Refusal>,
+        reserve_copies: impl Fn(&[T], usize, &mut Decider) -> Result<(), Refusal>,
         dec: &mut Decider,
     ) -> Result<[Self; 2], Refusal> {
         let [m, n] = self.deg;
         let d = self.deg[axis];
-        reserve_copies(&self.v, dec)?;
+        reserve_copies(&self.v, self.v.len(), dec)?;
         let mut low = self.clone();
-        reserve_copies(&self.v, dec)?;
+        reserve_copies(&self.v, self.v.len(), dec)?;
         let mut high = self.clone();
         let lines = if axis == 0 { n + 1 } else { m + 1 };
         for line in 0..lines {
@@ -463,19 +466,20 @@ impl<T: Value> Grid<T> {
             if constant {
                 continue;
             }
+            reserve_copies(&[], d + 1, dec)?;
             let mut work = Vec::with_capacity(d + 1);
             for k in 0..=d {
                 let value = &self.v[index(k)];
-                reserve_copies(std::slice::from_ref(value), dec)?;
+                reserve_copies(std::slice::from_ref(value), 0, dec)?;
                 work.push(value.clone());
             }
             for level in 1..=d {
                 for k in 0..=d - level {
                     work[k] = blend(&work[k], &work[k + 1], t, dec)?;
                 }
-                reserve_copies(std::slice::from_ref(&work[0]), dec)?;
+                reserve_copies(std::slice::from_ref(&work[0]), 1, dec)?;
                 low.v[index(level)] = work[0].clone();
-                reserve_copies(std::slice::from_ref(&work[d - level]), dec)?;
+                reserve_copies(std::slice::from_ref(&work[d - level]), 1, dec)?;
                 high.v[index(d - level)] = work[d - level].clone();
             }
         }

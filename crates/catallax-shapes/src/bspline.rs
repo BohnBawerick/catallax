@@ -406,11 +406,15 @@ impl OffsetFit {
                 knots[axis],
                 count[axis],
                 || Ok(()),
-                |a, b| dec.exact_cmp(a, b),
+                |a, b| {
+                    dec.reserve_exact_steps(1)?;
+                    dec.exact_cmp(a, b)
+                },
             )?;
         }
         let one = Rational::one();
         let weight = Real::one();
+        dec.reserve_exact_steps(source.controls().len() as u64)?;
         let mut homogeneous = Vec::with_capacity(source.controls().len());
         for ([x, y, z], w) in source.controls().iter().zip(source.weights()) {
             dec.charge_work(1)?;
@@ -424,6 +428,7 @@ impl OffsetFit {
             ];
             homogeneous.push([x, y, z, weight.clone()]);
         }
+        dec.reserve_exact_steps((knots[0].len() as u64).saturating_add(knots[1].len() as u64))?;
         dec.reserve_rational_copies(knots.into_iter().flatten())?;
         Ok(Self(Net {
             degrees,

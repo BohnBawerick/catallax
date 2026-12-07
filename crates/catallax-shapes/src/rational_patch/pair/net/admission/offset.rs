@@ -535,12 +535,12 @@ mod tests {
             let bernstein = |limit| {
                 with_operation_budget(limit, || power.offset_bernstein(&mut Decider::default())).0
             };
-            assert_eq!(square(32).err().unwrap().code, "numbers.operation-budget");
+            assert_eq!(square(900).err().unwrap().code, "numbers.operation-budget");
             assert_eq!(
                 difference(32).err().unwrap().code,
                 "numbers.operation-budget"
             );
-            assert_eq!(bernstein(32).unwrap_err().code, "numbers.operation-budget");
+            assert_eq!(bernstein(1024).unwrap_err().code, "numbers.operation-budget");
 
             let square = square(2048).unwrap();
             assert_eq!(square.deg[axis], 514);

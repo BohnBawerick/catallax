@@ -140,24 +140,43 @@ fn prescribed_bicubic_work_grows_with_sample_size() {
 }
 
 #[test]
-fn prescribed_bicubic_rejects_repeated_interior_knots_before_sampling() {
+fn prescribed_bicubic_rejects_invalid_knots_before_sampling() {
     let middle = Rational::from_ratio(1, 2).unwrap();
     let mut simple = vec![Rational::zero(); 4];
     simple.push(middle.clone());
     simple.extend(vec![Rational::one(); 4]);
     let mut repeated = simple.clone();
     repeated.insert(4, middle);
-    for knots in [
-        [repeated.clone(), simple.clone()],
-        [simple.clone(), repeated],
-    ] {
-        let result = RationalSplineSurface::bicubic_grid_on_knots(
-            knots,
-            |_, _, _| panic!("invalid knots must be rejected before sampling"),
-            &mut Decider::default(),
-        );
-        assert_eq!(result.unwrap_err().code, "shapes.spline-exchange-data");
+    let mut open_start = simple.clone();
+    open_start[0] = Rational::from_i64(-1);
+    let mut open_end = simple.clone();
+    *open_end.last_mut().unwrap() = Rational::from_i64(2);
+    for invalid in [repeated, open_start, open_end] {
+        for knots in [[invalid.clone(), simple.clone()], [simple.clone(), invalid]] {
+            let result = RationalSplineSurface::bicubic_grid_on_knots(
+                knots,
+                |_, _, _| panic!("invalid knots must be rejected before sampling"),
+                &mut Decider::default(),
+            );
+            assert_eq!(result.unwrap_err().code, "shapes.spline-exchange-data");
+        }
     }
+    let mut decreasing = vec![Rational::one(); 4];
+    decreasing.extend((2..=257).map(Rational::from_i64));
+    decreasing.extend([256, 258, 258, 258, 258].map(Rational::from_i64));
+    let validate = |limit| {
+        with_operation_budget(limit, || {
+            RationalSplineSurface::bicubic_grid_on_knots(
+                [decreasing.clone(), simple.clone()],
+                |_, _, _| panic!("invalid knots must be rejected before sampling"),
+                &mut Decider::default(),
+            )
+        })
+        .0
+    };
+    assert_eq!(validate(32).unwrap_err().code, "numbers.operation-budget");
+    assert_eq!(validate(1024).unwrap_err().code, "shapes.spline-exchange-data");
+
     let surface = RationalSplineSurface::bicubic_grid_on_knots(
         [simple.clone(), simple],
         |u, v, _| Ok([u.clone(), v.clone(), u * v]),

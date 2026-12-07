@@ -669,6 +669,22 @@ pub(crate) fn boolean(
             _ => !inside,
         }
     };
+    let staged = |stage: &str, mut refusal: Refusal| {
+        refusal.detail = format!("Boolean with a tolerant body, {stage}: {}", refusal.detail);
+        refusal
+    };
+    let admit = |definition, native_trims, dec: &mut Decider| {
+        Ball::with_series_reciprocals(|| {
+            source.rebuild_with_certified_edges(definition, native_trims, &bounds, dec)
+        })
+        .map_err(|refusal| {
+            if refusal.code == "numerical.edge-proof" {
+                refuse("boolean.tolerant-fit", refusal.detail)
+            } else {
+                staged("admission", refusal)
+            }
+        })
+    };
     let flipped = |region: &Region| kind == BooleanKind::Subtract && region.side == Side::Tool;
     let kept: Vec<&Region> = found.iter().filter(|region| keep(region)).collect();
     if kept.iter().all(|region| region.side == Side::Target)
@@ -679,7 +695,11 @@ pub(crate) fn boolean(
     {
         // The tool takes nothing away and adds nothing.
         return Ok(Built {
-            body: source.clone(),
+            body: admit(
+                source.definition().clone(),
+                source.native_trims().to_vec(),
+                dec,
+            )?,
             origins: source
                 .definition()
                 .faces
@@ -991,10 +1011,6 @@ pub(crate) fn boolean(
             format!("the kept faces are not a closed body: {faults:?}"),
         ));
     }
-    let staged = |stage: &str, mut refusal: Refusal| {
-        refusal.detail = format!("Boolean with a tolerant body, {stage}: {}", refusal.detail);
-        refusal
-    };
     let (mut definition, mut native_trims) = Ball::with_series_reciprocals(|| {
         crate::numerical_embedding::definition_from_exact_model_with(
             &model,
@@ -1027,16 +1043,7 @@ pub(crate) fn boolean(
         native.face = renamed(&face_keys, &native.face);
         native.edge = renamed(&edge_keys, &native.edge);
     }
-    let admitted = Ball::with_series_reciprocals(|| {
-        source.rebuild_with_certified_edges(definition, native_trims, &bounds, dec)
-    })
-    .map_err(|refusal| {
-        if refusal.code == "numerical.edge-proof" {
-            refuse("boolean.tolerant-fit", refusal.detail)
-        } else {
-            staged("admission", refusal)
-        }
-    })?;
+    let admitted = admit(definition, native_trims, dec)?;
     let origins = faces
         .into_iter()
         .map(|face| {

@@ -1,5 +1,6 @@
 //! Retained finite parameter curves and sampled surface composition.
 
+use super::edge_proof::{EdgeUseBounds, UseBounds};
 use super::*;
 use catallax_numbers::Real;
 use catallax_shapes::BSplineCurve;
@@ -31,6 +32,7 @@ pub struct NumericalNativeTrim {
 /// Continuous edge bounds tied to the body that supplied the face copies.
 pub struct BooleanEdgeBounds<'a> {
     source: &'a NumericalBody,
+    uses: EdgeUseBounds,
     bounds: BTreeMap<&'a str, Rational>,
 }
 
@@ -46,7 +48,7 @@ pub(super) struct EdgeCertificates {
     /// Edges to prove: new, changed, or certified with no bound to keep.
     pub check: BTreeSet<usize>,
     /// Unchanged edges and the proved bound each keeps.
-    pub keep: BTreeMap<usize, Rational>,
+    pub keep: EdgeUseBounds,
     /// Unchanged source edges that can stay exact under the result's floor.
     pub keep_exact: BTreeSet<usize>,
 }
@@ -456,32 +458,27 @@ pub fn boolean_operand_bounds<'a>(
     limit: &Rational,
     dec: &mut Decider,
 ) -> Result<BTreeMap<&'a str, Rational>, Refusal> {
-    boolean_operand_bounds_on(definition, native_trims, limit, &BTreeMap::new(), dec)
+    dec.charge_work(definition.edges.len() as u64)?;
+    let selected = (0..definition.edges.len()).collect();
+    let uses = edge_proof::certified_bounds(definition, native_trims, &selected, limit, dec)?;
+    Ok(by_edge_key(definition, &uses))
 }
 
-fn boolean_operand_bounds_on<'a>(
+fn by_edge_key<'a>(
     definition: &'a NumericalDefinition,
-    native_trims: &[NumericalNativeTrim],
-    limit: &Rational,
-    proved: &BTreeMap<String, Rational>,
-    dec: &mut Decider,
-) -> Result<BTreeMap<&'a str, Rational>, Refusal> {
-    let mut check = BTreeSet::new();
-    let mut bounds = BTreeMap::new();
-    for (index, edge) in definition.edges.iter().enumerate() {
-        dec.charge_work(1)?;
-        if let Some(bound) = proved.get(&edge.key) {
-            bounds.insert(edge.key.as_str(), bound.clone());
-        } else {
-            check.insert(index);
-        }
-    }
-    for (index, bound) in
-        super::edge_proof::certified_bounds(definition, native_trims, &check, limit, dec)?
-    {
-        bounds.insert(definition.edges[index].key.as_str(), bound);
-    }
-    Ok(bounds)
+    uses: &EdgeUseBounds,
+) -> BTreeMap<&'a str, Rational> {
+    uses.iter()
+        .map(|(&index, uses)| {
+            (
+                definition.edges[index].key.as_str(),
+                uses.values()
+                    .max()
+                    .expect("a proved edge has a use")
+                    .clone(),
+            )
+        })
+        .collect()
 }
 
 impl NumericalBody {
@@ -543,40 +540,64 @@ impl NumericalBody {
             definition,
             native_trims,
             self.options.clone(),
-            Some(proved.as_map()),
+            Some(proved),
             dec,
         )
     }
 
     /// Bounds the face copies of edges for a numerical Boolean's classification.
     pub fn boolean_edge_bounds(&self, dec: &mut Decider) -> Result<BooleanEdgeBounds<'_>, Refusal> {
-        let bounds = boolean_operand_bounds_on(
+        let mut uses = self.proved_uses();
+        let mut check = BTreeSet::new();
+        for index in 0..self.definition.edges.len() {
+            dec.charge_work(1)?;
+            if !uses.contains_key(&index) {
+                check.insert(index);
+            }
+        }
+        uses.extend(edge_proof::certified_bounds(
             &self.definition,
             &self.native_trims,
+            &check,
             &self.options.tolerance_mm,
-            &self.proved_edge_bounds,
             dec,
-        )?;
+        )?);
         Ok(BooleanEdgeBounds {
             source: self,
-            bounds,
+            bounds: by_edge_key(&self.definition, &uses),
+            uses,
         })
+    }
+
+    fn proved_uses(&self) -> EdgeUseBounds {
+        if self.proved_edge_bounds.is_empty() {
+            return EdgeUseBounds::new();
+        }
+        tolerance::proved_uses(&self.definition, &self.evidence)
     }
 
     pub(super) fn edge_certificates(
         &self,
         definition: &NumericalDefinition,
         native_trims: &[NumericalNativeTrim],
-        certify: Option<&BTreeMap<&str, Rational>>,
+        certify: Option<&BooleanEdgeBounds<'_>>,
         options: &NumericalOptions,
         dec: &mut Decider,
     ) -> Result<EdgeCertificates, Refusal> {
         let certify_changes = certify.is_some();
         let mut result = EdgeCertificates::default();
         let keys: BTreeSet<_> = certified_edge_keys(&self.evidence).collect();
-        if keys.is_empty() && !certify_changes {
-            return Ok(result);
-        }
+        let stored;
+        let previous = match certify {
+            Some(proof) => &proof.uses,
+            None => {
+                stored = self.proved_uses();
+                if keys.is_empty() && stored.is_empty() {
+                    return Ok(result);
+                }
+                &stored
+            }
+        };
         let uses = |definition: &NumericalDefinition, dec: &mut Decider| -> Result<_, Refusal> {
             let mut by_edge = vec![Vec::new(); definition.edges.len()];
             for (face, f) in definition.faces.iter().enumerate() {
@@ -597,7 +618,7 @@ impl NumericalBody {
                 .map(|b| ((b.face.as_str(), b.boundary, b.use_index), b))
                 .collect::<BTreeMap<_, _>>()
         });
-        let handles = certify_changes.then(|| self.model.edge_handles());
+        let handles = self.model.edge_handles();
         let before: BTreeMap<_, _> = self
             .definition
             .edges
@@ -607,50 +628,57 @@ impl NumericalBody {
             .collect();
         for (index, edge) in definition.edges.iter().enumerate() {
             let certified = keys.contains(edge.key.as_str());
-            if !certified && !certify_changes {
-                continue;
-            }
             let Some(&(old_index, old)) = before.get(edge.key.as_str()) else {
                 if certify_changes {
                     result.check.insert(index);
                 }
                 continue;
             };
+            let prior = previous.get(&old_index);
+            if !certified && !certify_changes && prior.is_none() {
+                continue;
+            }
             let old_uses = &old_uses[old_index];
             let new_uses = &new_uses[index];
-            let unchanged = old.curve.same_definition(&edge.curve)
-                && old.parameters == edge.parameters
-                && old_uses.len() == new_uses.len()
-                && new_uses.iter().all(|&(face, boundary, slot)| {
-                    let f = &definition.faces[face];
-                    let trim = &f.loops[boundary][slot];
-                    old_uses.iter().any(|&(of, ob, os)| {
-                        let before = &self.definition.faces[of];
-                        let previous = &before.loops[ob][os];
+            let reusable = prior.filter(|uses| {
+                old.curve.same_definition(&edge.curve)
+                    && old.parameters == edge.parameters
+                    && old_uses.len() == new_uses.len()
+                    && uses.values().all(|bound| bound <= &options.tolerance_mm)
+            });
+            let reused = reusable.and_then(|uses| {
+                new_uses
+                    .iter()
+                    .map(|&address @ (face, boundary, slot)| {
+                        let f = &definition.faces[face];
+                        let trim = &f.loops[boundary][slot];
                         let uv = new_native.get(&(f.key.as_str(), boundary, slot)).copied();
-                        let old_uv = old_native.get(&(before.key.as_str(), ob, os)).copied();
-                        let mut ends = previous.uv.clone();
-                        if trim.sense != previous.sense {
-                            ends.reverse();
-                        }
-                        before.surface.same_definition(&f.surface)
-                            && same_face_copy(old_uv, uv)
-                            && (uv.is_some() || ends == trim.uv)
+                        old_uses.iter().find_map(|&old_address @ (of, ob, os)| {
+                            let before = &self.definition.faces[of];
+                            let previous = &before.loops[ob][os];
+                            let old_uv = old_native.get(&(before.key.as_str(), ob, os)).copied();
+                            let mut ends = previous.uv.clone();
+                            if trim.sense != previous.sense {
+                                ends.reverse();
+                            }
+                            if before.surface.same_definition(&f.surface)
+                                && same_face_copy(old_uv, uv)
+                                && (uv.is_some() || ends == trim.uv)
+                            {
+                                uses.get(&old_address).map(|bound| (address, bound.clone()))
+                            } else {
+                                None
+                            }
+                        })
                     })
-                });
-            if unchanged && let (Some(proved), Some(handles)) = (certify, &handles) {
-                result.keep.insert(index, proved[old.key.as_str()].clone());
+                    .collect::<Option<UseBounds>>()
+            });
+            if let Some(reused) = reused {
+                result.keep.insert(index, reused);
                 if self.model.edge(handles[old_index]).tolerance.is_none() {
                     result.keep_exact.insert(index);
                 }
-                continue;
-            }
-            if unchanged
-                && let Some(bound) = self.proved_edge_bounds.get(&old.key)
-                && bound <= &options.tolerance_mm
-            {
-                result.keep.insert(index, bound.clone());
-            } else {
+            } else if certify_changes || certified {
                 result.check.insert(index);
             }
         }
@@ -662,7 +690,7 @@ impl NumericalBody {
         mut definition: NumericalDefinition,
         mut native_trims: Vec<NumericalNativeTrim>,
         options: NumericalOptions,
-        certify: Option<&BTreeMap<&str, Rational>>,
+        certify: Option<&BooleanEdgeBounds<'_>>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         self.keep_unchanged_copy_tags(&mut definition, &mut native_trims);

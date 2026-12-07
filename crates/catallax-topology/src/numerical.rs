@@ -1477,7 +1477,7 @@ fn build_inner_kind_on(
     repairs: Vec<NumericalRepair>,
     accounts: Option<&mut edge_gap::Accounts>,
     recorded: Option<&Rational>,
-    continuation: Option<(&NumericalBody, Option<&BTreeMap<&str, Rational>>)>,
+    continuation: Option<(&NumericalBody, Option<&BooleanEdgeBounds<'_>>)>,
     dec: &mut Decider,
 ) -> Result<NumericalBody, Refusal> {
     let mut own_accounts;
@@ -1661,29 +1661,26 @@ fn build_inner_kind_on(
         }
     }
     let certified = continuation.is_some_and(|(_, proof)| proof.is_some());
-    let prove_edges = |dec: &mut Decider| {
-        let certificates = match continuation {
-            Some((previous, certify)) => {
-                previous.edge_certificates(&definition, &native_trims, certify, &options, dec)?
-            }
-            None => native::EdgeCertificates::default(),
-        };
-        let mut bounds = edge_proof::certified_bounds(
-            &definition,
-            &native_trims,
-            &certificates.check,
-            &options.tolerance_mm,
-            dec,
-        )?;
-        bounds.extend(certificates.keep);
-        Ok::<_, Refusal>((bounds, certificates.keep_exact))
+    let mut certificates = match continuation {
+        Some((previous, certify)) => {
+            previous.edge_certificates(&definition, &native_trims, certify, &options, dec)?
+        }
+        None => native::EdgeCertificates::default(),
     };
-    let proved = certified.then(|| prove_edges(dec)).transpose()?;
-    let certified_frame = certified
+    certificates.keep.extend(edge_proof::certified_bounds(
+        &definition,
+        &native_trims,
+        &certificates.check,
+        &options.tolerance_mm,
+        dec,
+    )?);
+    let bounds = certificates.keep;
+    let certified_frame = (certified || !certificates.keep_exact.is_empty())
         .then(|| tolerance::BodyFrame::of(&definition, dec))
         .transpose()?;
     let certified_floor = certified_frame.as_ref().map(tolerance::BodyFrame::floor_mm);
-    if let Some(floor) = &certified_floor
+    if certified
+        && let Some(floor) = &certified_floor
         && floor > &options.tolerance_mm
     {
         return Err(Refusal::new(
@@ -1879,7 +1876,36 @@ fn build_inner_kind_on(
             let tag = native
                 .tag(face_index, boundary_index, use_index)
                 .unwrap_or(&trim.tag);
-            if let Some((bounds, _)) = &proved {
+            let bound = bounds
+                .get(&trim.edge)
+                .and_then(|uses| uses.get(&(face_index, boundary_index, use_index)));
+            let measured =
+                if bound.is_none() || (!certified && certificates.check.contains(&trim.edge)) {
+                    Some(edge_gap::stored_sample(
+                        face,
+                        trim,
+                        edge,
+                        curve,
+                        tag,
+                        &options.tolerance_mm,
+                        accounts.draw(at)?,
+                        dec,
+                    )?)
+                } else {
+                    None
+                };
+            if let Some(bound) = bound {
+                if let Some((_, sample)) = &measured
+                    && sample.distance_upper_mm > options.tolerance_mm
+                {
+                    return Err(Refusal::new(
+                        "numbers.numerical-tolerance-exceeded",
+                        format!(
+                            "edge use on {scope}: tolerance {} mm exceeds {} mm",
+                            sample.distance_upper_mm, options.tolerance_mm
+                        ),
+                    ));
+                }
                 let derived = matches!(tag, CopyTag::Derived { .. })
                     && (curve.is_some() || !analytic::projected_edge(face, edge));
                 checks.push(NumericalCheck::Samples {
@@ -1892,7 +1918,7 @@ fn build_inner_kind_on(
                     scope,
                     samples: vec![NumericalSample {
                         parameters: edge_gap::traversal(trim, edge).map(Clone::clone).to_vec(),
-                        distance_upper_mm: bounds[&trim.edge].clone(),
+                        distance_upper_mm: bound.clone(),
                     }],
                 });
                 continue;
@@ -1901,16 +1927,7 @@ fn build_inner_kind_on(
             // are furthest apart and the tolerance stored for that gap. A
             // derived use says the bound its rule states, under its own name,
             // so that a bound is never read as a measurement.
-            let (derived, sample) = edge_gap::stored_sample(
-                face,
-                trim,
-                edge,
-                curve,
-                tag,
-                &options.tolerance_mm,
-                accounts.draw(at)?,
-                dec,
-            )?;
+            let (derived, sample) = measured.expect("an unproved use was measured");
             checks.push(NumericalCheck::Samples {
                 name: match (numerical_pair, derived) {
                     (false, false) => "trim.edge-surface-distance",
@@ -1933,12 +1950,17 @@ fn build_inner_kind_on(
     } else {
         options.tolerance_mm.clone()
     };
-    let (bounds, keep_exact) = match proved {
-        Some(proved) => proved,
-        None => prove_edges(dec)?,
-    };
-    checks.extend(bounds.iter().filter_map(|(&index, bound)| {
-        if keep_exact.contains(&index)
+    let proved_edge_bounds: BTreeMap<_, _> = bounds
+        .into_iter()
+        .map(|(index, uses)| {
+            (
+                index,
+                uses.into_values().max().expect("a proved edge has a use"),
+            )
+        })
+        .collect();
+    checks.extend(proved_edge_bounds.iter().filter_map(|(&index, bound)| {
+        if certificates.keep_exact.contains(&index)
             && certified_floor.as_ref().is_some_and(|floor| bound <= floor)
         {
             return None;
@@ -1959,7 +1981,6 @@ fn build_inner_kind_on(
         &evidence,
         &options,
         recorded,
-        &bounds,
         &frame,
         dec,
     )?;
@@ -1975,7 +1996,7 @@ fn build_inner_kind_on(
         return Err(Refusal::new(fault.code, fault.detail));
     }
     dec.check_deadline()?;
-    let proved_edge_bounds = bounds
+    let proved_edge_bounds = proved_edge_bounds
         .into_iter()
         .map(|(i, bound)| (definition.edges[i].key.clone(), bound))
         .collect();
@@ -2215,14 +2236,12 @@ impl ModelGeometry {
 /// With `recorded`, every vertex and edge holds the tolerance its file
 /// recorded, and rule T5 is not run again: it compares distances, and
 /// reopening measures none.
-#[allow(clippy::too_many_arguments)]
 fn tolerance_report(
     definition: &NumericalDefinition,
     native: &native::Index<'_>,
     evidence: &NumericalEvidence,
     options: &NumericalOptions,
     recorded: Option<&Rational>,
-    bounds: &std::collections::BTreeMap<usize, Rational>,
     frame: &tolerance::BodyFrame,
     dec: &mut Decider,
 ) -> Result<ToleranceReport, Refusal> {
@@ -2235,7 +2254,6 @@ fn tolerance_report(
         evidence,
         &floor_mm,
         options.vertex_tolerance_mm.as_ref(),
-        bounds,
     )?;
     let mut warnings = Vec::new();
     if frame.extent_mm > tolerance::body_size_warning_mm() {

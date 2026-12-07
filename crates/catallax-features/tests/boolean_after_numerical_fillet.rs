@@ -489,16 +489,63 @@ fn what_the_construction_does_not_cut_refuses_by_name() {
         (step.as_str(), separate.code),
         ("separate", "boolean.tolerant-shells")
     );
-    // A tool that misses the part leaves it as it is.
+}
+
+#[test]
+fn successful_no_ops_publish_the_proved_bounds() {
+    for (name, kind, corner) in [
+        ("far-subtraction", "subtract", ["100", "0", "0"]),
+        ("contained-union", "union", ["-25", "-55", "15"]),
+    ] {
+        let (outcome, _) = build(&rounded_pocket(vec![
+            block("tool", corner, ["2", "2", "2"]),
+            boolean(name, kind, "tool"),
+        ]));
+        let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
+            panic!("a body with tolerant entities stays one");
+        };
+        assert_eq!(result.body().counts(), rounded().0.body().counts());
+        assert_eq!(result.face_origins(), rounded().0.face_origins());
+        let floor = &result.body().tolerances().floor_mm;
+        for (key, bound) in rounded_bounds() {
+            if bound > floor {
+                assert_eq!(
+                    result
+                        .body()
+                        .stored_tolerance(EntityKind::Edge, key)
+                        .unwrap()
+                        .mm(),
+                    bound,
+                );
+                assert!(has_edge_certificate(result.body(), key));
+            }
+        }
+        assert!(rounded_bounds().values().any(|bound| bound > floor));
+        step(name, result.body());
+    }
+}
+
+#[test]
+fn a_long_narrow_cylinder_cuts_the_side() {
+    let tool = json!({
+        "id": "tool", "op": "cylinder", "radius": "0.0005", "height": "60",
+        "pose": {"rotation": ["1", "1", "0", "0"], "translation": ["-40", "-10", "15"]}
+    });
     let (outcome, _) = build(&rounded_pocket(vec![
-        block("far-tool", ["100", "0", "0"], ["2", "2", "2"]),
-        boolean("missed", "subtract", "far-tool"),
+        tool,
+        boolean("channel", "subtract", "tool"),
     ]));
-    let EvaluationOutcome::Numerical(missed) = outcome.unwrap() else {
-        panic!("a body with tolerant entities stays one");
+    let EvaluationOutcome::Numerical(channel) = outcome.unwrap() else {
+        panic!("the channel cut stays numerical");
     };
-    assert_eq!(missed.body().counts(), rounded().0.body().counts());
-    assert_eq!(missed.face_origins(), rounded().0.face_origins());
+    assert!(
+        channel
+            .face_origins()
+            .keys()
+            .any(|key| key.starts_with("channel/"))
+    );
+    assert!(channel.body().topology_faults().is_empty());
+    step("long-narrow-cylinder", channel.body());
 }
 
 #[test]
@@ -730,6 +777,11 @@ fn disjoint_coaxial_cylinders_stay_clear() {
         panic!("the boss stays numerical")
     };
     step("disjoint-coaxial-cylinders-stay-clear", boss.body());
+    assert_eq!(boss.face_origins(), alone.face_origins());
+    assert_eq!(
+        boss.body().tolerances().entities,
+        alone.body().tolerances().entities
+    );
     // What the miss adds to the boss: reading the two bodies, and no search
     // of the clear gap between them.
     assert!(

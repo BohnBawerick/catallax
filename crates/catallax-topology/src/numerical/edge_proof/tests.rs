@@ -203,6 +203,30 @@ fn certified_boolean_admits_a_gap_just_under_the_cap() {
     let stored = next.stored_tolerance(EntityKind::Edge, &key).unwrap().mm();
     let midpoint_gap = Rational::parse("0.0057").unwrap();
     assert!(stored >= &midpoint_gap && stored <= &options.tolerance_mm);
+
+    let edge = next
+        .definition()
+        .edges
+        .iter()
+        .find(|edge| edge.key == key)
+        .unwrap();
+    let (index, vertex) = next
+        .definition()
+        .vertices
+        .iter()
+        .enumerate()
+        .find(|(index, _)| !edge.vertices.contains(index))
+        .unwrap();
+    let mut moved = next.definition().vertices[index].position.clone();
+    moved[0] = &moved[0] + &Rational::from_ratio(1, 100_000_000).unwrap();
+    let repaired = next.repair_vertex(&vertex.key, moved, &mut dec).unwrap();
+    assert_eq!(
+        repaired
+            .stored_tolerance(EntityKind::Edge, &key)
+            .unwrap()
+            .mm(),
+        stored
+    );
 }
 
 #[test]
@@ -248,6 +272,15 @@ fn published_bound_covers_the_bow_on_the_second_face() {
     let bound = checked.boolean_edge_bounds(&mut dec).unwrap();
     assert!(bound.as_map()[key.as_str()] >= interior_gap);
     assert!(stored.mm() >= &interior_gap);
+    let use_bounds = super::super::tolerance::proved_uses(checked.definition(), checked.evidence());
+    for (&(face, _, _), upper) in &use_bounds[&index] {
+        if face == 4 {
+            assert!(upper >= &interior_gap);
+        } else {
+            assert!(upper < &Rational::from_ratio(1, 1_000).unwrap());
+        }
+    }
+    assert_eq!(use_bounds[&index].len(), 2);
     assert!(certified_edge_keys(checked.evidence()).any(|scope| scope == key));
 
     let vertex = (0..definition.vertices.len())
@@ -299,7 +332,8 @@ fn published_bound_covers_the_bow_on_the_second_face() {
         &mut dec,
     )
     .unwrap();
-    assert!(proof[&index] >= interior_gap && proof[&index] <= tight_cap);
+    let upper = proof[&index].values().max().unwrap();
+    assert!(upper >= &interior_gap && upper <= &tight_cap);
     assert!(dec.stats().work > before);
 
     let (limited, work) = with_operation_budget(1, || {
@@ -313,4 +347,26 @@ fn published_bound_covers_the_bow_on_the_second_face() {
     });
     assert_eq!(limited.unwrap_err().code, "numbers.operation-budget");
     assert!(work.exhausted);
+}
+
+#[test]
+fn public_circle_proof_keeps_its_interval_work_limit() {
+    let definition = super::super::test_fixture::quarter();
+    let (copy, key) = super::super::test_fixture::bowed_copy(&definition, "0.006");
+    let mut dec = Decider::default();
+    let body =
+        super::super::build_with_native_trims(definition, vec![copy], Default::default(), &mut dec)
+            .unwrap();
+    let limit = Tolerance::new(Rational::from_ratio(1, 100).unwrap()).unwrap();
+    let public = prove_numerical_edges(&body, &limit, 1_000, &AtomicBool::new(false));
+    let edge = public
+        .edges
+        .iter()
+        .find(|edge| edge.edge == EdgeProofKey::Numerical(key.clone()))
+        .unwrap();
+    assert_eq!(
+        edge.outcome,
+        EdgeProofOutcome::CouldNotProve(EdgeProofFailure::WorkCap)
+    );
+    assert!(body.boolean_edge_bounds(&mut dec).unwrap().as_map()[key.as_str()] <= *limit.mm());
 }

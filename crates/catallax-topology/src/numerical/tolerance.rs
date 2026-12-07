@@ -622,8 +622,8 @@ pub const RECORDED_USE: &str = "trim.edge-surface-recorded-tolerance";
 /// is the tolerance the file recorded.
 pub const RECORDED_VERTEX: &str = "edge.vertex-recorded-tolerance";
 
-pub(super) const PROVED_USE: &str = "trim.edge-surface-whole-range-bound";
-pub(super) const PROVED_DERIVED_USE: &str = "trim.edge-surface-whole-range-derived-bound";
+pub(super) const PROVED_USE: &str = "trim.edge-surface-use-whole-range-bound";
+pub(super) const PROVED_DERIVED_USE: &str = "trim.edge-surface-use-whole-range-derived-bound";
 
 fn is_edge_surface_record(name: &str) -> bool {
     matches!(
@@ -633,6 +633,8 @@ fn is_edge_surface_record(name: &str) -> bool {
             | "trim.edge-surface-derived-bound"
             | "trim.numerical-pair-edge-surface-derived-bound"
             | RECORDED_USE
+            | "trim.edge-surface-whole-range-bound"
+            | "trim.edge-surface-whole-range-derived-bound"
             | PROVED_USE
             | PROVED_DERIVED_USE
     )
@@ -656,22 +658,63 @@ fn vertex_allowance(name: &str, distance_upper_mm: &Rational) -> Rational {
     }
 }
 
+pub(super) fn proved_uses(
+    definition: &NumericalDefinition,
+    evidence: &NumericalEvidence,
+) -> super::edge_proof::EdgeUseBounds {
+    let addresses = definition.faces.iter().enumerate().flat_map(|(face, f)| {
+        f.loops.iter().enumerate().flat_map(move |(boundary, row)| {
+            row.iter()
+                .enumerate()
+                .map(move |(slot, trim)| (trim.edge, (face, boundary, slot)))
+        })
+    });
+    let mut bounds = super::edge_proof::EdgeUseBounds::new();
+    let mut incomplete = std::collections::BTreeSet::new();
+    let mut records = edge_use_records(evidence);
+    for (edge, address) in addresses {
+        let Some((name, samples)) = records.next() else {
+            return super::edge_proof::EdgeUseBounds::new();
+        };
+        if matches!(name, PROVED_USE | PROVED_DERIVED_USE) {
+            bounds
+                .entry(edge)
+                .or_default()
+                .insert(address, samples[0].distance_upper_mm.clone());
+        } else {
+            incomplete.insert(edge);
+        }
+    }
+    if records.next().is_some() {
+        return super::edge_proof::EdgeUseBounds::new();
+    }
+    bounds.retain(|edge, _| !incomplete.contains(edge));
+    bounds
+}
+
+fn edge_use_records(
+    evidence: &NumericalEvidence,
+) -> impl Iterator<Item = (&str, &[catallax_numbers::NumericalSample])> {
+    evidence.checks().iter().filter_map(|check| match check {
+        NumericalCheck::Samples { name, samples, .. } if is_edge_surface_record(name) => {
+            Some((name.as_str(), samples.as_slice()))
+        }
+        _ => None,
+    })
+}
+
 /// The stored record of every edge use, in definition order (face, loop,
 /// use), and whether it is a derived copy's bound.
 pub(super) fn use_records(evidence: &NumericalEvidence) -> Vec<(Rational, bool)> {
-    let mut out = Vec::new();
-    for check in evidence.checks() {
-        if let NumericalCheck::Samples { name, samples, .. } = check
-            && is_edge_surface_record(name)
-        {
+    edge_use_records(evidence)
+        .map(|(name, samples)| {
             let stored = samples
                 .iter()
                 .map(|sample| sample.distance_upper_mm.clone())
                 .fold(Rational::zero(), Rational::max);
-            out.push((stored, name.ends_with("derived-bound")));
-        }
-    }
-    out
+            (stored, name.ends_with("derived-bound"))
+        })
+        .collect()
 }
 
 /// Every vertex and edge tolerance of an admitted body, read from its
@@ -690,7 +733,6 @@ pub(super) fn entity_tolerances(
     evidence: &NumericalEvidence,
     floor: &Rational,
     vertex_cap: Option<&Rational>,
-    bounds: &std::collections::BTreeMap<usize, Rational>,
 ) -> Result<Vec<EntityTolerance>, Refusal> {
     let mut edges = vec![floor.clone(); definition.edges.len()];
     let mut vertices = vec![floor.clone(); definition.vertices.len()];
@@ -726,9 +768,6 @@ pub(super) fn entity_tolerances(
         for sample in samples.iter() {
             edges[*edge] = edges[*edge].clone().max(sample.distance_upper_mm.clone());
         }
-    }
-    for (&index, bound) in bounds {
-        edges[index] = floor.max(bound).clone();
     }
     for (index, edge) in definition.edges.iter().enumerate() {
         let (name, samples) = vertex_records[index];

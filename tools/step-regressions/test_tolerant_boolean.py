@@ -89,6 +89,10 @@ PARALLEL = cylinder(2, 1, (-12, -63, 62))
 PARALLEL_POINTS = (((-11.5, -63.5, 62.5), False), ((-9.0, -65.0, 62.5), True))
 CASES = [
     case('cut', 'subtract', SLOT),
+    case('far-subtraction', 'subtract', block((100, 0, 0), (2, 2, 2))),
+    case('contained-union', 'union', block((-25, -55, 15), (2, 2, 2))),
+    case('long-narrow-cylinder', 'subtract', cylinder(0.0005, 60, (-40, -10, 15), (0, -1, 0)),
+         points=(((-39.99975, -40, 15), False), ((-39.99975, -40, 15.001), True))),
     case('boss', 'union', block((-8, -45, 55), (12, 5, 8))),
     case('standing-boss', 'union', block((-12, -70, 60), (6, 10, 6))),
     case('flush-cut', 'subtract', block((-12, -70, 54), (6, 10, 6))),

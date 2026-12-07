@@ -964,6 +964,21 @@ struct Walk {
     arrived: usize,
 }
 
+fn straight_carriers(first: &Implicit, second: &Implicit) -> bool {
+    let angular_error = 32.0 * f64::EPSILON;
+    match (first, second) {
+        (Implicit::Plane { .. }, Implicit::Plane { .. }) => true,
+        (Implicit::Plane { normal, .. }, Implicit::Cylinder { axis, .. })
+        | (Implicit::Cylinder { axis, .. }, Implicit::Plane { normal, .. }) => {
+            dot(*normal, *axis).abs() <= angular_error
+        }
+        (Implicit::Cylinder { axis: a, .. }, Implicit::Cylinder { axis: b, .. }) => {
+            norm(cross(*a, *b)) <= angular_error
+        }
+        _ => false,
+    }
+}
+
 /// Walks the shared curve of two surfaces from `start` until it comes to
 /// another unused end that it enters against that end's own direction.
 fn walk(
@@ -983,6 +998,38 @@ fn walk(
         along(first, second, p).ok_or_else(|| lost("two faces touch along their shared curve"))?;
     if dot(heading, ends[start].inward) < 0.0 {
         heading = mul(heading, -1.0);
+    }
+    if !closed && straight_carriers(first, second) {
+        let mut arrival = None;
+        for (index, end) in ends.iter().enumerate() {
+            dec.charge_work(1)?;
+            if end.used || index == start {
+                continue;
+            }
+            let Some(foot) = onto(first, second, end.point) else {
+                continue;
+            };
+            let delta = sub(foot, p);
+            let ahead = dot(delta, heading);
+            if ahead > 0.0
+                && norm(cross(delta, heading)) <= CHART_JOIN
+                && distance(foot, end.point) <= settings.reach
+                && arrival.is_none_or(|(closest, _, _)| ahead < closest)
+            {
+                arrival = Some((ahead, index, foot));
+            }
+        }
+        if let Some((_, index, foot)) = arrival {
+            if dot(heading, ends[index].inward) >= 0.0 {
+                return Err(lost(
+                    "a shared curve arrives at a crossing from the side it should leave it on",
+                ));
+            }
+            return Ok(Walk {
+                points: vec![p, foot],
+                arrived: index,
+            });
+        }
     }
     // A step turns the curve by a tenth of a radian at most, so it starts
     // at a sixteenth of the tighter surface's radius.

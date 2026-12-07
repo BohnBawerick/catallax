@@ -3,7 +3,7 @@
 use crate::build::compare;
 use crate::patch::{LinearPatch, dot, norm, sub};
 use crate::pose::Pose;
-use catallax_numbers::{Decider, Rational, Real, Refusal};
+use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal};
 use catallax_shapes::{Point3, Vector3};
 
 /// One parametrised stretch of a curve, in the case's own frame.
@@ -54,7 +54,16 @@ pub fn case_coordinates(
                     "clipped point could not be enclosed at sampling precision",
                 ));
             }
-            ball.mid()
+            // An enclosure of exact zero can have a nonzero midpoint.
+            let midpoint = ball.mid();
+            if !midpoint.is_zero()
+                && ball.contains_zero()
+                && matches!(dec.sign(value), Outcome::ProvenCoincident(_))
+            {
+                Rational::zero()
+            } else {
+                midpoint
+            }
         };
     }
     Ok(out)

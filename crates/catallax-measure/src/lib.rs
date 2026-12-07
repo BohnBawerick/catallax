@@ -422,14 +422,13 @@ pub fn inertia(
         junction.refuse_second_moments()?;
         accuracy.validate();
         let mut traces = engine::TraceCache::grouped();
-        let (volume, center, ring) =
-            junction.volume_and_center(model, accuracy, &mut traces, dec)?;
+        let (volume, ring) = junction.volume_for_inertia(model, accuracy, &mut traces, dec)?;
         return inertia_from_centroid(
             model,
             body,
             accuracy,
             &volume,
-            Some(&center),
+            None,
             Some((&junction, &ring)),
             &mut traces,
             dec,
@@ -460,9 +459,6 @@ fn inertia_from_centroid(
     traces: &mut engine::TraceCache,
     dec: &mut Decider,
 ) -> Answered<Option<InertiaTensor>> {
-    let Some(center) = center else {
-        return Ok(Answer::exact(None));
-    };
     let raw_accuracy = Accuracy {
         relative: &accuracy.relative / &Rational::from_i64(4),
         absolute: &accuracy.absolute / &Rational::from_i64(4),
@@ -471,10 +467,15 @@ fn inertia_from_centroid(
     // it, which no tighter request narrows, and the engine cannot chart its
     // fitted faces, so it keeps the centre it has.
     if let Some((junction, ring)) = junction {
-        return centroidal(accuracy, volume, center, |anchor| {
-            junction.second_moments(model, &raw_accuracy, volume, ring, anchor, traces, dec)
+        let (frame, center) = ring.inertia_center(volume)?;
+        return centroidal(accuracy, volume, &center, |offset| {
+            let anchor = frame.plus(&offset.minus(&catallax_shapes::RPoint3::origin()));
+            junction.second_moments(model, &raw_accuracy, volume, ring, &anchor, traces, dec)
         });
     }
+    let Some(center) = center else {
+        return Ok(Answer::exact(None));
+    };
     let faces = solid_faces(model, body)?;
     // A centroid accurate enough for position need not be accurate enough for
     // inertia: its error is squared and multiplied by volume. Tighten only when

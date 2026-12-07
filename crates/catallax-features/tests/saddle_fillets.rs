@@ -1017,6 +1017,42 @@ fn a_boss_measures_as_its_base_and_sections() {
 }
 
 #[test]
+fn translating_a_saddle_boss_preserves_inertia_resolution() {
+    use catallax_shapes::{Isometry, RVector3};
+
+    let mut built = build(&boss("1"));
+    let motion = Isometry::translation(RVector3::new(q("1000000"), q("-1000000"), q("1000000")));
+    let moved =
+        catallax_topology::transformed_body(&mut built.model, built.result, &motion, Clone::clone);
+    let accuracy = Accuracy {
+        relative: q("1/1000000000"),
+        absolute: q("1/1000"),
+    };
+    let measure = |body, grouped| {
+        if grouped {
+            mass_properties(&built.model, body, &accuracy, &mut decider())
+                .unwrap()
+                .value
+                .inertia
+                .unwrap()
+        } else {
+            catallax_measure::inertia(&built.model, body, &accuracy, &mut decider())
+                .unwrap()
+                .value
+                .unwrap()
+        }
+    };
+    for grouped in [false, true] {
+        let original = measure(built.result, grouped);
+        let moved = measure(moved, grouped);
+        for (before, after) in original.iter().flatten().zip(moved.iter().flatten()) {
+            assert!(after.lo <= before.hi && before.lo <= after.hi);
+            assert!(after.width() <= before.width() * q("2") + accuracy.absolute.clone());
+        }
+    }
+}
+
+#[test]
 fn a_bore_measures_as_its_base_and_sections() {
     measured(&bore("1"), &square(1.0), -1.0);
 }

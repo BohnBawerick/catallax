@@ -384,6 +384,43 @@ fn second_densities(k: &Constants, s: &Jet, dec: &Decider) -> Result<[Jet; 4], R
     Ok([axial, mixed, toward, sideways])
 }
 
+fn integrate_panels<const N: usize>(
+    k: &Constants,
+    panels: i64,
+    bits: u32,
+    twelfth: &Ball,
+    dec: &Decider,
+    densities: impl Fn(&Jet) -> Result<([Jet; N], Option<Rational>), Refusal>,
+) -> Result<([Ball; N], Rational), Refusal> {
+    let h = q(1) / q(panels);
+    let hb = b(&h, bits);
+    let curvature = &(&hb * &(&hb * &hb)) * twelfth;
+    let half = &h * &Rational::from_ratio(1, 2).unwrap();
+    let tail = &(&(&half * &half) * &(&half * &half)) * &Rational::from_ratio(1, 2).unwrap();
+    let mut sums: [Ball; N] = std::array::from_fn(|_| b(&Rational::zero(), bits));
+    let mut turning = Rational::zero();
+    for panel in 0..panels {
+        dec.check_deadline()?;
+        let lo = &h * &q(panel);
+        let hi = &lo + &h;
+        let middle = (&lo + &hi) * Rational::from_ratio(1, 2).unwrap();
+        let point = Jet::linear(b(&middle, bits), k.one.clone());
+        let whole = Jet::linear(b(&lo, bits).hull(&b(&hi, bits)), k.one.clone());
+        let (at, _) = densities(&point)?;
+        let (over, density) = densities(&whole)?;
+        if let Some(density) = density {
+            turning = turning + (&h * &density).mul_pow2(1);
+        }
+        for (sum, (mid, full)) in sums.iter_mut().zip(at.iter().zip(&over)) {
+            let extent = &full.0[3].rad() * &tail;
+            let rest = b(&(-&extent), bits).hull(&b(&extent, bits));
+            let panel = &(&(&hb * &mid.0[0]) + &(&curvature * &mid.0[2])) + &rest;
+            *sum = &*sum + &(&k.two * &panel);
+        }
+    }
+    Ok((sums, turning))
+}
+
 impl RollingEnvelope {
     /// The definition's sector moments, shared by every rigid copy of this fit.
     pub fn contact_moments(
@@ -506,31 +543,10 @@ impl RollingEnvelopeDefinition {
         let mut panels = 64i64;
         loop {
             dec.check_deadline()?;
-            let h = q(1) / q(panels);
-            let hb = b(&h, bits);
-            let curvature = &(&hb * &(&hb * &hb)) * &twelfth;
-            let half = &h * &Rational::from_ratio(1, 2).unwrap();
-            let tail =
-                &(&(&half * &half) * &(&half * &half)) * &Rational::from_ratio(1, 2).unwrap();
-            let mut sums: [Ball; N] = std::array::from_fn(|_| b(&Rational::zero(), bits));
-            let mut turning = Rational::zero();
-            for panel in 0..panels {
-                dec.check_deadline()?;
-                let lo = &h * &q(panel);
-                let hi = &lo + &h;
-                let middle = (&lo + &hi) * Rational::from_ratio(1, 2).unwrap();
-                let point = Jet::linear(b(&middle, bits), k.one.clone());
-                let whole = Jet::linear(b(&lo, bits).hull(&b(&hi, bits)), k.one.clone());
-                let (at, _) = densities::<N>(&k, body.as_ref(), &point, dec)?;
-                let (over, density) = densities::<N>(&k, body.as_ref(), &whole, dec)?;
-                turning = turning + (&h * &density).mul_pow2(1);
-                for (sum, (mid, full)) in sums.iter_mut().zip(at.iter().zip(&over)) {
-                    let extent = &full.0[3].rad() * &tail;
-                    let rest = b(&(-&extent), bits).hull(&b(&extent, bits));
-                    let panel = &(&(&hb * &mid.0[0]) + &(&curvature * &mid.0[2])) + &rest;
-                    *sum = &*sum + &(&k.two * &panel);
-                }
-            }
+            let (sums, turning) = integrate_panels(&k, panels, bits, &twelfth, dec, |s| {
+                let (values, turning) = densities::<N>(&k, body.as_ref(), s, dec)?;
+                Ok((values, Some(turning)))
+            })?;
             // Each halving of a panel gains a factor of sixteen.
             let mut ratio = sums
                 .iter()
@@ -676,29 +692,9 @@ impl RollingEnvelopeDefinition {
             dec.check_deadline()?;
             let k = Constants::new(self, bits, dec)?;
             let twelfth = b(&Rational::from_ratio(1, 12).unwrap(), bits);
-            let h = q(1) / q(panels);
-            let hb = b(&h, bits);
-            let curvature = &(&hb * &(&hb * &hb)) * &twelfth;
-            let half = &h * &Rational::from_ratio(1, 2).unwrap();
-            let tail =
-                &(&(&half * &half) * &(&half * &half)) * &Rational::from_ratio(1, 2).unwrap();
-            let mut sums: [Ball; 4] = std::array::from_fn(|_| b(&Rational::zero(), bits));
-            for panel in 0..panels {
-                dec.check_deadline()?;
-                let lo = &h * &q(panel);
-                let hi = &lo + &h;
-                let middle = (&lo + &hi) * Rational::from_ratio(1, 2).unwrap();
-                let point = Jet::linear(b(&middle, bits), k.one.clone());
-                let whole = Jet::linear(b(&lo, bits).hull(&b(&hi, bits)), k.one.clone());
-                let at = second_densities(&k, &point, dec)?;
-                let over = second_densities(&k, &whole, dec)?;
-                for (sum, (mid, full)) in sums.iter_mut().zip(at.iter().zip(&over)) {
-                    let extent = &full.0[3].rad() * &tail;
-                    let rest = b(&(-&extent), bits).hull(&b(&extent, bits));
-                    let panel = &(&(&hb * &mid.0[0]) + &(&curvature * &mid.0[2])) + &rest;
-                    *sum = &*sum + &(&k.two * &panel);
-                }
-            }
+            let (sums, _) = integrate_panels(&k, panels, bits, &twelfth, dec, |s| {
+                Ok((second_densities(&k, s, dec)?, None))
+            })?;
             Ok(sums)
         };
         let reached = |sum: &Ball| sum.rad().mul_pow2(1) <= *width;

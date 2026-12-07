@@ -66,6 +66,7 @@ const MAX_DEPTH: u32 = 6;
 pub(crate) struct Change {
     pub(crate) pocket: Ball,
     pub(crate) moment: Option<[Ball; 3]>,
+    pub(crate) anchored_moment: Option<[Ball; 3]>,
     local_moment: Option<[Ball; 3]>,
     pub(crate) area: Ball,
     /// The band's area, its integrated curvature bound, and its rails' length.
@@ -472,6 +473,7 @@ pub(crate) fn change(
     target: &Rational,
     moments: bool,
     area: bool,
+    anchor: Option<&RPoint3>,
     dec: &mut Decider,
 ) -> Result<Change, Refusal> {
     let law = saddle.definition().law();
@@ -552,17 +554,26 @@ pub(crate) fn change(
         dec.enclose_at(&law.foot.y, BITS)?,
         dec.enclose_at(&law.foot.z, BITS)?,
     ];
+    let offset = anchor
+        .map(|anchor| vector(&law.foot.minus(&anchor.to_real())))
+        .transpose()?;
+    let mut anchored_moment = None;
     let moment = moment.first_chunk::<3>().map(|[along, round, up]| {
-        std::array::from_fn(|i| {
+        let local: [Ball; 3] = std::array::from_fn(|i| {
             let round_axis = &(&side[i] * &cosine) - &(&axis[i] * &sine);
             let narrow_axis = &(&side[i] * &sine) + &(&axis[i] * &cosine);
             let local = &(&(&across[i] * along) + &(&round_axis * round)) + &(&narrow_axis * up);
-            &(&foot[i] * &pocket) + &(&local * &sign)
-        })
+            &local * &sign
+        });
+        anchored_moment = offset
+            .as_ref()
+            .map(|offset| std::array::from_fn(|i| &(&offset[i] * &pocket) + &local[i]));
+        std::array::from_fn(|i| &(&foot[i] * &pocket) + &local[i])
     });
     Ok(Change {
         pocket,
         moment,
+        anchored_moment,
         local_moment: None,
         area,
         band: band.clone(),
@@ -715,6 +726,7 @@ fn loop_change(
     Ok(Change {
         pocket,
         moment,
+        anchored_moment: None,
         local_moment,
         area: &(band - &wide_strip) - &narrow_strip,
         band: band.clone(),

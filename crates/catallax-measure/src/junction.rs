@@ -108,6 +108,63 @@ pub(crate) struct Ring {
     envelope_moments: Vec<[Ball; 4]>,
     envelope_tube: Rational,
     saddle_transfers: Vec<SaddleTransfer>,
+    local: Option<LocalMoments>,
+}
+
+struct LocalMoments {
+    anchor: RPoint3,
+    first: [Ball; 3],
+    slack: [Rational; 3],
+}
+
+impl LocalMoments {
+    fn new(center: &[Enclosure; 3], volume: &Enclosure) -> Self {
+        let [x, y, z] = center
+            .each_ref()
+            .map(|axis| (&axis.lo + &axis.hi).mul_pow2(-1));
+        let anchor = RPoint3::new(x, y, z);
+        let coordinates = [&anchor.x, &anchor.y, &anchor.z];
+        let first = std::array::from_fn(|i| {
+            let offset = Enclosure {
+                lo: &center[i].lo - coordinates[i],
+                hi: &center[i].hi - coordinates[i],
+            };
+            ball(&product(&offset, volume))
+        });
+        Self {
+            anchor,
+            first,
+            slack: std::array::from_fn(|_| Rational::zero()),
+        }
+    }
+}
+
+impl Ring {
+    pub(crate) fn inertia_center(
+        &self,
+        volume: &Enclosure,
+    ) -> Result<(&RPoint3, [Enclosure; 3]), Refusal> {
+        let local = self
+            .local
+            .as_ref()
+            .ok_or_else(|| refused("a blend base is a nonempty solid"))?;
+        let volume = ball(volume);
+        let mut center = Vec::with_capacity(3);
+        for (moment, slack) in local.first.iter().zip(&local.slack) {
+            let first = Enclosure {
+                lo: &moment.lo() - slack,
+                hi: &moment.hi() + slack,
+            };
+            let quotient = ball(&first).checked_div(&volume).ok_or_else(|| {
+                Refusal::new(
+                    "measure.centroid-not-separated",
+                    "public volume enclosure includes zero after exhausting its budget",
+                )
+            })?;
+            center.push(Enclosure::from_ball(&quotient));
+        }
+        Ok((&local.anchor, center.try_into().expect("three coordinates")))
+    }
 }
 
 type SaddleTransfer = Option<(Rational, [[Rational; 2]; 3])>;
@@ -248,9 +305,10 @@ impl Junction<'_> {
         &self,
         width: &Rational,
         moments: bool,
-        retain_transfers: bool,
+        local: Option<LocalMoments>,
         dec: &mut Decider,
     ) -> Result<Ring, Refusal> {
+        let retain_transfers = local.is_some();
         let mut ring = if self.envelopes.is_empty() {
             Ring {
                 volume: zero_ball(),
@@ -262,9 +320,10 @@ impl Junction<'_> {
                 envelope_moments: Vec::new(),
                 envelope_tube: Rational::zero(),
                 saddle_transfers: Vec::new(),
+                local,
             }
         } else {
-            self.envelope_ring::<AREA>(width, retain_transfers, dec)?
+            self.envelope_ring::<AREA>(width, local, dec)?
         };
         let mut changes: Vec<(catallax_shapes::SaddleLaw, crate::saddle::Change)> = Vec::new();
         for (saddle, added) in &self.saddles {
@@ -278,7 +337,14 @@ impl Junction<'_> {
             let change = match reused {
                 Some(change) => change,
                 None => {
-                    let change = crate::saddle::change(saddle, width, moments, AREA, dec)?;
+                    let change = crate::saddle::change(
+                        saddle,
+                        width,
+                        moments,
+                        AREA,
+                        ring.local.as_ref().map(|local| &local.anchor),
+                        dec,
+                    )?;
                     if changes.len() < 32
                         && matches!(
                             saddle.definition().law().ring,
@@ -309,6 +375,18 @@ impl Junction<'_> {
                         if let Some(ranges) = &mut ranges {
                             ranges[i] = [low, high];
                         }
+                    }
+                }
+            }
+            if let (Some(local), Some(moment)) = (&mut ring.local, &change.anchored_moment) {
+                let anchor = [&local.anchor.x, &local.anchor.y, &local.anchor.z];
+                for i in 0..3 {
+                    local.first[i] = &local.first[i] + &(&moment[i] * &sign);
+                    if let Some(ranges) = &ranges {
+                        let [low, high] = &ranges[i];
+                        let far =
+                            (low - anchor[i]).abs().max((high - anchor[i]).abs()) + bound.clone();
+                        local.slack[i] = &local.slack[i] + &(&far * &tube);
                     }
                 }
             }
@@ -361,9 +439,10 @@ impl Junction<'_> {
     fn envelope_ring<const AREA: bool>(
         &self,
         width: &Rational,
-        retain_transfers: bool,
+        mut local: Option<LocalMoments>,
         dec: &mut Decider,
     ) -> Result<Ring, Refusal> {
+        let retain_transfers = local.is_some();
         let first = self.envelopes[0].definition();
         let ([section_volume, section_axial, section_radial], section_area) = if AREA {
             let section = first.section(dec)?;
@@ -466,6 +545,15 @@ impl Junction<'_> {
             let far = origin[i].lo().abs().max(origin[i].hi().abs());
             (far + reach.clone()) * tube.clone()
         });
+        if let Some(local) = &mut local {
+            let offset = coordinates(&first.origin().minus(&local.anchor.to_real()), dec)?;
+            for i in 0..3 {
+                let moment = &(&(&offset[i] * &volume) + &(&axis[i] * &axial)) + &radial[i];
+                local.first[i] = &local.first[i] + &moment;
+                let far = offset[i].lo().abs().max(offset[i].hi().abs()) + reach.clone();
+                local.slack[i] = &far * &tube;
+            }
+        }
         Ok(Ring {
             volume,
             area,
@@ -480,6 +568,7 @@ impl Junction<'_> {
             envelope_areas,
             envelope_moments,
             saddle_transfers: Vec::new(),
+            local,
         })
     }
 
@@ -495,7 +584,7 @@ impl Junction<'_> {
             crate::scalar(model, self.base, accuracy, property, traces, dec)
         })?;
         let width = self.sector_width(&base.value, accuracy, Scope::Represented);
-        let ring = self.ring::<true>(&width, false, false, dec)?;
+        let ring = self.ring::<true>(&width, false, None, dec)?;
         let mut represented = None;
         let value = if property == surface::Property::Area {
             let definition = add(&base.value, &ring.area, &Rational::zero());
@@ -593,7 +682,13 @@ impl Junction<'_> {
             crate::base_properties(model, self.base, accuracy, traces, dec)
         })?;
         let width = self.sector_width(&base.value.volume, accuracy, scope);
-        let mut ring = self.ring::<true>(&width, true, retain_transfers, dec)?;
+        let local = base
+            .value
+            .centroid
+            .as_ref()
+            .filter(|_| retain_transfers)
+            .map(|center| LocalMoments::new(center, &base.value.volume));
+        let mut ring = self.ring::<true>(&width, true, local, dec)?;
         if scope == Scope::Definition {
             ring.tube = Rational::zero();
             ring.moment_slack = std::array::from_fn(|_| Rational::zero());
@@ -624,13 +719,13 @@ impl Junction<'_> {
         })
     }
 
-    pub(crate) fn volume_and_center(
+    pub(crate) fn volume_for_inertia(
         &self,
         model: &Model,
         accuracy: &Accuracy,
         traces: &mut engine::TraceCache,
         dec: &mut Decider,
-    ) -> Result<(Enclosure, [Enclosure; 3], Ring), Refusal> {
+    ) -> Result<(Enclosure, Ring), Refusal> {
         let (base, center) = traces.with_native_conics(!self.saddles.is_empty(), |traces| {
             let base = crate::scalar(
                 model,
@@ -645,10 +740,12 @@ impl Junction<'_> {
             Ok::<_, Refusal>((base, center))
         })?;
         let width = self.sector_width(&base, accuracy, Scope::Represented);
-        let ring = self.ring::<false>(&width, true, true, dec)?;
+        let local = center
+            .as_ref()
+            .map(|center| LocalMoments::new(center, &base));
+        let ring = self.ring::<false>(&width, true, local, dec)?;
         let volume = add(&base, &ring.volume, &ring.tube);
-        let center = Self::center(center.as_ref(), &base, &volume, &ring)?;
-        Ok((volume, center, ring))
+        Ok((volume, ring))
     }
 
     fn center(

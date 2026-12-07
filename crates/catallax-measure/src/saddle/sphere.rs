@@ -217,6 +217,7 @@ pub(crate) fn change(
     let mut change = Change {
         pocket,
         moment: None,
+        anchored_moment: None,
         local_moment,
         area,
         band: band_area.clone(),

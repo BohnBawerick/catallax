@@ -11,7 +11,7 @@ use super::geometry::{
     FLATTEST, Implicit, Meeting, Path, V, add, cross, distance, dot, lerp, meetings, mul, norm,
     sub, unit,
 };
-use super::operand::{Operand, Place};
+use super::operand::{Operand, OperandEdge, Place};
 use super::{CHART_JOIN, Settings, Side, Vertices, refuse};
 use crate::fillet::numerical::native::{
     Samples, exact_vector, perpendicular, quintic, real_vector,
@@ -25,10 +25,10 @@ pub(super) struct Crossing {
     pub edge: usize,
     /// The edge's parameter at the crossing.
     pub at: f64,
-    /// The face of the other body.
-    pub face: usize,
     /// The vertex made here.
     pub vertex: usize,
+    /// The chart ruling of that face the crossing is on, and the ruling's
+    /// parameter there.
     pub chart: Option<(usize, f64)>,
 }
 
@@ -74,6 +74,7 @@ pub(super) struct Chord {
     /// the loop and place of the use the chord leaves from. `None` for a
     /// closed curve that crosses no edge: its chain ends where it starts.
     pub ends: Option<[FaceUses; 2]>,
+    /// The chart ruling the whole curve lies along, and the body it is of.
     pub ruling: Option<(Side, usize)>,
 }
 
@@ -81,12 +82,12 @@ type FaceUses = [Option<(usize, usize)>; 2];
 
 /// One end of a shared curve, before the curve is known.
 struct End {
-    vertex: usize,
     point: V,
-    uses: FaceUses,
     /// The direction the curve leaves the end in, into both faces.
     inward: V,
     used: bool,
+    /// The rim crossing the end is at, by its place among the crossings.
+    hit: Option<usize>,
 }
 
 /// A box round the piece of a path between two parameters.
@@ -637,7 +638,7 @@ pub(super) fn crossings(
                 for hit in meetings(&edge.path, search, implicit, margin, FLATTEST, dec)? {
                     match hit {
                         Meeting::Through { at, .. } => {
-                            if run.closed && (at < low - CHART_JOIN || at >= high - CHART_JOIN) {
+                            if run.closed && (at < low || at >= high) {
                                 continue;
                             }
                             let point = edge.path.point(at);
@@ -650,15 +651,17 @@ pub(super) fn crossings(
                             )? {
                                 Place::Outside => {}
                                 Place::Inside => {
+                                    // The part whose range holds the
+                                    // parameter, or comes nearest to.
+                                    let inside = |&(idx, offset): &(usize, f64)| {
+                                        let [a, b] = own.edges[idx].range;
+                                        (at - a.min(b) - offset).min(a.max(b) + offset - at)
+                                    };
                                     let &(index, offset) = run
                                         .parts
                                         .iter()
-                                        .find(|&&(idx, offset)| {
-                                            let [a, b] = own.edges[idx].range;
-                                            at >= a.min(b) + offset - CHART_JOIN
-                                                && at <= a.max(b) + offset + CHART_JOIN
-                                        })
-                                        .expect("physical range is covered by its edge pieces");
+                                        .max_by(|a, b| inside(a).total_cmp(&inside(b)))
+                                        .expect("a physical run has a part");
                                     places.push((at, point));
                                     found.push(PhysicalCrossing {
                                         side,
@@ -757,6 +760,12 @@ pub(super) fn crossings(
     Ok(found)
 }
 
+/// The classified rim crossings on the chart pieces: each on the piece of
+/// its rim that holds it, with the vertex made there and the chart of the
+/// other body's face it is in.
+///
+/// Nothing is found here. A chart ruling is read against no face: where a
+/// shared curve passes one is read from the curve ([`chords`]).
 pub(super) fn assembly_crossings(
     operands: [&Operand; 2],
     hits: Vec<PhysicalCrossing>,
@@ -764,7 +773,7 @@ pub(super) fn assembly_crossings(
     settings: &Settings,
     dec: &mut Decider,
 ) -> Result<Vec<Crossing>, Refusal> {
-    let mut found = Vec::new();
+    let mut found = Vec::with_capacity(hits.len());
     let by_origin = operands.map(|operand| {
         let mut by_origin = BTreeMap::<&str, Vec<_>>::new();
         for (index, edge) in operand.edges.iter().enumerate() {
@@ -777,23 +786,56 @@ pub(super) fn assembly_crossings(
         }
         by_origin
     });
+    let none = Vec::new();
     for hit in hits {
+        dec.charge_work(1)?;
         let [a, b] = [hit.side as usize, hit.side.other() as usize];
-        let (edge, part) = by_origin[a]
-            .get(hit.origin.as_str())
-            .into_iter()
-            .flatten()
-            .copied()
-            .find(|(_, edge)| {
-                hit.at >= edge.range[0].min(edge.range[1]) - CHART_JOIN
-                    && hit.at <= edge.range[0].max(edge.range[1]) + CHART_JOIN
-            })
-            .ok_or_else(|| {
-                refuse(
-                    "boolean.tolerant-seam",
-                    "a classified crossing has no rim trim",
-                )
-            })?;
+        let pieces = by_origin[a].get(hit.origin.as_str()).unwrap_or(&none);
+        // A crossing at the end of a piece, in model distance, is at that
+        // end's vertex. Any other is on the piece whose range holds its
+        // parameter, and on no other.
+        let snapped = pieces.iter().find_map(|&(index, edge)| {
+            edge.ends
+                .into_iter()
+                .zip(edge.range)
+                .find(|(end, _)| distance(operands[a].vertices[*end], hit.point) <= CHART_JOIN)
+                .map(|(end, at)| (index, at, vertices.of(hit.side, end)))
+        });
+        let (edge, at, vertex) = match snapped {
+            Some(found) => found,
+            None => {
+                let inside = |edge: &OperandEdge| {
+                    (hit.at - edge.range[0].min(edge.range[1]))
+                        .min(edge.range[0].max(edge.range[1]) - hit.at)
+                };
+                let owner = pieces
+                    .iter()
+                    .copied()
+                    .max_by(|x, y| inside(x.1).total_cmp(&inside(y.1)))
+                    .filter(|(_, edge)| inside(edge) > 0.0);
+                let Some((index, _)) = owner else {
+                    return Err(refuse(
+                        "boolean.tolerant-seam",
+                        "a classified crossing is on no piece of its rim",
+                    ));
+                };
+                // A vertex this near a chart vertex of the rim would be a
+                // second vertex inside the first one's tolerance (rule T5).
+                let near = pieces.iter().flat_map(|(_, edge)| edge.ends).any(|end| {
+                    distance(operands[a].vertices[end], hit.point) <= 4.0 * settings.floor
+                });
+                if near {
+                    return Err(refuse(
+                        "boolean.tolerant-seam",
+                        format!(
+                            "edge {} is crossed within tolerance of a chart vertex, without being crossed at it",
+                            hit.origin
+                        ),
+                    ));
+                }
+                (index, hit.at, vertices.add(hit.point))
+            }
+        };
         let mut face = None;
         for &chart in operands[b].charts(hit.face) {
             if operands[b].place(chart, hit.point, CHART_JOIN, &settings.tolerance, dec)?
@@ -810,92 +852,13 @@ pub(super) fn assembly_crossings(
             )
         })?;
         let chart = operands[b].chart_edge(face, hit.point, CHART_JOIN);
-        let end = part
-            .ends
-            .into_iter()
-            .find(|&end| distance(operands[a].vertices[end], hit.point) <= CHART_JOIN);
-        let vertex = match end {
-            Some(end) => vertices.of(hit.side, end),
-            None => vertices.add(hit.point),
-        };
         found.push(Crossing {
             side: hit.side,
             edge,
-            at: hit.at,
-            face,
+            at,
             vertex,
             chart,
         });
-    }
-
-    for side in [Side::Target, Side::Tool] {
-        let (own, other) = (operands[side as usize], operands[side.other() as usize]);
-        for (index, edge) in own
-            .edges
-            .iter()
-            .enumerate()
-            .filter(|(_, edge)| edge.chart_only)
-        {
-            dec.charge_work(1)?;
-            let bounds = path_box(&edge.path, edge.range, CHART_JOIN);
-            for face in other.physical_faces() {
-                if boxes_apart(&bounds, &other.physical_bounds(face)) {
-                    continue;
-                }
-                let Some(shape) = &other.faces[face].implicit else {
-                    continue;
-                };
-                if separated(&edge.path, edge.range, other, face, shape, CHART_JOIN) {
-                    continue;
-                }
-                if let Implicit::Cylinder {
-                    origin,
-                    axis,
-                    radius,
-                } = *shape
-                    && radial(&edge.path, edge.range, origin, axis).is_some_and(|[lo, hi]| {
-                        lo >= radius - CHART_JOIN && hi <= radius + CHART_JOIN
-                    })
-                {
-                    continue;
-                }
-                for hit in meetings(&edge.path, edge.range, shape, CHART_JOIN, 0.0, dec)? {
-                    let Meeting::Through { at, .. } = hit else {
-                        continue;
-                    };
-                    let point = edge.path.point(at);
-                    if found.iter().any(|crossing| {
-                        distance(vertices.points[crossing.vertex], point) <= CHART_JOIN
-                            && ((crossing.side != side
-                                && crossing.chart.is_some_and(|(ruling, _)| ruling == index))
-                                || (crossing.side == side
-                                    && crossing.edge == index
-                                    && other.group_of[crossing.face] == face))
-                    }) {
-                        continue;
-                    }
-                    for &chart in other.charts(face) {
-                        if other.place(chart, point, CHART_JOIN, &settings.tolerance, dec)?
-                            != Place::Inside
-                        {
-                            continue;
-                        }
-                        let point = crossing_point(own, index, shape, point, settings.reach);
-                        let receiver = other.chart_edge(chart, point, CHART_JOIN);
-                        let vertex = vertices.add(point);
-                        found.push(Crossing {
-                            side,
-                            edge: index,
-                            at,
-                            face: chart,
-                            vertex,
-                            chart: receiver,
-                        });
-                        break;
-                    }
-                }
-            }
-        }
     }
     Ok(found)
 }
@@ -1587,18 +1550,34 @@ fn off_trace(points: &[V], p: V) -> f64 {
     })
 }
 
+/// A curve two faces share, traced on the physical faces before either is
+/// cut into charts.
 pub(super) struct PhysicalTrace {
+    /// The target's face and the tool's face.
     faces: [usize; 2],
     points: Vec<V>,
-    closed: bool,
+    /// The rim crossings at its two ends, by their places among the
+    /// crossings. `None` for a closed curve, which crosses no rim.
+    ends: Option<[usize; 2]>,
 }
 
-fn between_carriers(first: &Implicit, second: &Implicit) -> bool {
-    matches!(first, Implicit::Torus { .. })
-        || matches!(second, Implicit::Torus { .. })
-        || (!matches!(first, Implicit::Plane { .. }) && !matches!(second, Implicit::Plane { .. }))
+/// Whether two faces can share a closed curve that crosses no edge of
+/// either.
+///
+/// Two planes share a line. A plane meets a cylinder in lines or in one
+/// curve that goes round the cylinder, and that curve is inside the
+/// cylinder's face only where the face goes all the way round.
+fn may_close(operands: [&Operand; 2], faces: [usize; 2], surfaces: [&Implicit; 2]) -> bool {
+    match surfaces {
+        [Implicit::Plane { .. }, Implicit::Plane { .. }] => false,
+        [Implicit::Plane { .. }, Implicit::Cylinder { .. }] => operands[1].goes_round(faces[1]),
+        [Implicit::Cylinder { .. }, Implicit::Plane { .. }] => operands[0].goes_round(faces[0]),
+        _ => true,
+    }
 }
 
+/// The direction a shared curve leaves a rim crossing in, into the rim's
+/// own face.
 fn section_inward(
     operand: &Operand,
     face: usize,
@@ -1611,7 +1590,7 @@ fn section_inward(
     let shared = along(first, second, point)?;
     let into = operand.inward(face, edge, point, at)?;
     let side = dot(shared, into);
-    if !operand.edges[edge].chart_only && side.abs() < FLATTEST * norm(into) {
+    if side.abs() < FLATTEST * norm(into) {
         return None;
     }
     Some(if side > 0.0 {
@@ -1621,6 +1600,9 @@ fn section_inward(
     })
 }
 
+/// The curves the two bodies' physical faces share, each from one rim
+/// crossing to another. Every pair of faces is traced here, whatever its
+/// surfaces are.
 pub(super) fn physical_traces(
     operands: [&Operand; 2],
     crossings: &[PhysicalCrossing],
@@ -1628,7 +1610,7 @@ pub(super) fn physical_traces(
     dec: &mut Decider,
 ) -> Result<Vec<PhysicalTrace>, Refusal> {
     let mut pairs = BTreeMap::<[usize; 2], Vec<End>>::new();
-    for hit in crossings {
+    for (index, hit) in crossings.iter().enumerate() {
         let (own, other) = (
             operands[hit.side as usize],
             operands[hit.side.other() as usize],
@@ -1640,6 +1622,7 @@ pub(super) fn physical_traces(
             .expect("a classified crossing has a surface");
         let mut seen = BTreeSet::new();
         for &(chart, ..) in &edge.uses {
+            dec.charge_work(1)?;
             let face = own.group_of[chart];
             if !seen.insert(face) {
                 continue;
@@ -1648,34 +1631,40 @@ pub(super) fn physical_traces(
                 .implicit
                 .as_ref()
                 .ok_or_else(|| fitted_face(&own.faces[face].key))?;
-            if !between_carriers(first, second) {
-                continue;
-            }
             let inward = section_inward(own, chart, hit.edge, hit.at, hit.point, first, second)
                 .ok_or_else(|| {
                     refuse(
                         "boolean.tolerant-contact",
                         format!(
-                            "faces {} and {} touch at an edge crossing",
-                            own.faces[face].key, other.faces[hit.face].key
+                            "faces {} and {} touch where edge {} goes through",
+                            own.faces[face].key, other.faces[hit.face].key, edge.key
                         ),
                     )
                 })?;
             let mut faces = [face; 2];
             faces[hit.side.other() as usize] = hit.face;
             pairs.entry(faces).or_default().push(End {
-                vertex: 0,
                 point: hit.point,
-                uses: [None, None],
                 inward,
                 used: false,
+                hit: Some(index),
             });
         }
     }
     let mut traces = Vec::new();
     for (faces, mut ends) in pairs {
+        dec.charge_work(ends.len() as u64)?;
         let [first, second] =
             [0, 1].map(|i| operands[i].faces[faces[i]].implicit.as_ref().unwrap());
+        if ends.len() % 2 != 0 {
+            return Err(refuse(
+                "boolean.tolerant-section",
+                format!(
+                    "the crossings of faces {} and {} do not pair into shared curves",
+                    operands[0].faces[faces[0]].key, operands[1].faces[faces[1]].key
+                ),
+            ));
+        }
         for start in 0..ends.len() {
             if ends[start].used {
                 continue;
@@ -1683,77 +1672,113 @@ pub(super) fn physical_traces(
             ends[start].used = true;
             let walked = walk(first, second, &ends, start, false, settings, dec)?;
             ends[walked.arrived].used = true;
+            let hits = [start, walked.arrived].map(|end| ends[end].hit.expect("a rim crossing"));
             traces.push(PhysicalTrace {
                 faces,
                 points: walked.points,
-                closed: false,
+                ends: Some(hits),
             });
         }
     }
     Ok(traces)
 }
 
-pub(super) fn assemble_closed(
-    operands: [&Operand; 2],
-    chords: &mut Vec<Chord>,
-    traces: Vec<PhysicalTrace>,
-    vertices: &mut Vertices,
+/// Points round the one curve a plane and a cylinder share. None where the
+/// plane is parallel to the cylinder's axis, and shares lines with it.
+/// `None` for any other two surfaces.
+fn ring(first: &Implicit, second: &Implicit) -> Option<Vec<V>> {
+    let ((
+        Implicit::Plane { origin: at, normal },
+        Implicit::Cylinder {
+            origin,
+            axis,
+            radius,
+        },
+    )
+    | (
+        Implicit::Cylinder {
+            origin,
+            axis,
+            radius,
+        },
+        Implicit::Plane { origin: at, normal },
+    )) = (first, second)
+    else {
+        return None;
+    };
+    const POINTS: usize = 16;
+    let steep = dot(*normal, *axis);
+    // A direction across the axis, from the coordinate axis that is least
+    // along it.
+    let least = (0..3)
+        .min_by(|a, b| axis[*a].abs().total_cmp(&axis[*b].abs()))
+        .expect("three axes");
+    let mut reference = [0.0; 3];
+    reference[least] = 1.0;
+    let Some(u) = unit(cross(*axis, reference)).filter(|_| steep.abs() > FLATTEST * FLATTEST)
+    else {
+        return Some(Vec::new());
+    };
+    let v = cross(*axis, u);
+    Some(
+        (0..POINTS)
+            .map(|k| {
+                let (sin, cos) = libm::sincos(std::f64::consts::TAU * k as f64 / POINTS as f64);
+                let base = add(*origin, add(mul(u, radius * cos), mul(v, radius * sin)));
+                add(base, mul(*axis, dot(sub(*at, base), *normal) / steep))
+            })
+            .collect(),
+    )
+}
+
+/// The closed curve two surfaces share through a point, walked all the way
+/// round, with its first point again as its last.
+fn round_trace(
+    first: &Implicit,
+    second: &Implicit,
+    point: V,
+    keys: [&str; 2],
     settings: &Settings,
     dec: &mut Decider,
-) -> Result<(), Refusal> {
-    for trace in traces.into_iter().filter(|trace| trace.closed) {
-        let point = trace.points[0];
-        if chords.iter().any(|chord| {
-            [0, 1].map(|i| operands[i].group_of[chord.faces[i]]) == trace.faces
-                && chord
-                    .segments
-                    .iter()
-                    .any(|part| off_trace(&part.samples, point) <= settings.reach)
-        }) {
-            continue;
-        }
-        let mut faces = trace.faces;
-        for side in 0..2 {
-            let operand = operands[side];
-            for &chart in operand.charts(faces[side]) {
-                if operand.place(chart, point, CHART_JOIN, &settings.tolerance, dec)?
-                    == Place::Inside
-                {
-                    faces[side] = chart;
-                    break;
-                }
-            }
-        }
-        let [first, second] =
-            [0, 1].map(|i| operands[i].faces[faces[i]].implicit.as_ref().unwrap());
-        let vertex = vertices.add(point);
-        let (chain, segments) = shaped(
-            first,
-            second,
-            &trace.points,
-            [vertex, vertex],
-            settings.fit(operands, faces),
-            vertices,
-            dec,
-        )?;
-        chords.push(Chord {
-            faces,
-            chain,
-            segments,
-            ends: None,
-            ruling: None,
-        });
-    }
-    Ok(())
+) -> Result<Vec<V>, Refusal> {
+    let heading = along(first, second, point).ok_or_else(|| {
+        refuse(
+            "boolean.tolerant-contact",
+            format!("faces {} and {} touch without crossing", keys[0], keys[1]),
+        )
+    })?;
+    let end = |inward: V, used: bool| End {
+        point,
+        inward,
+        used,
+        hit: None,
+    };
+    let ends = [end(heading, true), end(mul(heading, -1.0), false)];
+    let walked = walk(first, second, &ends, 0, true, settings, dec)?;
+    let mut points = filled(first, second, walked.points).ok_or_else(|| {
+        refuse(
+            "boolean.tolerant-section",
+            format!(
+                "a closed curve that faces {} and {} share has no shape",
+                keys[0], keys[1]
+            ),
+        )
+    })?;
+    let last = points.len() - 1;
+    points[last] = points[0];
+    Ok(points)
 }
 
 /// Adds the curves two faces share that cross no edge of either body: a
 /// closed curve inside both faces, such as the outline a shallow cut leaves in a round.
 ///
-/// A plane meets a plane or a cylinder in lines and in curves that
-/// go round the cylinder, and those cross the edges of a face.
-/// Every other pair of faces whose boxes meet is searched: the box they
-/// share is halved, and a cell is dropped when its middle is farther from
+/// Two planes share no such curve, and a plane and a cylinder share one
+/// only where the cylinder's face goes all the way round ([`may_close`]).
+/// A rim of one face that lies in the other, as the rim of a boss lies in
+/// the face the boss stands on, is all the two surfaces share, so that pair
+/// holds no closed curve either. For any other plane and cylinder, the one
+/// curve they share is read at points round it ([`ring`]). Every other
+/// pair of faces whose boxes meet is searched: the box they share is halved, and a cell is dropped when its middle is farther from
 /// one of the two surfaces than the cell reaches. For a cell that is left,
 /// the point of both surfaces next to its middle is read. The cell is
 /// dropped when that point is outside one of the faces by more than the
@@ -1762,11 +1787,29 @@ pub(super) fn assemble_closed(
 /// a closed one, which is walked from there.
 pub(super) fn unseen(
     operands: [&Operand; 2],
+    contacts: &[Contact],
     traces: &mut Vec<PhysicalTrace>,
     settings: &Settings,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let [target, tool] = operands;
+    // The pairs of a plane and a cylinder with a rim of one lying in the
+    // other: the faces either side of an edge of a contact, each with the
+    // other body's face of that contact.
+    let mut resting = BTreeSet::new();
+    for contact in contacts {
+        let [face, tool_face] = contact.faces;
+        for (edge, _) in target.faces[face].loops.iter().flatten() {
+            for &(beside, ..) in &target.edges[*edge].uses {
+                resting.insert([target.group_of[beside], tool.group_of[tool_face]]);
+            }
+        }
+        for (edge, _) in tool.faces[tool_face].loops.iter().flatten() {
+            for &(beside, ..) in &tool.edges[*edge].uses {
+                resting.insert([target.group_of[face], tool.group_of[beside]]);
+            }
+        }
+    }
     for face in target.physical_faces() {
         let target_face = &target.faces[face];
         let a = target.physical_bounds(face);
@@ -1784,7 +1827,78 @@ pub(super) fn unseen(
                     &tool_face.key
                 }));
             };
-            if !between_carriers(first, second) {
+            if !may_close(operands, [face, tool_index], [first, second]) {
+                continue;
+            }
+            let flat =
+                matches!(first, Implicit::Plane { .. }) || matches!(second, Implicit::Plane { .. });
+            if flat
+                && !matches!(first, Implicit::Torus { .. })
+                && !matches!(second, Implicit::Torus { .. })
+                && resting.contains(&[face, tool_index])
+            {
+                continue;
+            }
+            if let Some(ring) = ring(first, second) {
+                // One curve is all a plane and a cylinder share. A trace of
+                // this pair is a part of it that ends at edges, so the
+                // curve is not closed. With no trace, no edge of either
+                // face goes through the other on the curve, so the curve is
+                // in both faces all the way round or nowhere, and its
+                // points say which.
+                if traces.iter().any(|trace| trace.faces == [face, tool_index]) {
+                    continue;
+                }
+                let mut state = Place::Inside;
+                'ring: for point in &ring {
+                    for (operand, index) in [(target, face), (tool, tool_index)] {
+                        dec.charge_work(1)?;
+                        match operand.physical_place(
+                            index,
+                            *point,
+                            settings.floor,
+                            &settings.tolerance,
+                            dec,
+                        )? {
+                            Place::Outside => {
+                                state = Place::Outside;
+                                break 'ring;
+                            }
+                            Place::Boundary => state = Place::Boundary,
+                            Place::Inside => {}
+                        }
+                    }
+                }
+                match state {
+                    Place::Outside => {}
+                    Place::Boundary => {
+                        return Err(refuse(
+                            "boolean.tolerant-contact",
+                            format!(
+                                "faces {} and {} share a curve that runs within tolerance of a boundary without crossing it",
+                                target_face.key, tool_face.key
+                            ),
+                        ));
+                    }
+                    Place::Inside => {
+                        let Some(&point) = ring.first() else {
+                            continue;
+                        };
+                        let points = round_trace(
+                            first,
+                            second,
+                            point,
+                            [&target_face.key, &tool_face.key],
+                            settings,
+                            dec,
+                        )?;
+                        traces.push(PhysicalTrace {
+                            faces: [face, tool_index],
+                            points,
+                            ends: None,
+                        });
+                    }
+                }
                 continue;
             }
             #[expect(
@@ -1883,41 +1997,18 @@ pub(super) fn unseen(
                         ];
                         match places {
                             [Place::Inside, Place::Inside] => {
-                                let heading = along(first, second, point).ok_or_else(|| {
-                                    refuse(
-                                        "boolean.tolerant-contact",
-                                        format!(
-                                            "faces {} and {} touch without crossing",
-                                            target_face.key, tool_face.key
-                                        ),
-                                    )
-                                })?;
-                                let end = |inward: V, used: bool| End {
-                                    vertex: 0,
+                                let points = round_trace(
+                                    first,
+                                    second,
                                     point,
-                                    uses: [None, None],
-                                    inward,
-                                    used,
-                                };
-                                let ends = [end(heading, true), end(mul(heading, -1.0), false)];
-                                let walked = walk(first, second, &ends, 0, true, settings, dec)?;
-                                let closed = || {
-                                    refuse(
-                                        "boolean.tolerant-section",
-                                        format!(
-                                            "a closed curve that faces {} and {} share has no shape",
-                                            target_face.key, tool_face.key
-                                        ),
-                                    )
-                                };
-                                let mut points =
-                                    filled(first, second, walked.points).ok_or_else(closed)?;
-                                let last = points.len() - 1;
-                                points[last] = points[0];
+                                    [&target_face.key, &tool_face.key],
+                                    settings,
+                                    dec,
+                                )?;
                                 traces.push(PhysicalTrace {
                                     faces: [face, tool_index],
                                     points,
-                                    closed: true,
+                                    ends: None,
                                 });
                                 continue;
                             }
@@ -2016,40 +2107,7 @@ pub(super) fn unseen(
     Ok(())
 }
 
-fn chart_for_section(
-    operand: &Operand,
-    edge: usize,
-    at: f64,
-    point: V,
-    inward: V,
-    first: &Implicit,
-    second: &Implicit,
-) -> Option<(usize, usize, usize, bool)> {
-    let ruling = &operand.edges[edge];
-    let tangent = ruling.path.tangent(at, ruling.range);
-    let shared = !matches!(second, Implicit::Torus { .. })
-        && ruling
-            .range
-            .iter()
-            .all(|t| second.signed(ruling.path.point(*t)).abs() <= CHART_JOIN)
-        && norm(cross(inward, tangent)) <= CHART_JOIN * norm(tangent);
-    if shared {
-        return ruling
-            .uses
-            .iter()
-            .min()
-            .map(|&(face, row, slot)| (face, row, slot, true));
-    }
-    let direction =
-        onto(first, second, add(point, mul(inward, 1e-4))).map_or(inward, |p| sub(p, point));
-    ruling.uses.iter().find_map(|&(face, row, slot)| {
-        operand
-            .inward(face, edge, point, at)
-            .filter(|inside| dot(direction, *inside) > 0.0)
-            .map(|_| (face, row, slot, false))
-    })
-}
-
+/// The place in a face's boundary of the use that arrives at a vertex.
 fn incoming(operand: &Operand, face: usize, vertex: usize) -> Option<(usize, usize)> {
     operand.faces[face]
         .loops
@@ -2066,148 +2124,402 @@ fn incoming(operand: &Operand, face: usize, vertex: usize) -> Option<(usize, usi
         })
 }
 
-/// The curves the two bodies' faces share, each from one crossing to
-/// another.
+/// A point where a traced curve passes a chart ruling: the ruling is cut
+/// there, at the vertex the curve's two pieces share.
+pub(super) struct Split {
+    pub side: Side,
+    pub edge: usize,
+    /// The ruling's parameter at the point.
+    pub at: f64,
+    pub vertex: usize,
+}
+
+/// A point a traced curve is cut at: one of its two ends, or a point where
+/// it passes a chart ruling.
+#[derive(Clone)]
+struct Stop {
+    /// Where along the trace: the number of the point before it, plus its
+    /// share of the way to the next.
+    place: f64,
+    point: V,
+    vertex: usize,
+    /// For each body, the chart ruling of its face the curve is on here.
+    rulings: [Option<usize>; 2],
+    /// The rim crossing here, at an end of the trace.
+    crossing: Option<usize>,
+}
+
+/// Where a traced curve passes a chart ruling of one of its two faces: the
+/// place along the trace and the point, for each passing.
+///
+/// The ruling is a line on `surface`. A point of the curve next to it is on
+/// one side of it or the other across the face, and the curve passes where
+/// two points either side follow each other. A curve that comes to the
+/// ruling and leaves on the side it came from does not pass it. `None`
+/// where the reading fails.
+fn passes(
+    first: &Implicit,
+    second: &Implicit,
+    points: &[V],
+    closed: bool,
+    ruling: &OperandEdge,
+    surface: &Implicit,
+) -> Option<Vec<(f64, V)>> {
+    let [a, b] = ruling.range.map(|t| ruling.path.point(t));
+    let length = distance(a, b);
+    let along = unit(sub(b, a))?;
+    let normal = surface.gradient(a)?;
+    let across = unit(cross(along, normal))?;
+    // How far a point is to one side of the ruling, for a point between
+    // the ruling's ends on the ruling's side of the surface.
+    let side = |p: V| -> Option<f64> {
+        let from = sub(p, a);
+        let run = dot(from, along);
+        (run >= -CHART_JOIN
+            && run <= length + CHART_JOIN
+            && surface.gradient(p).is_some_and(|n| dot(n, normal) > 0.5))
+        .then(|| dot(from, across))
+    };
+    let sign = |p: V| {
+        side(p).map(|h| {
+            if h > CHART_JOIN {
+                1i8
+            } else if h < -CHART_JOIN {
+                -1
+            } else {
+                0
+            }
+        })
+    };
+    // A closed trace repeats its first point as its last.
+    let count = if closed {
+        points.len() - 1
+    } else {
+        points.len()
+    };
+    let signs: Vec<_> = points[..count].iter().map(|p| sign(*p)).collect();
+    let (start, steps) = if closed {
+        match signs.iter().position(|sign| *sign != Some(0)) {
+            Some(start) => (start, count + 1),
+            None => return Some(Vec::new()),
+        }
+    } else {
+        (0, count)
+    };
+    let mut found = Vec::new();
+    let mut last: Option<(usize, i8)> = None;
+    for step in 0..steps {
+        let index = (start + step) % count;
+        match signs[index] {
+            None => last = None,
+            Some(0) => {}
+            Some(now) => {
+                if let Some((from, before)) = last
+                    && before != now
+                {
+                    // The span the curve changes side in: the first whose
+                    // far end is not on the side the curve came from.
+                    let mut span = from;
+                    loop {
+                        let next = points[span + 1];
+                        if side(next)? * f64::from(before) <= 0.0 || (span + 1) % count == index {
+                            break;
+                        }
+                        span = (span + 1) % count;
+                    }
+                    let on = |share: f64| {
+                        onto(first, second, lerp(points[span], points[span + 1], share))
+                    };
+                    let (mut low, mut high) = (0.0f64, 1.0f64);
+                    for _ in 0..64 {
+                        let middle = 0.5 * (low + high);
+                        if side(on(middle)?)? * f64::from(before) > 0.0 {
+                            low = middle;
+                        } else {
+                            high = middle;
+                        }
+                    }
+                    let share = 0.5 * (low + high);
+                    found.push((span as f64 + share, on(share)?));
+                }
+                last = Some((index, now));
+            }
+        }
+    }
+    Some(found)
+}
+
+/// The traced curves as edges on the charts: each curve cut where it
+/// passes a chart ruling of either of its two faces, and each piece put in
+/// the charts that hold it. Returns the pieces, and the points the rulings
+/// are cut at.
+///
+/// Nothing is found or paired here. Every curve was traced on the physical
+/// faces ([`physical_traces`], [`unseen`]). A ruling only says where a
+/// curve goes from one chart to the next. A curve that lies along a ruling
+/// is that ruling, and makes no edge of its own on the ruling's body.
 pub(super) fn chords(
     operands: [&Operand; 2],
     crossings: &[Crossing],
+    traces: Vec<PhysicalTrace>,
     vertices: &mut Vertices,
     settings: &Settings,
     dec: &mut Decider,
-) -> Result<Vec<Chord>, Refusal> {
-    // The ends of every pair of faces: one for each use, on its own body's
-    // face, of an edge that goes through the other body's face.
-    let mut pairs = BTreeMap::<_, Vec<End>>::new();
-    for crossing in crossings {
-        let own = operands[crossing.side as usize];
-        let other = operands[1 - crossing.side as usize];
-        let edge = &own.edges[crossing.edge];
-        let point = vertices.points[crossing.vertex];
-        for (face, boundary, place) in &edge.uses {
-            dec.charge_work(1)?;
-            let implicit = |operand: &Operand, face: usize| {
-                operand.faces[face]
-                    .implicit
-                    .clone()
-                    .ok_or_else(|| fitted_face(&operand.faces[face].key))
-            };
-            let (first, second) = (implicit(own, *face)?, implicit(other, crossing.face)?);
-            let touching = || {
-                refuse(
-                    "boolean.tolerant-contact",
-                    format!(
-                        "faces {} and {} touch where edge {} goes through",
-                        own.faces[*face].key, other.faces[crossing.face].key, edge.key
-                    ),
-                )
-            };
-            let inward = section_inward(
-                own,
-                *face,
-                crossing.edge,
-                crossing.at,
-                point,
-                &first,
-                &second,
-            )
-            .ok_or_else(touching)?;
-            let mut uses = [None, None];
-            let mut own_face = *face;
-            let mut other_face = crossing.face;
-            let mut ruling = None;
-            let end = edge
-                .ends
-                .into_iter()
-                .find(|&end| vertices.of(crossing.side, end) == crossing.vertex);
-            if let Some(end) = end {
-                if let Some((chart, at)) = own.chart_edge(own_face, point, CHART_JOIN) {
-                    let (on, _, _, shared) =
-                        chart_for_section(own, chart, at, point, inward, &first, &second)
-                            .ok_or_else(touching)?;
-                    own_face = on;
-                    if shared {
-                        ruling = Some((crossing.side, chart));
-                    }
-                }
-                uses[crossing.side as usize] = incoming(own, own_face, end);
-            } else {
-                uses[crossing.side as usize] = Some((*boundary, *place));
-            }
-            if let Some((chart, at)) = crossing.chart {
-                let (on, row, slot, shared) =
-                    chart_for_section(other, chart, at, point, inward, &second, &first)
-                        .ok_or_else(touching)?;
-                other_face = on;
-                if shared {
-                    ruling = Some((crossing.side.other(), chart));
-                } else {
-                    uses[crossing.side.other() as usize] = Some((row, slot));
-                }
-            }
-            let pair = match crossing.side {
-                Side::Target => (own_face, other_face, ruling),
-                Side::Tool => (other_face, own_face, ruling),
-            };
-            pairs.entry(pair).or_default().push(End {
-                vertex: crossing.vertex,
-                point,
-                uses,
-                inward,
-                used: false,
-            });
-        }
-    }
+) -> Result<(Vec<Chord>, Vec<Split>), Refusal> {
     let mut found = Vec::new();
-    for ((target_face, tool_face, ruling), mut ends) in pairs {
-        dec.charge_work(ends.len() as u64)?;
-        let first = operands[0].faces[target_face]
-            .implicit
-            .clone()
-            .expect("checked with the ends");
-        let second = operands[1].faces[tool_face]
-            .implicit
-            .clone()
-            .expect("checked with the ends");
-        let odd = || {
+    let mut splits = Vec::new();
+    for trace in traces {
+        dec.charge_work(trace.points.len() as u64)?;
+        let closed = trace.ends.is_none();
+        let surfaces = [0, 1].map(|i| {
+            operands[i].faces[trace.faces[i]]
+                .implicit
+                .clone()
+                .expect("a traced face has a surface")
+        });
+        let [first, second] = &surfaces;
+        let lost = |why: &str| {
             refuse(
                 "boolean.tolerant-section",
                 format!(
-                    "the crossings of faces {} and {} do not pair into shared curves",
-                    operands[0].faces[target_face].key, operands[1].faces[tool_face].key
+                    "the curve that faces {} and {} share {why}",
+                    operands[0].faces[trace.faces[0]].key, operands[1].faces[trace.faces[1]].key
                 ),
             )
         };
-        if ends.len() % 2 != 0 {
-            return Err(odd());
+        let short = || {
+            refuse(
+                "boolean.tolerant-seam",
+                format!(
+                    "the curve that faces {} and {} share passes a chart ruling within tolerance of its end or of another ruling",
+                    operands[0].faces[trace.faces[0]].key, operands[1].faces[trace.faces[1]].key
+                ),
+            )
+        };
+        let points = if closed {
+            trace.points
+        } else {
+            filled(first, second, trace.points).ok_or_else(|| lost("has no shape"))?
+        };
+
+        // Where the curve passes a ruling of either face, and the ruling
+        // it lies along where it is one.
+        let mut shared = None;
+        let mut stops: Vec<Stop> = Vec::new();
+        for side in [Side::Target, Side::Tool] {
+            let operand = operands[side as usize];
+            for ruling in operand.rulings(trace.faces[side as usize]) {
+                dec.charge_work(points.len() as u64)?;
+                let edge = &operand.edges[ruling];
+                if !closed
+                    && points
+                        .iter()
+                        .all(|p| edge.path.nearest(*p, edge.range).0 <= CHART_JOIN)
+                {
+                    shared = Some((side, ruling));
+                    continue;
+                }
+                let passed = passes(
+                    first,
+                    second,
+                    &points,
+                    closed,
+                    edge,
+                    &surfaces[side as usize],
+                )
+                .ok_or_else(|| lost("has no reading across a chart ruling"))?;
+                for (place, point) in passed {
+                    let (gap, at) = edge.path.nearest(point, edge.range);
+                    if gap > CHART_JOIN {
+                        return Err(lost("leaves a chart ruling where it passes it"));
+                    }
+                    let vertex = match stops
+                        .iter_mut()
+                        .find(|stop| distance(stop.point, point) <= CHART_JOIN)
+                    {
+                        Some(stop) => {
+                            stop.rulings[side as usize] = Some(ruling);
+                            stop.vertex
+                        }
+                        None => {
+                            let vertex = vertices.add(point);
+                            let mut rulings = [None, None];
+                            rulings[side as usize] = Some(ruling);
+                            stops.push(Stop {
+                                place,
+                                point,
+                                vertex,
+                                rulings,
+                                crossing: None,
+                            });
+                            vertex
+                        }
+                    };
+                    splits.push(Split {
+                        side,
+                        edge: ruling,
+                        at,
+                        vertex,
+                    });
+                }
+            }
         }
-        for start in 0..ends.len() {
-            if ends[start].used {
+        stops.sort_by(|a, b| a.place.total_cmp(&b.place));
+
+        let spans = points.len() - 1;
+        match trace.ends {
+            Some(hits) => {
+                let end = |hit: usize, place: f64| {
+                    let crossing = &crossings[hit];
+                    let mut rulings = [None, None];
+                    rulings[crossing.side.other() as usize] =
+                        crossing.chart.map(|(ruling, _)| ruling);
+                    Stop {
+                        place,
+                        point: vertices.points[crossing.vertex],
+                        vertex: crossing.vertex,
+                        rulings,
+                        crossing: Some(hit),
+                    }
+                };
+                let (from, to) = (end(hits[0], 0.0), end(hits[1], spans as f64));
+                stops.insert(0, from);
+                stops.push(to);
+            }
+            None if stops.is_empty() => {
+                // A closed curve inside one chart of each face.
+                let mut faces = trace.faces;
+                for side in 0..2 {
+                    faces[side] =
+                        chart_of(operands[side], trace.faces[side], points[0], settings, dec)?
+                            .ok_or_else(|| lost("is in no chart of a face"))?;
+                }
+                let vertex = vertices.add(points[0]);
+                let (chain, segments) = shaped(
+                    first,
+                    second,
+                    &points,
+                    [vertex, vertex],
+                    settings.fit(operands, faces),
+                    vertices,
+                    dec,
+                )?;
+                found.push(Chord {
+                    faces,
+                    chain,
+                    segments,
+                    ends: None,
+                    ruling: None,
+                });
                 continue;
             }
-            ends[start].used = true;
-            let walked = walk(&first, &second, &ends, start, false, settings, dec)?;
-            ends[walked.arrived].used = true;
-            let (from, to) = (&ends[start], &ends[walked.arrived]);
-            let (from_vertex, to_vertex) = (from.vertex, to.vertex);
-            let chord_ends = [from.uses, to.uses];
-            let points = filled(&first, &second, walked.points).ok_or_else(odd)?;
+            None => {
+                // A closed curve that passes a ruling comes back through
+                // one, so it has two pieces at least.
+                if stops.len() < 2 {
+                    return Err(lost("passes a chart ruling once"));
+                }
+                let mut again = stops[0].clone();
+                again.place += spans as f64;
+                stops.push(again);
+            }
+        }
+
+        for pair in stops.windows(2) {
+            let (from, to) = (&pair[0], &pair[1]);
+            let mut piece = vec![from.point];
+            let mut index = from.place.floor() as usize + 1;
+            while (index as f64) < to.place {
+                let p = points[if closed { index % spans } else { index }];
+                if distance(p, from.point) > settings.floor
+                    && distance(p, to.point) > settings.floor
+                {
+                    piece.push(p);
+                }
+                index += 1;
+            }
+            piece.push(to.point);
+            let length: f64 = piece.windows(2).map(|w| distance(w[0], w[1])).sum();
+            if length <= settings.floor {
+                return Err(short());
+            }
+            let piece = filled(first, second, piece).ok_or_else(|| lost("has no shape"))?;
+            let middle = piece[piece.len() / 2];
+            let mut faces = trace.faces;
+            for side in 0..2 {
+                faces[side] = chart_of(operands[side], trace.faces[side], middle, settings, dec)?
+                    .ok_or_else(|| lost("has a part in no chart of a face"))?;
+            }
+            // For each end and each body, the use on the boundary of the
+            // piece's chart that the end is on.
+            let mut ends = [[None, None]; 2];
+            for (end, stop) in [from, to].into_iter().enumerate() {
+                for side in [Side::Target, Side::Tool] {
+                    if shared.is_some_and(|(owner, _)| owner == side) {
+                        continue;
+                    }
+                    let (operand, chart) = (operands[side as usize], faces[side as usize]);
+                    let on = |edge: usize| {
+                        operand.edges[edge]
+                            .uses
+                            .iter()
+                            .find(|(face, ..)| *face == chart)
+                            .map(|&(_, row, slot)| (row, slot))
+                    };
+                    let crossed = stop
+                        .crossing
+                        .map(|hit| &crossings[hit])
+                        .filter(|crossing| crossing.side == side);
+                    ends[end][side as usize] = if let Some(crossing) = crossed {
+                        let at_end = operand.edges[crossing.edge]
+                            .ends
+                            .into_iter()
+                            .find(|&end| vertices.of(side, end) == crossing.vertex);
+                        let found = match at_end {
+                            Some(end) => incoming(operand, chart, end),
+                            None => on(crossing.edge),
+                        };
+                        Some(found.ok_or_else(|| lost("ends on no boundary of its chart"))?)
+                    } else if let Some(ruling) = stop.rulings[side as usize] {
+                        Some(on(ruling).ok_or_else(|| lost("passes a ruling of another chart"))?)
+                    } else {
+                        None
+                    };
+                }
+            }
             let (chain, segments) = shaped(
-                &first,
-                &second,
-                &points,
-                [from_vertex, to_vertex],
-                settings.fit(operands, [target_face, tool_face]),
+                first,
+                second,
+                &piece,
+                [from.vertex, to.vertex],
+                settings.fit(operands, faces),
                 vertices,
                 dec,
             )?;
             found.push(Chord {
-                faces: [target_face, tool_face],
+                faces,
                 chain,
                 segments,
-                ends: Some(chord_ends),
-                ruling,
+                ends: Some(ends),
+                ruling: shared,
             });
         }
     }
-    Ok(found)
+    Ok((found, splits))
+}
+
+/// The chart of a physical face that a point of the face is in.
+fn chart_of(
+    operand: &Operand,
+    face: usize,
+    point: V,
+    settings: &Settings,
+    dec: &mut Decider,
+) -> Result<Option<usize>, Refusal> {
+    for &chart in operand.charts(face) {
+        if operand.place(chart, point, CHART_JOIN, &settings.tolerance, dec)? == Place::Inside {
+            return Ok(Some(chart));
+        }
+    }
+    Ok(None)
 }

@@ -516,7 +516,7 @@ impl NumericalBody {
                         self.evidence.repairs().to_vec(),
                         Some(accounts),
                         None,
-                        Some((self, false)),
+                        Some((self, None)),
                         dec,
                     )?;
                     next.inherit(self, dec)?;
@@ -671,7 +671,7 @@ impl NumericalBody {
             self.evidence.repairs().to_vec(),
             Some(&mut accounts),
             None,
-            Some((&self, false)),
+            Some((&self, None)),
             dec,
         )?;
         next.inherit(previous, dec)?;
@@ -886,7 +886,7 @@ impl NumericalBody {
                 repairs,
                 None,
                 None,
-                Some((self, false)),
+                Some((self, None)),
                 dec,
             )?;
             next.inherit(self, dec)?;
@@ -1477,7 +1477,7 @@ fn build_inner_kind_on(
     repairs: Vec<NumericalRepair>,
     accounts: Option<&mut edge_gap::Accounts>,
     recorded: Option<&Rational>,
-    continuation: Option<(&NumericalBody, bool)>,
+    continuation: Option<(&NumericalBody, Option<&BTreeMap<&str, Rational>>)>,
     dec: &mut Decider,
 ) -> Result<NumericalBody, Refusal> {
     let mut own_accounts;
@@ -1882,14 +1882,9 @@ fn build_inner_kind_on(
     } else {
         options.tolerance_mm.clone()
     };
-    let bounds = if let Some((previous, certify_changes)) = continuation {
-        let certificates = previous.edge_certificates(
-            &definition,
-            &native_trims,
-            certify_changes,
-            &options,
-            dec,
-        )?;
+    let bounds = if let Some((previous, certify)) = continuation {
+        let certificates =
+            previous.edge_certificates(&definition, &native_trims, certify, &options, dec)?;
         let mut bounds = edge_proof::certified_bounds(
             &definition,
             &native_trims,
@@ -1899,6 +1894,21 @@ fn build_inner_kind_on(
             dec,
         )?;
         bounds.extend(certificates.keep);
+        if !certificates.probe.is_empty() {
+            // An unchanged edge the caller brought no proof for: certified
+            // where its gap is over the floor, and left alone where it is
+            // not.
+            let probed = edge_proof::certified_bounds(
+                &definition,
+                &native_trims,
+                &certificates.probe,
+                &options.tolerance_mm,
+                true,
+                dec,
+            )?;
+            let floor = &previous.tolerances().floor_mm;
+            bounds.extend(probed.into_iter().filter(|(_, bound)| bound > floor));
+        }
         bounds
     } else {
         std::collections::BTreeMap::new()

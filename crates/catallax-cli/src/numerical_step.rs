@@ -18,7 +18,16 @@ struct Problem {
     format: String,
     recipe: Value,
     tolerance_mm: String,
+    /// `"application"` builds the recipe as the application does, so that a
+    /// fillet the exact builders refuse is rolled and the edits after it
+    /// follow on its numerical result. Absent, the recipe is built exactly
+    /// and embedded.
+    #[serde(default)]
+    build: Option<String>,
 }
+
+/// The one value of a problem's `build` member.
+const APPLICATION: &str = "application";
 
 pub(crate) fn is_problem(value: &Value) -> bool {
     value["format"] == FORMAT
@@ -50,6 +59,13 @@ pub(crate) fn evaluate(value: &Value, source: &str, out: &Path) -> io::Result<Va
         Ok(tolerance) if tolerance.sign() == Sign::Positive => tolerance,
         _ => return invalid("tolerance_mm must be a positive rational string".into()),
     };
+    if problem
+        .build
+        .as_deref()
+        .is_some_and(|build| build != APPLICATION)
+    {
+        return invalid(format!("build, where given, must be {APPLICATION:?}"));
+    }
     let mut dec = Decider::default();
     let (admitted, result) = if problem.recipe["format"] == "catallax-general-sweep/1" {
         let definition: catallax_features::general_sweep::SweepRecipe =
@@ -92,7 +108,15 @@ pub(crate) fn evaluate(value: &Value, source: &str, out: &Path) -> io::Result<Va
                 return Ok(manifest);
             }
         };
-        let admitted = match admit(&recipe, files, &tolerance, &mut dec) {
+        let admitted = if problem.build.is_some() {
+            if imported.is_some() {
+                return invalid("build takes an ordinary recipe, not an import wrapper".into());
+            }
+            admit_application(&recipe, &tolerance, &mut dec)
+        } else {
+            admit(&recipe, files, &tolerance, &mut dec)
+        };
+        let admitted = match admitted {
             Ok(admitted) => admitted,
             Err(manifest) => return Ok(manifest),
         };
@@ -429,6 +453,48 @@ fn admit(
     Ok(Admitted {
         body,
         recipe_work,
+        sweep_checks: Value::Null,
+    })
+}
+
+/// The recipe's result as the application builds it: the body of a fillet
+/// the rolling ball made, or of an edit on one.
+///
+/// The body carries the tolerance its own admission set, which has to be
+/// within the request's. A recipe the exact builders finish has no such
+/// body, and is asked for without `build`.
+fn admit_application(
+    recipe: &catallax_recipe::Recipe,
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Result<Admitted, Value> {
+    let outcome = catallax_features::evaluate_incremental_outcome(
+        recipe,
+        None,
+        &catallax_features::ImportFiles::new(),
+        dec,
+    )
+    .map_err(build_refusal)?;
+    let catallax_features::EvaluationOutcome::Numerical(evaluation) = outcome else {
+        return Err(refused(
+            "cli.numerical-step-exact-result",
+            "the application builds this recipe exactly; ask for it without build",
+        ));
+    };
+    let body = evaluation.body().clone();
+    if &body.options().tolerance_mm > tolerance {
+        return Err(refused(
+            "cli.numerical-step-tolerance",
+            format!(
+                "the body was admitted at {} mm, over the requested {} mm",
+                body.options().tolerance_mm,
+                tolerance
+            ),
+        ));
+    }
+    Ok(Admitted {
+        body,
+        recipe_work: current_operation_work().used,
         sweep_checks: Value::Null,
     })
 }

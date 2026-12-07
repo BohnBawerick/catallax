@@ -2,7 +2,7 @@
 //! curve, range and tolerance, and every face with its surface, its loops
 //! and a chart to place a point in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::{Curve, ParamKind, Point3, Surface};
@@ -1308,6 +1308,25 @@ impl Operand {
 
     pub(super) fn charts(&self, face: usize) -> &[usize] {
         &self.groups[self.group_of[face]]
+    }
+
+    /// The chart rulings of a physical face.
+    pub(super) fn rulings(&self, face: usize) -> BTreeSet<usize> {
+        self.charts(face)
+            .iter()
+            .flat_map(|&chart| self.faces[chart].loops.iter().flatten())
+            .filter_map(|(edge, _)| self.edges[*edge].chart_only.then_some(*edge))
+            .collect()
+    }
+
+    /// Whether a physical face can go all the way round its surface: it has
+    /// a chart ruling, or a chart with more than one boundary.
+    pub(super) fn goes_round(&self, face: usize) -> bool {
+        !self.rulings(face).is_empty()
+            || self
+                .charts(face)
+                .iter()
+                .any(|&chart| self.faces[chart].loops.len() > 1)
     }
 
     pub(super) fn physical_faces(&self) -> impl Iterator<Item = usize> + '_ {

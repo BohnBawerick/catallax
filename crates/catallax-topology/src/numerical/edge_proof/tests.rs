@@ -114,6 +114,50 @@ fn boolean_reads_the_bow_on_an_exact_carrier_edge() {
     assert!(bounds[key.as_str()] >= Rational::from_ratio(45, 10_000).unwrap());
 }
 
+/// An edge that ordinary admission stored as exact from its samples, left
+/// as it is by a certified rebuild. It is published with the gap proved for
+/// it, with the caller's proof and without one, and the edges with no gap
+/// stay as they were.
+#[test]
+fn an_unchanged_edge_carries_its_proved_bow() {
+    use super::super::{
+        NumericalOptions, build_with_native_trims,
+        test_fixture::{bowed_copy, quarter},
+        tolerance::EntityKind,
+    };
+    let definition = quarter();
+    let (copy, key) = bowed_copy(&definition, "0.006");
+    let mut dec = Decider::default();
+    let body = build_with_native_trims(
+        definition.clone(),
+        vec![copy.clone()],
+        NumericalOptions::default(),
+        &mut dec,
+    )
+    .unwrap();
+    assert!(body.stored_tolerance(EntityKind::Edge, &key).is_none());
+    let bow = Rational::from_ratio(45, 10_000).unwrap();
+    let read = body.boolean_edge_bounds(&mut dec).unwrap();
+    for proved in [read, BTreeMap::new()] {
+        let next = body
+            .rebuild_with_certified_edges(definition.clone(), vec![copy.clone()], &proved, &mut dec)
+            .unwrap();
+        let stored = next
+            .stored_tolerance(EntityKind::Edge, &key)
+            .expect("the bowed rim is not exact");
+        assert!(stored.mm() >= &bow);
+        assert!(certified_edge_keys(next.evidence()).any(|scope| scope == key));
+        for edge in definition.edges.iter().filter(|edge| edge.key != key) {
+            assert_eq!(
+                next.stored_tolerance(EntityKind::Edge, &edge.key),
+                body.stored_tolerance(EntityKind::Edge, &edge.key),
+                "{}",
+                edge.key
+            );
+        }
+    }
+}
+
 #[test]
 fn published_bound_covers_the_bow_on_the_second_face() {
     use super::super::tolerance::EntityKind;
@@ -144,7 +188,12 @@ fn published_bound_covers_the_bow_on_the_second_face() {
     let body = build(definition.clone(), NumericalOptions::default(), &mut dec).unwrap();
     let selected = BTreeSet::from([index]);
     let checked = body
-        .rebuild_with_certified_edges(definition.clone(), vec![copy.clone()], &mut dec)
+        .rebuild_with_certified_edges(
+            definition.clone(),
+            vec![copy.clone()],
+            &BTreeMap::new(),
+            &mut dec,
+        )
         .unwrap();
     // The axial gap is 3 * 0.006 * t² * (1-t), maximized at t=2/3.
     let interior_gap = Rational::from_ratio(1, 375).unwrap();

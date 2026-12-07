@@ -7,17 +7,18 @@
 //! are cylinders and tori, and the edges where they meet are fitted and
 //! tolerant.
 //!
-//! With `CATALLAX_TOLERANT_BOOLEAN_STEP_DIR` set, every body built here is
-//! also written there as STEP, for
-//! `tools/step-regressions/check_tolerant_boolean.py` to read with
-//! OpenCASCADE.
+//! Every body built here is written as STEP to a file, and the bytes read
+//! back are checked against the body. `tools/step-regressions/
+//! test_tolerant_boolean.py` builds the same cases through the verifier and
+//! reads each file with OpenCASCADE.
 use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
 };
-use catallax_numbers::{Decider, OperationWork, with_operation_budget};
+use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 fn side(step: &str, segment: &str) -> Value {
@@ -63,18 +64,21 @@ fn has_edge_certificate(body: &NumericalBody, key: &str) -> bool {
     })
 }
 
-/// The body as STEP, checked against the body. Written to the directory
-/// `CATALLAX_TOLERANT_BOOLEAN_STEP_DIR` names, where it names one.
+/// The body as STEP, written to a file and read back. The bytes read are
+/// checked against the body.
 fn step(name: &str, body: &NumericalBody) -> usize {
     let (written, export) = with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();
         let written = catallax_step::numerical::build(body, &Default::default(), &mut dec)?;
-        if let Some(directory) = std::env::var_os("CATALLAX_TOLERANT_BOOLEAN_STEP_DIR") {
-            let file = std::path::Path::new(&directory).join(format!("{name}.step"));
-            std::fs::write(&file, written.bytes()).unwrap();
-            written.check_written(&std::fs::read(file).unwrap(), &mut dec)?;
-        }
-        Ok::<_, catallax_numbers::Refusal>(written.bytes().len())
+        let file = std::env::temp_dir().join(format!(
+            "catallax-tolerant-boolean-{}-{name}.step",
+            std::process::id()
+        ));
+        std::fs::write(&file, written.bytes()).unwrap();
+        let read = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        written.check_written(&read, &mut dec)?;
+        Ok::<_, catallax_numbers::Refusal>(read.len())
     });
     assert!(!export.exhausted, "{name}: {export:?}");
     written.unwrap()
@@ -90,6 +94,22 @@ fn rounded() -> &'static (Arc<NumericalFilletEvaluation>, u64) {
         };
         step("rounded", rounded.body());
         (rounded, work.used)
+    })
+}
+
+/// The gap proved for each edge of the rounded pocket, as a Boolean reads
+/// them.
+fn rounded_bounds() -> &'static BTreeMap<String, Rational> {
+    static BOUNDS: OnceLock<BTreeMap<String, Rational>> = OnceLock::new();
+    BOUNDS.get_or_init(|| {
+        rounded()
+            .0
+            .body()
+            .boolean_edge_bounds(&mut Decider::default())
+            .unwrap()
+            .into_iter()
+            .map(|(key, bound)| (key.to_owned(), bound))
+            .collect()
     })
 }
 
@@ -165,6 +185,21 @@ fn edited(
                 "{name}: {} grew",
                 edge.key
             );
+            // An edge the edit kept whole, with a proved gap over the
+            // floor: the result holds the proof and stores no less.
+            let proved = &rounded_bounds()[&edge.key];
+            if proved > &rounded.body().tolerances().floor_mm {
+                assert!(
+                    has_edge_certificate(body, &edge.key),
+                    "{name}: {} lost its proof",
+                    edge.key
+                );
+                assert!(
+                    stored.is_some_and(|stored| stored.mm() >= proved),
+                    "{name}: {} stores less than was proved",
+                    edge.key
+                );
+            }
         }
     }
     for vertex in &body.definition().vertices {
@@ -596,6 +631,10 @@ fn a_later_boss_or_hole_keeps_the_slot_certificates() {
         let EvaluationOutcome::Numerical(edited) = edited.unwrap() else {
             panic!("both edits stay numerical")
         };
+        step(
+            "a-later-boss-or-hole-keeps-the-slot-certificates",
+            edited.body(),
+        );
         for edge in &certified {
             assert!(
                 has_edge_certificate(edited.body(), &edge.key),
@@ -623,6 +662,7 @@ fn a_second_cut_crosses_fitted_slot_edges() {
     let EvaluationOutcome::Numerical(wide) = outcome.unwrap() else {
         panic!("the wider slot stays numerical")
     };
+    step("a-second-cut-crosses-fitted-slot-edges", wide.body());
     assert!(!work.exhausted);
     let body = wide.body();
     let pieces: Vec<_> = body
@@ -648,6 +688,7 @@ fn a_flush_tool_clears_a_near_parallel_boundary() {
     let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
         panic!("the flush cut stays numerical")
     };
+    step("a-flush-tool-clears-a-near-parallel-boundary", cut.body());
     assert_eq!(
         cut.body().counts().faces,
         rounded().0.body().counts().faces + 5
@@ -664,6 +705,11 @@ fn disjoint_coaxial_cylinders_stay_clear() {
     };
     let mut cut = boolean("miss", "subtract", "clear-tool");
     cut["target"] = json!("boss");
+    let (alone, before) = build(&rounded_pocket(vec![
+        round("boss-tool", "60"),
+        boolean("boss", "union", "boss-tool"),
+    ]));
+    alone.unwrap();
     let (outcome, work) = build(&rounded_pocket(vec![
         round("boss-tool", "60"),
         boolean("boss", "union", "boss-tool"),
@@ -673,7 +719,13 @@ fn disjoint_coaxial_cylinders_stay_clear() {
     let EvaluationOutcome::Numerical(boss) = outcome.unwrap() else {
         panic!("the boss stays numerical")
     };
-    assert!(work.used < 10_000_000, "{work:?}");
+    step("disjoint-coaxial-cylinders-stay-clear", boss.body());
+    // What the miss adds to the boss: reading the two bodies, and no search
+    // of the clear gap between them.
+    assert!(
+        work.used < before.used + 3_000_000,
+        "{before:?} then {work:?}"
+    );
     assert_eq!(
         boss.body().counts().faces,
         rounded().0.body().counts().faces + 3
@@ -705,6 +757,7 @@ fn close_concentric_rims_and_walls_are_clear() {
         else {
             panic!("{kind}: the edit stays numerical");
         };
+        step("close-concentric-rims-and-walls-are-clear", body.body());
         assert!(work.used < 25_000_000, "{kind}: {work:?}");
         assert_eq!(
             body.body().counts().faces,
@@ -727,6 +780,7 @@ fn a_circular_rim_just_clear_of_the_top_cuts() {
     let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
         panic!("the cylindrical cut stays numerical");
     };
+    step("a-circular-rim-just-clear-of-the-top-cuts", cut.body());
     assert!(!work.exhausted);
     assert_eq!(
         cut.body().counts().faces,
@@ -759,6 +813,7 @@ fn a_cut_along_a_cylinder_chart_ruling_builds() {
     let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
         panic!("the cut across the boss stays numerical");
     };
+    step("a-cut-along-a-cylinder-chart-ruling-builds", cut.body());
     assert!(!work.exhausted);
     assert_eq!(
         cut.body().counts().faces,
@@ -843,6 +898,7 @@ fn radial_notches_cross_fixed_cylinder_charts() {
     let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
         panic!("the cut across the boss stays numerical");
     };
+    step("radial-notches-cross-fixed-cylinder-charts", cut.body());
     assert!(!work.exhausted);
     assert_eq!(
         cut.body().counts().faces,
@@ -865,6 +921,7 @@ fn cutter_crosses_the_boss_rim_at_a_chart_vertex() {
     let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
         panic!("the notch through the rim stays numerical");
     };
+    step("cutter-crosses-the-boss-rim-at-a-chart-vertex", cut.body());
     assert_eq!(
         cut.body().counts().faces,
         rounded().0.body().counts().faces + 7
@@ -890,6 +947,106 @@ fn a_parallel_cutter_can_contain_a_boss_chart_ruling() {
     let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
         panic!("the cut radial to the boss stays numerical");
     };
+    step(
+        "a-parallel-cutter-can-contain-a-boss-chart-ruling",
+        cut.body(),
+    );
     assert!(cut.face_origins().keys().any(|key| key.starts_with("cut/")));
     assert!(cut.body().topology_faults().is_empty());
+}
+
+/// A disk round the boss. Its two flat faces meet the boss's wall in whole
+/// circles that cross no edge of either body, so no rim crossing leads to
+/// them: each is read on the wall as one face, and cut where it passes the
+/// wall's chart rulings only when the result is put together.
+#[test]
+fn a_coaxial_disk_joins_the_boss_wall() {
+    let round = |id: &str, radius: &str, height: &str, z: &str| {
+        json!({"id": id, "op": "cylinder", "radius": radius, "height": height,
+            "pose": {"rotation": ["1","0","0","0"], "translation": ["-9","-65",z]}})
+    };
+    let mut join = boolean("collar", "union", "disk");
+    join["target"] = json!("boss");
+    let (outcome, work) = build(&rounded_pocket(vec![
+        round("boss-tool", "3", "5", "60"),
+        boolean("boss", "union", "boss-tool"),
+        round("disk", "4", "1", "62"),
+        join,
+    ]));
+    assert!(!work.exhausted, "{work:?}");
+    let EvaluationOutcome::Numerical(collar) = outcome.unwrap() else {
+        panic!("the boss with its collar stays numerical");
+    };
+    let body = collar.body();
+    assert_eq!(body.topology_faults(), Vec::new());
+    println!("coaxial-disk: {work:?}; {:?}", body.counts());
+    // The boss: its top and its wall in two halves, below the disk and
+    // above it. The disk: its wall in two halves and its two flat faces,
+    // each with the boss's circle as a hole.
+    assert_eq!(body.counts().faces, rounded().0.body().counts().faces + 9);
+    let holed = body
+        .definition()
+        .faces
+        .iter()
+        .filter(|face| face.key.starts_with("collar/") && face.loops.len() == 2)
+        .count();
+    assert_eq!(holed, 2);
+    step("coaxial-disk", body);
+}
+
+/// A flush cut 0.002 mm square, 0.015 mm inside the boss's round rim, half
+/// way between two of the points the region builder draws the rim's
+/// polygon through. It is inside the top's circle and outside that polygon,
+/// so the hole it leaves is given to the top by the circle.
+#[test]
+fn a_small_flush_cut_next_to_a_round_rim_has_its_owner() {
+    let boss = json!({"id": "boss-tool", "op": "cylinder", "radius": "3", "height": "5",
+        "pose": {"rotation": ["1","0","0","0"], "translation": ["-9","-65","60"]}});
+    let mut cut = boolean("cut", "subtract", "pin");
+    cut["target"] = json!("boss");
+    let (outcome, work) = build(&rounded_pocket(vec![
+        boss,
+        boolean("boss", "union", "boss-tool"),
+        block("pin", ["-6.243", "-63.859", "64"], ["0.002", "0.002", "1"]),
+        cut,
+    ]));
+    assert!(!work.exhausted, "{work:?}");
+    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+        panic!("the small flush cut stays numerical");
+    };
+    assert_eq!(cut.body().topology_faults(), Vec::new());
+    // The boss's three faces, and the cut's four walls and floor.
+    assert_eq!(
+        cut.body().counts().faces,
+        rounded().0.body().counts().faces + 8
+    );
+    step("pin-by-the-rim", cut.body());
+}
+
+/// The notch through the boss's rim with its wall 2e-9 mm to either side of
+/// the point where the rim's two chart arcs join. The crossing is too far
+/// from that point to be at it and too near to be a vertex of its own
+/// (rule T5), so the cut refuses by name. It is never put on the other arc,
+/// beyond that arc's end.
+#[test]
+fn a_crossing_next_to_a_chart_vertex_is_on_one_arc() {
+    for y in ["-65.000000002", "-64.999999998"] {
+        let boss = json!({"id":"boss-tool", "op":"cylinder", "radius":"3", "height":"5",
+            "pose":{"rotation":["1","0","0","0"], "translation":["-9","-65","60"]}});
+        let mut cut = boolean("cut", "subtract", "notch");
+        cut["target"] = json!("boss");
+        let (outcome, work) = build(&rounded_pocket(vec![
+            boss,
+            boolean("boss", "union", "boss-tool"),
+            block("notch", ["-13", y, "64"], ["2", "1", "2"]),
+            cut,
+        ]));
+        assert!(!work.exhausted, "{y}: {work:?}");
+        match outcome {
+            Err(BuildError::Geometry { refusal, .. }) => {
+                assert_eq!(refusal.code, "boolean.tolerant-seam", "{y}: {refusal:?}");
+            }
+            other => panic!("{y}: {other:?}"),
+        }
+    }
 }

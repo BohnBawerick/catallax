@@ -30,8 +30,13 @@ pub struct NumericalNativeTrim {
 
 #[derive(Default)]
 pub(super) struct EdgeCertificates {
+    /// Edges to prove: new, changed, or certified with no bound to keep.
     pub check: BTreeSet<usize>,
+    /// Unchanged edges and the proved bound each keeps.
     pub keep: BTreeMap<usize, Rational>,
+    /// Unchanged edges with no certificate and no proof from the caller.
+    /// Each is proved, and certified only where its gap is not zero.
+    pub probe: BTreeSet<usize>,
 }
 
 pub(super) struct Index<'a> {
@@ -460,7 +465,7 @@ fn boolean_operand_bounds_on<'a>(
         }
     }
     for (index, bound) in
-        super::edge_proof::certified_bounds(definition, native_trims, &check, limit, false, dec)?
+        super::edge_proof::certified_bounds(definition, native_trims, &check, limit, true, dec)?
     {
         bounds.insert(definition.edges[index].key.as_str(), bound);
     }
@@ -499,18 +504,34 @@ impl NumericalBody {
         options: NumericalOptions,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        self.rebuild_native(definition, native_trims, options, false, dec)
+        self.rebuild_native(definition, native_trims, options, None, dec)
     }
 
     /// Rebuilds under this body's cap and certifies new or changed edge gaps
     /// before storing the new tolerances. The edit keeps its fitted curves.
+    ///
+    /// `proved` is what [`NumericalBody::boolean_edge_bounds`] gave for this
+    /// body's edges. An edge the edit leaves as it is, range and face copies
+    /// alike, carries its proved bound into the result where that bound is
+    /// over rule T1's floor, whether this body held a certificate for it or
+    /// not: an edge that ordinary admission stored as exact from its samples
+    /// is published with the gap that was proved for it. An unchanged edge
+    /// with a proved gap inside the floor stays as ordinary admission stores
+    /// it. An unchanged edge that `proved` does not name is proved here.
     pub fn rebuild_with_certified_edges(
         &self,
         definition: NumericalDefinition,
         native_trims: Vec<NumericalNativeTrim>,
+        proved: &BTreeMap<&str, Rational>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        self.rebuild_native(definition, native_trims, self.options.clone(), true, dec)
+        self.rebuild_native(
+            definition,
+            native_trims,
+            self.options.clone(),
+            Some(proved),
+            dec,
+        )
     }
 
     /// Bounds the face copies of edges for a numerical Boolean's classification.
@@ -531,10 +552,11 @@ impl NumericalBody {
         &self,
         definition: &NumericalDefinition,
         native_trims: &[NumericalNativeTrim],
-        certify_changes: bool,
+        certify: Option<&BTreeMap<&str, Rational>>,
         options: &NumericalOptions,
         dec: &mut Decider,
     ) -> Result<EdgeCertificates, Refusal> {
+        let certify_changes = certify.is_some();
         let mut result = EdgeCertificates::default();
         let keys: BTreeSet<_> = certified_edge_keys(&self.evidence).collect();
         if keys.is_empty() && !certify_changes {
@@ -601,6 +623,23 @@ impl NumericalBody {
                     })
                 });
             if unchanged && !certified {
+                // An edge this body holds no certificate for, left as it
+                // is. The proof the caller read it with is carried where it
+                // found a gap over rule T1's floor. Under the floor nothing
+                // stored changes: a tolerant edge stores the floor at
+                // least, and an exact edge is exact in its curve.
+                match certify.and_then(|proved| proved.get(old.key.as_str())) {
+                    Some(bound) if bound <= &self.tolerances.floor_mm => {}
+                    Some(bound) if bound <= &options.tolerance_mm => {
+                        result.keep.insert(index, bound.clone());
+                    }
+                    Some(_) => {
+                        result.check.insert(index);
+                    }
+                    None => {
+                        result.probe.insert(index);
+                    }
+                }
                 continue;
             }
             if unchanged
@@ -620,7 +659,7 @@ impl NumericalBody {
         mut definition: NumericalDefinition,
         mut native_trims: Vec<NumericalNativeTrim>,
         options: NumericalOptions,
-        certify_changes: bool,
+        certify: Option<&BTreeMap<&str, Rational>>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         self.keep_unchanged_copy_tags(&mut definition, &mut native_trims);
@@ -638,7 +677,7 @@ impl NumericalBody {
             })
             .cloned()
             .collect();
-        if !certify_changes {
+        if certify.is_none() {
             return self.rebuild_with_sampled_carriers(
                 definition,
                 native_trims,
@@ -657,7 +696,7 @@ impl NumericalBody {
                 self.evidence.repairs().to_vec(),
                 None,
                 None,
-                Some((self, true)),
+                Some((self, certify)),
                 dec,
             )?;
             next.inherit(self, dec)?;
@@ -694,7 +733,7 @@ impl NumericalBody {
                 self.evidence.repairs().to_vec(),
                 None,
                 None,
-                Some((self, false)),
+                Some((self, None)),
                 dec,
             )?;
             next.inherit(self, dec)?;

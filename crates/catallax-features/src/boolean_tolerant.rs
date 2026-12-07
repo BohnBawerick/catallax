@@ -21,13 +21,18 @@
 //!    its surface is its definition.
 //! 3. Classification uses whole-range bounds on the operand edges' face
 //!    copies and rule T1's floor. It reuses a recorded proof or runs the
-//!    edge prover on read. An edge that comes within the margin of a face
+//!    edge prover on read, to the prover's tight bound, so that the margin
+//!    is the gap that is there. An edge that comes within the margin of a face
 //!    of the other body without going through it, that goes through within
 //!    the margin of that face's boundary, or that goes through at too flat
 //!    an angle to place the crossing, refuses by name.
 //! 4. Admission measures the result under the source body's cap (rules T4
 //!    and T7). It certifies new and changed edge copies over their full
-//!    ranges and can retain an existing certificate for unchanged copies.
+//!    ranges. An edge the edit leaves as it is carries its proof: the
+//!    certificate the source held, or the bound the operand was read with
+//!    where that bound is over the floor. So an edge the source stored from
+//!    samples is published with the gap proved for it, and no stored
+//!    tolerance stands on samples alone once a Boolean has read its edge.
 //!    A new vertex takes the tolerance that admission measures from the
 //!    ends of the edges meeting there.
 //!
@@ -42,11 +47,12 @@
 //! here a near miss refuses, because rule T2's cap for own geometry is
 //! 1e-5 mm.
 //!
-//! - Both bodies are read as tables of edges and faces (`operand`).
-//!   Contact and physical edge crossings use the full cylindrical face
-//!   when its ruling is only a chart seam. Assembly splits the face along
-//!   a second ruling so no part uses an edge twice. Section assembly places
-//!   crossings on those chart boundaries.
+//! - Both bodies are read as tables of edges and faces (`operand`). A
+//!   face that goes all the way round a cylinder is one physical face,
+//!   whatever rulings its charts are cut along: a ruling is a boundary of a
+//!   chart and no edge of the body. Every decision below, up to the
+//!   regions, is made on the physical faces and their real rims, with no
+//!   ruling present.
 //! - A face of the tool that lies in a plane face of the target, with its
 //!   whole boundary inside that face, is a contact (`section::contacts`):
 //!   a boss that stands on a face, or a cut that starts flush with one. The
@@ -58,11 +64,19 @@
 //!   at most one per millimetre, so a piece of an edge whose middle is
 //!   farther from the surface than the piece reaches is clear of it.
 //! - The crossings of two faces are the ends of the curves the faces share
-//!   (`section::chords`). Each curve is walked on the two signed distances
-//!   from one end until it arrives at another.
+//!   (`section::physical_traces`). Each curve is walked on the two signed
+//!   distances from one end until it arrives at another.
 //! - A closed curve inside two faces crosses no edge. Pairs of faces that
-//!   can share one, a torus with anything and two curved faces,
-//!   are searched for it (`section::unseen`).
+//!   can share one are read for it (`section::unseen`): a plane with a
+//!   cylinder's face that goes all the way round, by the one curve the two
+//!   surfaces share, and a torus with anything or two curved faces, by a
+//!   search of the box they share.
+//! - Only then is a face that goes all the way round cut in two along a
+//!   second ruling, so that no part of the result uses an edge twice. The
+//!   rim crossings go onto the pieces of their rims, and each traced curve
+//!   is cut where it passes a ruling and put in the charts that hold its
+//!   pieces (`section::chords`). No ruling is read against a face, and
+//!   nothing is found at this step.
 //! - Each face is cut along its curves into regions, and a region is inside
 //!   or outside the other body by the side of the other body's face its
 //!   curve leaves it on (`regions`). A region no curve bounds takes the
@@ -86,7 +100,7 @@
 //! | an exact tool edge that would require a fit | `boolean.tolerant-tool-fit` |
 //! | a part of either body that the other's boundary does not reach and that no ray places | `boolean.tolerant-side` |
 //! | a cone or sphere face | `boolean.tolerant-carrier` |
-//! | a face that goes all the way round a torus, or round a cylinder with more than one boundary at an end | `boolean.tolerant-seam` |
+//! | a face that goes all the way round a torus, or round a cylinder with more than one boundary at an end; a rim crossed within tolerance of a chart vertex without being crossed at it, or a shared curve that passes a chart ruling within tolerance of its own end | `boolean.tolerant-seam` |
 //! | an edge curve other than a line, circle or spline | `boolean.tolerant-curve` |
 //! | a face without a boundary or usable normal | `boolean.tolerant-face` |
 //! | a non-finite coordinate or parameter, or a body pair with no finite positive extent | `boolean.tolerant-range` |
@@ -412,7 +426,7 @@ pub(crate) fn boolean(
     let contacts = section::contacts(operands, &settings, dec)?;
     let physical = section::crossings(operands, &contacts, &settings, dec)?;
     let mut traces = section::physical_traces(operands, &physical, &settings, dec)?;
-    section::unseen(operands, &mut traces, &settings, dec)?;
+    section::unseen(operands, &contacts, &mut traces, &settings, dec)?;
     let target = target.unseamed(floor, dec)?;
     let tool = tool.unseamed(floor, dec)?;
     let operands = [&target, &tool];
@@ -468,24 +482,34 @@ pub(crate) fn boolean(
             });
         }
     }
+    // Assembly. The rim crossings go onto the chart pieces of their rims,
+    // and each traced curve is cut where it passes a chart ruling. Nothing
+    // is found from here on.
     let crossings = section::assembly_crossings(operands, physical, &mut vertices, &settings, dec)?;
+    let (chords, splits) =
+        section::chords(operands, &crossings, traces, &mut vertices, &settings, dec)?;
     let mut cuts = Cuts([
         vec![Vec::new(); target.edges.len()],
         vec![Vec::new(); tool.edges.len()],
     ]);
-    for crossing in &crossings {
-        let mut add = |side: Side, edge: usize, at: f64| {
+    {
+        let mut add = |side: Side, edge: usize, at: f64, vertex: usize| {
             if !operands[side as usize].edges[edge]
                 .ends
                 .into_iter()
-                .any(|end| vertices.of(side, end) == crossing.vertex)
+                .any(|end| vertices.of(side, end) == vertex)
             {
-                cuts.0[side as usize][edge].push((at, crossing.vertex));
+                cuts.0[side as usize][edge].push((at, vertex));
             }
         };
-        add(crossing.side, crossing.edge, crossing.at);
-        if let Some((edge, at)) = crossing.chart {
-            add(crossing.side.other(), edge, at);
+        for crossing in &crossings {
+            add(crossing.side, crossing.edge, crossing.at, crossing.vertex);
+            if let Some((edge, at)) = crossing.chart {
+                add(crossing.side.other(), edge, at, crossing.vertex);
+            }
+        }
+        for split in &splits {
+            add(split.side, split.edge, split.at, split.vertex);
         }
     }
     for side in [Side::Target, Side::Tool] {
@@ -501,8 +525,6 @@ pub(crate) fn boolean(
             });
         }
     }
-    let mut chords = section::chords(operands, &crossings, &mut vertices, &settings, dec)?;
-    section::assemble_closed(operands, &mut chords, traces, &mut vertices, &settings, dec)?;
     if vertices
         .points
         .iter()
@@ -1006,7 +1028,7 @@ pub(crate) fn boolean(
         native.edge = renamed(&edge_keys, &native.edge);
     }
     let admitted = Ball::with_series_reciprocals(|| {
-        source.rebuild_with_certified_edges(definition, native_trims, dec)
+        source.rebuild_with_certified_edges(definition, native_trims, &bounds, dec)
     })
     .map_err(|refusal| {
         if refusal.code == "numerical.edge-proof" {
@@ -1088,23 +1110,6 @@ pub(crate) fn tool_shells(
             refusal.detail = format!("Boolean with a tolerant body, the tool: {}", refusal.detail);
             refusal
         })?;
-        let curves: BTreeMap<_, _> = definition
-            .edges
-            .iter()
-            .map(|edge| (edge.key.as_str(), &edge.curve))
-            .collect();
-        for edge in scratch.edges_of_body(single) {
-            let exact = scratch.geom().curve(scratch.edge(edge).curve);
-            if !curves
-                .get(format!("{edge:?}").as_str())
-                .is_some_and(|curve| curve.same_definition(exact))
-            {
-                return Err(refuse(
-                    "boolean.tolerant-tool-fit",
-                    format!("embedding did not retain exact tool edge {edge:?}"),
-                ));
-            }
-        }
         let origins = scratch
             .faces_of_body(single)
             .into_iter()
@@ -1171,11 +1176,17 @@ mod tests {
             .rebuild_with_certified_edges(
                 shell.definition.clone(),
                 shell.native_trims.clone(),
+                &BTreeMap::new(),
                 &mut dec,
             )
             .unwrap();
         let retained = certified
-            .rebuild_with_certified_edges(shell.definition, shell.native_trims, &mut dec)
+            .rebuild_with_certified_edges(
+                shell.definition,
+                shell.native_trims,
+                &BTreeMap::new(),
+                &mut dec,
+            )
             .unwrap();
         let stored = retained.stored_tolerance(EntityKind::Edge, &key).unwrap();
         let padded = &fit * &Rational::from_ratio(11, 10).unwrap();

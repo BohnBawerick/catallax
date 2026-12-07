@@ -560,22 +560,22 @@ pub(super) fn regions(
                     ));
                 }
                 let circle = if matches!(operand_face.implicit, Some(Implicit::Plane { .. })) {
+                    // The circle a cycle is, with its centre in the chart. A
+                    // plane's chart keeps lengths, so the circle is one
+                    // there too.
                     match cycle_circle(operands, chords, &cycle, settings.floor, dec)? {
-                        Some((centre, radii))
-                            if turns(
-                                &polygon,
-                                operand.chart_point(face, centre, &settings.tolerance, dec)?,
-                            ) != 0 =>
-                        {
-                            Some((centre, radii))
+                        Some((centre, radii)) => {
+                            let flat =
+                                operand.chart_point(face, centre, &settings.tolerance, dec)?;
+                            (turns(&polygon, flat) != 0).then_some((centre, radii, flat))
                         }
-                        _ => None,
+                        None => None,
                     }
                 } else {
                     None
                 };
                 if (size > 0.0) == (reference > 0.0) {
-                    let size = circle.map_or(size.abs(), |(_, [radius, _])| {
+                    let size = circle.map_or(size.abs(), |(_, [radius, _], _)| {
                         std::f64::consts::TAU * radius * radius
                     });
                     outers.push((cycle, polygon, size, Vec::new(), circle));
@@ -637,11 +637,25 @@ pub(super) fn regions(
                     .filter(
                         |(_, outer, _, _, outer_circle)| match (circle, *outer_circle) {
                             (
-                                Some((centre, [_, radius])),
-                                Some((other_centre, [other_radius, _])),
+                                Some((centre, [_, radius], _)),
+                                Some((other_centre, [other_radius, _], _)),
                             ) => {
                                 distance(centre, other_centre) + radius + settings.floor
                                     < other_radius
+                            }
+                            // A hole of straight sides in a round part: the
+                            // probe is read against the circle itself. The
+                            // part's polygon is inside the circle, and a
+                            // small hole next to the rim is outside it.
+                            (None, Some((_, [least, most], flat))) => {
+                                let away = libm::hypot(probe[0] - flat[0], probe[1] - flat[1]);
+                                if away + settings.floor < least {
+                                    true
+                                } else if away > most + settings.floor {
+                                    false
+                                } else {
+                                    turns(outer, probe) != 0
+                                }
                             }
                             _ => turns(outer, probe) != 0,
                         },

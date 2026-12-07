@@ -24,15 +24,17 @@ in each of the four poses.
 
 `crates/catallax-intersect/examples/ssi_case` follows the corpus's runner
 contract. The supported invocation is `ssi_case <case.json> gsi 1e-6 <out.json>`.
+Other modes and tolerances exit with status 2 before writing the output file.
 
-1. It reads each number as the decimal written in the file, so 0.1 is 1/10.
+1. For kernel construction, it reads numbers as exact rationals from the
+   written decimals, so 0.1 is 1/10.
    A frame's normal is the exact cross product of its two axes.
    In `c2_cones_tangent_ruling`, the slope is the exact ratio of the absolute
    x and z components of each written x-axis, which gives an exact shared
    ruling. The four other cone pairs use 30-degree half angles. The runner
    uses the rational slope 0.5773502691896257 to approximate their irrational
-   slope and marks those pairs as approximated input. Trimming uses the same
-   slopes rounded to doubles. Spline pairs use
+   slope and sets `catallax.approximated_input` to true. Trimming uses the
+   same slopes rounded to doubles. Spline pairs use
    `RationalAtlas` for both operands. An open spline paired with an analytic
    surface tries `RationalPatch` first. The runner takes spline closure from
    the corpus's own declarations: each surface's label and the case. Where closure is unspecified, distinct exact
@@ -66,6 +68,8 @@ contract. The supported invocation is `ssi_case <case.json> gsi 1e-6 <out.json>`
    the drawing, though no pinned case has such an arc. For coincident planes,
    cylinders and spheres, it draws the overlap boundary. Other coincidence
    forms yield a runner error. Spline control nets supply bounds for sampling.
+   The runner deduplicates point contacts and leaves contacts it finds on a
+   surviving polyline out of the `points` array.
 
 Catallax answers for the whole surfaces. The runner draws and trims the
 answer, so a "wrong" pair can also be a runner fault. Read the flag before

@@ -63,7 +63,7 @@ fn a_gap_away_from_the_midpoint_is_not_admitted_as_a_certificate() {
         tag: CopyTag::Independent,
     };
     let cancel = AtomicBool::new(false);
-    let prove = |limit: &Rational, left| {
+    let mut prove = |limit: &Rational, left| {
         prove_use(
             &edge,
             &face,
@@ -73,9 +73,9 @@ fn a_gap_away_from_the_midpoint_is_not_admitted_as_a_certificate() {
             &mut Work {
                 left,
                 cancel: &cancel,
-                debit: None,
+                charged: false,
             },
-            &dec,
+            &mut dec,
         )
     };
     // The gap is 3t²(1-t): zero at the endpoints, 3/8 at the midpoint,
@@ -101,7 +101,17 @@ fn published_bound_covers_the_bow_on_the_second_face() {
     use catallax_numbers::with_operation_budget;
 
     let definition = quarter();
-    let (copy, key) = bowed_copy(&definition, "0.006");
+    let (mut copy, key) = bowed_copy(&definition, "0.006");
+    let mut controls: Vec<_> = copy.curve.controls().cloned().collect();
+    controls[1].y = controls[0].y.clone();
+    copy.curve = BSplineCurve::new(
+        3,
+        copy.curve.knots().to_vec(),
+        controls,
+        copy.curve.weights().cloned().collect(),
+        &mut Decider::default(),
+    )
+    .unwrap();
     let index = definition
         .edges
         .iter()
@@ -111,27 +121,65 @@ fn published_bound_covers_the_bow_on_the_second_face() {
     let body = build(definition.clone(), NumericalOptions::default(), &mut dec).unwrap();
     let selected = BTreeSet::from([index]);
     let checked = body
-        .rebuild_with_certified_edges(definition.clone(), vec![copy.clone()], &selected, &mut dec)
+        .rebuild_with_certified_edges(definition.clone(), vec![copy.clone()], &mut dec)
         .unwrap();
-    // The axial difference is 3 * 0.006 * t * (1-t), maximized at t=1/2.
-    let interior_gap = Rational::from_ratio(9, 2000).unwrap();
-    assert!(
-        checked
-            .stored_tolerance(EntityKind::Edge, &key)
-            .unwrap()
-            .mm()
-            >= &interior_gap
-    );
+    // The axial gap is 3 * 0.006 * t² * (1-t), maximized at t=2/3.
+    let interior_gap = Rational::from_ratio(1, 375).unwrap();
+    let stored = checked.stored_tolerance(EntityKind::Edge, &key).unwrap();
+    assert!(stored.mm() >= &interior_gap);
     assert!(checked.has_edge_certificate(&key));
+
+    let vertex = (0..definition.vertices.len())
+        .find(|i| !definition.edges[index].vertices.contains(i))
+        .unwrap();
+    let vertex = &definition.vertices[vertex];
+    let mut moved = vertex.position.clone();
+    moved[0] = &moved[0] + &Rational::from_ratio(1, 100_000_000).unwrap();
+    let repaired = checked.repair_vertex(&vertex.key, moved, &mut dec).unwrap();
+    assert!(repaired.has_edge_certificate(&key));
+    assert_eq!(
+        repaired.stored_tolerance(EntityKind::Edge, &key),
+        Some(stored)
+    );
+
+    let (refitted, rows) = checked
+        .refit_face_copies(&Rational::from_ratio(1, 1000).unwrap(), &mut dec)
+        .unwrap();
+    assert!(rows.iter().any(|row| row.edge == key));
+    assert!(refitted.has_edge_certificate(&key));
+    assert!(refitted.stored_tolerance(EntityKind::Edge, &key).unwrap() < stored);
+
+    let sample_cap = Rational::from_ratio(265, 100_000).unwrap();
+    let grid_max = (0..=8)
+        .map(|i| {
+            let t = Rational::from_ratio(i, 8).unwrap();
+            &Rational::from_ratio(18, 1000).unwrap() * &(&(&t * &t) * &(Rational::one() - t))
+        })
+        .max()
+        .unwrap();
+    assert!(grid_max < sample_cap && sample_cap < interior_gap);
     let refusal = certified_bounds(
         &definition,
         std::slice::from_ref(&copy),
         &selected,
-        &Rational::from_ratio(4, 1000).unwrap(),
+        &sample_cap,
         &mut dec,
     )
     .unwrap_err();
     assert_eq!(refusal.code, "numerical.edge-proof");
+
+    let before = dec.stats().work;
+    let tight_cap = Rational::from_ratio(268, 100_000).unwrap();
+    let proof = certified_bounds(
+        &definition,
+        std::slice::from_ref(&copy),
+        &selected,
+        &tight_cap,
+        &mut dec,
+    )
+    .unwrap();
+    assert!(proof[&index] >= interior_gap && proof[&index] <= tight_cap);
+    assert!(dec.stats().work > before);
 
     let (limited, work) = with_operation_budget(1, || {
         certified_bounds(

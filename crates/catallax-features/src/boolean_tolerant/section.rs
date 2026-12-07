@@ -152,6 +152,35 @@ fn spans_apart([a, b]: [f64; 2], [c, d]: [f64; 2], margin: f64) -> bool {
     c - b > margin || a - d > margin
 }
 
+fn radial(path: &Path, range: [f64; 2], origin: V, axis: V) -> Option<[f64; 2]> {
+    let across = |p: V| {
+        let v = sub(p, origin);
+        sub(v, mul(axis, dot(v, axis)))
+    };
+    match path {
+        Path::Line { .. } => {
+            let [a, b] = range.map(|t| across(path.point(t)));
+            let ab = sub(b, a);
+            let square = dot(ab, ab);
+            let fraction = if square > 0.0 {
+                (-dot(a, ab) / square).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            Some([norm(add(a, mul(ab, fraction))), norm(a).max(norm(b))])
+        }
+        Path::Circle(circle) => {
+            let offset = norm(across(circle.center));
+            let normal = cross(circle.x, circle.y);
+            Some([
+                (circle.radius * dot(normal, axis).abs() - offset).max(0.0),
+                circle.radius + offset,
+            ])
+        }
+        Path::Spline { .. } => None,
+    }
+}
+
 /// What refuses where the construction would have to cut a fitted face.
 pub(super) fn fitted_face(key: &str) -> Refusal {
     refuse(
@@ -208,6 +237,11 @@ fn edges_apart(
             && [r, s]
                 .into_iter()
                 .all(|p| a.path.nearest(p, a.range).0 > margin));
+    }
+    if let (Path::Circle(a), Path::Circle(b)) = (&a.path, &b.path)
+        && (a.radius - b.radius).abs() > distance(a.center, b.center) + margin
+    {
+        return Ok(true);
     }
     let mut count = 16usize;
     while count <= 16_384 {
@@ -429,12 +463,18 @@ pub(super) fn crossings(
                 let Some(implicit) = &operand_face.implicit else {
                     return Err(fitted_face(&operand_face.key));
                 };
-                if let Implicit::Cylinder { origin, axis, .. } = *implicit
-                    && spans_apart(
-                        projection(&edge.path, edge.range, origin, axis),
-                        axial_span(other, face, origin, axis),
-                        margin,
-                    )
+                if let Implicit::Cylinder {
+                    origin,
+                    axis,
+                    radius,
+                } = *implicit
+                    && (radial(&edge.path, edge.range, origin, axis)
+                        .is_some_and(|span| spans_apart(span, [radius; 2], margin))
+                        || spans_apart(
+                            projection(&edge.path, edge.range, origin, axis),
+                            axial_span(other, face, origin, axis),
+                            margin,
+                        ))
                 {
                     continue;
                 }
@@ -1264,17 +1304,25 @@ pub(super) fn unseen(
                 continue;
             }
             if let (
-                Implicit::Cylinder { origin, axis, .. },
                 Implicit::Cylinder {
-                    axis: other_axis, ..
+                    origin,
+                    axis,
+                    radius,
+                },
+                Implicit::Cylinder {
+                    origin: other_origin,
+                    axis: other_axis,
+                    radius: other_radius,
                 },
             ) = (first, second)
                 && cross(*axis, *other_axis) == [0.0; 3]
-                && spans_apart(
-                    axial_span(target, face, *origin, *axis),
-                    axial_span(tool, tool_index, *origin, *axis),
-                    settings.floor,
-                )
+                && ((radius - other_radius).abs()
+                    > norm(cross(sub(*origin, *other_origin), *axis)) + settings.floor
+                    || spans_apart(
+                        axial_span(target, face, *origin, *axis),
+                        axial_span(tool, tool_index, *origin, *axis),
+                        settings.floor,
+                    ))
             {
                 continue;
             }

@@ -68,7 +68,10 @@ CASES = [
     ('boss', 'fuse', [box((-8, -45, 55), (12, 5, 8))]),
     ('standing-boss', 'fuse', [box((-12, -70, 60), (6, 10, 6))]),
     ('flush-cut', 'cut', [box((-12, -70, 54), (6, 10, 6))]),
-    ('round-boss', 'fuse', [cylinder((-9, -65, 60), 3, 5)]),
+    ('round-boss', 'fuse', [cylinder((-9.001, -65.002, 60), 3.0001, 5)]),
+    ('close-flush-pattern', 'cut', [box((x, -70, 54), (2, 10, 6))
+                                    for x in (-12, -9.995, -7.99)]),
+    ('narrow-cut', 'cut', [box((-12, -70, 54), (0.0002, 10, 12))]),
     ('linear-pattern', 'cut', [box(*SLOT), box((10, -53, 40), (6, 7, 30))]),
     ('circular-pattern', 'cut', [NARROW, turned(NARROW, (15, 0, 35), (0, 1, 0), 15)]),
     ('sliver', 'cut', [box((18.035857804, -51.915919192, 62.396912170), (12, 8, 3),

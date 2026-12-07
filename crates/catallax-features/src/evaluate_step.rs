@@ -350,9 +350,11 @@ fn build(
             && !context.has(tool)
         {
             let tool = &bodies[tool];
-            require_material(model, &[tool.body])?;
-            context.boolean(model, target, tool.body, *kind, &step.id, recipe, dec)?;
-            return Ok(Value::Numerical);
+            if *kind == BooleanKind::Subtract || model.body(tool.body).lumps.len() == 1 {
+                require_material(model, &[tool.body])?;
+                context.boolean(model, target, tool.body, *kind, &step.id, recipe, dec)?;
+                return Ok(Value::Numerical);
+            }
         }
         context.exact_inputs(step)?;
     }

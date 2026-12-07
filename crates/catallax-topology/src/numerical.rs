@@ -512,7 +512,7 @@ impl NumericalBody {
                         self.evidence.repairs().to_vec(),
                         Some(accounts),
                         None,
-                        None,
+                        Some((self, false)),
                         dec,
                     )?;
                     next.inherit(self, dec)?;
@@ -667,7 +667,7 @@ impl NumericalBody {
             self.evidence.repairs().to_vec(),
             Some(&mut accounts),
             None,
-            None,
+            Some((&self, false)),
             dec,
         )?;
         next.inherit(previous, dec)?;
@@ -873,13 +873,16 @@ impl NumericalBody {
                     distance_upper_mm: movement,
                 });
             }
-            let mut next = build_inner_kind(
+            let mut next = build_inner_kind_on(
                 self.kind(),
                 definition,
                 self.native_trims.clone(),
                 self.sampled_carriers.clone(),
                 self.options.clone(),
                 repairs,
+                None,
+                None,
+                Some((self, false)),
                 dec,
             )?;
             next.inherit(self, dec)?;
@@ -1470,7 +1473,7 @@ fn build_inner_kind_on(
     repairs: Vec<NumericalRepair>,
     accounts: Option<&mut edge_gap::Accounts>,
     recorded: Option<&Rational>,
-    certify: Option<&native::EdgeCertificates>,
+    continuation: Option<(&NumericalBody, bool)>,
     dec: &mut Decider,
 ) -> Result<NumericalBody, Refusal> {
     let mut own_accounts;
@@ -1875,7 +1878,9 @@ fn build_inner_kind_on(
     } else {
         options.tolerance_mm.clone()
     };
-    let bounds = if let Some(certificates) = certify {
+    let bounds = if let Some((previous, certify_changes)) = continuation {
+        let certificates =
+            previous.edge_certificates(&definition, &native_trims, certify_changes, &options);
         let mut bounds = edge_proof::certified_bounds(
             &definition,
             &native_trims,
@@ -1883,12 +1888,7 @@ fn build_inner_kind_on(
             &options.tolerance_mm,
             dec,
         )?;
-        bounds.extend(
-            certificates
-                .keep
-                .iter()
-                .map(|(&index, bound)| (index, bound.clone())),
-        );
+        bounds.extend(certificates.keep);
         bounds
     } else {
         std::collections::BTreeMap::new()

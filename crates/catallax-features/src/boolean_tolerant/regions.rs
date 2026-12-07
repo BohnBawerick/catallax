@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Refusal};
+use catallax_shapes::Curve;
 use catallax_topology::Sense;
 
-use super::geometry::{FLATTEST, V, cross, dot, mul, norm};
+use super::geometry::{FLATTEST, Implicit, V, cross, distance, dot, mul, norm, number, point64};
 use super::operand::Operand;
 use super::section::Chord;
 use super::{Settings, Side, Vertices, refuse};
@@ -199,6 +200,43 @@ fn turns(polygon: &[[f64; 2]], q: [f64; 2]) -> i64 {
         winding.chord(a, b);
     }
     winding.turns()
+}
+
+fn cycle_circle(
+    operands: [&Operand; 2],
+    chords: &[Chord],
+    cycle: &[Dart],
+    floor: f64,
+    dec: &Decider,
+) -> Result<Option<(V, [f64; 2])>, Refusal> {
+    let curve = |dart: &Dart| match dart.rail {
+        Rail::Piece { side, edge, .. } => &operands[side as usize].edges[edge].curve,
+        Rail::Chord { chord, segment } => &chords[chord].segments[segment].curve,
+    };
+    let first = curve(&cycle[0]);
+    let Curve::Circle(circle) = first else {
+        return Ok(None);
+    };
+    let centre = point64(&circle.center, dec)?;
+    let radius = number(&circle.radius_sq.sqrt(), dec)?;
+    let mut slack: f64 = 0.0;
+    for dart in &cycle[1..] {
+        let next = curve(dart);
+        if first.same_definition(next) {
+            continue;
+        }
+        let Curve::Circle(other) = next else {
+            return Ok(None);
+        };
+        slack = slack.max(
+            distance(centre, point64(&other.center, dec)?)
+                + (radius - number(&other.radius_sq.sqrt(), dec)?).abs(),
+        );
+        if slack > floor {
+            return Ok(None);
+        }
+    }
+    Ok(Some((centre, [radius - slack, radius + slack])))
 }
 
 /// Cuts every face of both bodies into its regions and says, for each
@@ -473,19 +511,37 @@ pub(super) fn regions(
                         "a part of it has no area in its chart",
                     ));
                 }
-                if (size > 0.0) == (reference > 0.0) {
-                    outers.push((cycle, polygon, size.abs(), Vec::new()));
+                let circle = if matches!(operand_face.implicit, Some(Implicit::Plane { .. })) {
+                    match cycle_circle(operands, chords, &cycle, settings.floor, dec)? {
+                        Some((centre, radii))
+                            if turns(
+                                &polygon,
+                                operand.chart_point(face, centre, &settings.tolerance, dec)?,
+                            ) != 0 =>
+                        {
+                            Some((centre, radii))
+                        }
+                        _ => None,
+                    }
                 } else {
-                    holes.push((cycle, polygon));
+                    None
+                };
+                if (size > 0.0) == (reference > 0.0) {
+                    let size = circle.map_or(size.abs(), |(_, [radius, _])| {
+                        std::f64::consts::TAU * radius * radius
+                    });
+                    outers.push((cycle, polygon, size, Vec::new(), circle));
+                } else {
+                    holes.push((cycle, polygon, circle));
                 }
             }
             let all_sides: Vec<_> = outers
                 .iter()
-                .map(|(_, polygon, _, _)| polygon)
-                .chain(holes.iter().map(|(_, polygon)| polygon))
+                .map(|(_, polygon, _, _, _)| polygon)
+                .chain(holes.iter().map(|(_, polygon, _)| polygon))
                 .flat_map(|polygon| polygon_sides(polygon))
                 .collect();
-            for (cycle, polygon) in holes {
+            for (cycle, polygon, circle) in holes {
                 let mut probe = None;
                 let mut widest = 0.0;
                 for (a, b) in polygon_sides(&polygon) {
@@ -526,12 +582,23 @@ pub(super) fn regions(
                     .ok_or_else(|| broken(operand, face, "a hole has no clear ownership probe"))?;
                 let holder = outers
                     .iter_mut()
-                    .filter(|(_, outer, _, _)| turns(outer, probe) != 0)
+                    .filter(
+                        |(_, outer, _, _, outer_circle)| match (circle, *outer_circle) {
+                            (
+                                Some((centre, [_, radius])),
+                                Some((other_centre, [other_radius, _])),
+                            ) => {
+                                distance(centre, other_centre) + radius + settings.floor
+                                    < other_radius
+                            }
+                            _ => turns(outer, probe) != 0,
+                        },
+                    )
                     .min_by(|a, b| a.2.total_cmp(&b.2))
                     .ok_or_else(|| broken(operand, face, "a hole of it lies in no part of it"))?;
                 holder.3.push(cycle);
             }
-            for (outer, _, _, inner) in outers {
+            for (outer, _, _, inner, _) in outers {
                 let mut loops = vec![outer];
                 loops.extend(inner);
                 // Every shared curve on the region's boundary says which

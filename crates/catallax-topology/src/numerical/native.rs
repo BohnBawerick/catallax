@@ -464,25 +464,18 @@ impl NumericalBody {
         options: NumericalOptions,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        self.rebuild_native(definition, native_trims, options, None, dec)
+        self.rebuild_native(definition, native_trims, options, false, dec)
     }
 
-    /// Rebuilds under this body's cap and certifies the selected edge gaps
+    /// Rebuilds under this body's cap and certifies new or changed edge gaps
     /// before storing the new tolerances. The edit keeps its fitted curves.
     pub fn rebuild_with_certified_edges(
         &self,
         definition: NumericalDefinition,
         native_trims: Vec<NumericalNativeTrim>,
-        edges: &BTreeSet<usize>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        self.rebuild_native(
-            definition,
-            native_trims,
-            self.options.clone(),
-            Some(edges),
-            dec,
-        )
+        self.rebuild_native(definition, native_trims, self.options.clone(), true, dec)
     }
 
     /// Whether the current evidence certifies this edge over its whole range.
@@ -490,36 +483,36 @@ impl NumericalBody {
         certified_edge_keys(&self.evidence).any(|scope| scope == key)
     }
 
-    fn edge_certificates(
+    pub(super) fn edge_certificates(
         &self,
         definition: &NumericalDefinition,
         native_trims: &[NumericalNativeTrim],
-        selected: Option<&BTreeSet<usize>>,
+        certify_changes: bool,
         options: &NumericalOptions,
     ) -> EdgeCertificates {
-        let mut result = EdgeCertificates {
-            check: selected.cloned().unwrap_or_default(),
-            ..EdgeCertificates::default()
-        };
+        let mut result = EdgeCertificates::default();
         let keys: BTreeSet<_> = certified_edge_keys(&self.evidence).collect();
-        if keys.is_empty() {
+        if keys.is_empty() && !certify_changes {
             return result;
         }
-        for (old_index, old) in self.definition.edges.iter().enumerate() {
-            if !keys.contains(old.key.as_str()) {
+        let before: BTreeMap<_, _> = self
+            .definition
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(index, edge)| (edge.key.as_str(), (index, edge)))
+            .collect();
+        for (index, edge) in definition.edges.iter().enumerate() {
+            let certified = keys.contains(edge.key.as_str());
+            if !certified && !certify_changes {
                 continue;
             }
-            let Some((index, edge)) = definition
-                .edges
-                .iter()
-                .enumerate()
-                .find(|(_, edge)| edge.key == old.key)
-            else {
+            let Some(&(old_index, old)) = before.get(edge.key.as_str()) else {
+                if certify_changes {
+                    result.check.insert(index);
+                }
                 continue;
             };
-            if result.check.contains(&index) {
-                continue;
-            }
             let uses = |definition: &NumericalDefinition, edge| {
                 definition
                     .faces
@@ -557,6 +550,9 @@ impl NumericalBody {
                             && (uv.is_some() || ends == trim.uv)
                     })
                 });
+            if unchanged && !certified {
+                continue;
+            }
             if unchanged
                 && let Some(bound) = self.tolerances.of(tolerance::EntityKind::Edge, &old.key)
                 && bound <= &options.tolerance_mm
@@ -574,7 +570,7 @@ impl NumericalBody {
         mut definition: NumericalDefinition,
         mut native_trims: Vec<NumericalNativeTrim>,
         options: NumericalOptions,
-        certify: Option<&BTreeSet<usize>>,
+        certify_changes: bool,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         self.keep_unchanged_copy_tags(&mut definition, &mut native_trims);
@@ -592,8 +588,7 @@ impl NumericalBody {
             })
             .cloned()
             .collect();
-        let certificates = self.edge_certificates(&definition, &native_trims, certify, &options);
-        if certify.is_none() && certificates.check.is_empty() && certificates.keep.is_empty() {
+        if !certify_changes {
             return self.rebuild_with_sampled_carriers(
                 definition,
                 native_trims,
@@ -612,7 +607,7 @@ impl NumericalBody {
                 self.evidence.repairs().to_vec(),
                 None,
                 None,
-                Some(&certificates),
+                Some((self, true)),
                 dec,
             )?;
             next.inherit(self, dec)?;
@@ -640,13 +635,16 @@ impl NumericalBody {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         guarded(|| {
-            let mut next = build_inner_kind(
+            let mut next = super::build_inner_kind_on(
                 self.kind(),
                 definition,
                 native_trims,
                 sampled_carriers,
                 options,
                 self.evidence.repairs().to_vec(),
+                None,
+                None,
+                Some((self, false)),
                 dec,
             )?;
             next.inherit(self, dec)?;

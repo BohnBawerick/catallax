@@ -84,8 +84,8 @@
 //! # What is built, and what refuses
 //!
 //! A subtraction or a union where the two boundaries cross cleanly or the
-//! tool stands on a plane face, on planes, cylinders, cones, spheres and
-//! tori, with one closed shell as the result. Each of these refuses by
+//! tool stands on a plane face. This slice cuts planes, cylinders and tori
+//! and returns one closed shell. Each of these refuses by
 //! name:
 //!
 //! | Case | Refusal |
@@ -698,7 +698,6 @@ pub(crate) fn boolean(
     let mut edge_keys: BTreeMap<String, String> = BTreeMap::new();
     let mut curve_ids = BTreeMap::new();
     let mut known: BTreeMap<EdgeId, [Rational; 2]> = BTreeMap::new();
-    let mut section_edges = BTreeSet::new();
     let exact = |value: f64| {
         Rational::from_f64_exact(value)
             .ok_or_else(|| refuse("boolean.tolerant-range", "a parameter is not finite"))
@@ -760,12 +759,6 @@ pub(crate) fn boolean(
                     tolerance: None,
                 });
                 known.insert(id, parameters);
-                if side == Side::Target
-                    && (pieces > 1 || operand_edge.key != operand_edge.origin)
-                    && source.has_edge_certificate(&operand_edge.origin)
-                {
-                    section_edges.insert(format!("{id:?}"));
-                }
                 (
                     id,
                     match (side, pieces) {
@@ -791,7 +784,6 @@ pub(crate) fn boolean(
                     end: Some(end),
                     tolerance: None,
                 });
-                section_edges.insert(format!("{id:?}"));
                 if let Some(parameters) = &part.parameters {
                     known.insert(id, parameters.clone());
                 }
@@ -980,11 +972,7 @@ pub(crate) fn boolean(
     for vertex in &mut definition.vertices {
         vertex.key = renamed(&vertex_keys, &vertex.key);
     }
-    let mut selected = BTreeSet::new();
-    for (index, edge) in definition.edges.iter_mut().enumerate() {
-        if section_edges.contains(&edge.key) {
-            selected.insert(index);
-        }
+    for edge in &mut definition.edges {
         edge.key = renamed(&edge_keys, &edge.key);
     }
     for face in &mut definition.faces {
@@ -995,7 +983,7 @@ pub(crate) fn boolean(
         native.edge = renamed(&edge_keys, &native.edge);
     }
     let admitted = Ball::with_series_reciprocals(|| {
-        source.rebuild_with_certified_edges(definition, native_trims, &selected, dec)
+        source.rebuild_with_certified_edges(definition, native_trims, dec)
     })
     .map_err(|refusal| {
         if refusal.code == "numerical.edge-proof" {

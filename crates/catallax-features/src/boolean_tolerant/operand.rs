@@ -701,9 +701,8 @@ impl Operand {
         Ok(vertex)
     }
 
-    /// Cuts in two every face that uses an edge twice: a cylinder or a
-    /// cone that goes all the way round, closed by a seam. The second cut is
-    /// the ruling opposite the seam, or one near it where that one meets a
+    /// Cuts a full cylinder in two along a second ruling, opposite the seam
+    /// or close to that where the opposite ruling meets a
     /// vertex. No part of such a face then uses an edge twice, which the
     /// embedding of the result does not take.
     ///

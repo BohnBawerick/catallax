@@ -242,6 +242,7 @@ fn a_cut_across_the_rolled_rim_builds() {
         .unwrap();
     for piece in pieces {
         assert!(piece.curve.same_definition(&whole.curve), "{}", piece.key);
+        assert!(body.has_edge_certificate(&piece.key), "{}", piece.key);
     }
 }
 
@@ -285,15 +286,29 @@ fn a_boss_and_patterns_of_a_cut_build() {
     // A round boss on the flat top. The tool's wall goes all the way round
     // and is cut in two for the Boolean, so the boss has two half walls and
     // its top.
-    edited(
+    let round_boss = edited(
         "round-boss",
         vec![
-            json!({"id": "boss-tool", "op": "cylinder", "radius": "3", "height": "5",
-                "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-9", "-65", "60"]}}),
+            json!({"id": "boss-tool", "op": "cylinder", "radius": "3.0001", "height": "5",
+                "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-9.001", "-65.002", "60"]}}),
             boolean("boss", "union", "boss-tool"),
         ],
         "boss-tool",
         [3, 0],
+    );
+    let ruling = round_boss
+        .body()
+        .definition()
+        .edges
+        .iter()
+        .find(|edge| edge.key.ends_with(":seam"))
+        .expect("second cylinder ruling");
+    assert!(round_boss.body().has_edge_certificate(&ruling.key));
+    assert!(
+        round_boss
+            .body()
+            .stored_tolerance(EntityKind::Edge, &ruling.key)
+            .is_some()
     );
     // Two slots 10 mm apart: the tool is a pattern of two lumps, subtracted
     // once (RECIPE.md section 4.13). The second slot runs across the line
@@ -398,6 +413,16 @@ fn what_the_construction_does_not_cut_refuses_by_name() {
     assert_eq!(
         (step.as_str(), common.code),
         ("common", "features.tolerant-input")
+    );
+    let (step, bosses) = refusal(vec![
+        block("boss-tool", ["-12", "-70", "60"], ["2", "10", "6"]),
+        json!({"id": "bosses", "op": "pattern", "body": "boss-tool",
+            "layout": {"linear": {"vector": ["2.005", "0", "0"], "count": 3}}}),
+        boolean("patterned-union", "union", "bosses"),
+    ]);
+    assert_eq!(
+        (step.as_str(), bosses.code),
+        ("patterned-union", "features.tolerant-input")
     );
     let (step, sphere) = refusal(vec![
         json!({"id": "ball", "op": "sphere", "radius": "3",
@@ -652,4 +677,33 @@ fn disjoint_coaxial_cylinders_stay_clear() {
             .keys()
             .all(|key| !key.starts_with("miss/"))
     );
+}
+
+#[test]
+fn close_concentric_rims_and_walls_are_clear() {
+    let cylinder = |id: &str, radius: &str, z: &str, height: &str| {
+        json!({"id": id, "op": "cylinder", "radius": radius, "height": height,
+            "pose": {"rotation": ["1","0","0","0"], "translation": ["-9","-65",z]}})
+    };
+    for (kind, z, height) in [("union", "65", "2"), ("subtract", "62", "4")] {
+        let mut edit = boolean("small", kind, "small-tool");
+        edit["target"] = json!("boss");
+        let (outcome, work) = build(&rounded_pocket(vec![
+            cylinder("boss-tool", "3", "60", "5"),
+            boolean("boss", "union", "boss-tool"),
+            cylinder("small-tool", "2.9999", z, height),
+            edit,
+        ]));
+        let EvaluationOutcome::Numerical(body) =
+            outcome.unwrap_or_else(|err| panic!("{kind}: {err:?}"))
+        else {
+            panic!("{kind}: the edit stays numerical");
+        };
+        assert!(work.used < 25_000_000, "{kind}: {work:?}");
+        assert_eq!(
+            body.body().counts().faces,
+            rounded().0.body().counts().faces + 6,
+            "{kind}"
+        );
+    }
 }

@@ -296,19 +296,28 @@ fn certified_span_at(
     Ok(span)
 }
 
-fn certified_displacement(
+fn certified_normal(
     [u, v]: [RationalPoint; 2],
-    distance: &Rational,
     dec: &mut Decider,
 ) -> Result<RationalPoint, Refusal> {
     let mut normal = [(); 3].map(|_| Rational::zero());
-    let mut squared = Rational::zero();
     for (axis, component) in normal.iter_mut().enumerate() {
         let j = (axis + 1) % 3;
         let k = (axis + 2) % 3;
         let left = dec.exact_mul(&u[j], &v[k])?;
         let right = dec.exact_mul(&u[k], &v[j])?;
         *component = dec.exact_sub(&left, &right)?;
+    }
+    Ok(normal)
+}
+
+fn certified_displacement(
+    mut normal: RationalPoint,
+    distance: &Rational,
+    dec: &mut Decider,
+) -> Result<RationalPoint, Refusal> {
+    let mut squared = Rational::zero();
+    for component in &normal {
         let square = dec.exact_mul(component, component)?;
         squared = dec.exact_add(&squared, &square)?;
     }
@@ -318,8 +327,8 @@ fn certified_displacement(
     let enclosed = dec.exact_ball(&squared, BITS)?;
     let length = dec
         .exact_ball_sqrt(&enclosed)?
-        .ok_or_else(|| failure("surface normal magnitude is unresolved"))?
-        .mid();
+        .ok_or_else(|| failure("surface normal magnitude is unresolved"))?;
+    let length = dec.exact_ball_mid(&length)?;
     let scale = dec.exact_div(distance, &length)?;
     for component in &mut normal {
         *component = dec.exact_mul(component, &scale)?;
@@ -369,20 +378,19 @@ impl SplineSurfaceBody {
                 let corner = carrier.domain().map(|axis| axis[0]);
                 let span = certified_span_at(carrier, corner, dec)?;
                 let (_, first) = carrier.rational_first_on_span(span, corner, dec)?;
-                let mut step = certified_displacement(first, &distance_mm, dec)?;
-                // A coordinate plane has an exactly representable unit normal.
+                let corner_normal = certified_normal(first, dec)?;
                 if normal.iter().filter(|x| !x.is_zero()).count() == 1 {
                     let axis = normal.iter().position(|x| !x.is_zero()).unwrap();
-                    let magnitude = distance_mm.abs();
-                    let signed = if step[axis].sign() == Sign::Negative {
-                        -magnitude
-                    } else {
-                        magnitude
+                    let mut step = [(); 3].map(|_| Rational::zero());
+                    step[axis] = match corner_normal[axis].sign() {
+                        Sign::Positive => distance_mm.clone(),
+                        Sign::Negative => -&distance_mm,
+                        Sign::Zero => return Err(failure("surface normal may vanish")),
                     };
-                    step = [Rational::zero(), Rational::zero(), Rational::zero()];
-                    step[axis] = signed;
+                    Some(step)
+                } else {
+                    Some(certified_displacement(corner_normal, &distance_mm, dec)?)
                 }
-                Some(step)
             } else {
                 None
             };
@@ -411,17 +419,19 @@ impl SplineSurfaceBody {
                         } else {
                             let (mut point, first) =
                                 carrier.rational_first_on_span(span, uv, dec)?;
-                            let step = certified_displacement(first, &distance_mm, dec)?;
+                            let normal = certified_normal(first, dec)?;
+                            let step = certified_displacement(normal, &distance_mm, dec)?;
                             for (coordinate, displacement) in point.iter_mut().zip(&step) {
                                 let sample = dec.exact_add(coordinate, displacement)?;
-                                *coordinate = dec.exact_ball(&sample, BITS)?.mid();
+                                let rounded = dec.exact_ball(&sample, BITS)?;
+                                *coordinate = dec.exact_ball_mid(&rounded)?;
                             }
                             Ok(point)
                         }
                     },
                     dec,
                 )?;
-                let fit = net.to_surface_budgeted(dec)?;
+                let fit = net.to_unit_surface_budgeted(dec)?;
                 let mut splits = [vec![false; nu], vec![false; nv]];
                 let mut maximum = Rational::zero();
                 for (i, u) in intervals[0].iter().enumerate() {

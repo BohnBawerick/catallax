@@ -72,6 +72,36 @@ fn what_the_decider_has_no_price_for_is_not_counted() {
     );
 }
 
+#[test]
+fn budgeted_ball_conversions_charge_for_expanded_dyadics() {
+    let precision = 128;
+    let one = Rational::one();
+    let ordinary = Ball::from_rational(&one, precision);
+    let (root, ordinary_work) =
+        with_operation_budget(1_000_000, || Decider::default().exact_ball_sqrt(&ordinary));
+    assert_eq!(root.unwrap().unwrap().mid(), one);
+
+    let x = &one + &one.mul_pow2(-8192);
+    let near_one = Ball::from_rational(&x, precision);
+    let (root, _) = with_operation_budget(ordinary_work.used, || {
+        Decider::default().exact_ball_sqrt(&near_one)
+    });
+    assert_eq!(root.unwrap_err().code, "numbers.operation-budget");
+    let (root, _) =
+        with_operation_budget(1_000_000, || Decider::default().exact_ball_sqrt(&near_one));
+    let root = root.unwrap().unwrap();
+    assert!(&root.lo() * &root.lo() <= x && x <= &root.hi() * &root.hi());
+
+    for exponent in [-8192, 8192] {
+        let x = one.mul_pow2(exponent);
+        let exact = Ball::from_rational(&x, precision);
+        let (mid, _) = with_operation_budget(20, || Decider::default().exact_ball_mid(&exact));
+        assert_eq!(mid.unwrap_err().code, "numbers.operation-budget");
+        let (mid, _) = with_operation_budget(1_000, || Decider::default().exact_ball_mid(&exact));
+        assert_eq!(mid.unwrap(), x);
+    }
+}
+
 // L = ceil(p / 64). A sum or a difference counts 4L and a product, a square,
 // a reciprocal or a square root 8L^2, at the larger of the two working
 // precisions, each as one operation.

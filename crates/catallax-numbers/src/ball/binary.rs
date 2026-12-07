@@ -47,6 +47,13 @@ impl Binary {
         Self::new(value.n, -(power as i64))
     }
 
+    pub(super) fn expanded_bits(&self) -> u64 {
+        self.mantissa
+            .bit_length()
+            .saturating_add(self.exponent.unsigned_abs())
+            .saturating_add(1)
+    }
+
     pub(super) fn to_rational(&self) -> Rational {
         if self.exponent >= 0 {
             Rational::from_integer(self.mantissa.mul_pow2(self.exponent as u64))

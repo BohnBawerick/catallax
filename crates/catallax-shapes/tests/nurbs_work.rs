@@ -1,6 +1,6 @@
 //! Construction must stop at the caller's deterministic work allowance.
 
-use catallax_numbers::{Decider, Rational, Real, with_operation_budget};
+use catallax_numbers::{Decider, OperationTask, Rational, Real, with_operation_budget};
 use catallax_shapes::spline_tools::{RationalPoint, RationalSplineSurface};
 use catallax_shapes::{BSplineSurface, Point3};
 
@@ -25,22 +25,50 @@ fn weighted_span_refuses_before_realizing_a_large_control_product() {
         )
         .unwrap()
     };
-    let check = |surface: &BSplineSurface, allowance| {
-        with_operation_budget(allowance, || {
-            let zero = Rational::zero();
-            surface.rational_point_on_span([1, 1], [&zero; 2], &mut Decider::default())
-        })
+    let point = |surface: &BSplineSurface| {
+        let zero = Rational::zero();
+        surface.rational_point_on_span([1, 1], [&zero; 2], &mut Decider::default())
     };
+    let check =
+        |surface: &BSplineSurface, allowance| with_operation_budget(allowance, || point(surface));
+    let origin = [(); 3].map(|_| Rational::zero());
     let (result, baseline) = check(&corner(&Rational::one()), 100_000);
-    assert_eq!(result.unwrap(), [(); 3].map(|_| Rational::zero()));
-    let large = corner(&Rational::one().mul_pow2(8192));
-    for _ in 0..2 {
-        let (result, work) = check(&large, baseline.used);
-        assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
-        assert!(work.exhausted);
+    assert_eq!(result.unwrap(), origin);
+
+    let scale = Rational::one().mul_pow2(8192);
+    let large = corner(&scale);
+    let (result, full) = check(&large, 100_000);
+    assert_eq!(result.unwrap(), origin);
+    assert!(full.used > baseline.used);
+
+    let warmed = corner(&scale);
+    warmed
+        .span_bezier_controls([1, 1], &Decider::default())
+        .unwrap()
+        .iter()
+        .flatten()
+        .for_each(|coefficient| {
+            assert!(coefficient.as_rational().is_some());
+        });
+    let fresh = corner(&scale);
+    for surface in [&large, &warmed, &fresh] {
+        for _ in 0..2 {
+            let (result, work) = check(surface, full.used - 1);
+            assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+            assert!(work.exhausted);
+        }
+        let (result, work) = check(surface, full.used);
+        assert_eq!(result.unwrap(), origin);
+        assert_eq!(work.used, full.used);
     }
-    let (result, _) = check(&large, 100_000);
-    assert_eq!(result.unwrap(), [(); 3].map(|_| Rational::zero()));
+
+    let speculative = corner(&scale);
+    let (result, work) = with_operation_budget(full.used, || {
+        drop(OperationTask::capture().run(|| point(&speculative)));
+        point(&speculative)
+    });
+    assert_eq!(result.unwrap(), origin);
+    assert_eq!(work.used, full.used);
 }
 
 #[test]

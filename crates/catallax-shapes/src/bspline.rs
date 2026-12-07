@@ -491,7 +491,7 @@ impl BSplineSurface {
         .unwrap()
     }
 
-    pub(crate) fn from_rational_spline(
+    pub(crate) fn from_unit_rational_spline(
         source: &crate::spline_tools::RationalSplineSurface,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
@@ -507,38 +507,22 @@ impl BSplineSurface {
                 |a, b| dec.exact_cmp(a, b),
             )?;
         }
-        let mut minimum = &source.weights()[0];
-        let mut constant = true;
+        let one = Rational::one();
+        let weight = Real::one();
         let mut homogeneous = Vec::with_capacity(source.controls().len());
         let mut controls = Vec::with_capacity(source.controls().len());
-        let mut weights = Vec::with_capacity(source.weights().len());
-        for ([x, y, z], weight) in source.controls().iter().zip(source.weights()) {
+        for ([x, y, z], w) in source.controls().iter().zip(source.weights()) {
             dec.charge_work(1)?;
-            if weight != &source.weights()[0] {
-                constant = false;
+            if w != &one {
+                return Err(invalid("fitted spline carrier requires unit weights"));
             }
-            if weight != minimum && dec.exact_cmp(weight, minimum)?.is_lt() {
-                minimum = weight;
-            }
-            let cartesian = [
+            let [x, y, z] = [
                 dec.exact_real(x.clone())?,
                 dec.exact_real(y.clone())?,
                 dec.exact_real(z.clone())?,
             ];
-            let w = dec.exact_real(weight.clone())?;
-            let weighted = if weight == &Rational::one() {
-                cartesian.clone()
-            } else {
-                let x = dec.exact_mul(x, weight)?;
-                let y = dec.exact_mul(y, weight)?;
-                let z = dec.exact_mul(z, weight)?;
-                [dec.exact_real(x)?, dec.exact_real(y)?, dec.exact_real(z)?]
-            };
-            let [x, y, z] = cartesian;
-            let [wx, wy, wz] = weighted;
-            homogeneous.push([wx, wy, wz, w.clone()]);
+            homogeneous.push([x.clone(), y.clone(), z.clone(), weight.clone()]);
             controls.push(Point3::new(x, y, z));
-            weights.push(w);
         }
         Self::from_net_with(
             Net {
@@ -548,9 +532,9 @@ impl BSplineSurface {
                 controls: homogeneous,
             },
             controls,
-            weights.into(),
-            minimum.clone(),
-            constant,
+            vec![weight; source.weights().len()].into(),
+            one,
+            true,
             |net, axis| {
                 net.derivative_with(axis, |a, b| {
                     let width = dec.exact_sub(a, b)?;

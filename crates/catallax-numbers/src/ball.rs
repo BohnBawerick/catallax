@@ -122,6 +122,17 @@ impl Ball {
             Self::round_center_radius(Cow::Borrowed(&self.mid), Cow::Borrowed(&self.rad), p)
         }
     }
+    pub(crate) fn expanded_mid_bits(&self) -> u64 {
+        self.mid.expanded_bits()
+    }
+
+    pub(crate) fn expanded_endpoint_bits(&self) -> u64 {
+        self.mid
+            .expanded_bits()
+            .saturating_add(self.rad.expanded_bits())
+            .saturating_add(1)
+    }
+
     /// Exact binary midpoint.
     pub fn mid(&self) -> Rational {
         self.mid.to_rational()

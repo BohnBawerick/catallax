@@ -400,9 +400,9 @@ impl RationalSplineSurface {
             self.extracted(self.domain(), dec)
         }
     }
-    /// Constructs a carrier from this clamped net with budgeted exact arithmetic.
-    pub fn to_surface_budgeted(&self, dec: &mut Decider) -> Result<BSplineSurface, Refusal> {
-        BSplineSurface::from_rational_spline(self, dec)
+    /// Constructs a carrier from a clamped, unit-weight fit using budgeted exact arithmetic.
+    pub fn to_unit_surface_budgeted(&self, dec: &mut Decider) -> Result<BSplineSurface, Refusal> {
+        BSplineSurface::from_unit_rational_spline(self, dec)
     }
 
     /// Catallax's existing certified interval evaluator over the exact source

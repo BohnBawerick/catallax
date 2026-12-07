@@ -1552,8 +1552,19 @@ impl Decider {
         Ok(Ball::from_rational(value, precision))
     }
 
+    /// Converts the exact midpoint after reserving its expanded dyadic size.
+    pub fn exact_ball_mid(&mut self, value: &Ball) -> Result<Rational, Refusal> {
+        self.charge_work(value.expanded_mid_bits().div_ceil(64))?;
+        Ok(value.mid())
+    }
+
     /// Encloses a square root within the current allowance.
     pub fn exact_ball_sqrt(&mut self, value: &Ball) -> Result<Option<Ball>, Refusal> {
+        let bits = value
+            .expanded_endpoint_bits()
+            .saturating_add(u64::from(value.precision()).saturating_mul(2));
+        let limbs = bits.div_ceil(64);
+        self.charge_work(limbs.saturating_mul(limbs).saturating_mul(4))?;
         self.reserve_ball_arithmetic(value.precision(), true, true)?;
         Ok(value.sqrt())
     }

@@ -90,6 +90,58 @@ fn thickening_retains_a_bump_between_global_sample_nodes() {
 }
 
 #[test]
+fn coordinate_plane_offsets_follow_the_corner_orientation() {
+    let mut dec = Decider::default();
+    for axis in 0..3 {
+        for reversed in [false, true] {
+            let mut points = Vec::new();
+            for u in [q("0"), q("1")] {
+                for v in [q("0"), q("1")] {
+                    let mut point = [q("0"), q("0"), q("0")];
+                    let [a, b] = if reversed {
+                        [v, u.clone()]
+                    } else {
+                        [u.clone(), v]
+                    };
+                    point[(axis + 1) % 3] = a;
+                    point[(axis + 2) % 3] = b;
+                    points.push(point);
+                }
+            }
+            let surface = RationalSplineSurface::new(
+                [1, 1],
+                [(); 2].map(|_| ["0", "0", "1", "1"].map(q).to_vec()),
+                [2, 2],
+                points,
+                vec![q("1"); 4],
+                &dec,
+            )
+            .unwrap();
+            let sheet = SplineSurfaceBody::new(
+                "plane",
+                surface,
+                NumericalOptions {
+                    tolerance_mm: q("1/1000"),
+                    vertex_tolerance_mm: None,
+                },
+                &mut dec,
+            )
+            .unwrap();
+            for distance in [q("-1"), q("1")] {
+                let fit = sheet.certified_offset(distance.clone(), &mut dec).unwrap();
+                let mut expected = [q("1/2"), q("1/2"), q("1/2")];
+                expected[axis] = if reversed { -distance } else { distance };
+                assert_eq!(
+                    fit.net().point_at(&q("1/2"), &q("1/2"), &dec).unwrap(),
+                    expected,
+                );
+                assert!(fit.error_upper_mm().is_zero());
+            }
+        }
+    }
+}
+
+#[test]
 fn certified_offsets_bound_both_sides_of_rational_saddles() {
     with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();

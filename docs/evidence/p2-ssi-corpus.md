@@ -7,8 +7,9 @@ the public SSI corpus: 119 surface pairs with exact truth and their own scorer
 
 Run on 7 Dec 2026 at commit `5b7416cc50e8`, which is main `7a86b7cca` plus
 the runner in `crates/catallax-intersect/examples/ssi_case` and
-`tools/ssi-corpus`. No kernel source differs from main. Later commits on this
-branch remove unreachable runner code only, so they do not change an outcome.
+`tools/ssi-corpus`. No kernel source differs from main. A later commit skips
+the unmetered admission precheck for smooth open splines such as those in
+`c9n_deg6_circle`. This changes no outcome or metered work.
 The full per-pair data, with work and time for every pose the runner measured, is in
 [p2-ssi-corpus.json](p2-ssi-corpus.json).
 

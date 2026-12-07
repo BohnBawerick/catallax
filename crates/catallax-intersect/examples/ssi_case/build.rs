@@ -68,7 +68,7 @@ pub fn surface_kind(spec: &Fields<'_>, case: &str, tangent: bool) -> Result<Surf
         if scalar(spec, "half_angle_deg")? != Rational::from(30) {
             return Err("unsupported cone half angle".into());
         }
-        Rational::parse("0.5773502691896257").map_err(|e| format!("cone slope: {e:?}"))?
+        Rational::parse("0.5773502691896257").expect("valid fixed cone slope")
     };
     Ok(SurfaceKind::Cone(slope))
 }

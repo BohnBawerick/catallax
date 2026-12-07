@@ -65,8 +65,9 @@
 //!   at most one per millimetre, so a piece of an edge whose middle is
 //!   farther from the surface than the piece reaches is clear of it.
 //! - The crossings of two faces are the ends of the curves the faces share
-//!   (`section::physical_traces`). Each curve is walked on the two signed
-//!   distances from one end until it arrives at another.
+//!   (`section::physical_traces`). The tracer pairs straight sections'
+//!   ends directly when it can. Otherwise it follows the two signed
+//!   distances.
 //! - A closed curve inside two faces crosses no edge. Pairs of faces that
 //!   can share one are read for it (`section::unseen`): a plane with a
 //!   cylinder's face that goes all the way round, by the one curve the two

@@ -278,8 +278,10 @@ impl NumericalOptions {
 ///   no repair is an explicit empty history. Historical distances do not become
 ///   a bound on the current body.
 ///
-/// Every edge use is measured by [`gap::measure`]: the largest distance
-/// between the edge's 3D curve and its face copy at the same parameter. A
+/// For an edge use without a whole-range certificate, [`gap::measure`]
+/// searches for the largest distance between the 3D curve and its face copy
+/// at the same parameter. See [`Self::rebuild_with_certified_edges`] for
+/// how Boolean continuation proves and stores edge tolerances. A
 /// retained native UV curve is the face copy where one exists. A circle or
 /// spline on a plane is measured against the plane, and its two declared end
 /// values are measured as well. Other ordinary trims use their linear u/v
@@ -309,7 +311,7 @@ impl NumericalOptions {
 ///
 /// The body's topology is a body of the one model type (section 4.5 of the
 /// Checkpoint 2 decisions). Each of its vertices and edges stores the
-/// tolerance admission measured for it, no face stores one, and
+/// tolerance admission assigned to it, no face stores one, and
 /// [`Model::check`] is its checker ([`Self::topology_faults`]). This type is
 /// a view of that body together with what the model does not hold: the
 /// stable keys, the face copy of each edge use, the copy tags, the evidence

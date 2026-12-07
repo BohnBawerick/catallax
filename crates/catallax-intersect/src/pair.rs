@@ -1014,6 +1014,12 @@ pub(super) fn construct(
         }
         return Ok(Answer::exact(answer.clone()));
     }
+    let ray = match plan.curves.first().map(|spec| &spec.form) {
+        Some(CurveForm::Line { origin, dir }) if plan.shared_sphere => {
+            Some(catallax_shapes::Ray::new(origin.clone(), dir.clone(), dec)?)
+        }
+        _ => None,
+    };
     let points: Vec<_> = plan
         .points
         .iter()
@@ -1061,10 +1067,13 @@ pub(super) fn construct(
                 })
             } else {
                 match &spec.form {
-                    CurveForm::Line { origin, dir } => Curve::Line(Line {
-                        origin: origin.clone(),
-                        dir: dir.clone(),
-                    }),
+                    CurveForm::Line { origin, dir } => match &ray {
+                        Some(ray) => Curve::Ray(ray.clone()),
+                        None => Curve::Line(Line {
+                            origin: origin.clone(),
+                            dir: dir.clone(),
+                        }),
+                    },
                     CurveForm::Circle {
                         center,
                         normal,

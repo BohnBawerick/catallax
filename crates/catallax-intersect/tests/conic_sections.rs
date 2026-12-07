@@ -589,6 +589,39 @@ fn shared_sphere_raw_ellipse_proof_survives_coincidence_and_replay() {
         );
     }
     let mut fork = g.clone();
+    g.record_fact(Fact {
+        kind: FactKind::Coincident,
+        a: GeomKey::Curve(alias),
+        b: GeomKey::Curve(raw),
+        at: None,
+        origin: FactOrigin::Proof(catallax_numbers::ZeroProof::Algebraic),
+    });
+    let mut queried = g.clone();
+    assert_eq!(
+        exact(intersect_curve_surface(&mut queried, raw, target, &mut expired())),
+        CurveSurface::Disjoint
+    );
+    assert_eq!(
+        exact(intersect_curve_surface(&mut queried, alias, target, &mut expired())),
+        CurveSurface::Contained
+    );
+    let Outcome::ProvenCoincident(proof) = same_curve(&g, raw, alias, &mut expired()) else {
+        panic!("expected the existing coincidence");
+    };
+    g.record_fact(Fact {
+        kind: FactKind::Coincident,
+        a: GeomKey::Curve(raw),
+        b: GeomKey::Curve(alias),
+        at: None,
+        origin: FactOrigin::Proof(proof.proof),
+    });
+    for hit in queries {
+        assert_eq!(
+            exact(hit(&mut g, alias, target, &mut expired())),
+            CurveSurface::Disjoint
+        );
+    }
+    g = fork.clone();
     fork.journal_begin();
     for (source, alias) in [(raw, alias), (*curve, native_alias)] {
         let Outcome::ProvenCoincident(proof) = same_curve(&fork, alias, source, &mut Decider::default())
@@ -647,14 +680,25 @@ fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
     );
     point_eq(&g.position(*apex), &pi([0, 0, 0]).to_real());
     let mut dec = Decider::default();
-    assert!(matches!(
-        curve_form(&g, *ray, &mut dec).unwrap(),
-        CurveForm::Line { .. }
-    ));
+    assert!(matches!(g.curve(*ray), Curve::Ray(_)));
+    let CurveForm::Line { origin, dir } = curve_form(&g, *ray, &mut dec).unwrap() else {
+        panic!("expected the ray's line carrier");
+    };
+    point_eq(&origin, &Point3::origin());
+    positive_multiple(&dir, &vi([3, 0, 4]).into());
+    coincident(on_curve(&g, *ray, *apex, &mut dec));
     coincident(on_curve(&g, *ray, *node, &mut dec));
     coincident(on_curve(&g, *ellipse, *node, &mut dec));
     let point = closed(&mut g, pi([3, 0, 4]).to_real(), &supports);
     coincident(on_curve(&g, *ray, point, &mut dec));
+    let raw_ray = g.add_curve(Curve::Intersection(IntersectionCurve {
+        surfaces: supports,
+        witness: point,
+    }));
+    assert_eq!(
+        curve_form(&g, raw_ray, &mut dec).unwrap_err().code,
+        "intersect.unsupported-curve"
+    );
     assert_eq!(
         on_curve(&g, *ellipse, point, &mut dec),
         Outcome::Proven(Apart)
@@ -681,12 +725,17 @@ fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
         origin: Point3::origin(),
         dir: vi([3, 0, 4]).into(),
     }));
-    for framed in [false, true] {
-        let hit = if framed {
-            intersect_curve_surface_framed
-        } else {
-            intersect_curve_surface
-        };
+    assert_eq!(same_curve(&g, *ray, line, &mut dec), Outcome::Proven(Apart));
+    let behind = g.add_surface(plane(pi([0, 0, -4]), vi([0, 0, 1])));
+    for hit in [
+        intersect_curve_surface,
+        intersect_curve_surface_framed,
+        intersect_curve_surface_with_line_parameter,
+    ] {
+        assert_eq!(
+            exact(hit(&mut g, *ray, behind, &mut dec)),
+            CurveSurface::Disjoint
+        );
         assert!(matches!(
             exact(hit(&mut g, *ray, target, &mut dec)),
             CurveSurface::Contained

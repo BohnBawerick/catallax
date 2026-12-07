@@ -36,6 +36,7 @@ pub(super) fn validate(
 ) -> Result<Option<Arc<Plan>>, Refusal> {
     match geom.curve(c) {
         Curve::Line(_)
+        | Curve::Ray(_)
         | Curve::Circle(_)
         | Curve::Ellipse(_)
         | Curve::BSpline(_)
@@ -46,6 +47,12 @@ pub(super) fn validate(
                 return Err(refused_curve());
             }
             let p = pair::plan(geom, i.surfaces, false, dec)?;
+            if p.shared_sphere
+                && let Some(divider) = &p.divider
+                && sign(&divider.value(&geom.position(i.witness)), dec)? != Sign::Negative
+            {
+                return Err(refused_curve());
+            }
             if let Some(branch) = p.curves.iter().find_map(|spec| match &spec.form {
                 CurveForm::PatchSection(branch) => Some(branch),
                 _ => None,
@@ -95,6 +102,10 @@ pub(super) fn form(geom: &GeomStore, c: CurveId, dec: &mut Decider) -> Result<Cu
         Curve::Line(l) => CurveForm::Line {
             origin: l.origin.clone(),
             dir: l.dir.clone(),
+        },
+        Curve::Ray(ray) => CurveForm::Line {
+            origin: ray.carrier().origin.clone(),
+            dir: ray.carrier().dir.clone(),
         },
         Curve::Circle(l) => CurveForm::Circle {
             center: l.center.clone(),
@@ -493,13 +504,25 @@ pub(super) fn same(geom: &GeomStore, a: CurveId, b: CurveId, dec: &mut Decider) 
             Ok(plans) => plans,
             Err(e) => return Outcome::Refused(e),
         };
+    let shared_sphere = [pa, pb].into_iter().flatten().any(|p| p.shared_sphere);
+    let shared_sphere_proof = Outcome::ProvenCoincident(catallax_numbers::Coincidence {
+        proof: catallax_numbers::ZeroProof::SharedSphereEllipse,
+    });
     if geom
         .facts()
         .holds(FactKind::Coincident, GeomKey::Curve(a), GeomKey::Curve(b))
     {
-        return fact(dec);
+        let result = fact(dec);
+        return if a != b && shared_sphere {
+            shared_sphere_proof
+        } else {
+            result
+        };
     }
     if geom.curve(a).same_definition(geom.curve(b)) {
+        if shared_sphere {
+            return shared_sphere_proof;
+        }
         if geom.curve(a).has_rational_definition() {
             return zero();
         }
@@ -685,6 +708,31 @@ pub(super) fn same(geom: &GeomStore, a: CurveId, b: CurveId, dec: &mut Decider) 
                 Ok(_) => return Outcome::Proven(Apart),
                 Err(error) => return error.outcome(),
             }
+            if matches!(geom.curve(a), Curve::Ray(_)) || matches!(geom.curve(b), Curve::Ray(_)) {
+                let domain = |c, dir: &Vector3, dec: &mut Decider| -> Result<_, Failure> {
+                    if let Curve::Ray(ray) = geom.curve(c) {
+                        return Ok(Some((ray.carrier().origin.clone(), Sign::Positive)));
+                    }
+                    cone_support(geom, c)
+                        .map(|cone| Ok((cone.apex.clone(), sign(&dir.dot(&cone.axis), dec)?)))
+                        .transpose()
+                };
+                return match (|| {
+                    let (Some((a, fa)), Some((b, fb))) = (domain(a, &da, dec)?, domain(b, &db, dec)?)
+                    else {
+                        return Ok(Outcome::Proven(Apart));
+                    };
+                    let aligned = sign(&da.dot(&db), dec)? == Sign::Positive;
+                    Ok(if aligned == (fa == fb) {
+                        equal_points(&a, &b, dec)
+                    } else {
+                        Outcome::Proven(Apart)
+                    })
+                })() {
+                    Ok(result) => result,
+                    Err(error) => Failure::outcome(error),
+                };
+            }
             match (cone_support(geom, a), cone_support(geom, b)) {
                 (None, None) => equal_lines(&pa, &pb, &da, dec),
                 (Some(ca), Some(cb)) => {
@@ -764,12 +812,8 @@ pub(super) fn same(geom: &GeomStore, a: CurveId, b: CurveId, dec: &mut Decider) 
                 }
             }
             let result = equal_points(&a, &b, dec);
-            if result.is_coincident()
-                && [pa, pb].into_iter().flatten().any(|plan| plan.shared_sphere)
-            {
-                return Outcome::ProvenCoincident(catallax_numbers::Coincidence {
-                    proof: catallax_numbers::ZeroProof::SharedSphereEllipse,
-                });
+            if result.is_coincident() && shared_sphere {
+                return shared_sphere_proof;
             }
             result
         }

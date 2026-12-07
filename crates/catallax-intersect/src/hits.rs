@@ -107,9 +107,7 @@ fn carrier_equations(
                     }
                 }
             }
-            let origin = rational_origin
-                .map(|origin| origin.to_real())
-                .or_else(|| shared_sphere.then(|| origin.clone()));
+            let origin = rational_origin.map(|origin| origin.to_real());
             origin.map(|origin| {
                 Curve::Line(Line {
                     origin,
@@ -183,6 +181,9 @@ fn keep_branch(
             Ok(false) => return Ok(false),
             Err(e) => return Err(Refusal::from(e)),
         }
+    }
+    if let Curve::Ray(ray) = geom.curve(c) && !ray.retains(p, dec)? {
+        return Ok(false);
     }
     if let Some(keep) = query::interval_component_contains(geom, c, p, plan.as_deref(), dec)? {
         return Ok(keep);
@@ -1127,7 +1128,7 @@ pub(super) fn plane_points(
         )));
     }
     let construction = match geom.curve(curve) {
-        Curve::Line(_) => PointConstruction::LineParameter,
+        Curve::Line(_) | Curve::Ray(_) => PointConstruction::LineParameter,
         _ => PointConstruction::Framed,
     };
     let hits = intersect_with(geom, curve, surface, construction, dec)?;
@@ -1151,7 +1152,7 @@ fn contained_carrier(
         return Ok(Answer::exact(CurveSurface::Contained));
     };
     match form {
-        CurveForm::Ellipse { center, .. } if geom.is_shared_sphere_ellipse(c) => {
+        CurveForm::Ellipse { center, .. } if shared_sphere || geom.is_shared_sphere_ellipse(c) => {
             let inside = query::surface_domain(geom.surface(s), center, dec)?;
             return Ok(Answer::exact(if inside {
                 CurveSurface::Contained
@@ -1160,19 +1161,17 @@ fn contained_carrier(
             }));
         }
         CurveForm::Line { dir, .. } => {
-            if shared_sphere
-                && let Some(source) = query::cone_support(geom, c)
-            {
-                let height = sign(&source.apex.minus(&target.apex).dot(&target.axis), dec)?;
+            if let Curve::Ray(ray) = geom.curve(c) {
+                let apex = &ray.carrier().origin;
+                let height = sign(&apex.minus(&target.apex).dot(&target.axis), dec)?;
                 let rate = sign(&dir.dot(&target.axis), dec)?;
-                let forward = sign(&dir.dot(&source.axis), dec)?;
-                match (rate == forward, height) {
+                match (rate == Sign::Positive, height) {
                     (true, Sign::Zero | Sign::Positive) => {
                         return Ok(Answer::exact(CurveSurface::Contained));
                     }
                     (false, Sign::Negative) => return Ok(Answer::exact(CurveSurface::Disjoint)),
                     (false, Sign::Zero) => {
-                        let position = source.apex.clone();
+                        let position = apex.clone();
                         let point = geom.add_point(PointDef::Meet(Meet {
                             of: MeetOf::CurveSurface(c, s),
                             position: Position::Closed(position),
@@ -1228,9 +1227,6 @@ fn intersect_with(
     }
     let form = query::form(geom, c, dec)?;
     let shared_sphere = plan.as_ref().is_some_and(|plan| plan.shared_sphere);
-    if shared_sphere && matches!(form, CurveForm::Ellipse { .. }) {
-        geom.mark_shared_sphere_ellipse(c);
-    }
     if matches!(construction, PointConstruction::LineParameter)
         && let CurveForm::Line { dir, .. } = &form
         && sign(&dir.norm_squared(), dec)? == Sign::Zero

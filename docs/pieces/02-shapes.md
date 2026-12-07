@@ -370,6 +370,8 @@ An intersection curve is the connected component, of the meeting set of its two 
 Piece 4 creates these curves and guarantees the witness. This piece checks neither the witness nor which branch a point lies on; it treats the curve through its two surfaces.
 The two surfaces must be different handles.
 
+A checked `Ray` stores an apex and a nonzero forward direction. Its line equations define the carrier, and membership also requires a nonnegative parameter from the apex. A constructed tangent component can use this selector without a regular witness.
+
 ## Points
 
 A point is stored by definition:

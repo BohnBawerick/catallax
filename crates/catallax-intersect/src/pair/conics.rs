@@ -372,7 +372,6 @@ fn shared_sphere_sections(
                 // generator through the apex. Only the forward ray belongs.
                 let node = &plan.points[0];
                 let dir = node.minus(&c.apex);
-                let witness = node.plus(&dir);
                 plan.divider = Some(Divider::pencil(
                     node.clone(),
                     cone.clone(),
@@ -386,7 +385,7 @@ fn shared_sphere_sections(
                             origin: c.apex.clone(),
                             dir,
                         },
-                        witness: Some(witness),
+                        witness: None,
                         contact: Contact::Tangent,
                         singular: vec![0, 1],
                     },

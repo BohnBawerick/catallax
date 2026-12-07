@@ -117,8 +117,10 @@ Unimplemented intersecting poses return `intersect.traced-pair-required`. The ra
 For the shared-sphere cone–cylinder pair, subtracting the two normalized
 quadric equations factors their difference into two planes. Their cylinder
 sections retain only the cone's selected nappe. Intersections of the two
-sections are shared singular points; in the tangent limit the generator
-starts at the cone apex, not at the shared point. As for the two crossing
+sections are shared singular points. In the tangent limit a checked `Ray`
+starts at the cone apex and passes through the shared node in its forward
+direction. A witness on that generator is singular and cannot select an
+ordinary intersection curve. As for the two crossing
 cylinder ellipses, the gradient cross product cannot orient a conic
 consistently through its singular points. Use the native ellipses for a
 two-ellipse pair. A manually defined intersection witness for that pair

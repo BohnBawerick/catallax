@@ -869,6 +869,13 @@ impl GeomStore {
             return fact_decision(dec);
         }
         let position = self.position(p);
+        if let Curve::Ray(ray) = curve {
+            match ray.retains(&position, dec) {
+                Ok(true) => {}
+                Ok(false) => return Outcome::Proven(Apart),
+                Err(error) => return Outcome::Refused(error),
+            }
+        }
         if let Curve::BSpline(curve) = curve {
             return match curve.parameter_of(&position, dec) {
                 Ok(Some(_)) => Outcome::ProvenCoincident(Coincidence {
@@ -907,8 +914,10 @@ impl GeomStore {
                 }
                 let bounds = &original[..equations.len()];
                 match curve {
-                    Curve::Line(c) => Ok(math::sqrt_upper(&sum_squares(bounds))
-                        * math::inverse_length_upper(&c.dir, dec)?),
+                    Curve::Line(c) | Curve::Ray(crate::Ray(c)) => {
+                        Ok(math::sqrt_upper(&sum_squares(bounds))
+                            * math::inverse_length_upper(&c.dir, dec)?)
+                    }
                     Curve::Circle(c) => {
                         let h_squared =
                             &Real::from(&bounds[0] * &bounds[0]) / &c.normal.norm_squared();
@@ -943,18 +952,6 @@ impl GeomStore {
         )
     }
 
-    pub fn closed_conic_supports(&self, curve: CurveId) -> impl Iterator<Item = SurfaceId> + '_ {
-        #[cfg(feature = "work-span")]
-        self.conic_span
-            .read("conic supports", u64::from(curve.index));
-        self.watch.note(|| GeomRead::ConicSupports(curve));
-        self.closed_conic_supports
-            .get(&curve)
-            .into_iter()
-            .flatten()
-            .copied()
-    }
-
     pub fn mark_shared_sphere_ellipse(&mut self, curve: CurveId) {
         let class = self.facts.ensure_coincidence_class(GeomKey::Curve(curve));
         if self.mark_shared_sphere_class(class) && let Some(journal) = &mut self.journal {
@@ -985,9 +982,13 @@ impl GeomStore {
     /// `false` is inconclusive. This reads proofs without arithmetic or mutation;
     /// callers consuming it as a decision must call `Decider::note_fact_decision`.
     pub fn has_conic_incidence(&self, curve: CurveId, point: PointId) -> bool {
+        #[cfg(feature = "work-span")]
+        self.conic_span
+            .read("conic supports", u64::from(curve.index));
+        self.watch.note(|| GeomRead::ConicSupports(curve));
         let mut plane = false;
         let mut quadric = false;
-        for surface in self.closed_conic_supports(curve) {
+        for &surface in self.closed_conic_supports.get(&curve).into_iter().flatten() {
             if !self.facts.holds(
                 FactKind::Incident,
                 GeomKey::Point(point),

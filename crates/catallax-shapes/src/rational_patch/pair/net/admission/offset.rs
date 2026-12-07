@@ -161,6 +161,38 @@ fn cell_bound(
             }),
         });
     }
+    let normal_axis = n.iter().position(|p| p.c.iter().any(|x| !x.is_zero()));
+    if let Some(axis) = normal_axis
+        && n[axis + 1..]
+            .iter()
+            .all(|p| p.c.iter().all(Rational::is_zero))
+    {
+        let signed = if n_box[axis][0].sign() == Sign::Positive {
+            distance.clone()
+        } else {
+            -distance
+        };
+        let mut axial = w.clone();
+        for c in &mut axial.c {
+            *c = mul(c, &signed, dec)?;
+        }
+        if axial.sub(&a[axis], dec)?.c.iter().all(Rational::is_zero) {
+            // The exact axial displacement leaves only tangential error.
+            // Its square also bounds the squared-length residual.
+            let [i, j] = [(axis + 1) % 3, (axis + 2) % 3];
+            let transverse = add(
+                &magnitude(a_box[i].clone(), dec)?,
+                &magnitude(a_box[j].clone(), dec)?,
+                dec,
+            )?;
+            return Ok(CellProof {
+                error: Some(quotient(&transverse, &w_min, dec)?),
+                varies: std::array::from_fn(|k| {
+                    w.deg[k] != 0 || a[i].deg[k] != 0 || a[j].deg[k] != 0
+                }),
+            });
+        }
+    }
     // A separated component is a lower bound on |N|. With a strict dot
     // product above, at least one component's interval excludes zero.
     let mut n_min = Rational::zero();

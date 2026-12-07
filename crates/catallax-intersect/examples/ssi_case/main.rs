@@ -351,7 +351,7 @@ fn sample(
     let dec = Decider::default();
     let mut curves = Vec::new();
     let mut points = Vec::new();
-    let xyz = |line: &[[f64; 3]]| json!(line.iter().map(|p| json!(p)).collect::<Vec<_>>());
+    let duplicate_tol = 1e-9 * size;
     match answer {
         Answer::Disjoint => {}
         Answer::Coincident => {
@@ -371,7 +371,6 @@ fn sample(
             // The overlap's boundary: each patch's edges inside the other.
             let mut drawn: Vec<Vec<[f64; 3]>> = Vec::new();
             let mut touches = Vec::new();
-            let duplicate_tol = 1e-9 * size;
             for (i, (own, other)) in [(first, second), (second, first)].into_iter().enumerate() {
                 for edge in &edges[i] {
                     let linear_clipped = own.edge_is_linear(edge);
@@ -427,17 +426,8 @@ fn sample(
                     }
                 }
             }
-            for p in touches {
-                if !drawn
-                    .iter()
-                    .any(|d| sample::distance(p, d) <= duplicate_tol)
-                {
-                    points.push(p);
-                }
-            }
-            for line in &drawn {
-                curves.push(json!({"type": "COINCIDENT", "xyz": xyz(line)}));
-            }
+            points = touches;
+            curves.extend(drawn.into_iter().map(|line| ("COINCIDENT", line)));
         }
         Answer::Meets(pieces) => {
             let mut add_point = |p, linear_clipped| {
@@ -512,14 +502,26 @@ fn sample(
                             Contact::Crossing => "TRANSVERSAL",
                             Contact::Tangent => "TANGENT",
                         };
-                        for line in &lines {
-                            curves.push(json!({"type": kind, "xyz": xyz(&line.points)}));
-                        }
+                        curves.extend(lines.into_iter().map(|line| (kind, line.points)));
                     }
                 }
             }
         }
     }
+    let coverage_tol = if matches!(answer, Answer::Coincident) {
+        duplicate_tol
+    } else {
+        0.0
+    };
+    points.retain(|p| {
+        !curves
+            .iter()
+            .any(|(_, line)| line.contains(p) || sample::distance(*p, line) <= coverage_tol)
+    });
+    let curves = curves
+        .into_iter()
+        .map(|(kind, line)| json!({"type": kind, "xyz": line}))
+        .collect();
     Ok((curves, points))
 }
 
@@ -735,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn clipped_cone_generators_emit_one_apex() {
+    fn clipped_cone_apex_is_emitted_only_when_isolated() {
         let source = r#"{
             "id": "clipped-cone-apex",
             "surfaces": [
@@ -749,6 +751,21 @@ mod tests {
         assert_eq!(out["status"], ANSWERED, "{out}");
         assert_eq!(out["curves"], json!([]), "{out}");
         assert_eq!(out["points"], json!([[0.0, 0.0, 0.0]]), "{out}");
+
+        let mut source: Value = serde_json::from_str(source).unwrap();
+        source["surfaces"][1]["u"] = json!([0, 1]);
+        source["surfaces"][1]["v"] = json!([0, 1]);
+        let out = run(&source.to_string(), &Pose::named("as-given").unwrap());
+        assert_eq!(out["status"], ANSWERED, "{out}");
+        assert_eq!(out["points"], json!([]), "{out}");
+        let curves = out["curves"].as_array().unwrap();
+        assert_eq!(curves.len(), 1, "{out}");
+        let xyz = curves[0]["xyz"].as_array().unwrap();
+        let apex = json!([0.0, 0.0, 0.0]);
+        assert!(
+            xyz.first() == Some(&apex) || xyz.last() == Some(&apex),
+            "{out}"
+        );
     }
 
     #[test]

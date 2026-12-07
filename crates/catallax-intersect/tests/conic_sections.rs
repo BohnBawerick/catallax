@@ -720,6 +720,56 @@ fn translated_generator_and_ellipse_hits_use_the_selected_component() {
 }
 
 #[test]
+fn translated_single_ellipse_uses_the_retained_factor() {
+    let offset = root(&n(2));
+    let Surface::Cone(mut c) = cone(pi([0, 0, 0]), vi([0, 0, 1]), r("3/4")) else {
+        unreachable!();
+    };
+    let Surface::Cylinder(mut y) = cyl(pi([0, 0, 5]), vi([5, 0, 12]), n(3)) else {
+        unreachable!();
+    };
+    c.apex.y = offset.clone();
+    y.origin.y = offset.clone();
+    let c = Surface::Cone(c);
+    let y = Surface::Cylinder(y);
+    for (a, b) in [(&c, &y), (&y, &c)] {
+        let (mut g, supports, answer) = section(a.clone(), b.clone());
+        let SurfacePair::Meets(parts) = answer else {
+            panic!("expected the positive-nappe ellipse");
+        };
+        let [Component::Curve { curve: ellipse, .. }] = parts.as_slice() else {
+            panic!("expected one curve component");
+        };
+        let witness = g.add_point(PointDef::Explicit(Point3::new(
+            r("21/8").into(),
+            offset.clone(),
+            r("7/2").into(),
+        )));
+        coincident(on_curve(&g, *ellipse, witness, &mut Decider::default()));
+        let raw = g.add_curve(Curve::Intersection(IntersectionCurve {
+            surfaces: supports,
+            witness,
+        }));
+        let target = g.add_surface(plane(p(["0", "0", "448/113"]), vi([20, 0, 113])));
+        let mut dec = Decider::default();
+        assert!(matches!(
+            exact(intersect_curve_surface(&mut g, raw, target, &mut dec)),
+            CurveSurface::Contained
+        ));
+        assert!(matches!(
+            exact(intersect_curve_surface_framed(&mut g, raw, target, &mut dec)),
+            CurveSurface::Contained
+        ));
+        assert!(matches!(
+            exact(intersect_curve_surface_with_line_parameter(
+                &mut g, raw, target, &mut dec,
+            )),
+            CurveSurface::Contained
+        ));
+    }
+}
+
+#[test]
 fn coaxial_cone_and_torus_pairs_reduce_to_exact_circles() {
     let c = cone(pi([0, 0, 0]), vi([0, 0, 1]), n(1));
     let t = torus(pi([0, 0, 0]), n(3), n(1));

@@ -1,9 +1,13 @@
 //! Complete conic boolean paths: closed shells, exact-reference properties,
 //! rational-pose covariance, certified STEP or refusals, and volume conservation.
 use catallax_boolean::{BoolOp, Containment, boolean, classify_point};
+use catallax_intersect::{
+    CurveSurface, intersect_curve_surface, intersect_curve_surface_framed,
+    intersect_curve_surface_with_line_parameter,
+};
 use catallax_measure::{Accuracy, Enclosure, VolumeAreaCentroid, volume_area_centroid};
 use catallax_numbers::{Ball, Decider, Rational};
-use catallax_shapes::{Pose, RPoint3, RVector3, Rotation, Surface};
+use catallax_shapes::{Curve, Isometry, Pose, RPoint3, RVector3, Rotation, Surface};
 use catallax_step::{StepOptions, write_step};
 use catallax_topology::{self as topology, BodyId, Loop, Model, Sense};
 use std::collections::{BTreeMap, BTreeSet};
@@ -426,6 +430,41 @@ fn angled_countersink_and_bore_export_exact_intersection() {
         );
     }
     exported(&model, result.body, &mut dec);
+
+    let moved = topology::transformed_body(
+        &mut model,
+        result.body,
+        &Isometry::from(&shifted(&Pose::identity(), [2, -3, 7])),
+        Clone::clone,
+    );
+    let mut opposite = model
+        .faces_of_body(moved)
+        .into_iter()
+        .find_map(|face| match model.geom().surface(model.face(face).surface) {
+            Surface::Cone(cone) => Some(cone.clone()),
+            _ => None,
+        })
+        .expect("transformed countersink face");
+    opposite.axis = opposite.axis.scaled(&(-r(1)).into());
+    let target = model.geom_mut().add_surface(Surface::Cone(opposite));
+    let mut checked = 0;
+    for edge in model.edges_of_body(moved) {
+        let curve = model.edge(edge).curve;
+        if !matches!(model.geom().curve(curve), Curve::Ellipse(_)) {
+            continue;
+        }
+        for hits in [
+            intersect_curve_surface(model.geom_mut(), curve, target, &mut dec),
+            intersect_curve_surface_framed(model.geom_mut(), curve, target, &mut dec),
+            intersect_curve_surface_with_line_parameter(model.geom_mut(), curve, target, &mut dec),
+        ] {
+            let answer = hits.unwrap();
+            assert!(answer.marks.is_empty());
+            assert!(matches!(answer.value, CurveSurface::Disjoint));
+        }
+        checked += 1;
+    }
+    assert!(checked > 0, "expected transformed cone–cylinder ellipses");
 }
 
 #[test]

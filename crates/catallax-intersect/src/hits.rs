@@ -88,11 +88,7 @@ fn carrier_equations(
     plan: Option<&Plan>,
     dec: &mut Decider,
 ) -> Result<Vec<RealPoly>, Refusal> {
-    let mixed_pencil = plan.is_some_and(|plan| {
-        matches!(plan.curves.as_slice(), [ray, ellipse]
-            if matches!(ray.form, CurveForm::Line { .. })
-                && matches!(ellipse.form, CurveForm::Ellipse { .. }))
-    });
+    let shared_sphere = plan.is_some() && is_cone_cylinder_section(geom, c);
     let curve = match f {
         CurveForm::Line { origin, dir } => {
             let mut rational_origin = origin.as_rational();
@@ -113,7 +109,7 @@ fn carrier_equations(
             }
             let origin = rational_origin
                 .map(|origin| origin.to_real())
-                .or_else(|| mixed_pencil.then(|| origin.clone()));
+                .or_else(|| shared_sphere.then(|| origin.clone()));
             origin.map(|origin| {
                 Curve::Line(Line {
                     origin,
@@ -140,7 +136,7 @@ fn carrier_equations(
             major_dir,
             major_sq,
             minor_sq,
-        } if mixed_pencil
+        } if shared_sphere
             || (center.as_rational().is_some()
                 && major_sq.rational_ref().is_some()
                 && minor_sq.rational_ref().is_some()) =>
@@ -1160,7 +1156,6 @@ fn is_cone_cylinder_section(geom: &GeomStore, c: CurveId) -> bool {
                 if fact.kind == FactKind::Incident
                     && fact.a == GeomKey::Curve(c)
                     && fact.at.is_none()
-                    && fact.origin == FactOrigin::Construction("intersect.surfaces")
                     && let GeomKey::Surface(surface) = fact.b
                 {
                     match geom.surface(surface) {

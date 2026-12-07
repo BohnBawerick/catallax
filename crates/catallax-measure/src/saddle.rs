@@ -497,7 +497,14 @@ pub(crate) fn change(
     let policy = *dec.policy();
     let bits = BITS.min(policy.max_precision_bits);
     let values = {
-        let allowance = second_work.unwrap_or(policy.max_work);
+        let allowance = if let Some(limit) = second_work {
+            let transform_ops = 1 + 9 + 18 + 15 + 6 * (6 + 9 * 3) + 3 * (6 + 5 + 4) + 5;
+            limit
+                .checked_sub(transform_ops * u64::from(bits.div_ceil(64)).pow(2))
+                .ok_or_else(|| stop(Stop::Budget))?
+        } else {
+            policy.max_work
+        };
         let mut work = Work::new(&policy, bits, allowance, dec).map_err(stop)?;
         integrals(&program, &target, range, crossing, second, &mut work)
             .and_then(|values| {
@@ -525,25 +532,29 @@ pub(crate) fn change(
     else {
         return Err(refused("a saddle's program has a fixed output count"));
     };
-    let sign = Ball::from_rational(&Rational::from_i64(law.sides[0] * law.branch), BITS);
+    let transform_bits = if second { bits } else { BITS };
+    let sign = Ball::from_rational(
+        &Rational::from_i64(law.sides[0] * law.branch),
+        transform_bits,
+    );
     let pocket = volume * &sign;
     let vector = |v: &catallax_shapes::Vector3| -> Result<[Ball; 3], Refusal> {
         Ok([
-            dec.enclose_at(&v.x, BITS)?,
-            dec.enclose_at(&v.y, BITS)?,
-            dec.enclose_at(&v.z, BITS)?,
+            dec.enclose_at(&v.x, transform_bits)?,
+            dec.enclose_at(&v.y, transform_bits)?,
+            dec.enclose_at(&v.z, transform_bits)?,
         ])
     };
     let [across, side, axis] = [&law.across, &law.along, &law.axis].map(vector);
     let (across, side, axis) = (across?, side?, axis?);
     let (cosine, sine) = (
-        dec.enclose_at(&law.cosine, BITS)?,
-        dec.enclose_at(&law.sine, BITS)?,
+        dec.enclose_at(&law.cosine, transform_bits)?,
+        dec.enclose_at(&law.sine, transform_bits)?,
     );
     let foot = [
-        dec.enclose_at(&law.foot.x, BITS)?,
-        dec.enclose_at(&law.foot.y, BITS)?,
-        dec.enclose_at(&law.foot.z, BITS)?,
+        dec.enclose_at(&law.foot.x, transform_bits)?,
+        dec.enclose_at(&law.foot.y, transform_bits)?,
+        dec.enclose_at(&law.foot.z, transform_bits)?,
     ];
     let second = match moment.get(3..9) {
         Some(local) if second => {

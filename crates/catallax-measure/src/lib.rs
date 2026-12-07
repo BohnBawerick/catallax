@@ -208,6 +208,7 @@ pub fn mass_properties(
             model,
             accuracy,
             junction::Scope::Represented,
+            true,
             &mut traces,
             dec,
         )?;

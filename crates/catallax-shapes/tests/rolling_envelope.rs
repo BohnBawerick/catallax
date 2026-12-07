@@ -221,27 +221,23 @@ fn sector_second_moments_match_columns_over_the_mouth_plane() {
     let width = Rational::from_ratio(1, 10_000_000).unwrap();
     let moments = definition.contact_moments(&width, &dec).unwrap();
     let width = Rational::from_ratio(1, 10_000).unwrap();
-    let second = definition.contact_second_moments(&width, &dec).unwrap();
+    let second = definition
+        .contact_second_moments_with_work(&width, dec.policy().max_work, &dec)
+        .unwrap();
     let zero = Rational::zero();
     assert_eq!(
         definition
-            .contact_second_moments(&(-&width), &dec)
+            .contact_second_moments_with_work(&(-&width), dec.policy().max_work, &dec)
             .unwrap_err()
             .code,
         "shapes.rolling-envelope"
     );
-    let limited = Decider::new(catallax_numbers::BudgetPolicy {
-        max_work: 8_000_000,
-        ..Default::default()
-    });
-    let coarse = definition.contact_second_moments(&zero, &limited).unwrap();
-    let no_work = Decider::new(catallax_numbers::BudgetPolicy {
-        max_work: 0,
-        ..Default::default()
-    });
+    let coarse = definition
+        .contact_second_moments_with_work(&zero, 32_000_000, &dec)
+        .unwrap();
     assert_eq!(
         definition
-            .contact_second_moments(&width, &no_work)
+            .contact_second_moments_with_work(&zero, 4_194_304, &dec)
             .unwrap_err()
             .code,
         "measure.budget-exhausted"

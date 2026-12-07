@@ -244,7 +244,7 @@ impl Setting {
         let width = 2.0 * self.ball / RADII as f64;
         let turn = 2.0 * PI / ANGLES as f64;
         let (mut sum, mut along, mut round, mut up) = (0.0, 0.0, 0.0, 0.0);
-        let mut second = [[0.0; 3]; 3];
+        let mut second = SECOND.then_some([[0.0; 3]; 3]);
         for a in 0..ANGLES {
             let angle = (a as f64 + 0.5) * turn;
             let mut last = f64::INFINITY;
@@ -264,7 +264,7 @@ impl Setting {
                 round += size * u2;
                 // A column runs from the floor up by `side * height`.
                 up += size * (floor + side * height / 2.0);
-                if SECOND {
+                if let Some(second) = &mut second {
                     // Along the column a point is `a + up h`, so the integral of
                     // its coordinates' product over `h` is a cubic's.
                     let (low, high) = if side > 0.0 {
@@ -291,7 +291,10 @@ impl Setting {
         let moment: [f64; 3] = std::array::from_fn(|i| {
             self.foot[i] * sum + self.across[i] * along + self.round[i] * round + self.up[i] * up
         });
-        ([sum, moment[0], moment[1], moment[2]], second)
+        (
+            [sum, moment[0], moment[1], moment[2]],
+            second.unwrap_or_default(),
+        )
     }
     // The area the band adds less the two strips it covers, read off its grid: the
     // facets of the band, and each rail against the ring on its cylinder's flat
@@ -483,13 +486,15 @@ fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
         relative: q("1/1000000000"),
         absolute: q("1/1000"),
     };
-    let raw = |body| -> [[f64; 3]; 3] {
-        let mass = mass_properties(&built.model, body, &tight, &mut decider())
+    let mass = |body| {
+        mass_properties(&built.model, body, &tight, &mut decider())
             .unwrap()
-            .value;
+            .value
+    };
+    let raw = |mass: &catallax_measure::MassProperties| -> [[f64; 3]; 3] {
         let volume = mid(&mass.volume);
-        let centre = mass.centroid.unwrap().each_ref().map(mid);
-        let tensor = mass.inertia.unwrap();
+        let centre = mass.centroid.as_ref().unwrap().each_ref().map(mid);
+        let tensor = mass.inertia.as_ref().unwrap();
         for (i, j) in [(0, 1), (0, 2), (1, 2)] {
             assert_eq!(tensor[i][j], tensor[j][i]);
         }
@@ -508,7 +513,8 @@ fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
         })
     };
     let start = std::time::Instant::now();
-    let [a, b] = [raw(built.result), raw(base)];
+    let rounded_mass = mass(built.result);
+    let [a, b] = [raw(&rounded_mass), raw(&mass(base))];
     eprintln!("inertia: {:?}", start.elapsed());
     let scale = second[0][0] + second[1][1] + second[2][2];
     for i in 0..3 {
@@ -530,6 +536,9 @@ fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
     else {
         panic!("a saddle");
     };
+    if setting.cos == 0.0 && side > 0.0 {
+        assert_carrier_inertia(built, band, saddle, &rounded_mass);
+    }
     let grid = saddle
         .display_grid(&q("1/1000"), 4_000_000, &decider())
         .unwrap();
@@ -537,6 +546,70 @@ fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
     let target = setting.area_change(&grid);
     eprintln!("area change {area:.5}, grid {target:.5}");
     assert!((area - target).abs() < 2e-2, "{area} {target}");
+}
+
+fn assert_carrier_inertia(
+    built: &Built,
+    band: FaceId,
+    saddle: &catallax_shapes::RollingSaddle,
+    mass: &catallax_measure::MassProperties,
+) {
+    let cross = |a: [f64; 3], c: [f64; 3]| {
+        [
+            a[1] * c[2] - a[2] * c[1],
+            a[2] * c[0] - a[0] * c[2],
+            a[0] * c[1] - a[1] * c[0],
+        ]
+    };
+    let integrate = |chord: &str| {
+        let options = MeshOptions {
+            chord_tolerance: q(chord),
+            max_vertices: 4_000_000,
+            ..Default::default()
+        };
+        let mesh = mesh_body(&built.model, built.result, &options, &mut decider())
+            .unwrap()
+            .value;
+        let (mut volume, mut first, mut second) = (0.0, [0.0; 2], 0.0);
+        let (mut band_area, mut band_height) = (0.0, f64::NEG_INFINITY);
+        for triangle in &mesh.triangles {
+            let [a, b, c] = triangle.vertices.map(|v| mesh.positions[v]);
+            let signed = dot(a, cross(b, c)) / 6.0;
+            volume += signed;
+            // Uniform tetrahedra with one vertex at the origin.
+            for (first, i) in first.iter_mut().zip(1..3) {
+                let sum = a[i] + b[i] + c[i];
+                *first += signed * sum / 4.0;
+                second += signed * (sum * sum + a[i] * a[i] + b[i] * b[i] + c[i] * c[i]) / 20.0;
+            }
+            if triangle.face == band {
+                let u = std::array::from_fn(|i| b[i] - a[i]);
+                let v = std::array::from_fn(|i| c[i] - a[i]);
+                let n = cross(u, v);
+                band_area += dot(n, n).sqrt() / 2.0;
+                band_height = band_height.max(a[2]).max(b[2]).max(c[2]);
+            }
+        }
+        assert!(volume > 0.0 && band_area > 0.0);
+        let centroidal = second - (first[0] * first[0] + first[1] * first[1]) / volume;
+        (centroidal, band_area, band_height)
+    };
+
+    let (coarse, _, _) = integrate("1/1000");
+    let (reference, area, height) = integrate("1/4000");
+    let entry = &mass.inertia.as_ref().unwrap()[0][0];
+    let mesh_error = 2.0 * (reference - coarse).abs();
+    assert!(
+        reference + mesh_error >= entry.lo.to_f64_nearest()
+            && reference - mesh_error <= entry.hi.to_f64_nearest(),
+        "carrier inertia {reference} with mesh difference {mesh_error}, enclosure {entry:?}"
+    );
+
+    let fit = saddle.bound().upper.to_f64_nearest();
+    let center = mass.centroid.as_ref().unwrap()[2].hi.to_f64_nearest();
+    let reach = (height - center).max(0.0);
+    assert!(fit > 0.0 && reach > 0.0);
+    assert!(entry.width().to_f64_nearest() >= fit * area * reach * reach);
 }
 
 fn assert_volume(built: &Built, setting: &Setting, side: f64) {

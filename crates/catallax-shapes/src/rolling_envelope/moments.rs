@@ -203,7 +203,7 @@ struct Slice {
     area: Trig,
     height: Trig,
     radial: Trig,
-    across: Trig,
+    across: Option<Trig>,
     lifted: Trig,
     turn_a: Jet,
     turn_b: Jet,
@@ -211,7 +211,7 @@ struct Slice {
 }
 
 impl Slice {
-    fn at(k: &Constants, s: &Jet) -> Result<Self, Refusal> {
+    fn at<const SECOND: bool>(k: &Constants, s: &Jet) -> Result<Self, Refusal> {
         let station = station_jets(k, s)?;
         let zero = Jet::constant(b(&Rational::zero(), k.one.precision()));
         let r = &k.radius;
@@ -265,9 +265,11 @@ impl Slice {
         let radial = term(0, 0, station.cx.clone())
             .plus(term(1, 0, a[0].scale(r)))
             .plus(term(0, 1, frame[0].scale(r)));
-        let across = term(0, 0, station.cz.clone())
-            .plus(term(1, 0, a[2].scale(r)))
-            .plus(term(0, 1, frame[2].scale(r)));
+        let across = SECOND.then(|| {
+            term(0, 0, station.cz.clone())
+                .plus(term(1, 0, a[2].scale(r)))
+                .plus(term(0, 1, frame[2].scale(r)))
+        });
         let lifted = term(0, 1, drop).mul(&area);
         Ok(Self {
             alpha,
@@ -305,7 +307,7 @@ fn densities(
     s: &Jet,
     dec: &Decider,
 ) -> Result<([Jet; 6], Rational), Refusal> {
-    let slice = Slice::at(k, s)?;
+    let slice = Slice::at::<false>(k, s)?;
     let powers = slice.powers(k);
     let (lifted, height) = (&slice.lifted, &slice.height);
     let half = b(&Rational::from_ratio(1, 2).unwrap(), k.one.precision());
@@ -333,10 +335,14 @@ fn densities(
 // h z^2: the squared height, height times distance along `toward`, and the
 // squared distances along `toward` and `across`.
 fn second_densities(k: &Constants, s: &Jet, dec: &Decider) -> Result<[Jet; 4], Refusal> {
-    let slice = Slice::at(k, s)?;
+    let slice = Slice::at::<true>(k, s)?;
     let powers = slice.powers(k);
-    let (lifted, height, radial, across) =
-        (&slice.lifted, &slice.height, &slice.radial, &slice.across);
+    let (lifted, height, radial, across) = (
+        &slice.lifted,
+        &slice.height,
+        &slice.radial,
+        slice.across.as_ref().unwrap(),
+    );
     let ratio = |n: i64| b(&Rational::from_ratio(1, n).unwrap(), k.one.precision());
     let rise = lifted.mul(height);
     let axial = powers
@@ -517,15 +523,6 @@ impl RollingEnvelopeDefinition {
     /// Negative widths are invalid.
     /// The integrals are even in the chart parameter, as in
     /// [`Self::contact_moments`].
-    pub fn contact_second_moments(
-        &self,
-        width: &Rational,
-        dec: &Decider,
-    ) -> Result<SectorSecondMoments, Refusal> {
-        self.contact_second_moments_with_work(width, dec.policy().max_work, dec)
-    }
-
-    /// Second moments with a caller's share of the refinement allowance.
     pub fn contact_second_moments_with_work(
         &self,
         width: &Rational,
@@ -537,11 +534,20 @@ impl RollingEnvelopeDefinition {
         }
         const FIRST_PANELS: i64 = 64;
         const MOST_PANELS: i64 = 1 << 12;
-        const BALL_OPS_PER_PANEL: u64 = 1 << 14;
         let bits = 128.min(dec.policy().max_precision_bits);
-        let panel_cost = BALL_OPS_PER_PANEL * u64::from(bits.div_ceil(64)).pow(2);
+        let jet_cost = u64::from(bits.div_ceil(64)).pow(2);
+        let guard_bits = bits + 96;
+        let guard_cost = u64::from(guard_bits.div_ceil(64)).pow(2);
+        let jet_product_ops = 30;
+        let jet_add_ops = 5;
+        let terms = 21;
+        let term_products = 151;
+        let jet_ops =
+            (jet_product_ops + jet_add_ops) * (80 + term_products + 4 * terms + terms * 8);
+        let angle_ops = 2 * 64 + (4 + 6) * 4 * u64::from(guard_bits + 2).div_ceil(2);
+        let panel_cost = 2 * (jet_ops * jet_cost + angle_ops * guard_cost) + 36 * jet_cost;
         let mut remaining = work.min(dec.policy().max_work);
-        if bits == 0 || remaining / panel_cost < FIRST_PANELS as u64 {
+        if bits == 0 || remaining < (FIRST_PANELS as u64 + 1) * panel_cost {
             return Err(Refusal::new(
                 "measure.budget-exhausted",
                 "sector second moments have no enclosure within the work allowance",
@@ -552,7 +558,7 @@ impl RollingEnvelopeDefinition {
         let mut panels = FIRST_PANELS;
         loop {
             dec.check_deadline()?;
-            remaining -= panels as u64 * panel_cost;
+            remaining -= (panels as u64 + 1) * panel_cost;
             let h = q(1) / q(panels);
             let hb = b(&h, bits);
             let curvature = &(&hb * &(&hb * &hb)) * &twelfth;
@@ -581,7 +587,9 @@ impl RollingEnvelopeDefinition {
                 .map(|sum| sum.rad().mul_pow2(1))
                 .max()
                 .expect("four moments");
-            let affordable = (remaining / panel_cost).min(MOST_PANELS as u64) as i64;
+            let affordable = (remaining / panel_cost)
+                .saturating_sub(1)
+                .min(MOST_PANELS as u64) as i64;
             let mut next = panels;
             let mut projected = needed;
             while projected > *width && next * 2 <= affordable {

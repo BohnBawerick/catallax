@@ -263,6 +263,10 @@ pub(crate) fn measure_with_work(
     traces: &mut TraceCache,
     dec: &mut Decider,
 ) -> Answered<Vec<Enclosure>> {
+    #[cfg(test)]
+    if property == Property::Area {
+        crate::junction::area_observations::record(0);
+    }
     let indices = match property {
         Property::Area => vec![0],
         Property::Volume => vec![1],

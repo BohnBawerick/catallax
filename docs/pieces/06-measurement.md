@@ -450,11 +450,16 @@ carrier's tube adds its volume times the largest product of two coordinates'
 distances from the centre that its band reaches, so the tensor encloses the
 definition's and the carriers'. The base and ring each receive half of the
 tensor's refinement allowance. The base divides its share among the six
-unique entries. The ring divides its share among its bands, and a repeated
-mouth shape reuses the sector's result. Each envelope panel reserves a fixed
-upper bound for its midpoint and interval jet arithmetic at the working
-precision. A refinement that runs out of local work keeps the last complete
-enclosure. A saddle loop or a sphere band has no second moments yet and
+unique entries. The ring reserves work for the transforms, then divides the
+remainder among the saddles and the envelope ring. Each distinct mouth shape
+gets one share of the envelope allowance. Each panel reserves work for two
+density evaluations and the four sums. A five-coefficient jet product has 15
+multiply-add pairs. At either evaluation, there are at most 151 polynomial
+coefficient products, 21 trigonometric terms of degree at most five, and
+four integrals using the same cache of those terms. The arctangent and pi
+series are charged at their guard precision. Through saddles reuse the
+carrier ranges from the centroid calculation. A refinement that runs out of
+local work keeps the last complete enclosure. A saddle loop or a sphere band has no second moments yet and
 refuses before any work. So do `face_area`,
 `face_centroid`, `edge_length` and `edge_midpoint` for a rail and the faces it
 trims, immediately and at no work, because a fitted rail has no certified arc

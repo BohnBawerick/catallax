@@ -437,8 +437,8 @@ fn tangent_countersink_and_bore_export_exact_intersection() {
 
 #[test]
 fn first_ellipse_coincidence_keeps_provenance_through_isometry() {
-    use catallax_intersect::{Component, SurfacePair, add_shared_sphere_ellipse, intersect_surfaces};
-    use catallax_numbers::{Fact, FactKind, FactOrigin, ZeroProof};
+    use catallax_intersect::{Component, SurfacePair, intersect_surfaces, same_curve};
+    use catallax_numbers::{Fact, FactKind, FactOrigin, Outcome};
     use catallax_shapes::{Cone, Cylinder, GeomKey, IntersectionCurve, Meet, MeetOf, PointDef, Position};
 
     let mut model = Model::new();
@@ -470,18 +470,19 @@ fn first_ellipse_coincidence_keeps_provenance_through_isometry() {
         of: MeetOf::Surfaces(vec![a, b]),
         position: Position::Closed(RPoint3::new(q("21/8"), r(0), q("7/2")).into()),
     }));
-    let checked = add_shared_sphere_ellipse(
-        geom,
-        IntersectionCurve { surfaces: [a, b], witness },
-        &mut dec,
-    )
-    .unwrap();
+    let raw = geom.add_curve(Curve::Intersection(IntersectionCurve {
+        surfaces: [a, b],
+        witness,
+    }));
+    let Outcome::ProvenCoincident(proof) = same_curve(geom, raw, alias, &mut dec) else {
+        panic!("expected coincident ellipse definitions");
+    };
     geom.record_fact(Fact {
         kind: FactKind::Coincident,
         a: GeomKey::Curve(alias),
-        b: GeomKey::Curve(checked),
+        b: GeomKey::Curve(raw),
         at: None,
-        origin: FactOrigin::Proof(ZeroProof::Algebraic),
+        origin: FactOrigin::Proof(proof.proof),
     });
     let opposite = Surface::Cone(Cone { axis: vector(0, 0, -1), ..cone });
     let target = geom.add_surface(opposite.clone());

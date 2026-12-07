@@ -1040,6 +1040,29 @@ fn outer_sheet(
     ))
 }
 
+fn ray_endpoint(
+    geom: &GeomStore,
+    c: CurveId,
+    position: &Point3,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let Curve::Ray(ray) = geom.curve(c) else {
+        return Ok(false);
+    };
+    let line = ray.carrier();
+    Ok(sign(&position.minus(&line.origin).dot(&line.dir), dec)? == Sign::Zero)
+}
+
+fn record_tangent(geom: &mut GeomStore, c: CurveId, s: SurfaceId, point: catallax_shapes::PointId) {
+    geom.record_fact(Fact {
+        kind: FactKind::Tangent,
+        a: GeomKey::Curve(c),
+        b: GeomKey::Surface(s),
+        at: Some(GeomKey::Point(point)),
+        origin: FactOrigin::Construction("intersect.curve-surface"),
+    });
+}
+
 // A finite support's proved crossings with a curve's whole supporting line. The
 // curve may keep less of that line: a cone generator is one ray. Meeting points
 // record their incidence, which ties each to this support and its closed chart,
@@ -1055,14 +1078,18 @@ fn finite_hits(
     let mut hits = vec![];
     for position in positions {
         if keep_branch(geom, c, s, &position, plan, dec)? {
+            let endpoint = ray_endpoint(geom, c, &position, dec)?;
             let point = geom.add_point(PointDef::Meet(Meet {
                 of: MeetOf::CurveSurface(c, s),
                 position: Position::Closed(position),
             }));
-            hits.push(CurveHit {
-                point,
-                contact: Contact::Crossing,
-            });
+            let contact = if endpoint {
+                record_tangent(geom, c, s, point);
+                Contact::Tangent
+            } else {
+                Contact::Crossing
+            };
+            hits.push(CurveHit { point, contact });
         }
     }
     Ok(Answer::exact(if hits.is_empty() {
@@ -1176,13 +1203,7 @@ fn contained_carrier(
                             of: MeetOf::CurveSurface(c, s),
                             position: Position::Closed(position),
                         }));
-                        geom.record_fact(Fact {
-                            kind: FactKind::Tangent,
-                            a: GeomKey::Curve(c),
-                            b: GeomKey::Surface(s),
-                            at: Some(GeomKey::Point(point)),
-                            origin: FactOrigin::Construction("intersect.curve-surface"),
-                        });
+                        record_tangent(geom, c, s, point);
                         return Ok(Answer::exact(CurveSurface::Meets(vec![CurveHit {
                             point,
                             contact: Contact::Tangent,
@@ -1345,6 +1366,11 @@ fn intersect_with(
             candidate.proven_tangent = true;
             continue;
         }
+        if ray_endpoint(geom, c, &candidate.position, dec)? {
+            candidate.contact = Contact::Tangent;
+            candidate.proven_tangent = true;
+            continue;
+        }
         let answer = if let CurveForm::Line { dir, .. } = &form {
             match sign(
                 &geom
@@ -1443,13 +1469,7 @@ fn intersect_with(
                 position: Position::Closed(candidate.position),
             }));
             if candidate.proven_tangent {
-                geom.record_fact(Fact {
-                    kind: FactKind::Tangent,
-                    a: GeomKey::Curve(c),
-                    b: GeomKey::Surface(s),
-                    at: Some(GeomKey::Point(point)),
-                    origin: FactOrigin::Construction("intersect.curve-surface"),
-                });
+                record_tangent(geom, c, s, point);
             }
             CurveHit {
                 point,

@@ -207,6 +207,43 @@ fn finite_section_line_meetings_include_tangent_and_generator_hits() {
 }
 
 #[test]
+fn ray_endpoint_contact_on_finite_bezier_support() {
+    let mut dec = Decider::default();
+    let mut geom = GeomStore::new();
+    let wall = wall(&mut geom, &mut dec);
+    let ray = geom.add_curve(Curve::Ray(
+        catallax_shapes::Ray::new(p(0, 0, 1).into(), v(1, 0, 0).into(), &mut dec).unwrap(),
+    ));
+    let CurveSurface::Meets(hits) = intersect_curve_surface(&mut geom, ray, wall, &mut dec)
+        .unwrap()
+        .value
+    else {
+        panic!("expected two hits on the finite wall");
+    };
+    let [apex, interior] = hits.as_slice() else {
+        panic!("expected the apex and one interior hit");
+    };
+    assert_eq!(geom.position(apex.point).as_rational(), Some(p(0, 0, 1)));
+    assert_eq!(geom.position(interior.point).as_rational(), Some(p(4, 0, 1)));
+    assert_eq!(apex.contact, Contact::Tangent);
+    assert_eq!(interior.contact, Contact::Crossing);
+}
+
+#[test]
+fn whole_line_bezier_query_declines_a_ray() {
+    let mut dec = Decider::default();
+    let mut geom = GeomStore::new();
+    let wall = wall(&mut geom, &mut dec);
+    let curve = section(&mut geom, wall, 1, false, &mut dec);
+    let ray = geom.add_curve(Curve::Ray(
+        catallax_shapes::Ray::new(p(5, 0, 1).into(), v(1, 0, 0).into(), &mut dec).unwrap(),
+    ));
+    assert!(catallax_intersect::bezier_section_line_points(&geom, curve, ray, &mut dec)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
 fn section_normal_acceleration_matches_independent_arch_curvatures() {
     use catallax_numbers::{Rational, Real};
     for reverse in [false, true] {

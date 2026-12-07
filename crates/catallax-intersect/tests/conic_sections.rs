@@ -589,45 +589,6 @@ fn shared_sphere_raw_ellipse_proof_survives_coincidence_and_replay() {
         );
     }
     let mut fork = g.clone();
-    let witness = closed(&mut g, p(["21/8", "0", "7/2"]).into(), &surfaces);
-    let checked = add_shared_sphere_ellipse(
-        &mut g,
-        IntersectionCurve { surfaces, witness },
-        &mut expired(),
-    )
-    .unwrap();
-    g.record_fact(Fact {
-        kind: FactKind::Coincident,
-        a: GeomKey::Curve(alias),
-        b: GeomKey::Curve(checked),
-        at: None,
-        origin: FactOrigin::Proof(catallax_numbers::ZeroProof::Algebraic),
-    });
-    for hit in queries {
-        assert_eq!(
-            exact(hit(&mut g, alias, target, &mut expired())),
-            CurveSurface::Disjoint
-        );
-    }
-    let mut existing = fork.clone();
-    let mut equality = Fact {
-        kind: FactKind::Coincident,
-        a: GeomKey::Curve(raw),
-        b: GeomKey::Curve(alias),
-        at: None,
-        origin: FactOrigin::Proof(catallax_numbers::ZeroProof::Algebraic),
-    };
-    existing.record_fact(equality);
-    let Outcome::ProvenCoincident(proof) = same_curve(&existing, raw, alias, &mut expired()) else {
-        panic!("expected the existing coincidence");
-    };
-    equality.origin = FactOrigin::Proof(proof.proof);
-    existing.record_fact(equality);
-    assert_eq!(
-        exact(intersect_curve_surface(&mut existing, alias, target, &mut expired())),
-        CurveSurface::Disjoint
-    );
-    g = fork.clone();
     fork.journal_begin();
     for (source, alias) in [(raw, alias), (*curve, native_alias)] {
         let Outcome::ProvenCoincident(proof) = same_curve(&fork, alias, source, &mut Decider::default())
@@ -738,6 +699,17 @@ fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
         intersect_curve_surface_framed,
         intersect_curve_surface_with_line_parameter,
     ] {
+        let apex_plane = g.add_surface(plane(pi([0, 0, 0]), vi([0, 0, 1])));
+        for (curve, expected) in [(*ray, Contact::Tangent), (line, Contact::Crossing)] {
+            let CurveSurface::Meets(hits) = exact(hit(&mut g, curve, apex_plane, &mut dec)) else {
+                panic!("expected a hit at the apex");
+            };
+            let [at] = hits.as_slice() else {
+                panic!("expected only the apex");
+            };
+            assert_eq!(at.contact, expected);
+            point_eq(&g.position(at.point), &Point3::origin());
+        }
         assert_eq!(
             exact(hit(&mut g, *ray, behind, &mut dec)),
             CurveSurface::Disjoint

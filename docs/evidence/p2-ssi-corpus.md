@@ -7,8 +7,8 @@ the public SSI corpus: 119 surface pairs with exact truth and their own scorer
 
 Run on 7 Dec 2026 at commit `578bd1291f6b`, which is main `7a86b7cca` plus
 the runner in `crates/catallax-intersect/examples/ssi_case` and
-`tools/ssi-corpus`. No kernel source differs from main. Later commits on this
-branch remove unreachable runner code only, so they do not change an outcome.
+`tools/ssi-corpus`. No kernel source differs from main. The scores below
+predate the switch to exact decimal axes for the tangent cones.
 The full per-pair data, with work and time for every pose, is in
 [p2-ssi-corpus.json](p2-ssi-corpus.json).
 
@@ -62,9 +62,12 @@ two biquadratic patches converges (residual about 1e-79) with a gap of 5.9e-17
 along the first patch's normal, next to the stated point. Catallax answers an
 exact "disjoint", which is right for the input it was given.
 
-`c2_cones_tangent_ruling` uses cone slopes taken from the exact binary values
-of its encoded axes, so the two cones share their ruling exactly, as the case
-intends.
+The measured runner used binary axis values for `c2_cones_tangent_ruling`.
+The current runner uses the exact written decimals and needs a fresh run
+for this row. The four 30-degree cone pairs are approximated input in the
+measured run and in the current runner. They are `c1_cone_plane_ellipse`,
+`c1_cone_plane_hyperbola`, `c4_cone_apex_plane`, and `c8_cone_plane_seam`.
+Fresh reports count and mark those pairs.
 
 The corpus's README reports, with the same scorer and tolerance, 81 passes for
 SMLib's `GlobalSurfaceIntersect` and 47 for SolidCraft's face/face

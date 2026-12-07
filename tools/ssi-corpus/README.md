@@ -27,12 +27,13 @@ in each of the four poses.
 contract. The supported invocation is `ssi_case <case.json> gsi 1e-6 <out.json>`.
 
 1. It reads each number as the decimal written in the file, so 0.1 is 1/10.
-   A frame's normal is the exact cross product of its two axes. A cone's slope
-   is usually the decimal of the double tangent of its half angle. In
-   `c2_cones_tangent_ruling` the cone frames use the exact binary values of
-   their encoded axes. The slope is the ratio of the absolute x and z
-   components of each x-axis, which gives an exact shared ruling. Trimming
-   uses that same slope rounded to a double. Spline pairs use
+   A frame's normal is the exact cross product of its two axes.
+   In `c2_cones_tangent_ruling`, the slope is the exact ratio of the absolute
+   x and z components of each written x-axis, which gives an exact shared
+   ruling. The four other cone pairs use 30-degree half angles. The runner
+   uses the rational slope 0.5773502691896257 to approximate their irrational
+   slope and marks those pairs as approximated input. Trimming uses the same
+   slopes rounded to doubles. Spline pairs use
    `RationalAtlas` for both operands. An open spline paired with an analytic
    surface tries `RationalPatch` first. The runner takes spline closure from
    the corpus's own declarations: each surface's label and the case. Where closure is unspecified, distinct exact
@@ -86,8 +87,14 @@ corpus's published reference results. Each pair gets one outcome per pose.
 `summary.json` records the work and time when the runner reports them. Both
 summaries list outcome changes and, separately, which poses use more than 10%
 more work than the as-given pose for each pair.
+Both summaries count and label pairs with approximated input. The JSON also
+records the runner's approximation flag for each pose that reported one.
 
 In `y23_t6_ex4_tangential_point`, the written decimals separate the surfaces
 by about 5.9e-17 at the stated contact. The report records an exact disjoint
-answer for this pair as `runner error` with code `runner.input`. The raw runner
-output retains the exact answer.
+answer for this pair as `runner error` with code `runner.input`. To save the raw
+disjoint answer, run the example directly on a copy of the pinned case.
+
+```sh
+ssi_case y23_t6_ex4_tangential_point.json gsi 1e-6 out.json
+```

@@ -32,37 +32,30 @@ fn triple(tokens: [&RawValue; 3]) -> Result<[Rational; 3], String> {
     Ok([exact(x)?, exact(y)?, exact(z)?])
 }
 
-fn axis(spec: &Fields<'_>, key: &str, tangent: bool) -> Result<[Rational; 3], String> {
+fn axis(spec: &Fields<'_>, key: &str) -> Result<[Rational; 3], String> {
     let tokens: [&RawValue; 3] =
         serde_json::from_str(field(spec, key)?).map_err(|e| format!("{key}: {e}"))?;
-    if !tangent {
-        return triple(tokens);
-    }
-    let binary = |token: &RawValue| {
-        token
-            .get()
-            .parse::<f64>()
-            .ok()
-            .and_then(Rational::from_f64_exact)
-            .ok_or_else(|| format!("{key} holds a non-finite number"))
-    };
-    let [x, y, z] = tokens;
-    Ok([binary(x)?, binary(y)?, binary(z)?])
+    triple(tokens)
 }
 
-pub fn cone_slope(spec: &Fields<'_>, tangent: bool) -> Result<Rational, String> {
-    if tangent {
-        let [x, _, z] = axis(spec, "xaxis", true)?;
-        return x
-            .abs()
-            .checked_div(&z.abs())
-            .ok_or_else(|| "tangent cone xaxis has no vertical component".into());
+pub fn cone_slope(spec: &Fields<'_>, tangent: bool) -> Result<Option<Rational>, String> {
+    let kind: &str =
+        serde_json::from_str(field(spec, "type")?).map_err(|e| format!("surface type: {e}"))?;
+    if kind != "cone" {
+        return Ok(None);
     }
-    let slope = scalar(spec, "half_angle_deg")?
-        .to_f64_nearest()
-        .to_radians()
-        .tan();
-    Rational::parse(&slope.to_string()).map_err(|e| format!("cone slope: {e:?}"))
+    let slope = if tangent {
+        let [x, _, z] = axis(spec, "xaxis")?;
+        x.abs()
+            .checked_div(&z.abs())
+            .ok_or_else(|| "tangent cone xaxis has no vertical component".to_string())?
+    } else {
+        if scalar(spec, "half_angle_deg")? != Rational::from(30) {
+            return Err("unsupported cone half angle".into());
+        }
+        Rational::parse("0.5773502691896257").map_err(|e| format!("cone slope: {e:?}"))?
+    };
+    Ok(Some(slope))
 }
 
 fn point(p: [Rational; 3]) -> Point3 {
@@ -80,11 +73,10 @@ fn frame(
     spec: &Fields<'_>,
     origin: &str,
     pose: &Pose,
-    tangent: bool,
 ) -> Result<(Point3, Vector3, Vector3), String> {
-    let o = pose.point(&axis(spec, origin, false)?);
-    let x = pose.direction(&axis(spec, "xaxis", tangent)?);
-    let y = pose.direction(&axis(spec, "yaxis", tangent)?);
+    let o = pose.point(&axis(spec, origin)?);
+    let x = pose.direction(&axis(spec, "xaxis")?);
+    let y = pose.direction(&axis(spec, "yaxis")?);
     let z = [
         &(&x[1] * &y[2]) - &(&x[2] * &y[1]),
         &(&x[2] * &y[0]) - &(&x[0] * &y[2]),
@@ -114,7 +106,7 @@ impl From<Refusal> for BuildError {
 pub fn surface(
     spec: &Fields<'_>,
     pose: &Pose,
-    tangent: bool,
+    cone_slope: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<Surface, BuildError> {
     let kind: &str =
@@ -123,24 +115,24 @@ pub fn surface(
         |key: &str| -> Result<Real, String> { Ok(pose.length(&scalar(spec, key)?).into()) };
     Ok(match kind {
         "plane" => {
-            let (o, x, z) = frame(spec, "origin", pose, false)?;
+            let (o, x, z) = frame(spec, "origin", pose)?;
             Surface::Plane(Plane::new(o, z, x, dec)?)
         }
         "cylinder" => {
-            let (o, x, z) = frame(spec, "origin", pose, false)?;
+            let (o, x, z) = frame(spec, "origin", pose)?;
             Surface::Cylinder(Cylinder::new(o, z, length("radius")?, x, dec)?)
         }
         "cone" => {
-            let (apex, x, z) = frame(spec, "apex", pose, tangent)?;
-            let slope = cone_slope(spec, tangent)?;
-            Surface::Cone(Cone::new(apex, z, slope.into(), x, dec)?)
+            let (apex, x, z) = frame(spec, "apex", pose)?;
+            let slope = cone_slope.ok_or_else(|| "missing cone slope".to_string())?;
+            Surface::Cone(Cone::new(apex, z, slope.clone().into(), x, dec)?)
         }
         "sphere" => {
-            let (c, x, z) = frame(spec, "center", pose, false)?;
+            let (c, x, z) = frame(spec, "center", pose)?;
             Surface::Sphere(Sphere::new(c, length("radius")?, z, x, dec)?)
         }
         "torus" => {
-            let (c, x, z) = frame(spec, "center", pose, false)?;
+            let (c, x, z) = frame(spec, "center", pose)?;
             Surface::Torus(Torus::new(c, z, length("R")?, length("r")?, x, dec)?)
         }
         other => return Err(BuildError::Input(format!("unknown surface type {other}"))),
@@ -161,43 +153,6 @@ fn spline_closure(case: &str, name: &str) -> Option<[bool; 2]> {
         || name.starts_with("spool (closed tube)")
     {
         return Some([false, true]);
-    }
-    if matches!(
-        name,
-        "plane" | "sphere patch" | "cylinder 0-90" | "cylinder 90-180"
-    ) || (name == "cylinder" && case == "c6n_cyl_vs_nurbscyl")
-        || matches!(
-            case,
-            "y23_fig1c_boundary_triangle"
-                | "y23_fig1d_two_quads"
-                | "y23_fig1f_high_order_contact"
-                | "y23_fig1g_three_points"
-                | "y23_t2_ex1_tangent_line"
-                | "y23_t2_ex2_tangential_curve"
-                | "y23_t2_ex3_loop_two_curves"
-                | "y23_t2_ex4_tangential_curve_saddle"
-                | "y23_t2_ex6_loop_and_point"
-                | "y23_t6_ex1_tangent_line"
-                | "y23_t6_ex2_tangential_arc"
-                | "y23_t6_ex3_two_crossing_curves"
-                | "y23_t6_ex4_tangential_point"
-                | "y23_t6_ex5_four_boundary_curves"
-                | "y23_t6_ex6_four_boundary_curves"
-        )
-        || [
-            "plane ",
-            "plane,",
-            "paraboloid ",
-            "parabolic cylinder ",
-            "saddle ",
-            "z=",
-            "z =",
-            "front half of an elliptic barrel ",
-        ]
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
-    {
-        return Some([false, false]);
     }
     None
 }

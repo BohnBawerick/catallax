@@ -186,16 +186,16 @@ fn intersect(
     specs: &[build::Fields<'_>; 2],
     splines: [Option<build::Nurbs>; 2],
     pose: &Pose,
-    tangent: bool,
+    cone_slopes: &[Option<Rational>; 2],
 ) -> Result<(Answer, bool), Refusal> {
     let mut dec = Decider::default();
     let mut geom = GeomStore::new();
     let mut ids = Vec::new();
     let spline_pair = splines.iter().all(Option::is_some);
-    for (spec, spline) in specs.iter().zip(splines) {
+    for ((spec, spline), slope) in specs.iter().zip(splines).zip(cone_slopes) {
         let built = match spline {
             Some(spline) => spline.admit(pose, spline_pair, &mut dec),
-            None => build::surface(spec, pose, tangent, &mut dec),
+            None => build::surface(spec, pose, slope.as_ref(), &mut dec),
         };
         let surface = match built {
             Ok(surface) => surface,
@@ -421,7 +421,8 @@ struct Case<'a> {
     specs: [build::Fields<'a>; 2],
     splines: [Option<build::Nurbs>; 2],
     patches: [Patch; 2],
-    tangent: bool,
+    cone_slopes: [Option<Rational>; 2],
+    approximated_input: bool,
 }
 
 fn parse_case(text: &str) -> Result<Case<'_>, String> {
@@ -437,15 +438,21 @@ fn parse_case(text: &str) -> Result<Case<'_>, String> {
         build::Nurbs::read(&specs[0], id)?,
         build::Nurbs::read(&specs[1], id)?,
     ];
-    let patches = [
-        Patch::parse(a, &specs[0], tangent)?,
-        Patch::parse(b, &specs[1], tangent)?,
+    let cone_slopes = [
+        build::cone_slope(&specs[0], tangent)?,
+        build::cone_slope(&specs[1], tangent)?,
     ];
+    let patches = [
+        Patch::parse(a, cone_slopes[0].as_ref())?,
+        Patch::parse(b, cone_slopes[1].as_ref())?,
+    ];
+    let approximated_input = !tangent && cone_slopes.iter().any(Option::is_some);
     Ok(Case {
         specs,
         splines,
         patches,
-        tangent,
+        cone_slopes,
+        approximated_input,
     })
 }
 
@@ -464,17 +471,19 @@ fn run(input: &str, pose: &Pose) -> Value {
         specs,
         splines,
         patches,
-        tangent,
+        cone_slopes,
+        approximated_input,
     } = match parse_case(input) {
         Ok(case) => case,
         Err(e) => return input_error(&e),
     };
     let start = Instant::now();
     let (result, work) =
-        with_operation_budget(WORK_ALLOWANCE, || intersect(&specs, splines, pose, tangent));
+        with_operation_budget(WORK_ALLOWANCE, || intersect(&specs, splines, pose, &cone_slopes));
     let time_ms = start.elapsed().as_secs_f64() * 1e3;
     let mut catallax = json!({
         "pose": pose.name,
+        "approximated_input": approximated_input,
         "work": work.used,
         "allowance": WORK_ALLOWANCE,
         "exhausted": work.exhausted,
@@ -556,6 +565,17 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tangent_cones_use_the_written_axis_ratio() {
+        for x in ["-0.3420201433256687", "0.3420201433256687"] {
+            let source = format!(r#"{{"type":"cone","xaxis":[{x},0,0.9396926207859084]}}"#);
+            let spec = serde_json::from_str(&source).unwrap();
+            let slope = build::cone_slope(&spec, true).unwrap().unwrap();
+            let expected = Rational::parse("3420201433256687/9396926207859084").unwrap();
+            assert_eq!(slope, expected);
+        }
+    }
 
     #[test]
     fn distinct_clamped_corners_admit_an_unlabelled_open_spline() {

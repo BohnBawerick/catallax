@@ -143,8 +143,7 @@ fn within(x: f64, range: [f64; 2], tol: f64) -> bool {
 impl Patch {
     pub fn parse(
         raw: &serde_json::value::RawValue,
-        fields: &crate::build::Fields<'_>,
-        tangent: bool,
+        cone_slope: Option<&catallax_numbers::Rational>,
     ) -> Result<Self, String> {
         let spec: Value = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
         let spec = &spec;
@@ -166,7 +165,7 @@ impl Patch {
             },
             "cone" => AnalyticPatch::Cone {
                 f: frame(spec, "apex")?,
-                tan: crate::build::cone_slope(fields, tangent)?.to_f64_nearest(),
+                tan: cone_slope.ok_or("missing cone slope")?.to_f64_nearest(),
                 height: vector(spec, "height")?,
             },
             "sphere" => AnalyticPatch::Sphere {

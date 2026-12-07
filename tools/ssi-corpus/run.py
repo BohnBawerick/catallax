@@ -93,6 +93,8 @@ def outcome(row, raw):
     if extra["allowance"] != WORK_ALLOWANCE:
         sys.exit(f"{row['id']} reported an unexpected work allowance")
     facts = {"work": extra.get("work"), "time_ms": out.get("time_ms")}
+    if "approximated_input" in extra:
+        facts["approximated_input"] = extra["approximated_input"]
     status = out.get("status")
     if status == REFUSED:
         return "refused", out.get("status_name", ""), facts
@@ -118,8 +120,9 @@ def table(cases):
             o = case["poses"][pose]
             cells.append(o["outcome"] + (f": {o['detail']}" if o["detail"] else "").replace("|", "/"))
         work = case["poses"]["as-given"].get("work")
+        label = " (approximated input)" if case["approximated_input"] else ""
         lines.append(
-            f"| {case['id']} | {case['class']} | " + " | ".join(cells) + f" | {'' if work is None else f'{work:,}'} |"
+            f"| {case['id']}{label} | {case['class']} | " + " | ".join(cells) + f" | {'' if work is None else f'{work:,}'} |"
         )
     return "\n".join(lines)
 
@@ -163,6 +166,13 @@ def report(out, head, namespace, corpus):
     if clean_head() != head:
         sys.exit("Catallax HEAD changed during scoring")
     ordered = [cases[k] for k in sorted(cases)]
+    for case in ordered:
+        flags = [
+            pose["approximated_input"] for pose in case["poses"].values()
+            if "approximated_input" in pose
+        ]
+        case["approximated_input"] = any(flags) if flags else None
+    approximated = sum(case["approximated_input"] is True for case in ordered)
     counts = {
         pose: {kind: sum(c["poses"][pose]["outcome"] == kind for c in ordered) for kind in OUTCOMES}
         for pose in POSES
@@ -186,6 +196,7 @@ def report(out, head, namespace, corpus):
         "corpus": {"url": CORPUS_URL, "commit": CORPUS_COMMIT, "mode": MODE, "approximation_tolerance": TOL},
         "catallax": head,
         "work_allowance": WORK_ALLOWANCE,
+        "approximated_input_pairs": approximated,
         "counts": counts,
         "outcome_differs_by_pose": changed,
         "work_increase_over_10_percent": work_increased,
@@ -196,6 +207,7 @@ def report(out, head, namespace, corpus):
     lines = [
         f"Catallax {head} on the SSI corpus at {CORPUS_COMMIT[:12]}.",
         f"Work allowance per pair and pose is {WORK_ALLOWANCE:,} units.",
+        f"Pairs with approximated input: {approximated}.",
         "",
     ]
     lines += ["| Pose | Answered | Refused | Wrong | Crashed | Runner error |", "| --- | ---: | ---: | ---: | ---: | ---: |"]

@@ -321,7 +321,7 @@ fn path<'a>(
     }
 }
 
-type Drawing = (Vec<Value>, Vec<Value>);
+type Drawing = (Vec<Value>, Vec<[f64; 3]>);
 
 fn sample(
     answer: &Answer,
@@ -432,7 +432,7 @@ fn sample(
                     .iter()
                     .any(|d| sample::distance(p, d) <= duplicate_tol)
                 {
-                    points.push(json!(p));
+                    points.push(p);
                 }
             }
             for line in &drawn {
@@ -440,13 +440,16 @@ fn sample(
             }
         }
         Answer::Meets(pieces) => {
+            let mut add_point = |p, linear_clipped| {
+                if both(p, linear_clipped) && !points.contains(&p) {
+                    points.push(p);
+                }
+            };
             for piece in pieces {
                 match piece {
                     Piece::Point(p) => {
                         let p = sample::finite_point(pose.back_point(*p))?;
-                        if both(p, false) {
-                            points.push(json!(p));
-                        }
+                        add_point(p, false);
                     }
                     Piece::Curve {
                         shape,
@@ -466,9 +469,7 @@ fn sample(
                                 )? {
                                     LineClip::Empty => continue,
                                     LineClip::Point(p) => {
-                                        if both(p, true) {
-                                            points.push(json!(p));
-                                        }
+                                        add_point(p, true);
                                         continue;
                                     }
                                     LineClip::Segment(segment, range) => (segment, range),
@@ -731,6 +732,23 @@ mod tests {
         let out = run(&source, &Pose::named("as-given").unwrap());
         assert_eq!(out["status_name"], "answered", "{out}");
         assert_eq!(out["catallax"]["answer"], "disjoint");
+    }
+
+    #[test]
+    fn clipped_cone_generators_emit_one_apex() {
+        let source = r#"{
+            "id": "clipped-cone-apex",
+            "surfaces": [
+                {"type": "cone", "apex": [0, 0, 0], "xaxis": [1, 0, 0],
+                 "yaxis": [0, 1, 0], "half_angle_deg": 30, "height": [0, 2]},
+                {"type": "plane", "origin": [0, 0, 0], "xaxis": [1, 0, 0],
+                 "yaxis": [0, 0, 1], "u": [-1, 1], "v": [-1, 0]}
+            ]
+        }"#;
+        let out = run(source, &Pose::named("as-given").unwrap());
+        assert_eq!(out["status"], ANSWERED, "{out}");
+        assert_eq!(out["curves"], json!([]), "{out}");
+        assert_eq!(out["points"], json!([[0.0, 0.0, 0.0]]), "{out}");
     }
 
     #[test]

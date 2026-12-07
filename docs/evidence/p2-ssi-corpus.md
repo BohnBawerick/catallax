@@ -7,8 +7,7 @@ the public SSI corpus: 119 surface pairs with exact truth and their own scorer
 
 Run on 7 Dec 2026 at commit `6104bb0ff89e`, which is main `afc55e8ac` plus
 the runner in `crates/catallax-intersect/examples/ssi_case` and
-`tools/ssi-corpus`. No kernel source differs from main. Later commits on
-this branch change only these evidence files.
+`tools/ssi-corpus`. No kernel source differs from main.
 The full per-pair data, with work and time for every pose the runner measured, is in
 [p2-ssi-corpus.json](p2-ssi-corpus.json).
 

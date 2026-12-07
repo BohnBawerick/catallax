@@ -111,6 +111,8 @@ Two carriers meet only on surfaces containing them. A carrier records the surfac
 
 The curve-pair solver checks a ray's forward domain before adding a section point, including when an exact root proves a meeting of the carriers. With a ray and another linear component, the solver uses the selected domains in either operand order. This includes witness-defined whole lines and cone generators. A shared endpoint yields one point, and disjoint domains yield an empty list. Equal curves return coincidence. Unequal collinear domains with infinitely many shared points return `boolean.imprint-ambiguous`.
 
+In either operand order, a ray meets a witness-defined cone–cylinder ellipse only at forward points satisfying the selected ellipse's plane and conic equations. For a checked finite Bézier extrusion section, the solver keeps forward meetings on the section's finite domain. A collinear section behind the ray gives no points, a section touching only the apex gives one point, and positive-length overlap returns `intersect.bezier-line-overlap`.
+
 `edges()` lists the section edges and `points()` the isolated points, in a deterministic order that is not part of the contract.
 
 ### Imprint

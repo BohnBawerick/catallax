@@ -102,8 +102,8 @@ impl BezierExtrusion {
                         return Ok((Vec::new(), false));
                     }
                 } else {
-                    let mut lower = -&height / &rise;
-                    let mut upper = (&Real::one() - &height) / &rise;
+                    let mut lower = &(-&height) / &rise;
+                    let mut upper = &(&Real::one() - &height) / &rise;
                     if rise_sign == Sign::Negative {
                         std::mem::swap(&mut lower, &mut upper);
                     }

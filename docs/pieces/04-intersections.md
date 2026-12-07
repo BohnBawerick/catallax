@@ -67,10 +67,12 @@ other line against a spline support keeps that refusal too, so an elliptic
 offset has no finite solver yet. An empty hit list always means a proved miss.
 
 For a ray against a finite Bézier extrusion, the solver keeps only forward hits
-on the closed patch. A hit at the ray's apex, including a tangent touch or the
-sole shared endpoint of a generator, follows the [endpoint contact rule](#where-a-curve-meets-a-surface).
-Interior tangencies and overlap along a generator interval return
-`intersect.parametric-surface`.
+on the closed patch. For a ray along a generator or coplanar with a straight
+patch, it clips the patch interval to the ray's forward domain. An empty
+interval gives `Disjoint`. A single point gives a tangent hit, including a
+coplanar corner touch beyond the apex. Positive-length overlap and interior
+tangencies of the transverse query return `intersect.parametric-surface`.
+Hits at the apex follow the [endpoint contact rule](#where-a-curve-meets-a-surface).
 
 `trace_elliptic_offset_quarter` traces the retained exact normal-offset law on
 the principal quarter `0 <= theta <= pi/2` for nominal property integration.

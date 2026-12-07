@@ -10,7 +10,7 @@ use catallax_numbers::{
     Answered, Ball, Decider, Interval, Outcome, Rational, Refusal, StrictOrder, uncounted_memo,
 };
 use catallax_shapes::{
-    Apart, CurveId, GeomStore, Plane, Point3, PointId, SplineSupport, Surface, SurfaceId,
+    Apart, Curve, CurveId, GeomStore, Plane, Point3, PointId, SplineSupport, Surface, SurfaceId,
     SurfaceKind, Vector3,
 };
 use std::{

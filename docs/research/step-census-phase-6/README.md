@@ -9,9 +9,15 @@ Catallax recorded checked solid exports for **822 of 3,000** frozen STEP files. 
 ## Protocol
 
 - **Inputs:** The [frozen ABC chunk 0000 STEP selection](../step-census/source-hashes.json), 3,000 files. The archive SHA-256 is `52e6dd1b6fa38e3cd99af59b662370829129540030975919c3e256dce6ad1dbe`. The original selection SHA-256 and every source hash were verified. [Source and licence scope](../../archive/milestones/R8-public-step-census.md#source-and-licence-scope).
-- **Catallax:** Main at `7a86b7ccac26b0c7a116451ec05747c9a5dd89cd`, release build with Rust 1.99.1. The [Phase 5 observer](../../../crates/catallax-import/examples/opened_import.rs) used `u64::MAX` for its opening and aggregate export allowances to count work without imposing a request cap. The [collector](../../../tools/research/opened_import_census.py) used a single 600-second deadline for opening, export and independent checking, with one Catallax worker per observer and the kit's 6,144 MiB per-process RSS guard retained.
-- **OpenCASCADE:** 8.0.1 (OCP 8.0.1.1), in a fresh process per file. The [reference probe](../../../tools/research/occt_census.py) uses default STEP root transfer, default `ShapeFix_Shape` and `BRepCheck_Analyzer`, with a 600-second deadline and no work limit. It does not expose a comparable work counter.
-- **Timing:** Both kernels ran on the same shared Linux x86-64 build station. The times describe this paired census, not isolated kernel speed. The resumable shards contained at most five pairs each. The first 60 pairs ran with four observers; the remaining pairs ran across up to four station slots with four observers each. Both kernels in a pair ran under the same setup.
+- **Catallax:** Main at `7a86b7ccac26b0c7a116451ec05747c9a5dd89cd`, release build with Rust 1.99.1. Phase 6 used `u64::MAX` for opening and aggregate export so the observer could count work without a practical request cap. The 600-second deadline per file covered opening, export and independent checking. The run kept `CATALLAX_THREADS=1` and the kit's 6,144 MiB per-process RSS guard.
+- **OpenCASCADE:** 8.0.1 (OCP 8.0.1.1), in a fresh process per file with a separate 600-second deadline and no work limit. The probe uses default STEP root transfer, default `ShapeFix_Shape` and `BRepCheck_Analyzer`. It does not expose a comparable work counter.
+- **Timing:** Both kernels ran on the same shared Linux x86-64 build station. The times describe this paired census, not isolated kernel speed. Both kernels in a pair ran under the same setup.
+
+The linked Phase 5 sources are the starting points for a rerun. Apply the Phase 6 settings in the census tools.
+
+1. In the [observer](../../../crates/catallax-import/examples/opened_import.rs), replace `DEFAULT_WORK` with `u64::MAX` in both `with_operation_budget` calls and all three `work_limit` fields. The export allowance covers the whole-document export or all individual body exports together.
+2. In the [collector](../../../tools/research/opened_import_census.py), use `2**64 - 1` as the expected `work_limit` and for both recorded work allowances. Give the observer 600 seconds. Pass `600 - (time.monotonic() - start)` to the independent export check and record a check timeout if that time has already elapsed. Use the fresh-process `probe` entry point of the [OpenCASCADE reference tool](../../../tools/research/occt_census.py) with a 600-second process timeout.
+3. Schedule the frozen selection as resumable shards of at most five pairs. Run the first 60 pairs with four observers. Run the rest across up to four station slots, with four observers per slot. Keep the per-file records for both kernels, resume missing pairs, and join by model ID and source hash. Check that the merged result covers the frozen selection exactly once.
 
 A Catallax pass requires complete-source solid admission and an occurrence-preserving STEP export whose solids all pass the kit's independent OpenCASCADE builder check. A partial result or a surface body is not a pass. Builder processing may heal; this is not proof of raw source validity or exact geometric fidelity. An OpenCASCADE pass requires a valid healed shape, all solids valid and no free non-solid topology. Its classifications describe the transferred result, not complete source coverage.
 
@@ -41,10 +47,12 @@ The export column retains opening timeouts and RSS stops. Of the 107 deadlines, 
 | OpenCASCADE outcome | Files |
 | --- | ---: |
 | Healed-valid solids | 2,706 |
-| Other transferred result | 247 |
-| Open shell | 44 |
+| Other transferred result (`opened_other`) | 247 |
+| Open shell with zero solids (`open_shell`) | 44 |
 | Timeout checking the healed shape | 2 |
 | Failure during shape fix | 1 |
+
+`opened_other` covers healed shapes that fall outside both the healed-valid-solid and open-shell categories. A shape with a valid solid and a free face can land here because the free face disqualifies it and the open-shell category requires zero solids.
 
 | Per-file elapsed wall time (seconds) | Catallax plus export check | OpenCASCADE reference |
 | --- | ---: | ---: |
@@ -79,4 +87,4 @@ There is one blocker per nonqualifying file. For incomplete Catallax openings, u
 | `unsupported:ELLIPSE` | 2 |
 | `timeout:export` | 1 |
 
-The OpenCASCADE outcome table also groups its first blockers: the two non-solid result categories, the deadline in the healed-shape check and the shape-fix failure.
+The OpenCASCADE outcome table also groups its first blockers. The two nonqualifying transferred results are `open_shell` and `opened_other`. The other blockers are the deadline in the healed-shape check and the shape-fix failure.

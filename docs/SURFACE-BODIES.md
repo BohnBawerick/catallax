@@ -43,7 +43,7 @@ Pass a nonzero signed distance in millimetres and a mutable `Decider` to `Spline
 
 `CertifiedSplineOffset::net()` returns the fitted unit-weight bicubic spline. `error_upper_mm()` returns a rational upper bound no greater than the sheet's tolerance. It covers the Euclidean position error at matching parameters over every closed knot rectangle, including one-sided values at source knots. Regularity, fold exclusion and solid admission require separate proofs.
 
-The span proof uses exact Bernstein bounds for the squared-length defect, tangential displacement and offset side. It gets the positive denominator bound from the unreduced Bernstein weight nets. When a higher-degree source is proved affine, the method builds the translated bicubic Bézier controls directly and bounds the error from the constant normal displacement.
+The general path interpolates signed normal-offset samples using the [prepared bicubic grid](NURBS-TOOLKIT.md#public-api). Its span proof uses exact Bernstein bounds for the squared-length residual, tangential displacement and offset side. It bounds the positive denominator from the unreduced source weights, elevating the Bernstein weights only along axes where they vary. For a higher-degree source with equal weights and a proved affine parameterization, the method builds the translated bicubic Bézier controls directly and bounds the error from the constant normal displacement.
 
 The proof can subdivide a rectangle to tighten the bound without refitting the spline. If the fit and proof cannot meet the tolerance within their refinement caps, the method returns `surface-body.offset-not-certified`. A zero distance returns `surface-body.construction`. Arithmetic and work limits can also refuse the fit.
 

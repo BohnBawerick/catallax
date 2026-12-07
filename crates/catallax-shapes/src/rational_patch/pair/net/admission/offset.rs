@@ -498,10 +498,10 @@ impl OffsetFit {
     /// Bounds `|fit - (source + distance * n)|` over the entire closed fit span,
     /// where `n` is the unit normal from the source's u tangent crossed with
     /// its v tangent. The fit rectangle must lie inside the selected source
-    /// span. Both nets must have rational homogeneous coefficients.
+    /// span, whose homogeneous coefficients must be rational.
     /// Subdivision can tighten the bound without changing the fit.
     /// A returned bound can exceed tolerance. `Ok(None)` means the proof
-    /// could not establish the requested side over the entire rectangle.
+    /// could not bound the error with the requested side over the entire rectangle.
     /// Zero distance returns `shapes.normal-offset-distance`.
     pub fn normal_offset_span_error(
         &self,

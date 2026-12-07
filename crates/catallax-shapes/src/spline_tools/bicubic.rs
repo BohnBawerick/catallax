@@ -99,6 +99,7 @@ impl BicubicGrid {
 
 impl RationalSplineSurface {
     /// Constructs a single unit-weight bicubic Bézier patch on the given parameter rectangle.
+    /// Supply sixteen controls in u-major, v-minor order.
     pub fn bicubic_bezier(
         domain: [[&Rational; 2]; 2],
         controls: Vec<RationalPoint>,

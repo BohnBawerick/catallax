@@ -113,7 +113,8 @@ impl BSplineSurface {
         Ok(value)
     }
 
-    /// Extracts exact rational span equations while charging the arithmetic.
+    /// Extracts the homogeneous polynomials `[X, Y, Z, W]` for a selected
+    /// nonempty knot rectangle in the original surface parameters.
     pub fn rational_span_polynomials(
         &self,
         span: [usize; 2],
@@ -313,7 +314,8 @@ impl BSplineSurface {
         Self::rational_homogeneous_point(self.data.jets[0].as_ref().unwrap(), span, uv, dec)
     }
 
-    /// Evaluates the exact position and first derivatives at a rational point.
+    /// Evaluates position and the u and v derivatives in the selected closed
+    /// knot span. At a knot, the selected span determines the one-sided values.
     pub fn rational_first_on_span(
         &self,
         span: [usize; 2],

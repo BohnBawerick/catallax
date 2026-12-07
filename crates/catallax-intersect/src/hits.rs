@@ -92,7 +92,9 @@ fn carrier_equations(
     let curve = match f {
         CurveForm::Line { origin, dir } => {
             let mut rational_origin = origin.as_rational();
-            if rational_origin.is_none() && let Some(plan) = plan {
+            if rational_origin.is_none()
+                && let Some(plan) = plan
+            {
                 for spec in &plan.curves {
                     if let CurveForm::Line {
                         origin,
@@ -182,7 +184,9 @@ fn keep_branch(
             Err(e) => return Err(Refusal::from(e)),
         }
     }
-    if let Curve::Ray(ray) = geom.curve(c) && !ray.retains(p, dec)? {
+    if let Curve::Ray(ray) = geom.curve(c)
+        && !ray.retains(p, dec)?
+    {
         return Ok(false);
     }
     if let Some(keep) = query::interval_component_contains(geom, c, p, plan.as_deref(), dec)? {

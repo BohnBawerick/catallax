@@ -616,7 +616,7 @@ pub fn is_bezier_extrusion_section(
 }
 
 /// All finite meetings of a checked Bezier extrusion section with a whole line.
-/// Returns `None` outside this curve family. Collinear overlap is refused by name.
+/// Returns `None` for a ray or an unsupported section. Collinear overlap is refused by name.
 pub fn bezier_section_line_points(
     geom: &GeomStore,
     section: CurveId,
@@ -661,13 +661,15 @@ pub fn bezier_section_normal_acceleration(
 }
 
 /// The closed form of a curve's carrier.
+///
+/// A ray returns a line form with its apex and forward direction.
 pub fn curve_form(geom: &GeomStore, c: CurveId, dec: &mut Decider) -> Result<CurveForm, Refusal> {
     query::form(geom, c, dec)
 }
 
 /// Whether a curve closes on itself, rather than requiring ordered finite endpoints.
 ///
-/// Lines, parabolas and hyperbola branches are open. Circles, ellipses and
+/// Lines, rays, parabolas and hyperbola branches are open. Circles, ellipses and
 /// the supported cylinder/sphere, cylinder/cylinder and parallel-axis
 /// cylinder/torus and cone/torus branches are closed.
 /// Unsupported curve definitions return the same refusal as [`curve_form`].

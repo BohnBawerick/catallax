@@ -125,7 +125,9 @@ fn retains_ray_domains(
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
     for curve in curves {
-        if let Curve::Ray(ray) = model.geom().curve(curve) && !ray.retains(point, dec)? {
+        if let Curve::Ray(ray) = model.geom().curve(curve)
+            && !ray.retains(point, dec)?
+        {
             return Ok(false);
         }
     }

@@ -718,7 +718,8 @@ pub(super) fn same(geom: &GeomStore, a: CurveId, b: CurveId, dec: &mut Decider) 
                         .transpose()
                 };
                 return match (|| {
-                    let (Some((a, fa)), Some((b, fb))) = (domain(a, &da, dec)?, domain(b, &db, dec)?)
+                    let (Some((a, fa)), Some((b, fb))) =
+                        (domain(a, &da, dec)?, domain(b, &db, dec)?)
                     else {
                         return Ok(Outcome::Proven(Apart));
                     };

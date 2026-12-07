@@ -21,6 +21,7 @@ pub enum CurveKind {
     PatchSection,
     /// Exact meeting selected by a complete two-source parameter cover.
     PatchPair,
+    /// Half-line including its apex.
     Ray,
 }
 
@@ -33,18 +34,22 @@ pub struct Line {
     pub dir: Vector3,
 }
 
+/// A half-line with a checked nonzero forward direction.
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
 pub struct Ray(pub(crate) Line);
 
 impl Ray {
+    /// Checks the apex and forward direction before constructing a ray.
     pub fn new(apex: Point3, forward: Vector3, dec: &mut Decider) -> Result<Self, Refusal> {
         Line::new(apex, forward, dec).map(Self)
     }
 
+    /// The whole line through the apex with the ray's forward direction.
     pub fn carrier(&self) -> &Line {
         &self.0
     }
 
+    /// Checks the forward half-space. Callers must establish carrier membership separately.
     pub fn retains(&self, point: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
         Ok(math::sign(&point.minus(&self.0.origin).dot(&self.0.dir), dec)? != Sign::Negative)
     }
@@ -177,6 +182,7 @@ pub enum Curve {
     PatchSection(crate::PatchSectionBranch),
     /// Exact regular component of two finite rational source covers.
     PatchPair(crate::PatchPairCurve),
+    /// Half-line with a forward domain on its carrier.
     Ray(Ray),
 }
 
@@ -278,13 +284,15 @@ impl Curve {
 
     /// Global defining equations in their documented order, when available.
     /// A multi-span B-spline has no single global equation set. Intersection
-    /// equations still require the retained component selector.
+    /// and ray equations still require the retained domain selector.
     pub fn equations(&self, store: &GeomStore) -> Option<Vec<RealPoly>> {
         Some(match self {
-            Self::Line(c) | Self::Ray(Ray(c)) => math::cross(&math::displacement(&c.origin), &c.dir)
-                .into_iter()
-                .filter(|p| !p.rational().is_some_and(|r| r.is_zero()))
-                .collect(),
+            Self::Line(c) | Self::Ray(Ray(c)) => {
+                math::cross(&math::displacement(&c.origin), &c.dir)
+                    .into_iter()
+                    .filter(|p| !p.rational().is_some_and(|r| r.is_zero()))
+                    .collect()
+            }
             Self::Circle(c) => {
                 let d = math::displacement(&c.center);
                 vec![
@@ -354,7 +362,7 @@ impl Curve {
         })
     }
 
-    /// Certified chart enclosure; `None` for intersection components.
+    /// Certified chart enclosure. Rays and intersection definitions have no chart here.
     pub fn evaluate(&self, t: &Ball, dec: &Decider) -> Result<Option<[Ball; 3]>, Refusal> {
         let precision = t.precision();
         let (center, normal, reference, major, minor) = match self {

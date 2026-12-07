@@ -381,8 +381,8 @@ fn cc6_oblique_ellipses_match_both_cylinder_equations() {
         };
         let sqrt_two = root(&n(2));
         for (height, on, off) in [
-            (rr(1) + &sqrt_two, *first, *second),
-            (rr(1) - &sqrt_two, *second, *first),
+            (&rr(1) + &sqrt_two, *first, *second),
+            (&rr(1) - &sqrt_two, *second, *first),
         ] {
             let point = g.add_point(PointDef::Explicit(Point3::new(rr(1), rr(0), height)));
             coincident(on_curve(&g, on, point, &mut dec));

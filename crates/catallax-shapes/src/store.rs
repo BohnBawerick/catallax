@@ -680,7 +680,8 @@ impl GeomStore {
             let mut marked = fact.origin == FactOrigin::Proof(ZeroProof::SharedSphereEllipse);
             for old in previous.into_iter().flatten().filter(|&old| old != class) {
                 #[cfg(feature = "work-span")]
-                self.shared_sphere_span.read("shared sphere ellipse", old as u64);
+                self.shared_sphere_span
+                    .read("shared sphere ellipse", old as u64);
                 marked |= self.shared_sphere_ellipses.remove(&old).is_some();
             }
             if marked {
@@ -831,7 +832,7 @@ impl GeomStore {
         }
     }
 
-    /// Whether `p` lies on the common zero set of the curve's equations.
+    /// Whether `p` lies on the defining equations and satisfies any stored ray domain.
     /// Facts first; a not-exact outcome carries a distance bound.
     pub fn point_on_curve(&self, c: CurveId, p: PointId, dec: &mut Decider) -> Outcome<Apart> {
         let curve = self.curve(c);
@@ -952,9 +953,15 @@ impl GeomStore {
         )
     }
 
+    /// Records a construction proof for the curve's coincidence class.
+    ///
+    /// The caller must have proved that the curve is an ellipse selected by a
+    /// shared-sphere cone–cylinder intersection.
     pub fn mark_shared_sphere_ellipse(&mut self, curve: CurveId) {
         let class = self.facts.ensure_coincidence_class(GeomKey::Curve(curve));
-        if self.mark_shared_sphere_class(class) && let Some(journal) = &mut self.journal {
+        if self.mark_shared_sphere_class(class)
+            && let Some(journal) = &mut self.journal
+        {
             journal.ops.push(GeomOp::SharedSphereEllipse(curve));
         }
     }
@@ -963,18 +970,21 @@ impl GeomStore {
         let added = self.shared_sphere_ellipses.insert(class).is_none();
         #[cfg(feature = "work-span")]
         if added {
-            self.shared_sphere_span.write("shared sphere ellipse", class as u64);
+            self.shared_sphere_span
+                .write("shared sphere ellipse", class as u64);
         }
         added
     }
 
+    /// Whether the coincidence class has a recorded shared-sphere ellipse proof.
     pub fn is_shared_sphere_ellipse(&self, curve: CurveId) -> bool {
         self.watch.note(|| GeomRead::SharedSphereEllipse(curve));
         let Some(class) = self.facts.coincidence_class(GeomKey::Curve(curve)) else {
             return false;
         };
         #[cfg(feature = "work-span")]
-        self.shared_sphere_span.read("shared sphere ellipse", class as u64);
+        self.shared_sphere_span
+            .read("shared sphere ellipse", class as u64);
         self.shared_sphere_ellipses.contains(&class)
     }
 

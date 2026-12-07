@@ -95,7 +95,6 @@ It works on geometry only. It never sees faces or edges; trimming curves to face
 | Traces | `Ball` | Proven enclosures at the caller's precision |
 | Parameter values inside traces | `Rational` ranges, `Ball` arguments | Caches for measurement and export; no decision reads them |
 
-A conic can store exact algebraic dimensions directly in its analytic definition.
 Directions are never normalised; unit vectors appear only inside `Real` and `Ball` expressions.
 For a vector `v`, `|v|` means `sqrt(v . v)` as a `Real`, and `v^` means `v / |v|`.
 
@@ -114,17 +113,15 @@ For a vector `v`, `|v|` means `sqrt(v . v)` as a `Real`, and `v^` means `v / |v|
 
 Unimplemented intersecting poses return `intersect.traced-pair-required`. The rational fast path retains the established `intersect.algebraic-direction-required` cases so existing native answers stay unchanged. Algebraic definitions use `Real` directions and certified coefficient decisions rather than that rational-only direction restriction. These temporary coverage codes do not mean impossible geometry.
 
-For the shared-sphere cone–cylinder pair, subtracting the two normalized
-quadric equations factors their difference into two planes. Their cylinder
-sections retain only the cone's selected nappe. Intersections of the two
-sections are shared singular points. In the tangent limit a checked `Ray`
-starts at the cone apex and passes through the shared node in its forward
-direction. A witness on that generator is singular and cannot select an
-ordinary intersection curve. As for the two crossing
-cylinder ellipses, the gradient cross product cannot orient a conic
-consistently through its singular points. Use the native ellipses for a
-two-ellipse pair. A manually defined intersection witness for that pair
-returns `intersect.unsupported-curve`.
+The axes must meet at the shared sphere's center on the cone's positive
+axis. If the cylinder radius is `r` and the cone slope is `m`, the
+center's axial height is `r * sqrt(1 + m^2) / m`. Subtracting the normalized
+quadric equations gives two plane factors. Keep the cylinder sections on
+the cone's selected nappe. When two ellipses remain, they share two
+singular points. When one factor is tangent to the cylinder, the checked
+[`Ray`](02-shapes.md#curves) starts at the cone apex and passes through the
+node it shares with the ellipse. Both the node and the apex appear in the
+ray's singular list, in that order.
 
 The Boolean caller can exclude finite parallel cone bands, or a cone band and
 a parallel cylinder, without tracing their unbounded supports. It first
@@ -157,9 +154,9 @@ A component is either `Component::Curve { curve, contact, singular }` or `Compon
 
 **Exact configuration.** The plane/cylinder/sphere tables decide configuration boundaries with exact rational arithmetic, without a `Decider` call, statistics or marks, even after the deadline. CC6 uses an exact square root for the axis-length product when the product is irrational. New cone/torus paths use the caller's decider where an algebraic sign is needed; a refused pair adds no partial components and returns no marks.
 
-**Closed form.** The tables store rational lines, circles and ellipses as analytic curves. CC6 and shared-sphere cone–cylinder pairs also store ellipses with exact algebraic fields as analytic curves. Other components with irrational fields use an intersection curve `Curve::Intersection { surfaces: [a, b], witness }` with the witness the tables give, and `curve_form` returns its closed form. A line origin `F + sqrt(h2) v` is rational exactly when the rational `h2` is the square of a rational, and similarly for the other square roots. Tangent curves in the plane/cylinder/sphere tables have rational fields.
+**Closed form.** The plane, cylinder and sphere tables store rational lines, circles and ellipses as analytic curves. CC6 also stores ellipses with exact algebraic fields. Other components in those tables with irrational fields use a witness-defined `IntersectionCurve`, and `curve_form` returns its closed form. A line origin `F + sqrt(h2) v` is rational exactly when the rational `h2` is the square of a rational, and similarly for the other square roots. Tangent curves in those tables have rational fields. A shared-sphere cone–cylinder pair stores its ellipses and generator ray as native curves even when their fields are irrational.
 
-**Natural direction.** Crossing curves follow `grad f_a x grad f_b` wherever it gives a consistent orientation, with `f_a` the implicit of the first argument. The tables give tangent curves an axis direction. When CC6 or a shared-sphere cone–cylinder pair gives two ellipses, the factor plane normals orient them because `grad f_a x grad f_b` changes sign at their shared singular points.
+**Natural direction.** Crossing curves follow `grad f_a x grad f_b` wherever it gives a consistent orientation, with `f_a` the implicit of the first argument. When CC6 or a shared-sphere cone–cylinder pair gives two ellipses, the factor plane normals orient them because `grad f_a x grad f_b` changes sign at their shared singular points. The tables give tangent curves an axis direction. See [Coverage](#coverage) for the shared-sphere generator ray.
 
 **Points.** Every point this piece adds in `intersect_surfaces` is `PointDef::Meet(Meet { of: MeetOf::Surfaces(vec![a, b]), position: Position::Closed(p) })` with the exact position `p` of the tables.
 
@@ -299,7 +296,7 @@ The upper branch is the one on the side `(p - F) . w > 0`. In CS7, `d = R - r` i
 
 `curve_form(geom, c, dec)` returns the exact shape of the carrier of a curve, as `CurveForm`:
 
-- `Line { origin, dir }`, `Circle { center, normal, radius_sq, ref_dir }` or `Ellipse { center, normal, major_dir, major_sq, minor_sq }`, with the same meaning as piece 2's analytic curves and the same natural direction, except that `origin` and `center` are `Point3` and the squared dimensions are `Real`;
+- `Line { origin, dir }`, `Circle { center, normal, radius_sq, ref_dir }` or `Ellipse { center, normal, major_dir, major_sq, minor_sq }`, with the fields and natural directions of [piece 2's analytic curves](02-shapes.md#curves);
 - `Parabola { vertex, normal, axis_dir, focal }`: the open conic `y² = 4 focal x`, with positive exact `Real` focal length. The unit `x` direction is `axis_dir`, the unit `y` direction is `normal x axis_dir`, and the origin is `vertex`;
 - `Hyperbola { center, normal, axis_dir, transverse_sq, conjugate_sq, branch }`: one branch of `x²/transverse_sq - y²/conjugate_sq = 1`, with positive exact `Real` squared dimensions and `sign(x) = branch`. The unit `x` direction is `axis_dir`, the unit `y` direction is `normal x axis_dir`, and the origin is `center`. Opposite `StrictSign` selectors name different components;
 - `Branch`: an intersection branch with no conic closed form.
@@ -319,7 +316,9 @@ For a line, circle or ellipse it returns that curve's own fields and makes no de
 | cylinder and sphere, centre on the axis | `Circle { center: c + z w, normal, radius_sq: r^2, ref_dir }`, with `z = ((p - c) . w) / \|w\|^2`, the cylinder's `ref_dir`, and `normal` as CS1 gives it for the sign of `(p - c) . w` |
 | cylinder and sphere, centre off the axis | `Branch` |
 
-An intersection curve with a `Circle` form is the whole circle. A `Line` form is a carrier: cone generators remain rays from the apex, and `on_curve` checks the ray domain. Such a ray is not globally the same curve as the whole line. Parabolas and hyperbola branches likewise retain their selected domain. An intersection curve built by hand on a CC6 pair would be an open arc of an ellipse between singular points, with a direction the CC6 normals do not fix; it still refuses with `intersect.unsupported-curve`. `intersect_surfaces` stores those CC6 ellipses analytically instead.
+An intersection curve with a `Circle` form is the whole circle. A `Line` form describes the carrier of a cone generator. For a native `Ray`, it returns the apex and forward direction. See [curve queries](#questions-about-stored-curves) for membership and equality. Parabolas and hyperbola branches likewise keep their selected domain.
+
+Use the native components from `intersect_surfaces` for CC6 and for a shared-sphere pair that returns two ellipses. A witness-defined `IntersectionCurve` for either pair returns `intersect.unsupported-curve`. For a shared-sphere pair with one ellipse, a regular witness can select that ellipse. In the tangent case the witness must lie off the tangent factor plane. The generator has no regular witness.
 
 Rational curve–surface elimination may skip finite-coordinate projections when
 the carrier basis already proves both transverse coordinates affine in the
@@ -340,7 +339,9 @@ The front end counts edges by `curve_form`, so an intersection curve with a line
 
 The points of the curve are those of its closure: for an intersection curve that ends at a singular point, the singular point counts.
 
-For an ellipse or generator ray selected by the shared-sphere cone–cylinder construction, containment on a cone target uses the target's positive nappe. The ellipse retains this construction proof through an exact isometry or a proved curve coincidence. Other ellipses keep their carrier containment rule. The ray can lie entirely on that nappe, miss it, or share only an apex. A partial overlap with infinitely many points requires a trim and returns `intersect.partial-containment-required`.
+For a shared-sphere cone–cylinder ellipse, containment on a cone target uses the target's positive nappe. Other ellipses keep their carrier containment rule. Exact isometries preserve this construction proof. When `same_curve` proves a witness-defined shared-sphere ellipse coincident with another curve, record the returned proof as the fact's origin to carry that provenance across the coincidence.
+
+A ray on the target cone's carrier can lie entirely on the positive nappe, miss it, or share only the ray's apex. A partial overlap with infinitely many points requires a trim and returns `intersect.partial-containment-required`.
 
 **Facts first.** When `holds(Incident, Curve(c), Surface(s))` is true, the answer is `Contained`, settled by one `Decider::note_fact_decision` call and no arithmetic. This covers every intersection curve against either of its own surfaces.
 
@@ -362,13 +363,11 @@ No tie is ever broken by cached coordinates.
 
 A refusal of piece 1 (`numbers.deadline`, `numbers.root-not-certified`, `numbers.budget-exhausted` from `real_roots`) is returned unchanged, and nothing is added to the store on a refusal.
 
-This function records no fact of its own.
-
 ## Questions about stored curves
 
 These take `&GeomStore` and never add to it or record facts. A caller that wants to keep a proven zero records it with `GeomStore::record_fact` and `FactOrigin::Proof(proof)`. Tests check the outcome and, for a `NotExact`, its bound kind; they do not check which proof kind a `Proven` or `ProvenCoincident` answer carries.
 
-**`on_curve(geom, c, p, dec) -> Outcome<Apart>`**: whether the point lies on the closure of the curve itself. For a line, circle or ellipse this is piece 2's `point_on_curve`. For an intersection curve it is `point_on_curve` (both surfaces) and then the branch: the point must be on the component the witness is on. That holds when the point and the witness give the same sign of the dividing quantity of the configuration, or the point's quantity is zero, decided with `Decider::sign`:
+**`on_curve(geom, c, p, dec) -> Outcome<Apart>`**: whether the point lies on the closure of the curve itself. For a line, ray, circle or ellipse this is piece 2's `point_on_curve`. For an intersection curve it is `point_on_curve` (both surfaces) and then the branch: the point must be on the component the witness is on. That holds when the point and the witness give the same sign of the dividing quantity of the configuration, or the point's quantity is zero, decided with `Decider::sign`:
 
 | Configuration | Dividing quantity |
 | --- | --- |
@@ -380,17 +379,17 @@ These take `&GeomStore` and never add to it or record facts. A caller that wants
 
 The quantity is zero only at a singular point, which lies on both branches. The configurations with one curve component (CC3, CS6) need no branch decision. It is settled by fact when `holds(Incident, Point(p), Curve(c))` is true, with one `note_fact_decision`. A `NotExact` carries a `Distance` bound: piece 2's `point_on_curve` bound when a surface was undecided, and otherwise a proven upper bound on the point's distance to the dividing plane (piece 1's bound on the quantity divided by a rational lower bound on the length of its vector). The surfaces are decided first.
 
-**`same_curve(geom, a, b, dec) -> Outcome<Apart>`**: whether the closures of the two curves are the same point set. Settled by fact when `holds(Coincident, Curve(a), Curve(b))` is true, which includes `a == b`. Two analytic curves are compared with exact rational arithmetic, like piece 2's `same_surface`: two lines when their directions are parallel and one origin lies on the other line; two circles when the centres, the squared radii and the normal lines agree; two ellipses when the centres, the normal lines, `major_sq`, `minor_sq` and the major axis lines agree. A circle is never the same as an ellipse, and kinds of `curve_form` that differ are never the same. Otherwise it compares the closed forms with decisions, or for two branches, checks that both lie on the same two surfaces (up to `same_surface`) and that one witness is `on_curve` of the other. A `NotExact` carries the `Distance` bound of the first comparison that ended `NotExact`: a proven upper bound on the distance between the two points it compared, or the bound of `on_curve` of one witness on the other curve.
+**`same_curve(geom, a, b, dec) -> Outcome<Apart>`**: whether the closures of the two curves are the same point set. Settled by fact when `holds(Coincident, Curve(a), Curve(b))` is true, which includes `a == b`. Two analytic curves are compared with exact rational arithmetic, like piece 2's `same_surface`: two lines when their directions are parallel and one origin lies on the other line; two circles when the centres, the squared radii and the normal lines agree; two ellipses when the centres, the normal lines, `major_sq`, `minor_sq` and the major axis lines agree. Two rays coincide when their apexes and forward directions agree geometrically. A ray and a whole line have different point sets. A circle is never the same as an ellipse, and kinds of `curve_form` that differ are never the same. Otherwise it compares the closed forms with decisions, or for two branches, checks that both lie on the same two surfaces (up to `same_surface`) and that one witness is `on_curve` of the other. A `NotExact` carries the `Distance` bound of the first comparison that ended `NotExact`: a proven upper bound on the distance between the two points it compared, or the bound of `on_curve` of one witness on the other curve.
 
 For circular carriers, recorded `Coaxial` settles parallel normals and recorded `Concentric` settles centre equality. Each used relation counts as one fact decision without arithmetic. Neither relation settles radius equality, and shared axes alone do not settle centre equality.
 
-**`curve_is_closed(geom, c, dec) -> Result<bool, Refusal>`**: whether a curve closes on itself. Analytic lines return false; analytic circles and ellipses return true, without a decision. For an intersection curve it validates the definition and queries its form. Line, parabola and hyperbola forms are open; the currently supported circle, ellipse and quartic branch forms are closed. Branch closure follows from the certified cylinder/sphere or cylinder/cylinder frame. Unsupported definitions or unknown closure refuse with `intersect.unsupported-curve`, never a guessed boolean. Callers use this query rather than assume that every non-line is closed.
+**`curve_is_closed(geom, c, dec) -> Result<bool, Refusal>`**: whether a curve closes on itself. Native lines and rays return false. Analytic circles and ellipses return true. Neither answer needs a decision. For an intersection curve it validates the definition and queries its form. Line, parabola and hyperbola forms are open; the currently supported circle, ellipse and quartic branch forms are closed. Branch closure follows from the certified cylinder/sphere or cylinder/cylinder frame. Unsupported definitions or unknown closure refuse with `intersect.unsupported-curve`, never a guessed boolean. Callers use this query rather than assume that every non-line is closed.
 
 **`order_on_curve(geom, c, p, q, dec) -> Outcome<StrictOrder>`**: on a curve whose form is a line, the sign of `(q - p) . dir`: `Proven(Less)` when `p` comes before `q` in the natural direction, `ProvenCoincident` when the two points are at the same place along the line. It is one `Decider::sign` decision, and a `NotExact` keeps piece 1's bound on `(q - p) . dir` (a `Value` bound).
 
 **`cyclic_order(geom, c, [p, q, r], dec) -> Outcome<Cyclic>`**: on a closed curve, `Proven(Forward)` when travelling from `p` in the natural direction meets `q` before `r`, `Proven(Backward)` when it meets `r` first, and `ProvenCoincident` when two of the three points are the same point. On a circle or an ellipse it is the sign of `((q - p) x (r - p)) . normal`, one decision, and a `NotExact` keeps piece 1's bound on that quantity (a `Value` bound). On a branch it is decided from the frame of the tables without angles (DESIGN.md, R8), and a `NotExact` carries the `Value` bound of the first undecided quantity. The three points must lie on the curve.
 
-**`tangent_at(geom, c, p, dec) -> Result<[Vector3; 2], Refusal>`**: exact tangent vectors, unnormalised, in the natural direction: `[arriving, leaving]`. For an analytic curve no decision is made and both entries are the tangent: `dir` for a line; `normal x (p - center)` for a circle; for an ellipse, `normal x g`, with `d = p - center`, `V = normal x major_dir` and `g = ((d . major_dir) / (|major_dir|^2 major_sq)) major_dir + ((d . V) / (|V|^2 minor_sq)) V`. For an intersection curve it first decides whether `p` is a singular point, by deciding with `Decider::sign` whether each component of `grad f0 x grad f1` at `p` is zero; nothing in the store marks a point as singular. At a regular point both entries are `grad f0 x grad f1`. At a singular point, which is always an end of the curve's arc, they are the one-sided tangents with which the curve arrives at and leaves the point, each a positive multiple of the true one-sided tangent. A decision that ends `NotExact` makes it refuse with that code. Tests compare the tangents of lines, circles and ellipses exactly and those of intersection curves as positive multiples.
+**`tangent_at(geom, c, p, dec) -> Result<[Vector3; 2], Refusal>`**: exact tangent vectors, unnormalised, in the natural direction: `[arriving, leaving]`. For an analytic curve no decision is made and both entries are the tangent: `dir` for a line or ray, `normal x (p - center)` for a circle; for an ellipse, `normal x g`, with `d = p - center`, `V = normal x major_dir` and `g = ((d . major_dir) / (|major_dir|^2 major_sq)) major_dir + ((d . V) / (|V|^2 minor_sq)) V`. For an intersection curve it first decides whether `p` is a singular point, by deciding with `Decider::sign` whether each component of `grad f0 x grad f1` at `p` is zero; nothing in the store marks a point as singular. At a regular point both entries are `grad f0 x grad f1`. At a singular point, which is always an end of the curve's arc, they are the one-sided tangents with which the curve arrives at and leaves the point, each a positive multiple of the true one-sided tangent. A decision that ends `NotExact` makes it refuse with that code. Tests compare the tangents of lines, circles and ellipses exactly and those of intersection curves as positive multiples.
 
 **`arc_point(geom, c, from, to, dec) -> Answered<Point3>`**: an exact point strictly inside an arc. On a curve whose form is a line, `from` and `to` are both `Some`, with `from` before `to`, and the point lies strictly between them. On a closed curve, `from` and `to` both `None` mean the whole curve and the point is any point other than the parameter origin; `Some(p), Some(p)` means the whole curve starting at `p` and the point is not `p`; `Some(p), Some(q)` with `p != q` mean the arc from `p` to `q` in the natural direction and the point lies strictly inside it. Which point is chosen is the creator's choice; it is deterministic. `arc_point` returns no marks: a decision that ends `NotExact` makes it refuse with that code.
 
@@ -439,9 +438,10 @@ A trace piece encloses its non-rational constants when a call needs them, at tha
 | Code | When |
 | --- | --- |
 | `intersect.unsupported-pair` | an unknown surface kind |
-| `intersect.unsupported-curve` | an unsupported manually defined intersection, including manually defined witnesses for two-ellipse pairs |
+| `intersect.unsupported-curve` | an unsupported manually defined intersection, including the [witness restrictions](#closed-forms) for CC6 and shared-sphere pairs |
 | `intersect.traced-pair-required` | a valid cone/torus pose needs the general certified branch tracer |
 | `intersect.algebraic-direction-required` | a valid closed form needs an irrational direction that the current rational frame cannot store |
+| `intersect.partial-containment-required` | only part of a generator line or ray lies on the target cone's retained nappe, with infinitely many shared points |
 
 `numbers.*` refusals pass through. This piece adds no `NotExact` code.
 
@@ -457,7 +457,7 @@ These may panic. None can come from a question file:
 
 ## Exact public interface
 
-The crate re-exports these types at its root. Everything listed is `pub`; fields not listed are private. The compiled crate in `crates/catallax-intersect` is authoritative if a signature listing becomes stale; update this contract with any API change.
+The crate re-exports these types at its root. Everything listed is `pub`. See the [crate source](../../crates/catallax-intersect/src/lib.rs) for current signatures and the `CurveForm` definition.
 
 ```rust
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -475,17 +475,6 @@ pub struct CurveHit { pub point: PointId, pub contact: Contact }
 pub enum CurveSurface { Disjoint, Contained, Meets(Vec<CurveHit>) }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Cyclic { Forward, Backward }
-#[non_exhaustive]
-#[derive(Clone, Debug)]
-pub enum CurveForm {
-    Line { origin: Point3, dir: RVector3 },
-    Circle { center: Point3, normal: RVector3, radius_sq: Real, ref_dir: RVector3 },
-    Ellipse { center: Point3, normal: RVector3, major_dir: RVector3, major_sq: Real, minor_sq: Real },
-    Parabola { vertex: Point3, normal: RVector3, axis_dir: RVector3, focal: Real },
-    Hyperbola { center: Point3, normal: RVector3, axis_dir: RVector3, transverse_sq: Real, conjugate_sq: Real, branch: StrictSign },
-    Branch,
-}
-
 #[derive(Clone, Debug)]
 pub struct TracePiece;
 impl TracePiece {

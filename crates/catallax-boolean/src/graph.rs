@@ -198,7 +198,8 @@ fn add_curve(
                 let _ = same_curve(model.geom(), curve, pool[index], dec);
             }
         });
-        if let Some(origin) = curve_coincidence_origin(same_curve(model.geom(), curve, other, dec))? {
+        if let Some(origin) = curve_coincidence_origin(same_curve(model.geom(), curve, other, dec))?
+        {
             model.geom_mut().record_fact(Fact {
                 kind: FactKind::Coincident,
                 a: GeomKey::Curve(curve),

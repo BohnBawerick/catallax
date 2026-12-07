@@ -88,9 +88,7 @@ impl Context {
     /// Such a body never reaches the exact intersector (Checkpoint 2
     /// decisions, section 4.5). An operation goes on from one only through a
     /// construction of its own that decides against the tolerances. The
-    /// hole has one ([`Self::hole`]), and so has a subtraction or a union
-    /// with an exact tool ([`Self::boolean`]). Every other operation
-    /// refuses here by name until it has one.
+    /// step dispatcher handles those constructions before this guard.
     pub(super) fn exact_inputs(&self, step: &Step) -> Result<(), Refusal> {
         if self.bodies.is_empty() {
             return Ok(());

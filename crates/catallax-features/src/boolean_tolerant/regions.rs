@@ -620,6 +620,10 @@ pub(super) fn regions(
                     if step > widest {
                         let turn = step.copysign(reference) / length;
                         let q = [middle[0] - turn * delta[1], middle[1] + turn * delta[0]];
+                        #[expect(
+                            clippy::float_cmp,
+                            reason = "detect an offset rounded back to the midpoint"
+                        )]
                         if q != middle {
                             probe = Some(q);
                             widest = step;

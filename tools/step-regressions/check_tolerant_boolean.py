@@ -1,8 +1,8 @@
 """Read the bodies of a Boolean with a tolerant body raw with OpenCASCADE.
 
 The Rust test `boolean_after_numerical_fillet` writes the rounded pocket and
-every body it builds on it as STEP when `CATALLAX_TOLERANT_BOOLEAN_STEP_DIR`
-names a directory. This script reads each file with the repository's
+selected edits as STEP when `CATALLAX_TOLERANT_BOOLEAN_STEP_DIR` names a
+directory. This script reads the pocket and the edits listed in `CASES` with the
 healing-off StepToTopoDS helper (no TransferRoots, ShapeFix, sewing or
 SameParameter), asks OpenCASCADE's checker whether the solid is valid, and
 holds its volume against the rounded pocket's, less or plus what OpenCASCADE

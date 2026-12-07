@@ -625,12 +625,10 @@ fn prove_use_on(
     if optimized
         && matches!(edge.curve, Curve::Circle(_))
         && !matches!(map, ParameterMap::Projected(_))
+        && let Some(bound) = circular_copy(&edge.curve, &face.surface, &map, [lo, hi], work, dec)?
+        && bound <= *limit_sq
     {
-        if let Some(bound) = circular_copy(&edge.curve, &face.surface, &map, [lo, hi], work, dec)?
-            && bound <= *limit_sq
-        {
-            return Ok(bound);
-        }
+        return Ok(bound);
     }
     if optimized
         && matches!(face.surface, Surface::Cylinder(_) | Surface::Torus(_))

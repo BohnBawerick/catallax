@@ -2,14 +2,8 @@
 //!
 //! Checkpoint 2 decisions, section 4.5: "Tolerant entities never reach the
 //! exact intersector" and "Any decision with a tolerant participant is
-//! 'distance against the sum of tolerances'". The exact Boolean refuses a
-//! body with a tolerant edge, so a cut, a boss or a pattern of a cut after a
-//! fillet the rolling ball built has this construction of its own. A pattern
-//! of a cut is a patterned tool subtracted once (RECIPE.md section 4.13),
-//! so the tool may be several lumps. A tool that reaches a face on a fitted
-//! spline carrier, such as a cut across a rounded loft seam, refuses with
-//! `boolean.tolerant-fitted-face`. Cutting that carrier is the first case of
-//! the next slice.
+//! 'distance against the sum of tolerances'". See RECIPE.md section 4.4
+//! for the supported recipe inputs.
 //!
 //! # The rule
 //!
@@ -25,20 +19,17 @@
 //!    walked on the two surfaces themselves and fitted once. A rolling
 //!    ball's face between planes and cylinders is a cylinder or a torus, so
 //!    its surface is its definition.
-//! 3. Every decision keeps a margin of the tolerances of what it compares
-//!    and of rule T1's floor. An edge that comes within the margin of a face
+//! 3. Classification uses whole-range bounds on the operand edges' face
+//!    copies and rule T1's floor. It reuses a recorded proof or runs the
+//!    edge prover on read. An edge that comes within the margin of a face
 //!    of the other body without going through it, that goes through within
 //!    the margin of that face's boundary, or that goes through at too flat
 //!    an angle to place the crossing, refuses by name.
 //! 4. Admission measures the result under the source body's cap (rules T4
-//!    and T7). Each new section edge also stores a whole-range bound on its
-//!    distance to the lifted u/v copy on each face, which bounds its
-//!    distance to both surfaces. A new vertex takes the tolerance that
-//!    admission measures from the ends of the edges meeting there.
-//! 5. A kept face keeps its key, and so its origins. Where the tool cuts a
-//!    face into several parts, the first keeps the key and the others are
-//!    named by the key, the step and a number. A face of the tool is named
-//!    by the step and its own key and brings the tool's origins.
+//!    and T7). It certifies new and changed edge copies over their full
+//!    ranges and can retain an existing certificate for unchanged copies.
+//!    A new vertex takes the tolerance that admission measures from the
+//!    ends of the edges meeting there.
 //!
 //! # How it is built
 //!
@@ -51,16 +42,17 @@
 //! here a near miss refuses, because rule T2's cap for own geometry is
 //! 1e-5 mm.
 //!
-//! - Both bodies are read as tables of edges and faces (`operand`). A face
-//!   that goes all the way round a cylinder is cut in two along a
-//!   second ruling first, as the tolerant hole makes quarter cylinders, so
-//!   that no part of the result uses an edge twice.
+//! - Both bodies are read as tables of edges and faces (`operand`).
+//!   Contact and physical edge crossings use the full cylindrical face
+//!   when its ruling is only a chart seam. Assembly splits the face along
+//!   a second ruling so no part uses an edge twice. Section assembly places
+//!   crossings on those chart boundaries.
 //! - A face of the tool that lies in a plane face of the target, with its
 //!   whole boundary inside that face, is a contact (`section::contacts`):
 //!   a boss that stands on a face, or a cut that starts flush with one. The
 //!   tool's face is not in the result, and where the tool takes that part
 //!   of the target's face away, its boundary becomes a hole of the face.
-//! - Every edge of each body is read against every face of the other for
+//! - Each physical boundary edge is read against the other body's faces for
 //!   the points where it goes through (`section::crossings`). The signed
 //!   distance to a plane, a cylinder or a torus changes by
 //!   at most one per millimetre, so a piece of an edge whose middle is
@@ -83,10 +75,7 @@
 //!
 //! # What is built, and what refuses
 //!
-//! A subtraction or a union where the two boundaries cross cleanly or the
-//! tool stands on a plane face. This slice cuts planes, cylinders and tori
-//! and returns one closed shell. Each of these refuses by
-//! name:
+//! Construction refusals:
 //!
 //! | Case | Refusal |
 //! |---|---|
@@ -98,12 +87,14 @@
 //! | a part of either body that the other's boundary does not reach and that no ray places | `boolean.tolerant-side` |
 //! | a cone or sphere face | `boolean.tolerant-carrier` |
 //! | a face that goes all the way round a torus, or round a cylinder with more than one boundary at an end | `boolean.tolerant-seam` |
+//! | an edge curve other than a line, circle or spline | `boolean.tolerant-curve` |
+//! | a face without a boundary or usable normal | `boolean.tolerant-face` |
+//! | a non-finite coordinate or parameter, or a body pair with no finite positive extent | `boolean.tolerant-range` |
 //! | a result of several shells: a void, or separate pieces | `boolean.tolerant-shells` |
 //! | a result with no material | `boolean.tolerant-empty` |
 //!
-//! An intersection, a tool with tolerant entities and a tool the embedding
-//! does not take (a body with a void) refuse as before, by
-//! `features.tolerant-input` or the embedding's own name.
+//! Tool embedding and numerical admission can also return their own
+//! refusals.
 //!
 //! Every position here is a binary64 proposal, as in the native rolling-ball
 //! strips. Admission is the authority for every incidence. The decisions

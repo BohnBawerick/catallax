@@ -1787,6 +1787,10 @@ pub(super) fn unseen(
             if !between_carriers(first, second) {
                 continue;
             }
+            #[expect(
+                clippy::float_cmp,
+                reason = "the axial shortcut requires a zero cross product"
+            )]
             if let (
                 Implicit::Cylinder {
                     origin,

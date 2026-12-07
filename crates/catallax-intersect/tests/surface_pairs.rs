@@ -348,7 +348,7 @@ fn cc6_irrational_sections_are_invariant_under_axis_rescaling() {
 }
 
 #[test]
-fn cc6_oblique_ellipses_have_distinct_exact_major_axes() {
+fn cc6_oblique_ellipses_match_both_cylinder_equations() {
     let a = zc(1);
     let b = cyl(pi([0, 0, 0]), vi([1, 0, 1]), n(1));
     for (a, b) in [(&a, &b), (&b, &a)] {
@@ -372,6 +372,10 @@ fn cc6_oblique_ellipses_have_distinct_exact_major_axes() {
             let point = g.add_point(PointDef::Explicit(Point3::new(rr(1), rr(0), height)));
             coincident(on_curve(&g, on, point, &mut dec));
             assert_eq!(on_curve(&g, off, point, &mut dec), Outcome::Proven(Apart));
+        }
+        let minor_vertex = explicit(&mut g, pi([0, 1, 0]));
+        for curve in [*first, *second] {
+            coincident(on_curve(&g, curve, minor_vertex, &mut dec));
         }
     }
 }

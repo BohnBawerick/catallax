@@ -575,6 +575,11 @@ fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
     let away = g.add_surface(cone(pi([-3, 0, -4]), vi([0, 0, -1]), r("3/4")));
     let partial = g.add_surface(cone(pi([3, 0, 4]), vi([0, 0, 1]), r("3/4")));
     let apex_only = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, -1]), r("3/4")));
+    let witness = explicit(&mut g, p(["-15/4", "0", "5"]));
+    let raw_ellipse = g.add_curve(Curve::Intersection(IntersectionCurve {
+        surfaces: supports,
+        witness,
+    }));
     let line = g.add_curve(Curve::Line(Line {
         origin: Point3::origin(),
         dir: vi([3, 0, 4]).into(),
@@ -593,6 +598,12 @@ fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
             exact(hit(&mut g, *ray, away, &mut dec)),
             CurveSurface::Disjoint
         ));
+        for curve in [*ellipse, raw_ellipse] {
+            assert!(matches!(
+                exact(hit(&mut g, curve, apex_only, &mut dec)),
+                CurveSurface::Disjoint
+            ));
+        }
         let CurveSurface::Meets(hits) = exact(hit(&mut g, *ray, apex_only, &mut dec)) else {
             panic!("expected the common apex");
         };
@@ -607,6 +618,44 @@ fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
                 "intersect.partial-containment-required"
             );
         }
+    }
+}
+
+#[test]
+fn existing_circle_and_plane_cone_ellipse_keep_carrier_containment() {
+    let (mut g, _, answer) = section(
+        plane(pi([0, 0, -1]), vi([3, 0, 5])),
+        cone(pi([0, 0, 0]), vi([0, 0, -1]), n(1)),
+    );
+    let SurfacePair::Meets(parts) = answer else {
+        panic!("expected an ellipse");
+    };
+    let [Component::Curve { curve: ellipse, .. }] = parts.as_slice() else {
+        panic!("expected one curve");
+    };
+    let circle = g.add_curve(Curve::Circle(Circle {
+        center: pi([0, 0, -1]).into(),
+        normal: vi([0, 0, 1]).into(),
+        radius_sq: rr(1),
+        ref_dir: vi([1, 0, 0]).into(),
+    }));
+    let target = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, 1]), n(1)));
+    let mut dec = Decider::default();
+    for curve in [circle, *ellipse] {
+        assert!(matches!(
+            exact(intersect_curve_surface(&mut g, curve, target, &mut dec)),
+            CurveSurface::Contained
+        ));
+        assert!(matches!(
+            exact(intersect_curve_surface_framed(&mut g, curve, target, &mut dec)),
+            CurveSurface::Contained
+        ));
+        assert!(matches!(
+            exact(intersect_curve_surface_with_line_parameter(
+                &mut g, curve, target, &mut dec,
+            )),
+            CurveSurface::Contained
+        ));
     }
 }
 

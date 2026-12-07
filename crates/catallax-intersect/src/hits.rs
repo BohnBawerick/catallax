@@ -1143,6 +1143,42 @@ pub(super) fn plane_points(
     Ok(Answer::with_marks(points, hits.marks))
 }
 
+fn is_cone_cylinder_section(geom: &GeomStore, c: CurveId) -> bool {
+    match geom.curve(c) {
+        Curve::Intersection(curve) => {
+            let [a, b] = curve.surfaces.map(|surface| geom.surface(surface));
+            matches!(
+                (a, b),
+                (Surface::Cone(_), Surface::Cylinder(_))
+                    | (Surface::Cylinder(_), Surface::Cone(_))
+            )
+        }
+        Curve::Ellipse(_) => {
+            let mut cone = false;
+            let mut cylinder = false;
+            for fact in geom.facts().facts_about(GeomKey::Curve(c)) {
+                if fact.kind == FactKind::Incident
+                    && fact.a == GeomKey::Curve(c)
+                    && fact.at.is_none()
+                    && fact.origin == FactOrigin::Construction("intersect.surfaces")
+                    && let GeomKey::Surface(surface) = fact.b
+                {
+                    match geom.surface(surface) {
+                        Surface::Cone(_) => cone = true,
+                        Surface::Cylinder(_) => cylinder = true,
+                        _ => {}
+                    }
+                    if cone && cylinder {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 fn contained_carrier(
     geom: &mut GeomStore,
     c: CurveId,
@@ -1154,7 +1190,7 @@ fn contained_carrier(
         return Ok(Answer::exact(CurveSurface::Contained));
     };
     match form {
-        CurveForm::Circle { center, .. } | CurveForm::Ellipse { center, .. } => {
+        CurveForm::Ellipse { center, .. } if is_cone_cylinder_section(geom, c) => {
             let inside = query::surface_domain(geom.surface(s), center, dec)?;
             return Ok(Answer::exact(if inside {
                 CurveSurface::Contained
@@ -1163,7 +1199,9 @@ fn contained_carrier(
             }));
         }
         CurveForm::Line { dir, .. } => {
-            if let Some(source) = query::cone_support(geom, c) {
+            if is_cone_cylinder_section(geom, c)
+                && let Some(source) = query::cone_support(geom, c)
+            {
                 let height = sign(&source.apex.minus(&target.apex).dot(&target.axis), dec)?;
                 let rate = sign(&dir.dot(&target.axis), dec)?;
                 let forward = sign(&dir.dot(&source.axis), dec)?;
@@ -1192,10 +1230,14 @@ fn contained_carrier(
                     }
                     _ => {}
                 }
+                return Err(Refusal::new(
+                    "intersect.partial-containment-required",
+                    "the cone's retained nappe contains only part of the generator ray",
+                ));
             }
             return Err(Refusal::new(
                 "intersect.partial-containment-required",
-                "the cone's retained nappe contains only part of the line carrier",
+                "a complete generator line is only partly on the cone's retained nappe",
             ));
         }
         _ => {}

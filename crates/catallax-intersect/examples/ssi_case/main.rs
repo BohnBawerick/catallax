@@ -226,16 +226,12 @@ fn intersect(
         Err(e) => return Err(e),
     };
     let exact = answer.marks.is_empty();
-    let kind = match &answer.value {
-        SurfacePair::Disjoint => "disjoint",
-        SurfacePair::Coincident { .. } => "coincident",
-        SurfacePair::Meets(_) => "meets",
-    };
-    let drawing = (|| {
-        Ok(match answer.value {
-            SurfacePair::Disjoint => Answer::Disjoint,
-            SurfacePair::Coincident { .. } => Answer::Coincident,
-            SurfacePair::Meets(components) => {
+    let (kind, drawing) = match answer.value {
+        SurfacePair::Disjoint => ("disjoint", Ok(Answer::Disjoint)),
+        SurfacePair::Coincident { .. } => ("coincident", Ok(Answer::Coincident)),
+        SurfacePair::Meets(components) => (
+            "meets",
+            (|| {
                 let mut pieces = Vec::new();
                 for component in components {
                     pieces.push(match component {
@@ -251,10 +247,10 @@ fn intersect(
                         },
                     });
                 }
-                Answer::Meets(pieces)
-            }
-        })
-    })();
+                Ok(Answer::Meets(pieces))
+            })(),
+        ),
+    };
     Ok(Intersection {
         kind,
         exact,

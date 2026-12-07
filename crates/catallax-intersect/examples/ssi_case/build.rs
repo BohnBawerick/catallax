@@ -264,15 +264,23 @@ impl Nurbs {
         })
     }
 
+    /// Whether a span join at this interior knot can lose G1: its
+    /// multiplicity reaches the degree. One rule for the early exit and the
+    /// exact check.
+    fn possible_crease(&self, axis: usize, knot: &Rational) -> bool {
+        let knots = &self.knots[axis];
+        knots[self.degree[axis]] < *knot
+            && *knot < knots[self.count[axis]]
+            && knots.iter().filter(|&k| k == knot).count() >= self.degree[axis]
+    }
+
     pub fn needs_seam_check(&self) -> bool {
         self.closed.contains(&true)
             || (0..2).any(|axis| {
-                let degree = self.degree[axis];
-                let count = self.count[axis];
                 let knots = &self.knots[axis];
-                knots[degree + 1..count].chunk_by(|a, b| a == b).any(|run| {
-                    run.len() >= degree && knots[degree] < run[0] && run[0] < knots[count]
-                })
+                knots[self.degree[axis] + 1..self.count[axis]]
+                    .iter()
+                    .any(|knot| self.possible_crease(axis, knot))
             })
     }
 
@@ -295,10 +303,7 @@ impl Nurbs {
             for [left, right] in along
                 .windows(2)
                 .map(|s| [s[0], s[1]])
-                .filter(|&[left, _]| {
-                    let knot = &knots[axis][left + 1];
-                    knots[axis].iter().filter(|&k| k == knot).count() >= self.degree[axis]
-                })
+                .filter(|&[left, _]| self.possible_crease(axis, &knots[axis][left + 1]))
                 .chain(self.closed[axis].then_some(wrap))
             {
                 for &other in &spans[across] {

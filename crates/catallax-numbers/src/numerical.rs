@@ -50,6 +50,26 @@ pub enum NumericalCheck {
     },
 }
 
+fn whole_range_name(name: &str) -> bool {
+    matches!(name, WHOLE_RANGE_USE | WHOLE_RANGE_DERIVED_USE)
+}
+
+impl NumericalCheck {
+    fn validate_name(&self) -> Result<(), Refusal> {
+        let (name, is_proof) = match self {
+            Self::Passed { name, .. } | Self::Samples { name, .. } => (name, false),
+            Self::ProvedRange { name, .. } => (name, true),
+        };
+        if whole_range_name(name) != is_proof {
+            return Err(Refusal::new(
+                "numbers.invalid-numerical-evidence",
+                "whole-range proof names are reserved for proved ranges",
+            ));
+        }
+        Ok(())
+    }
+}
+
 // A proved range is written as the record it was before it had a variant of
 // its own: a sampled record under a whole-range name, with one sample whose
 // two parameters are the ends of the range. The handover layout is the one
@@ -57,6 +77,7 @@ pub enum NumericalCheck {
 impl crate::transfer::Codec for NumericalCheck {
     fn write(&self, writer: &mut crate::transfer::Writer) -> Result<(), Refusal> {
         use crate::transfer::Codec;
+        self.validate_name()?;
         match self {
             Self::Passed { name, scope } => {
                 Codec::write(&0u32, writer)?;
@@ -103,9 +124,7 @@ impl crate::transfer::Codec for NumericalCheck {
                 let name = <String as Codec>::read(reader)?;
                 let scope = <String as Codec>::read(reader)?;
                 let mut samples = <Vec<NumericalSample> as Codec>::read(reader)?;
-                if matches!(name.as_str(), WHOLE_RANGE_USE | WHOLE_RANGE_DERIVED_USE)
-                    && samples.len() == 1
-                    && samples[0].parameters.len() == 2
+                if whole_range_name(&name) && samples.len() == 1 && samples[0].parameters.len() == 2
                 {
                     let sample = samples.pop().expect("one sample");
                     let mut ends = sample.parameters.into_iter();
@@ -188,6 +207,7 @@ impl NumericalEvidence {
             return Err(invalid());
         }
         for check in &checks {
+            check.validate_name()?;
             let (name, scope) = match check {
                 NumericalCheck::Passed { name, scope } => (name, scope),
                 NumericalCheck::Samples {
@@ -286,50 +306,72 @@ mod tests {
     use crate::Decider;
     use crate::transfer::{decode, encode};
 
-    /// A proved range goes into a handover as the bytes of the sampled
-    /// record under its name, which is what readers of that layout expect,
-    /// and comes back as a proved range.
     #[test]
-    fn a_proved_range_keeps_the_handover_layout() {
-        let (range, upper_mm) = (
-            [Rational::zero(), Rational::one()],
-            Rational::parse("0.0045").unwrap(),
-        );
-        for name in [WHOLE_RANGE_USE, WHOLE_RANGE_DERIVED_USE] {
-            let proved = NumericalCheck::ProvedRange {
-                name: name.into(),
-                scope: "wall/rim:0".into(),
-                range: range.clone(),
-                upper_mm: upper_mm.clone(),
-            };
-            let sampled = NumericalCheck::Samples {
-                name: name.into(),
-                scope: "wall/rim:0".into(),
+    fn checks_keep_the_legacy_handover_layout() {
+        let scope = "wall/rim:0".to_owned();
+        let range = [Rational::one(), Rational::zero()];
+        let upper_mm = Rational::parse("0.0045").unwrap();
+        let mut checks = vec![
+            NumericalCheck::Passed {
+                name: "trim.closed-edge-use".into(),
+                scope: scope.clone(),
+            },
+            NumericalCheck::Samples {
+                name: "trim.edge-surface-distance".into(),
+                scope: scope.clone(),
                 samples: vec![NumericalSample {
                     parameters: range.to_vec(),
                     distance_upper_mm: upper_mm.clone(),
                 }],
-            };
-            let bytes = encode(&proved, &mut Decider::default()).unwrap();
-            assert_eq!(bytes, encode(&sampled, &mut Decider::default()).unwrap());
-            assert_eq!(
-                decode::<NumericalCheck>(&bytes, &mut Decider::default()).unwrap(),
-                proved
-            );
+            },
+        ];
+        for name in [WHOLE_RANGE_USE, WHOLE_RANGE_DERIVED_USE] {
+            checks.push(NumericalCheck::ProvedRange {
+                name: name.into(),
+                scope: scope.clone(),
+                range: range.clone(),
+                upper_mm: upper_mm.clone(),
+            });
         }
-        // A sampled record under any other name stays one.
-        let other = NumericalCheck::Samples {
-            name: "trim.edge-surface-distance".into(),
-            scope: "wall/rim:0".into(),
-            samples: vec![NumericalSample {
-                parameters: range.to_vec(),
-                distance_upper_mm: upper_mm,
-            }],
-        };
-        let bytes = encode(&other, &mut Decider::default()).unwrap();
+        let legacy = include_bytes!("../tests/fixtures/legacy-numerical-checks.cxb");
+        assert_eq!(encode(&checks, &mut Decider::default()).unwrap(), legacy);
         assert_eq!(
-            decode::<NumericalCheck>(&bytes, &mut Decider::default()).unwrap(),
-            other
+            decode::<Vec<NumericalCheck>>(legacy, &mut Decider::default()).unwrap(),
+            checks
         );
+    }
+
+    #[test]
+    fn check_variants_require_their_own_names() {
+        let scope = "wall/rim:0".to_owned();
+        let range = [Rational::one(), Rational::zero()];
+        let upper_mm = Rational::parse("0.0045").unwrap();
+        let reject = |check: NumericalCheck| {
+            assert!(
+                encode(&check, &mut Decider::default()).is_err(),
+                "{check:?}"
+            );
+            assert!(NumericalEvidence::new(Rational::one(), vec![check], vec![]).is_err());
+        };
+        reject(NumericalCheck::ProvedRange {
+            name: "edge.custom-bound".into(),
+            scope: scope.clone(),
+            range: range.clone(),
+            upper_mm: upper_mm.clone(),
+        });
+        for name in [WHOLE_RANGE_USE, WHOLE_RANGE_DERIVED_USE] {
+            reject(NumericalCheck::Passed {
+                name: name.into(),
+                scope: scope.clone(),
+            });
+            reject(NumericalCheck::Samples {
+                name: name.into(),
+                scope: scope.clone(),
+                samples: vec![NumericalSample {
+                    parameters: range.to_vec(),
+                    distance_upper_mm: upper_mm.clone(),
+                }],
+            });
+        }
     }
 }

@@ -90,6 +90,8 @@ PARALLEL_POINTS = (((-11.5, -63.5, 62.5), False), ((-9.0, -65.0, 62.5), True))
 CASES = [
     case('cut', 'subtract', SLOT),
     case('far-subtraction', 'subtract', block((100, 0, 0), (2, 2, 2))),
+    case('shallow-cutter-miss', 'subtract',
+         points=(((-10, -20.01, 59.9999), True), ((-10, -20.01, 60.0002), False))),
     case('contained-union', 'union', block((-8, -69, 57), (1, 59, 2))),
     case('long-narrow-cylinder', 'subtract', cylinder(0.0005, 60, (-40, -10, 15), (0, -1, 0)),
          points=tuple(((-39.99975, y, z), inside)

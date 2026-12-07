@@ -637,7 +637,7 @@ pub(super) fn crossings(
                 }
                 for hit in meetings(&edge.path, search, implicit, margin, FLATTEST, dec)? {
                     match hit {
-                        Meeting::Through { at, .. } => {
+                        Meeting::Through { at } => {
                             if run.closed && (at < low || at >= high) {
                                 continue;
                             }

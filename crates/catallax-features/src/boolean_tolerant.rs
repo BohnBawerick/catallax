@@ -285,7 +285,7 @@ fn contains(
             )?;
             for meeting in met {
                 let at = match meeting {
-                    Meeting::Through { at, .. } => at,
+                    Meeting::Through { at } => at,
                     Meeting::Along { from, to } => 0.5 * (from + to),
                 };
                 let place = operand.physical_place(

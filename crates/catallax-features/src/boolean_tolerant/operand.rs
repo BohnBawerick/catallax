@@ -846,7 +846,7 @@ impl Operand {
                     )?;
                     for meeting in met {
                         let at = match meeting {
-                            super::geometry::Meeting::Through { at, .. } => at,
+                            super::geometry::Meeting::Through { at } => at,
                             super::geometry::Meeting::Along { from, to } => 0.5 * (from + to),
                         };
                         let point = edge.path.point(at);

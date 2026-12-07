@@ -348,9 +348,7 @@ impl Path {
 /// What a curve does at a surface.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Meeting {
-    /// It goes through, at this parameter, from the negative side to the
-    /// positive one when `rising`.
-    Through { at: f64, rising: bool },
+    Through { at: f64 },
     /// It stays within the margin over this stretch without going through,
     /// or goes through at too flat an angle to say where.
     Along { from: f64, to: f64 },
@@ -411,7 +409,6 @@ pub(super) fn meetings(
         if start.min(end) < -margin && start.max(end) > margin && slope.abs() >= flatness * speed {
             return Ok(vec![Meeting::Through {
                 at: lo - start / slope,
-                rising: slope > 0.0,
             }]);
         }
         let [from, to] = if slope == 0.0 {
@@ -543,7 +540,7 @@ pub(super) fn meetings(
         if rate.abs() < flatness * norm(path.tangent(at, [lo, hi])) {
             found.push(Meeting::Along { from, to });
         } else {
-            found.push(Meeting::Through { at, rising: after });
+            found.push(Meeting::Through { at });
         }
     }
     Ok(found)

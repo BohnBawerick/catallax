@@ -207,6 +207,87 @@ fn offset_hull_sees_a_tangential_excursion_between_all_check_nodes() {
 }
 
 #[test]
+fn offset_span_charges_for_the_tolerance_comparison() {
+    let mut dec = Decider::default();
+    let plane = |shift: &Rational, height: &Rational, dec: &mut Decider| {
+        let mut points = Vec::new();
+        for u in [q("0"), q("1")] {
+            for v in [q("0"), q("1")] {
+                points.push([&u + shift, v, height.clone()]);
+            }
+        }
+        RationalSplineSurface::new(
+            [1, 1],
+            [(); 2].map(|_| ["0", "0", "1", "1"].map(q).to_vec()),
+            [2, 2],
+            points,
+            vec![q("1"); 4],
+            dec,
+        )
+        .unwrap()
+        .to_surface(dec)
+        .unwrap()
+    };
+    let shift = q("1/3");
+    let source = plane(&q("0"), &q("0"), &mut dec);
+    let fit = plane(&shift, &q("1"), &mut dec);
+    let check = |tolerance: &Rational, dec: &mut Decider| {
+        source.normal_offset_span_error([1, 1], &fit, [1, 1], &q("1"), tolerance, dec)
+    };
+    assert_eq!(check(&q("1/2"), &mut dec).unwrap(), Some(shift.clone()));
+    let (result, work) = with_operation_budget(100_000, || check(&q("1/2"), &mut dec));
+    assert_eq!(result.unwrap(), Some(shift.clone()));
+    let tight = &shift + &q("1").mul_pow2(-8192);
+    let (result, _) = with_operation_budget(work.used, || check(&tight, &mut dec));
+    assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+    let (result, _) = with_operation_budget(100_000, || check(&tight, &mut dec));
+    assert_eq!(result.unwrap(), Some(shift));
+}
+
+#[test]
+fn offset_span_bounds_the_product_of_two_rational_weights() {
+    let mut dec = Decider::default();
+    let shift = q("1/8");
+    let tolerance = q("11/80");
+    for axis in 0..2 {
+        let mut degrees = [1, 1];
+        degrees[axis] = 2;
+        let count = degrees.map(|d| d + 1);
+        let plane = |fitted: bool, dec: &mut Decider| {
+            let (weights, along) = if fitted {
+                (["2", "3/2", "1"].map(q), ["0", "1", "1"].map(q))
+            } else {
+                (["1", "3/2", "2"].map(q), ["0", "1/2", "2"].map(q))
+            };
+            let knots = count.map(|n| [vec![q("0"); n], vec![q("1"); n]].concat());
+            let mut controls = Vec::new();
+            for u in 0..count[0] {
+                for v in 0..count[1] {
+                    let ij = [u, v];
+                    let weight = &weights[ij[axis]];
+                    let mut point = [q("0"), q("0"), q("0"), weight.clone()];
+                    point[axis] = along[ij[axis]].clone();
+                    point[1 - axis] = &Rational::from_i64(ij[1 - axis] as i64) * weight;
+                    if fitted {
+                        point[axis] = &point[axis] + &(&shift * weight);
+                        point[2] = weight.clone();
+                    }
+                    controls.push(point.map(Real::from));
+                }
+            }
+            BSplineSurface::from_homogeneous(degrees, knots, count, controls, dec).unwrap()
+        };
+        let source = plane(false, &mut dec);
+        let fit = plane(true, &mut dec);
+        let bound = source
+            .normal_offset_span_error(degrees, &fit, degrees, &q("1"), &tolerance, &mut dec)
+            .unwrap()
+            .unwrap();
+        assert!(shift <= bound && bound <= tolerance, "{bound}");
+    }
+}
+
+#[test]
 fn offset_hull_uses_positive_weights_before_degree_reduction() {
     let mut dec = Decider::default();
     for axis in 0..2 {

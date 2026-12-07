@@ -86,17 +86,7 @@ impl BSplineSurface {
         dec: &Decider,
     ) -> Result<[RealPoly; 4], Refusal> {
         dec.check_deadline()?;
-        for (axis, &index) in span.iter().enumerate() {
-            if index < self.data.degrees[axis]
-                || index >= self.data.count[axis]
-                || self.data.knots[axis][index] >= self.data.knots[axis][index + 1]
-            {
-                return Err(Refusal::new(
-                    "shapes.bspline-domain",
-                    "not a nonzero surface knot span",
-                ));
-            }
-        }
+        self.span_domain(span)?;
         let net = self.data.jets[0].as_ref().expect("surface value net");
         let mut columns = Vec::with_capacity(self.data.degrees[1] + 1);
         for v in span[1] - self.data.degrees[1]..=span[1] {
@@ -128,8 +118,9 @@ impl BSplineSurface {
         span: [usize; 2],
         dec: &mut Decider,
     ) -> Result<[MPoly; 4], Refusal> {
-        self.span_domain(span)?;
-        self.evaluate_rational_span(
+        self.span_domain_budgeted(span, dec)?;
+        Self::evaluate_rational_span(
+            self.data.jets[0].as_ref().unwrap(),
             span,
             dec,
             |point| point.each_ref().map(|c| MPoly::constant(2, c.clone())),
@@ -169,21 +160,20 @@ impl BSplineSurface {
     }
 
     fn rational_span_net(
-        &self,
+        source: &Net,
         span: [usize; 2],
         dec: &mut Decider,
     ) -> Result<Vec<[Rational; 4]>, Refusal> {
-        let source = self.data.jets[0].as_ref().expect("surface value net");
         let mut net = Vec::new();
-        for u in span[0] - self.data.degrees[0]..=span[0] {
-            for v in span[1] - self.data.degrees[1]..=span[1] {
+        for u in span[0] - source.degrees[0]..=span[0] {
+            for v in span[1] - source.degrees[1]..=span[1] {
                 dec.charge_work(1)?;
                 let mut point = [(); 4].map(|_| Rational::zero());
                 for (out, value) in point
                     .iter_mut()
-                    .zip(&source.controls[u * self.data.count[1] + v])
+                    .zip(&source.controls[u * source.count[1] + v])
                 {
-                    *out = value.as_rational().ok_or_else(|| {
+                    *out = value.rational_budgeted(dec)?.ok_or_else(|| {
                         Refusal::new(
                             "shapes.rational-atlas-polynomial-coefficients",
                             "polynomial-bound admission needs exact rational homogeneous span coefficients",
@@ -241,8 +231,18 @@ impl BSplineSurface {
         bounds: [[&Rational; 2]; 2],
         dec: &mut Decider,
     ) -> Result<Vec<[Rational; 4]>, Refusal> {
-        self.check_bezier_rectangle(span, bounds)?;
-        let net = self.rational_span_net(span, dec)?;
+        for (part, whole) in bounds.iter().zip(self.span_domain_budgeted(span, dec)?) {
+            if dec.exact_cmp(part[0], whole[0])?.is_lt()
+                || dec.exact_cmp(part[1], whole[1])?.is_gt()
+                || !dec.exact_cmp(part[0], part[1])?.is_lt()
+            {
+                return Err(Refusal::new(
+                    "shapes.bspline-domain",
+                    "a Bezier subrectangle must lie within its nonzero knot span",
+                ));
+            }
+        }
+        let net = Self::rational_span_net(self.data.jets[0].as_ref().unwrap(), span, dec)?;
         self.restrict_bezier_net(span, bounds, net, |row, knots, span, bounds, i| {
             Self::rational_blossom(row, knots, span, bounds, i, dec)
         })
@@ -255,22 +255,7 @@ impl BSplineSurface {
         uv: [&Rational; 2],
         dec: &mut Decider,
     ) -> Result<[Rational; 3], Refusal> {
-        for (axis, bounds) in self.span_domain(span)?.into_iter().enumerate() {
-            if uv[axis] < bounds[0] || uv[axis] > bounds[1] {
-                return Err(invalid("parameter leaves its owned knot rectangle"));
-            }
-        }
-        let [x, y, z, w] =
-            self.evaluate_rational_span(span, dec, Clone::clone, |line, axis, dec| {
-                Self::rational_blossom(
-                    line,
-                    &self.data.knots[axis],
-                    span[axis],
-                    [uv[axis]; 2],
-                    0,
-                    dec,
-                )
-            })?;
+        let [x, y, z, w] = self.checked_homogeneous_point(span, uv, dec)?;
         Ok([
             dec.exact_div(&x, &w)?,
             dec.exact_div(&y, &w)?,
@@ -278,15 +263,76 @@ impl BSplineSurface {
         ])
     }
 
-    fn evaluate_rational_span<T>(
+    fn checked_homogeneous_point(
         &self,
+        span: [usize; 2],
+        uv: [&Rational; 2],
+        dec: &mut Decider,
+    ) -> Result<[Rational; 4], Refusal> {
+        for (axis, bounds) in self
+            .span_domain_budgeted(span, dec)?
+            .into_iter()
+            .enumerate()
+        {
+            if dec.exact_cmp(uv[axis], bounds[0])?.is_lt()
+                || dec.exact_cmp(uv[axis], bounds[1])?.is_gt()
+            {
+                return Err(invalid("parameter leaves its owned knot rectangle"));
+            }
+        }
+        Self::rational_homogeneous_point(self.data.jets[0].as_ref().unwrap(), span, uv, dec)
+    }
+
+    /// Evaluates the exact position and first derivatives at a rational point.
+    pub fn rational_first_on_span(
+        &self,
+        span: [usize; 2],
+        uv: [&Rational; 2],
+        dec: &mut Decider,
+    ) -> Result<([Rational; 3], [[Rational; 3]; 2]), Refusal> {
+        let [x, y, z, weight] = self.checked_homogeneous_point(span, uv, dec)?;
+        let point = [
+            dec.exact_div(&x, &weight)?,
+            dec.exact_div(&y, &weight)?,
+            dec.exact_div(&z, &weight)?,
+        ];
+        let mut first = [(); 2].map(|_| [(); 3].map(|_| Rational::zero()));
+        for (axis, tangent) in first.iter_mut().enumerate() {
+            let mut derivative_span = span;
+            derivative_span[axis] -= 1;
+            let net = self.data.jets[axis + 1]
+                .as_ref()
+                .expect("positive surface degrees");
+            let d = Self::rational_homogeneous_point(net, derivative_span, uv, dec)?;
+            for (i, value) in tangent.iter_mut().enumerate() {
+                let correction = dec.exact_mul(&point[i], &d[3])?;
+                let numerator = dec.exact_sub(&d[i], &correction)?;
+                *value = dec.exact_div(&numerator, &weight)?;
+            }
+        }
+        Ok((point, first))
+    }
+
+    fn rational_homogeneous_point(
+        net: &Net,
+        span: [usize; 2],
+        uv: [&Rational; 2],
+        dec: &mut Decider,
+    ) -> Result<[Rational; 4], Refusal> {
+        Self::evaluate_rational_span(net, span, dec, Clone::clone, |line, axis, dec| {
+            Self::rational_blossom(line, &net.knots[axis], span[axis], [uv[axis]; 2], 0, dec)
+        })
+    }
+
+    fn evaluate_rational_span<T>(
+        source: &Net,
         span: [usize; 2],
         dec: &mut Decider,
         map: impl Fn(&[Rational; 4]) -> [T; 4],
         mut reduce: impl FnMut(&mut [[T; 4]], usize, &mut Decider) -> Result<(), Refusal>,
     ) -> Result<[T; 4], Refusal> {
-        let net = self.rational_span_net(span, dec)?;
-        let [nu, nv] = self.data.degrees.map(|degree| degree + 1);
+        let net = Self::rational_span_net(source, span, dec)?;
+        let [nu, nv] = source.degrees.map(|degree| degree + 1);
         let mut columns = Vec::with_capacity(nv);
         let mut line = Vec::with_capacity(nu);
         for v in 0..nv {
@@ -417,10 +463,29 @@ impl BSplineSurface {
     }
 
     pub(crate) fn span_domain(&self, span: [usize; 2]) -> Result<[[&Rational; 2]; 2], Refusal> {
+        self.span_domain_with(span, |a, b| Ok(a < b))
+    }
+
+    pub(crate) fn span_domain_budgeted(
+        &self,
+        span: [usize; 2],
+        dec: &mut Decider,
+    ) -> Result<[[&Rational; 2]; 2], Refusal> {
+        self.span_domain_with(span, |a, b| Ok(dec.exact_cmp(a, b)?.is_lt()))
+    }
+
+    fn span_domain_with(
+        &self,
+        span: [usize; 2],
+        mut less: impl FnMut(&Rational, &Rational) -> Result<bool, Refusal>,
+    ) -> Result<[[&Rational; 2]; 2], Refusal> {
         for (axis, &index) in span.iter().enumerate() {
             if index < self.data.degrees[axis]
                 || index >= self.data.count[axis]
-                || self.data.knots[axis][index] >= self.data.knots[axis][index + 1]
+                || !less(
+                    &self.data.knots[axis][index],
+                    &self.data.knots[axis][index + 1],
+                )?
             {
                 return Err(Refusal::new(
                     "shapes.bspline-domain",

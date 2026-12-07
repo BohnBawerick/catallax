@@ -23,7 +23,23 @@ fn invalid(detail: impl Into<String>) -> Refusal {
 }
 
 fn axis(degree: usize, knots: &[Rational], count: usize, dec: &Decider) -> Result<(), Refusal> {
-    dec.check_deadline()?;
+    axis_with(
+        degree,
+        knots,
+        count,
+        || dec.check_deadline(),
+        |a, b| Ok(a.cmp(b)),
+    )
+}
+
+fn axis_with(
+    degree: usize,
+    knots: &[Rational],
+    count: usize,
+    check: impl Fn() -> Result<(), Refusal>,
+    mut compare: impl FnMut(&Rational, &Rational) -> Result<std::cmp::Ordering, Refusal>,
+) -> Result<(), Refusal> {
+    check()?;
     if degree == 0
         || degree >= count
         || count.checked_add(degree).and_then(|n| n.checked_add(1)) != Some(knots.len())
@@ -34,8 +50,8 @@ fn axis(degree: usize, knots: &[Rational], count: usize, dec: &Decider) -> Resul
     }
     let mut multiplicity = 1;
     for pair in knots.windows(2) {
-        dec.check_deadline()?;
-        if pair[0] > pair[1] {
+        check()?;
+        if compare(&pair[0], &pair[1])?.is_gt() {
             return Err(invalid("decreasing knots"));
         }
         multiplicity = if pair[0] == pair[1] {
@@ -47,7 +63,7 @@ fn axis(degree: usize, knots: &[Rational], count: usize, dec: &Decider) -> Resul
             return Err(invalid("knot multiplicity exceeds degree plus one"));
         }
     }
-    if knots[degree] >= knots[count] {
+    if !compare(&knots[degree], &knots[count])?.is_lt() {
         return Err(invalid("empty active knot domain"));
     }
     Ok(())
@@ -384,6 +400,11 @@ impl RationalSplineSurface {
             self.extracted(self.domain(), dec)
         }
     }
+    /// Constructs a carrier from this clamped net with budgeted exact arithmetic.
+    pub fn to_surface_budgeted(&self, dec: &mut Decider) -> Result<BSplineSurface, Refusal> {
+        BSplineSurface::from_rational_spline(self, dec)
+    }
+
     /// Catallax's existing certified interval evaluator over the exact source
     /// domain. Surface regularity, trims and solid validity remain unproved.
     pub fn to_surface(&self, dec: &mut Decider) -> Result<BSplineSurface, Refusal> {

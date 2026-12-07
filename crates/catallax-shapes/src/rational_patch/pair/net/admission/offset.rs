@@ -1,7 +1,7 @@
 //! Position error of a fitted normal offset. All ranges are convex hulls of
 //! exact tensor Bernstein coefficients on the same closed parameter rectangle.
 
-use super::super::{Dense, Grid, less};
+use super::super::{Dense, Grid};
 use super::unit;
 use crate::BSplineSurface;
 use catallax_numbers::{Decider, Rational, Refusal, Sign};
@@ -20,23 +20,14 @@ fn product(a: &Dense, b: &Dense, dec: &mut Decider) -> Result<Dense, Refusal> {
     a.mul(b, dec)
 }
 
-fn offset_less(a: &Rational, b: &Rational, dec: &mut Decider) -> Result<bool, Refusal> {
-    if a.denominator() == b.denominator() || a.sign() != b.sign() {
-        dec.charge_work(1)?;
-        Ok(a < b)
-    } else {
-        less(a, b, dec)
-    }
-}
-
 fn bounds_of(values: &[Rational], dec: &mut Decider) -> Result<[Rational; 2], Refusal> {
     let mut min = &values[0];
     let mut max = min;
     for value in &values[1..] {
-        if offset_less(value, min, dec)? {
+        if dec.exact_cmp(value, min)?.is_lt() {
             min = value;
         }
-        if offset_less(max, value, dec)? {
+        if dec.exact_cmp(max, value)?.is_lt() {
             max = value;
         }
     }
@@ -91,7 +82,11 @@ fn range(p: &Dense, dec: &mut Decider) -> Result<[Rational; 2], Refusal> {
 
 fn magnitude([lo, hi]: [Rational; 2], dec: &mut Decider) -> Result<Rational, Refusal> {
     let lo = -lo;
-    Ok(if offset_less(&lo, &hi, dec)? { hi } else { lo })
+    Ok(if dec.exact_cmp(&lo, &hi)?.is_lt() {
+        hi
+    } else {
+        lo
+    })
 }
 
 fn midpoint(p: &Dense, dec: &mut Decider) -> Result<Rational, Refusal> {
@@ -123,12 +118,11 @@ fn prove_cell<T>(
     split: &mut impl FnMut(&T, usize, &mut Decider) -> Result<[(T, CellProof); 2], Refusal>,
     dec: &mut Decider,
 ) -> Result<Option<Rational>, Refusal> {
-    if *splits_left == 0
-        || result.varies == [false; 2]
-        || result
-            .error
-            .as_ref()
-            .is_some_and(|error| error <= tolerance || depth >= 3)
+    if *splits_left == 0 || result.varies == [false; 2] {
+        return Ok(result.error);
+    }
+    if let Some(error) = &result.error
+        && (depth >= 3 || !dec.exact_cmp(error, tolerance)?.is_gt())
     {
         return Ok(result.error);
     }
@@ -139,23 +133,23 @@ fn prove_cell<T>(
         _ => depth % 2,
     };
     let preferred = split(&cell, preferred_axis, dec)?;
-    let score = |children: &[(_, CellProof); 2]| {
-        let resolved = children
-            .iter()
-            .filter(|(_, proof)| proof.error.is_some())
-            .count();
-        let within = children
-            .iter()
-            .filter(|(_, proof)| proof.error.as_ref().is_some_and(|error| error <= tolerance))
-            .count();
-        (within, resolved)
+    let score = |children: &[(_, CellProof); 2], dec: &mut Decider| {
+        let mut within = 0;
+        let mut resolved = 0;
+        for (_, proof) in children {
+            if let Some(error) = &proof.error {
+                resolved += 1;
+                within += usize::from(!dec.exact_cmp(error, tolerance)?.is_gt());
+            }
+        }
+        Ok::<_, Refusal>((within, resolved))
     };
-    let preferred_score = score(&preferred);
+    let preferred_score = score(&preferred, dec)?;
     let children = if preferred_score.0 == 2 || !result.varies[1 - preferred_axis] {
         preferred
     } else {
         let alternate = split(&cell, 1 - preferred_axis, dec)?;
-        if score(&alternate) > preferred_score {
+        if score(&alternate, dec)? > preferred_score {
             alternate
         } else {
             preferred
@@ -175,10 +169,12 @@ fn prove_cell<T>(
         else {
             return Ok(result.error);
         };
-        if result.error.is_some() && &child > tolerance {
+        if result.error.is_some() && dec.exact_cmp(&child, tolerance)?.is_gt() {
             return Ok(result.error);
         }
-        maximum = maximum.max(child);
+        if dec.exact_cmp(&child, &maximum)?.is_gt() {
+            maximum = child;
+        }
     }
     Ok(Some(maximum))
 }
@@ -212,26 +208,65 @@ fn split_net(
     Ok([[x0, y0, z0, w0], [x1, y1, z1, w1]])
 }
 
-fn offset_polynomials(
-    net: &[Grid; 4],
-    dec: &mut Decider,
-) -> Result<([Dense; 4], Rational), Refusal> {
-    let weights = &net[3].v;
-    let mut min_weight = &weights[0];
-    for weight in &weights[1..] {
-        if weight != min_weight && offset_less(weight, min_weight, dec)? {
-            min_weight = weight;
+fn offset_polynomials(net: &[Grid; 4], dec: &mut Decider) -> Result<[Dense; 4], Refusal> {
+    unit::from_rational_coefficients(net[0].deg, net.each_ref().map(|grid| grid.v.clone()), dec)
+}
+
+fn binomials(degree: usize, dec: &mut Decider) -> Result<Vec<Rational>, Refusal> {
+    let mut factors = vec![Rational::one()];
+    for k in 0..degree {
+        let ratio = Rational::from_ratio((degree - k) as i64, (k + 1) as i64).unwrap();
+        factors.push(dec.exact_mul(&factors[k], &ratio)?);
+    }
+    Ok(factors)
+}
+
+fn scaled_weights(grid: &Grid, dec: &mut Decider) -> Result<Vec<Rational>, Refusal> {
+    let [m, n] = grid.deg;
+    let u = binomials(m, dec)?;
+    let v = binomials(n, dec)?;
+    let mut values = Vec::with_capacity(grid.v.len());
+    for (i, coefficient) in grid.v.iter().enumerate() {
+        let scale = dec.exact_mul(&u[i / (n + 1)], &v[i % (n + 1)])?;
+        values.push(dec.exact_mul(coefficient, &scale)?);
+    }
+    Ok(values)
+}
+
+fn weight_product_min(a: &Grid, b: &Grid, dec: &mut Decider) -> Result<Rational, Refusal> {
+    if [a, b]
+        .iter()
+        .all(|grid| grid.v[1..].iter().all(|w| w == &grid.v[0]))
+    {
+        return dec.exact_mul(&a.v[0], &b.v[0]);
+    }
+    let [m, n] = [a.deg[0] + b.deg[0], a.deg[1] + b.deg[1]];
+    let av = scaled_weights(a, dec)?;
+    let bv = scaled_weights(b, dec)?;
+    let mut coefficients = vec![Rational::zero(); (m + 1) * (n + 1)];
+    for (i, x) in av.iter().enumerate() {
+        let (u, v) = (i / (a.deg[1] + 1), i % (a.deg[1] + 1));
+        for (j, y) in bv.iter().enumerate() {
+            let (p, q) = (j / (b.deg[1] + 1), j % (b.deg[1] + 1));
+            let entry = &mut coefficients[(u + p) * (n + 1) + v + q];
+            let term = dec.exact_mul(x, y)?;
+            *entry = dec.exact_add(entry, &term)?;
         }
     }
-    let min_weight = min_weight.clone();
-    Ok((
-        unit::from_rational_coefficients(
-            net[0].deg,
-            net.each_ref().map(|grid| grid.v.clone()),
-            dec,
-        )?,
-        min_weight,
-    ))
+    let u = binomials(m, dec)?;
+    let v = binomials(n, dec)?;
+    let mut minimum = None;
+    for (i, coefficient) in coefficients.iter().enumerate() {
+        let scale = dec.exact_mul(&u[i / (n + 1)], &v[i % (n + 1)])?;
+        let weight = dec.exact_div(coefficient, &scale)?;
+        if match &minimum {
+            Some(old) => dec.exact_cmp(&weight, old)?.is_lt(),
+            None => true,
+        } {
+            minimum = Some(weight);
+        }
+    }
+    Ok(minimum.unwrap())
 }
 
 fn cell_bound(
@@ -292,10 +327,12 @@ fn cell_bound(
             let error = dec.exact_div(&transverse, w_min)?;
             let mut varies =
                 std::array::from_fn(|k| w.deg[k] != 0 || a[i].deg[k] != 0 || a[j].deg[k] != 0);
-            if &error > tolerance {
+            if dec.exact_cmp(&error, tolerance)?.is_gt() {
                 let weight = midpoint(&w, dec)?;
                 let limit = dec.exact_mul(tolerance, &weight)?;
-                if midpoint(&a[i], dec)?.abs() > limit || midpoint(&a[j], dec)?.abs() > limit {
+                let x = midpoint(&a[i], dec)?.abs();
+                let y = midpoint(&a[j], dec)?.abs();
+                if dec.exact_cmp(&x, &limit)?.is_gt() || dec.exact_cmp(&y, &limit)?.is_gt() {
                     // The exact centre already exceeds tolerance, so splitting cannot help.
                     varies = [false; 2];
                 }
@@ -311,7 +348,7 @@ fn cell_bound(
     let mut n_min = Rational::zero();
     for [lo, hi] in n_box {
         let lower = if lo.sign() == Sign::Positive { lo } else { -hi };
-        if offset_less(&n_min, &lower, dec)? {
+        if dec.exact_cmp(&n_min, &lower)?.is_lt() {
             n_min = lower;
         }
     }
@@ -367,12 +404,12 @@ impl BSplineSurface {
             ));
         }
         let bound = |[source, fit]: &[[Grid; 4]; 2], dec: &mut Decider| {
-            let (s, source_min) = offset_polynomials(source, dec)?;
-            let (g, fit_min) = offset_polynomials(fit, dec)?;
-            let w_min = dec.exact_mul(&source_min, &fit_min)?;
+            let s = offset_polynomials(source, dec)?;
+            let g = offset_polynomials(fit, dec)?;
+            let w_min = weight_product_min(&source[3], &fit[3], dec)?;
             cell_bound(&s, &g, &w_min, distance, tolerance, dec)
         };
-        let bounds = fit.span_domain(fit_span)?;
+        let bounds = fit.span_domain_budgeted(fit_span, dec)?;
         let cell = [
             offset_nets(self, source_span, bounds, dec)?,
             offset_nets(fit, fit_span, bounds, dec)?,

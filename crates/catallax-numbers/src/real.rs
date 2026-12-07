@@ -1,6 +1,6 @@
 //! Immutable definitions with eager hardware bounds and demand-evaluated construction metadata.
 
-use crate::{Algebraic, Ball, Interval, IsolatedRoot, Rational};
+use crate::{Algebraic, Ball, Decider, Interval, IsolatedRoot, Rational, Refusal};
 use std::sync::{Arc, LazyLock, OnceLock};
 
 /// Exact real expression. Cloning shares its immutable definition and caches.
@@ -171,6 +171,47 @@ impl Node {
         }
     }
 
+    fn calculate_rational_budgeted(&self, dec: &mut Decider) -> Result<Option<Rational>, Refusal> {
+        fn binary<'a>(a: &'a Real, b: &'a Real) -> Option<(&'a Rational, &'a Rational)> {
+            Some((a.node.rational_value()?, b.node.rational_value()?))
+        }
+        Ok(match &self.expr {
+            Expr::Add(a, b) => binary(a, b).map(|(a, b)| dec.exact_add(a, b)).transpose()?,
+            Expr::Sub(a, b) => binary(a, b).map(|(a, b)| dec.exact_sub(a, b)).transpose()?,
+            Expr::Mul(a, b) => binary(a, b).map(|(a, b)| dec.exact_mul(a, b)).transpose()?,
+            Expr::Div(a, b) => binary(a, b)
+                .filter(|(_, b)| !b.is_zero())
+                .map(|(a, b)| dec.exact_div(a, b))
+                .transpose()?,
+            Expr::Neg(a) => a.node.rational_value().map(|a| -a),
+            Expr::Square(a) => a
+                .node
+                .rational_value()
+                .map(|a| dec.exact_mul(a, a))
+                .transpose()?,
+            Expr::Pow(a, exponent) => {
+                let Some(mut factor) = a.node.rational_value().cloned() else {
+                    return Ok(None);
+                };
+                let mut value = Rational::one();
+                let mut n = *exponent;
+                while n != 0 {
+                    if n & 1 != 0 {
+                        value = dec.exact_mul(&value, &factor)?;
+                    }
+                    n >>= 1;
+                    if n != 0 {
+                        factor = dec.exact_mul(&factor, &factor)?;
+                    }
+                }
+                Some(value)
+            }
+            Expr::Rational(_) | Expr::Algebraic(_) | Expr::Coordinate(..) | Expr::Sqrt(_) => {
+                unreachable!("leaf and nonrational metadata is already available")
+            }
+        })
+    }
+
     fn calculate_coarse(&self) -> Option<Ball> {
         if let Some(rational) = self.rational_value() {
             return Some(Ball::from_rational(rational, 1));
@@ -303,12 +344,20 @@ impl<'a> CacheTask<'a> {
     }
 
     fn ensure(self) {
+        self.ensure_with(|task| {
+            task.materialize();
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+    }
+
+    fn ensure_with<E>(self, mut materialize: impl FnMut(Self) -> Result<(), E>) -> Result<(), E> {
         if self.ready() {
-            return;
+            return Ok(());
         }
         let Some(dependency) = self.dependency() else {
-            self.materialize();
-            return;
+            materialize(self)?;
+            return Ok(());
         };
         // Resolve dependencies before locking: no recursion or nested cache locks.
         let mut pending = vec![self, dependency];
@@ -318,10 +367,11 @@ impl<'a> CacheTask<'a> {
             } else if let Some(dependency) = task.dependency() {
                 pending.push(dependency);
             } else {
-                task.materialize();
+                materialize(task)?;
                 pending.pop();
             }
         }
+        Ok(())
     }
 }
 
@@ -444,6 +494,18 @@ impl Real {
     pub fn as_rational(&self) -> Option<Rational> {
         self.rational_ref().cloned()
     }
+    /// Realizes syntactically rational coefficients using the current work allowance.
+    pub fn rational_budgeted(&self, dec: &mut Decider) -> Result<Option<Rational>, Refusal> {
+        CacheTask::Rational(&self.node).ensure_with(|task| {
+            dec.charge_work(1)?;
+            let node = task.node();
+            let value = node.calculate_rational_budgeted(dec)?;
+            let _ = node.rational.set(value);
+            Ok::<_, Refusal>(())
+        })?;
+        Ok(self.node.rational_value().cloned())
+    }
+
     /// Borrows a syntactically rational value, computing exact metadata without refinement.
     pub fn rational_ref(&self) -> Option<&Rational> {
         self.node.rational_ref()

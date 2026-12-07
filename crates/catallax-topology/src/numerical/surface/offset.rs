@@ -1,5 +1,6 @@
 use super::*;
 use catallax_numbers::{MPoly, UPoly};
+use catallax_shapes::SplineSupport;
 
 /// A fitted spline and its proved whole-face position error bound.
 /// This certificate makes no claim about offset regularity or solid topology.
@@ -154,7 +155,7 @@ fn cubic_translation(
         }
         let mut previous: Option<[MPoly; 3]> = None;
         let fixed_across = &knots[across][j];
-        let spans = (degrees[axis]..count[axis]).filter(|&i| knots[axis][i] < knots[axis][i + 1]);
+        let spans = (degrees[axis]..count[axis]).filter(|&i| knots[axis][i] != knots[axis][i + 1]);
         for (index, i) in spans.enumerate() {
             dec.charge_work(1)?;
             let lo = &knots[axis][i];
@@ -279,6 +280,53 @@ fn exact_parameter(
     dec.exact_add(lo, &offset)
 }
 
+fn certified_span_at(
+    source: &BSplineSurface,
+    uv: [&Rational; 2],
+    dec: &mut Decider,
+) -> Result<[usize; 2], Refusal> {
+    let mut span = [0; 2];
+    for axis in 0..2 {
+        span[axis] = if uv[axis] == source.domain()[axis][1] {
+            source.control_count()[axis] - 1
+        } else {
+            dec.exact_knot_upper_bound(source.knots()[axis], uv[axis])? - 1
+        };
+    }
+    Ok(span)
+}
+
+fn certified_displacement(
+    [u, v]: [RationalPoint; 2],
+    distance: &Rational,
+    dec: &mut Decider,
+) -> Result<RationalPoint, Refusal> {
+    let mut normal = [(); 3].map(|_| Rational::zero());
+    let mut squared = Rational::zero();
+    for (axis, component) in normal.iter_mut().enumerate() {
+        let j = (axis + 1) % 3;
+        let k = (axis + 2) % 3;
+        let left = dec.exact_mul(&u[j], &v[k])?;
+        let right = dec.exact_mul(&u[k], &v[j])?;
+        *component = dec.exact_sub(&left, &right)?;
+        let square = dec.exact_mul(component, component)?;
+        squared = dec.exact_add(&squared, &square)?;
+    }
+    if squared.is_zero() {
+        return Err(failure("surface normal may vanish"));
+    }
+    let enclosed = dec.exact_ball(&squared, BITS)?;
+    let length = dec
+        .exact_ball_sqrt(&enclosed)?
+        .ok_or_else(|| failure("surface normal magnitude is unresolved"))?
+        .mid();
+    let scale = dec.exact_div(distance, &length)?;
+    for component in &mut normal {
+        *component = dec.exact_mul(component, &scale)?;
+    }
+    Ok(normal)
+}
+
 impl SplineSurfaceBody {
     /// Fits a signed offset to the sheet's stated tolerance. Every closed knot
     /// rectangle, including its one-sided boundary values, must certify. Only
@@ -293,14 +341,18 @@ impl SplineSurfaceBody {
                 return Err(failure("offset distance must be nonzero"));
             }
             let source = &self.source;
-            let carrier = source.to_surface(dec)?;
-            let mut workspace = carrier.span_workspace();
+            let Surface::BSpline(SplineSupport::RationalPatch(patch)) =
+                &self.body.definition().faces[0].surface
+            else {
+                return Err(failure("sheet has no rational spline carrier"));
+            };
+            let carrier = patch.carrier();
             let normal = planar_normal(source, dec)?;
             let mut representable = |axis| {
                 if normal.is_some() {
-                    cubic_planar_direction(&carrier, axis, dec)
+                    cubic_planar_direction(carrier, axis, dec)
                 } else {
-                    cubic_translation(&carrier, axis, dec)
+                    cubic_translation(carrier, axis, dec)
                 }
             };
             let refine = match [representable(0)?, representable(1)?] {
@@ -314,10 +366,10 @@ impl SplineSurfaceBody {
                 offset_intervals_with(source, 1, divisions[1], dec, exact_parameter)?,
             ];
             let displacement = if let Some(normal) = normal {
-                let corner = carrier.domain().map(|axis| axis[0].clone());
-                let value = jet(&carrier, &corner, &mut workspace, dec)?;
-                let step = offset_displacement(&value, &distance_mm, dec)?;
-                let mut step = step.each_ref().map(Ball::mid);
+                let corner = carrier.domain().map(|axis| axis[0]);
+                let span = certified_span_at(carrier, corner, dec)?;
+                let (_, first) = carrier.rational_first_on_span(span, corner, dec)?;
+                let mut step = certified_displacement(first, &distance_mm, dec)?;
                 // A coordinate plane has an exactly representable unit normal.
                 if normal.iter().filter(|x| !x.is_zero()).count() == 1 {
                     let axis = normal.iter().position(|x| !x.is_zero()).unwrap();
@@ -345,11 +397,11 @@ impl SplineSurfaceBody {
                         offset_knots(&intervals[1], dec)?,
                     ],
                     |u, v, dec| {
+                        let uv = [u, v];
+                        let span = certified_span_at(carrier, uv, dec)?;
                         if let Some(step) = &displacement {
                             // Rounding the position before interpolation introduces spurious
                             // high-degree terms along directions already represented exactly.
-                            let uv = [u, v];
-                            let span = span_at(&carrier, uv);
                             let point = carrier.rational_point_on_span(span, uv, dec)?;
                             Ok([
                                 dec.exact_add(&point[0], &step[0])?,
@@ -357,16 +409,19 @@ impl SplineSurfaceBody {
                                 dec.exact_add(&point[2], &step[2])?,
                             ])
                         } else {
-                            let value =
-                                jet(&carrier, &[u.clone(), v.clone()], &mut workspace, dec)?;
-                            Ok(offset_point(&value, &distance_mm, dec)?
-                                .each_ref()
-                                .map(Ball::mid))
+                            let (mut point, first) =
+                                carrier.rational_first_on_span(span, uv, dec)?;
+                            let step = certified_displacement(first, &distance_mm, dec)?;
+                            for (coordinate, displacement) in point.iter_mut().zip(&step) {
+                                let sample = dec.exact_add(coordinate, displacement)?;
+                                *coordinate = dec.exact_ball(&sample, BITS)?.mid();
+                            }
+                            Ok(point)
                         }
                     },
                     dec,
                 )?;
-                let fit = net.to_surface(dec)?;
+                let fit = net.to_surface_budgeted(dec)?;
                 let mut splits = [vec![false; nu], vec![false; nv]];
                 let mut maximum = Rational::zero();
                 for (i, u) in intervals[0].iter().enumerate() {
@@ -381,8 +436,14 @@ impl SplineSurfaceBody {
                             &self.body.options.tolerance_mm,
                             dec,
                         )? {
-                            Some(bound) if bound <= self.body.options.tolerance_mm => {
-                                maximum = maximum.max(bound);
+                            Some(bound)
+                                if !dec
+                                    .exact_cmp(&bound, &self.body.options.tolerance_mm)?
+                                    .is_gt() =>
+                            {
+                                if dec.exact_cmp(&bound, &maximum)?.is_gt() {
+                                    maximum = bound;
+                                }
                             }
                             Some(_) => {
                                 splits[0][i] = refine[0];

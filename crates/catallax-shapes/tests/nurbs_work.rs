@@ -1,7 +1,47 @@
 //! Construction must stop at the caller's deterministic work allowance.
 
-use catallax_numbers::{Decider, Rational, with_operation_budget};
+use catallax_numbers::{Decider, Rational, Real, with_operation_budget};
 use catallax_shapes::spline_tools::{RationalPoint, RationalSplineSurface};
+use catallax_shapes::{BSplineSurface, Point3};
+
+#[test]
+fn weighted_span_refuses_before_realizing_a_large_control_product() {
+    let corner = |scale: &Rational| {
+        let zero = Rational::zero();
+        let one = Rational::one();
+        let knots = [zero.clone(), zero.clone(), one.clone(), one.clone()].to_vec();
+        BSplineSurface::new(
+            [1, 1],
+            [knots.clone(), knots],
+            [2, 2],
+            vec![
+                Point3::origin(),
+                Point3::new(Real::zero(), Real::one(), Real::zero()),
+                Point3::new(Real::one(), Real::zero(), Real::zero()),
+                Point3::new(scale.clone().into(), Real::one(), Real::zero()),
+            ],
+            vec![Real::one(), Real::one(), Real::one(), scale.clone().into()],
+            &mut Decider::default(),
+        )
+        .unwrap()
+    };
+    let check = |surface: &BSplineSurface, allowance| {
+        with_operation_budget(allowance, || {
+            let zero = Rational::zero();
+            surface.rational_point_on_span([1, 1], [&zero; 2], &mut Decider::default())
+        })
+    };
+    let (result, baseline) = check(&corner(&Rational::one()), 100_000);
+    assert_eq!(result.unwrap(), [(); 3].map(|_| Rational::zero()));
+    let large = corner(&Rational::one().mul_pow2(8192));
+    for _ in 0..2 {
+        let (result, work) = check(&large, baseline.used);
+        assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+        assert!(work.exhausted);
+    }
+    let (result, _) = check(&large, 100_000);
+    assert_eq!(result.unwrap(), [(); 3].map(|_| Rational::zero()));
+}
 
 #[test]
 fn bilinear_grid_preserves_baseline_work() {

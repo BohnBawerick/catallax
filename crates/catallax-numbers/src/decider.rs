@@ -1504,6 +1504,76 @@ impl Decider {
         Ok(a / b)
     }
 
+    /// Compares two rationals, reserving any cross-products before computing them.
+    pub fn exact_cmp(&mut self, a: &Rational, b: &Rational) -> Result<std::cmp::Ordering, Refusal> {
+        if a.denominator() == b.denominator() || a.sign() != b.sign() {
+            self.charge_work(1)?;
+        } else {
+            self.reserve_uncounted_arithmetic(a, b, true)?;
+            self.reserve_uncounted_arithmetic(a, b, true)?;
+        }
+        Ok(a.cmp(b))
+    }
+
+    /// Finds the first knot above the parameter using charged comparisons.
+    pub fn exact_knot_upper_bound(
+        &mut self,
+        knots: &[Rational],
+        t: &Rational,
+    ) -> Result<usize, Refusal> {
+        let (mut lo, mut hi) = (0, knots.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.exact_cmp(&knots[mid], t)?.is_gt() {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        Ok(lo)
+    }
+
+    /// Creates a rational leaf with a charged hardware enclosure.
+    pub fn exact_real(&mut self, value: Rational) -> Result<Real, Refusal> {
+        if value.numerator().bit_length() <= 53 && value.denominator().bit_length() <= 53 {
+            self.charge_work(1)?;
+        } else {
+            for _ in 0..4 {
+                self.reserve_uncounted_arithmetic(&value, &value, true)?;
+            }
+        }
+        Ok(Real::from_rational(value))
+    }
+
+    /// Rounds a rational to a binary enclosure within the current allowance.
+    pub fn exact_ball(&mut self, value: &Rational, precision: u32) -> Result<Ball, Refusal> {
+        self.reserve_uncounted_arithmetic(value, value, true)?;
+        self.reserve_ball_arithmetic(precision, true, false)?;
+        Ok(Ball::from_rational(value, precision))
+    }
+
+    /// Encloses a square root within the current allowance.
+    pub fn exact_ball_sqrt(&mut self, value: &Ball) -> Result<Option<Ball>, Refusal> {
+        self.reserve_ball_arithmetic(value.precision(), true, true)?;
+        Ok(value.sqrt())
+    }
+
+    fn reserve_ball_arithmetic(
+        &mut self,
+        precision: u32,
+        product: bool,
+        counted: bool,
+    ) -> Result<(), Refusal> {
+        let mut work = Work::new(self.policy, self.deadline);
+        let result = work.ball(precision, product);
+        self.account(&work);
+        drop(work);
+        if result.is_ok() && counted {
+            crate::operation::reserved_arithmetic(ball_cost(precision, product).saturating_add(1));
+        }
+        result.map_err(|code| Refusal::new(code, "binary enclosure arithmetic stopped"))
+    }
+
     /// The same charge as [`Self::reserve_exact_arithmetic`], for exact
     /// arithmetic that does not count itself when it runs, so nothing is
     /// taken off [`crate::OperationWork::uncharged`]:

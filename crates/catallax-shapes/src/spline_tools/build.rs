@@ -281,6 +281,8 @@ fn basis(
 ) -> Result<Vec<Rational>, Refusal> {
     let span = if t == &knots[count] {
         count - 1
+    } else if certified {
+        dec.exact_knot_upper_bound(knots, t)? - 1
     } else {
         knots.partition_point(|k| k <= t) - 1
     };
@@ -701,7 +703,26 @@ impl RationalSplineSurface {
                 let sum = dec.exact_add(&sum, &window[2])?;
                 nodes.push(dec.exact_div(&sum, &three)?);
             }
-            validate_interpolation_knots(&nodes, 3, k, dec)?;
+            axis_with(3, k, n, || Ok(()), |a, b| dec.exact_cmp(a, b))?;
+            if k.first() != Some(&k[3]) || k.last() != Some(&k[n]) {
+                return Err(invalid(
+                    "prescribed interpolation requires clamped knot ends",
+                ));
+            }
+            for pair in nodes.windows(2) {
+                if !dec.exact_cmp(&pair[0], &pair[1])?.is_lt() {
+                    return Err(invalid(
+                        "interpolation nodes must increase inside the active knot domain",
+                    ));
+                }
+            }
+            if dec.exact_cmp(&nodes[0], &k[3])?.is_lt()
+                || dec.exact_cmp(&nodes[n - 1], &k[n])?.is_gt()
+            {
+                return Err(invalid(
+                    "interpolation nodes must increase inside the active knot domain",
+                ));
+            }
             parameters[axis_index] = nodes;
         }
         let point_count = size(&count)?;
@@ -736,14 +757,13 @@ impl RationalSplineSurface {
                 }
             }
         }
-        Self::new(
-            [3, 3],
+        Ok(Self {
+            degrees: [3, 3],
             knots,
             count,
             controls,
-            filled(point_count, Rational::one(), dec)?,
-            dec,
-        )
+            weights: filled(point_count, Rational::one(), dec)?,
+        })
     }
 
     /// Exact Euclidean-linear ruling between clamped profiles with the same domain.

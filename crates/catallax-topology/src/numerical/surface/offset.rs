@@ -1,6 +1,6 @@
 use super::*;
 use catallax_numbers::{MPoly, UPoly};
-use catallax_shapes::SplineSupport;
+use catallax_shapes::{SplineSupport, spline_tools::BicubicGrid};
 
 /// A fitted spline and its proved whole-face position error bound.
 /// This certificate makes no claim about offset regularity or solid topology.
@@ -534,26 +534,15 @@ fn affine_offset(
         ));
     }
 
-    let domain = source.domain();
-    let mut knots = [Vec::new(), Vec::new()];
-    let mut widths = [Rational::zero(), Rational::zero()];
-    for (axis, [lo, hi]) in domain.into_iter().enumerate() {
-        widths[axis] = dec.exact_sub(hi, lo)?;
-        for knot in [lo, lo, lo, lo, hi, hi, hi, hi] {
-            knots[axis].push(dec.exact_clone(knot)?);
-        }
-    }
     let mut origin = step;
     for (coordinate, original) in origin.iter_mut().zip(&source.controls()[0]) {
         *coordinate = dec.exact_add(coordinate, original)?;
     }
-    let net = RationalSplineSurface::bicubic_grid_on_knots(
-        knots,
-        |u, v, dec| {
-            let u = dec.exact_sub(u, domain[0][0])?;
-            let v = dec.exact_sub(v, domain[1][0])?;
-            let u = dec.exact_div(&u, &widths[0])?;
-            let v = dec.exact_div(&v, &widths[1])?;
+    let mut controls = reserve(16, dec)?;
+    for u in 0..4 {
+        let u = Rational::from_ratio(u, 3).unwrap();
+        for v in 0..4 {
+            let v = Rational::from_ratio(v, 3).unwrap();
             let mut point = [(); 3].map(|_| Rational::zero());
             for (i, coordinate) in point.iter_mut().enumerate() {
                 let along_u = dec.exact_mul(&directions[0][i], &u)?;
@@ -561,10 +550,10 @@ fn affine_offset(
                 let position = dec.exact_add(&origin[i], &along_u)?;
                 *coordinate = dec.exact_add(&position, &along_v)?;
             }
-            Ok(point)
-        },
-        dec,
-    )?;
+            controls.push(point);
+        }
+    }
+    let net = RationalSplineSurface::bicubic_bezier(source.domain(), controls, dec)?;
     Ok(CertifiedSplineOffset {
         net,
         error_upper_mm,
@@ -658,44 +647,57 @@ impl SplineSurfaceBody {
                 if product(nu, nv)? > 2048 {
                     break;
                 }
-                let net = RationalSplineSurface::bicubic_grid_on_knots(
+                let grid = BicubicGrid::prepare(
                     [
                         offset_knots_with(&intervals[0], dec, |dec, knot| dec.exact_clone(knot))?,
                         offset_knots_with(&intervals[1], dec, |dec, knot| dec.exact_clone(knot))?,
                     ],
-                    |u, v, dec| {
-                        let uv = [u, v];
-                        let span = certified_span_at(carrier, uv, dec)?;
-                        if let Some(step) = &displacement {
-                            // Rounding the position before interpolation introduces spurious
-                            // high-degree terms along directions already represented exactly.
-                            let point = carrier.rational_point_on_span(span, uv, dec)?;
-                            Ok([
-                                dec.exact_add(&point[0], &step[0])?,
-                                dec.exact_add(&point[1], &step[1])?,
-                                dec.exact_add(&point[2], &step[2])?,
-                            ])
-                        } else {
-                            let (mut point, first) =
-                                carrier.rational_first_on_span(span, uv, dec)?;
-                            let normal = certified_normal(first.each_ref(), dec)?;
-                            let (step, approximate) =
-                                certified_displacement(normal, &distance_mm, tolerance, dec)?;
-                            for (coordinate, displacement) in point.iter_mut().zip(&step) {
-                                let sample = dec.exact_add(coordinate, displacement)?;
-                                *coordinate = if approximate {
-                                    let precision = sampling_precision(&sample, tolerance, dec);
-                                    let rounded = dec.exact_ball(&sample, precision)?;
-                                    dec.exact_ball_mid(&rounded)?
-                                } else {
-                                    sample
-                                };
-                            }
-                            Ok(point)
-                        }
-                    },
                     dec,
                 )?;
+                let sample = |u: &Rational,
+                              v: &Rational,
+                              dec: &mut Decider|
+                 -> Result<RationalPoint, Refusal> {
+                    let uv = [u, v];
+                    let span = certified_span_at(carrier, uv, dec)?;
+                    if let Some(step) = &displacement {
+                        // Rounding the position before interpolation introduces spurious
+                        // high-degree terms along directions already represented exactly.
+                        let point = carrier.rational_point_on_span(span, uv, dec)?;
+                        Ok([
+                            dec.exact_add(&point[0], &step[0])?,
+                            dec.exact_add(&point[1], &step[1])?,
+                            dec.exact_add(&point[2], &step[2])?,
+                        ])
+                    } else {
+                        let (mut point, first) = carrier.rational_first_on_span(span, uv, dec)?;
+                        let normal = certified_normal(first.each_ref(), dec)?;
+                        let (step, approximate) =
+                            certified_displacement(normal, &distance_mm, tolerance, dec)?;
+                        for (coordinate, displacement) in point.iter_mut().zip(&step) {
+                            let sample = dec.exact_add(coordinate, displacement)?;
+                            *coordinate = if approximate {
+                                let precision = sampling_precision(&sample, tolerance, dec);
+                                let rounded = dec.exact_ball(&sample, precision)?;
+                                dec.exact_ball_mid(&rounded)?
+                            } else {
+                                sample
+                            };
+                        }
+                        Ok(point)
+                    }
+                };
+                let [u_nodes, v_nodes] = grid.nodes();
+                let mut samples = Vec::new();
+                samples
+                    .try_reserve_exact(product(u_nodes.len(), v_nodes.len())?)
+                    .map_err(|err| failure(err.to_string()))?;
+                for u in u_nodes {
+                    for v in v_nodes {
+                        samples.push(sample(u, v, dec)?);
+                    }
+                }
+                let net = grid.interpolate(samples, dec)?;
                 let fit = net.to_offset_fit(dec)?;
                 dec.reserve_exact_steps((nu as u64).saturating_add(nv as u64))?;
                 let mut splits = [vec![false; nu], vec![false; nv]];

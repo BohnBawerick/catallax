@@ -29,7 +29,7 @@ fn capacity<T>(length: usize, dec: &mut Decider) -> Result<Vec<T>, Refusal> {
     try_capacity(length)
 }
 
-fn try_capacity<T>(length: usize) -> Result<Vec<T>, Refusal> {
+pub(super) fn try_capacity<T>(length: usize) -> Result<Vec<T>, Refusal> {
     let mut values = Vec::new();
     values
         .try_reserve_exact(length)
@@ -280,19 +280,10 @@ fn basis(
     knots: &[Rational],
     count: usize,
     t: &Rational,
-    certified: bool,
     dec: &mut Decider,
 ) -> Result<Vec<Rational>, Refusal> {
-    let at_end = if certified {
-        dec.reserve_exact_steps(1)?;
-        dec.exact_eq(t, &knots[count])?
-    } else {
-        t == &knots[count]
-    };
-    let span = if at_end {
+    let span = if t == &knots[count] {
         count - 1
-    } else if certified {
-        dec.exact_knot_upper_bound(knots, t)? - 1
     } else {
         knots.partition_point(|k| k <= t) - 1
     };
@@ -301,29 +292,17 @@ fn basis(
     for j in 1..=degree {
         let mut saved = Rational::zero();
         for r in 0..j {
-            if certified {
-                let right = dec.exact_sub(&knots[span + r + 1], t)?;
-                let left = dec.exact_sub(t, &knots[span + r + 1 - j])?;
-                let width = dec.exact_add(&right, &left)?;
-                let temp = dec.exact_div(&values[r], &width)?;
-                let right = dec.exact_mul(&right, &temp)?;
-                values[r] = dec.exact_add(&saved, &right)?;
-                saved = dec.exact_mul(&left, &temp)?;
-            } else {
-                dec.charge_work(7)?;
-                let right = &knots[span + r + 1] - t;
-                let left = t - &knots[span + r + 1 - j];
-                let temp = &values[r] / &(&right + &left);
-                values[r] = &saved + &(&right * &temp);
-                saved = &left * &temp;
-            }
+            dec.charge_work(7)?;
+            let right = &knots[span + r + 1] - t;
+            let left = t - &knots[span + r + 1 - j];
+            let temp = &values[r] / &(&right + &left);
+            values[r] = &saved + &(&right * &temp);
+            saved = &left * &temp;
         }
         values[j] = saved;
     }
     let mut all = filled(count, Rational::zero(), dec)?;
-    for (slot, value) in all[span - degree..=span].iter_mut().zip(values) {
-        *slot = value;
-    }
+    all[span - degree..=span].clone_from_slice(&values);
     Ok(all)
 }
 
@@ -415,7 +394,7 @@ fn cardinals_on_knots(
     }
     let mut matrix = capacity(n, dec)?;
     for (i, t) in nodes.iter().enumerate() {
-        let mut row = basis(degree, &knots, n, t, false, dec)?;
+        let mut row = basis(degree, &knots, n, t, dec)?;
         row.try_reserve_exact(n)
             .map_err(|e| Refusal::new("shapes.spline-construction-memory", e.to_string()))?;
         row.extend((0..n).map(|j| Rational::from_i64(i64::from(i == j))));
@@ -465,59 +444,6 @@ fn cardinals_on_knots(
         )?);
     }
     Ok(result)
-}
-
-fn solve_interpolation(matrix: &mut [Vec<Rational>], dec: &mut Decider) -> Result<(), Refusal> {
-    let n = matrix.len();
-    let width = matrix[0].len();
-    let mut nonzero = capacity(width, dec)?;
-    let one = Rational::one();
-    for pivot in 0..n {
-        dec.charge_work((n as u64).saturating_add((width - pivot) as u64))?;
-        let source = (pivot..n)
-            .find(|i| !matrix[*i][pivot].is_zero())
-            .ok_or_else(|| invalid("singular interpolation parameters"))?;
-        matrix.swap(pivot, source);
-        let divisor = dec.exact_clone(&matrix[pivot][pivot])?;
-        nonzero.clear();
-        for j in pivot..width {
-            let value = &mut matrix[pivot][j];
-            if !value.is_zero() {
-                if divisor != one {
-                    *value = dec.exact_div(value, &divisor)?;
-                }
-                nonzero.push(j);
-            }
-        }
-        for i in pivot + 1..n {
-            if matrix[i][pivot].is_zero() {
-                continue;
-            }
-            let factor = dec.exact_clone(&matrix[i][pivot])?;
-            for &j in &nonzero {
-                let product = dec.exact_mul(&factor, &matrix[pivot][j])?;
-                matrix[i][j] = dec.exact_sub(&matrix[i][j], &product)?;
-            }
-        }
-    }
-    for pivot in (1..n).rev() {
-        dec.charge_work(pivot as u64)?;
-        for i in 0..pivot {
-            if matrix[i][pivot].is_zero() {
-                continue;
-            }
-            dec.reserve_exact_steps((width - n) as u64)?;
-            let factor = dec.exact_clone(&matrix[i][pivot])?;
-            for j in n..width {
-                if matrix[pivot][j].is_zero() {
-                    continue;
-                }
-                let product = dec.exact_mul(&factor, &matrix[pivot][j])?;
-                matrix[i][j] = dec.exact_sub(&matrix[i][j], &product)?;
-            }
-        }
-    }
-    Ok(())
 }
 
 fn scalar_piece(
@@ -691,106 +617,6 @@ impl RationalSplineSurface {
             filled(points.len(), Rational::one(), dec)?,
             dec,
         )
-    }
-
-    fn reserve_bicubic_grid(count: [usize; 2], dec: &mut Decider) -> Result<usize, Refusal> {
-        let points = size(&count)?;
-        let axis_work = |n: usize, across: usize| -> Option<usize> {
-            let width = n.checked_add(across.checked_mul(3)?)?;
-            let entries = n.checked_mul(width)?;
-            let node_and_row_slots = n.checked_mul(2)?;
-            let basis_work = n.checked_mul(4 + 1)?;
-            let setup = node_and_row_slots
-                .checked_add(basis_work)?
-                .checked_add(width)?;
-            let solver_visits = n.checked_mul(n.checked_add(width)?)?;
-            setup.checked_add(entries)?.checked_add(solver_visits)
-        };
-        let [u, v] = count;
-        let total = || {
-            points
-                .checked_mul(2)?
-                .checked_add(axis_work(u, v)?)?
-                .checked_add(axis_work(v, u)?)
-        };
-        let work = total().ok_or_else(|| invalid("interpolation grid work overflows"))?;
-        if work as u64 > dec.policy().max_work {
-            return Err(Refusal::new(
-                "numbers.budget-exhausted",
-                "bicubic interpolation grid exceeds the decision work cap",
-            ));
-        }
-        dec.check_remaining_work(work as u64)?;
-        dec.reserve_exact_steps(points as u64)?;
-        Ok(points)
-    }
-
-    /// Interpolates at the Greville nodes of a clamped bicubic basis with simple interior knots.
-    pub fn bicubic_grid_on_knots(
-        knots: [Vec<Rational>; 2],
-        mut sample: impl FnMut(&Rational, &Rational, &mut Decider) -> Result<RationalPoint, Refusal>,
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        let count = knots.each_ref().map(|k| k.len().saturating_sub(4));
-        for (k, n) in knots.iter().zip(count) {
-            validate_bicubic_axis(k, n, dec)?;
-        }
-        let point_count = Self::reserve_bicubic_grid(count, dec)?;
-        let mut parameters = [Vec::new(), Vec::new()];
-        let three = Rational::from_i64(3);
-        for (axis_index, k) in knots.iter().enumerate() {
-            let n = count[axis_index];
-            let mut nodes = capacity(n, dec)?;
-            for window in k.windows(3).skip(1).take(n) {
-                let sum = dec.exact_add(&window[0], &window[1])?;
-                let sum = dec.exact_add(&sum, &window[2])?;
-                nodes.push(dec.exact_div(&sum, &three)?);
-            }
-            parameters[axis_index] = nodes;
-        }
-        let mut controls = try_capacity(point_count)?;
-        for u in &parameters[0] {
-            for v in &parameters[1] {
-                controls.push(sample(u, v, dec)?);
-            }
-        }
-        let strides = [count[1], 1];
-        for axis in 0..2 {
-            let across = 1 - axis;
-            let n = count[axis];
-            let nodes = &parameters[axis];
-            let rhs = size(&[3, count[across]])?;
-            let mut matrix = capacity(n, dec)?;
-            for (i, node) in nodes.iter().enumerate() {
-                let mut row = basis(3, &knots[axis], n, node, true, dec)?;
-                dec.charge_work(rhs as u64)?;
-                row.try_reserve_exact(rhs).map_err(|e| {
-                    Refusal::new("shapes.spline-construction-memory", e.to_string())
-                })?;
-                for j in 0..count[across] {
-                    dec.reserve_rational_copies(
-                        &controls[i * strides[axis] + j * strides[across]],
-                    )?;
-                    row.extend_from_slice(&controls[i * strides[axis] + j * strides[across]]);
-                }
-                matrix.push(row);
-            }
-            solve_interpolation(&mut matrix, dec)?;
-            for (i, row) in matrix.into_iter().enumerate() {
-                let mut values = row.into_iter().skip(n);
-                for j in 0..count[across] {
-                    controls[i * strides[axis] + j * strides[across]] =
-                        [(); 3].map(|_| values.next().unwrap());
-                }
-            }
-        }
-        Ok(Self {
-            degrees: [3, 3],
-            knots,
-            count,
-            controls,
-            weights: filled(point_count, Rational::one(), dec)?,
-        })
     }
 
     /// Exact Euclidean-linear ruling between clamped profiles with the same domain.
@@ -1092,14 +918,7 @@ fn ruled_value(
     at: &Rational,
     dec: &mut Decider,
 ) -> Result<Homogeneous, Refusal> {
-    let coefficients = basis(
-        curve.degree,
-        &curve.knots,
-        curve.controls.len(),
-        at,
-        false,
-        dec,
-    )?;
+    let coefficients = basis(curve.degree, &curve.knots, curve.controls.len(), at, dec)?;
     let mut value = std::array::from_fn(|_| Rational::zero());
     for ((point, weight), coefficient) in
         curve.controls.iter().zip(&curve.weights).zip(coefficients)
@@ -1139,34 +958,5 @@ mod work_tests {
             "numbers.operation-budget"
         );
         assert!(work.exhausted);
-    }
-}
-
-#[cfg(test)]
-mod interpolation_tests {
-    use super::*;
-    use catallax_numbers::with_operation_budget;
-
-    #[test]
-    fn back_substitution_reserves_a_zero_right_hand_side() {
-        let zero = Rational::zero();
-        let one = Rational::one();
-        let mut matrix = [vec![zero.clone(); 130], vec![zero; 130]];
-        matrix[0][0] = one.clone();
-        matrix[0][1] = one.clone();
-        matrix[1][1] = one;
-        matrix[0][2] = Rational::from_i64(42);
-        let (refused, _) = with_operation_budget(410, || {
-            solve_interpolation(&mut matrix.clone(), &mut Decider::default())
-        });
-        assert_eq!(refused.unwrap_err().code, "numbers.operation-budget");
-
-        let (result, _) = with_operation_budget(700, || {
-            solve_interpolation(&mut matrix, &mut Decider::default())
-        });
-        result.unwrap();
-        assert_eq!(matrix[0][2], Rational::from_i64(42));
-        assert!(matrix[0][3..].iter().all(Rational::is_zero));
-        assert!(matrix[1][2..].iter().all(Rational::is_zero));
     }
 }

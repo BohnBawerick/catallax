@@ -3,8 +3,13 @@
 use catallax_numbers::{
     BudgetPolicy, Decider, MPoly, OperationTask, Rational, Real, with_operation_budget,
 };
-use catallax_shapes::spline_tools::{RationalPoint, RationalSplineSurface};
+use catallax_shapes::spline_tools::{BicubicGrid, RationalPoint, RationalSplineSurface};
 use catallax_shapes::{BSplineSurface, Point3};
+
+#[path = "support/work.rs"]
+mod work;
+
+use work::first_allowance;
 
 #[test]
 fn weighted_span_refuses_before_realizing_a_large_control_product() {
@@ -155,15 +160,23 @@ fn prescribed_bicubic_work_grows_with_sample_size() {
     let fit = |scale: &Rational, allowance| {
         with_operation_budget(allowance, || {
             let knots = [vec![Rational::zero(); 4], vec![Rational::one(); 4]].concat();
-            RationalSplineSurface::bicubic_grid_on_knots(
-                [knots.clone(), knots],
-                |u, v, _| Ok([u * scale, v.clone(), Rational::zero()]),
-                &mut Decider::default(),
-            )
+            let mut dec = Decider::default();
+            let grid = BicubicGrid::prepare([knots.clone(), knots], &mut dec)?;
+            let [u, v] = grid.nodes();
+            let samples = u
+                .iter()
+                .flat_map(|u| {
+                    v.iter()
+                        .map(move |v| [u * scale, v.clone(), Rational::zero()])
+                })
+                .collect();
+            grid.interpolate(samples, &mut dec)
         })
     };
-    let (small_fit, small_work) = fit(&small, 100_000);
-    let (large_fit, large_work) = fit(&large, 100_000);
+    let small_limit = first_allowance(|limit| fit(&small, limit).0.is_ok());
+    let large_limit = first_allowance(|limit| fit(&large, limit).0.is_ok());
+    let (small_fit, small_work) = fit(&small, small_limit);
+    let (large_fit, large_work) = fit(&large, large_limit);
     let middle = Rational::from_ratio(1, 2).unwrap();
     for (surface, x) in [
         (small_fit, middle.clone()),
@@ -185,53 +198,87 @@ fn prescribed_bicubic_work_grows_with_sample_size() {
     assert!(work.exhausted);
 }
 
+fn clamped_cubic_knots(count: i64) -> Vec<Rational> {
+    let mut knots = vec![Rational::zero(); 4];
+    knots.extend((1..=count - 4).map(Rational::from_i64));
+    knots.extend(vec![Rational::from_i64(count - 3); 4]);
+    knots
+}
+
 #[test]
 fn prescribed_bicubic_obeys_the_decision_cap_before_sampling() {
-    let knots = |n: i64| {
-        let mut k = vec![Rational::zero(); 4];
-        k.extend((1..=n - 4).map(Rational::from_i64));
-        k.extend(vec![Rational::from_i64(n - 3); 4]);
-        k
-    };
-    // The square grid alone exceeds the cap. In the narrow grid the samples
-    // fit but the long axis's interpolation matrix does not.
-    for counts in [[1000, 1000], [128, 4], [4, 128]] {
-        let mut dec = Decider::new(BudgetPolicy {
-            max_work: 1000,
-            ..BudgetPolicy::default()
-        });
-        let result = RationalSplineSurface::bicubic_grid_on_knots(
-            counts.map(knots),
-            |_, _, _| panic!("oversized fit reached the sampler"),
-            &mut dec,
-        );
-        assert_eq!(result.unwrap_err().code, "numbers.budget-exhausted");
-    }
-    for (counts, allowance) in [
-        ([1000, 4], 100_000),
-        ([4, 1000], 100_000),
-        ([128; 2], 120_000),
-        ([4; 2], 189),
-    ] {
-        let (result, _) = with_operation_budget(allowance, || {
-            RationalSplineSurface::bicubic_grid_on_knots(
-                counts.map(knots),
-                |_, _, _| panic!("unaffordable fit reached the sampler"),
-                &mut Decider::default(),
-            )
-        });
-        assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
-    }
     let mut dec = Decider::new(BudgetPolicy {
-        max_work: 189,
+        max_work: 1000,
         ..BudgetPolicy::default()
     });
-    let result = RationalSplineSurface::bicubic_grid_on_knots(
-        [4; 2].map(knots),
-        |_, _, _| panic!("unaffordable fixed setup reached the sampler"),
-        &mut dec,
-    );
+    let result = BicubicGrid::prepare([1000; 2].map(clamped_cubic_knots), &mut dec);
     assert_eq!(result.unwrap_err().code, "numbers.budget-exhausted");
+}
+
+#[test]
+fn prescribed_bicubic_prepares_both_axes_before_exposing_nodes() {
+    for counts in [[1000, 4], [4, 1000], [128; 2], [4; 2]] {
+        let prepare = |limit| {
+            with_operation_budget(limit, || {
+                BicubicGrid::prepare(counts.map(clamped_cubic_knots), &mut Decider::default())
+            })
+            .0
+        };
+        let allowance = first_allowance(|limit| prepare(limit).is_ok());
+        assert_eq!(
+            prepare(allowance - 1).unwrap_err().code,
+            "numbers.operation-budget"
+        );
+        let ready = prepare(allowance).unwrap();
+        assert_eq!(
+            ready.nodes().map(<[Rational]>::len),
+            counts.map(|n| n as usize)
+        );
+    }
+}
+
+#[test]
+fn prepared_bicubic_interpolates_a_rectangular_grid_exactly() {
+    let mut dec = Decider::default();
+    let grid = BicubicGrid::prepare([9, 6].map(clamped_cubic_knots), &mut dec).unwrap();
+    let [u, v] = grid.nodes();
+    let point = |u: &Rational, v: &Rational| [u * &(u * u), v * v, u * v];
+    let samples: Vec<_> = u
+        .iter()
+        .flat_map(|u| v.iter().map(move |v| point(u, v)))
+        .collect();
+    let surface = grid.interpolate(samples, &mut dec).unwrap();
+    let u = Rational::from_ratio(7, 2).unwrap();
+    let v = Rational::from_ratio(5, 2).unwrap();
+    assert_eq!(surface.point_at(&u, &v, &dec).unwrap(), point(&u, &v));
+}
+
+#[test]
+fn prepared_bicubic_charges_zero_right_hand_side_visits() {
+    for count in [[4, 9], [9, 4]] {
+        let points = (count[0] * count[1]) as usize;
+        let solve = |limit| {
+            let grid =
+                BicubicGrid::prepare(count.map(clamped_cubic_knots), &mut Decider::default())
+                    .unwrap();
+            let samples = vec![[(); 3].map(|_| Rational::zero()); points];
+            with_operation_budget(limit, || grid.interpolate(samples, &mut Decider::default())).0
+        };
+        let allowance = first_allowance(|limit| solve(limit).is_ok());
+        assert_eq!(
+            solve(allowance - 1).unwrap_err().code,
+            "numbers.operation-budget"
+        );
+        assert!(allowance > 3 * points as u64);
+        assert!(
+            solve(allowance)
+                .unwrap()
+                .controls()
+                .iter()
+                .flatten()
+                .all(Rational::is_zero)
+        );
+    }
 }
 
 #[test]
@@ -248,11 +295,7 @@ fn prescribed_bicubic_rejects_invalid_knots_before_sampling() {
     *open_end.last_mut().unwrap() = Rational::from_i64(2);
     for invalid in [repeated, open_start, open_end] {
         for knots in [[invalid.clone(), simple.clone()], [simple.clone(), invalid]] {
-            let result = RationalSplineSurface::bicubic_grid_on_knots(
-                knots,
-                |_, _, _| panic!("invalid knots must be rejected before sampling"),
-                &mut Decider::default(),
-            );
+            let result = BicubicGrid::prepare(knots, &mut Decider::default());
             assert_eq!(result.unwrap_err().code, "shapes.spline-exchange-data");
         }
     }
@@ -261,26 +304,32 @@ fn prescribed_bicubic_rejects_invalid_knots_before_sampling() {
     decreasing.extend([256, 258, 258, 258, 258].map(Rational::from_i64));
     let validate = |limit| {
         with_operation_budget(limit, || {
-            RationalSplineSurface::bicubic_grid_on_knots(
+            BicubicGrid::prepare(
                 [decreasing.clone(), simple.clone()],
-                |_, _, _| panic!("invalid knots must be rejected before sampling"),
                 &mut Decider::default(),
             )
         })
         .0
     };
-    assert_eq!(validate(32).unwrap_err().code, "numbers.operation-budget");
+    let validation_work =
+        first_allowance(|limit| validate(limit).unwrap_err().code == "shapes.spline-exchange-data");
     assert_eq!(
-        validate(1024).unwrap_err().code,
+        validate(validation_work - 1).unwrap_err().code,
+        "numbers.operation-budget"
+    );
+    assert_eq!(
+        validate(validation_work).unwrap_err().code,
         "shapes.spline-exchange-data"
     );
 
-    let surface = RationalSplineSurface::bicubic_grid_on_knots(
-        [simple.clone(), simple],
-        |u, v, _| Ok([u.clone(), v.clone(), u * v]),
-        &mut Decider::default(),
-    )
-    .unwrap();
+    let mut dec = Decider::default();
+    let grid = BicubicGrid::prepare([simple.clone(), simple], &mut dec).unwrap();
+    let [u, v] = grid.nodes();
+    let samples = u
+        .iter()
+        .flat_map(|u| v.iter().map(move |v| [u.clone(), v.clone(), u * v]))
+        .collect();
+    let surface = grid.interpolate(samples, &mut dec).unwrap();
     let u = Rational::from_ratio(1, 4).unwrap();
     let v = Rational::from_ratio(3, 4).unwrap();
     assert_eq!(

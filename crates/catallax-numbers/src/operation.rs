@@ -215,16 +215,6 @@ pub fn operation_budget_active() -> bool {
     ACTIVE.with(|slot| slot.borrow().is_some())
 }
 
-pub(crate) fn work_available(units: u64) -> bool {
-    ACTIVE.with(|slot| {
-        slot.borrow().as_ref().is_none_or(|state| {
-            !state.exhausted
-                && !state.aborted.load(AtomicOrdering::Acquire)
-                && units <= state.limit.saturating_sub(state.used)
-        })
-    })
-}
-
 /// Reuse numeric enclosure proofs for the rest of this operation.
 /// Each operation starts with reuse disabled, including reserved allowances.
 pub fn reuse_operation_enclosures() {

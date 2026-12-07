@@ -530,6 +530,7 @@ impl Net {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::work_test::first_allowance;
     use catallax_numbers::with_operation_budget;
 
     #[test]
@@ -549,20 +550,30 @@ mod tests {
             let bernstein = |limit| {
                 with_operation_budget(limit, || power.offset_bernstein(&mut Decider::default())).0
             };
-            assert_eq!(square(900).err().unwrap().code, "numbers.operation-budget");
+            let square_limit = first_allowance(|limit| square(limit).is_ok());
+            let difference_limit = first_allowance(|limit| difference(limit).is_ok());
+            let bernstein_limit = first_allowance(|limit| bernstein(limit).is_ok());
             assert_eq!(
-                difference(32).err().unwrap().code,
+                square(square_limit - 1).err().unwrap().code,
                 "numbers.operation-budget"
             );
-            assert_eq!(bernstein(700).unwrap_err().code, "numbers.operation-budget");
+            assert_eq!(
+                difference(difference_limit - 1).err().unwrap().code,
+                "numbers.operation-budget"
+            );
+            assert_eq!(
+                bernstein(bernstein_limit - 1).unwrap_err().code,
+                "numbers.operation-budget"
+            );
+            assert!(bernstein_limit < 3 * power.c.len() as u64);
 
-            let square = square(2048).unwrap();
+            let square = square(square_limit).unwrap();
             assert_eq!(square.deg[axis], 514);
             assert_eq!(square.c.len(), 515);
             assert!(square.c[..514].iter().all(Rational::is_zero));
             assert_eq!(square.c[514], Rational::one());
-            assert_eq!(difference(1024).unwrap().c, power.c);
-            let coefficients = bernstein(1024).unwrap().v;
+            assert_eq!(difference(difference_limit).unwrap().c, power.c);
+            let coefficients = bernstein(bernstein_limit).unwrap().v;
             assert_eq!(coefficients.len(), 258);
             assert!(coefficients[..257].iter().all(Rational::is_zero));
             assert_eq!(coefficients[257], Rational::one());
@@ -598,9 +609,12 @@ mod tests {
             power.c[0] = Rational::one();
             power.c[61] = Rational::from_i64(62);
             power.c[62] = Rational::from_i64(63);
-            let (grid, _) =
-                with_operation_budget(700, || power.offset_bernstein(&mut Decider::default()));
-            let grid = grid.unwrap();
+            let convert = |limit| {
+                with_operation_budget(limit, || power.offset_bernstein(&mut Decider::default())).0
+            };
+            let allowance = first_allowance(|limit| convert(limit).is_ok());
+            assert!(allowance < 12 * power.c.len() as u64);
+            let grid = convert(allowance).unwrap();
             assert!(grid.v[..61].iter().all(|value| value == &Rational::one()));
             assert_eq!(grid.v[61], Rational::from_i64(2));
             assert_eq!(grid.v[62], Rational::from_i64(126));

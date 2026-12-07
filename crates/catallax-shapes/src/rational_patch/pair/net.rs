@@ -342,6 +342,9 @@ impl Dense {
                     }
                     active = rest;
                 }
+                if active.is_empty() {
+                    break;
+                }
                 let numerator = if i == degree {
                     Vec::new()
                 } else {

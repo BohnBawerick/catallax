@@ -10,8 +10,11 @@
 use crate::{BSplineCurve, BSplineSurface, OffsetFit, Point3};
 use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
 
+mod bicubic;
 mod build;
 mod edit;
+
+pub use bicubic::BicubicGrid;
 
 /// Euclidean millimetre coordinates. Weights are always stored separately.
 pub type RationalPoint = [Rational; 3];

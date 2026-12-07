@@ -422,9 +422,20 @@ fn offset_proof_follows_a_narrow_normal_hull() {
         &q("1/9") + &eps,
     ];
     let linear = ["0", "1"].map(q);
+    let quintic = [
+        "0",
+        "156331/40500000",
+        "-124919/20250000",
+        "6253/500000",
+        "25081/10125000",
+        "51331/8100000",
+    ]
+    .map(q);
     for (profiles, span, distance) in [
         ([&cubic[..], &linear[..]], [3, 1], q("1")),
         ([&linear[..], &cubic[..]], [1, 3], q("-1")),
+        ([&quintic[..], &linear[..]], [5, 1], q("1")),
+        ([&linear[..], &quintic[..]], [1, 5], q("-1")),
     ] {
         let source = polynomial_plane(profiles, &dec);
         let controls = source
@@ -451,5 +462,61 @@ fn offset_proof_follows_a_narrow_normal_hull() {
                 .unwrap(),
             Some(q("0"))
         );
+    }
+}
+
+#[test]
+fn certified_offset_preserves_the_coupled_planar_direction() {
+    let mut dec = Decider::default();
+    let quartic = ["0", "1/4", "1/2", "3/4", "2"].map(q);
+    let linear = ["0", "1"].map(q);
+    let tolerance = q("1/10000000000");
+    for (profiles, quartic_axis, distance) in [
+        ([&linear[..], &quartic[..]], 1, q("1")),
+        ([&quartic[..], &linear[..]], 0, q("-1")),
+    ] {
+        let plane = polynomial_plane(profiles, &dec);
+        let count = plane.control_count();
+        let controls = plane
+            .controls()
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let index = [i / count[1], i % count[1]][quartic_axis];
+                let shear = &q("1") + &Rational::from_ratio(index as i64, 32).unwrap();
+                [
+                    &p[1 - quartic_axis] * &shear,
+                    p[quartic_axis].clone(),
+                    q("0"),
+                ]
+            })
+            .collect();
+        let source = RationalSplineSurface::new(
+            plane.degrees(),
+            plane.knots().map(<[Rational]>::to_vec),
+            count,
+            controls,
+            plane.weights().to_vec(),
+            &dec,
+        )
+        .unwrap();
+        let sheet = SplineSurfaceBody::new(
+            "coupled-planar-offset",
+            source,
+            NumericalOptions {
+                tolerance_mm: tolerance.clone(),
+                vertex_tolerance_mm: None,
+            },
+            &mut dec,
+        )
+        .unwrap();
+        let offset = sheet.certified_offset(distance, &mut dec).unwrap();
+        assert!(offset.error_upper_mm() <= &tolerance);
+        let spans = offset
+            .net()
+            .knots()
+            .map(|axis| axis.windows(2).filter(|k| k[0] < k[1]).count());
+        assert_eq!(spans[1 - quartic_axis], 1);
+        assert!(spans[quartic_axis] >= 65);
     }
 }

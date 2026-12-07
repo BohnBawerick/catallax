@@ -36,21 +36,28 @@ fn magnitude([lo, hi]: [Rational; 2], dec: &mut Decider) -> Result<Rational, Ref
     Ok(if less(&lo, &hi, dec)? { hi } else { lo })
 }
 
+struct CellProof {
+    error: Option<Rational>,
+    varies: [bool; 2],
+}
+
 fn prove_cell(
     bounds: [[&Rational; 2]; 2],
-    result: Option<Rational>,
+    result: CellProof,
     depth: usize,
     splits_left: &mut usize,
     tolerance: &Rational,
-    bound: &mut impl FnMut([[&Rational; 2]; 2], &mut Decider) -> Result<Option<Rational>, Refusal>,
+    bound: &mut impl FnMut([[&Rational; 2]; 2], &mut Decider) -> Result<CellProof, Refusal>,
     dec: &mut Decider,
 ) -> Result<Option<Rational>, Refusal> {
     if *splits_left == 0
+        || result.varies == [false; 2]
         || result
+            .error
             .as_ref()
             .is_some_and(|error| error <= tolerance || depth >= 3)
     {
-        return Ok(result);
+        return Ok(result.error);
     }
     *splits_left -= 1;
     let half = Rational::from_ratio(1, 2).unwrap();
@@ -65,21 +72,33 @@ fn prove_cell(
         high[axis][0] = &mid[axis];
         Ok::<_, Refusal>([(low, bound(low, dec)?), (high, bound(high, dec)?)])
     };
-    let preferred_axis = depth % 2;
+    let preferred_axis = match result.varies {
+        [true, false] => 0,
+        [false, true] => 1,
+        _ => depth % 2,
+    };
     let preferred = split(preferred_axis)?;
-    let alternate = split(1 - preferred_axis)?;
-    let score = |children: &[(_, Option<Rational>); 2]| {
-        let resolved = children.iter().filter(|(_, error)| error.is_some()).count();
+    let score = |children: &[(_, CellProof); 2]| {
+        let resolved = children
+            .iter()
+            .filter(|(_, proof)| proof.error.is_some())
+            .count();
         let within = children
             .iter()
-            .filter(|(_, error)| error.as_ref().is_some_and(|error| error <= tolerance))
+            .filter(|(_, proof)| proof.error.as_ref().is_some_and(|error| error <= tolerance))
             .count();
         (within, resolved)
     };
-    let children = if score(&alternate) > score(&preferred) {
-        alternate
-    } else {
+    let preferred_score = score(&preferred);
+    let children = if preferred_score.0 == 2 || !result.varies[1 - preferred_axis] {
         preferred
+    } else {
+        let alternate = split(1 - preferred_axis)?;
+        if score(&alternate) > preferred_score {
+            alternate
+        } else {
+            preferred
+        }
     };
     let mut maximum = Rational::zero();
     for (child_bounds, child_bound) in children {
@@ -93,10 +112,10 @@ fn prove_cell(
             dec,
         )?
         else {
-            return Ok(result);
+            return Ok(result.error);
         };
-        if result.is_some() && &child > tolerance {
-            return Ok(result);
+        if result.error.is_some() && &child > tolerance {
+            return Ok(result.error);
         }
         maximum = maximum.max(child);
     }
@@ -108,13 +127,16 @@ fn cell_bound(
     g: &[Dense; 4],
     distance: &Rational,
     dec: &mut Decider,
-) -> Result<Option<Rational>, Refusal> {
+) -> Result<CellProof, Refusal> {
     // D = G - S = A / W. The positive parameter rescaling on this
     // rectangle leaves the direction of the oriented normal unchanged.
     let mut w = s[3].mul(&g[3], dec)?;
     let [w_min, _] = range(&w, dec)?;
     if w_min.sign() != Sign::Positive {
-        return Ok(None);
+        return Ok(CellProof {
+            error: None,
+            varies: w.deg.map(|degree| degree != 0),
+        });
     }
     let a = three(|i| difference(&g[i], &s[3], &s[i], &g[3], dec))?;
     let mut tangent = |axis| {
@@ -128,7 +150,16 @@ fn cell_bound(
     if (distance.sign() == Sign::Positive && side_lo.sign() != Sign::Positive)
         || (distance.sign() == Sign::Negative && side_hi.sign() != Sign::Negative)
     {
-        return Ok(None);
+        return Ok(CellProof {
+            error: None,
+            varies: std::array::from_fn(|axis| {
+                a.iter().zip(&n).any(|(a, n)| {
+                    !a.c.iter().all(Rational::is_zero)
+                        && !n.c.iter().all(Rational::is_zero)
+                        && (a.deg[axis] != 0 || n.deg[axis] != 0)
+                })
+            }),
+        });
     }
     // A separated component is a lower bound on |N|. With a strict dot
     // product above, at least one component's interval excludes zero.
@@ -161,7 +192,10 @@ fn cell_bound(
     // e bounds ||D|² - d²|. For the sign-checked axial length h >= 0,
     // |h - |d|| = |h² - d²| / (h + |d|) <= (e + t²) / |d|.
     let axial = quotient(&add(&e, &mul(&t, &t, dec)?, dec)?, &distance.abs(), dec)?;
-    Ok(Some(add(&t, &axial, dec)?))
+    Ok(CellProof {
+        error: Some(add(&t, &axial, dec)?),
+        varies: [true; 2],
+    })
 }
 
 impl BSplineSurface {
@@ -202,5 +236,39 @@ impl BSplineSurface {
         let bounds = fit.span_domain(fit_span)?;
         let result = bound(bounds, dec)?;
         prove_cell(bounds, result, 0, &mut 21, tolerance, &mut bound, dec)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catallax_numbers::with_operation_budget;
+
+    #[test]
+    fn proof_finishes_with_only_the_allowance_for_a_cover() {
+        for axis in 0..2 {
+            let (proof, work) = with_operation_budget(3500, || {
+                let dec = &mut Decider::default();
+                let zero = Rational::zero();
+                let one = Rational::one();
+                let unit = [[&zero, &one]; 2];
+                let mut bound = |rect: [[&Rational; 2]; 2], dec: &mut Decider| {
+                    dec.charge_work(1000)?;
+                    let [lo, hi] = rect[axis];
+                    let six = Rational::from_i64(6);
+                    let half = Rational::from_ratio(1, 2).unwrap();
+                    let middle = &(&six * &((lo - &half) * (hi - &half)))
+                        + &Rational::from_ratio(3, 2).unwrap();
+                    Ok(CellProof {
+                        error: (middle.sign() == Sign::Positive).then(Rational::zero),
+                        varies: [true; 2],
+                    })
+                };
+                let root = bound(unit, dec)?;
+                prove_cell(unit, root, axis, &mut 21, &zero, &mut bound, dec)
+            });
+            assert_eq!(proof.unwrap(), Some(Rational::zero()));
+            assert!(!work.exhausted);
+        }
     }
 }

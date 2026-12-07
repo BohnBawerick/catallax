@@ -21,6 +21,108 @@ impl CertifiedSplineOffset {
     }
 }
 
+fn planar_net(source: &RationalSplineSurface, dec: &mut Decider) -> Result<bool, Refusal> {
+    let controls = source.controls();
+    let mut direction: Option<RationalPoint> = None;
+    let mut normal: Option<RationalPoint> = None;
+    for point in &controls[1..] {
+        dec.charge_work(1)?;
+        let delta: RationalPoint = std::array::from_fn(|c| &point[c] - &controls[0][c]);
+        if let Some(normal) = &normal {
+            let dot = (0..3).fold(Rational::zero(), |sum, c| &sum + &(&normal[c] * &delta[c]));
+            if !dot.is_zero() {
+                return Ok(false);
+            }
+        } else if let Some(direction) = &direction {
+            let cross: RationalPoint = std::array::from_fn(|c| {
+                let j = (c + 1) % 3;
+                let k = (c + 2) % 3;
+                &(&direction[j] * &delta[k]) - &(&direction[k] * &delta[j])
+            });
+            if cross.iter().any(|c| !c.is_zero()) {
+                normal = Some(cross);
+            }
+        } else if delta.iter().any(|c| !c.is_zero()) {
+            direction = Some(delta);
+        }
+    }
+    Ok(normal.is_some())
+}
+
+fn cubic_planar_direction(
+    source: &BSplineSurface,
+    axis: usize,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let across = 1 - axis;
+    let knots = source.knots();
+    let degrees = source.degrees();
+    let count = source.control_count();
+    for j in degrees[across]..count[across] {
+        if knots[across][j] == knots[across][j + 1] {
+            continue;
+        }
+        let mut previous: Option<([MPoly; 3], MPoly)> = None;
+        for i in degrees[axis]..count[axis] {
+            let lo = &knots[axis][i];
+            if lo == &knots[axis][i + 1] {
+                continue;
+            }
+            dec.charge_work(1)?;
+            let mut span = [j, j];
+            span[axis] = i;
+            let [Some(x), Some(y), Some(z), Some(w)] = source
+                .span_polynomials(span, dec)?
+                .each_ref()
+                .map(|p| p.as_rational())
+            else {
+                return Ok(false);
+            };
+            let coords = [x, y, z];
+            let dw = w.partial(axis);
+            for coordinate in &coords {
+                if dw.is_zero() {
+                    if coordinate
+                        .terms()
+                        .iter()
+                        .any(|(m, _)| m.exponents()[axis] > 3)
+                    {
+                        return Ok(false);
+                    }
+                } else {
+                    let mut derivative = coordinate.clone();
+                    for order in 1..=4 {
+                        derivative = &(&derivative.partial(axis) * &w)
+                            - &(&derivative * &dw.scale(&Rational::from_i64(order)));
+                        if derivative.is_zero() {
+                            break;
+                        }
+                    }
+                    if !derivative.is_zero() {
+                        return Ok(false);
+                    }
+                }
+            }
+            if let Some((left, weight)) = previous {
+                let knot = MPoly::constant(2, lo.clone());
+                for (before, after) in left.iter().zip(&coords) {
+                    let mut difference = &(before * &w) - &(after * &weight);
+                    for order in 0..3 {
+                        if !difference.substitute(axis, &knot).is_zero() {
+                            return Ok(false);
+                        }
+                        if order < 2 {
+                            difference = difference.partial(axis);
+                        }
+                    }
+                }
+            }
+            previous = Some((coords, w));
+        }
+    }
+    Ok(true)
+}
+
 fn cubic_translation(
     source: &BSplineSurface,
     axis: usize,
@@ -142,10 +244,15 @@ impl SplineSurfaceBody {
             let source = &self.source;
             let carrier = source.to_surface(dec)?;
             let mut workspace = carrier.span_workspace();
-            let refine = match [
-                cubic_translation(&carrier, 0, dec)?,
-                cubic_translation(&carrier, 1, dec)?,
-            ] {
+            let planar = planar_net(source, dec)?;
+            let mut representable = |axis| {
+                if planar {
+                    cubic_planar_direction(&carrier, axis, dec)
+                } else {
+                    cubic_translation(&carrier, axis, dec)
+                }
+            };
+            let refine = match [representable(0)?, representable(1)?] {
                 [true, false] => [false, true],
                 [false, true] => [true, false],
                 _ => [true, true],

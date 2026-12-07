@@ -673,27 +673,38 @@ impl RationalSplineSurface {
         )
     }
 
-    /// Interpolates a bicubic grid in a prescribed clamped basis by solving for its controls directly.
+    /// Samples and interpolates a bicubic grid at the Greville nodes of the prescribed clamped basis.
     pub fn bicubic_grid_on_knots(
-        parameters: [&[Rational]; 2],
         knots: [Vec<Rational>; 2],
-        points: &[RationalPoint],
+        mut sample: impl FnMut(&Rational, &Rational, &mut Decider) -> Result<RationalPoint, Refusal>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let count = parameters.map(<[Rational]>::len);
-        if count[0] < 2 || count[1] < 2 || count[0].checked_mul(count[1]) != Some(points.len()) {
-            return Err(invalid(
-                "grid must contain at least two rows and columns and match its parameter counts",
-            ));
+        let count = knots.each_ref().map(|k| k.len().saturating_sub(4));
+        let mut parameters = [Vec::new(), Vec::new()];
+        let three = Rational::from_i64(3);
+        for axis_index in 0..2 {
+            let n = count[axis_index];
+            let k = &knots[axis_index];
+            let mut nodes = capacity(n, dec)?;
+            for window in k.windows(3).skip(1).take(n) {
+                dec.charge_work(3)?;
+                nodes.push(&(&(&window[0] + &window[1]) + &window[2]) / &three);
+            }
+            validate_interpolation_knots(&nodes, 3, k, dec)?;
+            parameters[axis_index] = nodes;
         }
-        let mut controls = capacity(points.len(), dec)?;
-        controls.extend_from_slice(points);
+        let point_count = size(&count)?;
+        let mut controls = capacity(point_count, dec)?;
+        for u in &parameters[0] {
+            for v in &parameters[1] {
+                controls.push(sample(u, v, dec)?);
+            }
+        }
         let strides = [count[1], 1];
         for axis in 0..2 {
             let across = 1 - axis;
             let n = count[axis];
-            let nodes = parameters[axis];
-            validate_interpolation_knots(nodes, 3, &knots[axis], dec)?;
+            let nodes = &parameters[axis];
             let rhs = size(&[3, count[across]])?;
             let mut matrix = capacity(n, dec)?;
             for (i, node) in nodes.iter().enumerate() {
@@ -719,7 +730,7 @@ impl RationalSplineSurface {
             knots,
             count,
             controls,
-            filled(points.len(), Rational::one(), dec)?,
+            filled(point_count, Rational::one(), dec)?,
             dec,
         )
     }

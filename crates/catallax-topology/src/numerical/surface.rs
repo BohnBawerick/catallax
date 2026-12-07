@@ -521,24 +521,31 @@ fn offset_candidate(
         offset_knots(&intervals[0], dec)?,
         offset_knots(&intervals[1], dec)?,
     ];
+    let mut sample = |u: &Rational, v: &Rational, dec: &mut Decider| {
+        let value = jet(carrier, &[u.clone(), v.clone()], workspace, dec)?;
+        Ok::<_, Refusal>(
+            offset_point(&value, thickness, dec)?
+                .each_ref()
+                .map(Ball::mid),
+        )
+    };
+    if direct {
+        return RationalSplineSurface::bicubic_grid_on_knots(knots, sample, dec);
+    }
     let parameters = [offset_nodes(&knots[0], dec)?, offset_nodes(&knots[1], dec)?];
     let mut samples = reserve(product(parameters[0].len(), parameters[1].len())?, dec)?;
     for u in &parameters[0] {
         for v in &parameters[1] {
-            let value = jet(carrier, &[u.clone(), v.clone()], workspace, dec)?;
-            samples.push(
-                offset_point(&value, thickness, dec)?
-                    .each_ref()
-                    .map(Ball::mid),
-            );
+            samples.push(sample(u, v, dec)?);
         }
     }
-    let parameters = [&parameters[0][..], &parameters[1][..]];
-    if direct {
-        RationalSplineSurface::bicubic_grid_on_knots(parameters, knots, &samples, dec)
-    } else {
-        RationalSplineSurface::through_grid_on_knots(parameters, [3, 3], knots, &samples, dec)
-    }
+    RationalSplineSurface::through_grid_on_knots(
+        [&parameters[0], &parameters[1]],
+        [3, 3],
+        knots,
+        &samples,
+        dec,
+    )
 }
 
 fn fit_normal_offset(

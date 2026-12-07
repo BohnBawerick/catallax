@@ -454,12 +454,13 @@ definition's and the carriers'. The base and ring each receive half of the
 tensor's refinement allowance. The base divides its share among the six
 unique entries. The ring reserves work for the transforms, then divides the
 remainder among the saddles and the envelope ring. Each distinct mouth shape
-gets one share of the envelope allowance. A sector doubles panel resolution
-at up to 64 bits until it reaches the requested width, the panel cap or the
-work limit. After reaching the width or panel cap, it can use spare work
-to re-evaluate at the same resolution with higher precision. Each panel
-reserves work for two density evaluations and the four sums. A
-five-coefficient jet product has 15 multiply-add pairs. At either evaluation, there are at most 151 polynomial
+gets one share of the envelope allowance. A sector normally begins at up
+to 64 bits. It uses a funded higher precision if the chart needs it or
+panel refinement stalls before reaching the requested width. It keeps
+the narrowest certified enclosure for each component and stops as soon
+as all four widths are met. Each panel reserves work for two density
+evaluations and the four sums. A five-coefficient jet product has 15
+multiply-add pairs. At either evaluation, there are at most 151 polynomial
 coefficient products, 21 trigonometric terms of degree at most five, and
 four integrals using the same cache of those terms. The arctangent and pi
 series are charged at their guard precision. Through saddles reuse the

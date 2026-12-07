@@ -548,16 +548,24 @@ impl RollingEnvelopeDefinition {
             2 * (jet_ops * jet_cost + angle_ops * guard_cost) + 36 * jet_cost
         };
         let max_bits = 128.min(dec.policy().max_precision_bits);
-        let bits = max_bits.min(64);
+        let mut bits = max_bits.min(64);
         let pass_cost = |panels: i64, bits| (panels as u64 + 1) * panel_cost(bits);
         let mut remaining = work.min(dec.policy().max_work);
         let mut panels = FIRST_PANELS;
-        let startup = pass_cost(panels, bits);
-        if bits == 0 || remaining < startup {
+        if bits == 0 || remaining < pass_cost(panels, bits) {
             return Err(Refusal::new(
                 "measure.budget-exhausted",
                 "sector second moments have no enclosure within the work allowance",
             ));
+        }
+        if bits < max_bits && pass_cost(panels, max_bits) <= remaining {
+            let centre = dec.enclose_at(&(&self.body + &self.radius), bits)?;
+            let offset = dec.enclose_at(&self.offset, bits)?;
+            let nearest =
+                &(&centre.square() + &offset.square()) - &(&(&b(&q(2), bits) * &offset) * &centre);
+            if nearest.lo() <= Rational::zero() {
+                bits = max_bits;
+            }
         }
         let integrate = |panels: i64, bits: u32| -> Result<[Ball; 4], Refusal> {
             dec.check_deadline()?;
@@ -588,32 +596,59 @@ impl RollingEnvelopeDefinition {
             }
             Ok(sums)
         };
-        let keep_narrower = |best: &mut [Ball; 4], candidate: [Ball; 4]| {
-            for (best, candidate) in best.iter_mut().zip(candidate) {
-                if candidate.rad() <= best.rad() {
-                    *best = candidate;
-                }
-            }
-        };
-        remaining -= startup;
-        let mut best = integrate(panels, bits)?;
+        let reached = |sum: &Ball| sum.rad().mul_pow2(1) <= *width;
+        let mut best: Option<[Ball; 4]> = None;
         loop {
-            if panels == MOST_PANELS || best.iter().all(|sum| sum.rad().mul_pow2(1) <= *width) {
-                if bits < max_bits && pass_cost(panels, max_bits) <= remaining {
-                    keep_narrower(&mut best, integrate(panels, max_bits)?);
-                }
-                break;
-            }
-            let next = panels * 2;
-            let cost = pass_cost(next, bits);
+            let cost = pass_cost(panels, bits);
             if cost > remaining {
                 break;
             }
             remaining -= cost;
-            panels = next;
-            keep_narrower(&mut best, integrate(panels, bits)?);
+            match integrate(panels, bits) {
+                Ok(candidate) => {
+                    let mut stalled = false;
+                    if let Some(best) = &mut best {
+                        for (best, candidate) in best.iter_mut().zip(candidate) {
+                            if candidate.rad() < best.rad() {
+                                *best = candidate;
+                            } else {
+                                stalled |= !reached(best);
+                            }
+                        }
+                    } else {
+                        best = Some(candidate);
+                    }
+                    if best.as_ref().is_some_and(|sums| sums.iter().all(reached)) {
+                        break;
+                    }
+                    if panels < MOST_PANELS && (!stalled || bits == max_bits) {
+                        panels *= 2;
+                        continue;
+                    }
+                    if bits == max_bits {
+                        break;
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.code,
+                        catallax_numbers::GEOMETRIC_GAP_UNPROVEN
+                            | "numbers.sqrt-not-separated"
+                            | "numbers.divisor-not-separated"
+                    ) =>
+                {
+                    if bits == max_bits || pass_cost(panels, max_bits) > remaining {
+                        if best.is_none() {
+                            return Err(error);
+                        }
+                        break;
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+            bits = max_bits;
         }
-        let [axial, mixed, toward, across] = best;
+        let [axial, mixed, toward, across] = best.expect("the first pass fits the work allowance");
         Ok(SectorSecondMoments {
             axial,
             mixed,

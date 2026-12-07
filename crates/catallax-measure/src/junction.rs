@@ -706,9 +706,6 @@ impl Junction<'_> {
             self.second_ring(measured_ring, &second_width, anchor, ring_work, dec)?;
         for (i, j) in PAIRS {
             base[i][j] = add(&base[i][j], &ring[i][j], &slack[i][j]);
-            if i != j {
-                base[j][i] = base[i][j].clone();
-            }
         }
         Ok(base)
     }

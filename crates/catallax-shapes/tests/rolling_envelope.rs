@@ -209,6 +209,30 @@ impl Columns {
 }
 
 #[test]
+fn sector_second_moments_resolve_a_large_ball_centre_radius() {
+    let mut dec = Decider::default();
+    let centre = 1_i64 << 40;
+    let definition = RollingEnvelopeDefinition::new(
+        Point3::origin(),
+        v(0, 1, 0),
+        v(1, 0, 0),
+        Real::from_i64(centre - 2),
+        Real::from_i64(4),
+        Real::from_i64(centre + 3),
+        Real::from_i64(2),
+        [Real::one(), Real::one()],
+        &mut dec,
+    )
+    .unwrap();
+    let moments = definition
+        .contact_second_moments_with_work(&Rational::zero(), 18_500_000, &dec)
+        .unwrap();
+    for diagonal in [moments.axial, moments.toward, moments.across] {
+        assert!(diagonal.lo() > Rational::zero(), "{diagonal:?}");
+    }
+}
+
+#[test]
 fn sector_second_moments_match_columns_over_the_mouth_plane() {
     let columns = Columns {
         body: 12.0,

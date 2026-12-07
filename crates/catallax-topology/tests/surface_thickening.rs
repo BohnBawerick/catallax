@@ -1,7 +1,7 @@
 //! Signed normal offsets preserve geometry supported between global sample nodes.
 use catallax_numbers::{Ball, Decider, Rational, Real, with_operation_budget};
 use catallax_shapes::{
-    BSplineSurface, SplineSupport, Surface, spline_tools::RationalSplineSurface,
+    BSplineSurface, OffsetFit, SplineSupport, Surface, spline_tools::RationalSplineSurface,
 };
 use catallax_topology::numerical::{
     NumericalBody, NumericalOptions,
@@ -367,86 +367,66 @@ fn certified_offset_preserves_tiny_signed_steps_on_a_translated_saddle() {
     }
 }
 
-#[test]
-fn offset_hull_sees_a_tangential_excursion_between_all_check_nodes() {
-    let mut dec = Decider::default();
-    let knots = |d| [vec![q("0"); d + 1], vec![q("1"); d + 1]].concat();
-    let patch = |xs: &[Rational], z: &str, dec: &mut Decider| {
-        let d = xs.len() - 1;
-        RationalSplineSurface::new(
-            [d, 1],
-            [knots(d), knots(1)],
-            [d + 1, 2],
-            xs.iter()
-                .flat_map(|x| [q("0"), q("1")].map(|y| [x.clone(), y, q(z)]))
-                .collect(),
-            vec![q("1"); 2 * (d + 1)],
-            dec,
-        )
-        .unwrap()
-        .to_surface(dec)
-        .unwrap()
-    };
-    let plane = patch(&[q("0"), q("1")], "0", &mut dec);
-    let wrong = patch(&[q("0"), q("1")], "-1", &mut dec);
-    assert_eq!(
-        plane
-            .normal_offset_span_error([1, 1], &wrong, [1, 1], &q("1"), &q("1"), &mut dec)
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        plane
-            .normal_offset_span_error([1, 1], &wrong, [1, 1], &q("-1"), &q("0"), &mut dec)
-            .unwrap(),
-        Some(q("0"))
-    );
-    // x = u + product(6u-j, j=0..6)/10^6. All 49 old samples see zero error.
-    let coeff = [0, 21600, -62640, 98064, -98064, 62640, -21600, 0];
-    let xs: Vec<_> = coeff
+fn linear_cubic() -> [Rational; 4] {
+    ["0", "1/3", "2/3", "1"].map(q)
+}
+
+fn bicubic_plane(profiles: [[Rational; 4]; 2], height: &str, dec: &mut Decider) -> OffsetFit {
+    let [xs, ys] = profiles;
+    let height = &q(height);
+    let controls = xs
         .iter()
-        .enumerate()
-        .map(|(i, &c)| {
-            &Rational::from_ratio(i as i64, 7).unwrap()
-                + &Rational::from_ratio(c, 35_000_000).unwrap()
+        .flat_map(|x| {
+            ys.iter()
+                .map(move |y| [x.clone(), y.clone(), height.clone()])
         })
         .collect();
-    let fit = patch(&xs, "1", &mut dec);
-    let bound = plane
-        .normal_offset_span_error([1, 1], &fit, [7, 1], &q("1"), &q("1"), &mut dec)
+    RationalSplineSurface::bicubic_bezier([[&q("0"), &q("1")]; 2], controls, dec)
         .unwrap()
+        .to_offset_fit(dec)
+        .unwrap()
+}
+
+#[test]
+fn offset_hull_sees_a_tangential_excursion_between_check_nodes() {
+    let mut dec = Decider::default();
+    let linear = ["0", "1"].map(q);
+    let plane = polynomial_plane([&linear; 2], &dec)
+        .to_surface(&mut dec)
         .unwrap();
-    // At u=1/12 the tangential error is nonzero although the normal component is exact.
-    assert!(bound >= q("10395/128000000"));
+    let wrong = bicubic_plane([linear_cubic(), linear_cubic()], "-1", &mut dec);
+    let check = |fit: &OffsetFit, distance: &str, tolerance: &str, dec: &mut Decider| {
+        fit.normal_offset_span_error(&plane, [1; 2], [3; 2], &q(distance), &q(tolerance), dec)
+            .unwrap()
+    };
+    assert_eq!(check(&wrong, "1", "1", &mut dec), None);
+    assert_eq!(check(&wrong, "-1", "0", &mut dec), Some(q("0")));
+
+    let excursion = ["0", "1/2", "1/2", "1"].map(q);
+    for profiles in [
+        [excursion.clone(), linear_cubic()],
+        [linear_cubic(), excursion],
+    ] {
+        let fit = bicubic_plane(profiles, "1", &mut dec);
+        assert!(check(&fit, "1", "1", &mut dec).unwrap() >= q("3/64"));
+    }
 }
 
 #[test]
 fn offset_span_charges_for_the_tolerance_comparison() {
     let mut dec = Decider::default();
-    let plane = |shift: &Rational, height: &Rational, dec: &mut Decider| {
-        let mut points = Vec::new();
-        for u in [q("0"), q("1")] {
-            for v in [q("0"), q("1")] {
-                points.push([&u + shift, v, height.clone()]);
-            }
-        }
-        RationalSplineSurface::new(
-            [1, 1],
-            [(); 2].map(|_| ["0", "0", "1", "1"].map(q).to_vec()),
-            [2, 2],
-            points,
-            vec![q("1"); 4],
-            dec,
-        )
-        .unwrap()
-        .to_surface(dec)
-        .unwrap()
-    };
+    let linear = ["0", "1"].map(q);
+    let source = polynomial_plane([&linear; 2], &dec)
+        .to_surface(&mut dec)
+        .unwrap();
     let shift = q("1/3");
-    let source = plane(&q("0"), &q("0"), &mut dec);
-    let fit = plane(&shift, &q("1"), &mut dec);
+    let fit = bicubic_plane(
+        [linear_cubic().map(|u| &u + &shift), linear_cubic()],
+        "1",
+        &mut dec,
+    );
     let check = |tolerance: &Rational, dec: &mut Decider| {
-        source.normal_offset_span_error([1, 1], &fit, [1, 1], &q("1"), tolerance, dec)
+        fit.normal_offset_span_error(&source, [1; 2], [3; 2], &q("1"), tolerance, dec)
     };
     assert_eq!(check(&q("1/2"), &mut dec).unwrap(), Some(shift.clone()));
     let (result, work) = with_operation_budget(100_000, || check(&q("1/2"), &mut dec));
@@ -459,7 +439,7 @@ fn offset_span_charges_for_the_tolerance_comparison() {
 }
 
 #[test]
-fn offset_span_bounds_the_product_of_two_rational_weights() {
+fn offset_span_bounds_the_rational_source_weight() {
     let mut dec = Decider::default();
     let shift = q("1/8");
     let tolerance = q("11/80");
@@ -467,34 +447,27 @@ fn offset_span_bounds_the_product_of_two_rational_weights() {
         let mut degrees = [1, 1];
         degrees[axis] = 2;
         let count = degrees.map(|d| d + 1);
-        let plane = |fitted: bool, dec: &mut Decider| {
-            let (weights, along) = if fitted {
-                (["2", "3/2", "1"].map(q), ["0", "1", "1"].map(q))
-            } else {
-                (["1", "3/2", "2"].map(q), ["0", "1/2", "2"].map(q))
-            };
-            let knots = count.map(|n| [vec![q("0"); n], vec![q("1"); n]].concat());
-            let mut controls = Vec::new();
-            for u in 0..count[0] {
-                for v in 0..count[1] {
-                    let ij = [u, v];
-                    let weight = &weights[ij[axis]];
-                    let mut point = [q("0"), q("0"), q("0"), weight.clone()];
-                    point[axis] = along[ij[axis]].clone();
-                    point[1 - axis] = &Rational::from_i64(ij[1 - axis] as i64) * weight;
-                    if fitted {
-                        point[axis] = &point[axis] + &(&shift * weight);
-                        point[2] = weight.clone();
-                    }
-                    controls.push(point.map(Real::from));
-                }
+        let weights = ["1", "3/2", "2"].map(q);
+        let along = ["0", "1/2", "2"].map(q);
+        let knots = count.map(|n| [vec![q("0"); n], vec![q("1"); n]].concat());
+        let mut controls = Vec::new();
+        for u in 0..count[0] {
+            for v in 0..count[1] {
+                let ij = [u, v];
+                let weight = &weights[ij[axis]];
+                let mut point = [q("0"), q("0"), q("0"), weight.clone()];
+                point[axis] = along[ij[axis]].clone();
+                point[1 - axis] = &Rational::from_i64(ij[1 - axis] as i64) * weight;
+                controls.push(point.map(Real::from));
             }
-            BSplineSurface::from_homogeneous(degrees, knots, count, controls, dec).unwrap()
-        };
-        let source = plane(false, &mut dec);
-        let fit = plane(true, &mut dec);
-        let bound = source
-            .normal_offset_span_error(degrees, &fit, degrees, &q("1"), &tolerance, &mut dec)
+        }
+        let source =
+            BSplineSurface::from_homogeneous(degrees, knots, count, controls, &mut dec).unwrap();
+        let mut profiles = [linear_cubic(), linear_cubic()];
+        profiles[axis] = linear_cubic().map(|u| &u + &shift);
+        let fit = bicubic_plane(profiles, "1", &mut dec);
+        let bound = fit
+            .normal_offset_span_error(&source, degrees, [3; 2], &q("1"), &tolerance, &mut dec)
             .unwrap()
             .unwrap();
         assert!(shift <= bound && bound <= tolerance, "{bound}");
@@ -527,28 +500,13 @@ fn offset_hull_uses_positive_weights_before_degree_reduction() {
         // The source is (u, v, 0). Its quadratic weight has Bernstein controls
         // [1, -1/4, 1], whereas the authored cubic controls are all positive.
         for shift in [q("0"), q("1/8")] {
-            let points = [q("0"), q("1")]
-                .into_iter()
-                .flat_map(|u| {
-                    let x = &u + &shift;
-                    [q("0"), q("1")]
-                        .into_iter()
-                        .map(move |v| [x.clone(), v, q("1")])
-                })
-                .collect();
-            let fit = RationalSplineSurface::new(
-                [1, 1],
-                [(); 2].map(|_| ["0", "0", "1", "1"].map(q).to_vec()),
-                [2, 2],
-                points,
-                vec![q("1"); 4],
-                &dec,
-            )
-            .unwrap()
-            .to_surface(&mut dec)
-            .unwrap();
-            let bound = source
-                .normal_offset_span_error(degrees, &fit, [1, 1], &q("1"), &q("1"), &mut dec)
+            let fit = bicubic_plane(
+                [linear_cubic().map(|u| &u + &shift), linear_cubic()],
+                "1",
+                &mut dec,
+            );
+            let bound = fit
+                .normal_offset_span_error(&source, degrees, [3; 2], &q("1"), &q("1"), &mut dec)
                 .unwrap()
                 .unwrap();
             if shift.is_zero() {
@@ -563,7 +521,8 @@ fn offset_hull_uses_positive_weights_before_degree_reduction() {
 #[test]
 fn offset_hull_certifies_a_high_degree_rational_plane() {
     let mut dec = Decider::default();
-    let plane = |axis: usize, degree: usize, z: Rational, dec: &mut Decider| {
+    let plane = |axis: usize, dec: &mut Decider| {
+        let degree = 17;
         let mut degrees = [1, 1];
         degrees[axis] = degree;
         let count = degrees.map(|d| d + 1);
@@ -574,18 +533,14 @@ fn offset_hull_certifies_a_high_degree_rational_plane() {
                 let indices = [i, j];
                 let k = indices[axis];
                 let weight = &q("1")
-                    + &match (degree, k) {
-                        (17, 16) => q("1/73014444032"),
-                        (17, 17) => q("1/4294967296"),
+                    + &match k {
+                        16 => q("1/73014444032"),
+                        17 => q("1/4294967296"),
                         _ => q("0"),
                     };
                 let along = &Rational::from_ratio(k as i64, degree as i64).unwrap()
-                    + &if degree == 17 && k == 17 {
-                        q("1/4294967296")
-                    } else {
-                        q("0")
-                    };
-                let mut xyz = [Rational::zero(), Rational::zero(), &z * &weight];
+                    + &if k == 17 { q("1/4294967296") } else { q("0") };
+                let mut xyz = [(); 3].map(|_| Rational::zero());
                 xyz[axis] = along;
                 xyz[1 - axis] = &Rational::from_i64(indices[1 - axis] as i64) * &weight;
                 let [x, y, z] = xyz;
@@ -594,14 +549,13 @@ fn offset_hull_certifies_a_high_degree_rational_plane() {
         }
         BSplineSurface::from_homogeneous(degrees, knots, count, controls, dec).unwrap()
     };
-    let fit = plane(0, 1, q("1"), &mut dec);
+    let fit = bicubic_plane([linear_cubic(), linear_cubic()], "1", &mut dec);
     for axis in 0..2 {
-        let source = plane(axis, 17, q("0"), &mut dec);
+        let source = plane(axis, &mut dec);
         let mut span = [1, 1];
         span[axis] = 17;
         assert_eq!(
-            source
-                .normal_offset_span_error(span, &fit, [1, 1], &q("1"), &q("1"), &mut dec)
+            fit.normal_offset_span_error(&source, span, [3; 2], &q("1"), &q("1"), &mut dec)
                 .unwrap(),
             Some(q("0"))
         );
@@ -829,46 +783,29 @@ fn offset_proof_follows_a_narrow_normal_hull() {
         &q("1/9") + &eps,
     ];
     let linear = ["0", "1"].map(q);
-    let quintic = [
-        "0",
-        "156331/40500000",
-        "-124919/20250000",
-        "6253/500000",
-        "25081/10125000",
-        "51331/8100000",
-    ]
-    .map(q);
-    for (profiles, span, distance) in [
-        ([&cubic[..], &linear[..]], [3, 1], q("1")),
-        ([&linear[..], &cubic[..]], [1, 3], q("-1")),
-        ([&quintic[..], &linear[..]], [5, 1], q("1")),
-        ([&linear[..], &quintic[..]], [1, 5], q("-1")),
-    ] {
-        let source = polynomial_plane(profiles, &dec);
-        let controls = source
-            .controls()
-            .iter()
-            .map(|[x, y, _]| [x.clone(), y.clone(), distance.clone()])
-            .collect();
-        let fit = RationalSplineSurface::new(
-            source.degrees(),
-            source.knots().map(<[Rational]>::to_vec),
-            source.control_count(),
-            controls,
-            source.weights().to_vec(),
-            &dec,
-        )
-        .unwrap()
-        .to_surface(&mut dec)
-        .unwrap();
-        assert_eq!(
-            source
-                .to_surface(&mut dec)
-                .unwrap()
-                .normal_offset_span_error(span, &fit, span, &distance, &q("0"), &mut dec)
+    for axis in 0..2 {
+        let mut source_profiles: [&[Rational]; 2] = [&linear; 2];
+        source_profiles[axis] = &cubic;
+        let source = polynomial_plane(source_profiles, &dec);
+        let mut fit_profiles = [linear_cubic(), linear_cubic()];
+        fit_profiles[axis] = cubic.clone();
+        let height = if axis == 0 { "1" } else { "-1" };
+        let fit = bicubic_plane(fit_profiles, height, &mut dec);
+        for degree in [3, 5] {
+            let source = source.raise_degree(axis, degree, &dec).unwrap();
+            assert_eq!(
+                fit.normal_offset_span_error(
+                    &source.to_surface(&mut dec).unwrap(),
+                    source.degrees(),
+                    [3; 2],
+                    &q(height),
+                    &q("0"),
+                    &mut dec,
+                )
                 .unwrap(),
-            Some(q("0"))
-        );
+                Some(q("0"))
+            );
+        }
     }
 }
 

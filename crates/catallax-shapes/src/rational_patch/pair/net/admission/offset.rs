@@ -434,8 +434,8 @@ fn cell_bound(
     })
 }
 
-impl BSplineSurface {
-    /// Bounds `|fit - (self + distance * n)|` over the entire closed fit span,
+impl OffsetFit {
+    /// Bounds `|fit - (source + distance * n)|` over the entire closed fit span,
     /// where `n` is the unit normal from the source's u tangent crossed with
     /// its v tangent. The fit rectangle must lie inside the selected source
     /// span. Both nets must have rational homogeneous coefficients.
@@ -443,29 +443,6 @@ impl BSplineSurface {
     /// A returned bound can exceed tolerance. `Ok(None)` means the proof
     /// could not establish the requested side over the entire rectangle.
     /// Zero distance returns `shapes.normal-offset-distance`.
-    pub fn normal_offset_span_error(
-        &self,
-        source_span: [usize; 2],
-        fit: &Self,
-        fit_span: [usize; 2],
-        distance: &Rational,
-        tolerance: &Rational,
-        dec: &mut Decider,
-    ) -> Result<Option<Rational>, Refusal> {
-        self.value_net().normal_offset_span_error(
-            source_span,
-            fit.value_net(),
-            fit_span,
-            distance,
-            tolerance,
-            dec,
-        )
-    }
-}
-
-impl OffsetFit {
-    /// Uses the same span, tolerance and refusal contract as
-    /// [`BSplineSurface::normal_offset_span_error`] with a prepared fit.
     pub fn normal_offset_span_error(
         &self,
         source: &BSplineSurface,
@@ -490,7 +467,7 @@ impl Net {
     fn normal_offset_span_error(
         &self,
         source_span: [usize; 2],
-        fit: &Net<impl OffsetCoefficient>,
+        fit: &Net<Rational>,
         fit_span: [usize; 2],
         distance: &Rational,
         tolerance: &Rational,

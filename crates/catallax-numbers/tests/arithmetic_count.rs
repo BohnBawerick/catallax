@@ -14,6 +14,25 @@ fn r(text: &str) -> Rational {
     Rational::parse(text).unwrap()
 }
 
+#[test]
+fn exact_ball_applies_the_policy_to_its_minimum_precision() {
+    let value = r("3");
+    let mut dec = Decider::new(BudgetPolicy {
+        max_precision_bits: 0,
+        ..BudgetPolicy::default()
+    });
+    let refused = dec.exact_ball(&value, 0).unwrap_err();
+    assert_eq!(refused.code, "numbers.precision-limit");
+
+    let mut dec = Decider::new(BudgetPolicy {
+        max_precision_bits: 1,
+        ..BudgetPolicy::default()
+    });
+    let ball = dec.exact_ball(&value, 0).unwrap();
+    assert_eq!(ball.precision(), 1);
+    assert!(ball.contains(&value));
+}
+
 fn work(run: impl FnOnce()) -> OperationWork {
     with_operation_budget(1_000_000, run).1
 }

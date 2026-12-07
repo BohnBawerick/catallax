@@ -1746,6 +1746,7 @@ impl Decider {
 
     /// Rounds a rational to a binary enclosure within the current allowance.
     pub fn exact_ball(&mut self, value: &Rational, precision: u32) -> Result<Ball, Refusal> {
+        let precision = precision.max(1);
         self.reserve_numeric_work(|work| {
             work.ball(precision, true)?;
             work.exact(value, value, true)

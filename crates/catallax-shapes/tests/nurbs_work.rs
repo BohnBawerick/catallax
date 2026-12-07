@@ -225,6 +225,10 @@ fn prescribed_bicubic_prepares_both_axes_before_exposing_nodes() {
             .0
         };
         let allowance = first_allowance(|limit| prepare(limit).is_ok());
+        let grid_slots = 2 * counts[0] * counts[1];
+        let axis_setup = counts.map(|n| n + 7 * n + (n - 1));
+        let preparation_floor = (grid_slots + axis_setup.into_iter().sum::<i64>()) as u64;
+        assert!(allowance >= preparation_floor, "{counts:?}");
         assert_eq!(
             prepare(allowance - 1).unwrap_err().code,
             "numbers.operation-budget"
@@ -255,7 +259,7 @@ fn prepared_bicubic_interpolates_a_rectangular_grid_exactly() {
 
 #[test]
 fn prepared_bicubic_charges_zero_right_hand_side_visits() {
-    for count in [[4, 9], [9, 4]] {
+    for count in [[4, 4], [4, 9], [9, 4]] {
         let points = (count[0] * count[1]) as usize;
         let solve = |limit| {
             let grid =
@@ -269,7 +273,16 @@ fn prepared_bicubic_charges_zero_right_hand_side_visits() {
             solve(allowance - 1).unwrap_err().code,
             "numbers.operation-budget"
         );
-        assert!(allowance > 3 * points as u64);
+        let axis_work = |rows: i64, across: i64| {
+            let off_diagonal_factors = 2 * (rows - 1);
+            let nonunit_diagonals = rows - 2;
+            let band_visits = 2 * (1..=3).map(|offset| rows - offset).sum::<i64>();
+            let band_checkpoints = (rows - 1) + rows;
+            let rhs_scans = off_diagonal_factors + nonunit_diagonals;
+            band_visits + band_checkpoints + rhs_scans * (3 * across + 1)
+        };
+        let solve_work = axis_work(count[0], count[1]) + axis_work(count[1], count[0]);
+        assert_eq!(allowance, solve_work as u64, "{count:?}");
         assert!(
             solve(allowance)
                 .unwrap()

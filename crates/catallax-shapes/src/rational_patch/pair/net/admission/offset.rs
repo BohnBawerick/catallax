@@ -553,6 +553,11 @@ mod tests {
             let square_limit = first_allowance(|limit| square(limit).is_ok());
             let difference_limit = first_allowance(|limit| difference(limit).is_ok());
             let bernstein_limit = first_allowance(|limit| bernstein(limit).is_ok());
+            let input_slots = power.c.len() as u64;
+            let square_slots = 2 * degree[axis] as u64 + 1;
+            assert!(square_limit >= 2 * input_slots + square_slots);
+            assert!(difference_limit > input_slots);
+            assert!(bernstein_limit >= 2 * input_slots);
             assert_eq!(
                 square(square_limit - 1).err().unwrap().code,
                 "numbers.operation-budget"

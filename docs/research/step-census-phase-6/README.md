@@ -67,7 +67,7 @@ The export column retains opening timeouts and RSS stops. Of the 107 deadlines, 
 | Median | 3.832 | 0.815 |
 | 95th percentile | 436.898 | 3.269 |
 
-The timings include process overhead and deadline cleanup, so observed wall time can slightly exceed 600 seconds. Blank work fields mean the stage did not return a counter; this occurred for 111 Catallax openings and 117 exports. The older one-minute reference and work-capped Catallax runs are not used for comparison.
+The 95th percentile uses the nearest rank, the 2,850th value in each sorted timing column. The timings include process overhead and deadline cleanup, so observed wall time can slightly exceed 600 seconds. Blank work fields mean the stage did not return a counter; this occurred for 111 Catallax openings and 117 exports. The older one-minute reference and work-capped Catallax runs are not used for comparison.
 
 ## First blockers
 

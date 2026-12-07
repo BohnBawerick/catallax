@@ -573,6 +573,26 @@ mod tests {
     }
 
     #[test]
+    fn offset_bernstein_converts_a_linear_term_in_a_high_degree_basis() {
+        for axis in 0..2 {
+            let mut degree = [0; 2];
+            degree[axis] = 65;
+            let mut power = Dense::zero(degree);
+            power.c[1] = Rational::one();
+            power.c[65] = Rational::one();
+            let grid = power.offset_bernstein(&mut Decider::default()).unwrap();
+            for (i, value) in grid.v.iter().enumerate() {
+                let expected = if i == 65 {
+                    Rational::from_i64(2)
+                } else {
+                    Rational::from_ratio(i as i64, 65).unwrap()
+                };
+                assert_eq!(value, &expected);
+            }
+        }
+    }
+
+    #[test]
     fn proof_finishes_with_only_the_allowance_for_a_cover() {
         for axis in 0..2 {
             let (proof, work) = with_operation_budget(3500, || {

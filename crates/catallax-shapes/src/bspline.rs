@@ -3,7 +3,7 @@
 //! Controls remain exact definitions. A represented face additionally needs
 //! regularity, joins, finite trims and its correspondence certificate.
 
-use std::sync::Arc;
+use std::{cmp::Ordering, sync::Arc};
 
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 
@@ -25,7 +25,11 @@ fn validate_axis(
         knots,
         n,
         || dec.check_deadline(),
-        |a, b| Ok(a.cmp(b)),
+        |a, b, order| Ok(match order {
+            Ordering::Equal => a == b,
+            Ordering::Less => a < b,
+            Ordering::Greater => a > b,
+        }),
     )
 }
 
@@ -34,7 +38,7 @@ fn validate_axis_with(
     knots: &[Rational],
     n: usize,
     check: impl Fn() -> Result<(), Refusal>,
-    mut compare: impl FnMut(&Rational, &Rational) -> Result<std::cmp::Ordering, Refusal>,
+    mut compare: impl FnMut(&Rational, &Rational, Ordering) -> Result<bool, Refusal>,
 ) -> Result<(), Refusal> {
     if degree == 0
         || degree >= n
@@ -44,22 +48,22 @@ fn validate_axis_with(
     }
     for pair in knots.windows(2) {
         check()?;
-        if compare(&pair[0], &pair[1])?.is_gt() {
+        if compare(&pair[0], &pair[1], Ordering::Greater)? {
             return Err(invalid("knot vector is not nondecreasing"));
         }
     }
-    if !compare(&knots[degree], &knots[n])?.is_lt() {
+    if !compare(&knots[degree], &knots[n], Ordering::Less)? {
         return Err(invalid("zero-width active knot domain"));
     }
     for end in [&knots[..=degree], &knots[n..]] {
         for knot in &end[1..] {
-            if !compare(knot, &end[0])?.is_eq() {
+            if !compare(knot, &end[0], Ordering::Equal)? {
                 return Err(invalid("finite spline endpoints must be clamped"));
             }
         }
     }
-    if compare(&knots[degree + 1], &knots[degree])?.is_eq()
-        || compare(&knots[n - 1], &knots[n])?.is_eq()
+    if compare(&knots[degree + 1], &knots[degree], Ordering::Equal)?
+        || compare(&knots[n - 1], &knots[n], Ordering::Equal)?
     {
         return Err(invalid(
             "endpoint knot multiplicity exceeds degree plus one",
@@ -69,7 +73,7 @@ fn validate_axis_with(
     let mut previous = None;
     for knot in &knots[degree + 1..n] {
         multiplicity = match previous {
-            Some(last) if compare(last, knot)?.is_eq() => multiplicity + 1,
+            Some(last) if compare(last, knot, Ordering::Equal)? => multiplicity + 1,
             _ => 1,
         };
         if multiplicity > degree {
@@ -422,9 +426,13 @@ impl OffsetFit {
                 knots[axis],
                 count[axis],
                 || Ok(()),
-                |a, b| {
+                |a, b, order| {
                     dec.reserve_exact_steps(1)?;
-                    dec.exact_cmp(a, b)
+                    if order == Ordering::Equal {
+                        dec.exact_eq(a, b)
+                    } else {
+                        Ok(dec.exact_cmp(a, b)? == order)
+                    }
                 },
             )?;
         }

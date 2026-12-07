@@ -9,9 +9,17 @@ mod unit;
 mod unit_tests;
 
 fn binomials(degree: usize, dec: &mut Decider) -> Result<Vec<Rational>, Refusal> {
-    dec.reserve_exact_steps(degree as u64 + 1)?;
+    binomials_through(degree, degree, dec)
+}
+
+pub(super) fn binomials_through(
+    degree: usize,
+    last: usize,
+    dec: &mut Decider,
+) -> Result<Vec<Rational>, Refusal> {
+    dec.reserve_exact_steps(last as u64 + 1)?;
     let mut factors = vec![Rational::one()];
-    for k in 0..degree {
+    for k in 0..last {
         let ratio = Rational::from_ratio((degree - k) as i64, (k + 1) as i64).unwrap();
         factors.push(dec.exact_mul(&factors[k], &ratio)?);
     }

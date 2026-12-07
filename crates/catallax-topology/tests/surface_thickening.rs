@@ -160,6 +160,56 @@ fn coordinate_plane_offsets_follow_the_corner_orientation() {
 }
 
 #[test]
+fn certified_offset_reduces_a_degree_elevated_affine_plane() {
+    let mut dec = Decider::default();
+    for degrees in [[400, 1], [1, 400]] {
+        let count = degrees.map(|degree| degree + 1);
+        let knots = count.map(|n| {
+            let mut knots = vec![q("-1"); n];
+            knots.resize(2 * n, q("2"));
+            knots
+        });
+        let mut controls = Vec::new();
+        for u in 0..count[0] {
+            for v in 0..count[1] {
+                controls.push([
+                    Rational::from_ratio(u as i64, degrees[0] as i64).unwrap(),
+                    Rational::from_ratio(v as i64, degrees[1] as i64).unwrap(),
+                    q("0"),
+                ]);
+            }
+        }
+        let source = RationalSplineSurface::new(
+            degrees,
+            knots,
+            count,
+            controls,
+            vec![q("1"); count[0] * count[1]],
+            &dec,
+        )
+        .unwrap();
+        let sheet = SplineSurfaceBody::new(
+            "elevated affine plane",
+            source,
+            NumericalOptions {
+                tolerance_mm: q("1/1000"),
+                vertex_tolerance_mm: None,
+            },
+            &mut dec,
+        )
+        .unwrap();
+        for distance in [q("-1"), q("1")] {
+            let fit = sheet.certified_offset(distance.clone(), &mut dec).unwrap();
+            assert!(fit.error_upper_mm().is_zero());
+            assert_eq!(
+                fit.net().point_at(&q("0"), &q("1"), &dec).unwrap(),
+                [q("1/3"), q("2/3"), distance],
+            );
+        }
+    }
+}
+
+#[test]
 fn oblique_plane_offset_preserves_an_exact_normal_length() {
     let mut dec = Decider::default();
     let surface = RationalSplineSurface::new(

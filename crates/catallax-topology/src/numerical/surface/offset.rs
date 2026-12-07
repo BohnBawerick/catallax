@@ -22,6 +22,65 @@ impl CertifiedSplineOffset {
     }
 }
 
+fn reduced_affine_bezier(
+    source: &RationalSplineSurface,
+    dec: &mut Decider,
+) -> Result<Option<RationalSplineSurface>, Refusal> {
+    let [du, dv] = source.degrees();
+    let [nu, nv] = source.control_count();
+    if du.max(dv) <= 3 || [nu, nv] != [du + 1, dv + 1] {
+        return Ok(None);
+    }
+    let controls = source.controls();
+    let weights = source.weights();
+    let origin = &controls[0];
+    let mut directions = [[(); 3]; 2].map(|axis| axis.map(|_| Rational::zero()));
+    for (direction, endpoint) in directions
+        .iter_mut()
+        .zip([&controls[(nu - 1) * nv], &controls[nv - 1]])
+    {
+        for (i, component) in direction.iter_mut().enumerate() {
+            *component = dec.exact_sub(&endpoint[i], &origin[i])?;
+        }
+    }
+    for u in 0..nu {
+        let a = Rational::from_ratio(u as i64, du as i64).unwrap();
+        let mut start = [(); 3].map(|_| Rational::zero());
+        for (i, component) in start.iter_mut().enumerate() {
+            let displacement = dec.exact_mul(&directions[0][i], &a)?;
+            *component = dec.exact_add(&origin[i], &displacement)?;
+        }
+        for v in 0..nv {
+            dec.reserve_exact_steps(1)?;
+            let index = u * nv + v;
+            if !dec.exact_eq(&weights[index], &weights[0])? {
+                return Ok(None);
+            }
+            let b = Rational::from_ratio(v as i64, dv as i64).unwrap();
+            for (i, coordinate) in controls[index].iter().enumerate() {
+                let displacement = dec.exact_mul(&directions[1][i], &b)?;
+                let expected = dec.exact_add(&start[i], &displacement)?;
+                if !dec.exact_eq(coordinate, &expected)? {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    let mut knots = [Vec::new(), Vec::new()];
+    for (knots, [lo, hi]) in knots.iter_mut().zip(source.domain()) {
+        for knot in [lo, lo, hi, hi] {
+            knots.push(dec.exact_clone(knot)?);
+        }
+    }
+    let mut corners = Vec::new();
+    for index in [0, nv - 1, (nu - 1) * nv, nu * nv - 1] {
+        let [x, y, z] = &controls[index];
+        corners.push([dec.exact_clone(x)?, dec.exact_clone(y)?, dec.exact_clone(z)?]);
+    }
+    RationalSplineSurface::new([1; 2], knots, [2; 2], corners, vec![Rational::one(); 4], dec)
+        .map(Some)
+}
+
 fn planar_normal(
     source: &RationalSplineSurface,
     dec: &mut Decider,
@@ -438,12 +497,20 @@ impl SplineSurfaceBody {
             if distance_mm.is_zero() {
                 return Err(failure("offset distance must be nonzero"));
             }
-            let source = &self.source;
+            let reduced = reduced_affine_bezier(&self.source, dec)?;
+            let source = reduced.as_ref().unwrap_or(&self.source);
             let tolerance = &self.body.options.tolerance_mm;
-            let Surface::BSpline(SplineSupport::RationalPatch(patch)) =
-                &self.body.definition().faces[0].surface
-            else {
-                return Err(failure("sheet has no rational spline carrier"));
+            let reduced_carrier;
+            let carrier = if let Some(reduced) = &reduced {
+                reduced_carrier = reduced.to_surface(dec)?;
+                &reduced_carrier
+            } else {
+                let Surface::BSpline(SplineSupport::RationalPatch(patch)) =
+                    &self.body.definition().faces[0].surface
+                else {
+                    return Err(failure("sheet has no rational spline carrier"));
+                };
+                patch.carrier()
             };
             let divisions = source.degrees().map(|d| d.div_ceil(3).max(1));
             let mut intervals = [
@@ -470,7 +537,6 @@ impl SplineSurfaceBody {
                     "initial offset fit exceeds 2048 cells",
                 ));
             }
-            let carrier = patch.carrier();
             let normal = planar_normal(source, dec)?;
             let mut representable = |axis| {
                 if normal.is_some() {

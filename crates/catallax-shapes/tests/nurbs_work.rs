@@ -207,6 +207,16 @@ fn prescribed_bicubic_obeys_the_decision_cap_before_sampling() {
         );
         assert_eq!(result.unwrap_err().code, "numbers.budget-exhausted");
     }
+    for counts in [[1000, 4], [4, 1000]] {
+        let (result, _) = with_operation_budget(100_000, || {
+            RationalSplineSurface::bicubic_grid_on_knots(
+                counts.map(knots),
+                |_, _, _| panic!("unaffordable fit reached the sampler"),
+                &mut Decider::default(),
+            )
+        });
+        assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+    }
 }
 
 #[test]

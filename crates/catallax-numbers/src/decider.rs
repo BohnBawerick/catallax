@@ -1656,6 +1656,17 @@ impl Decider {
         self.reserve_numeric_work(|work| work.charge(count))
     }
 
+    /// Checks the current request allowance for work that will be charged later.
+    pub fn check_remaining_work(&self, units: u64) -> Result<(), Refusal> {
+        if !crate::operation::work_available(units) {
+            return Err(Refusal::new(
+                "numbers.operation-budget",
+                "insufficient operation work allowance",
+            ));
+        }
+        self.check_deadline_if_set()
+    }
+
     fn reserve_numeric_work(
         &mut self,
         reserve: impl FnOnce(&mut Work) -> Result<(), &'static str>,

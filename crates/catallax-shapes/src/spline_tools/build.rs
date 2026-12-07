@@ -712,6 +712,7 @@ impl RationalSplineSurface {
         // Matrix slots are charged as they are filled. Reserve the control
         // grid now rather than charging it a second time at allocation.
         dec.reserve_exact_steps(points as u64)?;
+        dec.check_remaining_work(entries as u64)?;
         Ok(points)
     }
 

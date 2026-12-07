@@ -260,30 +260,10 @@ impl Dense {
 
     /// Tensor Bernstein coefficients on the unit square.
     pub(super) fn bernstein(&self, dec: &mut Decider) -> Result<Grid, Refusal> {
-        self.bernstein_with(ordinary_bernstein_factor, false, dec)
-    }
-
-    pub(super) fn offset_bernstein(&self, dec: &mut Decider) -> Result<Grid, Refusal> {
-        self.bernstein_with(offset_bernstein_factor, true, dec)
-    }
-
-    fn bernstein_with(
-        &self,
-        factor: impl Fn(usize, usize, usize, &mut Decider) -> Result<Rational, Refusal>,
-        certified: bool,
-        dec: &mut Decider,
-    ) -> Result<Grid, Refusal> {
         let [m, n] = self.deg;
-        if certified {
-            dec.reserve_exact_steps(self.c.len() as u64)?;
-            dec.reserve_rational_copies(&self.c)?;
-        }
         let mut values = self.c.clone();
         // b_i = sum_{k <= i} C(i,k) / C(m,k) a_k along each axis.
         for (axis, &d) in self.deg.iter().enumerate() {
-            if certified && d == 0 {
-                continue;
-            }
             let lines = if axis == 0 { n + 1 } else { m + 1 };
             for line in 0..lines {
                 let index = |k: usize| {
@@ -293,34 +273,80 @@ impl Dense {
                         line * (n + 1) + k
                     }
                 };
-                if certified {
-                    dec.reserve_exact_steps(d as u64 + 1)?;
-                    dec.reserve_rational_copies((0..=d).map(|k| &values[index(k)]))?;
-                }
                 let source: Vec<Rational> = (0..=d).map(|k| values[index(k)].clone()).collect();
-                for i in usize::from(certified)..=d {
-                    if certified {
-                        dec.reserve_exact_steps(i as u64 + 1)?;
-                    }
+                for i in 0..=d {
                     let mut total = Rational::zero();
                     for (k, a) in source.iter().enumerate().take(i + 1) {
                         if a.is_zero() {
                             continue;
                         }
-                        let factor = factor(i, d, k, dec)?;
-                        if certified {
-                            let term = dec.exact_mul(a, &factor)?;
-                            total = if total.is_zero() {
+                        let factor = Rational::from_ratio(choose(i, k), choose(d, k))
+                            .expect("positive binomial");
+                        let term = mul(a, &factor, dec)?;
+                        total = add(&total, &term, dec)?;
+                    }
+                    values[index(i)] = total;
+                }
+            }
+        }
+        Ok(Grid {
+            deg: self.deg,
+            v: values,
+        })
+    }
+
+    pub(super) fn offset_bernstein(&self, dec: &mut Decider) -> Result<Grid, Refusal> {
+        dec.reserve_exact_steps(self.c.len() as u64)?;
+        dec.reserve_rational_copies(&self.c)?;
+        let mut values = self.c.clone();
+        let stride = self.deg[1] + 1;
+        for (axis, &degree) in self.deg.iter().enumerate() {
+            if degree == 0 {
+                continue;
+            }
+            let lines = self.deg[1 - axis] + 1;
+            let index = |k, line| {
+                if axis == 0 {
+                    k * stride + line
+                } else {
+                    line * stride + k
+                }
+            };
+            dec.reserve_exact_steps(values.len() as u64)?;
+            let last = (1..degree)
+                .rev()
+                .find(|&k| (0..lines).any(|line| !values[index(k, line)].is_zero()))
+                .unwrap_or(0);
+            let denominator = admission::binomials_through(degree, last, dec)?;
+            for i in (1..=degree).rev() {
+                let mut factors = if i == degree || last == 0 {
+                    Vec::new()
+                } else {
+                    admission::binomials_through(i, i.min(last), dec)?
+                };
+                for (numerator, denominator) in factors.iter_mut().zip(&denominator).skip(1) {
+                    *numerator = dec.exact_div(numerator, denominator)?;
+                }
+                for line in 0..lines {
+                    dec.reserve_exact_steps(i as u64 + 1)?;
+                    let mut total = Rational::zero();
+                    for k in 0..=i {
+                        let coefficient = &values[index(k, line)];
+                        if coefficient.is_zero() {
+                            continue;
+                        }
+                        total = if let Some(factor) = factors.get(k) {
+                            let term = dec.exact_mul(coefficient, factor)?;
+                            if total.is_zero() {
                                 term
                             } else {
                                 dec.exact_add(&total, &term)?
-                            };
+                            }
                         } else {
-                            let term = mul(a, &factor, dec)?;
-                            total = add(&total, &term, dec)?;
-                        }
+                            dec.exact_add(&total, coefficient)?
+                        };
                     }
-                    values[index(i)] = total;
+                    values[index(i, line)] = total;
                 }
             }
         }
@@ -333,35 +359,6 @@ impl Dense {
 
 fn choose(n: usize, k: usize) -> i64 {
     (0..k).fold(1i64, |a, i| a * (n - i) as i64 / (i + 1) as i64)
-}
-
-fn ordinary_bernstein_factor(
-    i: usize,
-    d: usize,
-    k: usize,
-    _: &mut Decider,
-) -> Result<Rational, Refusal> {
-    Ok(Rational::from_ratio(choose(i, k), choose(d, k)).expect("positive binomial"))
-}
-
-fn offset_bernstein_factor(
-    i: usize,
-    d: usize,
-    k: usize,
-    dec: &mut Decider,
-) -> Result<Rational, Refusal> {
-    if d <= 61 {
-        return ordinary_bernstein_factor(i, d, k, dec);
-    }
-    let mut factor = Rational::one();
-    if i != d {
-        for j in 0..k {
-            let step =
-                Rational::from_ratio((i - j) as i64, (d - j) as i64).expect("positive binomial");
-            factor = mul(&factor, &step, dec)?;
-        }
-    }
-    Ok(factor)
 }
 
 /// A Bernstein coefficient.

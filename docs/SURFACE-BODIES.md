@@ -31,7 +31,7 @@ Numerical export writes a surface body with its own kind and records its toleran
 | Sew constructed faces | `catallax_import::numerical::sew_constructed_surfaces` | Takes native analytic face definitions, not STEP bytes. Reuses the import sewer, source checks and finite-parameter mapper; returns a separately checked numerical solid and the complete sewing/source-pair evidence. |
 | Ruled patch | `RationalSplineSurface::ruled` | Exact Euclidean-linear ruling between continuous clamped rational profiles with the same active domain. A common homogeneous product basis retains continuity multiplicities rather than introducing redundant C0 joins. |
 
-Extension and solid thickening use sampled checks. Numerical STEP stays marked numerical.
+Extension and solid thickening check position error only at their sample points. Whole-domain approximation, global injectivity and absence of self-intersection require separate proofs. Numerical STEP stays marked numerical.
 
 Thickening does not relax the existing strong-monotone bounded-chart admission. A geometrically valid ruled rim can still refuse if that chart certificate is unavailable. The localized regression keeps a 66.7 nm bump within parameter support `[0.270, 0.274]` and checks both caps at 1 nm tolerance on a 1000 mm panel with 0.1 mm thickness. This aspect ratio admits the rims; it does not claim coverage of thinner rims outside that chart certificate.
 
@@ -41,7 +41,9 @@ Sewing uses the existing finite line-segment and identical finite circle/ellipse
 
 Pass a nonzero signed distance in millimetres and a mutable `Decider` to `SplineSurfaceBody::certified_offset`. A positive distance follows the unit normal oriented by the cross product of the increasing u and v tangents. The method uses the sheet's tolerance.
 
-`CertifiedSplineOffset::net()` returns the fitted unit-weight bicubic spline. `error_upper_mm()` returns a rational upper bound no greater than the sheet's tolerance. It covers the Euclidean position error at matching parameters over every closed knot rectangle, including one-sided values at source knots. The proof uses exact Bernstein bounds for the squared-length defect, tangential displacement and offset side. It gets the positive denominator bound from the unreduced Bernstein weight nets. Regularity, fold exclusion and solid admission require separate proofs.
+`CertifiedSplineOffset::net()` returns the fitted unit-weight bicubic spline. `error_upper_mm()` returns a rational upper bound no greater than the sheet's tolerance. It covers the Euclidean position error at matching parameters over every closed knot rectangle, including one-sided values at source knots. Regularity, fold exclusion and solid admission require separate proofs.
+
+The span proof uses exact Bernstein bounds for the squared-length defect, tangential displacement and offset side. It gets the positive denominator bound from the unreduced Bernstein weight nets. When a higher-degree source is proved affine, the method builds the translated bicubic Bézier controls directly and bounds the error from the constant normal displacement.
 
 The proof can subdivide a rectangle to tighten the bound without refitting the spline. If the fit and proof cannot meet the tolerance within their refinement caps, the method returns `surface-body.offset-not-certified`. A zero distance returns `surface-body.construction`. Arithmetic and work limits can also refuse the fit.
 

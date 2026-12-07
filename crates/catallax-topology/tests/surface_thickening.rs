@@ -209,7 +209,7 @@ fn offset_hull_sees_a_tangential_excursion_between_all_check_nodes() {
 #[test]
 fn offset_hull_certifies_a_high_degree_rational_plane() {
     let mut dec = Decider::default();
-    let plane = |axis: usize, degree: usize, z: Rational, dec: &Decider| {
+    let plane = |axis: usize, degree: usize, z: Rational, dec: &mut Decider| {
         let mut degrees = [1, 1];
         degrees[axis] = degree;
         let count = degrees.map(|d| d + 1);
@@ -240,9 +240,9 @@ fn offset_hull_certifies_a_high_degree_rational_plane() {
         }
         BSplineSurface::from_homogeneous(degrees, knots, count, controls, dec).unwrap()
     };
-    let fit = plane(0, 1, q("1"), &dec);
+    let fit = plane(0, 1, q("1"), &mut dec);
     for axis in 0..2 {
-        let source = plane(axis, 17, q("0"), &dec);
+        let source = plane(axis, 17, q("0"), &mut dec);
         let mut span = [1, 1];
         span[axis] = 17;
         assert_eq!(

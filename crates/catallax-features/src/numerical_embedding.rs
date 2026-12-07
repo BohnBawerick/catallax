@@ -1095,6 +1095,7 @@ pub(crate) fn definition_from_exact_model_with(
         body,
         &carriers,
         &edge_ends,
+        known,
         &approx,
         &mut uvs,
         &mut endpoint_uvs,

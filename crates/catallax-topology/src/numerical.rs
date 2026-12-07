@@ -55,6 +55,15 @@ mod segment_tests;
 #[path = "../tests/common/analytic.rs"]
 mod test_fixture;
 
+const EDGE_CERTIFICATE: &str = "edge.whole-range-gap";
+
+fn certified_edge_keys(evidence: &NumericalEvidence) -> impl Iterator<Item = &str> {
+    evidence.checks().iter().filter_map(|check| match check {
+        NumericalCheck::Passed { name, scope } if name == EDGE_CERTIFICATE => Some(scope.as_str()),
+        _ => None,
+    })
+}
+
 /// Shared default work limit for a numerical build or continuation.
 pub const DEFAULT_WORK: u64 = 20_000_000;
 const SUBDIVISIONS: i64 = 8;
@@ -767,7 +776,7 @@ impl NumericalBody {
                 tolerance::largest_recorded(&self.evidence).max(tolerance::floor_minimum_mm());
             StoredTolerances::uniform(definition, Tolerance::new(largest)?)
         } else {
-            StoredTolerances::of(definition, &self.tolerances)?
+            StoredTolerances::of(definition, &self.tolerances, &self.evidence)?
         };
         let (model, body) =
             ModelGeometry::of(definition).topology(definition, self.kind(), Some(&stored));
@@ -1461,7 +1470,7 @@ fn build_inner_kind_on(
     repairs: Vec<NumericalRepair>,
     accounts: Option<&mut edge_gap::Accounts>,
     recorded: Option<&Rational>,
-    certify: Option<&BTreeSet<usize>>,
+    certify: Option<&native::EdgeCertificates>,
     dec: &mut Decider,
 ) -> Result<NumericalBody, Refusal> {
     let mut own_accounts;
@@ -1866,20 +1875,26 @@ fn build_inner_kind_on(
     } else {
         options.tolerance_mm.clone()
     };
-    let bounds = certify.map_or_else(
-        || Ok(std::collections::BTreeMap::new()),
-        |edges| {
-            edge_proof::certified_bounds(
-                &definition,
-                &native_trims,
-                edges,
-                &options.tolerance_mm,
-                dec,
-            )
-        },
-    )?;
+    let bounds = if let Some(certificates) = certify {
+        let mut bounds = edge_proof::certified_bounds(
+            &definition,
+            &native_trims,
+            &certificates.check,
+            &options.tolerance_mm,
+            dec,
+        )?;
+        bounds.extend(
+            certificates
+                .keep
+                .iter()
+                .map(|(&index, bound)| (index, bound.clone())),
+        );
+        bounds
+    } else {
+        std::collections::BTreeMap::new()
+    };
     checks.extend(bounds.keys().map(|&index| NumericalCheck::Passed {
-        name: "edge.whole-range-gap".to_owned(),
+        name: EDGE_CERTIFICATE.to_owned(),
         scope: definition.edges[index].key.clone(),
     }));
     let evidence = NumericalEvidence::new(evidence_tolerance, checks, repairs)?;
@@ -1898,7 +1913,7 @@ fn build_inner_kind_on(
     // goes through the checker every body goes through. That check reads the
     // entities and compares their stored tolerances; it evaluates nothing and
     // makes no decision, so like every `Model::check` it is not charged.
-    let stored = StoredTolerances::of(&definition, &tolerances)?;
+    let stored = StoredTolerances::of(&definition, &tolerances, &evidence)?;
     let (model, body) = geometry.topology(&definition, kind, Some(&stored));
     if let Some(fault) = model.check(body).into_iter().next() {
         return Err(Refusal::new(fault.code, fault.detail));
@@ -1933,15 +1948,20 @@ struct ModelGeometry {
 
 /// The tolerance of every vertex and every edge of a definition, in
 /// definition order.
-struct StoredTolerances {
+struct StoredTolerances<'a> {
     vertices: Vec<Tolerance>,
     edges: Vec<Tolerance>,
+    certified: BTreeSet<&'a str>,
 }
 
-impl StoredTolerances {
+impl<'a> StoredTolerances<'a> {
     /// The tolerances a report holds for `definition`: one per vertex, then
     /// one per edge, as admission writes them.
-    fn of(definition: &NumericalDefinition, report: &ToleranceReport) -> Result<Self, Refusal> {
+    fn of(
+        definition: &NumericalDefinition,
+        report: &ToleranceReport,
+        evidence: &'a NumericalEvidence,
+    ) -> Result<Self, Refusal> {
         let mismatch = || {
             Refusal::new(
                 "numerical.invalid-definition",
@@ -1968,6 +1988,7 @@ impl StoredTolerances {
         Ok(Self {
             vertices: read(vertices, tolerance::EntityKind::Vertex)?,
             edges: read(edges, tolerance::EntityKind::Edge)?,
+            certified: certified_edge_keys(evidence).collect(),
         })
     }
 
@@ -1976,6 +1997,7 @@ impl StoredTolerances {
         Self {
             vertices: vec![tolerance.clone(); definition.vertices.len()],
             edges: vec![tolerance; definition.edges.len()],
+            certified: BTreeSet::new(),
         }
     }
 }
@@ -2020,8 +2042,8 @@ impl ModelGeometry {
     /// one shell and one lump.
     ///
     /// With `tolerances`, each vertex and each edge stores its own, except an
-    /// edge whose curve lies exactly on the surfaces of its faces: that one
-    /// is re-tightened to exact, with its `Incident` facts (`retighten.rs`).
+    /// uncertified edge whose curve lies exactly on the surfaces of its faces:
+    /// that one is re-tightened to exact with its `Incident` facts (`retighten.rs`).
     /// Without, every entity stores none; that body is for the structure
     /// check only and never leaves admission. A face stores none either way.
     ///
@@ -2030,10 +2052,18 @@ impl ModelGeometry {
         &self,
         definition: &NumericalDefinition,
         kind: BodyKind,
-        tolerances: Option<&StoredTolerances>,
+        tolerances: Option<&StoredTolerances<'_>>,
     ) -> (Model, BodyId) {
         let mut model = self.model.clone();
-        let exact = tolerances.map(|_| retighten::exact_edges(definition));
+        let exact = tolerances.map(|stored| {
+            let mut exact = retighten::exact_edges(definition);
+            if !stored.certified.is_empty() {
+                for (edge, exact) in definition.edges.iter().zip(&mut exact) {
+                    *exact &= !stored.certified.contains(edge.key.as_str());
+                }
+            }
+            exact
+        });
         let vertices: Vec<_> = self
             .points
             .iter()

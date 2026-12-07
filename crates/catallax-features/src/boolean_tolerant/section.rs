@@ -111,6 +111,47 @@ pub(super) fn boxes_apart(a: &[V; 2], b: &[V; 2]) -> bool {
     (0..3).any(|axis| a[0][axis] > b[1][axis] || b[0][axis] > a[1][axis])
 }
 
+fn projection(path: &Path, range: [f64; 2], origin: V, axis: V) -> [f64; 2] {
+    let project = |p| dot(sub(p, origin), axis);
+    match path {
+        Path::Line { .. } => {
+            let [a, b] = range.map(|t| project(path.point(t)));
+            [a.min(b), a.max(b)]
+        }
+        Path::Circle(circle) => {
+            let height = project(circle.center);
+            let reach = circle.radius * libm::hypot(dot(circle.x, axis), dot(circle.y, axis));
+            [height - reach, height + reach]
+        }
+        Path::Spline { .. } => {
+            let [low, high] = path_box(path, range, 0.0);
+            let endpoint = |i, upper| {
+                if (axis[i] >= 0.0) == upper {
+                    high[i]
+                } else {
+                    low[i]
+                }
+            };
+            [false, true].map(|upper| project(std::array::from_fn(|i| endpoint(i, upper))))
+        }
+    }
+}
+
+fn axial_span(operand: &Operand, face: usize, origin: V, axis: V) -> [f64; 2] {
+    operand.faces[face].loops.iter().flatten().fold(
+        [f64::INFINITY, f64::NEG_INFINITY],
+        |[lo, hi], (edge, _)| {
+            let edge = &operand.edges[*edge];
+            let [a, b] = projection(&edge.path, edge.range, origin, axis);
+            [lo.min(a - edge.tolerance), hi.max(b + edge.tolerance)]
+        },
+    )
+}
+
+fn spans_apart([a, b]: [f64; 2], [c, d]: [f64; 2], margin: f64) -> bool {
+    c - b > margin || a - d > margin
+}
+
 /// What refuses where the construction would have to cut a fitted face.
 pub(super) fn fitted_face(key: &str) -> Refusal {
     refuse(
@@ -145,6 +186,29 @@ fn edges_apart(
 ) -> Result<bool, Refusal> {
     let a = &operands[first.0 as usize].edges[first.1];
     let b = &operands[second.0 as usize].edges[second.1];
+    if matches!(a.path, Path::Line { .. }) && matches!(b.path, Path::Line { .. }) {
+        dec.charge_work(1)?;
+        let [p, q] = a.range.map(|t| a.path.point(t));
+        let [r, s] = b.range.map(|t| b.path.point(t));
+        let u = sub(q, p);
+        let v = sub(s, r);
+        let normal = cross(u, v);
+        let square = dot(normal, normal);
+        if square > 0.0 {
+            let between = sub(r, p);
+            let ta = dot(cross(between, v), normal) / square;
+            let tb = dot(cross(between, u), normal) / square;
+            if (0.0..=1.0).contains(&ta) && (0.0..=1.0).contains(&tb) {
+                return Ok(dot(between, normal).abs() > margin * square.sqrt());
+            }
+        }
+        return Ok([p, q]
+            .into_iter()
+            .all(|p| b.path.nearest(p, b.range).0 > margin)
+            && [r, s]
+                .into_iter()
+                .all(|p| a.path.nearest(p, a.range).0 > margin));
+    }
     let mut count = 16usize;
     while count <= 16_384 {
         dec.charge_work(1 + count as u64 / 8)?;
@@ -365,6 +429,15 @@ pub(super) fn crossings(
                 let Some(implicit) = &operand_face.implicit else {
                     return Err(fitted_face(&operand_face.key));
                 };
+                if let Implicit::Cylinder { origin, axis, .. } = *implicit
+                    && spans_apart(
+                        projection(&edge.path, edge.range, origin, axis),
+                        axial_span(other, face, origin, axis),
+                        margin,
+                    )
+                {
+                    continue;
+                }
                 let met = meetings(&edge.path, edge.range, implicit, margin, dec)?;
                 for meeting in met {
                     match meeting {
@@ -799,13 +872,13 @@ fn one_way(points: &[V]) -> Vec<usize> {
 /// junction's is taken over a fixed wide step, because a junction curve
 /// starts where its two surfaces touch, and a shared curve of two faces that
 /// cross does not. And the bound is the caller's.
-fn sampled(f: impl Fn(f64) -> Option<(V, V)>, bound: f64) -> Option<Samples> {
+fn sampled<F: FnMut(f64) -> Option<(V, V)>>(mut f: F, bound: f64) -> Option<Samples> {
     const MOST: usize = 1024;
     let mut spans = 4;
     loop {
         let width = 1.0 / spans as f64;
         let h = width / 4.0;
-        let one_sided = |s: f64, here: V, direction: f64| -> Option<V> {
+        let one_sided = |f: &mut F, s: f64, here: V, direction: f64| -> Option<V> {
             let mut sum = mul(here, -25.0);
             for (k, weight) in [48.0, -36.0, 16.0, -3.0].into_iter().enumerate() {
                 sum = add(sum, mul(f(s + direction * h * (k + 1) as f64)?.1, weight));
@@ -819,9 +892,9 @@ fn sampled(f: impl Fn(f64) -> Option<(V, V)>, bound: f64) -> Option<Samples> {
             let s = i as f64 * width;
             let (point, slope) = f(s)?;
             bends.push(if i == 0 {
-                one_sided(s, slope, 1.0)?
+                one_sided(&mut f, s, slope, 1.0)?
             } else if i == spans {
-                one_sided(s, slope, -1.0)?
+                one_sided(&mut f, s, slope, -1.0)?
             } else {
                 let outer = sub(f(s - 2.0 * h)?.1, f(s + 2.0 * h)?.1);
                 let inner = sub(f(s + h)?.1, f(s - h)?.1);
@@ -863,12 +936,14 @@ fn sampled(f: impl Fn(f64) -> Option<(V, V)>, bound: f64) -> Option<Samples> {
 /// says when a piece is short enough, and the halving stops at a part in a
 /// thousand million or twenty times. The five-point rule on such a piece is
 /// good to rounding, so the share of length runs smoothly along the curve.
-fn by_length(f: impl Fn(f64) -> Option<(V, V)>) -> Option<impl Fn(f64) -> Option<(V, V)>> {
+fn by_length<F: FnMut(f64) -> Option<(V, V)>>(
+    mut f: F,
+) -> Option<impl FnMut(f64) -> Option<(V, V)>> {
     // Gauss-Legendre lengths of the piece from `a` to `b`: the five-point
     // rule and the three-point one (Abramowitz and Stegun, table 25.4).
-    fn piece(f: &impl Fn(f64) -> Option<(V, V)>, a: f64, b: f64) -> Option<(f64, f64)> {
+    fn piece(f: &mut impl FnMut(f64) -> Option<(V, V)>, a: f64, b: f64) -> Option<(f64, f64)> {
         let (middle, half) = (0.5 * (a + b), 0.5 * (b - a));
-        let speed = |offset: f64| f(middle + half * offset).map(|(_, slope)| norm(slope));
+        let mut speed = |offset: f64| f(middle + half * offset).map(|(_, slope)| norm(slope));
         let centre = speed(0.0)?;
         let five = 0.568_888_888_888_888_9 * centre
             + 0.478_628_670_499_366_5
@@ -889,7 +964,7 @@ fn by_length(f: impl Fn(f64) -> Option<(V, V)>) -> Option<impl Fn(f64) -> Option
     let mut table = vec![(0.0, 0.0)];
     let mut total = 0.0;
     while let Some((a, b, depth)) = pending.pop() {
-        let (five, three) = piece(&f, a, b)?;
+        let (five, three) = piece(&mut f, a, b)?;
         if !five.is_finite() {
             return None;
         }
@@ -906,12 +981,14 @@ fn by_length(f: impl Fn(f64) -> Option<(V, V)>) -> Option<impl Fn(f64) -> Option
         return None;
     }
     Some(move |share: f64| -> Option<(V, V)> {
-        let scaled = |s: f64| f(s).map(|(point, slope)| (point, mul(slope, total / norm(slope))));
+        let scaled = |f: &mut F, s: f64| -> Option<(V, V)> {
+            f(s).map(|(point, slope)| (point, mul(slope, total / norm(slope))))
+        };
         if share <= 0.0 {
-            return scaled(0.0);
+            return scaled(&mut f, 0.0);
         }
         if share >= 1.0 {
-            return scaled(1.0);
+            return scaled(&mut f, 1.0);
         }
         let target = share * total;
         let after = table
@@ -922,13 +999,13 @@ fn by_length(f: impl Fn(f64) -> Option<(V, V)>) -> Option<impl Fn(f64) -> Option
         let mut s = 0.5 * (a + b);
         for _ in 0..16 {
             let speed = norm(f(s)?.1);
-            let step = (piece(&f, a, s)?.0 - (target - before)) / speed;
+            let step = (piece(&mut f, a, s)?.0 - (target - before)) / speed;
             s = (s - step).clamp(a, b);
             if step.abs() <= 1e-15 {
                 break;
             }
         }
-        scaled(s)
+        scaled(&mut f, s)
     })
 }
 
@@ -1014,9 +1091,19 @@ fn fitted(
         }
         Some((p, mul(tangent, length / run.abs())))
     };
-    let even = by_length(curve).ok_or_else(failed)?;
-    let mut samples = sampled(&even, bound).ok_or_else(failed)?;
-    dec.charge_work(samples.0.len() as u64 * 8)?;
+    let mut refusal = None;
+    let metered = |share| {
+        if let Err(error) = dec.charge_traversal(1) {
+            refusal = Some(error);
+            return None;
+        }
+        curve(share)
+    };
+    let samples = by_length(metered).and_then(|even| sampled(even, bound));
+    if let Some(error) = refusal {
+        return Err(error);
+    }
+    let mut samples = samples.ok_or_else(failed)?;
     samples.0[0] = ends[0];
     *samples.0.last_mut().expect("sampled curve") = ends[1];
     let fit = quintic(&samples, dec)?;
@@ -1138,11 +1225,10 @@ fn off_chord(chord: &Chord, p: V) -> f64 {
 }
 
 /// Adds the curves two faces share that cross no edge of either body: a
-/// closed curve inside both faces, such as the outline a sphere leaves in a
-/// plane or a shallow cut leaves in a round.
+/// closed curve inside both faces, such as the outline a shallow cut leaves in a round.
 ///
-/// A plane meets a plane, a cylinder or a cone in lines and in curves that
-/// go round the cylinder or the cone, and those cross the edges of a face.
+/// A plane meets a plane or a cylinder in lines and in curves that
+/// go round the cylinder, and those cross the edges of a face.
 /// Every other pair of faces whose boxes meet is searched: the box they
 /// share is halved, and a cell is dropped when its middle is farther from
 /// one of the two surfaces than the cell reaches. For a cell that is left,
@@ -1173,10 +1259,23 @@ pub(super) fn unseen(
                 }));
             };
             let flat = |shape: &Implicit| matches!(shape, Implicit::Plane { .. });
-            let round = |shape: &Implicit| {
-                matches!(shape, Implicit::Sphere { .. } | Implicit::Torus { .. })
-            };
+            let round = |shape: &Implicit| matches!(shape, Implicit::Torus { .. });
             if !(round(first) || round(second) || (!flat(first) && !flat(second))) {
+                continue;
+            }
+            if let (
+                Implicit::Cylinder { origin, axis, .. },
+                Implicit::Cylinder {
+                    axis: other_axis, ..
+                },
+            ) = (first, second)
+                && cross(*axis, *other_axis) == [0.0; 3]
+                && spans_apart(
+                    axial_span(target, face, *origin, *axis),
+                    axial_span(tool, tool_index, *origin, *axis),
+                    settings.floor,
+                )
+            {
                 continue;
             }
             let margin = settings.floor;

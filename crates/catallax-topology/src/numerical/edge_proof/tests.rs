@@ -73,6 +73,7 @@ fn a_gap_away_from_the_midpoint_is_not_admitted_as_a_certificate() {
             &mut Work {
                 left,
                 cancel: &cancel,
+                debit: None,
             },
             &dec,
         )
@@ -88,4 +89,59 @@ fn a_gap_away_from_the_midpoint_is_not_admitted_as_a_certificate() {
     let upper = prove(&limit, 256).unwrap();
     assert!(upper >= &q(16) / &q(81));
     assert!(upper <= &limit * &limit);
+}
+
+#[test]
+fn published_bound_covers_the_bow_on_the_second_face() {
+    use super::super::tolerance::EntityKind;
+    use super::super::{
+        NumericalOptions, build,
+        test_fixture::{bowed_copy, quarter},
+    };
+    use catallax_numbers::with_operation_budget;
+
+    let definition = quarter();
+    let (copy, key) = bowed_copy(&definition, "0.006");
+    let index = definition
+        .edges
+        .iter()
+        .position(|edge| edge.key == key)
+        .unwrap();
+    let mut dec = Decider::default();
+    let body = build(definition.clone(), NumericalOptions::default(), &mut dec).unwrap();
+    let selected = BTreeSet::from([index]);
+    let checked = body
+        .rebuild_with_certified_edges(definition.clone(), vec![copy.clone()], &selected, &mut dec)
+        .unwrap();
+    // The axial difference is 3 * 0.006 * t * (1-t), maximized at t=1/2.
+    let interior_gap = Rational::from_ratio(9, 2000).unwrap();
+    assert!(
+        checked
+            .stored_tolerance(EntityKind::Edge, &key)
+            .unwrap()
+            .mm()
+            >= &interior_gap
+    );
+    assert!(checked.has_edge_certificate(&key));
+    let refusal = certified_bounds(
+        &definition,
+        std::slice::from_ref(&copy),
+        &selected,
+        &Rational::from_ratio(4, 1000).unwrap(),
+        &mut dec,
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, "numerical.edge-proof");
+
+    let (limited, work) = with_operation_budget(1, || {
+        certified_bounds(
+            &definition,
+            &[copy],
+            &selected,
+            &body.options().tolerance_mm,
+            &mut dec,
+        )
+    });
+    assert_eq!(limited.unwrap_err().code, "numbers.operation-budget");
+    assert!(work.exhausted);
 }

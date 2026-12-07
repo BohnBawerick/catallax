@@ -52,7 +52,7 @@
 //! 1e-5 mm.
 //!
 //! - Both bodies are read as tables of edges and faces (`operand`). A face
-//!   that goes all the way round a cylinder or a cone is cut in two along a
+//!   that goes all the way round a cylinder is cut in two along a
 //!   second ruling first, as the tolerant hole makes quarter cylinders, so
 //!   that no part of the result uses an edge twice.
 //! - A face of the tool that lies in a plane face of the target, with its
@@ -62,14 +62,14 @@
 //!   of the target's face away, its boundary becomes a hole of the face.
 //! - Every edge of each body is read against every face of the other for
 //!   the points where it goes through (`section::crossings`). The signed
-//!   distance to a plane, a cylinder, a cone, a sphere or a torus changes by
+//!   distance to a plane, a cylinder or a torus changes by
 //!   at most one per millimetre, so a piece of an edge whose middle is
 //!   farther from the surface than the piece reaches is clear of it.
 //! - The crossings of two faces are the ends of the curves the faces share
 //!   (`section::chords`). Each curve is walked on the two signed distances
 //!   from one end until it arrives at another.
 //! - A closed curve inside two faces crosses no edge. Pairs of faces that
-//!   can share one, a sphere or a torus with anything and two curved faces,
+//!   can share one, a torus with anything and two curved faces,
 //!   are searched for it (`section::unseen`).
 //! - Each face is cut along its curves into regions, and a region is inside
 //!   or outside the other body by the side of the other body's face its
@@ -95,12 +95,13 @@
 //! | crossings that do not pair into shared curves, or a cut face that does not close | `boolean.tolerant-section` |
 //! | a shared curve with no fit within its bound | `boolean.tolerant-fit` |
 //! | a part of either body that the other's boundary does not reach and that no ray places | `boolean.tolerant-side` |
-//! | a face that goes all the way round a torus or a sphere, or round a cylinder with more than one boundary at an end | `boolean.tolerant-seam` |
+//! | a cone or sphere face | `boolean.tolerant-carrier` |
+//! | a face that goes all the way round a torus, or round a cylinder with more than one boundary at an end | `boolean.tolerant-seam` |
 //! | a result of several shells: a void, or separate pieces | `boolean.tolerant-shells` |
 //! | a result with no material | `boolean.tolerant-empty` |
 //!
 //! An intersection, a tool with tolerant entities and a tool the embedding
-//! does not take (a sphere, a body with a void) refuse as before, by
+//! does not take (a body with a void) refuse as before, by
 //! `features.tolerant-input` or the embedding's own name.
 //!
 //! Every position here is a binary64 proposal, as in the native rolling-ball
@@ -112,7 +113,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Ball, Decider, Rational, Refusal};
 use catallax_recipe::{BooleanKind, Origin};
-use catallax_shapes::{Point3, PointDef};
+use catallax_shapes::{Point3, PointDef, Surface};
 use catallax_topology::{
     Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, Loop, Lump, Model, Sense, Shell, Vertex,
     numerical::{
@@ -759,6 +760,12 @@ pub(crate) fn boolean(
                     tolerance: None,
                 });
                 known.insert(id, parameters);
+                if side == Side::Target
+                    && (pieces > 1 || operand_edge.key != operand_edge.origin)
+                    && source.has_edge_certificate(&operand_edge.origin)
+                {
+                    section_edges.insert(format!("{id:?}"));
+                }
                 (
                     id,
                     match (side, pieces) {
@@ -1012,6 +1019,16 @@ pub(crate) fn boolean(
     })
 }
 
+fn check_carrier(surface: &Surface) -> Result<(), Refusal> {
+    if matches!(surface, Surface::Cone(_) | Surface::Sphere(_)) {
+        return Err(refuse(
+            "boolean.tolerant-carrier",
+            "cone and sphere support comes with the next slice",
+        ));
+    }
+    Ok(())
+}
+
 /// The shells of an exact tool as definitions, each embedded on its own.
 pub(crate) fn tool_shells(
     model: &Model,
@@ -1020,11 +1037,14 @@ pub(crate) fn tool_shells(
     dec: &mut Decider,
 ) -> Result<Vec<ToolShell>, Refusal> {
     let mut shells = Vec::new();
+    for face in model.faces_of_body(tool) {
+        check_carrier(model.geom().surface(model.face(face).surface))?;
+    }
     let lumps = model.body(tool).lumps.clone();
+    let mut scratch = model.clone();
     for lump in lumps {
         dec.charge_work(1)?;
         // Each lump is embedded as a body of its own, beside the model.
-        let mut scratch = model.clone();
         let single = scratch.add_body(Body {
             kind: BodyKind::Solid,
             lumps: vec![lump],

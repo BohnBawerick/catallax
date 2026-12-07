@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -77,6 +78,7 @@ pub struct EdgeProofReport {
 struct Work<'a> {
     left: u64,
     cancel: &'a AtomicBool,
+    debit: Option<&'a dyn Fn() -> Result<(), EdgeProofFailure>>,
 }
 
 impl Work<'_> {
@@ -90,6 +92,9 @@ impl Work<'_> {
     fn spend(&mut self) -> Result<(), EdgeProofFailure> {
         self.check_cancel()?;
         self.left = self.left.checked_sub(1).ok_or(EdgeProofFailure::WorkCap)?;
+        if let Some(debit) = self.debit {
+            debit()?;
+        }
         Ok(())
     }
 
@@ -134,6 +139,7 @@ pub fn prove_exact_edges(
     let mut work = Work {
         left: work_cap,
         cancel,
+        debit: None,
     };
     let mut report = Vec::with_capacity(edges.len());
     for (i, &id) in edges.iter().enumerate() {
@@ -189,28 +195,11 @@ pub fn prove_numerical_edges(
         cancel,
         None,
         &Decider::default(),
+        None,
     )
 }
 
-/// Proves only the numerical edges selected by their index in the definition.
-pub fn prove_selected_numerical_edges(
-    body: &NumericalBody,
-    limit: &Tolerance,
-    work_cap: u64,
-    cancel: &AtomicBool,
-    selected: &BTreeSet<usize>,
-) -> EdgeProofReport {
-    prove_numerical_selection(
-        body.definition(),
-        body.native_trims(),
-        limit,
-        work_cap,
-        cancel,
-        Some(selected),
-        &Decider::default(),
-    )
-}
-
+#[allow(clippy::too_many_arguments)]
 fn prove_numerical_selection(
     definition: &NumericalDefinition,
     native_trims: &[NumericalNativeTrim],
@@ -219,6 +208,7 @@ fn prove_numerical_selection(
     cancel: &AtomicBool,
     selected: Option<&BTreeSet<usize>>,
     dec: &Decider,
+    debit: Option<&dyn Fn() -> Result<(), EdgeProofFailure>>,
 ) -> EdgeProofReport {
     let native: BTreeMap<_, _> = native_trims
         .iter()
@@ -246,6 +236,7 @@ fn prove_numerical_selection(
     let mut work = Work {
         left: work_cap,
         cancel,
+        debit,
     };
     let mut remaining = (0..definition.edges.len()).filter(|&i| includes(i)).count();
     let mut report = Vec::with_capacity(remaining);
@@ -309,6 +300,20 @@ pub(super) fn certified_bounds(
             "a selected edge is absent",
         ));
     }
+    let mut meter = Decider::default();
+    meter.set_deadline(dec.deadline());
+    let meter = RefCell::new(Ok(meter));
+    let debit = || {
+        let mut meter = meter.borrow_mut();
+        let Ok(dec) = &mut *meter else {
+            return Err(EdgeProofFailure::WorkCap);
+        };
+        if let Err(refusal) = dec.charge_traversal(1) {
+            *meter = Err(refusal);
+            return Err(EdgeProofFailure::WorkCap);
+        }
+        Ok(())
+    };
     let report = prove_numerical_selection(
         definition,
         native_trims,
@@ -317,8 +322,10 @@ pub(super) fn certified_bounds(
         &AtomicBool::new(false),
         Some(selected),
         dec,
+        Some(&debit),
     );
-    dec.charge_traversal(report.work)?;
+    meter.into_inner()?;
+    dec.charge_traversal(0)?;
     selected
         .iter()
         .copied()

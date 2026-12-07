@@ -8,6 +8,7 @@ pub(super) fn lift(
     body: BodyId,
     carriers: &[Carrier<'_>],
     edge_ends: &BTreeMap<EdgeId, [usize; 2]>,
+    known: &BTreeMap<EdgeId, [Rational; 2]>,
     points: &[[f64; 3]],
     uvs: &mut BTreeMap<(usize, usize), Uv>,
     endpoints: &mut BTreeMap<(usize, EdgeId, usize), Uv>,
@@ -62,29 +63,67 @@ pub(super) fn lift(
                 if natural_reverse {
                     ends.reverse();
                 }
-                let trace =
-                    catallax_intersect::trace(model.geom(), edge.curve, ends[0], ends[1], dec)?
-                        .value;
-                let pieces = trace.pieces();
-                for ordinal in 0..pieces.len() {
-                    let piece = &pieces[if reversed {
-                        pieces.len() - 1 - ordinal
-                    } else {
-                        ordinal
-                    }];
-                    for sample in 1..=4 {
-                        dec.charge_work(1)?;
-                        let share = Rational::from_ratio(sample, 4).unwrap();
-                        let parameter = if reversed {
-                            Rational::one() - share
-                        } else {
-                            share
-                        };
-                        let point = piece
-                            .evaluate(&Ball::from_rational(&parameter, SAMPLE_BITS), dec)?
-                            .each_ref()
+                if let Some([start, finish]) = known.get(&coedge.edge) {
+                    let (start, finish) = match coedge.sense {
+                        Sense::Same => (start, finish),
+                        Sense::Reversed => (finish, start),
+                    };
+                    let curve = model.geom().curve(edge.curve);
+                    let mut range = vec![start.clone(), finish.clone()];
+                    if let Curve::BSpline(spline) = curve {
+                        let (lo, hi) = (start.min(finish), start.max(finish));
+                        range.extend(spline.knots().iter().filter(|&t| lo < t && t < hi).cloned());
+                    }
+                    range.sort_unstable();
+                    range.dedup();
+                    if start > finish {
+                        range.reverse();
+                    }
+                    for pair in range.windows(2) {
+                        for sample in 1..=4 {
+                            dec.charge_work(1)?;
+                            let at = &pair[0]
+                                + &((&pair[1] - &pair[0])
+                                    * Rational::from_ratio(sample, 4).unwrap());
+                            let point = match curve {
+                                Curve::BSpline(spline) => {
+                                    spline.evaluate_box([&at, &at], SAMPLE_BITS, dec)?
+                                }
+                                _ => curve
+                                    .evaluate(&Ball::from_rational(&at, SAMPLE_BITS), dec)?
+                                    .ok_or_else(|| {
+                                        unsupported("no evaluator for the retained edge")
+                                    })?,
+                            }
                             .map(|v| v.mid().to_f64_nearest());
-                        previous = face.invert(point, Some(previous), tolerances, dec)?;
+                            previous = face.invert(point, Some(previous), tolerances, dec)?;
+                        }
+                    }
+                } else {
+                    let trace =
+                        catallax_intersect::trace(model.geom(), edge.curve, ends[0], ends[1], dec)?
+                            .value;
+                    let pieces = trace.pieces();
+                    for ordinal in 0..pieces.len() {
+                        let piece = &pieces[if reversed {
+                            pieces.len() - 1 - ordinal
+                        } else {
+                            ordinal
+                        }];
+                        for sample in 1..=4 {
+                            dec.charge_work(1)?;
+                            let share = Rational::from_ratio(sample, 4).unwrap();
+                            let parameter = if reversed {
+                                Rational::one() - share
+                            } else {
+                                share
+                            };
+                            let point = piece
+                                .evaluate(&Ball::from_rational(&parameter, SAMPLE_BITS), dec)?
+                                .each_ref()
+                                .map(|v| v.mid().to_f64_nearest());
+                            previous = face.invert(point, Some(previous), tolerances, dec)?;
+                        }
                     }
                 }
                 let ends = edge_ends[&coedge.edge];

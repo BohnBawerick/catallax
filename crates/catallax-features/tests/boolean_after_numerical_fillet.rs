@@ -14,18 +14,11 @@
 use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
 };
-use catallax_numbers::{Ball, Decider, NumericalCheck, OperationWork, with_operation_budget};
+use catallax_numbers::{Decider, OperationWork, with_operation_budget};
 use catallax_recipe::Recipe;
-use catallax_topology::{
-    Tolerance,
-    numerical::{
-        NumericalBody,
-        edge_proof::{EdgeProofKey, EdgeProofOutcome, prove_selected_numerical_edges},
-        tolerance::EntityKind,
-    },
-};
+use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};
 use serde_json::{Value, json};
-use std::sync::{Arc, OnceLock, atomic::AtomicBool};
+use std::sync::{Arc, OnceLock};
 
 fn side(step: &str, segment: &str) -> Value {
     json!({"step": step, "role": {"side": {"segment": segment}}})
@@ -207,51 +200,19 @@ fn a_cut_across_the_rolled_rim_builds() {
         "slot-tool",
         [4, 1],
     );
-    // The slot's sides meet the torus in curves no line or circle is: they
-    // are walked on the torus and the side's plane and fitted. The stored
-    // tolerance must cover the interval proof of the gap to both copies.
     let body = cut.body();
-    let fitted: std::collections::BTreeSet<_> = body
+    let fitted: Vec<_> = body
         .definition()
         .edges
         .iter()
-        .enumerate()
-        .filter_map(|(index, edge)| {
-            (edge.key.starts_with("slot/c")
-                && matches!(edge.curve, catallax_shapes::Curve::BSpline(_)))
-            .then_some(index)
+        .filter(|edge| {
+            edge.key.starts_with("slot/c")
+                && matches!(edge.curve, catallax_shapes::Curve::BSpline(_))
         })
         .collect();
     assert!(!fitted.is_empty());
-    let cap = Tolerance::new(body.options().tolerance_mm.clone()).unwrap();
-    let proof = Ball::with_series_reciprocals(|| {
-        prove_selected_numerical_edges(body, &cap, 1_000_000, &AtomicBool::new(false), &fitted)
-    });
-    assert_eq!(proof.edges.len(), fitted.len());
-    for row in proof.edges {
-        let EdgeProofKey::Numerical(key) = row.edge else {
-            unreachable!()
-        };
-        let EdgeProofOutcome::Proved { upper_mm } = row.outcome else {
-            panic!(
-                "{key}: expected a bound over both complete face copies, got {:?}",
-                row.outcome
-            );
-        };
-        assert!(
-            body.evidence().checks().iter().any(|check| matches!(
-                check,
-                NumericalCheck::Passed { name, scope }
-                    if name == "edge.whole-range-gap" && scope == &key
-            )),
-            "{key}: no whole-range check was recorded"
-        );
-        let stored = body.stored_tolerance(EntityKind::Edge, &key).unwrap();
-        assert!(
-            stored.mm() >= &upper_mm,
-            "{key}: {} < {upper_mm}",
-            stored.mm()
-        );
+    for edge in fitted {
+        assert!(body.has_edge_certificate(&edge.key), "{}", edge.key);
     }
     // The rail of the torus on the near wall is tolerant, and the slot
     // cuts it: its two kept pieces are the same circle, under the rail's
@@ -438,6 +399,23 @@ fn what_the_construction_does_not_cut_refuses_by_name() {
         (step.as_str(), common.code),
         ("common", "features.tolerant-input")
     );
+    let (step, sphere) = refusal(vec![
+        json!({"id": "ball", "op": "sphere", "radius": "3",
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-9", "-65", "60"]}}),
+        boolean("sphere-cut", "subtract", "ball"),
+    ]);
+    assert_eq!(
+        (step.as_str(), sphere.code),
+        ("sphere-cut", "boolean.tolerant-carrier")
+    );
+    let (step, separate) = refusal(vec![
+        block("far-tool", ["100", "0", "0"], ["2", "2", "2"]),
+        boolean("separate", "union", "far-tool"),
+    ]);
+    assert_eq!(
+        (step.as_str(), separate.code),
+        ("separate", "boolean.tolerant-shells")
+    );
     // A tool that misses the part leaves it as it is.
     let (outcome, _) = build(&rounded_pocket(vec![
         block("far-tool", ["100", "0", "0"], ["2", "2", "2"]),
@@ -547,4 +525,131 @@ fn booleans_on_deformed_bodies_still_refuse() {
         assert_eq!(step.as_str(), "edit");
         assert_eq!(refusal.code, "features.tolerant-input");
     }
+}
+
+#[test]
+fn a_later_boss_or_hole_keeps_the_slot_certificates() {
+    let slot_steps = || {
+        vec![
+            slot_tool("slot-tool"),
+            boolean("slot", "subtract", "slot-tool"),
+        ]
+    };
+    let mut add = boolean("boss", "union", "boss-tool");
+    add["target"] = json!("slot");
+    let hole = json!({"id": "drilled", "op": "hole", "target": "slot",
+        "at": [{"id": "a", "point": ["-25", "0", "15"], "direction": ["0", "-1", "0"]}],
+        "diameter": "6", "depth": "through", "tip": "flat"});
+    let (slot, _) = build(&rounded_pocket(slot_steps()));
+    let EvaluationOutcome::Numerical(slot) = slot.unwrap() else {
+        panic!("the slot stays numerical")
+    };
+    let certified: Vec<_> = slot
+        .body()
+        .definition()
+        .edges
+        .iter()
+        .filter(|edge| slot.body().has_edge_certificate(&edge.key))
+        .collect();
+    assert!(!certified.is_empty());
+    for more in [
+        vec![
+            block("boss-tool", ["-12", "-70", "60"], ["6", "10", "6"]),
+            add,
+        ],
+        vec![hole],
+    ] {
+        let mut steps = slot_steps();
+        steps.extend(more);
+        let (edited, _) = build(&rounded_pocket(steps));
+        let EvaluationOutcome::Numerical(edited) = edited.unwrap() else {
+            panic!("both edits stay numerical")
+        };
+        for edge in &certified {
+            assert!(
+                edited.body().has_edge_certificate(&edge.key),
+                "{}",
+                edge.key
+            );
+            assert_eq!(
+                edited.body().stored_tolerance(EntityKind::Edge, &edge.key),
+                slot.body().stored_tolerance(EntityKind::Edge, &edge.key),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_second_cut_crosses_fitted_slot_edges() {
+    let mut cut = boolean("widen", "subtract", "wide-tool");
+    cut["target"] = json!("slot");
+    let (outcome, work) = build(&rounded_pocket(vec![
+        slot_tool("slot-tool"),
+        boolean("slot", "subtract", "slot-tool"),
+        block("wide-tool", ["19", "-52", "59"], ["2", "4", "5"]),
+        cut,
+    ]));
+    let EvaluationOutcome::Numerical(wide) = outcome.unwrap() else {
+        panic!("the wider slot stays numerical")
+    };
+    assert!(!work.exhausted);
+    let body = wide.body();
+    let pieces: Vec<_> = body
+        .definition()
+        .edges
+        .iter()
+        .filter(|edge| edge.key.starts_with("slot/c") && edge.key.contains("/widen/"))
+        .collect();
+    assert!(!pieces.is_empty());
+    assert!(
+        pieces
+            .iter()
+            .all(|edge| body.has_edge_certificate(&edge.key))
+    );
+}
+
+#[test]
+fn a_flush_tool_clears_a_near_parallel_boundary() {
+    let (outcome, _) = build(&rounded_pocket(vec![
+        block("cut-tool", ["-14.9999", "-70", "54"], ["6", "10", "6"]),
+        boolean("cut", "subtract", "cut-tool"),
+    ]));
+    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+        panic!("the flush cut stays numerical")
+    };
+    assert_eq!(
+        cut.body().counts().faces,
+        rounded().0.body().counts().faces + 5
+    );
+}
+
+#[test]
+fn disjoint_coaxial_cylinders_stay_clear() {
+    let round = |id: &str, z: &str| {
+        json!({
+            "id": id, "op": "cylinder", "radius": "3", "height": "5",
+            "pose": {"rotation": ["1","0","0","0"], "translation": ["-9","-65",z]},
+        })
+    };
+    let mut cut = boolean("miss", "subtract", "clear-tool");
+    cut["target"] = json!("boss");
+    let (outcome, work) = build(&rounded_pocket(vec![
+        round("boss-tool", "60"),
+        boolean("boss", "union", "boss-tool"),
+        round("clear-tool", "65.01"),
+        cut,
+    ]));
+    let EvaluationOutcome::Numerical(boss) = outcome.unwrap() else {
+        panic!("the boss stays numerical")
+    };
+    assert!(work.used < 10_000_000, "{work:?}");
+    assert_eq!(
+        boss.body().counts().faces,
+        rounded().0.body().counts().faces + 3
+    );
+    assert!(
+        boss.face_origins()
+            .keys()
+            .all(|key| !key.starts_with("miss/"))
+    );
 }

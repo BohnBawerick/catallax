@@ -80,15 +80,6 @@ pub(super) enum Implicit {
         axis: V,
         radius: f64,
     },
-    Cone {
-        apex: V,
-        axis: V,
-        slope: f64,
-    },
-    Sphere {
-        centre: V,
-        radius: f64,
-    },
     Torus {
         centre: V,
         axis: V,
@@ -120,18 +111,6 @@ impl Implicit {
                 }),
                 None => None,
             },
-            Surface::Cone(cone) => match direction(&cone.axis)? {
-                Some(axis) => Some(Self::Cone {
-                    apex: point64(&cone.apex, dec)?,
-                    axis,
-                    slope: number(&cone.slope, dec)?,
-                }),
-                None => None,
-            },
-            Surface::Sphere(sphere) => Some(Self::Sphere {
-                centre: point64(&sphere.center, dec)?,
-                radius: number(&sphere.radius, dec)?,
-            }),
             Surface::Torus(torus) => match direction(&torus.axis)? {
                 Some(axis) => Some(Self::Torus {
                     centre: point64(&torus.center, dec)?,
@@ -160,11 +139,6 @@ impl Implicit {
                 axis,
                 radius,
             } => norm(Self::about(*origin, *axis, p).1) - radius,
-            Self::Cone { apex, axis, slope } => {
-                let (height, across) = Self::about(*apex, *axis, p);
-                (norm(across) - slope * height) / (1.0 + slope * slope).sqrt()
-            }
-            Self::Sphere { centre, radius } => distance(p, *centre) - radius,
             Self::Torus {
                 centre,
                 axis,
@@ -183,11 +157,6 @@ impl Implicit {
         match self {
             Self::Plane { normal, .. } => Some(*normal),
             Self::Cylinder { origin, axis, .. } => unit(Self::about(*origin, *axis, p).1),
-            Self::Cone { apex, axis, slope } => {
-                let across = unit(Self::about(*apex, *axis, p).1)?;
-                unit(sub(across, mul(*axis, *slope)))
-            }
-            Self::Sphere { centre, .. } => unit(sub(p, *centre)),
             Self::Torus {
                 centre,
                 axis,
@@ -206,10 +175,7 @@ impl Implicit {
     pub(super) fn radius(&self) -> Option<f64> {
         match self {
             Self::Plane { .. } => None,
-            Self::Cylinder { radius, .. } | Self::Sphere { radius, .. } => Some(*radius),
-            // A cone's curvature grows without bound toward its apex. The
-            // walk shortens its step by the turn it sees, so this is a start.
-            Self::Cone { .. } => Some(1.0),
+            Self::Cylinder { radius, .. } => Some(*radius),
             Self::Torus { minor, .. } => Some(*minor),
         }
     }
@@ -534,7 +500,7 @@ pub(super) fn meetings(
 pub(super) struct Winding {
     q: [f64; 2],
     turns: i64,
-    pub(super) evaluations: u64,
+    evaluations: u64,
 }
 
 impl Winding {
@@ -564,13 +530,25 @@ impl Winding {
     }
 
     /// A curved piece over the parameters `from` to `to`.
-    pub(super) fn piece(&mut self, at: &dyn Fn(f64) -> [f64; 2], from: f64, to: f64) {
-        let mut pending = vec![(from, at(from), to, at(to), 0u32)];
+    pub(super) fn piece(
+        &mut self,
+        at: &dyn Fn(f64) -> [f64; 2],
+        from: f64,
+        to: f64,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
         self.evaluations += 2;
+        if self.evaluations % 8 < 2 {
+            dec.charge_traversal(1)?;
+        }
+        let mut pending = vec![(from, at(from), to, at(to), 0u32)];
         while let Some((s, a, t, b, depth)) = pending.pop() {
             let middle = 0.5 * (s + t);
-            let m = at(middle);
             self.evaluations += 1;
+            if self.evaluations.is_multiple_of(8) {
+                dec.charge_traversal(1)?;
+            }
+            let m = at(middle);
             let chord = [b[0] - a[0], b[1] - a[1]];
             let length = libm::hypot(chord[0], chord[1]);
             // How far the middle of the piece is from the middle of its
@@ -597,5 +575,6 @@ impl Winding {
                 self.chord(m, b);
             }
         }
+        Ok(())
     }
 }

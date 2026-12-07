@@ -28,6 +28,12 @@ pub struct NumericalNativeTrim {
     pub tag: CopyTag,
 }
 
+#[derive(Default)]
+pub(super) struct EdgeCertificates {
+    pub check: BTreeSet<usize>,
+    pub keep: BTreeMap<usize, Rational>,
+}
+
 pub(super) struct Index<'a> {
     curves: BTreeMap<(usize, usize, usize), &'a BSplineCurve>,
     tags: BTreeMap<(usize, usize, usize), &'a CopyTag>,
@@ -479,6 +485,90 @@ impl NumericalBody {
         )
     }
 
+    /// Whether the current evidence certifies this edge over its whole range.
+    pub fn has_edge_certificate(&self, key: &str) -> bool {
+        certified_edge_keys(&self.evidence).any(|scope| scope == key)
+    }
+
+    fn edge_certificates(
+        &self,
+        definition: &NumericalDefinition,
+        native_trims: &[NumericalNativeTrim],
+        selected: Option<&BTreeSet<usize>>,
+        options: &NumericalOptions,
+    ) -> EdgeCertificates {
+        let mut result = EdgeCertificates {
+            check: selected.cloned().unwrap_or_default(),
+            ..EdgeCertificates::default()
+        };
+        let keys: BTreeSet<_> = certified_edge_keys(&self.evidence).collect();
+        if keys.is_empty() {
+            return result;
+        }
+        for (old_index, old) in self.definition.edges.iter().enumerate() {
+            if !keys.contains(old.key.as_str()) {
+                continue;
+            }
+            let Some((index, edge)) = definition
+                .edges
+                .iter()
+                .enumerate()
+                .find(|(_, edge)| edge.key == old.key)
+            else {
+                continue;
+            };
+            if result.check.contains(&index) {
+                continue;
+            }
+            let uses = |definition: &NumericalDefinition, edge| {
+                definition
+                    .faces
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(face, f)| {
+                        f.loops.iter().enumerate().flat_map(move |(boundary, row)| {
+                            row.iter()
+                                .enumerate()
+                                .filter(move |(_, trim)| trim.edge == edge)
+                                .map(move |(slot, _)| (face, boundary, slot))
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let old_uses = uses(&self.definition, old_index);
+            let new_uses = uses(definition, index);
+            let unchanged = old.curve.same_definition(&edge.curve)
+                && old.parameters == edge.parameters
+                && old_uses.len() == new_uses.len()
+                && new_uses.iter().all(|&(face, boundary, slot)| {
+                    let f = &definition.faces[face];
+                    let trim = &f.loops[boundary][slot];
+                    old_uses.iter().any(|&(of, ob, os)| {
+                        let before = &self.definition.faces[of];
+                        let previous = &before.loops[ob][os];
+                        let uv = native_at(native_trims, &f.key, boundary, slot);
+                        let old_uv = native_at(&self.native_trims, &before.key, ob, os);
+                        let mut ends = previous.uv.clone();
+                        if trim.sense != previous.sense {
+                            ends.reverse();
+                        }
+                        before.surface.same_definition(&f.surface)
+                            && same_face_copy(old_uv, uv)
+                            && (uv.is_some() || ends == trim.uv)
+                    })
+                });
+            if unchanged
+                && let Some(bound) = self.tolerances.of(tolerance::EntityKind::Edge, &old.key)
+                && bound <= &options.tolerance_mm
+            {
+                result.keep.insert(index, bound.clone());
+            } else {
+                result.check.insert(index);
+            }
+        }
+        result
+    }
+
     fn rebuild_native(
         &self,
         mut definition: NumericalDefinition,
@@ -502,7 +592,8 @@ impl NumericalBody {
             })
             .cloned()
             .collect();
-        if certify.is_none() {
+        let certificates = self.edge_certificates(&definition, &native_trims, certify, &options);
+        if certify.is_none() && certificates.check.is_empty() && certificates.keep.is_empty() {
             return self.rebuild_with_sampled_carriers(
                 definition,
                 native_trims,
@@ -521,7 +612,7 @@ impl NumericalBody {
                 self.evidence.repairs().to_vec(),
                 None,
                 None,
-                certify,
+                Some(&certificates),
                 dec,
             )?;
             next.inherit(self, dec)?;

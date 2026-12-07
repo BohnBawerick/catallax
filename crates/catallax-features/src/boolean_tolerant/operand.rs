@@ -405,6 +405,7 @@ impl Operand {
         }
         let mut faces = Vec::with_capacity(definition.faces.len());
         for (index, face) in definition.faces.iter().enumerate() {
+            super::check_carrier(&face.surface)?;
             let implicit = Implicit::read(&face.surface, dec)?;
             let mut loops = Vec::with_capacity(face.loops.len());
             for (boundary, row) in face.loops.iter().enumerate() {
@@ -747,7 +748,7 @@ impl Operand {
         refuse(
             "boolean.tolerant-seam",
             format!(
-                "face {} goes all the way round its surface, and only a cylinder or a cone with one boundary at each end is cut in two for the Boolean",
+                "face {} goes all the way round its surface, and only a cylinder with one boundary at each end is cut in two for the Boolean",
                 self.faces[face].key
             ),
         )
@@ -762,7 +763,6 @@ impl Operand {
     ) -> Result<(), Refusal> {
         let (origin, axis) = match &self.faces[face].implicit {
             Some(Implicit::Cylinder { origin, axis, .. }) => (*origin, *axis),
-            Some(Implicit::Cone { apex, axis, .. }) => (*apex, *axis),
             _ => return Err(self.no_seam(face)),
         };
         let across = |p: V| {
@@ -1080,6 +1080,7 @@ impl Operand {
         q: [f64; 2],
         dec: &mut Decider,
     ) -> Result<i64, Refusal> {
+        dec.charge_traversal(1)?;
         let mut winding = Winding::round(q);
         let operand_face = &self.faces[face];
         match &operand_face.chart {
@@ -1095,7 +1096,7 @@ impl Operand {
                         Path::Line { .. } => {
                             winding.chord(flat(path.point(from)), flat(path.point(to)))
                         }
-                        _ => winding.piece(&|t| flat(path.point(t)), from, to),
+                        _ => winding.piece(&|t| flat(path.point(t)), from, to, dec)?,
                     }
                 }
             }
@@ -1110,12 +1111,12 @@ impl Operand {
                             },
                             *from,
                             *to,
-                        ),
+                            dec,
+                        )?,
                     }
                 }
             }
         }
-        dec.charge_work(1 + winding.evaluations / 8)?;
         Ok(winding.turns())
     }
 

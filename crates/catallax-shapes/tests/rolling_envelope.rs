@@ -120,6 +120,22 @@ fn sector_moments_enclose_the_independent_quadrature() {
 }
 
 #[test]
+fn band_moments_use_the_requested_precision_across_rigid_copies() {
+    let mut dec = Decider::default();
+    let envelope = fit("2", &mut dec);
+    let copy = envelope.transformed(&Pose::identity());
+    let width = Rational::one();
+    for (carrier, bits) in [(&envelope, 64), (&copy, 128), (&envelope, 64)] {
+        let dec = Decider::new(catallax_numbers::BudgetPolicy {
+            max_precision_bits: bits,
+            ..*dec.policy()
+        });
+        let moments = carrier.contact_band_moments(&width, &dec).unwrap();
+        assert_eq!(moments.volume.precision(), bits);
+    }
+}
+
+#[test]
 fn scaled_p5_sector_does_not_refine_band_area_for_inertia() {
     let mut dec = Decider::default();
     let scale = q("1/1024");

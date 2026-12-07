@@ -402,9 +402,13 @@ impl RollingEnvelope {
         width: &Rational,
         dec: &Decider,
     ) -> Result<Arc<ContactBandMoments>, Refusal> {
-        cached_moments(&self.data.net.band_moments, width, || {
-            let (half_angle, [volume, axial_moment, radial_moment, envelope_area], turning) =
-                self.data.definition.integrate_contact::<4>(width, dec)?;
+        let bits = 128.min(dec.policy().max_precision_bits);
+        let key = (width.clone(), bits);
+        cached_moments(&self.data.net.band_moments, &key, || {
+            let (half_angle, [volume, axial_moment, radial_moment, envelope_area], turning) = self
+                .data
+                .definition
+                .integrate_contact::<4>(width, bits, dec)?;
             Ok(ContactBandMoments {
                 half_angle,
                 volume,
@@ -417,9 +421,9 @@ impl RollingEnvelope {
     }
 }
 
-fn cached_moments<T>(
-    cache: &ContactCache<T>,
-    width: &Rational,
+fn cached_moments<T, K: Clone + PartialEq>(
+    cache: &ContactCache<T, K>,
+    requested: &K,
     compute: impl FnOnce() -> Result<T, Refusal>,
 ) -> Result<Arc<T>, Refusal> {
     if !catallax_numbers::shared_caches() {
@@ -430,7 +434,7 @@ fn cached_moments<T>(
     #[cfg(feature = "work-span")]
     let span_owner = std::ptr::from_ref(cache) as usize as u64;
     if let Some((key, moments)) = known.as_ref()
-        && key == width
+        && key == requested
     {
         // A hit skips the moments' charge, so it waits for the fill.
         #[cfg(feature = "work-span")]
@@ -438,7 +442,7 @@ fn cached_moments<T>(
         return Ok(moments.clone());
     }
     let moments = Arc::new(compute()?);
-    *known = Some((width.clone(), moments.clone()));
+    *known = Some((requested.clone(), moments.clone()));
     #[cfg(feature = "work-span")]
     catallax_numbers::work_span::write_at("shared cache: envelope moments", span_owner, 0);
     Ok(moments)
@@ -464,7 +468,7 @@ impl RollingEnvelopeDefinition {
                 cylinder_area,
             ],
             turning,
-        ) = self.integrate_contact::<6>(width, dec)?;
+        ) = self.integrate_contact::<6>(width, 128.min(dec.policy().max_precision_bits), dec)?;
         Ok(ContactMoments {
             half_angle,
             volume,
@@ -480,13 +484,13 @@ impl RollingEnvelopeDefinition {
     fn integrate_contact<const N: usize>(
         &self,
         width: &Rational,
+        bits: u32,
         dec: &Decider,
     ) -> Result<(Ball, [Ball; N], Rational), Refusal> {
         if width <= &Rational::zero() {
             return Err(refusal("contact moment width must be positive"));
         }
         let checked = if N == 6 { N } else { 3 };
-        let bits = 128.min(dec.policy().max_precision_bits);
         let k = Constants::new(self, bits, dec)?;
         let body = (N == 6)
             .then(|| dec.enclose_at(&self.body, bits))

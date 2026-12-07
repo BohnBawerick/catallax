@@ -675,13 +675,13 @@ impl SplineSurfaceBody {
                         let (step, approximate) =
                             certified_displacement(normal, &distance_mm, tolerance, dec)?;
                         for (coordinate, displacement) in point.iter_mut().zip(&step) {
-                            let sample = dec.exact_add(coordinate, displacement)?;
-                            *coordinate = if approximate {
-                                let precision = sampling_precision(&sample, tolerance, dec);
-                                let rounded = dec.exact_ball(&sample, precision)?;
-                                dec.exact_ball_mid(&rounded)?
+                            *coordinate = if approximate && !displacement.is_zero() {
+                                let precision = sampling_precision(displacement, tolerance, dec);
+                                let rounded = dec.exact_ball(displacement, precision)?;
+                                let rounded = dec.exact_ball_mid(&rounded)?;
+                                dec.exact_add(coordinate, &rounded)?
                             } else {
-                                sample
+                                dec.exact_add(coordinate, displacement)?
                             };
                         }
                         Ok(point)

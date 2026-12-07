@@ -1,4 +1,5 @@
 use super::*;
+use crate::work_test::first_allowance;
 use crate::{BSplineSurface, Point3, RationalAtlas, RationalPatch};
 use catallax_numbers::with_operation_budget;
 

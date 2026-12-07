@@ -318,6 +318,56 @@ fn certified_offsets_bound_both_sides_of_rational_saddles() {
 }
 
 #[test]
+fn certified_offset_preserves_tiny_signed_steps_on_a_translated_saddle() {
+    let mut dec = Decider::default();
+    let knots = ["0", "0", "1", "1"].map(q).to_vec();
+    let source = RationalSplineSurface::new(
+        [1; 2],
+        [knots.clone(), knots],
+        [2; 2],
+        [
+            ["1", "1", "1"].map(q),
+            ["1", "2", "1"].map(q),
+            ["2", "1", "1"].map(q),
+            ["2", "2", "9/8"].map(q),
+        ]
+        .to_vec(),
+        vec![q("1"); 4],
+        &dec,
+    )
+    .unwrap();
+    let tolerance = q("1/50");
+    let sheet = SplineSurfaceBody::new(
+        "translated saddle",
+        source,
+        NumericalOptions {
+            tolerance_mm: tolerance.clone(),
+            vertex_tolerance_mm: None,
+        },
+        &mut dec,
+    )
+    .unwrap();
+    let step = Rational::one().mul_pow2(-300);
+    for distance in [step.clone(), -step] {
+        let offset = sheet.certified_offset(distance.clone(), &mut dec).unwrap();
+        assert!(offset.error_upper_mm() <= &tolerance);
+        let one = q("1");
+        let eighth = q("1/8");
+        for u in ["0", "1"].map(q) {
+            for v in ["0", "1"].map(q) {
+                let exact = [&one + &u, &one + &v, &one + &(&(&u * &v) * &eighth)];
+                let actual = offset.net().point_at(&u, &v, &dec).unwrap();
+                let [dx, dy, dz] = std::array::from_fn(|i| &actual[i] - &exact[i]);
+                let slope_x = &v * &eighth;
+                let slope_y = &u * &eighth;
+                let signed_projection = &dz - &(&(&dx * &slope_x) + &(&dy * &slope_y));
+                assert!(&signed_projection * &distance > q("0"));
+            }
+        }
+    }
+}
+
+#[test]
 fn offset_hull_sees_a_tangential_excursion_between_all_check_nodes() {
     let mut dec = Decider::default();
     let knots = |d| [vec![q("0"); d + 1], vec![q("1"); d + 1]].concat();

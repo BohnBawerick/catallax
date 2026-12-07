@@ -611,18 +611,18 @@ mod tests {
             let mut degree = [0; 2];
             degree[axis] = 62;
             let mut power = Dense::zero(degree);
-            power.c[0] = Rational::one();
             power.c[61] = Rational::from_i64(62);
             power.c[62] = Rational::from_i64(63);
             let convert = |limit| {
                 with_operation_budget(limit, || power.offset_bernstein(&mut Decider::default())).0
             };
             let allowance = first_allowance(|limit| convert(limit).is_ok());
-            assert!(allowance < 12 * power.c.len() as u64);
+            let input_slots = power.c.len() as u64;
+            assert!((2 * input_slots..12 * input_slots).contains(&allowance));
             let grid = convert(allowance).unwrap();
-            assert!(grid.v[..61].iter().all(|value| value == &Rational::one()));
-            assert_eq!(grid.v[61], Rational::from_i64(2));
-            assert_eq!(grid.v[62], Rational::from_i64(126));
+            assert!(grid.v[..61].iter().all(Rational::is_zero));
+            assert_eq!(grid.v[61], Rational::one());
+            assert_eq!(grid.v[62], Rational::from_i64(125));
         }
     }
 

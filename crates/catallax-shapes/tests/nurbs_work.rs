@@ -207,12 +207,20 @@ fn clamped_cubic_knots(count: i64) -> Vec<Rational> {
 
 #[test]
 fn prescribed_bicubic_obeys_the_decision_cap_before_sampling() {
+    for (count, max_work) in [(1000, 1000), (16, 7 * 16)] {
+        let mut dec = Decider::new(BudgetPolicy {
+            max_work,
+            ..BudgetPolicy::default()
+        });
+        let result = BicubicGrid::prepare([count; 2].map(clamped_cubic_knots), &mut dec);
+        let refusal = result.unwrap_err();
+        assert_eq!(refusal.code, "numbers.budget-exhausted");
+    }
     let mut dec = Decider::new(BudgetPolicy {
-        max_work: 1000,
+        max_work: 2 * 16 * 16,
         ..BudgetPolicy::default()
     });
-    let result = BicubicGrid::prepare([1000; 2].map(clamped_cubic_knots), &mut dec);
-    assert_eq!(result.unwrap_err().code, "numbers.budget-exhausted");
+    BicubicGrid::prepare([16; 2].map(clamped_cubic_knots), &mut dec).unwrap();
 }
 
 #[test]

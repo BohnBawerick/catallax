@@ -118,8 +118,7 @@ impl RationalSplineSurface {
     }
 }
 
-fn prepare_axis(
-    knots: &[Rational],
+fn allocate_axis(
     count: usize,
     dec: &mut Decider,
 ) -> Result<(Vec<Rational>, Vec<BandRow>), Refusal> {
@@ -127,9 +126,17 @@ fn prepare_axis(
         .checked_mul(BAND)
         .ok_or_else(|| invalid("bicubic band size overflows"))?;
     dec.reserve_exact_steps(count as u64)?;
-    let mut nodes = try_capacity(count)?;
+    let nodes = try_capacity(count)?;
     dec.reserve_exact_steps(slots as u64)?;
-    let mut factors = try_capacity(count)?;
+    Ok((nodes, try_capacity(count)?))
+}
+
+fn prepare_axis(
+    knots: &[Rational],
+    count: usize,
+    dec: &mut Decider,
+) -> Result<(Vec<Rational>, Vec<BandRow>), Refusal> {
+    let (mut nodes, mut factors) = allocate_axis(count, dec)?;
     let three = Rational::from_i64(3);
     for (row, window) in knots.windows(DEGREE).skip(1).take(count).enumerate() {
         let sum = dec.exact_add(&window[0], &window[1])?;
@@ -265,4 +272,31 @@ fn solve_axis(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::work_test::first_allowance;
+    use catallax_numbers::with_operation_budget;
+
+    #[test]
+    fn axis_allocation_charges_nodes_and_band_slots() {
+        for count in [4, 9, 1000] {
+            let allocate = |limit| {
+                with_operation_budget(limit, || allocate_axis(count, &mut Decider::default())).0
+            };
+            let allowance = first_allowance(|limit| allocate(limit).is_ok());
+            let node_slots = count as u64;
+            let band_slots = 7 * node_slots;
+            assert_eq!(allowance, node_slots + band_slots + 2);
+            assert_eq!(
+                allocate(allowance - 1).unwrap_err().code,
+                "numbers.operation-budget"
+            );
+            let (nodes, band) = allocate(allowance).unwrap();
+            assert!(nodes.capacity() >= count);
+            assert!(band.capacity() >= count);
+        }
+    }
 }

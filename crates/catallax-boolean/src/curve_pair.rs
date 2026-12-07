@@ -332,6 +332,18 @@ pub(crate) fn meetings(
     if let Some(cover) = finite_line_cover(model, a, b, dec)? {
         return Ok(Meetings::Covered(cover));
     }
+    if let Some(points) = catallax_intersect::bezier_section_ray_points(model.geom(), a, b, dec)? {
+        let points = points
+            .into_iter()
+            .map(|position| {
+                model.geom_mut().add_point(PointDef::Meet(Meet {
+                    of: MeetOf::Curves(a, b),
+                    position: Position::Closed(position),
+                }))
+            })
+            .collect();
+        return Ok(Meetings::Points(points));
+    }
     let mut result = Vec::new();
     let finite = match catallax_intersect::bezier_section_line_points(model.geom(), a, b, dec)? {
         Some(points) => Some(points),

@@ -375,9 +375,6 @@ pub(super) fn line_points(
     line: CurveId,
     dec: &mut Decider,
 ) -> Result<Option<Vec<Point3>>, Refusal> {
-    if matches!(geom.curve(line), Curve::Ray(_)) {
-        return Ok(None);
-    }
     let Some(curve) = section(geom, id, dec)? else {
         return Ok(None);
     };
@@ -427,7 +424,13 @@ pub(super) fn line_points(
             }
         }
         if on_line {
-            result.push(curve.point_at(&parameter, dec)?);
+            let point = curve.point_at(&parameter, dec)?;
+            if let Curve::Ray(ray) = geom.curve(line)
+                && !ray.retains(&point, dec)?
+            {
+                continue;
+            }
+            result.push(point);
         }
     }
     Ok(Some(result))

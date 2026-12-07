@@ -623,7 +623,24 @@ pub fn bezier_section_line_points(
     line: CurveId,
     dec: &mut Decider,
 ) -> Result<Option<Vec<Point3>>, Refusal> {
+    if matches!(geom.curve(line), Curve::Ray(_)) {
+        return Ok(None);
+    }
     bezier_curve::line_points(geom, section, line, dec)
+}
+
+#[doc(hidden)]
+pub fn bezier_section_ray_points(
+    geom: &GeomStore,
+    a: CurveId,
+    b: CurveId,
+    dec: &mut Decider,
+) -> Result<Option<Vec<Point3>>, Refusal> {
+    match (geom.curve(a), geom.curve(b)) {
+        (Curve::BSpline(_), Curve::Ray(_)) => bezier_curve::line_points(geom, a, b, dec),
+        (Curve::Ray(_), Curve::BSpline(_)) => bezier_curve::line_points(geom, b, a, dec),
+        _ => Ok(None),
+    }
 }
 
 /// Complete meetings of two checked finite Bezier sections.

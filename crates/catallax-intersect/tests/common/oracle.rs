@@ -359,39 +359,35 @@ fn cc(a: &RCylinder, b: &RCylinder) -> Expected {
         return point(fb.plus(&fs.minus(&fb).scaled(&(rb / &(rb + rs)))).to_real());
     }
     if delta2.is_zero() && rb == rs {
-        let k = root(&(big.axis.norm_squared() * small.axis.norm_squared()));
-        let small_axis = small.axis.to_real();
-        let minus = big
+        let u = big
             .axis
             .to_real()
-            .scaled(&small.axis.norm_squared().into())
-            .minus(&small_axis.scaled(&k));
-        let plus = big
+            .scaled(&(rr(1) / root(&big.axis.norm_squared())));
+        let v = small
             .axis
             .to_real()
-            .scaled(&small.axis.norm_squared().into())
-            .plus(&small_axis.scaled(&k));
-        let cos = Real::from(big.axis.dot(&small.axis)) / k;
+            .scaled(&(rr(1) / root(&small.axis.norm_squared())));
         let h = root(&(&sq(rb) / &m2));
         let singular = vec![plus_point(&fb, &m, &h), plus_point(&fb, &m, &(-h))];
         return Expected::Meets(
-            [
-                (minus.clone(), plus.clone(), rr(1) - cos.clone()),
-                (plus, minus, rr(1) + cos),
-            ]
-            .into_iter()
-            .map(|(normal, major_dir, denominator)| Part::Curve {
-                shape: Shape::Analytic(Box::new(Curve::Ellipse(Ellipse {
-                    center: fb.to_real(),
-                    normal,
-                    major_dir,
-                    major_sq: rr(2) * Real::from(sq(rb)) / denominator,
-                    minor_sq: sq(rb).into(),
-                }))),
-                contact: Crossing,
-                singular: singular.clone(),
-            })
-            .collect(),
+            [u.minus(&v), u.plus(&v)]
+                .into_iter()
+                .map(|normal| {
+                    let major_dir = normal.cross(&u.cross(&normal));
+                    let radial_sq = major_dir.cross(&u).norm_squared();
+                    Part::Curve {
+                        shape: Shape::Analytic(Box::new(Curve::Ellipse(Ellipse {
+                            center: fb.to_real(),
+                            normal,
+                            major_sq: Real::from(sq(rb)) * major_dir.norm_squared() / radial_sq,
+                            major_dir,
+                            minor_sq: sq(rb).into(),
+                        }))),
+                        contact: Crossing,
+                        singular: singular.clone(),
+                    }
+                })
+                .collect(),
         );
     }
     let delta = root(&delta2);

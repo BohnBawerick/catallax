@@ -518,6 +518,103 @@ fn shared_sphere_cone_and_cylinder_have_exact_nappe_sections() {
 }
 
 #[test]
+fn shared_sphere_rational_factor_selection_works_after_deadline() {
+    let height = (rr(3) * root(&n(10)) - rr(5)) * Real::from(r("4/5"));
+    let point = Point3::new(&height * &Real::from(r("3/4")), rr(0), height);
+    for direction in [1, -1] {
+        for reversed in [false, true] {
+            for raw_first in [false, true] {
+                let mut g = GeomStore::new();
+                let c = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, 1]), r("3/4")));
+                let y = g.add_surface(cyl(pi([0, 0, 5]), vi([direction, 0, 3 * direction]), n(3)));
+                let [a, b] = if reversed { [y, c] } else { [c, y] };
+                let witness = g.add_point(PointDef::Explicit(point.clone()));
+                let raw = g.add_curve(Curve::Intersection(IntersectionCurve {
+                    surfaces: [a, b],
+                    witness,
+                }));
+                if raw_first {
+                    assert!(matches!(
+                        curve_form(&g, raw, &mut expired()).unwrap(),
+                        CurveForm::Ellipse { .. }
+                    ));
+                }
+                for mut dec in [expired(), Decider::default(), expired()] {
+                    let SurfacePair::Meets(parts) =
+                        exact(intersect_surfaces(&mut g, a, b, &mut dec))
+                    else {
+                        panic!("expected the retained ellipse");
+                    };
+                    let [Component::Curve { curve, .. }] = parts.as_slice() else {
+                        panic!("expected one curve component");
+                    };
+                    assert!(matches!(g.curve(*curve), Curve::Ellipse(_)));
+                    coincident(on_curve(&g, *curve, witness, &mut Decider::default()));
+                    assert!(matches!(
+                        curve_form(&g, raw, &mut dec).unwrap(),
+                        CurveForm::Ellipse { .. }
+                    ));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_sphere_nappe_containment_preserves_support_refusal() {
+    let mut g = GeomStore::new();
+    let c = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, 1]), r("3/4")));
+    let target = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, -1]), r("3/4")));
+    let y = cyl(pi([0, 0, 5]), vi([1, 0, 0]), n(3));
+    let Surface::Cylinder(mut scaled) = y.clone() else {
+        unreachable!();
+    };
+    scaled.axis = scaled.axis.scaled(&(rr(1) + root(&n(2))));
+    let scaled = g.add_surface(Surface::Cylinder(scaled));
+    let curve = g.add_curve(Curve::Ellipse(Ellipse {
+        center: p(["-9/4", "0", "5"]).into(),
+        normal: vi([4, 0, 5]).into(),
+        major_dir: vi([-5, 0, 4]).into(),
+        major_sq: r("369/16").into(),
+        minor_sq: rr(9),
+    }));
+    for surface in [c, scaled] {
+        g.record_fact(Fact {
+            kind: FactKind::Incident,
+            a: GeomKey::Curve(curve),
+            b: GeomKey::Surface(surface),
+            at: None,
+            origin: FactOrigin::Construction("test.fixture"),
+        });
+    }
+    let queries = [
+        intersect_curve_surface,
+        intersect_curve_surface_framed,
+        intersect_curve_surface_with_line_parameter,
+    ];
+    for hit in queries {
+        assert_eq!(
+            hit(&mut g, curve, target, &mut expired()).unwrap_err().code,
+            "numbers.deadline"
+        );
+    }
+    let rational = g.add_surface(y);
+    g.record_fact(Fact {
+        kind: FactKind::Incident,
+        a: GeomKey::Curve(curve),
+        b: GeomKey::Surface(rational),
+        at: None,
+        origin: FactOrigin::Construction("test.fixture"),
+    });
+    for hit in queries {
+        assert_eq!(
+            exact(hit(&mut g, curve, target, &mut expired())),
+            CurveSurface::Disjoint
+        );
+    }
+}
+
+#[test]
 fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
     let c = cone(pi([0, 0, 0]), vi([0, 0, 1]), r("3/4"));
     let y = cyl(pi([0, 0, 5]), vi([3, 0, 4]), n(3));

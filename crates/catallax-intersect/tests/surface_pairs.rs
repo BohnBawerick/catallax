@@ -52,8 +52,8 @@ fn compare_form(a: CurveForm, b: &CurveForm) {
             },
         ) => {
             point_eq(&center, c);
-            vector_eq(&normal, n);
-            vector_eq(&major_dir, d);
+            positive_multiple(&normal, n);
+            positive_multiple(&major_dir, d);
             real_eq(&major_sq, a);
             real_eq(&minor_sq, b);
         }
@@ -184,12 +184,19 @@ fn check(a: &Surface, b: &Surface, d: &mut Decider, deep: bool) -> (GeomStore, S
                         assert_eq!(singular.len(), sp.len());
                         match shape {
                             Shape::Analytic(expected) => {
-                                assert!(g.curve(*curve).same_definition(expected.as_ref()));
-                                if deep {
+                                let ellipse = matches!(expected.as_ref(), Curve::Ellipse(_));
+                                if ellipse {
+                                    assert!(matches!(g.curve(*curve), Curve::Ellipse(_)));
+                                } else {
+                                    assert!(g.curve(*curve).same_definition(expected.as_ref()));
+                                }
+                                if deep || ellipse {
                                     compare_form(
                                         curve_form(&g, *curve, &mut Decider::default()).unwrap(),
                                         &expected_form(&expected),
                                     );
+                                }
+                                if deep {
                                     let position = expected.parameter_origin(&g);
                                     let mut query = g.clone();
                                     let p = if let Some(p) = rational_point(&position) {

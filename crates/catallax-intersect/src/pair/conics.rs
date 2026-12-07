@@ -282,11 +282,15 @@ fn cone_cylinder_configuration(
     Ok(ConeCylinder::Other)
 }
 
-pub(crate) fn has_shared_sphere(c: &Cone, y: &Cylinder, dec: &mut Decider) -> bool {
-    matches!(
-        cone_cylinder_configuration(c, y, dec),
-        Ok(ConeCylinder::SharedSphere { .. })
-    )
+pub(crate) fn has_shared_sphere(
+    c: &Cone,
+    y: &Cylinder,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    Ok(matches!(
+        cone_cylinder_configuration(c, y, dec)?,
+        ConeCylinder::SharedSphere { .. }
+    ))
 }
 
 pub(super) fn cone_cylinder(
@@ -333,7 +337,19 @@ fn shared_sphere_sections(
     // an affine square. Subtracting gives the two planes
     // (cone ± axis) · (p - center) + offset = 0.
     let axial_cos = cone.dot(&axis);
-    let crossing = compare(&axial_cos.square(), &s(1), dec)?;
+    let axes_dot = c.axis.dot(&y.axis);
+    let crossing = compare(
+        &((s(1) + c.slope.square()) * axes_dot.square()),
+        &(c.axis.norm_squared() * y.axis.norm_squared()),
+        dec,
+    )?;
+    let factor_signs = match (sign(&axes_dot, dec)?, crossing) {
+        (Sign::Negative, Sign::Positive) => [Sign::Negative, Sign::Negative],
+        (Sign::Negative, Sign::Zero) => [Sign::Zero, Sign::Negative],
+        (_, Sign::Positive) => [Sign::Positive, Sign::Positive],
+        (_, Sign::Zero) => [Sign::Positive, Sign::Zero],
+        (_, Sign::Negative) => [Sign::Positive, Sign::Negative],
+    };
     let mut plan = Plan::empty();
     if crossing != Sign::Positive {
         // On both planes, p - center is perpendicular to the cylinder axis.
@@ -352,10 +368,13 @@ fn shared_sphere_sections(
     }
     let nodes = plan.points.len();
 
-    for (side, sense) in [(s(1), Sign::Positive), (s(-1), Sign::Negative)] {
+    for ((side, sense), factor_sign) in [(s(1), Sign::Positive), (s(-1), Sign::Negative)]
+        .into_iter()
+        .zip(factor_signs)
+    {
         let axial_dot = &axial_cos + &side;
         let normal = cone.plus(&axis.scaled(&side));
-        match sign(&axial_dot, dec)? {
+        match factor_sign {
             Sign::Zero => {
                 // This factor plane is tangent to the cylinder along a cone
                 // generator through the apex. Only the forward ray belongs.

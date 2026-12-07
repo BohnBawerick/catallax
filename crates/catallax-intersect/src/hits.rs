@@ -1150,19 +1150,33 @@ fn is_cone_cylinder_section(geom: &GeomStore, c: CurveId) -> bool {
     )
 }
 
-fn is_shared_sphere_ellipse(geom: &GeomStore, c: CurveId, dec: &mut Decider) -> bool {
+fn is_shared_sphere_ellipse(
+    geom: &GeomStore,
+    c: CurveId,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
     if !matches!(geom.curve(c), Curve::Ellipse(_)) {
-        return is_cone_cylinder_section(geom, c);
+        return Ok(is_cone_cylinder_section(geom, c));
     }
-    geom.closed_conic_supports(c).any(|surface| {
+    let mut refusal = None;
+    for surface in geom.closed_conic_supports(c) {
         let Surface::Cone(cone) = geom.surface(surface) else {
-            return false;
+            continue;
         };
-        geom.closed_conic_supports(c).any(|surface| {
-            matches!(geom.surface(surface), Surface::Cylinder(cylinder)
-                if has_shared_sphere(cone, cylinder, dec))
-        })
-    })
+        for surface in geom.closed_conic_supports(c) {
+            let Surface::Cylinder(cylinder) = geom.surface(surface) else {
+                continue;
+            };
+            match has_shared_sphere(cone, cylinder, dec) {
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(error) => {
+                    refusal.get_or_insert(error);
+                }
+            }
+        }
+    }
+    refusal.map_or(Ok(false), Err)
 }
 
 fn contained_carrier(
@@ -1176,7 +1190,7 @@ fn contained_carrier(
         return Ok(Answer::exact(CurveSurface::Contained));
     };
     match form {
-        CurveForm::Ellipse { center, .. } if is_shared_sphere_ellipse(geom, c, dec) => {
+        CurveForm::Ellipse { center, .. } if is_shared_sphere_ellipse(geom, c, dec)? => {
             let inside = query::surface_domain(geom.surface(s), center, dec)?;
             return Ok(Answer::exact(if inside {
                 CurveSurface::Contained

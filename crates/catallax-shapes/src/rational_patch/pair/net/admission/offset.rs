@@ -554,7 +554,10 @@ mod tests {
                 difference(32).err().unwrap().code,
                 "numbers.operation-budget"
             );
-            assert_eq!(bernstein(1024).unwrap_err().code, "numbers.operation-budget");
+            assert_eq!(
+                bernstein(1024).unwrap_err().code,
+                "numbers.operation-budget"
+            );
 
             let square = square(2048).unwrap();
             assert_eq!(square.deg[axis], 514);

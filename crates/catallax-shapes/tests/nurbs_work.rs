@@ -219,7 +219,10 @@ fn prescribed_bicubic_rejects_invalid_knots_before_sampling() {
         .0
     };
     assert_eq!(validate(32).unwrap_err().code, "numbers.operation-budget");
-    assert_eq!(validate(1024).unwrap_err().code, "shapes.spline-exchange-data");
+    assert_eq!(
+        validate(1024).unwrap_err().code,
+        "shapes.spline-exchange-data"
+    );
 
     let surface = RationalSplineSurface::bicubic_grid_on_knots(
         [simple.clone(), simple],

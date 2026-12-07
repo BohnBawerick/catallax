@@ -273,20 +273,14 @@ fn prove_numerical_selection(
                     selected.is_some(),
                 )?;
                 if let Some(bounds) = bounds.as_deref_mut() {
-                    let upper_mm = ball(&squared)
-                        .sqrt()
-                        .expect("nonnegative squared gap")
-                        .hi()
-                        .min(limit.mm().clone());
-                    bounds
-                        .entry(i)
-                        .or_default()
-                        .insert((face_index, boundary, slot), upper_mm);
+                    bounds.entry(i).or_default().insert(
+                        (face_index, boundary, slot),
+                        distance_bound(&squared, limit.mm()),
+                    );
                 }
                 upper = upper.max(squared);
             }
-            let rounded = ball(&upper).sqrt().expect("nonnegative squared gap").hi();
-            Ok(rounded.min(limit.mm().clone()))
+            Ok(distance_bound(&upper, limit.mm()))
         });
         remaining -= 1;
         report.push(EdgeProof {
@@ -343,6 +337,45 @@ pub(super) fn certified_bounds(
         }
     }
     Ok(bounds)
+}
+
+pub(super) fn certified_refit_bound(
+    edge: &NumericalEdge,
+    face: &NumericalFace,
+    trim: &NumericalTrim,
+    curve: &BSplineCurve,
+    cap: &Rational,
+    account: &mut super::edge_gap::UseDraw<'_>,
+    dec: &mut Decider,
+) -> Result<Option<Rational>, Refusal> {
+    account.draw_on(|limits, spent| {
+        let mut work = Work {
+            left: limits.work,
+            cancel: &AtomicBool::new(false),
+            charged: true,
+        };
+        let proof = prove_use_on(
+            edge,
+            face,
+            trim,
+            Some(curve),
+            &(cap * cap),
+            &mut work,
+            dec,
+            true,
+        );
+        *spent = limits.work - work.left;
+        dec.charge_traversal(0)?;
+        Ok(proof.ok().map(|squared| distance_bound(&squared, cap)))
+    })
+}
+
+fn distance_bound(squared: &Rational, cap: &Rational) -> Rational {
+    ball(squared)
+        .sqrt()
+        .expect("nonnegative squared gap")
+        .hi()
+        .min(cap.clone())
 }
 
 fn ball(q: &Rational) -> Ball {

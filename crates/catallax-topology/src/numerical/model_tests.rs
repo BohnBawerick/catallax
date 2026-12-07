@@ -317,6 +317,50 @@ fn certified_boolean_floors_the_gap_of_an_unchanged_tolerant_edge() {
     }
 }
 
+#[test]
+fn a_certified_refit_accepts_and_reports_its_admitted_bound() {
+    let definition = gapped("1.0006");
+    let mut dec = Decider::default();
+    let source = build(definition.clone(), NumericalOptions::default(), &mut dec).unwrap();
+    let bounds = source.boolean_edge_bounds(&mut dec).unwrap();
+    let body = source
+        .rebuild_with_certified_edges(definition, Vec::new(), &bounds, &mut dec)
+        .unwrap();
+    let (_, rows) = body.refit_face_copies(&q("0.00075"), &mut dec).unwrap();
+    assert!(rows.is_empty(), "{rows:?}");
+
+    let definition = gapped("1.0006");
+    let (copy, _) = test_fixture::bowed_copy(&definition, "0.003");
+    let source = build_with_native_trims(
+        definition.clone(),
+        vec![copy.clone()],
+        NumericalOptions::default(),
+        &mut dec,
+    )
+    .unwrap();
+    let bounds = source.boolean_edge_bounds(&mut dec).unwrap();
+    let body = source
+        .rebuild_with_certified_edges(definition, vec![copy], &bounds, &mut dec)
+        .unwrap();
+    let (refitted, rows) = body.refit_face_copies(&q("0.001"), &mut dec).unwrap();
+    assert!(!rows.is_empty());
+    let proofs = tolerance::proved_uses(&refitted.definition, &refitted.evidence);
+    for row in rows {
+        let face = refitted
+            .definition
+            .faces
+            .iter()
+            .position(|face| face.key == row.face)
+            .unwrap();
+        let edge = refitted.definition.faces[face].loops[row.boundary][row.use_index].edge;
+        assert_eq!(
+            row.after_mm,
+            proofs[&edge][&(face, row.boundary, row.use_index)]
+        );
+        assert!(row.after_mm <= q("0.001"));
+    }
+}
+
 /// The quarter cylinder with its wall this far off its edges.
 fn gapped(radius: &str) -> NumericalDefinition {
     let mut definition = quarter();

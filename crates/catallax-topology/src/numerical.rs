@@ -505,8 +505,7 @@ impl NumericalBody {
                     }
                 }
             }
-            let target = above_mm.to_f64_nearest();
-            match self.refit_uses(&chosen, target, accounts, dec)? {
+            match self.refit_uses(&chosen, above_mm, accounts, dec)? {
                 None => Ok((self.clone(), Vec::new())),
                 Some((native_trims, rows)) => {
                     let mut next = build_inner_kind_on(
@@ -539,7 +538,7 @@ impl NumericalBody {
     fn refit_uses(
         &self,
         chosen: &[((usize, usize, usize), Rational)],
-        target_mm: f64,
+        target: &Rational,
         accounts: &mut edge_gap::Accounts,
         dec: &mut Decider,
     ) -> Result<Option<(Vec<NumericalNativeTrim>, Vec<RefitRow>)>, Refusal> {
@@ -554,39 +553,60 @@ impl NumericalBody {
         )?;
         let mut native_trims = self.native_trims.clone();
         let mut rows = Vec::new();
-        for ((face_index, boundary, use_index), before) in chosen {
-            let face = &self.definition.faces[*face_index];
-            let trim = &face.loops[*boundary][*use_index];
+        let proved = tolerance::proved_uses(&self.definition, &self.evidence);
+        let target_mm = target.to_f64_nearest();
+        for &(address @ (face_index, boundary, use_index), ref before) in chosen {
+            let face = &self.definition.faces[face_index];
+            let trim = &face.loops[boundary][use_index];
             let edge = &self.definition.edges[trim.edge];
-            let native = index.get(*face_index, *boundary, *use_index);
-            let mut account = accounts.draw(use_slot(
-                &self.definition,
-                *face_index,
-                *boundary,
-                *use_index,
-            ))?;
+            let native = index.get(face_index, boundary, use_index);
+            let mut account =
+                accounts.draw(use_slot(&self.definition, face_index, boundary, use_index))?;
             let Some(found) =
                 edge_gap::refit_use(face, trim, edge, native, target_mm, &mut account, dec)?
             else {
                 continue;
             };
-            let after = Rational::from_f64_exact(found.stored_mm)
-                .ok_or_else(|| bad("trim", "a refit gap is not a finite number"))?;
-            // A refit is kept where it reaches its target: a copy that
-            // only moves the reading in its last bits is no lower gap.
-            if after >= *before || after.to_f64_nearest() > target_mm {
-                continue;
-            }
-            account.replace(found.reading);
+            let after = if let Some(uses) = proved.get(&trim.edge) {
+                let Some(after) = edge_proof::certified_refit_bound(
+                    edge,
+                    face,
+                    trim,
+                    &found.curve,
+                    &self.options.tolerance_mm,
+                    &mut account,
+                    dec,
+                )?
+                else {
+                    continue;
+                };
+                if &after >= before || &after > target {
+                    continue;
+                }
+                accounts
+                    .refitted_bounds
+                    .entry(trim.edge)
+                    .or_insert_with(|| uses.clone())
+                    .insert(address, after.clone());
+                after
+            } else {
+                let after = Rational::from_f64_exact(found.stored_mm)
+                    .ok_or_else(|| bad("trim", "a refit gap is not a finite number"))?;
+                if &after >= before || after.to_f64_nearest() > target_mm {
+                    continue;
+                }
+                account.replace(found.reading);
+                after
+            };
             native_trims.retain(|binding| {
                 !(binding.face == face.key
-                    && binding.boundary == *boundary
-                    && binding.use_index == *use_index)
+                    && binding.boundary == boundary
+                    && binding.use_index == use_index)
             });
             native_trims.push(NumericalNativeTrim {
                 face: face.key.clone(),
-                boundary: *boundary,
-                use_index: *use_index,
+                boundary,
+                use_index,
                 edge: edge.key.clone(),
                 curve: found.curve,
                 tag: CopyTag::Independent,
@@ -594,8 +614,8 @@ impl NumericalBody {
             rows.push(RefitRow {
                 face: face.key.clone(),
                 edge: edge.key.clone(),
-                boundary: *boundary,
-                use_index: *use_index,
+                boundary,
+                use_index,
                 before_mm: before.clone(),
                 after_mm: after,
                 spans: found.spans,
@@ -635,7 +655,7 @@ impl NumericalBody {
         let earlier = tolerance::by_key(&previous.tolerances, dec)?;
         let mut chosen = Vec::new();
         let mut index = 0;
-        let mut target = f64::INFINITY;
+        let mut target = None;
         for (face_index, face) in self.definition.faces.iter().enumerate() {
             for (boundary, row) in face.loops.iter().enumerate() {
                 for (use_index, trim) in row.iter().enumerate() {
@@ -650,18 +670,20 @@ impl NumericalBody {
                             .get(&(tolerance::EntityKind::Edge, key))
                             .map(|value| (*value).clone())
                             .unwrap_or_default();
-                        target = target.min(
-                            (input * Rational::from_i64(tolerance::GROWTH_FACTOR)).to_f64_nearest(),
-                        );
+                        let goal = input * Rational::from_i64(tolerance::GROWTH_FACTOR);
+                        target = Some(target.map_or(goal.clone(), |old: Rational| old.min(goal)));
                     }
                 }
             }
         }
+        let Some(target) = target else {
+            return Ok(self);
+        };
         // The refits and the admission of the refitted body are one pass
         // over the body, on one allowance for each edge.
         let mut accounts =
             edge_gap::Accounts::for_definition(&self.definition, gap::Limits::default());
-        let Some((native_trims, _)) = self.refit_uses(&chosen, target, &mut accounts, dec)? else {
+        let Some((native_trims, _)) = self.refit_uses(&chosen, &target, &mut accounts, dec)? else {
             return Ok(self);
         };
         let mut next = build_inner_kind_on(
@@ -1669,6 +1691,11 @@ fn build_inner_kind_on(
         }
         None => native::EdgeCertificates::default(),
     };
+    for (edge, uses) in std::mem::take(&mut accounts.refitted_bounds) {
+        certificates.check.remove(&edge);
+        certificates.keep_exact.remove(&edge);
+        certificates.keep.insert(edge, uses);
+    }
     certificates.keep.extend(edge_proof::certified_bounds(
         &definition,
         &native_trims,

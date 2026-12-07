@@ -136,6 +136,7 @@ struct UseAccount {
 pub(super) struct Accounts {
     edges: Vec<EdgeAccount>,
     uses: Vec<UseAccount>,
+    pub(super) refitted_bounds: edge_proof::EdgeUseBounds,
 }
 
 impl Accounts {
@@ -160,7 +161,11 @@ impl Accounts {
                 imported: None,
             })
             .collect();
-        Self { edges, uses }
+        Self {
+            edges,
+            uses,
+            refitted_bounds: Default::default(),
+        }
     }
 
     /// The accounts of one use that is read by itself, on an edge that has
@@ -177,6 +182,7 @@ impl Accounts {
                 readings: None,
                 imported: None,
             }],
+            refitted_bounds: Default::default(),
         }
     }
 
@@ -227,6 +233,7 @@ impl Accounts {
     /// the kept ones again. Only a use whose copy was replaced changes. What
     /// was counted stays counted.
     pub(super) fn back_to_imported(&mut self) {
+        self.refitted_bounds.clear();
         for account in &mut self.uses {
             account.readings = account.imported.clone();
         }

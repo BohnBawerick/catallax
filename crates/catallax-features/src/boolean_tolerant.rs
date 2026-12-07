@@ -253,22 +253,47 @@ fn contains(
         [0.713_9, -0.604_2, 0.353_6],
         [-0.433_8, -0.250_1, -0.865_6],
     ];
+    let faces: Vec<_> = operand
+        .physical_faces()
+        .map(|face| (face, operand.physical_bounds(face)))
+        .collect();
+    let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    for (_, [low, high]) in &faces {
+        for axis in 0..3 {
+            bounds[0][axis] = bounds[0][axis].min(low[axis]);
+            bounds[1][axis] = bounds[1][axis].max(high[axis]);
+        }
+    }
     'rays: for ray in RAYS {
         let direction = unit(ray).expect("a ray direction");
         let path = Path::Line {
             origin: point,
             direction,
         };
-        let length = 4.0 * settings.size;
+        let exit = (0..3)
+            .map(|axis| {
+                let positive = direction[axis] > 0.0;
+                let end = bounds[usize::from(positive)][axis];
+                let padding = settings.floor.copysign(direction[axis]);
+                ((end - point[axis] + padding) / direction[axis]).next_up()
+            })
+            .fold(f64::INFINITY, f64::min);
+        let length = (4.0 * settings.size).max(exit);
+        if !length.is_finite() {
+            return Err(refuse(
+                "boolean.tolerant-range",
+                "the containment ray has no finite end",
+            ));
+        }
         let mut count = 0usize;
         let far = geometry::add(point, geometry::mul(direction, length));
         let ray_box = [
             std::array::from_fn(|axis| point[axis].min(far[axis]) - settings.floor),
             std::array::from_fn(|axis| point[axis].max(far[axis]) + settings.floor),
         ];
-        for face in operand.physical_faces() {
+        for &(face, bounds) in &faces {
             let operand_face = &operand.faces[face];
-            if section::boxes_apart(&ray_box, &operand.physical_bounds(face)) {
+            if section::boxes_apart(&ray_box, &bounds) {
                 continue;
             }
             // A ray that comes to the box of a fitted face is given up.

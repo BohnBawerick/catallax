@@ -535,6 +535,28 @@ fn a_cut_whose_outline_crosses_no_edge_builds() {
 }
 
 #[test]
+fn an_enclosing_curved_tool_refuses_an_empty_cut() {
+    let (outcome, _) = build(&rounded_pocket(vec![
+        json!({
+            "id": "enclosing-profile", "op": "sketch",
+            "plane": {"rotation": ["25","-36","0","0"], "translation": ["0","-150","0"]},
+            "loops": [[
+                {"id": "round", "kind": "arc", "centre": ["10000","0"],
+                    "to": ["-200","150"], "turn": "ccw"},
+                {"id": "chord", "kind": "line", "to": ["-200","-150"]}
+            ]]
+        }),
+        json!({"id": "tool", "op": "extrude", "profile": "enclosing-profile", "distance": "250"}),
+        boolean("cut", "subtract", "tool"),
+    ]));
+    let Err(BuildError::Geometry { step, refusal }) = outcome else {
+        panic!("subtracting an enclosing tool must refuse an empty result");
+    };
+    assert_eq!(step.as_str(), "cut");
+    assert_eq!(refusal.code, "boolean.tolerant-empty");
+}
+
+#[test]
 fn what_the_construction_does_not_cut_refuses_by_name() {
     let refusal = |steps: Vec<Value>| {
         let (outcome, work) = build(&rounded_pocket(steps));

@@ -211,6 +211,7 @@ fn prescribed_bicubic_obeys_the_decision_cap_before_sampling() {
         ([1000, 4], 100_000),
         ([4, 1000], 100_000),
         ([128; 2], 120_000),
+        ([4; 2], 189),
     ] {
         let (result, _) = with_operation_budget(allowance, || {
             RationalSplineSurface::bicubic_grid_on_knots(
@@ -221,6 +222,16 @@ fn prescribed_bicubic_obeys_the_decision_cap_before_sampling() {
         });
         assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
     }
+    let mut dec = Decider::new(BudgetPolicy {
+        max_work: 189,
+        ..BudgetPolicy::default()
+    });
+    let result = RationalSplineSurface::bicubic_grid_on_knots(
+        [4; 2].map(knots),
+        |_, _, _| panic!("unaffordable fixed setup reached the sampler"),
+        &mut dec,
+    );
+    assert_eq!(result.unwrap_err().code, "numbers.budget-exhausted");
 }
 
 #[test]

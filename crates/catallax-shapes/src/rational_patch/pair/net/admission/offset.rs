@@ -554,10 +554,7 @@ mod tests {
                 difference(32).err().unwrap().code,
                 "numbers.operation-budget"
             );
-            assert_eq!(
-                bernstein(1024).unwrap_err().code,
-                "numbers.operation-budget"
-            );
+            assert_eq!(bernstein(700).unwrap_err().code, "numbers.operation-budget");
 
             let square = square(2048).unwrap();
             assert_eq!(square.deg[axis], 514);
@@ -565,7 +562,7 @@ mod tests {
             assert!(square.c[..514].iter().all(Rational::is_zero));
             assert_eq!(square.c[514], Rational::one());
             assert_eq!(difference(1024).unwrap().c, power.c);
-            let coefficients = bernstein(100_000).unwrap().v;
+            let coefficients = bernstein(1024).unwrap().v;
             assert_eq!(coefficients.len(), 258);
             assert!(coefficients[..257].iter().all(Rational::is_zero));
             assert_eq!(coefficients[257], Rational::one());
@@ -602,7 +599,7 @@ mod tests {
             power.c[61] = Rational::from_i64(62);
             power.c[62] = Rational::from_i64(63);
             let (grid, _) =
-                with_operation_budget(3_000, || power.offset_bernstein(&mut Decider::default()));
+                with_operation_budget(700, || power.offset_bernstein(&mut Decider::default()));
             let grid = grid.unwrap();
             assert!(grid.v[..61].iter().all(|value| value == &Rational::one()));
             assert_eq!(grid.v[61], Rational::from_i64(2));

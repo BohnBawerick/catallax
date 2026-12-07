@@ -313,61 +313,80 @@ impl Dense {
                 }
             };
             dec.reserve_exact_steps(values.len() as u64)?;
-            let support: Vec<_> = (1..degree)
-                .filter(|&k| (0..lines).any(|line| !values[index(k, line)].is_zero()))
+            let support: Vec<_> = (0..=degree)
+                .filter_map(|k| {
+                    let lines: Vec<_> = (0..lines)
+                        .filter(|&line| !values[index(k, line)].is_zero())
+                        .collect();
+                    (!lines.is_empty()).then_some((k, lines))
+                })
                 .collect();
+            let nontrivial_power = |k| k != 0 && k != degree;
             dec.reserve_exact_steps(support.len() as u64)?;
-            let (denominator, mut ratios) =
-                if let Some(last) = support.iter().map(|&k| k.min(degree - k)).max() {
-                    dec.reserve_exact_steps(degree as u64)?;
-                    (
-                        admission::binomials_through(degree, last, dec)?,
-                        vec![Rational::one(); degree],
-                    )
-                } else {
-                    (Vec::new(), Vec::new())
-                };
+            let denominator = match support
+                .iter()
+                .filter(|(k, _)| nontrivial_power(*k))
+                .map(|(k, _)| (*k).min(degree - *k))
+                .max()
+            {
+                Some(last) => admission::binomials_through(degree, last, dec)?,
+                None => Vec::new(),
+            };
+            dec.reserve_exact_steps(lines as u64)?;
+            let mut totals = vec![Rational::zero(); lines];
             let mut active = support.as_slice();
             for i in (1..=degree).rev() {
-                if i != degree {
-                    while let Some((&k, rest)) = active.split_last() {
-                        if k <= i {
-                            break;
-                        }
-                        active = rest;
+                while let Some(((k, _), rest)) = active.split_last() {
+                    if *k <= i {
+                        break;
                     }
-                    dec.reserve_exact_steps((active.len() as u64).saturating_mul(2))?;
-                    if let Some(last) = active.iter().map(|&k| k.min(i - k)).max() {
-                        let numerator = admission::binomials_through(i, last, dec)?;
-                        for &k in active {
-                            ratios[k] = dec.exact_div(
+                    active = rest;
+                }
+                let numerator = if i == degree {
+                    Vec::new()
+                } else {
+                    dec.reserve_exact_steps(active.len() as u64)?;
+                    match active
+                        .iter()
+                        .filter(|(k, _)| *k != 0)
+                        .map(|(k, _)| (*k).min(i - *k))
+                        .max()
+                    {
+                        Some(last) => admission::binomials_through(i, last, dec)?,
+                        None => Vec::new(),
+                    }
+                };
+                dec.reserve_exact_steps(active.len() as u64)?;
+                for (k, contributing_lines) in active {
+                    let k = *k;
+                    let factor =
+                        if i == degree || k == 0 {
+                            None
+                        } else {
+                            Some(dec.exact_div(
                                 &numerator[k.min(i - k)],
                                 &denominator[k.min(degree - k)],
-                            )?;
-                        }
-                    }
-                }
-                for line in 0..lines {
-                    dec.reserve_exact_steps(i as u64 + 1)?;
-                    let mut total = Rational::zero();
-                    for k in 0..=i {
+                            )?)
+                        };
+                    dec.reserve_exact_steps(contributing_lines.len() as u64)?;
+                    for &line in contributing_lines {
                         let coefficient = &values[index(k, line)];
-                        if coefficient.is_zero() {
-                            continue;
-                        }
-                        total = if i != degree && k != 0 {
-                            let factor = &ratios[k];
+                        let total = &mut totals[line];
+                        *total = if let Some(factor) = &factor {
                             let term = dec.exact_mul(coefficient, factor)?;
                             if total.is_zero() {
                                 term
                             } else {
-                                dec.exact_add(&total, &term)?
+                                dec.exact_add(total, &term)?
                             }
                         } else {
-                            dec.exact_add(&total, coefficient)?
+                            dec.exact_add(total, coefficient)?
                         };
                     }
-                    values[index(i, line)] = total;
+                }
+                dec.reserve_exact_steps(lines as u64)?;
+                for (line, total) in totals.iter_mut().enumerate() {
+                    values[index(i, line)] = std::mem::take(total);
                 }
             }
         }

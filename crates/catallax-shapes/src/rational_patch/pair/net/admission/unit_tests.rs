@@ -6,6 +6,29 @@ fn q(n: i64, d: i64) -> Rational {
     Rational::from_ratio(n, d).unwrap()
 }
 
+#[test]
+fn certified_basis_conversion_only_builds_factors_through_the_line_degree() {
+    for axis in 0..2 {
+        let mut degrees = [0; 2];
+        degrees[axis] = 400;
+        let coefficients = [
+            (0..=400).map(|i| q(i, 400)).collect(),
+            vec![Rational::zero(); 401],
+            vec![Rational::zero(); 401],
+            vec![Rational::one(); 401],
+        ];
+        let (converted, _) = with_operation_budget(4_800, || {
+            unit::from_rational_coefficients(degrees, coefficients, &mut Decider::default())
+        });
+        let converted = converted.unwrap();
+        let mut expected_degree = [0; 2];
+        expected_degree[axis] = 1;
+        assert_eq!(converted[0].deg, expected_degree);
+        assert_eq!(converted[0].c, [Rational::zero(), Rational::one()]);
+        assert_eq!(converted[3].c, [Rational::one()]);
+    }
+}
+
 fn equivalent(
     source: &BSplineSurface,
     span: [usize; 2],

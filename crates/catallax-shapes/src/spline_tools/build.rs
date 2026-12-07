@@ -693,31 +693,35 @@ impl RationalSplineSurface {
         )
     }
 
-    // Each axis solve materializes n rows of n basis coefficients and three
-    // right-hand sides per control on the other axis. Only one matrix is live
-    // at a time. Check the larger one as a single decision, not row by row.
     fn reserve_bicubic_grid(count: [usize; 2], dec: &mut Decider) -> Result<usize, Refusal> {
         let points = size(&count)?;
-        let matrix_entries = |n: usize| {
-            n.checked_mul(n)
-                .and_then(|square| points.checked_mul(3)?.checked_add(square))
-                .ok_or_else(|| invalid("interpolation matrix dimension product overflows"))
+        let axis_work = |n: usize, across: usize| -> Option<usize> {
+            let width = n.checked_add(across.checked_mul(3)?)?;
+            let entries = n.checked_mul(width)?;
+            let node_and_row_slots = n.checked_mul(2)?;
+            let basis_work = n.checked_mul(4 + 1)?;
+            let setup = node_and_row_slots
+                .checked_add(basis_work)?
+                .checked_add(width)?;
+            let solver_visits = n.checked_mul(n.checked_add(width)?)?;
+            setup.checked_add(entries)?.checked_add(solver_visits)
         };
-        let [u, v] = count.map(matrix_entries);
-        let (u, v) = (u?, v?);
-        if u.max(v) as u64 > dec.policy().max_work {
+        let [u, v] = count;
+        let total = || {
+            points
+                .checked_mul(2)?
+                .checked_add(axis_work(u, v)?)?
+                .checked_add(axis_work(v, u)?)
+        };
+        let work = total().ok_or_else(|| invalid("interpolation grid work overflows"))?;
+        if work as u64 > dec.policy().max_work {
             return Err(Refusal::new(
                 "numbers.budget-exhausted",
-                "bicubic interpolation matrix exceeds the decision work cap",
+                "bicubic interpolation grid exceeds the decision work cap",
             ));
         }
-        // Matrix slots are charged as they are filled. Reserve the control
-        // grid now rather than charging it a second time at allocation.
-        dec.reserve_exact_steps(points as u64)?;
-        let work = u
-            .checked_add(v)
-            .ok_or_else(|| invalid("interpolation matrix work overflows"))?;
         dec.check_remaining_work(work as u64)?;
+        dec.reserve_exact_steps(points as u64)?;
         Ok(points)
     }
 

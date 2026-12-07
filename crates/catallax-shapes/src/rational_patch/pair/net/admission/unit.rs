@@ -1,6 +1,6 @@
 //! Exact Bernstein-to-power conversion without a global parameter round trip.
 
-use super::{Dense, Value, binomials, mul, quotient, sub};
+use super::{Dense, Value, extend_binomials, mul, quotient, sub};
 use crate::BSplineSurface;
 use catallax_numbers::{Decider, Rational, Refusal};
 
@@ -90,12 +90,8 @@ fn convert(
         dec.reserve_exact_steps(row_len as u64)?;
     }
     let mut work = Vec::with_capacity(row_len);
-    for (axis, &degree) in degrees.iter().enumerate() {
-        let factors = if certified {
-            binomials(degree, dec)?
-        } else {
-            Vec::new()
-        };
+    for axis in 0..2 {
+        let mut factors = Vec::new();
         for polynomial in &mut local {
             let degree = polynomial.deg[axis];
             if certified && degree == 0 {
@@ -122,10 +118,12 @@ fn convert(
                 for k in 0..=degree {
                     if !certified {
                         polynomial.c[index(k)] = mul(&work[0], &factor, dec)?;
-                    } else if k == degree {
+                    } else if k == degree || work[0].is_zero() {
                         polynomial.c[index(k)] = std::mem::take(&mut work[0]);
                     } else if k != 0 {
-                        polynomial.c[index(k)] = dec.exact_mul(&work[0], &factors[k])?;
+                        let factor = k.min(degree - k);
+                        extend_binomials(degree, factor, &mut factors, dec)?;
+                        polynomial.c[index(k)] = dec.exact_mul(&work[0], &factors[factor])?;
                     }
                     let active = degree - k + 1;
                     if active == 1 {

@@ -171,11 +171,32 @@ fn positive_weight_bound(weight: &Real, dec: &mut Decider) -> Result<Rational, R
 }
 
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
-pub(crate) struct Net {
+pub(crate) struct Net<T = Real> {
     pub(crate) degrees: [usize; 2],
     knots: [Arc<[Rational]>; 2],
     count: [usize; 2],
-    controls: Vec<[Real; 4]>,
+    controls: Vec<[T; 4]>,
+}
+
+pub(crate) trait OffsetCoefficient {
+    fn rational_for_offset(&self, dec: &mut Decider) -> Result<Rational, Refusal>;
+}
+
+impl OffsetCoefficient for Rational {
+    fn rational_for_offset(&self, dec: &mut Decider) -> Result<Rational, Refusal> {
+        dec.exact_clone(self)
+    }
+}
+
+impl OffsetCoefficient for Real {
+    fn rational_for_offset(&self, dec: &mut Decider) -> Result<Rational, Refusal> {
+        self.rational_budgeted(dec)?.ok_or_else(|| {
+            Refusal::new(
+                "shapes.rational-atlas-polynomial-coefficients",
+                "polynomial-bound admission needs exact rational homogeneous span coefficients",
+            )
+        })
+    }
 }
 
 impl Net {
@@ -385,18 +406,13 @@ struct Data {
 
 /// Clamped unit-weight value net prepared for offset position proofs.
 #[derive(Debug)]
-pub struct OffsetFit(pub(crate) Net);
+pub struct OffsetFit(pub(crate) Net<Rational>);
 
 impl OffsetFit {
     pub(crate) fn from_unit_rational_spline(
         source: &crate::spline_tools::RationalSplineSurface,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        fn budgeted_leaf(value: &Rational, dec: &mut Decider) -> Result<Real, Refusal> {
-            let value = dec.exact_clone(value)?;
-            dec.exact_real(value)
-        }
-
         let degrees = source.degrees();
         let knots = source.knots();
         let count = source.control_count();
@@ -413,7 +429,6 @@ impl OffsetFit {
             )?;
         }
         let one = Rational::one();
-        let weight = Real::one();
         dec.reserve_exact_steps(source.controls().len() as u64)?;
         let mut homogeneous = Vec::with_capacity(source.controls().len());
         for ([x, y, z], w) in source.controls().iter().zip(source.weights()) {
@@ -422,11 +437,11 @@ impl OffsetFit {
                 return Err(invalid("fitted spline carrier requires unit weights"));
             }
             let [x, y, z] = [
-                budgeted_leaf(x, dec)?,
-                budgeted_leaf(y, dec)?,
-                budgeted_leaf(z, dec)?,
+                dec.exact_clone(x)?,
+                dec.exact_clone(y)?,
+                dec.exact_clone(z)?,
             ];
-            homogeneous.push([x, y, z, weight.clone()]);
+            homogeneous.push([x, y, z, Rational::one()]);
         }
         dec.reserve_exact_steps((knots[0].len() as u64).saturating_add(knots[1].len() as u64))?;
         dec.reserve_rational_copies(knots.into_iter().flatten())?;

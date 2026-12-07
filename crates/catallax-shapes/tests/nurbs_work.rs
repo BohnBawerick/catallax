@@ -37,6 +37,10 @@ fn weighted_span_refuses_before_realizing_a_large_control_product() {
 
     let scale = Rational::one().mul_pow2(8192);
     let large = corner(&scale);
+    let (refused, work) = check(&large, 512);
+    assert_eq!(refused.unwrap_err().code, "numbers.operation-budget");
+    assert!(work.uncharged < 130 * 130);
+
     let (result, full) = check(&large, 100_000);
     assert_eq!(result.unwrap(), origin);
     assert!(full.used > baseline.used);

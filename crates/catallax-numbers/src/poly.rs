@@ -492,6 +492,13 @@ impl MPoly {
     pub fn nvars(&self) -> usize {
         self.nvars
     }
+    /// Total numerator and denominator limbs in the stored coefficients.
+    pub fn coefficient_limbs(&self) -> u64 {
+        self.terms
+            .values()
+            .map(Rational::limbs)
+            .fold(0, u64::saturating_add)
+    }
     /// Whether the polynomial is zero.
     pub fn is_zero(&self) -> bool {
         self.terms.is_empty()
@@ -676,6 +683,24 @@ impl MPoly {
 
     /// Polynomial product within the current work allowance.
     pub fn mul_budgeted(&self, rhs: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
+        let degree = |p: &Self| {
+            p.terms.last_key_value().map_or(Some(0), |(m, _)| {
+                m.exponents()
+                    .iter()
+                    .try_fold(0u32, |sum, &power| sum.checked_add(power))
+            })
+        };
+        if !self.is_zero()
+            && !rhs.is_zero()
+            && degree(self)
+                .and_then(|left| left.checked_add(degree(rhs)?))
+                .is_none()
+        {
+            return Err(Refusal::new(
+                "numbers.polynomial-degree-overflow",
+                "product total degree exceeds u32",
+            ));
+        }
         self.product_with(rhs, |p, m, a, b| {
             let c = dec.exact_mul(a, b)?;
             p.accumulate_with(m, c, |a, b| dec.exact_add(a, b))
@@ -967,7 +992,8 @@ impl MPoly {
             .cmp(&other.nvars)
             .then_with(|| self.terms.cmp(&other.terms))
     }
-    pub(crate) fn term_count(&self) -> usize {
+    /// Number of stored nonzero terms.
+    pub fn term_count(&self) -> usize {
         self.terms.len()
     }
     fn accumulate(&mut self, m: Monomial, c: Rational) {

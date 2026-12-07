@@ -65,6 +65,50 @@ fn planar_normal(
     Ok(normal)
 }
 
+fn reserve_classifier_span<'a>(
+    polynomials: impl Iterator<Item = &'a MPoly> + Clone,
+    weight: &MPoly,
+    planar: bool,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let largest = polynomials
+        .clone()
+        .map(MPoly::term_count)
+        .max()
+        .unwrap_or(0) as u64;
+    dec.reserve_exact_steps(
+        polynomials
+            .clone()
+            .fold(0u64, |total, p| total.saturating_add(p.term_count() as u64)),
+    )?;
+    let degree = polynomials
+        .clone()
+        .filter_map(MPoly::total_degree)
+        .max()
+        .unwrap_or(0);
+    let w = weight.total_degree().unwrap_or(0);
+    let output_degree = if planar {
+        w.checked_mul(4)
+            .and_then(|w| degree.checked_add(w))
+            .zip(degree.checked_mul(2))
+            .map(|(weighted, seam)| weighted.max(seam))
+    } else {
+        degree.checked_mul(2).and_then(|d| d.checked_add(3))
+    }
+    .ok_or_else(|| failure("offset polynomial degree overflows"))?;
+    let d = u64::from(output_degree);
+    let terms = (d + 1).saturating_mul(d + 2) / 2;
+    let limb_work = polynomials
+        .map(MPoly::coefficient_limbs)
+        .fold(0, u64::saturating_add);
+    dec.reserve_exact_steps(
+        terms
+            .saturating_mul(largest.saturating_add(2))
+            .saturating_mul(128)
+            .saturating_add(limb_work),
+    )
+}
+
 fn cubic_planar_direction(
     source: &BSplineSurface,
     axis: usize,
@@ -88,7 +132,18 @@ fn cubic_planar_direction(
             }
             let mut span = [j, j];
             span[axis] = i;
-            let [x, y, z, w] = source.rational_span_polynomials(span, dec)?;
+            let equations = source.rational_span_polynomials(span, dec)?;
+            reserve_classifier_span(
+                equations.iter().chain(
+                    previous
+                        .iter()
+                        .flat_map(|(coords, weight)| coords.iter().chain(std::iter::once(weight))),
+                ),
+                &equations[3],
+                true,
+                dec,
+            )?;
+            let [x, y, z, w] = equations;
             let coords = [x, y, z];
             let dw = w.partial_budgeted(axis, dec)?;
             for coordinate in &coords {
@@ -162,7 +217,14 @@ fn cubic_translation(
             }
             let mut span = [j, j];
             span[axis] = i;
-            let [x, y, z, w] = source.rational_span_polynomials(span, dec)?;
+            let equations = source.rational_span_polynomials(span, dec)?;
+            reserve_classifier_span(
+                equations.iter().chain(previous.iter().flatten()),
+                &equations[3],
+                false,
+                dec,
+            )?;
+            let [x, y, z, w] = equations;
             let weight = w
                 .at_coordinate(across, fixed_across, dec)?
                 .to_upoly_budgeted(axis, dec)?
@@ -383,20 +445,6 @@ impl SplineSurfaceBody {
             else {
                 return Err(failure("sheet has no rational spline carrier"));
             };
-            let carrier = patch.carrier();
-            let normal = planar_normal(source, dec)?;
-            let mut representable = |axis| {
-                if normal.is_some() {
-                    cubic_planar_direction(carrier, axis, dec)
-                } else {
-                    cubic_translation(carrier, axis, dec)
-                }
-            };
-            let refine = match [representable(0)?, representable(1)?] {
-                [true, false] => [false, true],
-                [false, true] => [true, false],
-                _ => [true, true],
-            };
             let divisions = source.degrees().map(|d| d.div_ceil(3).max(1));
             let mut intervals = [
                 offset_intervals_with(
@@ -416,6 +464,26 @@ impl SplineSurfaceBody {
                     Decider::exact_eq,
                 )?,
             ];
+            if product(intervals[0].len(), intervals[1].len())? > 2048 {
+                return Err(Refusal::new(
+                    "surface-body.offset-not-certified",
+                    "initial offset fit exceeds 2048 cells",
+                ));
+            }
+            let carrier = patch.carrier();
+            let normal = planar_normal(source, dec)?;
+            let mut representable = |axis| {
+                if normal.is_some() {
+                    cubic_planar_direction(carrier, axis, dec)
+                } else {
+                    cubic_translation(carrier, axis, dec)
+                }
+            };
+            let refine = match [representable(0)?, representable(1)?] {
+                [true, false] => [false, true],
+                [false, true] => [true, false],
+                _ => [true, true],
+            };
             let displacement = if let Some(normal) = normal {
                 let corner = carrier.domain().map(|axis| axis[0]);
                 let span = certified_span_at(carrier, corner, dec)?;
@@ -551,6 +619,29 @@ impl SplineSurfaceBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use catallax_numbers::with_operation_budget;
+
+    #[test]
+    fn classifier_refuses_sparse_input_before_polynomial_work() {
+        let dense_terms = MPoly::from_terms(
+            2,
+            (0..=100_000)
+                .map(|i| (vec![0, i], Rational::one()))
+                .collect(),
+        );
+        let weight = MPoly::constant(2, Rational::one());
+        for planar in [false, true] {
+            let (result, _) = with_operation_budget(0, || {
+                reserve_classifier_span(
+                    [&dense_terms, &weight].into_iter(),
+                    &weight,
+                    planar,
+                    &mut Decider::default(),
+                )
+            });
+            assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+        }
+    }
 
     #[test]
     fn irrational_offset_sampling_resolves_requested_tolerance() {

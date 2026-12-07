@@ -1552,18 +1552,6 @@ impl Decider {
         Ok(lo)
     }
 
-    /// Creates a rational leaf with a charged hardware enclosure.
-    pub fn exact_real(&mut self, value: Rational) -> Result<Real, Refusal> {
-        if value.numerator().bit_length() <= 53 && value.denominator().bit_length() <= 53 {
-            self.charge_work(1)?;
-        } else {
-            for _ in 0..4 {
-                self.reserve_uncounted_arithmetic(&value, &value, true)?;
-            }
-        }
-        Ok(Real::from_rational(value))
-    }
-
     /// Copies an exact rational after reserving its limb work.
     pub fn exact_clone(&mut self, value: &Rational) -> Result<Rational, Refusal> {
         self.reserve_rational_copies([value])?;

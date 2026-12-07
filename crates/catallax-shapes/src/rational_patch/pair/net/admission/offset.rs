@@ -3,7 +3,10 @@
 
 use super::super::{Dense, Grid};
 use super::unit;
-use crate::{BSplineSurface, OffsetFit, bspline::Net};
+use crate::{
+    BSplineSurface, OffsetFit,
+    bspline::{Net, OffsetCoefficient},
+};
 use catallax_numbers::{Decider, Rational, Refusal, Sign};
 
 fn three<T>(mut f: impl FnMut(usize) -> Result<T, Refusal>) -> Result<[T; 3], Refusal> {
@@ -158,16 +161,27 @@ fn prove_cell<T>(
         Ok::<_, Refusal>((within, resolved))
     };
     let preferred_score = score(&preferred, dec)?;
-    let children = if preferred_score.0 == 2 || !result.varies[1 - preferred_axis] {
-        preferred
+    let (children, score) = if preferred_score.0 == 2 || !result.varies[1 - preferred_axis] {
+        (preferred, preferred_score)
     } else {
         let alternate = split(&cell, 1 - preferred_axis, dec)?;
-        if score(&alternate, dec)? > preferred_score {
-            alternate
+        let alternate_score = score(&alternate, dec)?;
+        if alternate_score > preferred_score {
+            (alternate, alternate_score)
         } else {
-            preferred
+            (preferred, preferred_score)
         }
     };
+    if score.0 == 2 {
+        let [(_, low), (_, high)] = children;
+        let low = low.error.unwrap();
+        let high = high.error.unwrap();
+        return Ok(Some(if dec.exact_cmp(&low, &high)?.is_lt() {
+            high
+        } else {
+            low
+        }));
+    }
     let mut maximum = Rational::zero();
     for (child_cell, child_bound) in children {
         let Some(child) = prove_cell(
@@ -193,7 +207,7 @@ fn prove_cell<T>(
 }
 
 fn offset_nets(
-    surface: &Net,
+    surface: &Net<impl OffsetCoefficient>,
     span: [usize; 2],
     bounds: [[&Rational; 2]; 2],
     dec: &mut Decider,
@@ -476,7 +490,7 @@ impl Net {
     fn normal_offset_span_error(
         &self,
         source_span: [usize; 2],
-        fit: &Self,
+        fit: &Net<impl OffsetCoefficient>,
         fit_span: [usize; 2],
         distance: &Rational,
         tolerance: &Rational,
@@ -592,6 +606,45 @@ mod tests {
             });
             assert_eq!(proof.unwrap(), Some(Rational::zero()));
             assert!(!work.exhausted);
+        }
+    }
+
+    #[test]
+    fn completed_split_does_not_compare_wide_bounds_again() {
+        let tolerance = Rational::one().mul_pow2(8192);
+        for (complete_axis, allowance) in [(0, 387), (1, 516)] {
+            let (bound, _) = with_operation_budget(allowance, || {
+                prove_cell(
+                    (),
+                    CellProof {
+                        error: None,
+                        varies: [true; 2],
+                    },
+                    0,
+                    &mut 2,
+                    &tolerance,
+                    &mut |_, axis, _| {
+                        Ok([
+                            (
+                                (),
+                                CellProof {
+                                    error: Some(tolerance.clone()),
+                                    varies: [true; 2],
+                                },
+                            ),
+                            (
+                                (),
+                                CellProof {
+                                    error: (axis == complete_axis).then(|| tolerance.clone()),
+                                    varies: [true; 2],
+                                },
+                            ),
+                        ])
+                    },
+                    &mut Decider::default(),
+                )
+            });
+            assert_eq!(bound.unwrap(), Some(tolerance.clone()));
         }
     }
 }

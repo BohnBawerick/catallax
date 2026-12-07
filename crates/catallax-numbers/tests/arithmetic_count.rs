@@ -171,6 +171,24 @@ fn dense_division_reserves_work_for_zero_coefficients() {
 }
 
 #[test]
+fn budgeted_product_refuses_an_unrepresentable_total_degree() {
+    let p = MPoly::from_terms(2, vec![(vec![3_000_000_000, 0], r("2"))]);
+    let mut dec = Decider::default();
+    for exponents in [vec![2_000_000_000, 0], vec![0, 2_000_000_000]] {
+        let rhs = MPoly::from_terms(2, vec![(exponents, r("3"))]);
+        assert_eq!(
+            p.mul_budgeted(&rhs, &mut dec).unwrap_err().code,
+            "numbers.polynomial-degree-overflow"
+        );
+    }
+    let rhs = MPoly::from_terms(2, vec![(vec![0, 1_294_967_295], r("3"))]);
+    assert_eq!(
+        p.mul_budgeted(&rhs, &mut dec).unwrap(),
+        MPoly::from_terms(2, vec![(vec![3_000_000_000, 1_294_967_295], r("6"))])
+    );
+}
+
+#[test]
 fn budgeted_ball_conversions_charge_for_expanded_dyadics() {
     let precision = 128;
     let one = Rational::one();

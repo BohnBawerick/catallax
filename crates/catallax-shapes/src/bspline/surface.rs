@@ -120,6 +120,17 @@ impl BSplineSurface {
         dec: &mut Decider,
     ) -> Result<[MPoly; 4], Refusal> {
         self.span_domain_budgeted(span, dec)?;
+        let [u, v] = self.data.degrees.map(|degree| degree as u64);
+        let nu = u + 1;
+        let nv = v + 1;
+        let triangular = |d: u64| d.saturating_mul(d + 1) / 2;
+        let terms = nu.saturating_mul(nv);
+        dec.reserve_exact_steps(
+            triangular(u)
+                .saturating_add(triangular(v))
+                .saturating_mul(terms)
+                .saturating_mul(64),
+        )?;
         Self::evaluate_rational_span(
             self.data.jets[0].as_ref().unwrap(),
             span,
@@ -162,7 +173,7 @@ impl BSplineSurface {
     }
 
     fn rational_span_net(
-        source: &Net,
+        source: &Net<impl OffsetCoefficient>,
         span: [usize; 2],
         dec: &mut Decider,
     ) -> Result<Vec<[Rational; 4]>, Refusal> {
@@ -175,12 +186,7 @@ impl BSplineSurface {
                     .iter_mut()
                     .zip(&source.controls[u * source.count[1] + v])
                 {
-                    *out = value.rational_budgeted(dec)?.ok_or_else(|| {
-                        Refusal::new(
-                            "shapes.rational-atlas-polynomial-coefficients",
-                            "polynomial-bound admission needs exact rational homogeneous span coefficients",
-                        )
-                    })?;
+                    *out = value.rational_for_offset(dec)?;
                 }
                 net.push(point);
             }
@@ -654,7 +660,7 @@ impl BSplineSurface {
     }
 }
 
-impl Net {
+impl<C> Net<C> {
     pub(crate) fn span_domain_budgeted(
         &self,
         span: [usize; 2],
@@ -692,7 +698,10 @@ impl Net {
         span: [usize; 2],
         bounds: [[&Rational; 2]; 2],
         dec: &mut Decider,
-    ) -> Result<Vec<[Rational; 4]>, Refusal> {
+    ) -> Result<Vec<[Rational; 4]>, Refusal>
+    where
+        C: OffsetCoefficient,
+    {
         for (part, whole) in bounds.iter().zip(self.span_domain_budgeted(span, dec)?) {
             if dec.exact_cmp(part[0], whole[0])?.is_lt()
                 || dec.exact_cmp(part[1], whole[1])?.is_gt()

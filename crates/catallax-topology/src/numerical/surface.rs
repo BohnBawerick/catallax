@@ -6,6 +6,9 @@ use catallax_shapes::spline_tools::{RationalPoint, RationalSplineCurve, Rational
 use catallax_shapes::{BSplineJet, BSplineSurface, RationalPatch};
 use catallax_trace::{spline as trace, surface_extend, vector::Vector2};
 
+mod offset;
+pub use offset::CertifiedSplineOffset;
+
 /// An editable finite spline sheet, admitted as a surface body without material.
 #[derive(Clone, Debug)]
 pub struct SplineSurfaceBody {
@@ -504,6 +507,40 @@ fn offset_nodes(knots: &[Rational], dec: &mut Decider) -> Result<Vec<Rational>, 
     Ok(nodes)
 }
 
+/// Fits the same cubic net for the sampled solid and certified sheet operations.
+/// The caller decides whether the candidate satisfies its own evidence contract.
+fn offset_candidate(
+    carrier: &BSplineSurface,
+    thickness: &Rational,
+    intervals: &[Vec<OffsetInterval>; 2],
+    workspace: &mut [Vec<[Ball; 4]>; 2],
+    dec: &mut Decider,
+) -> Result<RationalSplineSurface, Refusal> {
+    let knots = [
+        offset_knots(&intervals[0], dec)?,
+        offset_knots(&intervals[1], dec)?,
+    ];
+    let parameters = [offset_nodes(&knots[0], dec)?, offset_nodes(&knots[1], dec)?];
+    let mut samples = reserve(product(parameters[0].len(), parameters[1].len())?, dec)?;
+    for u in &parameters[0] {
+        for v in &parameters[1] {
+            let value = jet(carrier, &[u.clone(), v.clone()], workspace, dec)?;
+            samples.push(
+                offset_point(&value, thickness, dec)?
+                    .each_ref()
+                    .map(Ball::mid),
+            );
+        }
+    }
+    RationalSplineSurface::through_grid_on_knots(
+        [&parameters[0], &parameters[1]],
+        [3, 3],
+        knots,
+        &samples,
+        dec,
+    )
+}
+
 fn fit_normal_offset(
     source: &RationalSplineSurface,
     thickness: &Rational,
@@ -518,31 +555,7 @@ fn fit_normal_offset(
             offset_intervals(source, 0, divisions[0], dec)?,
             offset_intervals(source, 1, divisions[1], dec)?,
         ];
-        let knots = [
-            offset_knots(&intervals[0], dec)?,
-            offset_knots(&intervals[1], dec)?,
-        ];
-        let parameters = [offset_nodes(&knots[0], dec)?, offset_nodes(&knots[1], dec)?];
-        let counts = parameters.each_ref().map(|nodes| nodes.len());
-        let size = product(counts[0], counts[1])?;
-        let mut samples = reserve(size, dec)?;
-        for u in &parameters[0] {
-            for v in &parameters[1] {
-                let value = jet(&carrier, &[u.clone(), v.clone()], &mut workspace, dec)?;
-                samples.push(
-                    offset_point(&value, thickness, dec)?
-                        .each_ref()
-                        .map(Ball::mid),
-                );
-            }
-        }
-        let offset = RationalSplineSurface::through_grid_on_knots(
-            [&parameters[0], &parameters[1]],
-            [3, 3],
-            knots,
-            &samples,
-            dec,
-        )?;
+        let offset = offset_candidate(&carrier, thickness, &intervals, &mut workspace, dec)?;
         let candidate = offset.to_surface(dec)?;
         let mut candidate_work = candidate.span_workspace();
         let mut checks = reserve(product(intervals[0].len(), intervals[1].len())?, dec)?;

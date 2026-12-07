@@ -1,5 +1,5 @@
 //! Signed normal offsets preserve geometry supported between global sample nodes.
-use catallax_numbers::{Decider, Rational, Real, with_operation_budget};
+use catallax_numbers::{Ball, Decider, Rational, Real, with_operation_budget};
 use catallax_shapes::{SplineSupport, Surface, spline_tools::RationalSplineSurface};
 use catallax_topology::numerical::{NumericalBody, NumericalOptions, surface::SplineSurfaceBody};
 
@@ -85,4 +85,121 @@ fn thickening_retains_a_bump_between_global_sample_nodes() {
             );
         }
     });
+}
+
+#[test]
+fn certified_offsets_bound_both_sides_of_rational_saddles() {
+    with_operation_budget(100_000_000, || {
+        let mut dec = Decider::default();
+        let knots = || ["0", "0", "1", "1"].map(q).to_vec();
+        for k in [q("1/8"), q("-1/4")] {
+            // S(u,v) = (u, y, k*u*y), y = 2v/(1+v).
+            let source = RationalSplineSurface::new(
+                [1, 1],
+                [knots(), knots()],
+                [2, 2],
+                [
+                    ["0", "0", "0"].map(q),
+                    ["0", "1", "0"].map(q),
+                    ["1", "0", "0"].map(q),
+                    [q("1"), q("1"), k.clone()],
+                ]
+                .to_vec(),
+                ["1", "2", "1", "2"].map(q).to_vec(),
+                &dec,
+            )
+            .unwrap();
+            let tolerance = q("1/50");
+            let sheet = SplineSurfaceBody::new(
+                "saddle",
+                source,
+                NumericalOptions {
+                    tolerance_mm: tolerance.clone(),
+                    vertex_tolerance_mm: None,
+                },
+                &mut dec,
+            )
+            .unwrap();
+            assert!(sheet.certified_offset(q("0"), &mut dec).is_err());
+            for d in [q("-1/4"), q("1/4")] {
+                let result = sheet.certified_offset(d.clone(), &mut dec).unwrap();
+                assert!(result.error_upper_mm() <= &tolerance);
+                let fit = result.net().to_surface(&mut dec).unwrap();
+                // Independent analytic normal (-k*y,-k*u,1), not the spline jet.
+                let ball = |x: &Rational| Ball::from_rational(x, 128);
+                for u in ["0", "3/7", "1"].map(q) {
+                    for v in ["0", "2/5", "1"].map(q) {
+                        let y = &(&q("2") * &v) / &(&q("1") + &v);
+                        let n = [-(&k * &y), -(&k * &u), q("1")].each_ref().map(ball);
+                        let length = (&n[0].square() + &n[1].square() + n[2].square())
+                            .sqrt()
+                            .unwrap();
+                        let scale = ball(&d).checked_div(&length).unwrap();
+                        let base = [u.clone(), y.clone(), &(&k * &u) * &y];
+                        let actual = fit.evaluate(&ball(&u), &ball(&v), &dec).unwrap();
+                        let e: [_; 3] = std::array::from_fn(|i| {
+                            (&actual[i] - &(&ball(&base[i]) + &(&n[i] * &scale))).square()
+                        });
+                        assert!(
+                            (&e[0] + &e[1] + e[2].clone()).sqrt().unwrap().hi()
+                                <= *result.error_upper_mm()
+                        );
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn offset_hull_sees_a_tangential_excursion_between_all_check_nodes() {
+    let mut dec = Decider::default();
+    let knots = |d| [vec![q("0"); d + 1], vec![q("1"); d + 1]].concat();
+    let patch = |xs: &[Rational], z: &str, dec: &mut Decider| {
+        let d = xs.len() - 1;
+        RationalSplineSurface::new(
+            [d, 1],
+            [knots(d), knots(1)],
+            [d + 1, 2],
+            xs.iter()
+                .flat_map(|x| [q("0"), q("1")].map(|y| [x.clone(), y, q(z)]))
+                .collect(),
+            vec![q("1"); 2 * (d + 1)],
+            dec,
+        )
+        .unwrap()
+        .to_surface(dec)
+        .unwrap()
+    };
+    let plane = patch(&[q("0"), q("1")], "0", &mut dec);
+    let wrong = patch(&[q("0"), q("1")], "-1", &mut dec);
+    assert_eq!(
+        plane
+            .normal_offset_span_error([1, 1], &wrong, [1, 1], &q("1"), &mut dec)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        plane
+            .normal_offset_span_error([1, 1], &wrong, [1, 1], &q("-1"), &mut dec)
+            .unwrap(),
+        Some(q("0"))
+    );
+    // x = u + product(6u-j, j=0..6)/10^6. All 49 old samples see zero error.
+    let coeff = [0, 21600, -62640, 98064, -98064, 62640, -21600, 0];
+    let xs: Vec<_> = coeff
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            &Rational::from_ratio(i as i64, 7).unwrap()
+                + &Rational::from_ratio(c, 35_000_000).unwrap()
+        })
+        .collect();
+    let fit = patch(&xs, "1", &mut dec);
+    let bound = plane
+        .normal_offset_span_error([1, 1], &fit, [7, 1], &q("1"), &mut dec)
+        .unwrap()
+        .unwrap();
+    // At u=1/12 the tangential error is nonzero although the normal component is exact.
+    assert!(bound >= q("10395/128000000"));
 }

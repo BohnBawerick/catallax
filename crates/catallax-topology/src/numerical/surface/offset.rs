@@ -1,0 +1,120 @@
+use super::*;
+
+/// A fitted spline and the generating law against which its error was proved.
+/// This certificate makes no claim about offset regularity or solid topology.
+#[derive(Debug)]
+pub struct CertifiedSplineOffset<'a> {
+    source: &'a RationalSplineSurface,
+    distance_mm: Rational,
+    net: RationalSplineSurface,
+    error_upper_mm: Rational,
+}
+
+impl CertifiedSplineOffset<'_> {
+    /// The source, with its original orientation and parameter domain.
+    pub fn source(&self) -> &RationalSplineSurface {
+        self.source
+    }
+
+    /// Signed distance along the source's oriented unit normal, in millimetres.
+    pub fn distance_mm(&self) -> &Rational {
+        &self.distance_mm
+    }
+
+    /// The fitted net, evaluated in the source's parameters.
+    pub fn net(&self) -> &RationalSplineSurface {
+        &self.net
+    }
+
+    /// Upper bound on the Euclidean position error over the whole source face.
+    pub fn error_upper_mm(&self) -> &Rational {
+        &self.error_upper_mm
+    }
+}
+
+impl SplineSurfaceBody {
+    /// Fits a signed offset to the sheet's stated tolerance. Every closed knot
+    /// rectangle, including its one-sided boundary values, must certify. Only
+    /// the positions are certified: a folded offset need not be a solid wall.
+    pub fn certified_offset(
+        &self,
+        distance_mm: Rational,
+        dec: &mut Decider,
+    ) -> Result<CertifiedSplineOffset<'_>, Refusal> {
+        guarded(|| {
+            if distance_mm.is_zero() {
+                return Err(failure("offset distance must be nonzero"));
+            }
+            let source = &self.source;
+            let carrier = source.to_surface(dec)?;
+            let mut workspace = carrier.span_workspace();
+            let divisions = source.degrees().map(|d| d.div_ceil(3).max(1));
+            let mut intervals = [
+                offset_intervals(source, 0, divisions[0], dec)?,
+                offset_intervals(source, 1, divisions[1], dec)?,
+            ];
+            for _ in 0..14 {
+                let [nu, nv] = intervals.each_ref().map(Vec::len);
+                if product(nu, nv)? > 2048 {
+                    break;
+                }
+                let net =
+                    offset_candidate(&carrier, &distance_mm, &intervals, &mut workspace, dec)?;
+                let fit = net.to_surface(dec)?;
+                let mut splits = [vec![false; nu], vec![false; nv]];
+                let mut maximum = Rational::zero();
+                for (i, u) in intervals[0].iter().enumerate() {
+                    for (j, v) in intervals[1].iter().enumerate() {
+                        // Open clamped cubics with simple internal knots: the
+                        // first nonempty knot span in either axis has index 3.
+                        match carrier.normal_offset_span_error(
+                            [u.source_span, v.source_span],
+                            &fit,
+                            [3 + i, 3 + j],
+                            &distance_mm,
+                            dec,
+                        )? {
+                            Some(bound) if bound <= self.body.options.tolerance_mm => {
+                                maximum = maximum.max(bound);
+                            }
+                            _ => {
+                                splits[0][i] = true;
+                                splits[1][j] = true;
+                            }
+                        }
+                    }
+                }
+                if !splits[0].contains(&true) {
+                    return Ok(CertifiedSplineOffset {
+                        source,
+                        distance_mm,
+                        net,
+                        error_upper_mm: maximum,
+                    });
+                }
+                for (axis, flags) in intervals.iter_mut().zip(splits) {
+                    let mut next = reserve(axis.len() + flags.iter().filter(|x| **x).count(), dec)?;
+                    for (interval, split) in axis.drain(..).zip(flags) {
+                        if split {
+                            let [lo, hi] = interval.bounds;
+                            let mid = parameter(&lo, &hi, 1, 2);
+                            for bounds in [[lo, mid.clone()], [mid, hi]] {
+                                next.push(OffsetInterval {
+                                    source_span: interval.source_span,
+                                    bounds,
+                                });
+                            }
+                        } else {
+                            next.push(interval);
+                        }
+                    }
+                    *axis = next;
+                }
+            }
+            Err(Refusal::new(
+                "surface-body.offset-not-certified",
+                "could not prove the whole-face offset tolerance within 14 fits and 2048 cells per fit",
+            ))
+        })
+    }
+}

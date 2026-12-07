@@ -2,6 +2,7 @@ use super::*;
 use std::{borrow::Cow, cell::RefCell};
 
 mod cache;
+mod offset;
 mod unit;
 
 #[cfg(test)]

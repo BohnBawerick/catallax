@@ -230,7 +230,7 @@ impl BSplineSurface {
         ))
     }
 
-    fn span_domain(&self, span: [usize; 2]) -> Result<[[&Rational; 2]; 2], Refusal> {
+    pub(crate) fn span_domain(&self, span: [usize; 2]) -> Result<[[&Rational; 2]; 2], Refusal> {
         for (axis, &index) in span.iter().enumerate() {
             if index < self.data.degrees[axis]
                 || index >= self.data.count[axis]

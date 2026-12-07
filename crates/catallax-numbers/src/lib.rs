@@ -89,7 +89,10 @@ pub use facts::{Fact, FactBook, FactKind, FactOrigin, FactRead};
 pub use integer::{Integer, ParseErrorKind, ParseNumberError, Sign};
 pub use interval::Interval;
 pub use marks::{BoundKind, Mark, MarkLog};
-pub use numerical::{NumericalCheck, NumericalEvidence, NumericalRepair, NumericalSample};
+pub use numerical::{
+    NumericalCheck, NumericalEvidence, NumericalRepair, NumericalSample, WHOLE_RANGE_DERIVED_USE,
+    WHOLE_RANGE_USE,
+};
 pub use outcome::{
     Answer, Answered, Coincidence, NotExact, Outcome, Refusal, StrictOrder, StrictSign, ZeroProof,
 };

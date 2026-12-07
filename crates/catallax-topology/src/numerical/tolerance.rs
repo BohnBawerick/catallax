@@ -342,6 +342,18 @@ pub(super) fn check_by_class(
                     ));
                 }
             }
+        } else if let NumericalCheck::ProvedRange {
+            name,
+            scope,
+            upper_mm,
+            ..
+        } = check
+            && upper_mm > cap_mm
+        {
+            return Err(Refusal::new(
+                "numbers.numerical-tolerance-exceeded",
+                format!("{name} on {scope}: tolerance {upper_mm} mm exceeds {cap_mm} mm",),
+            ));
         }
     }
     Ok(())
@@ -622,8 +634,8 @@ pub const RECORDED_USE: &str = "trim.edge-surface-recorded-tolerance";
 /// is the tolerance the file recorded.
 pub const RECORDED_VERTEX: &str = "edge.vertex-recorded-tolerance";
 
-pub(super) const PROVED_USE: &str = "trim.edge-surface-use-whole-range-bound";
-pub(super) const PROVED_DERIVED_USE: &str = "trim.edge-surface-use-whole-range-derived-bound";
+pub(super) const PROVED_USE: &str = catallax_numbers::WHOLE_RANGE_USE;
+pub(super) const PROVED_DERIVED_USE: &str = catallax_numbers::WHOLE_RANGE_DERIVED_USE;
 
 fn is_edge_surface_record(name: &str) -> bool {
     matches!(
@@ -660,10 +672,11 @@ pub(super) fn proved_uses(
     definition: &NumericalDefinition,
     evidence: &NumericalEvidence,
 ) -> super::edge_proof::EdgeUseBounds {
-    if !evidence.checks().iter().any(|check| {
-        matches!(check, NumericalCheck::Samples { name, .. }
-            if matches!(name.as_str(), PROVED_USE | PROVED_DERIVED_USE))
-    }) {
+    if !evidence
+        .checks()
+        .iter()
+        .any(|check| matches!(check, NumericalCheck::ProvedRange { .. }))
+    {
         return super::edge_proof::EdgeUseBounds::new();
     }
     let addresses = definition.faces.iter().enumerate().flat_map(|(face, f)| {
@@ -677,14 +690,11 @@ pub(super) fn proved_uses(
     let mut incomplete = std::collections::BTreeSet::new();
     let mut records = edge_use_records(evidence);
     for (edge, address) in addresses {
-        let Some((name, samples)) = records.next() else {
+        let Some((_, stored, proved)) = records.next() else {
             return super::edge_proof::EdgeUseBounds::new();
         };
-        if matches!(name, PROVED_USE | PROVED_DERIVED_USE) {
-            bounds
-                .entry(edge)
-                .or_default()
-                .insert(address, samples[0].distance_upper_mm.clone());
+        if proved {
+            bounds.entry(edge).or_default().insert(address, stored);
         } else {
             incomplete.insert(edge);
         }
@@ -696,12 +706,20 @@ pub(super) fn proved_uses(
     bounds
 }
 
-fn edge_use_records(
-    evidence: &NumericalEvidence,
-) -> impl Iterator<Item = (&str, &[catallax_numbers::NumericalSample])> {
+/// The record of every edge use, in the order admission wrote them: its
+/// name, the value it stores, and whether that value is a bound proved over
+/// the use's whole range. A sampled record stores its largest reading.
+fn edge_use_records(evidence: &NumericalEvidence) -> impl Iterator<Item = (&str, Rational, bool)> {
     evidence.checks().iter().filter_map(|check| match check {
         NumericalCheck::Samples { name, samples, .. } if is_edge_surface_record(name) => {
-            Some((name.as_str(), samples.as_slice()))
+            let stored = samples
+                .iter()
+                .map(|sample| sample.distance_upper_mm.clone())
+                .fold(Rational::zero(), Rational::max);
+            Some((name.as_str(), stored, false))
+        }
+        NumericalCheck::ProvedRange { name, upper_mm, .. } => {
+            Some((name.as_str(), upper_mm.clone(), true))
         }
         _ => None,
     })
@@ -711,13 +729,7 @@ fn edge_use_records(
 /// use), and whether it is a derived copy's bound.
 pub(super) fn use_records(evidence: &NumericalEvidence) -> Vec<(Rational, bool)> {
     edge_use_records(evidence)
-        .map(|(name, samples)| {
-            let stored = samples
-                .iter()
-                .map(|sample| sample.distance_upper_mm.clone())
-                .fold(Rational::zero(), Rational::max);
-            (stored, name.ends_with("derived-bound"))
-        })
+        .map(|(name, stored, _)| (stored, name.ends_with("derived-bound")))
         .collect()
 }
 
@@ -741,16 +753,16 @@ pub(super) fn entity_tolerances(
     let mut edges = vec![floor.clone(); definition.edges.len()];
     let mut vertices = vec![floor.clone(); definition.vertices.len()];
     let mut vertex_records = Vec::new();
-    let mut use_records = Vec::new();
     for check in evidence.checks() {
-        if let NumericalCheck::Samples { name, samples, .. } = check {
-            if is_vertex_record(name) {
-                vertex_records.push((name, samples));
-            } else if is_edge_surface_record(name) {
-                use_records.push(samples);
-            }
+        if let NumericalCheck::Samples { name, samples, .. } = check
+            && is_vertex_record(name)
+        {
+            vertex_records.push((name, samples));
         }
     }
+    let use_records: Vec<Rational> = edge_use_records(evidence)
+        .map(|(_, stored, _)| stored)
+        .collect();
     let mismatch = || {
         Refusal::new(
             "numerical.invalid-definition",
@@ -768,10 +780,8 @@ pub(super) fn entity_tolerances(
     if uses.len() != use_records.len() {
         return Err(mismatch());
     }
-    for (edge, samples) in uses.iter().zip(&use_records) {
-        for sample in samples.iter() {
-            edges[*edge] = edges[*edge].clone().max(sample.distance_upper_mm.clone());
-        }
+    for (edge, stored) in uses.iter().zip(use_records) {
+        edges[*edge] = edges[*edge].clone().max(stored);
     }
     for (index, edge) in definition.edges.iter().enumerate() {
         let (name, samples) = vertex_records[index];
@@ -831,6 +841,8 @@ pub fn largest_recorded(evidence: &NumericalEvidence) -> Rational {
                 };
                 largest = largest.max(value);
             }
+        } else if let NumericalCheck::ProvedRange { upper_mm, .. } = check {
+            largest = largest.max(upper_mm.clone());
         }
     }
     largest

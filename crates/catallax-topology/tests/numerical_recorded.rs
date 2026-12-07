@@ -37,7 +37,7 @@ fn sample_names(body: &n::NumericalBody) -> Vec<&str> {
         .iter()
         .filter_map(|check| match check {
             NumericalCheck::Samples { name, .. } => Some(name.as_str()),
-            NumericalCheck::Passed { .. } => None,
+            NumericalCheck::Passed { .. } | NumericalCheck::ProvedRange { .. } => None,
         })
         .collect()
 }

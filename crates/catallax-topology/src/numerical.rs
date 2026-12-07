@@ -1909,7 +1909,7 @@ fn build_inner_kind_on(
                 }
                 let derived = matches!(tag, CopyTag::Derived { .. })
                     && (curve.is_some() || !analytic::projected_edge(face, edge));
-                checks.push(NumericalCheck::Samples {
+                checks.push(NumericalCheck::ProvedRange {
                     name: if derived {
                         tolerance::PROVED_DERIVED_USE
                     } else {
@@ -1917,10 +1917,8 @@ fn build_inner_kind_on(
                     }
                     .into(),
                     scope,
-                    samples: vec![NumericalSample {
-                        parameters: edge_gap::traversal(trim, edge).map(Clone::clone).to_vec(),
-                        distance_upper_mm: bound.clone(),
-                    }],
+                    range: edge_gap::traversal(trim, edge).map(Clone::clone),
+                    upper_mm: bound.clone(),
                 });
                 continue;
             }

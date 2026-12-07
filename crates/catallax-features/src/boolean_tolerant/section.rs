@@ -1930,6 +1930,57 @@ pub(super) fn unseen(
                     ) {
                         continue;
                     }
+                    // The plane's distance from the cylinder's finite face:
+                    // at a height along the axis it is the distance of the
+                    // axis there, give or take the radius times the part of
+                    // the plane's normal that lies across the axis. Where
+                    // that never comes within the floor of zero, the plane
+                    // is clear of the face, and the pair shares nothing.
+                    let (at, normal, origin, axis, radius, span) = match (first, second) {
+                        (
+                            Implicit::Plane { origin: at, normal },
+                            Implicit::Cylinder {
+                                origin,
+                                axis,
+                                radius,
+                            },
+                        ) => (
+                            *at,
+                            *normal,
+                            *origin,
+                            *axis,
+                            *radius,
+                            axial_span(tool, tool_index, *origin, *axis),
+                        ),
+                        (
+                            Implicit::Cylinder {
+                                origin,
+                                axis,
+                                radius,
+                            },
+                            Implicit::Plane { origin: at, normal },
+                        ) => (
+                            *at,
+                            *normal,
+                            *origin,
+                            *axis,
+                            *radius,
+                            axial_span(target, face, *origin, *axis),
+                        ),
+                        _ => unreachable!("a plane and cylinder produced the ring"),
+                    };
+                    let steep = dot(normal, axis);
+                    let level = dot(sub(origin, at), normal);
+                    let swing = radius * norm(sub(normal, mul(axis, steep)));
+                    let ends = span.map(|height| level + height * steep);
+                    let nearest = if ends[0] * ends[1] <= 0.0 {
+                        0.0
+                    } else {
+                        ends[0].abs().min(ends[1].abs())
+                    };
+                    if nearest - swing > settings.floor {
+                        continue;
+                    }
                     return Err(refuse(
                         "boolean.tolerant-contact",
                         format!(

@@ -68,20 +68,11 @@ pub fn numerical_evidence_summary(evidence: &catallax_numbers::NumericalEvidence
     use catallax_numbers::{NumericalCheck, NumericalRepair};
     let checks: Vec<_> = evidence.checks().iter().map(|check| match check {
         NumericalCheck::Passed { name, scope } => json!({"kind":"passed", "name":name, "scope":scope}),
-        NumericalCheck::Samples { name, scope, samples }
-            if matches!(
-                name.as_str(),
-                "trim.edge-surface-use-whole-range-bound"
-                    | "trim.edge-surface-use-whole-range-derived-bound"
-            ) && samples.len() == 1 && samples[0].parameters.len() == 2 =>
-        {
-            let proof = &samples[0];
-            json!({
-                "kind":"whole-range-bound", "name":name, "scope":scope,
-                "parameter_range":proof.parameters.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                "upper_mm":proof.distance_upper_mm.to_string()
-            })
-        }
+        NumericalCheck::ProvedRange { name, scope, range, upper_mm } => json!({
+            "kind":"whole-range-bound", "name":name, "scope":scope,
+            "parameter_range":range.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "upper_mm":upper_mm.to_string()
+        }),
         NumericalCheck::Samples { name, scope, samples } => json!({
             "kind":"samples", "name":name, "scope":scope,
             "sampled_max_mm":samples.iter().map(|s| &s.distance_upper_mm).max().map(ToString::to_string),

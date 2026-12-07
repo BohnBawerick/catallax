@@ -20,6 +20,7 @@ fn evidence(source: &NumericalEvidence) -> Value {
     let checks: Vec<_> = source.checks().iter().map(|check| match check {
         NumericalCheck::Passed {name,scope} => json!({"kind":"passed","name":name,"scope":scope}),
         NumericalCheck::Samples {name,scope,samples} => json!({"kind":"samples","name":name,"scope":scope,"samples":samples.iter().map(|sample| json!({"parameters":sample.parameters.iter().map(ToString::to_string).collect::<Vec<_>>(),"distance_upper_mm":sample.distance_upper_mm.to_string()})).collect::<Vec<_>>()}),
+        NumericalCheck::ProvedRange {name,scope,range,upper_mm} => json!({"kind":"whole-range-bound","name":name,"scope":scope,"parameter_range":range.iter().map(ToString::to_string).collect::<Vec<_>>(),"upper_mm":upper_mm.to_string()}),
     }).collect();
     json!({"tolerance_mm":source.tolerance_mm().to_string(),"checks":checks,"repair_count":source.repairs().len()})
 }

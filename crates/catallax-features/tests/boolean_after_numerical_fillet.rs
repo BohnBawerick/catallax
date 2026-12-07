@@ -141,30 +141,77 @@ fn block(id: &str, corner: [&str; 3], size: [&str; 3]) -> Value {
         "pose": {"rotation": ["1", "0", "0", "0"], "translation": corner}})
 }
 
+/// Holds every face a patterned block left in the result to the copy its
+/// origin names. The origin says which copy the face is of and which side of
+/// the seed block, and the face's vertices, moved back by that copy's own
+/// motion with `back`, lie on that side of the seed block and inside its
+/// other two extents. So exchanging the origins of two copies, or of two
+/// sides, fails here. `expected` is the
+/// number of faces of each copy.
 fn assert_pattern_origins(
     edited: &NumericalFilletEvaluation,
     seed: &str,
     pattern: &str,
     expected: &[usize],
+    [corner, size]: [[f64; 3]; 2],
+    back: &dyn Fn(usize, [f64; 3]) -> [f64; 3],
 ) {
+    let definition = edited.body().definition();
     let mut counts = vec![0; expected.len()];
-    for origins in edited.face_origins().values() {
-        let mut instance_for_face = None;
+    for (key, origins) in edited.face_origins() {
+        let mut named = None;
         for origin in origins {
-            let instance = match &origin.role {
+            let found = match &origin.role {
                 Role::Copy { instance, of } if origin.step.as_str() == pattern => {
                     assert_eq!(of.step.as_str(), seed);
                     assert_ne!(*instance, 0);
-                    *instance as usize
+                    (*instance as usize, &of.role)
                 }
-                _ if origin.step.as_str() == seed => 0,
+                role if origin.step.as_str() == seed => (0, role),
                 _ => continue,
             };
-            assert!(instance_for_face.is_none_or(|previous| previous == instance));
-            instance_for_face = Some(instance);
+            assert!(named.is_none_or(|previous: (usize, &Role)| previous.0 == found.0));
+            named = Some(found);
         }
-        if let Some(instance) = instance_for_face {
-            counts[instance] += 1;
+        let Some((instance, role)) = named else {
+            continue;
+        };
+        counts[instance] += 1;
+        // The coordinate the seed block's side holds fixed, and its value.
+        let (axis, value) = match role {
+            Role::Start => (2, corner[2]),
+            Role::End => (2, corner[2] + size[2]),
+            Role::Side { segment, .. } => match segment.as_str() {
+                "x_min" => (0, corner[0]),
+                "x_max" => (0, corner[0] + size[0]),
+                "y_min" => (1, corner[1]),
+                "y_max" => (1, corner[1] + size[1]),
+                other => panic!("{pattern}: {key} names side {other}"),
+            },
+            other => panic!("{pattern}: {key} has role {other:?}"),
+        };
+        let face = definition
+            .faces
+            .iter()
+            .find(|face| &face.key == key)
+            .unwrap_or_else(|| panic!("{pattern}: no face {key}"));
+        for trim in face.loops.iter().flatten() {
+            for vertex in definition.edges[trim.edge].vertices {
+                let at = definition.vertices[vertex]
+                    .position
+                    .each_ref()
+                    .map(|value| value.to_f64_nearest());
+                // On the named side, and within the seed block the other
+                // two ways, so a face of another copy fails even where the
+                // copies share the side's plane.
+                let home = back(instance, at);
+                let within = (0..3)
+                    .all(|i| home[i] > corner[i] - 1e-6 && home[i] < corner[i] + size[i] + 1e-6);
+                assert!(
+                    (home[axis] - value).abs() < 1e-6 && within,
+                    "{pattern}: {key} is named copy {instance} of {role:?}, and its vertex {at:?} is not on that side of that copy"
+                );
+            }
         }
     }
     assert_eq!(counts, expected, "{pattern}");
@@ -417,7 +464,14 @@ fn a_boss_and_patterns_of_a_cut_build() {
         "slot-tool",
         [8, 1],
     );
-    assert_pattern_origins(&result, "slot-tool", "slots", &[4, 4]);
+    assert_pattern_origins(
+        &result,
+        "slot-tool",
+        "slots",
+        &[4, 4],
+        [[20.0, -53.0, 40.0], [6.0, 7.0, 30.0]],
+        &|copy, [x, y, z]| [x + 10.0 * copy as f64, y, z],
+    );
     // Two narrower slots 15 degrees apart round the corner's own axis, so
     // the second is cut by planes at an angle to every face it meets.
     let result = edited(
@@ -433,7 +487,20 @@ fn a_boss_and_patterns_of_a_cut_build() {
         "slot-tool",
         [8, 2],
     );
-    assert_pattern_origins(&result, "slot-tool", "slots", &[4, 4]);
+    assert_pattern_origins(
+        &result,
+        "slot-tool",
+        "slots",
+        &[4, 4],
+        [[18.0, -53.0, 55.0], [3.0, 7.0, 8.0]],
+        // Back by 15 degrees a copy about the axis through (15, 0, 35)
+        // along y.
+        &|copy, [x, y, z]| {
+            let (sin, cos) = (-(15.0f64 * copy as f64).to_radians()).sin_cos();
+            let (dx, dz) = (x - 15.0, z - 35.0);
+            [15.0 + dx * cos + dz * sin, y, 35.0 - dx * sin + dz * cos]
+        },
+    );
 }
 
 #[test]
@@ -648,7 +715,14 @@ fn closely_spaced_flush_cuts_keep_each_footprint() {
         "cut-tool",
         [15, 0],
     );
-    assert_pattern_origins(&result, "cut-tool", "cuts", &[5, 5, 5]);
+    assert_pattern_origins(
+        &result,
+        "cut-tool",
+        "cuts",
+        &[5, 5, 5],
+        [[-12.0, -70.0, 54.0], [2.0, 10.0, 6.0]],
+        &|copy, [x, y, z]| [x - 2.005 * copy as f64, y, z],
+    );
 }
 
 #[test]
@@ -1099,6 +1173,26 @@ fn a_parallel_cutter_can_contain_a_boss_chart_ruling() {
         assert!(cut.face_origins().keys().any(|key| key.starts_with("cut/")));
         assert!(cut.body().topology_faults().is_empty());
     }
+}
+
+/// The same thin cutter 0.00014 mm clear of the top: the top's plane never
+/// comes within the floor of the cutter's wall, so the pair shares nothing,
+/// and the cut that misses leaves the pocket as it is.
+#[test]
+fn a_shallow_cutter_clear_of_the_top_misses() {
+    let (outcome, work) = build(&rounded_pocket(vec![
+        json!({"id": "tool", "op": "cylinder", "radius": "0.00001", "height": "54",
+            "pose": {"rotation": ["1", "-1.0000008", "0", "0"],
+                "translation": ["-10", "-74", "60.0002"]}}),
+        boolean("cut", "subtract", "tool"),
+    ]));
+    assert!(!work.exhausted, "{work:?}");
+    let EvaluationOutcome::Numerical(missed) = outcome.unwrap() else {
+        panic!("a miss leaves a body with tolerant entities as one");
+    };
+    assert_eq!(missed.body().counts(), rounded().0.body().counts());
+    assert_eq!(missed.face_origins(), rounded().0.face_origins());
+    step("shallow-cutter-miss", missed.body());
 }
 
 #[test]

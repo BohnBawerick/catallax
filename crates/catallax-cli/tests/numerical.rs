@@ -12,13 +12,11 @@ fn edge_use_proofs_report_the_range_and_bound() {
     ] {
         let evidence = NumericalEvidence::new(
             Rational::parse("0.01").unwrap(),
-            vec![NumericalCheck::Samples {
+            vec![NumericalCheck::ProvedRange {
                 name: name.into(),
                 scope: "wall/rim:0".into(),
-                samples: vec![NumericalSample {
-                    parameters: vec![Rational::one(), Rational::zero()],
-                    distance_upper_mm: Rational::parse("0.0045").unwrap(),
-                }],
+                range: [Rational::one(), Rational::zero()],
+                upper_mm: Rational::parse("0.0045").unwrap(),
             }],
             vec![],
         )

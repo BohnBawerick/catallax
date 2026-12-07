@@ -11,8 +11,13 @@ pub struct NumericalSample {
     pub distance_upper_mm: Rational,
 }
 
+/// The name of a bound proved over the whole range of an edge's use on a face.
+pub const WHOLE_RANGE_USE: &str = "trim.edge-surface-use-whole-range-bound";
+/// The name of the same bound for a use whose face copy is derived.
+pub const WHOLE_RANGE_DERIVED_USE: &str = "trim.edge-surface-use-whole-range-derived-bound";
+
 /// A check performed by a numerical producer. Unperformed checks have no entry.
-#[derive(Clone, Debug, PartialEq, Eq, catallax_numbers::Transfer)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NumericalCheck {
     /// A discrete check, such as closed edge uses or a simple parameter polygon.
     Passed {
@@ -30,6 +35,106 @@ pub enum NumericalCheck {
         /// Actual evaluated locations and their distance enclosures.
         samples: Vec<NumericalSample>,
     },
+    /// A distance bound proved at every parameter of a range, not read at
+    /// listed locations. Its name is [`WHOLE_RANGE_USE`] or
+    /// [`WHOLE_RANGE_DERIVED_USE`].
+    ProvedRange {
+        /// Stable check name.
+        name: String,
+        /// Entity or incidence the range belongs to.
+        scope: String,
+        /// The two ends of the parameter range the bound holds over.
+        range: [Rational; 2],
+        /// Upper bound on the distance over the whole range, in millimetres.
+        upper_mm: Rational,
+    },
+}
+
+// A proved range is written as the record it was before it had a variant of
+// its own: a sampled record under a whole-range name, with one sample whose
+// two parameters are the ends of the range. The handover layout is the one
+// its readers know, and such a record read back is a proved range again.
+impl crate::transfer::Codec for NumericalCheck {
+    fn write(&self, writer: &mut crate::transfer::Writer) -> Result<(), Refusal> {
+        use crate::transfer::Codec;
+        match self {
+            Self::Passed { name, scope } => {
+                Codec::write(&0u32, writer)?;
+                Codec::write(name, writer)?;
+                Codec::write(scope, writer)?;
+            }
+            Self::Samples {
+                name,
+                scope,
+                samples,
+            } => {
+                Codec::write(&1u32, writer)?;
+                Codec::write(name, writer)?;
+                Codec::write(scope, writer)?;
+                Codec::write(samples, writer)?;
+            }
+            Self::ProvedRange {
+                name,
+                scope,
+                range,
+                upper_mm,
+            } => {
+                Codec::write(&1u32, writer)?;
+                Codec::write(name, writer)?;
+                Codec::write(scope, writer)?;
+                let samples = vec![NumericalSample {
+                    parameters: range.to_vec(),
+                    distance_upper_mm: upper_mm.clone(),
+                }];
+                Codec::write(&samples, writer)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn read(reader: &mut crate::transfer::Reader<'_>) -> Result<Self, Refusal> {
+        use crate::transfer::Codec;
+        Ok(match <u32 as Codec>::read(reader)? {
+            0 => Self::Passed {
+                name: <String as Codec>::read(reader)?,
+                scope: <String as Codec>::read(reader)?,
+            },
+            1 => {
+                let name = <String as Codec>::read(reader)?;
+                let scope = <String as Codec>::read(reader)?;
+                let mut samples = <Vec<NumericalSample> as Codec>::read(reader)?;
+                if matches!(name.as_str(), WHOLE_RANGE_USE | WHOLE_RANGE_DERIVED_USE)
+                    && samples.len() == 1
+                    && samples[0].parameters.len() == 2
+                {
+                    let sample = samples.pop().expect("one sample");
+                    let mut ends = sample.parameters.into_iter();
+                    let range = [
+                        ends.next().expect("two parameters"),
+                        ends.next().expect("two parameters"),
+                    ];
+                    Self::ProvedRange {
+                        name,
+                        scope,
+                        range,
+                        upper_mm: sample.distance_upper_mm,
+                    }
+                } else {
+                    Self::Samples {
+                        name,
+                        scope,
+                        samples,
+                    }
+                }
+            }
+            _ => return Err(crate::transfer::invalid("unknown record variant")),
+        })
+    }
+
+    fn register(registry: &mut crate::transfer::Registry) {
+        registry.add::<String>();
+        registry.add::<Vec<NumericalSample>>();
+    }
 }
 
 /// An actual repair, retained as history rather than a bound on a later body.
@@ -111,6 +216,25 @@ impl NumericalEvidence {
                     }
                     (name, scope)
                 }
+                NumericalCheck::ProvedRange {
+                    name,
+                    scope,
+                    upper_mm,
+                    ..
+                } => {
+                    if upper_mm.sign() == Sign::Negative {
+                        return Err(invalid());
+                    }
+                    if *upper_mm > tolerance_mm {
+                        return Err(Refusal::new(
+                            "numbers.numerical-tolerance-exceeded",
+                            format!(
+                                "{name} on {scope}: proved bound {upper_mm} mm exceeds {tolerance_mm} mm"
+                            ),
+                        ));
+                    }
+                    (name, scope)
+                }
             };
             if name.trim().is_empty() || scope.trim().is_empty() {
                 return Err(invalid());
@@ -153,5 +277,59 @@ impl NumericalEvidence {
     /// Historical distances are not composed into a bound on the current body.
     pub fn repairs(&self) -> &[NumericalRepair] {
         &self.repairs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Decider;
+    use crate::transfer::{decode, encode};
+
+    /// A proved range goes into a handover as the bytes of the sampled
+    /// record under its name, which is what readers of that layout expect,
+    /// and comes back as a proved range.
+    #[test]
+    fn a_proved_range_keeps_the_handover_layout() {
+        let (range, upper_mm) = (
+            [Rational::zero(), Rational::one()],
+            Rational::parse("0.0045").unwrap(),
+        );
+        for name in [WHOLE_RANGE_USE, WHOLE_RANGE_DERIVED_USE] {
+            let proved = NumericalCheck::ProvedRange {
+                name: name.into(),
+                scope: "wall/rim:0".into(),
+                range: range.clone(),
+                upper_mm: upper_mm.clone(),
+            };
+            let sampled = NumericalCheck::Samples {
+                name: name.into(),
+                scope: "wall/rim:0".into(),
+                samples: vec![NumericalSample {
+                    parameters: range.to_vec(),
+                    distance_upper_mm: upper_mm.clone(),
+                }],
+            };
+            let bytes = encode(&proved, &mut Decider::default()).unwrap();
+            assert_eq!(bytes, encode(&sampled, &mut Decider::default()).unwrap());
+            assert_eq!(
+                decode::<NumericalCheck>(&bytes, &mut Decider::default()).unwrap(),
+                proved
+            );
+        }
+        // A sampled record under any other name stays one.
+        let other = NumericalCheck::Samples {
+            name: "trim.edge-surface-distance".into(),
+            scope: "wall/rim:0".into(),
+            samples: vec![NumericalSample {
+                parameters: range.to_vec(),
+                distance_upper_mm: upper_mm,
+            }],
+        };
+        let bytes = encode(&other, &mut Decider::default()).unwrap();
+        assert_eq!(
+            decode::<NumericalCheck>(&bytes, &mut Decider::default()).unwrap(),
+            other
+        );
     }
 }

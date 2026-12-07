@@ -104,6 +104,29 @@ fn magnitude([lo, hi]: [Rational; 2], dec: &mut Decider) -> Result<Rational, Ref
     })
 }
 
+fn constant_ratio_magnitude(
+    n: &Dense,
+    w: &Dense,
+    dec: &mut Decider,
+) -> Result<Option<Rational>, Refusal> {
+    if n.deg == [0; 2] && n.c[0].is_zero() {
+        return Ok(Some(Rational::zero()));
+    }
+    if n.deg != w.deg {
+        return Ok(None);
+    }
+    // The constant term of W is the positive weight at the cell origin.
+    let ratio = dec.exact_div(&n.c[0], &w.c[0])?;
+    for (numerator, weight) in n.c.iter().zip(&w.c).skip(1) {
+        dec.charge_traversal(1)?;
+        let scaled = dec.exact_mul(weight, &ratio)?;
+        if !dec.exact_eq(numerator, &scaled)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(absolute(ratio, dec)?))
+}
+
 fn midpoint(p: &Dense, dec: &mut Decider) -> Result<Rational, Refusal> {
     dec.reserve_exact_steps(p.c.len() as u64)?;
     let half = Rational::from_ratio(1, 2).unwrap();
@@ -398,6 +421,15 @@ fn cell_bound(
             let mut varies =
                 std::array::from_fn(|k| w.deg[k] != 0 || a[i].deg[k] != 0 || a[j].deg[k] != 0);
             if dec.exact_cmp(&error, tolerance)?.is_gt() {
+                if w.deg != [0; 2]
+                    && let Some(x) = constant_ratio_magnitude(&a[i], w, dec)?
+                    && let Some(y) = constant_ratio_magnitude(&a[j], w, dec)?
+                {
+                    return Ok(CellProof {
+                        error: Some(dec.exact_add(&x, &y)?),
+                        varies: [false; 2],
+                    });
+                }
                 let weight = midpoint(w, dec)?;
                 let limit = dec.exact_mul(tolerance, &weight)?;
                 let x = absolute(midpoint(&a[i], dec)?, dec)?;

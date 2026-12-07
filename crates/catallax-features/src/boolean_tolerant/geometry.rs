@@ -424,6 +424,29 @@ pub(super) fn meetings(
         return Ok(vec![Meeting::Along { from, to }]);
     }
 
+    let radial_line = match (path, surface) {
+        (
+            Path::Line { origin, direction },
+            Implicit::Cylinder {
+                origin: axis_origin,
+                axis,
+                radius,
+            },
+        ) => Some((
+            cross(sub(*origin, *axis_origin), *axis),
+            cross(*direction, *axis),
+            *radius,
+        )),
+        _ => None,
+    };
+    let distance_speed = radial_line.map_or(speed, |(_, motion, _)| norm(motion));
+    let signed_at = |t| {
+        radial_line.map_or_else(
+            || signed(path.point(t)),
+            |(origin, motion, radius)| norm(add(origin, mul(motion, t))) - radius,
+        )
+    };
+
     let mut evaluations = 0u64;
     let mut charge = || -> Result<(), Refusal> {
         evaluations += 1;
@@ -437,8 +460,8 @@ pub(super) fn meetings(
     while let Some((from, to)) = pending.pop() {
         charge()?;
         let middle = 0.5 * (from + to);
-        let value = signed(path.point(middle));
-        let reach = 0.5 * (to - from) * speed;
+        let value = signed_at(middle);
+        let reach = 0.5 * (to - from) * distance_speed;
         let [low, high] = if let Some((centre, amplitude, phase)) = harmonic {
             let a = centre + amplitude * libm::cos(from - phase);
             let b = centre + amplitude * libm::cos(to - phase);
@@ -503,7 +526,7 @@ pub(super) fn meetings(
                 break;
             }
             charge()?;
-            if (signed(path.point(middle)) > 0.0) == before {
+            if (signed_at(middle) > 0.0) == before {
                 low = middle;
             } else {
                 high = middle;
@@ -516,7 +539,7 @@ pub(super) fn meetings(
         let (left, right) = ((at - h).max(lo), (at + h).min(hi));
         charge()?;
         charge()?;
-        let rate = (signed(path.point(right)) - signed(path.point(left))) / (right - left);
+        let rate = (signed_at(right) - signed_at(left)) / (right - left);
         if rate.abs() < flatness * norm(path.tangent(at, [lo, hi])) {
             found.push(Meeting::Along { from, to });
         } else {

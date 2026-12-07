@@ -492,15 +492,42 @@ fn what_the_construction_does_not_cut_refuses_by_name() {
 }
 
 #[test]
-fn successful_no_ops_publish_the_proved_bounds() {
-    for (name, kind, corner) in [
-        ("far-subtraction", "subtract", ["100", "0", "0"]),
-        ("contained-union", "union", ["-25", "-55", "15"]),
-    ] {
+fn empty_tools_do_not_edit_a_rounded_body() {
+    for kind in ["subtract", "union"] {
         let (outcome, _) = build(&rounded_pocket(vec![
-            block("tool", corner, ["2", "2", "2"]),
+            block("tool", ["-25", "-55", "15"], ["2", "2", "2"]),
+            json!({"id": "empty", "op": "boolean", "kind": "subtract", "target": "tool", "tool": "tool"}),
+            boolean("edit", kind, "empty"),
+        ]));
+        let Err(BuildError::Geometry { step, refusal }) = outcome else {
+            panic!("an empty {kind} tool must be refused, got {outcome:?}");
+        };
+        assert_eq!(step.as_str(), "edit");
+        assert_eq!(refusal.code, "features.tolerant-input");
+    }
+}
+
+#[test]
+fn successful_no_ops_publish_the_proved_bounds() {
+    for (name, kind, corner, size) in [
+        (
+            "far-subtraction",
+            "subtract",
+            ["100", "0", "0"],
+            ["2", "2", "2"],
+        ),
+        (
+            "contained-union",
+            "union",
+            ["-8", "-69", "57"],
+            ["1", "59", "2"],
+        ),
+    ] {
+        let (outcome, work) = build(&rounded_pocket(vec![
+            block("tool", corner, size),
             boolean(name, kind, "tool"),
         ]));
+        assert!(!work.exhausted, "{name}: {work:?}");
         let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
             panic!("a body with tolerant entities stays one");
         };

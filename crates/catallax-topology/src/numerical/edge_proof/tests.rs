@@ -170,6 +170,48 @@ fn an_unchanged_edge_carries_its_proved_bow() {
     }
 }
 
+fn check_main_format_handover(source: &NumericalBody, dec: &mut Decider) {
+    use catallax_numbers::transfer::{Codec, Reader, Registry, Writer, decode, encode, invalid};
+
+    struct MainFormat(NumericalBody);
+
+    impl Codec for MainFormat {
+        fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
+            self.0.write(writer)
+        }
+
+        fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+            if reader.take(8)? != b"CXNUMB04" {
+                return Err(invalid("expected the main numerical body layout"));
+            }
+            Ok(Self(NumericalBody {
+                source: Codec::read(reader)?,
+                source_native_trims: Codec::read(reader)?,
+                source_sampled_carriers: Codec::read(reader)?,
+                sampled_carriers: Codec::read(reader)?,
+                native_trims: Codec::read(reader)?,
+                history: Codec::read(reader)?,
+                definition: Codec::read(reader)?,
+                options: Codec::read(reader)?,
+                model: Codec::read(reader)?,
+                body: Codec::read(reader)?,
+                evidence: Codec::read(reader)?,
+                tolerances: Codec::read(reader)?,
+                import_gaps: Vec::new(),
+            }))
+        }
+
+        fn register(registry: &mut Registry) {
+            NumericalBody::register(registry);
+        }
+    }
+
+    let bytes = encode(&MainFormat(source.clone()), dec).unwrap();
+    let MainFormat(decoded) = decode(&bytes, dec).unwrap();
+    assert_eq!(decoded.counts(), source.counts());
+    assert_eq!(decoded.tolerances().entities, source.tolerances().entities);
+}
+
 #[test]
 fn certified_boolean_admits_a_gap_just_under_the_cap() {
     use super::super::{
@@ -200,11 +242,8 @@ fn certified_boolean_admits_a_gap_just_under_the_cap() {
     let next = source
         .rebuild_with_certified_edges(definition, vec![copy], &proved, &mut dec)
         .unwrap();
-    let ordinary_bytes = catallax_numbers::transfer::encode(&source, &mut dec).unwrap();
+    check_main_format_handover(&source, &mut dec);
     let certified_bytes = catallax_numbers::transfer::encode(&next, &mut dec).unwrap();
-    for bytes in [&ordinary_bytes, &certified_bytes] {
-        assert!(bytes.windows(8).any(|field| field == b"CXNUMB04"));
-    }
     let next: NumericalBody =
         catallax_numbers::transfer::decode(&certified_bytes, &mut dec).unwrap();
     let stored = next.stored_tolerance(EntityKind::Edge, &key).unwrap().mm();

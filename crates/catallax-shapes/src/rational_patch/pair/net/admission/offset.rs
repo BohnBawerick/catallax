@@ -418,7 +418,8 @@ impl BSplineSurface {
     /// where `n` follows the source's increasing parameter directions. Its
     /// rectangle must lie in the given source span; homogeneous coefficients
     /// must be rational. `None` means the hulls did not prove the requested side.
-    /// The tolerance guides subdivision when a finite bound needs tightening.
+    /// The tolerance guides subdivision. A returned bound can exceed it.
+    /// Zero distance returns `shapes.normal-offset-distance`.
     pub fn normal_offset_span_error(
         &self,
         source_span: [usize; 2],
@@ -440,7 +441,8 @@ impl BSplineSurface {
 }
 
 impl OffsetFit {
-    /// Bounds position error over a fitted span inside the specified source span.
+    /// Uses the same span, tolerance and refusal contract as
+    /// [`BSplineSurface::normal_offset_span_error`] with a prepared fit.
     pub fn normal_offset_span_error(
         &self,
         source: &BSplineSurface,

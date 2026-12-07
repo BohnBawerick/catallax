@@ -199,11 +199,9 @@ pub fn mass_properties(
     dec: &mut Decider,
 ) -> Answered<MassProperties> {
     require_solid(model, body)?;
-    if junction::of(model, body)?.is_some() {
-        return Err(Refusal::new(
-            "measure.unsupported-surface",
-            "second moments of a rolling-envelope blend are not covered",
-        ));
+    let junction = junction::of(model, body)?;
+    if let Some(junction) = &junction {
+        junction.refuse_second_moments()?;
     }
     let mut traces = engine::TraceCache::grouped();
     let base = base_properties(model, body, accuracy, &mut traces, dec)?;
@@ -213,6 +211,7 @@ pub fn mass_properties(
         accuracy,
         &base.value.volume,
         base.value.centroid.as_ref(),
+        junction.as_ref(),
         &mut traces,
         dec,
     )?;
@@ -384,6 +383,9 @@ pub fn centroid(
 
 /// Proven unit-density inertia about the centroid. Measurement does not mutate
 /// the body. Unsupported bodies retain the ordinary measurement refusal.
+///
+/// A fitted blend's inertia encloses both its exact definition's and its
+/// fitted carriers', from the same volume and centre `mass_properties` gives.
 pub fn inertia(
     model: &Model,
     body: BodyId,
@@ -391,11 +393,27 @@ pub fn inertia(
     dec: &mut Decider,
 ) -> Answered<Option<InertiaTensor>> {
     require_solid(model, body)?;
-    if junction::of(model, body)?.is_some() {
-        return Err(Refusal::new(
-            "measure.unsupported-surface",
-            "second moments of a rolling-envelope blend are not covered",
-        ));
+    if let Some(junction) = junction::of(model, body)? {
+        junction.refuse_second_moments()?;
+        accuracy.validate();
+        let mut traces = engine::TraceCache::grouped();
+        let base = junction.properties(
+            model,
+            accuracy,
+            junction::Scope::Represented,
+            &mut traces,
+            dec,
+        )?;
+        return inertia_from_centroid(
+            model,
+            body,
+            accuracy,
+            &base.value.volume,
+            base.value.centroid.as_ref(),
+            Some(&junction),
+            &mut traces,
+            dec,
+        );
     }
     let volume = volume(model, body, accuracy, dec)?;
     let center = centroid(model, body, accuracy, dec)?;
@@ -405,6 +423,7 @@ pub fn inertia(
         accuracy,
         &volume.value,
         center.value.as_ref(),
+        None,
         &mut engine::TraceCache::new(),
         dec,
     )
@@ -417,6 +436,7 @@ fn inertia_from_centroid(
     accuracy: &Accuracy,
     volume: &Enclosure,
     center: Option<&[Enclosure; 3]>,
+    junction: Option<&junction::Junction<'_>>,
     traces: &mut engine::TraceCache,
     dec: &mut Decider,
 ) -> Answered<Option<InertiaTensor>> {
@@ -424,6 +444,18 @@ fn inertia_from_centroid(
     let Some(center) = center else {
         return Ok(Answer::exact(None));
     };
+    let raw_accuracy = Accuracy {
+        relative: &accuracy.relative / &Rational::from_i64(4),
+        absolute: &accuracy.absolute / &Rational::from_i64(4),
+    };
+    // A fitted blend's centre is as wide as its carriers' moment slack makes
+    // it, which no tighter request narrows, and the engine cannot chart its
+    // fitted faces, so it keeps the centre it has.
+    if let Some(junction) = junction {
+        return centroidal(accuracy, volume, center, |anchor| {
+            junction.second_moments(model, &raw_accuracy, volume, anchor, traces, dec)
+        });
+    }
     // A centroid accurate enough for position need not be accurate enough for
     // inertia: its error is squared and multiplied by volume. Tighten only when
     // that parallel-axis uncertainty could exceed the tensor's absolute floor.
@@ -458,6 +490,36 @@ fn inertia_from_centroid(
         None
     };
     let center = refined_center.as_ref().unwrap_or(center);
+    centroidal(accuracy, volume, center, |anchor| {
+        let mut moments: InertiaTensor =
+            std::array::from_fn(|_| std::array::from_fn(|_| Enclosure::exact(Rational::zero())));
+        for i in 0..3 {
+            for j in i..3 {
+                let mut answer = engine::measure(
+                    model,
+                    &faces,
+                    anchor,
+                    &raw_accuracy,
+                    surface::Property::SecondMoment(i, j),
+                    traces,
+                    dec,
+                )?;
+                moments[i][j] = answer.value.remove(0);
+                moments[j][i] = moments[i][j].clone();
+            }
+        }
+        Ok(moments)
+    })
+}
+
+// The centroidal tensor from raw second moments about the centre enclosure's
+// midpoint, which `raw` measures, by an interval parallel-axis shift.
+fn centroidal(
+    accuracy: &Accuracy,
+    volume: &Enclosure,
+    center: &[Enclosure; 3],
+    raw: impl FnOnce(&catallax_shapes::RPoint3) -> Result<InertiaTensor, Refusal>,
+) -> Answered<Option<InertiaTensor>> {
     let midpoint = center
         .each_ref()
         .map(|c| (&c.lo + &c.hi) / Rational::from_i64(2));
@@ -470,28 +532,13 @@ fn inertia_from_centroid(
         lo: &center[i].lo - &midpoint[i],
         hi: &center[i].hi - &midpoint[i],
     });
-    let raw_accuracy = Accuracy {
-        relative: &accuracy.relative / &Rational::from_i64(4),
-        absolute: &accuracy.absolute / &Rational::from_i64(4),
-    };
-    let mut moments: InertiaTensor =
-        std::array::from_fn(|_| std::array::from_fn(|_| Enclosure::exact(Rational::zero())));
-    for i in 0..3 {
-        for j in i..3 {
-            let answer = engine::measure(
-                model,
-                &faces,
-                &anchor,
-                &raw_accuracy,
-                surface::Property::SecondMoment(i, j),
-                traces,
-                dec,
-            )?;
+    let raw = raw(&anchor)?;
+    let moments: InertiaTensor = std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
             let correction = product(volume, &product(&offset[i], &offset[j]));
-            moments[i][j] = difference(&answer.value[0], &correction);
-            moments[j][i] = moments[i][j].clone();
-        }
-    }
+            difference(&raw[i][j], &correction)
+        })
+    });
     let tensor: InertiaTensor = std::array::from_fn(|i| {
         std::array::from_fn(|j| {
             if i == j {

@@ -437,7 +437,19 @@ definition. These results enclose the definition and the fitted carrier.
 integral is enclosed panel by panel, and the volume between an envelope and its
 carrier is bounded by the tube argument in `junction.rs`. Area stays the
 definition's, because a position bound says nothing about a carrier's area.
-`mass_properties` refuses, since no second moment is covered. So do `face_area`,
+
+`mass_properties` and `inertia` read the second moments the same way: the
+base's from the engine, about the centre enclosure's midpoint, plus the ring's.
+The untouched section has closed per-radian second moments, turned through the
+untouched angle; each mouth sector adds the squared height, height times the
+distance along `toward`, and the squared distances along `toward` and
+`across`, by the same axial divergence fields over the envelope alone. A
+through-ring saddle adds six more column integrals over its shadow, whose floor
+terms go round the two closed curves with polynomial potentials in `u2`. Each
+carrier's tube adds its volume times the largest product of two coordinates'
+distances from the centre that its band reaches, so the tensor encloses the
+definition's and the carriers'. A saddle loop or a sphere band has no second
+moments yet and refuses before any work. So do `face_area`,
 `face_centroid`, `edge_length` and `edge_midpoint` for a rail and the faces it
 trims, immediately and at no work, because a fitted rail has no certified arc
 integral. Every other face and edge of such a body measures as before.

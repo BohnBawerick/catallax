@@ -112,11 +112,11 @@ fn the_disjoint_cut_preserves_torus_trims_at_coarse_and_fine_viewport_levels() {
     }
 }
 
-/// The centre of gravity of a fitted blend is stated with the same bound
-/// whichever entry point asks for it: it encloses both the exact definition
-/// and the fitted carriers.
+/// The centre of gravity and the inertia of a fitted blend are stated with the
+/// same bound whichever entry point asks for them: each encloses both the exact
+/// definition's and the fitted carriers'.
 #[test]
-fn the_centroid_of_a_fitted_blend_is_answered_with_its_stated_bound() {
+fn the_centroid_and_inertia_of_a_fitted_blend_are_answered_with_their_stated_bound() {
     let (built, exhausted) = build(include_str!("fixtures/p5-later-cuts/k12-far-disjoint.json"));
     assert!(!exhausted);
     let built = built.unwrap();
@@ -142,21 +142,37 @@ fn the_centroid_of_a_fitted_blend_is_answered_with_its_stated_bound() {
     .value
     .unwrap();
     assert_eq!(Some(centroid), all.centroid);
-    // Second moments are not covered for a fitted blend; they refuse as
-    // `mass_properties` does, before any work.
     let inertia = catallax_measure::inertia(
         &built.model,
         built.result,
         &accuracy,
         &mut Decider::default(),
     )
-    .unwrap_err();
-    assert_eq!(inertia.code, "measure.unsupported-surface");
-    assert!(
-        inertia.detail.contains("second moments"),
-        "{}",
-        inertia.detail
-    );
+    .unwrap()
+    .value
+    .unwrap();
+    let mass = catallax_measure::mass_properties(
+        &built.model,
+        built.result,
+        &accuracy,
+        &mut Decider::default(),
+    )
+    .unwrap()
+    .value;
+    assert_eq!(mass.volume, all.volume);
+    assert_eq!(mass.centroid, all.centroid);
+    assert_eq!(mass.inertia.as_ref(), Some(&inertia));
+    // Four mouths a quarter turn apart about y, mirrored in x and in z: the
+    // two moments across the axis are equal and every product is zero.
+    let [x, z] = [&inertia[0][0], &inertia[2][2]];
+    assert!(x.lo <= z.hi && z.lo <= x.hi, "{x:?} {z:?}");
+    for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+        assert!(inertia[i][j].contains(&Rational::zero()), "{i}{j}");
+    }
+    // The carriers' tubes dominate the width, far below the moments.
+    for i in 0..3 {
+        assert!(inertia[i][i].width() * Rational::from_i64(10_000) < inertia[i][i].lo);
+    }
 }
 
 /// A later boolean carries the measured fit bound of the fitted faces its

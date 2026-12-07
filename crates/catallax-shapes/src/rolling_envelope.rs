@@ -29,7 +29,7 @@ mod moments;
 
 pub use crate::rational_sheet::EnvelopeGrid;
 pub use boundary::{BoundaryRow, ParameterTable};
-pub use moments::{ContactMoments, JunctionSection};
+pub use moments::{ContactMoments, JunctionSection, SectionSecondMoments, SectorSecondMoments};
 
 fn refusal(detail: impl Into<String>) -> Refusal {
     Refusal::new("shapes.rolling-envelope", detail)

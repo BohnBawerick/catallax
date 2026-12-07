@@ -764,7 +764,8 @@ fn a_rail_clear_of_every_mouth_keeps_one_analytic_torus() {
 #[test]
 fn volume_encloses_the_definition_and_the_fitted_carrier() {
     let half = Rational::from_ratio(1, 2).unwrap();
-    for (recipe, reference, margin) in [
+    let mut tensors = Vec::new();
+    for (index, (recipe, reference, margin)) in [
         (canonical(), 12558.681699123754, 0.02),
         (with_radius("5/2"), 12591.90560450861, 0.03),
         (translated([7, 11, -13]), 12558.681699123754, 0.02),
@@ -772,7 +773,10 @@ fn volume_encloses_the_definition_and_the_fitted_carrier() {
         (RZ.recipe(NO_MOVE, "2"), 12558.681699123754, 0.02),
         (RZ.recipe(T, "5/2"), 12591.90560450861, 0.03),
         (RQ.recipe(NO_MOVE, "2"), 12558.681699123754, 0.02),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut dec = decider();
         let built = evaluate(&parsed(&recipe), &mut dec).unwrap();
         let accuracy = Accuracy {
@@ -796,8 +800,15 @@ fn volume_encloses_the_definition_and_the_fitted_carrier() {
         assert!(represented.volume.lo <= definition.volume.lo);
         assert!(definition.volume.hi <= represented.volume.hi);
         assert!(represented.volume.width() <= Rational::parse(&margin.to_string()).unwrap());
-        let refusal = mass_properties(&built.model, built.result, &accuracy, &mut dec).unwrap_err();
-        assert_eq!(refusal.code, "measure.unsupported-surface");
+        // The canonical housing, its translated copy and its half-size copy
+        // also give their inertia, from the same volume.
+        if [0, 2, 3].contains(&index) {
+            let mass = mass_properties(&built.model, built.result, &accuracy, &mut dec)
+                .unwrap()
+                .value;
+            assert_eq!(mass.volume, represented.volume);
+            tensors.push(mass.inertia.unwrap());
+        }
         // Exactly the five faces a rail trims refuse, before any work.
         let refused = built
             .model
@@ -806,6 +817,23 @@ fn volume_encloses_the_definition_and_the_fitted_carrier() {
             .filter(|face| face_area(&built.model, *face, &accuracy, &mut dec).is_err())
             .count();
         assert_eq!(refused, 5);
+    }
+    // Inertia about the centre does not move with the part, and a half-size
+    // copy has a thirty-second of it.
+    let [canonical, moved, small] = &tensors[..] else {
+        panic!("three tensors");
+    };
+    let thirty_two = Rational::from_i64(32);
+    for i in 0..3 {
+        for j in 0..3 {
+            let [a, c] = [&canonical[i][j], &moved[i][j]];
+            assert!(a.lo <= c.hi && c.lo <= a.hi, "{i}{j}: {a:?} {c:?}");
+            let c = &small[i][j];
+            assert!(
+                a.lo <= &c.hi * &thirty_two && &c.lo * &thirty_two <= a.hi,
+                "{i}{j}: {a:?} {c:?}"
+            );
+        }
     }
 }
 

@@ -234,11 +234,17 @@ impl Setting {
     }
     // The pocket's volume, then its first moments about the world origin.
     fn pocket(&self, side: f64) -> [f64; 4] {
+        self.moments(side).0
+    }
+    // The pocket's volume and first moments, then its raw second moments, all
+    // about the world origin.
+    fn moments(&self, side: f64) -> ([f64; 4], [[f64; 3]; 3]) {
         const ANGLES: usize = 720;
         const RADII: usize = 480;
         let width = 2.0 * self.ball / RADII as f64;
         let turn = 2.0 * PI / ANGLES as f64;
         let (mut sum, mut along, mut round, mut up) = (0.0, 0.0, 0.0, 0.0);
+        let mut second = [[0.0; 3]; 3];
         for a in 0..ANGLES {
             let angle = (a as f64 + 0.5) * turn;
             let mut last = f64::INFINITY;
@@ -249,18 +255,40 @@ impl Setting {
                     break;
                 }
                 last = height;
-                let size = height * radial * width * turn;
+                let base = radial * width * turn;
+                let size = height * base;
+                let (u1, u2) = (radial * angle.cos(), radial * angle.sin());
+                let floor = self.floor(radial, angle);
                 sum += size;
-                along += size * radial * angle.cos();
-                round += size * radial * angle.sin();
+                along += size * u1;
+                round += size * u2;
                 // A column runs from the floor up by `side * height`.
-                up += size * (self.floor(radial, angle) + side * height / 2.0);
+                up += size * (floor + side * height / 2.0);
+                // Along the column a point is `a + up h`, so the integral of
+                // its coordinates' product over `h` is a cubic's.
+                let (low, high) = if side > 0.0 {
+                    (floor, floor + height)
+                } else {
+                    (floor - height, floor)
+                };
+                let point: [f64; 3] = std::array::from_fn(|i| {
+                    self.foot[i] + self.across[i] * u1 + self.round[i] * u2
+                });
+                let [one, two, three] = [1, 2, 3].map(|n| (high.powi(n) - low.powi(n)) / n as f64);
+                for i in 0..3 {
+                    for j in 0..3 {
+                        second[i][j] += base
+                            * (point[i] * point[j] * one
+                                + (point[i] * self.up[j] + point[j] * self.up[i]) * two
+                                + self.up[i] * self.up[j] * three);
+                    }
+                }
             }
         }
         let moment: [f64; 3] = std::array::from_fn(|i| {
             self.foot[i] * sum + self.across[i] * along + self.round[i] * round + self.up[i] * up
         });
-        [sum, moment[0], moment[1], moment[2]]
+        ([sum, moment[0], moment[1], moment[2]], second)
     }
     // The area the band adds less the two strips it covers, read off its grid: the
     // facets of the band, and each rail against the ring on its cylinder's flat
@@ -407,7 +435,7 @@ fn leaning(ball: f64) -> Setting {
 // be out by more than 0.04 mm3 from the mesh alone, and it is far closer.
 // The solid's volume and centroid against its base and the pocket's sections.
 fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
-    let [want, moment @ ..] = setting.pocket(side);
+    let ([want, moment @ ..], second) = setting.moments(side);
     let accuracy = Accuracy {
         relative: q("1/1000000"),
         absolute: q("1/1000"),
@@ -446,6 +474,48 @@ fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
         );
     }
     eprintln!("change {change:.5}, sections {:.5}", side * want);
+    // Inertia: the raw second moments about the world origin, read back from
+    // the centroidal tensor, the centre and the volume, change by the pocket's.
+    let tight = Accuracy {
+        relative: q("1/1000000000"),
+        absolute: q("1/1000"),
+    };
+    let raw = |body| -> [[f64; 3]; 3] {
+        let mass = mass_properties(&built.model, body, &tight, &mut decider())
+            .unwrap()
+            .value;
+        let volume = mid(&mass.volume);
+        let centre = mass.centroid.unwrap().each_ref().map(mid);
+        let tensor = mass.inertia.unwrap();
+        let tensor: [[f64; 3]; 3] =
+            std::array::from_fn(|i| std::array::from_fn(|j| mid(&tensor[i][j])));
+        let half = (tensor[0][0] + tensor[1][1] + tensor[2][2]) / 2.0;
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let central = if i == j {
+                    half - tensor[i][i]
+                } else {
+                    -tensor[i][j]
+                };
+                central + volume * centre[i] * centre[j]
+            })
+        })
+    };
+    let start = std::time::Instant::now();
+    let [a, b] = [raw(built.result), raw(base)];
+    eprintln!("inertia: {:?}", start.elapsed());
+    let scale = second[0][0] + second[1][1] + second[2][2];
+    for i in 0..3 {
+        for j in 0..3 {
+            let found = a[i][j] - b[i][j];
+            let target = side * second[i][j];
+            eprintln!("second {i}{j}: {found:.5}, sections {target:.5}");
+            assert!(
+                (found - target).abs() < 2e-3 * scale,
+                "{i}{j}: {found} {target}"
+            );
+        }
+    }
     let [band] = bands(built)[..] else {
         panic!("one band");
     };
@@ -937,8 +1007,6 @@ fn face_measures_stay_refused_and_the_field_builds_the_ring() {
         relative: q("1/1000"),
         absolute: q("1"),
     };
-    let mass = mass_properties(&built.model, built.result, &accuracy, &mut decider());
-    assert_eq!(mass.unwrap_err().code, "measure.unsupported-surface");
     let [band] = bands(&built)[..] else {
         panic!("one band");
     };

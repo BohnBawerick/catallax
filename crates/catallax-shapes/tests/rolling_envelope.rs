@@ -119,6 +119,152 @@ fn sector_moments_enclose_the_independent_quadrature() {
     }
 }
 
+// The sector's added material as columns over the mouth plane, in double
+// precision. A ball of radius `ball` touching the cylinder of radius `body`
+// sits on the plane, or on the mouth circle of radius `mouth` at `offset`
+// along `toward` where its foot would fall into the mouth. Each column rises
+// from the plane to the lowest ball above it, and stands only off the mouth.
+struct Columns {
+    body: f64,
+    ball: f64,
+    mouth: f64,
+    offset: f64,
+}
+
+impl Columns {
+    // A ball centre at angle `t` round the axis: along `toward`, along
+    // `across`, and its height.
+    fn centre(&self, t: f64) -> [f64; 3] {
+        let big = self.body + self.ball;
+        let (x, z) = (big * t.cos(), big * t.sin());
+        let gap = self.mouth - (x - self.offset).hypot(z);
+        let height = if gap > 0.0 {
+            (self.ball * self.ball - gap * gap).sqrt()
+        } else {
+            self.ball
+        };
+        [x, z, height]
+    }
+    fn height(&self, x: f64, z: f64) -> f64 {
+        if (x - self.offset).hypot(z) < self.mouth {
+            return 0.0;
+        }
+        let below = |t: f64| {
+            let [cx, cz, h] = self.centre(t);
+            let left = self.ball * self.ball - (x - cx).powi(2) - (z - cz).powi(2);
+            (left > 0.0).then(|| h - left.sqrt())
+        };
+        let angle = z.atan2(x);
+        let reach = 1.5 * (self.ball / (self.body + self.ball)).asin();
+        const SAMPLES: usize = 64;
+        let mut best: Option<(f64, f64)> = None;
+        for i in 0..=SAMPLES {
+            let t = angle - reach + 2.0 * reach * i as f64 / SAMPLES as f64;
+            if let Some(h) = below(t)
+                && best.is_none_or(|(_, low)| h < low)
+            {
+                best = Some((t, h));
+            }
+        }
+        let Some((mut t, mut low)) = best else {
+            return 0.0;
+        };
+        let mut step = 2.0 * reach / SAMPLES as f64;
+        for _ in 0..30 {
+            step /= 2.0;
+            for candidate in [t - step, t + step] {
+                if let Some(h) = below(candidate)
+                    && h < low
+                {
+                    (t, low) = (candidate, h);
+                }
+            }
+        }
+        low.max(0.0)
+    }
+    // Over the sector of half-angle `half`: the volume, then the integrals of
+    // h^2, h x, x^2 and z^2, by midpoint columns doubled across `toward`.
+    fn sector(&self, half: f64) -> [f64; 5] {
+        const ANGLES: usize = 600;
+        const RADII: usize = 600;
+        let (turn, width) = (half / ANGLES as f64, self.ball / RADII as f64);
+        let mut sums = [0.0; 5];
+        for a in 0..ANGLES {
+            let angle = (a as f64 + 0.5) * turn;
+            for r in 0..RADII {
+                let radial = self.body + (r as f64 + 0.5) * width;
+                let (x, z) = (radial * angle.cos(), radial * angle.sin());
+                let h = self.height(x, z);
+                let size = 2.0 * radial * width * turn;
+                for (sum, value) in
+                    sums.iter_mut()
+                        .zip([h, h * h * h / 3.0, h * h * x / 2.0, h * x * x, h * z * z])
+                {
+                    *sum += size * value;
+                }
+            }
+        }
+        sums
+    }
+}
+
+#[test]
+fn sector_second_moments_match_columns_over_the_mouth_plane() {
+    let columns = Columns {
+        body: 12.0,
+        ball: 2.0,
+        mouth: 4.0,
+        offset: 17.0,
+    };
+    let dec = Decider::default();
+    let definition = definition("2", "12", &mut Decider::default()).unwrap();
+    let width = Rational::from_ratio(1, 10_000_000).unwrap();
+    let moments = definition.contact_moments(&width, &dec).unwrap();
+    let width = Rational::from_ratio(1, 10_000).unwrap();
+    let second = definition.contact_second_moments(&width, &dec).unwrap();
+    let half = moments.half_angle.mid().to_f64_nearest();
+    let [volume, found @ ..] = columns.sector(half);
+    // The columns first reproduce the independent quadrature's volume.
+    assert!((volume - 2.7663756712568).abs() < 2e-3, "{volume}");
+    for (ball, expected) in [&second.axial, &second.mixed, &second.toward, &second.across]
+        .into_iter()
+        .zip(found)
+    {
+        assert!(ball.rad() * Rational::from_i64(2) <= width);
+        let value = ball.mid().to_f64_nearest();
+        assert!(
+            (value - expected).abs() < 1e-3 * expected.abs().max(1.0),
+            "{value} against {expected}"
+        );
+    }
+    // The untouched section's closed forms against the same columns, which
+    // there stand under the torus: per radian, the integrals of rho^3, h rho^2
+    // and h^2 rho.
+    let section = definition.section_second(&dec).unwrap();
+    const STEPS: usize = 200_000;
+    let step = columns.ball / STEPS as f64;
+    let mut sums = [0.0; 3];
+    for i in 0..STEPS {
+        let u = (i as f64 + 0.5) * step;
+        let rho = columns.body + columns.ball - u;
+        let h = columns.ball - (columns.ball * columns.ball - u * u).sqrt();
+        sums[0] += rho.powi(3) * h * step;
+        sums[1] += rho * rho * h * h / 2.0 * step;
+        sums[2] += rho * h.powi(3) / 3.0 * step;
+    }
+    for (ball, expected) in [&section.radial, &section.mixed, &section.axial]
+        .into_iter()
+        .zip(sums)
+    {
+        let value = ball.mid().to_f64_nearest();
+        assert!(
+            (value - expected).abs() < 1e-6 * expected,
+            "{value} against {expected}"
+        );
+        assert!(ball.rad() < Rational::from_ratio(1, 1_000_000_000_000).unwrap());
+    }
+}
+
 #[test]
 fn an_irrational_contact_law_keeps_exact_boundaries() {
     // t^2 is irrational here, so no row collapses to a rational leaf; the same

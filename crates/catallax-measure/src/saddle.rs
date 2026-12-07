@@ -34,6 +34,10 @@
 //! A loop does not wind round the narrow cylinder, so these columns graze the
 //! wide one there. Its change takes the divergence theorem instead, in `loops`.
 //!
+//! A through ring's second moments take the same columns: `G`, a primitive in `h`
+//! of each product of two coordinates, at the band less at the floor, whose
+//! potentials in `u2` stay polynomial because `floor` is linear in `u2`.
+//!
 //! These enclose the exact definition. `Scope::Represented` in `junction` adds the
 //! tube bound its module note derives, so its volume also holds for the carrier.
 
@@ -56,12 +60,15 @@ const BITS: u32 = 96;
 const PANELS: u64 = 16;
 const MAX_DEPTH: u32 = 6;
 
-/// What one band changes, before its sign: the pocket's volume and first moments
-/// about the world origin, and the change of area.
+/// What one band changes, before its sign: the pocket's volume, its first and
+/// second moments about the world origin, and the change of area.
 #[derive(Clone)]
 pub(crate) struct Change {
     pub(crate) pocket: Ball,
     pub(crate) moment: Option<[Ball; 3]>,
+    /// Raw second moments, asked for only where a through ring is measured
+    /// for inertia.
+    pub(crate) second: Option<[[Ball; 3]; 3]>,
     local_moment: Option<[Ball; 3]>,
     pub(crate) area: Ball,
     /// The band's area, its integrated curvature bound, and its rails' length.
@@ -85,10 +92,50 @@ fn stop(stop: Stop) -> Refusal {
     }
 }
 
+/// The six entries of a symmetric matrix, in the order second moments are
+/// listed.
+pub(crate) const PAIRS: [(usize, usize); 6] = [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)];
+
+/// Raw second moments about the world origin of a region with `volume`, and
+/// first moments `first` and second moments `second` (in [`PAIRS`] order)
+/// about `origin` along the orthonormal `axes`. With `x = o + sum e_a u_a`,
+/// the integral of `x_i x_j` is `o_i o_j V + o_i w_j + o_j w_i + sum e_ai e_bj L_ab`
+/// for `w = sum e_a m_a`.
+pub(crate) fn world_second(
+    origin: &[Ball; 3],
+    axes: [&[Ball; 3]; 3],
+    volume: &Ball,
+    first: &[Ball; 3],
+    second: &[Ball; 6],
+) -> [[Ball; 3]; 3] {
+    let local = |a: usize, c: usize| {
+        let pair = (a.min(c), a.max(c));
+        &second[PAIRS.iter().position(|p| *p == pair).expect("a pair")]
+    };
+    let shift: [Ball; 3] = std::array::from_fn(|i| {
+        &(&(&axes[0][i] * &first[0]) + &(&axes[1][i] * &first[1])) + &(&axes[2][i] * &first[2])
+    });
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            let mut sum = &(&(&(&origin[i] * &origin[j]) * volume) + &(&origin[i] * &shift[j]))
+                + &(&origin[j] * &shift[i]);
+            for a in 0..3 {
+                for c in 0..3 {
+                    sum = &sum + &(&(&axes[a][i] * &axes[c][j]) * local(a, c));
+                }
+            }
+            sum
+        })
+    })
+}
+
 // Outputs in order: signed volume, band area, the wide strip's two closed
 // integrals, the narrow strip, the turning bound and the rail length bound, then,
-// when asked for, the signed moments along `u1`, `u2` and `h`.
-fn forms(law: &SaddleLaw, moments: bool) -> Program {
+// when asked for, the signed moments along `u1`, `u2` and `h`, and after them
+// the signed second moments in [`PAIRS`] order. A second moment of `g` takes
+// `G`, a primitive of `g` in `h` from zero, at the band, less its potential in
+// `u2` at the floor round the two closed curves.
+fn forms(law: &SaddleLaw, moments: bool, seconds: bool) -> Program {
     let k = Builder::default();
     let [wide, narrow, ball, gap, c0, s0] = [
         &law.wide,
@@ -158,6 +205,23 @@ fn forms(law: &SaddleLaw, moments: bool) -> Program {
             tilt * primitives.integral(&position[2].times(&position[2]).times(&shadow)) / two,
         ]
     });
+    let second_band = seconds.then(|| {
+        let [u1, u2, h] = &position;
+        let products = [
+            u1.times(u1).times(h),
+            u1.times(u2).times(h),
+            u1.times(h).times(h),
+            u2.times(u2).times(h),
+            u2.times(h).times(h),
+            h.times(h).times(h),
+        ];
+        let scale = [k.k(1), k.k(1), two, k.k(1), two, three];
+        let mut columns = Vec::with_capacity(6);
+        for (product, scale) in products.iter().zip(scale) {
+            columns.push(tilt * primitives.integral(&product.times(&shadow)) / scale);
+        }
+        columns
+    });
     let band_area = primitives.integral(&density);
 
     // The wide rail and the input ring, in the shadow. Green's theorem takes each
@@ -186,6 +250,28 @@ fn forms(law: &SaddleLaw, moments: bool) -> Program {
     let on_rail = potentials(rail_u1, rail_u2, rail_w);
     let on_ring = potentials(ring_u1, ring_u2, ring_w);
     let closed = |i: usize| sn * (on_rail[i] * rail_du - on_ring[i] * ring_du);
+    // The floor terms of the second moments: with `floor = (w - C u2) / S`,
+    // primitives in `u2` of `u1^2 floor`, `u1 u2 floor`, `u1 floor^2 / 2`,
+    // `u2^2 floor`, `u2 floor^2 / 2` and `floor^3 / 3`.
+    let second_potentials = |u1, u2, w| {
+        let plain = (w * u2 - c0 * u2 * u2 / two) / s0;
+        let round = (w * u2 * u2 / two - c0 * u2 * u2 * u2 / three) / s0;
+        let up = (w * w * u2 - w * c0 * u2 * u2 + c0 * c0 * u2 * u2 * u2 / three) / (two * s0 * s0);
+        let four = k.k(4);
+        let (u2_2, u2_3) = (u2 * u2, u2 * u2 * u2);
+        let u2_4 = u2_2 * u2_2;
+        [
+            u1 * u1 * plain,
+            u1 * round,
+            u1 * up,
+            (w * u2_3 / three - c0 * u2_4 / four) / s0,
+            (w * w * u2_2 / two - two * w * c0 * u2_3 / three + c0 * c0 * u2_4 / four)
+                / (two * s0 * s0),
+            (w * w * w * u2 - three * w * w * c0 * u2_2 / two + w * c0 * c0 * u2_3
+                - c0 * c0 * c0 * u2_4 / four)
+                / (three * s0 * s0 * s0),
+        ]
+    };
 
     // The strips each cylinder loses.
     let wide_rail = wide * rail_z * dx / root;
@@ -211,6 +297,13 @@ fn forms(law: &SaddleLaw, moments: bool) -> Program {
     ];
     if let Some([along, round, up]) = moment_band {
         outputs.extend([along + closed(1), round + closed(2), up + closed(3)]);
+    }
+    if let Some(band) = second_band {
+        let on_rail = second_potentials(rail_u1, rail_u2, rail_w);
+        let on_ring = second_potentials(ring_u1, ring_u2, ring_w);
+        for (i, column) in band.into_iter().enumerate() {
+            outputs.push(column + sn * (on_rail[i] * rail_du - on_ring[i] * ring_du));
+        }
     }
     k.finish(&outputs)
 }
@@ -358,16 +451,22 @@ fn integrals(
 }
 
 /// The band's change, each integral no wider than `target` where the budget
-/// reaches it.
+/// reaches it. Second moments imply first moments, and only a through ring
+/// gives them.
 pub(crate) fn change(
     saddle: &RollingSaddle,
     target: &Rational,
     moments: bool,
+    second: bool,
     dec: &mut Decider,
 ) -> Result<Change, Refusal> {
     let law = saddle.definition().law();
+    if second && !matches!(law.ring, SaddleRing::Through) {
+        return Err(refused("second moments of a saddle loop are not covered"));
+    }
+    let moments = moments || second;
     let program = match law.ring {
-        SaddleRing::Through => forms(&law, moments),
+        SaddleRing::Through => forms(&law, moments, second),
         SaddleRing::Overlap | SaddleRing::Crossing { .. } => {
             loops::forms(&law, moments, !saddle.bound().upper.is_zero())
         }
@@ -436,6 +535,24 @@ pub(crate) fn change(
         dec.enclose_at(&law.foot.y, BITS)?,
         dec.enclose_at(&law.foot.z, BITS)?,
     ];
+    let second = match moment.get(3..9) {
+        Some(local) if second => {
+            let first: [Ball; 3] = std::array::from_fn(|i| &moment[i] * &sign);
+            let local: [Ball; 6] = std::array::from_fn(|i| &local[i] * &sign);
+            let round_axis: [Ball; 3] =
+                std::array::from_fn(|i| &(&side[i] * &cosine) - &(&axis[i] * &sine));
+            let narrow_axis: [Ball; 3] =
+                std::array::from_fn(|i| &(&side[i] * &sine) + &(&axis[i] * &cosine));
+            Some(world_second(
+                &foot,
+                [&across, &round_axis, &narrow_axis],
+                &pocket,
+                &first,
+                &local,
+            ))
+        }
+        _ => None,
+    };
     let moment = moment.first_chunk::<3>().map(|[along, round, up]| {
         std::array::from_fn(|i| {
             let round_axis = &(&side[i] * &cosine) - &(&axis[i] * &sine);
@@ -448,6 +565,7 @@ pub(crate) fn change(
     Ok(Change {
         pocket,
         moment,
+        second,
         local_moment: None,
         area,
         band: band.clone(),
@@ -541,6 +659,7 @@ fn loop_change(
     Ok(Change {
         pocket,
         moment,
+        second: None,
         local_moment,
         area: &(band - &wide_strip) - &narrow_strip,
         band: band.clone(),

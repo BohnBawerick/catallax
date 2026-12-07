@@ -183,12 +183,18 @@ fn drawing_error(error: Refusal) -> Refusal {
     Refusal::new("runner.drawing", error.to_string())
 }
 
+struct Intersection {
+    kind: &'static str,
+    exact: bool,
+    drawing: Result<Answer, Refusal>,
+}
+
 fn intersect(
     specs: &[build::Fields<'_>; 2],
     pose: &Pose,
     kinds: &[SurfaceKind; 2],
     spline_pair: bool,
-) -> Result<(Answer, bool), Refusal> {
+) -> Result<Intersection, Refusal> {
     let mut dec = Decider::default();
     let mut geom = GeomStore::new();
     let mut ids = Vec::new();
@@ -220,29 +226,40 @@ fn intersect(
         Err(e) => return Err(e),
     };
     let exact = answer.marks.is_empty();
-    let answer = match answer.value {
-        SurfacePair::Disjoint => Answer::Disjoint,
-        SurfacePair::Coincident { .. } => Answer::Coincident,
-        SurfacePair::Meets(components) => {
-            let mut pieces = Vec::new();
-            for component in components {
-                pieces.push(match component {
-                    Component::Point { point: p } => Piece::Point(point(&geom.position(p))),
-                    Component::Curve {
-                        curve,
-                        contact,
-                        singular,
-                    } => Piece::Curve {
-                        shape: shape(&mut geom, curve, &mut dec).map_err(drawing_error)?,
-                        contact,
-                        singular: singular.iter().map(|&p| point(&geom.position(p))).collect(),
-                    },
-                });
-            }
-            Answer::Meets(pieces)
-        }
+    let kind = match &answer.value {
+        SurfacePair::Disjoint => "disjoint",
+        SurfacePair::Coincident { .. } => "coincident",
+        SurfacePair::Meets(_) => "meets",
     };
-    Ok((answer, exact))
+    let drawing = (|| {
+        Ok(match answer.value {
+            SurfacePair::Disjoint => Answer::Disjoint,
+            SurfacePair::Coincident { .. } => Answer::Coincident,
+            SurfacePair::Meets(components) => {
+                let mut pieces = Vec::new();
+                for component in components {
+                    pieces.push(match component {
+                        Component::Point { point: p } => Piece::Point(point(&geom.position(p))),
+                        Component::Curve {
+                            curve,
+                            contact,
+                            singular,
+                        } => Piece::Curve {
+                            shape: shape(&mut geom, curve, &mut dec)?,
+                            contact,
+                            singular: singular.iter().map(|&p| point(&geom.position(p))).collect(),
+                        },
+                    });
+                }
+                Answer::Meets(pieces)
+            }
+        })
+    })();
+    Ok(Intersection {
+        kind,
+        exact,
+        drawing,
+    })
 }
 
 /// The segments of a curve in the case's own frame. `scene` is a posed ball
@@ -473,20 +490,22 @@ fn run(input: &str, pose: &Pose) -> Value {
     for kind in &kinds {
         if let SurfaceKind::Nurbs(spline) = kind
             && spline.needs_seam_check()
-            && let Err(build::BuildError::Input(detail)) =
-                spline.check_joins(&as_given, &mut Decider::default())
+            && let Err(error) = spline.check_joins(&as_given, &mut Decider::default())
         {
-            return failure(
-                RUNNER_ERROR,
-                "runner.input",
-                &detail,
-                0.0,
-                json!({
-                    "pose": pose.name,
-                    "approximated_input": approximated_input,
-                    "allowance": WORK_ALLOWANCE,
-                }),
-            );
+            let mut catallax = json!({
+                "pose": pose.name,
+                "approximated_input": approximated_input,
+                "allowance": WORK_ALLOWANCE,
+            });
+            return match error {
+                build::BuildError::Input(detail) => {
+                    failure(RUNNER_ERROR, "runner.input", &detail, 0.0, catallax)
+                }
+                build::BuildError::Refused(refusal) => {
+                    catallax["refusal"] = json!(refusal.code);
+                    failure(REFUSED, refusal.code, &refusal.detail, 0.0, catallax)
+                }
+            };
         }
     }
     let start = Instant::now();
@@ -513,14 +532,13 @@ fn run(input: &str, pose: &Pose) -> Value {
             catallax["refusal"] = json!(refusal.code);
             failure(status, code, &refusal.detail, time_ms, catallax)
         }
-        Ok((answer, exact)) => {
-            catallax["exact"] = json!(exact);
-            catallax["answer"] = json!(match &answer {
-                Answer::Disjoint => "disjoint",
-                Answer::Coincident => "coincident",
-                Answer::Meets(_) => "meets",
-            });
-            let (curves, points) = match sample(&answer, &patches, pose) {
+        Ok(answer) => {
+            catallax["exact"] = json!(answer.exact);
+            catallax["answer"] = json!(answer.kind);
+            let (curves, points) = match answer
+                .drawing
+                .and_then(|drawing| sample(&drawing, &patches, pose))
+            {
                 Ok(drawing) => drawing,
                 Err(error) => {
                     let error = drawing_error(error);
@@ -621,16 +639,35 @@ mod tests {
     }
 
     #[test]
-    fn disconnected_g1_spline_is_an_input_error_before_pose_work() {
+    fn unsupported_drawing_keeps_the_kernel_answer() {
+        let source = r#"{
+            "id": "parabola-drawing-test",
+            "surfaces": [
+                {"type": "cone", "apex": [0, 0, 0], "xaxis": [1, 0, 0],
+                 "yaxis": [0, 1, 0], "half_angle_deg": 30, "height": [0, 4]},
+                {"type": "plane", "origin": [0, 0, 1], "xaxis": [0.5773502691896257, 0, 1],
+                 "yaxis": [0, 1, 0], "u": [-4, 4], "v": [-4, 4]}
+            ]
+        }"#;
+        let out = run(source, &Pose::named("as-given").unwrap());
+        assert_eq!(out["status_name"], "runner.drawing", "{out}");
+        assert_eq!(out["catallax"]["answer"], "meets");
+        assert_eq!(out["catallax"]["exact"], true);
+        assert!(out["catallax"].get("refusal").is_none(), "{out}");
+        assert_eq!(out["curves"], json!([]));
+    }
+
+    #[test]
+    fn a_collapsed_span_does_not_hide_an_input_crease() {
         let creased = json!({
             "type": "nurbs",
             "degree": [1, 1],
-            "nu": 3,
+            "nu": 4,
             "nv": 2,
-            "knots_u": [0, 0, 1, 2, 2],
+            "knots_u": [0, 0, 1, 2, 3, 3],
             "knots_v": [0, 0, 1, 1],
-            "points": [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0], [2, 0, 1], [2, 1, 1]],
-            "weights": [1, 1, 1, 1, 1, 1],
+            "points": [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0], [2, 0, 1], [2, 1, 1], [2, 0, 1], [2, 1, 1]],
+            "weights": [1, 1, 1, 1, 1, 1, 1, 1],
         });
         let plane = json!({
             "type": "plane",
@@ -646,10 +683,7 @@ mod tests {
                 let out = run(&source, &Pose::named(name).unwrap());
                 assert_eq!(out["status"], RUNNER_ERROR, "{name}: {out}");
                 assert_eq!(out["status_name"], "runner.input", "{name}: {out}");
-                assert_eq!(
-                    out["detail"],
-                    "the spline patch is not one connected G1 face"
-                );
+                assert_eq!(out["detail"], "the spline patch has a join that is not G1");
                 assert!(out["catallax"].get("work").is_none(), "{name}: {out}");
             }
         }

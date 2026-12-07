@@ -1,10 +1,10 @@
 //! Catallax surfaces from a corpus case, read exactly as written and posed.
 
 use crate::pose::Pose;
-use catallax_numbers::{Decider, Rational, Real, Refusal};
+use catallax_numbers::{Decider, MPoly, Outcome, Rational, Real, Refusal, Sign, StrictOrder};
 use catallax_shapes::{
-    BSplineSurface, Cone, Cylinder, Plane, Point3, RationalAtlas, RationalPatch, Sphere,
-    SplineBoundary, Surface, Torus, Vector3,
+    BSplineSurface, Cone, Cylinder, Plane, Point3, RationalAtlas, RationalPatch, Sphere, Surface,
+    Torus, Vector3,
 };
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
@@ -281,7 +281,47 @@ impl Nurbs {
     }
 
     pub fn check_joins(&self, original: &Pose, dec: &mut Decider) -> Result<(), BuildError> {
-        self.atlas(self.carrier(original, dec)?, dec).map(|_| ())
+        let carrier = self.carrier(original, dec)?;
+        let knots = carrier.knots();
+        let spans: [Vec<usize>; 2] = std::array::from_fn(|axis| {
+            (self.degree[axis]..self.count[axis])
+                .filter(|&i| knots[axis][i] < knots[axis][i + 1])
+                .collect()
+        });
+        for axis in 0..2 {
+            let across = 1 - axis;
+            let along = &spans[axis];
+            let wrap = [along[along.len() - 1], along[0]];
+            for [left, right] in along
+                .windows(2)
+                .map(|s| [s[0], s[1]])
+                .filter(|&[left, _]| {
+                    let knot = &knots[axis][left + 1];
+                    knots[axis].iter().filter(|&k| k == knot).count() >= self.degree[axis]
+                })
+                .chain(self.closed[axis].then_some(wrap))
+            {
+                for &other in &spans[across] {
+                    let span = |i| std::array::from_fn(|a| if a == axis { i } else { other });
+                    let a = carrier.span_polynomials(span(left), dec)?;
+                    let b = carrier.span_polynomials(span(right), dec)?;
+                    let a = a.map(|p| p.into_rational().expect("rational spline span"));
+                    let b = b.map(|p| p.into_rational().expect("rational spline span"));
+                    if !g1_join(
+                        [&a, &b],
+                        axis,
+                        [&knots[axis][left + 1], &knots[axis][right]],
+                        [&knots[across][other], &knots[across][other + 1]],
+                        dec,
+                    )? {
+                        return Err(BuildError::Input(
+                            "the spline patch has a join that is not G1".into(),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn carrier(&self, pose: &Pose, dec: &mut Decider) -> Result<BSplineSurface, Refusal> {
@@ -310,52 +350,86 @@ impl Nurbs {
         } else {
             None
         };
-        match self.atlas(carrier, dec) {
-            Ok(atlas) => Ok(Surface::BSpline(atlas.into())),
-            Err(BuildError::Refused(error)) => Err(patch_refusal.unwrap_or(error).into()),
-            Err(error) => Err(error),
-        }
+        let parts = RationalAtlas::partition(carrier, self.closed, dec)
+            .map_err(|error| patch_refusal.unwrap_or(error))?;
+        let [atlas] = <[RationalAtlas; 1]>::try_from(parts).map_err(|_| {
+            Refusal::new(
+                "shapes.rational-atlas-unproven",
+                "expected one atlas after the join check",
+            )
+        })?;
+        Ok(Surface::BSpline(atlas.into()))
+    }
+}
+
+fn cross_polynomials(a: &[MPoly; 3], b: &[MPoly; 3]) -> [MPoly; 3] {
+    std::array::from_fn(|i| {
+        let j = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        &(&a[j] * &b[k]) - &(&a[k] * &b[j])
+    })
+}
+
+fn g1_join(
+    [a, b]: [&[MPoly; 4]; 2],
+    axis: usize,
+    [end, start]: [&Rational; 2],
+    [lo, hi]: [&Rational; 2],
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let end = MPoly::constant(2, end.clone());
+    let start = MPoly::constant(2, start.clone());
+    let a_pos = a.each_ref().map(|p| p.substitute(axis, &end));
+    let b_pos = b.each_ref().map(|p| p.substitute(axis, &start));
+    if (0..3).any(|i| &a_pos[i] * &b_pos[3] != &b_pos[i] * &a_pos[3]) {
+        return Ok(false);
     }
 
-    fn atlas(
-        &self,
-        carrier: BSplineSurface,
-        dec: &mut Decider,
-    ) -> Result<RationalAtlas, BuildError> {
-        let parts = RationalAtlas::partition(carrier, self.closed, dec).map_err(|error| {
-            if matches!(
-                error.code,
-                "shapes.rational-atlas-open" | "shapes.rational-atlas-folded"
-            ) {
-                BuildError::Input(error.to_string())
-            } else {
-                BuildError::Refused(error)
-            }
-        })?;
-        let [atlas] = <[RationalAtlas; 1]>::try_from(parts).map_err(|_| {
-            BuildError::Input("the spline patch is not one connected G1 face".into())
-        })?;
-        let domain = atlas.source().domain();
-        for (axis, side) in [SplineBoundary::UMin, SplineBoundary::VMin]
-            .into_iter()
-            .enumerate()
-        {
-            for chart in atlas.charts() {
-                if chart.neighbor(side).is_none() {
-                    if chart.patch().domain()[axis][0] != *domain[axis][0] {
-                        return Err(BuildError::Input(
-                            "the spline patch has an interior join that is not G1".into(),
-                        ));
-                    }
-                    if self.closed[axis] {
-                        return Err(BuildError::Input(format!(
-                            "closed {} spline direction has an unjoined seam",
-                            ["u", "v"][axis]
-                        )));
-                    }
-                }
-            }
-        }
-        Ok(atlas)
+    let normal = |p: &[MPoly; 4], at: &MPoly| {
+        let tangents: [[MPoly; 3]; 2] = std::array::from_fn(|direction| {
+            let dw = p[3].partial(direction);
+            std::array::from_fn(|i| {
+                (&(&p[i].partial(direction) * &p[3]) - &(&p[i] * &dw)).substitute(axis, at)
+            })
+        });
+        cross_polynomials(&tangents[0], &tangents[1])
+    };
+    let a = normal(a, &end);
+    let b = normal(b, &start);
+    if cross_polynomials(&a, &b).iter().any(|p| !p.is_zero()) {
+        return Ok(false);
     }
+
+    let dot = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| a * b)
+        .fold(MPoly::zero(2), |sum, p| &sum + &p);
+    let dot = dot
+        .to_upoly(1 - axis)
+        .expect("normal dot product along a join");
+    if dot.eval(&(lo + hi).mul_pow2(-1)).sign() != Sign::Positive {
+        return Ok(false);
+    }
+    let roots = match dec.real_roots(&dot) {
+        Outcome::Proven(roots) => roots,
+        Outcome::Refused(error) => return Err(error),
+        Outcome::NotExact(error) => return Err(error.into()),
+        Outcome::ProvenCoincident(_) => unreachable!("nonzero normal dot product"),
+    };
+    let less = |dec: &mut Decider, a: &Real, b: &Real| match dec.compare(a, b) {
+        Outcome::Proven(order) => Ok(order == StrictOrder::Less),
+        Outcome::ProvenCoincident(_) => Ok(false),
+        Outcome::Refused(error) => Err(error),
+        Outcome::NotExact(error) => Err(error.into()),
+    };
+    let lo = Real::from(lo.clone());
+    let hi = Real::from(hi.clone());
+    for root in roots {
+        let root = Real::from(root.value);
+        if less(dec, &lo, &root)? && less(dec, &root, &hi)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

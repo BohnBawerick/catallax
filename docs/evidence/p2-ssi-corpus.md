@@ -9,9 +9,10 @@ Run on 7 Dec 2026 at commit `5b7416cc50e8`, which is main `7a86b7cca` plus
 the runner in `crates/catallax-intersect/examples/ssi_case` and
 `tools/ssi-corpus`. No kernel source differs from main. A later commit skips
 the unmetered admission precheck for smooth open splines such as those in
-`c9n_deg6_circle`. The runner now also checks joins in mixed spline and
-analytic pairs before choosing a spline representation. The tables below
-predate that change and still count `c6n_cyl_vs_nurbscyl` as a kernel refusal.
+`c9n_deg6_circle`. The runner now checks exact spline joins before chart
+admission for both mixed and spline-only pairs. It also preserves a kernel
+answer when drawing fails. The tables below predate those changes and still
+count `c6n_cyl_vs_nurbscyl` as a kernel refusal.
 The full per-pair data, with work and time for every pose the runner measured, is in
 [p2-ssi-corpus.json](p2-ssi-corpus.json).
 

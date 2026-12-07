@@ -5,7 +5,7 @@ the public SSI corpus: 119 surface pairs with exact truth and their own scorer
 (<https://github.com/jyviko/ssi-corpus>, MIT OR Apache-2.0, commit
 `b04c8a6093a8`). Each pair ran as given and in moved, turned and scaled copies.
 
-Run on 7 Dec 2026 at commit `6104bb0ff89e`, which is main `afc55e8ac` plus
+Run on 7 Dec 2026 at commit `d4391c827bad`, which is main `afc55e8ac` plus
 the runner in `crates/catallax-intersect/examples/ssi_case` and
 `tools/ssi-corpus`. No kernel source differs from main.
 The full per-pair data, with work and time for every pose the runner measured, is in

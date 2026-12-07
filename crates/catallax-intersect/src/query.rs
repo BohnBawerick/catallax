@@ -300,14 +300,32 @@ pub(super) fn on(geom: &GeomStore, c: CurveId, p: PointId, dec: &mut Decider) ->
         Ok(None) => {}
         Err(refusal) => return Outcome::Refused(refusal),
     }
-    let Some(divider) = plan.as_ref().and_then(|p| p.divider.as_ref()) else {
+    let Some((plan, divider)) = plan
+        .as_deref()
+        .and_then(|plan| plan.divider.as_ref().map(|divider| (plan, divider)))
+    else {
         return Outcome::ProvenCoincident(proof);
     };
     let Curve::Intersection(i) = geom.curve(c) else {
         unreachable!()
     };
-    let point_sign = match dec.sign(&divider.value(&geom.position(p))) {
+    let point = geom.position(p);
+    let value = divider.value(&point);
+    let point_sign = match dec.sign(&value) {
         Outcome::Proven(s) => s,
+        Outcome::ProvenCoincident(_) if plan.shared_sphere => {
+            // A valid witness selects the ellipse. The divider contains the
+            // entire sibling generator, so zero alone does not prove membership.
+            // On the two supports, the selected section plane isolates the node.
+            let CurveForm::Ellipse { center, normal, .. } = &plan.curves[1].form else {
+                unreachable!("the shared-sphere divider separates a ray and an ellipse")
+            };
+            return match sign(&point.minus(center).dot(normal), dec) {
+                Ok(Sign::Zero) => Outcome::ProvenCoincident(proof),
+                Ok(_) => Outcome::Proven(Apart),
+                Err(error) => Outcome::Refused(error.into()),
+            };
+        }
         Outcome::ProvenCoincident(c) => return Outcome::ProvenCoincident(c),
         Outcome::Refused(e) => return Outcome::Refused(e),
         Outcome::NotExact(mut n) => {
@@ -320,7 +338,7 @@ pub(super) fn on(geom: &GeomStore, c: CurveId, p: PointId, dec: &mut Decider) ->
         Outcome::Proven(_) => Outcome::Proven(Apart),
         Outcome::ProvenCoincident(_) => panic!("regular witness is not on divider"),
         Outcome::Refused(e) => Outcome::Refused(e),
-        Outcome::NotExact(mut n) => match dec.enclose(&divider.value(&geom.position(p)), &r(1)) {
+        Outcome::NotExact(mut n) => match dec.enclose(&value, &r(1)) {
             Ok(b) => {
                 n.bound = &b.lo().abs().max(b.hi().abs()) / &divider.length_lower;
                 Outcome::NotExact(n)

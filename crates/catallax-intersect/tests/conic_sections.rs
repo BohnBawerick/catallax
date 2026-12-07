@@ -701,18 +701,18 @@ fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
     coincident(on_curve(&g, *ray, *apex, &mut dec));
     coincident(on_curve(&g, *ray, *node, &mut dec));
     coincident(on_curve(&g, *ellipse, *node, &mut dec));
-    let point = closed(&mut g, pi([3, 0, 4]).to_real(), &supports);
-    coincident(on_curve(&g, *ray, point, &mut dec));
+    let on_generator = closed(&mut g, pi([3, 0, 4]).to_real(), &supports);
+    coincident(on_curve(&g, *ray, on_generator, &mut dec));
     let raw_ray = g.add_curve(Curve::Intersection(IntersectionCurve {
         surfaces: supports,
-        witness: point,
+        witness: on_generator,
     }));
     assert_eq!(
         curve_form(&g, raw_ray, &mut dec).unwrap_err().code,
         "intersect.unsupported-curve"
     );
     assert_eq!(
-        on_curve(&g, *ellipse, point, &mut dec),
+        on_curve(&g, *ellipse, on_generator, &mut dec),
         Outcome::Proven(Apart)
     );
     let negative = explicit(&mut g, pi([-3, 0, -4]));
@@ -733,6 +733,13 @@ fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
         surfaces: supports,
         witness,
     }));
+    coincident(on_curve(&g, raw_ellipse, *node, &mut dec));
+    for outside in [*apex, on_generator] {
+        assert_eq!(
+            on_curve(&g, raw_ellipse, outside, &mut dec),
+            Outcome::Proven(Apart)
+        );
+    }
     let line = g.add_curve(Curve::Line(Line {
         origin: Point3::origin(),
         dir: vi([3, 0, 4]).into(),

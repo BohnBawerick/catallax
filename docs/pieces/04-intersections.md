@@ -373,7 +373,7 @@ A refusal of piece 1 (`numbers.deadline`, `numbers.root-not-certified`, `numbers
 
 These take `&GeomStore` and never add to it or record facts. A caller that wants to keep a proven zero records it with `GeomStore::record_fact` and `FactOrigin::Proof(proof)`. Tests check the outcome and, for a `NotExact`, its bound kind; they do not check which proof kind a `Proven` or `ProvenCoincident` answer carries.
 
-**`on_curve(geom, c, p, dec) -> Outcome<Apart>`**: whether the point lies on the closure of the curve itself. For a line, ray, circle or ellipse this is piece 2's `point_on_curve`. For an intersection curve it is `point_on_curve` (both surfaces) and then the branch: the point must be on the component the witness is on. That holds when the point and the witness give the same sign of the dividing quantity of the configuration, or the point's quantity is zero, decided with `Decider::sign`:
+**`on_curve(geom, c, p, dec) -> Outcome<Apart>`**: whether the point lies on the closure of the curve itself. For a line, ray, circle or ellipse this is piece 2's `point_on_curve`. For an intersection curve it is `point_on_curve` (both surfaces) and then the branch: the point must be on the component the witness is on. For the configurations below, that holds when the point and the witness give the same sign of the dividing quantity, or the point's quantity is zero, decided with `Decider::sign`:
 
 | Configuration | Dividing quantity |
 | --- | --- |
@@ -384,6 +384,8 @@ These take `&GeomStore` and never add to it or record facts. A caller that wants
 | CS7, CS8 | `(p - F) . w` |
 
 The quantity is zero only at a singular point, which lies on both branches. The configurations with one curve component (CC3, CS6) need no branch decision. It is settled by fact when `holds(Incident, Point(p), Curve(c))` is true, with one `note_fact_decision`. A `NotExact` carries a `Distance` bound: piece 2's `point_on_curve` bound when a surface was undecided, and otherwise a proven upper bound on the point's distance to the dividing plane (piece 1's bound on the quantity divided by a rational lower bound on the length of its vector). The surfaces are decided first.
+
+For a witness-defined ellipse from a tangent shared-sphere cone–cylinder pair, the divider contains the whole generator ray. A point on the divider belongs to the ellipse only when it also lies in the ellipse plane. Of the generator's points, only the shared node passes that test.
 
 **`same_curve(geom, a, b, dec) -> Outcome<Apart>`**: whether the closures of the two curves are the same point set. Settled by fact when `holds(Coincident, Curve(a), Curve(b))` is true, which includes `a == b`. It compares analytic forms with exact decisions, with a rational fast path. Two whole lines coincide when their directions are parallel and one origin lies on the other line. Two circles coincide when their centres, squared radii and normal lines agree. Two ellipses coincide when their centres, normal lines, `major_sq`, `minor_sq` and major axis lines agree. For two branches, it checks that both lie on the same two surfaces (up to `same_surface`) and that one witness is `on_curve` of the other. A `NotExact` carries the `Distance` bound of the first comparison that ended `NotExact`: a proven upper bound on the distance between the two points it compared, or the bound of `on_curve` of one witness on the other curve.
 

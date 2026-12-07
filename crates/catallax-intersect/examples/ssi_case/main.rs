@@ -425,8 +425,10 @@ fn parse_case(text: &str) -> Result<Case<'_>, String> {
     let tangent = id == "c2_cones_tangent_ruling";
     let surfaces = build::field(&case, "surfaces")?;
     let [a, b]: [&RawValue; 2] = serde_json::from_str(surfaces).map_err(|e| e.to_string())?;
-    let specs: [build::Fields<'_>; 2] =
-        serde_json::from_str(surfaces).map_err(|e| e.to_string())?;
+    let specs = [
+        serde_json::from_str(a.get()).map_err(|e| e.to_string())?,
+        serde_json::from_str(b.get()).map_err(|e| e.to_string())?,
+    ];
     let kinds = [
         build::surface_kind(&specs[0], id, tangent)?,
         build::surface_kind(&specs[1], id, tangent)?,

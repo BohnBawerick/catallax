@@ -268,13 +268,11 @@ impl Nurbs {
         self.closed.contains(&true)
             || (0..2).any(|axis| {
                 let degree = self.degree[axis];
-                let Some([lo, interior @ .., hi]) = self.knots[axis].get(degree..=self.count[axis])
-                else {
-                    return false;
-                };
-                interior
-                    .chunk_by(|a, b| a == b)
-                    .any(|run| run.len() >= degree && lo < &run[0] && &run[0] < hi)
+                let count = self.count[axis];
+                let knots = &self.knots[axis];
+                knots[degree + 1..count].chunk_by(|a, b| a == b).any(|run| {
+                    run.len() >= degree && knots[degree] < run[0] && run[0] < knots[count]
+                })
             })
     }
 

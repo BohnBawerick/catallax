@@ -4,9 +4,12 @@
 //! runner trims Catallax's whole-surface answer to the patch the case means.
 //! Adapted from `scoring/ssi_geom.py` under MIT (see `licenses/ssi-corpus-MIT.txt`).
 
-use crate::build::SurfaceKind;
-use catallax_numbers::Rational;
+use crate::build::{self, Fields, SurfaceKind};
+use crate::pose::Pose;
+use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal, StrictOrder};
+use catallax_shapes::{Point3, Vector3};
 use serde_json::Value;
+use std::cmp::Ordering;
 
 const LINEAR_TRIM_TOL: f64 = 1e-9;
 
@@ -213,52 +216,93 @@ impl Patch {
     }
 }
 
-impl AnalyticPatch {
-    pub fn clip_line(
-        &self,
-        origin: [f64; 3],
-        direction: [f64; 3],
-        mut range: [f64; 2],
-    ) -> Option<[f64; 2]> {
-        let (frame, first, second) = match self {
-            Self::Plane { f, u, v } => (f, (f.x, *u), Some((f.y, *v))),
-            Self::Cylinder { f, height, .. } | Self::Cone { f, height, .. } => {
-                (f, (f.z, *height), None)
+pub fn compare(dec: &mut Decider, a: &Real, b: &Real) -> Result<Ordering, Refusal> {
+    match dec.compare(a, b) {
+        Outcome::Proven(StrictOrder::Less) => Ok(Ordering::Less),
+        Outcome::Proven(StrictOrder::Greater) => Ok(Ordering::Greater),
+        Outcome::ProvenCoincident(_) => Ok(Ordering::Equal),
+        Outcome::NotExact(error) => Err(error.into()),
+        Outcome::Refused(error) => Err(error),
+    }
+}
+
+pub struct LinearPatch {
+    origin: Point3,
+    bounds: [Option<(Vector3, [Real; 2])>; 2],
+}
+
+impl LinearPatch {
+    pub fn parse(patch: &Patch, spec: &Fields<'_>, pose: &Pose) -> Result<Option<Self>, String> {
+        let unit = |axis: Vector3| axis.scaled(&(&Real::one() / axis.norm_squared().sqrt()));
+        let (origin, x, z) = match patch {
+            Patch::Analytic(AnalyticPatch::Plane { .. } | AnalyticPatch::Cylinder { .. }) => {
+                build::frame(spec, "origin", pose)?
             }
-            _ => return Some(range),
+            Patch::Analytic(AnalyticPatch::Cone { .. }) => build::frame(spec, "apex", pose)?,
+            _ => return Ok(None),
         };
-        let offset = sub(origin, frame.o);
-        let roundoff = 16.0
-            * f64::EPSILON
-            * origin
-                .into_iter()
-                .chain(frame.o)
-                .chain(direction)
-                .map(f64::abs)
-                .fold(0.0, f64::max);
-        for (axis, [lo, hi]) in std::iter::once(first).chain(second) {
-            if lo > hi {
-                return None;
-            }
-            let start = dot(offset, axis);
-            let slope = dot(direction, axis);
-            if slope.abs() <= roundoff {
-                if lo - start > roundoff || start - hi > roundoff {
-                    return None;
-                }
-                continue;
-            }
-            let a = (lo - start) / slope;
-            let b = (hi - start) / slope;
-            range[0] = range[0].max(a.min(b));
-            range[1] = range[1].min(a.max(b));
-            if range[0] > range[1] {
-                return None;
-            }
-        }
-        Some(range)
+        let bounds = if matches!(patch, Patch::Analytic(AnalyticPatch::Plane { .. })) {
+            let y = unit(z.cross(&x));
+            [
+                Some((unit(x), build::range(spec, "u", pose)?)),
+                Some((y, build::range(spec, "v", pose)?)),
+            ]
+        } else {
+            [None, Some((unit(z), build::range(spec, "height", pose)?))]
+        };
+        Ok(Some(Self { origin, bounds }))
     }
 
+    pub fn edge_line(&self, edge: &Edge) -> Option<(Point3, Vector3)> {
+        let (axis, [lo, hi]) = self.bounds[1 - edge.axis].as_ref()?;
+        let base = match &self.bounds[edge.axis] {
+            Some((fixed, bounds)) => self.origin.plus(&fixed.scaled(&bounds[edge.end])),
+            None => self.origin.clone(),
+        };
+        Some((base.plus(&axis.scaled(lo)), axis.scaled(&(hi - lo))))
+    }
+
+    pub fn clip_line(
+        &self,
+        origin: &Point3,
+        direction: &Vector3,
+        range: &mut [Real; 2],
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let offset = origin.minus(&self.origin);
+        for (axis, [lo, hi]) in self.bounds.iter().flatten() {
+            if compare(dec, lo, hi)?.is_gt() {
+                return Ok(false);
+            }
+            let start = offset.dot(axis);
+            let slope = direction.dot(axis);
+            let [first, last] = match compare(dec, &slope, &Real::zero())? {
+                Ordering::Less => [hi, lo],
+                Ordering::Greater => [lo, hi],
+                Ordering::Equal => {
+                    if compare(dec, &start, lo)?.is_lt() || compare(dec, &start, hi)?.is_gt() {
+                        return Ok(false);
+                    }
+                    continue;
+                }
+            };
+            let first = (first - &start) / &slope;
+            let last = (last - &start) / &slope;
+            if compare(dec, &first, &range[0])?.is_gt() {
+                range[0] = first;
+            }
+            if compare(dec, &last, &range[1])?.is_lt() {
+                range[1] = last;
+            }
+            if compare(dec, &range[0], &range[1])?.is_gt() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl AnalyticPatch {
     /// Membership in the trimmed patch, with the corpus's tolerances.
     pub fn inside(&self, p: [f64; 3]) -> bool {
         match self {
@@ -358,29 +402,29 @@ impl AnalyticPatch {
         Some([
             Edge {
                 axis: 0,
+                end: 0,
                 value: u[0],
                 range: v,
             },
             Edge {
                 axis: 0,
+                end: 1,
                 value: u[1],
                 range: v,
             },
             Edge {
                 axis: 1,
+                end: 0,
                 value: v[0],
                 range: u,
             },
             Edge {
                 axis: 1,
+                end: 1,
                 value: v[1],
                 range: u,
             },
         ])
-    }
-
-    pub fn edge_is_linear(&self, e: &Edge) -> bool {
-        matches!(self, Self::Plane { .. }) || (matches!(self, Self::Cylinder { .. }) && e.axis == 0)
     }
 
     /// The point a fraction `w` along a boundary edge.
@@ -397,6 +441,7 @@ impl AnalyticPatch {
 /// One boundary edge: a parameter held at `value`, the other over `range`.
 pub struct Edge {
     axis: usize,
+    end: usize,
     value: f64,
     range: [f64; 2],
 }

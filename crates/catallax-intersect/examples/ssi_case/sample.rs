@@ -1,7 +1,8 @@
 //! Polylines from Catallax curves, trimmed to both patches.
 
-use crate::patch::{AnalyticPatch, dot, norm, sub};
-use catallax_numbers::Refusal;
+use crate::patch::{LinearPatch, compare, dot, norm, sub};
+use catallax_numbers::{Decider, Rational, Real, Refusal};
+use catallax_shapes::{Point3, Vector3};
 
 /// One parametrised stretch of a curve, in the case's own frame.
 pub struct Segment<'a> {
@@ -33,20 +34,30 @@ impl Segment<'_> {
 
     pub fn clip_line<'p>(
         &mut self,
-        patches: impl IntoIterator<Item = &'p AnalyticPatch>,
+        origin: &Point3,
+        direction: &Vector3,
+        patches: impl IntoIterator<Item = &'p LinearPatch>,
+        dec: &mut Decider,
     ) -> Result<LineClip, Refusal> {
-        let [lo, hi] = self.range;
-        let origin = self.evaluate(lo)?;
-        let direction = sub(self.evaluate(hi)?, origin);
-        let mut range = [0.0, 1.0];
+        let [Some(lo), Some(hi)] = self.range.map(Rational::from_f64_exact) else {
+            return Err(Refusal::new(
+                "runner.sample-coordinate",
+                "non-finite line range",
+            ));
+        };
+        let mut range = [lo.into(), hi.into()];
         for patch in patches {
-            let Some(clipped) = patch.clip_line(origin, direction, range) else {
+            if !patch.clip_line(origin, direction, &mut range, dec)? {
                 return Ok(LineClip::Empty);
-            };
-            range = clipped;
+            }
         }
-        self.range = range.map(|t| (1.0 - t) * lo + t * hi);
-        if self.range[0] == self.range[1] || direction == [0.0; 3] {
+        let singleton = compare(dec, &range[0], &range[1])?.is_eq()
+            || direction
+                .norm_squared()
+                .rational_ref()
+                .is_some_and(Rational::is_zero);
+        self.range = range.each_ref().map(Real::to_f64);
+        if singleton {
             return self.evaluate(self.range[0]).map(LineClip::Point);
         }
         Ok(LineClip::Segment)
@@ -187,13 +198,12 @@ pub fn trimmed(
         let head = runs.remove(0);
         runs.last_mut().expect("two runs").extend(head);
     }
-    if path.closed
-        && whole
-        && let Some(run) = runs.first_mut()
-        && let (Some(&a), Some(&b)) = (run.first(), run.last())
-        && norm(sub(a, b)) > 0.0
-    {
-        run.push(a);
+    if path.closed && whole {
+        let run = &mut runs[0];
+        let first = run[0];
+        if norm(sub(first, run[run.len() - 1])) > 0.0 {
+            run.push(first);
+        }
     }
     Ok(runs
         .into_iter()

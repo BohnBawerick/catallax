@@ -10,8 +10,8 @@ mod sample;
 use build::SurfaceKind;
 use catallax_intersect::{Component, Contact, CurveForm, SurfacePair};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, StrictSign, with_operation_budget};
-use catallax_shapes::{CurveId, GeomStore, PointDef, PointId};
-use patch::{Patch, cross, unit};
+use catallax_shapes::{CurveId, GeomStore, Point3, PointDef, PointId, Vector3};
+use patch::{LinearPatch, Patch, cross, unit};
 use pose::Pose;
 use sample::{Density, LineClip, Path, Segment};
 use serde_json::{Value, json, value::RawValue};
@@ -58,8 +58,8 @@ enum Piece {
 /// A curve in the posed frame, closed form or traced.
 enum Shape {
     Line {
-        o: [f64; 3],
-        d: [f64; 3],
+        origin: Point3,
+        direction: Vector3,
     },
     Circle {
         c: [f64; 3],
@@ -88,8 +88,8 @@ fn shape(geom: &mut GeomStore, c: CurveId, dec: &mut Decider) -> Result<Shape, R
     let ends = match &form {
         CurveForm::Line { origin, dir } => {
             return Ok(Shape::Line {
-                o: point(origin),
-                d: vector(dir),
+                origin: origin.clone(),
+                direction: dir.clone(),
             });
         }
         CurveForm::Circle {
@@ -277,7 +277,12 @@ fn path<'a>(
     };
     let tau = std::f64::consts::TAU;
     match *shape {
-        Shape::Line { o, d } => {
+        Shape::Line {
+            ref origin,
+            ref direction,
+        } => {
+            let o = point(origin);
+            let d = vector(direction);
             let dd = patch::dot(d, d);
             let t0 = patch::dot(patch::sub(sc, o), d) / dd;
             let half = 1.01 * sr / dd.sqrt();
@@ -331,7 +336,17 @@ fn path<'a>(
 
 type Drawing = (Vec<Value>, Vec<Value>);
 
-fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing, Refusal> {
+fn sample(
+    answer: &Answer,
+    patches: &[Patch; 2],
+    specs: &[build::Fields<'_>; 2],
+    pose: &Pose,
+) -> Result<Drawing, Refusal> {
+    let clip_patch = |i: usize| {
+        LinearPatch::parse(&patches[i], &specs[i], pose)
+            .map_err(|detail| Refusal::new("runner.clip-input", detail))
+    };
+    let mut clip_dec = Decider::default();
     let (balls, size) = {
         let b = [patches[0].bound(), patches[1].bound()];
         let small = if b[0].1 <= b[1].1 { b[0] } else { b[1] };
@@ -363,7 +378,8 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
             let mut drawn: Vec<Vec<[f64; 3]>> = Vec::new();
             let mut touches = Vec::new();
             let duplicate_tol = 1e-9 * size;
-            for (own, other) in [(first, second), (second, first)] {
+            let linear = [clip_patch(0)?, clip_patch(1)?];
+            for (i, (own, other)) in [(first, second), (second, first)].into_iter().enumerate() {
                 let edges = own.boundary().ok_or_else(boundary_error)?;
                 for edge in edges {
                     let at = Box::new(|w: f64| Ok(own.edge_point(&edge, w)));
@@ -371,8 +387,15 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
                         at,
                         range: [0.0, 1.0],
                     };
-                    if own.edge_is_linear(&edge) {
-                        match segment.clip_line([other])? {
+                    if let Some((origin, direction)) =
+                        linear[i].as_ref().and_then(|patch| patch.edge_line(&edge))
+                    {
+                        match segment.clip_line(
+                            &origin,
+                            &direction,
+                            linear[1 - i].iter(),
+                            &mut clip_dec,
+                        )? {
                             LineClip::Empty => continue,
                             LineClip::Point(p) => {
                                 if both(p)
@@ -417,6 +440,7 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
             }
         }
         Answer::Meets(pieces) => {
+            let linear = [clip_patch(0)?, clip_patch(1)?];
             for piece in pieces {
                 match piece {
                     Piece::Point(p) => {
@@ -431,12 +455,13 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
                         singular,
                     } => {
                         let mut path = path(shape, pose, scene, &dec);
-                        if matches!(shape, Shape::Line { .. }) {
-                            let patches = patches.iter().filter_map(|patch| match patch {
-                                Patch::Analytic(patch) => Some(patch),
-                                Patch::Nurbs(_) => None,
-                            });
-                            match path.segments[0].clip_line(patches)? {
+                        if let Shape::Line { origin, direction } = shape {
+                            match path.segments[0].clip_line(
+                                origin,
+                                direction,
+                                linear.iter().flatten(),
+                                &mut clip_dec,
+                            )? {
                                 LineClip::Empty => continue,
                                 LineClip::Point(p) => {
                                     if both(p) {
@@ -579,7 +604,7 @@ fn run(input: &str, pose: &Pose) -> Value {
             catallax["answer"] = json!(answer.kind);
             let (curves, points) = match answer
                 .drawing
-                .and_then(|drawing| sample(&drawing, &patches, pose))
+                .and_then(|drawing| sample(&drawing, &patches, &specs, pose))
             {
                 Ok(drawing) => drawing,
                 Err(error) => {
@@ -819,6 +844,26 @@ mod tests {
     }
 
     #[test]
+    fn translated_parallel_gaps_stay_empty() {
+        let first = r#"{"type":"plane","origin":[262144,0,0],"xaxis":[1,0,0],
+            "yaxis":[0,1,0],"u":[1,2],"v":[0,2]}"#;
+        let coincident = r#"{"type":"plane","origin":[262144,0,0],"xaxis":[1,0,0],
+            "yaxis":[0,1,0],"u":[0,0.9999999995343387126922607421875],"v":[0,2]}"#;
+        let crossing = r#"{"type":"plane","origin":[262144.9999999995343387126922607421875,0,0],
+            "xaxis":[0,1,0],"yaxis":[0,0,1],"u":[0,2],"v":[0,2]}"#;
+        for (second, answer) in [(coincident, "coincident"), (crossing, "meets")] {
+            let input = format!(r#"{{"id":"parallel-gap","surfaces":[{first},{second}]}}"#);
+            for name in ["as-given", "moved", "turned", "scaled"] {
+                let out = run(&input, &Pose::named(name).unwrap());
+                assert_eq!(out["status"], ANSWERED, "{name}: {out}");
+                assert_eq!(out["catallax"]["answer"], answer, "{name}: {out}");
+                assert_eq!(out["curves"], json!([]), "{name}: {out}");
+                assert_eq!(out["points"], json!([]), "{name}: {out}");
+            }
+        }
+    }
+
+    #[test]
     fn straight_clipping_keeps_boundary_lines_and_point_contacts() {
         let first = json!({
             "type": "plane", "origin": [0, 0, 0],
@@ -834,10 +879,15 @@ mod tests {
         let mut corner = first.clone();
         corner["u"] = json!([2, 3]);
         corner["v"] = json!([2, 3]);
-        for (second, contact) in [
-            (cross([0, 2]), None),
-            (cross([2, 3]), Some([0.0, 2.0, 0.0])),
-            (corner, Some([2.0, 2.0, 0.0])),
+        let mut rotated = first.clone();
+        for plane in [&mut rotated, &mut corner] {
+            plane["xaxis"] = json!([1, 1, 0]);
+            plane["yaxis"] = json!([-1, 1, 0]);
+        }
+        for (first, second, contact) in [
+            (&first, cross([0, 2]), None),
+            (&first, cross([2, 3]), Some([0.0, 2.0, 0.0])),
+            (&rotated, corner, Some([0.0, 2.0 * 2.0_f64.sqrt(), 0.0])),
         ] {
             let input = json!({"id": "boundary-contact", "surfaces": [first, second]}).to_string();
             for name in ["as-given", "moved", "turned", "scaled"] {

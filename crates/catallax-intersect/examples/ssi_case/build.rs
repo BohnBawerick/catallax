@@ -84,7 +84,7 @@ fn vector(v: [Rational; 3]) -> Vector3 {
 }
 
 /// The posed frame: origin, x and the exact normal `x × y`.
-fn frame(
+pub fn frame(
     spec: &Fields<'_>,
     origin: &str,
     pose: &Pose,
@@ -98,6 +98,15 @@ fn frame(
         &(&x[0] * &y[1]) - &(&x[1] * &y[0]),
     ];
     Ok((point(o), vector(x), vector(z)))
+}
+
+pub fn range(spec: &Fields<'_>, key: &str, pose: &Pose) -> Result<[Real; 2], String> {
+    let [lo, hi]: [&RawValue; 2] =
+        serde_json::from_str(field(spec, key)?).map_err(|e| format!("{key}: {e}"))?;
+    Ok([
+        pose.length(&exact(lo)?).into(),
+        pose.length(&exact(hi)?).into(),
+    ])
 }
 
 /// Why a case could not reach Catallax: bad input, or a refused surface.

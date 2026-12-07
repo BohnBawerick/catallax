@@ -12,8 +12,8 @@ python3 -B tools/ssi-corpus/run.py --out /tmp/ssi-scores
 The script checks out the corpus under `target/ssi-corpus`, builds the runner
 (`cargo build --locked --release -p catallax-intersect --example ssi_case`), and runs the
 corpus's `scoring/score.py` once per pose with a unique result name for each
-run. The scorer needs Python 3 with numpy and scipy. Use `--jobs` for parallel
-cases. Catallax must have a clean tracked tree. `--out` must be a new folder.
+run. The scorer needs Python 3 with numpy and scipy. It reads its worker count
+from `SSI_JOBS`. Catallax must have a clean tracked tree. `--out` must be a new folder.
 It gets `summary.json` and `summary.md` only after all 119 pairs have a result
 in each of the four poses.
 
@@ -36,7 +36,7 @@ contract. The supported invocation is `ssi_case <case.json> gsi 1e-6 <out.json>`
 2. It intersects the two whole surfaces the way the Boolean does: the plain
    pair first, then the traced proof for pairs that need one. The work
    allowance is fixed at 100,000,000 units and recorded in both summaries.
-3. It samples each answer curve. Lines, conics and parabola or hyperbola
+3. It samples each answer curve. Lines, circles, ellipses and hyperbola
    branches use their closed forms. Other curves use Catallax's certified
    trace. Sampling stops when the chord sag is under a millionth of the
    smaller patch's size.
@@ -77,3 +77,8 @@ corpus's published reference results. Each pair gets one outcome per pose.
 `summary.json` records the work and time when the runner reports them. Both
 summaries list outcome changes and, separately, which poses use more than 10%
 more work than the as-given pose for each pair.
+
+In `y23_t6_ex4_tangential_point`, the written decimals separate the surfaces
+by about 5.9e-17 at the stated contact. The report records an exact disjoint
+answer for this pair as `runner error` with code `runner.input`. The raw runner
+output retains the exact answer.

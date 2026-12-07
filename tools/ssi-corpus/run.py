@@ -26,6 +26,9 @@ ANSWERED, REFUSED = 1000, 2
 WORK_ALLOWANCE = 100_000_000
 CASE_COUNT = 119
 OUTCOMES = ("answered", "refused", "wrong", "crashed", "runner error")
+INPUT_LIMITATIONS = {
+    "y23_t6_ex4_tangential_point": "the written decimals separate the surfaces by about 5.9e-17",
+}
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
@@ -83,9 +86,9 @@ def build():
     return (ROOT / executables[0]).resolve()
 
 
-def score(corpus, runner, pose, jobs, namespace):
+def score(corpus, runner, pose, namespace):
     engine = f"catallax-{namespace}-{pose}"
-    env = dict(os.environ, SSI_ENGINE=engine, SSI_RUNNER=str(runner), SSI_JOBS=str(jobs), CATALLAX_SSI_POSE=pose)
+    env = dict(os.environ, SSI_ENGINE=engine, SSI_RUNNER=str(runner), CATALLAX_SSI_POSE=pose)
     env.pop("SSI_LABEL", None)
     subprocess.run([sys.executable, "-I", "scoring/score.py", MODE, TOL], cwd=corpus, env=env, check=True)
     run = f"{engine}_{MODE}_{TOL}"
@@ -110,6 +113,9 @@ def outcome(row, raw):
         return "runner error", f"{out.get('status_name', '')}: {out.get('detail', '')}", facts
     if row["verdict"] == "PASS":
         return "answered", "", facts
+    limitation = INPUT_LIMITATIONS.get(row["id"])
+    if limitation and extra.get("exact") is True and extra.get("answer") == "disjoint":
+        return "runner error", f"runner.input: {limitation}", facts
     flags = row.get("flags") or [row["verdict"]]
     return "wrong", f"{row['verdict']}: {flags[0]}", facts
 
@@ -134,7 +140,6 @@ def table(cases):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--out", required=True, type=pathlib.Path, help="new folder for the summary")
-    p.add_argument("--jobs", type=int, default=4)
     a = p.parse_args()
     if a.out.exists():
         sys.exit(f"{a.out} exists; give a new folder")
@@ -152,7 +157,7 @@ def main():
     namespace = uuid.uuid4().hex
     cases = {}
     for pose in POSES:
-        rows, raw = score(corpus, runner, pose, a.jobs, namespace)
+        rows, raw = score(corpus, runner, pose, namespace)
         if len(rows) != CASE_COUNT or {row["id"] for row in rows} != expected_ids:
             sys.exit(f"{pose}: expected one score for each of the {CASE_COUNT} pinned corpus pairs")
         for row in rows:

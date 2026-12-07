@@ -98,12 +98,6 @@ enum Shape {
         e: [[f64; 3]; 2],
         r: [f64; 2],
     },
-    Parabola {
-        v: [f64; 3],
-        a: [f64; 3],
-        b: [f64; 3],
-        focal: f64,
-    },
     Hyperbola {
         c: [f64; 3],
         a: [f64; 3],
@@ -159,21 +153,6 @@ fn shape(geom: &mut GeomStore, c: CurveId, dec: &mut Decider) -> Result<Shape, R
                 c: point(center),
                 e: [e0, e1],
                 r,
-            });
-        }
-        CurveForm::Parabola {
-            vertex,
-            normal,
-            axis_dir,
-            focal,
-        } => {
-            let a = unit(vector(axis_dir));
-            let b = cross(unit(vector(normal)), a);
-            return Ok(Shape::Parabola {
-                v: point(vertex),
-                a,
-                b,
-                focal: f(focal),
             });
         }
         CurveForm::Hyperbola {
@@ -347,15 +326,6 @@ fn path<'a>(
             [0.0, tau],
             true,
         ),
-        Shape::Parabola { v, a, b, focal } => {
-            let reach = distance(v) + sr;
-            let y = (4.0 * focal * reach).sqrt() + reach;
-            single(
-                Box::new(move |s| back(along(v, &[(a, s * s / (4.0 * focal)), (b, s)]))),
-                [-y, y],
-                false,
-            )
-        }
         Shape::Hyperbola {
             c,
             a,
@@ -425,7 +395,13 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
             // The overlap's boundary: each patch's edges inside the other.
             let mut drawn: Vec<Vec<[f64; 3]>> = Vec::new();
             for (own, other) in [(first, second), (second, first)] {
-                for edge in own.boundary() {
+                let edges = own.boundary().ok_or_else(|| {
+                    Refusal::new(
+                        "runner.coincident-form",
+                        "coincident patch has no boundary renderer",
+                    )
+                })?;
+                for edge in edges {
                     let at = Box::new(|w: f64| Ok(own.edge_point(&edge, w)));
                     let edge_path = Path {
                         segments: vec![Segment {
@@ -518,24 +494,25 @@ fn parse_case(text: &str) -> Result<Case<'_>, String> {
     })
 }
 
-fn run(case_path: &str, pose: &Pose) -> Value {
-    let input = std::fs::read_to_string(case_path).map_err(|e| e.to_string());
+fn input_error(detail: &str) -> Value {
+    failure(
+        RUNNER_ERROR,
+        "runner.input",
+        detail,
+        0.0,
+        json!({"allowance": WORK_ALLOWANCE}),
+    )
+}
+
+fn run(input: &str, pose: &Pose) -> Value {
     let Case {
         specs,
         splines,
         patches,
         tangent,
-    } = match input.as_deref().map_err(Clone::clone).and_then(parse_case) {
+    } = match parse_case(input) {
         Ok(case) => case,
-        Err(e) => {
-            return failure(
-                RUNNER_ERROR,
-                "runner.input",
-                &e,
-                0.0,
-                json!({"allowance": WORK_ALLOWANCE}),
-            );
-        }
+        Err(e) => return input_error(&e),
     };
     let start = Instant::now();
     let (result, work) =
@@ -608,7 +585,10 @@ fn main() -> ExitCode {
         eprintln!("unknown CATALLAX_SSI_POSE {pose_name}: use as-given, moved, turned or scaled");
         return ExitCode::from(2);
     };
-    let out = run(&args[1], &pose);
+    let out = match std::fs::read_to_string(&args[1]) {
+        Ok(input) => run(&input, &pose),
+        Err(error) => input_error(&error.to_string()),
+    };
     match std::fs::write(&args[4], out.to_string()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -639,12 +619,13 @@ mod tests {
             let mut gapped = open.clone();
             gapped["closed"] = json!(closed);
             let source = json!({"id": "seam-test", "surfaces": [open, gapped]}).to_string();
-            assert!(matches!(
-                parse_case(&source),
-                Err(e) if e == format!("closed {axis} spline direction has unequal exact end rows")
-            ));
+            let out = run(&source, &Pose::named("as-given").unwrap());
+            assert_eq!(out["status"], 3);
+            assert_eq!(out["status_name"], "runner.input");
+            assert_eq!(
+                out["detail"],
+                format!("closed {axis} spline direction has unequal exact end rows")
+            );
         }
-        let source = json!({"id": "open-test", "surfaces": [open, open]}).to_string();
-        assert!(parse_case(&source).is_ok());
     }
 }

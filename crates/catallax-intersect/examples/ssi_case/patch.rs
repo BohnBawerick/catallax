@@ -269,14 +269,13 @@ impl AnalyticPatch {
     }
 
     /// The parameter rectangle, and which directions close on themselves.
-    fn parameters(&self) -> ([[f64; 2]; 2], [bool; 2]) {
-        match self {
+    fn parameters(&self) -> Option<([[f64; 2]; 2], [bool; 2])> {
+        Some(match self {
             Self::Plane { u, v, .. } => ([*u, *v], [false, false]),
             Self::Cylinder { angle, height, .. } => ([*angle, *height], [full(*angle), false]),
-            Self::Cone { height, .. } => ([[0.0, 360.0], *height], [true, false]),
             Self::Sphere { lon, lat, .. } => ([*lon, *lat], [full(*lon), false]),
-            Self::Torus { major, minor, .. } => ([*major, *minor], [full(*major), full(*minor)]),
-        }
+            Self::Cone { .. } | Self::Torus { .. } => return None,
+        })
     }
 
     /// The point at parameters `(s, t)` in the corpus's convention.
@@ -287,10 +286,6 @@ impl AnalyticPatch {
                 let a = s.to_radians();
                 f.world([r * a.cos(), r * a.sin(), t])
             }
-            Self::Cone { f, tan, .. } => {
-                let a = s.to_radians();
-                f.world([t * tan * a.cos(), t * tan * a.sin(), t])
-            }
             Self::Sphere { f, r, .. } => {
                 let (lo, la) = (s.to_radians(), t.to_radians());
                 f.world([
@@ -299,23 +294,14 @@ impl AnalyticPatch {
                     r * la.sin(),
                 ])
             }
-            Self::Torus {
-                f,
-                major_r,
-                minor_r,
-                ..
-            } => {
-                let (a, b) = (s.to_radians(), t.to_radians());
-                let rho = major_r + minor_r * b.cos();
-                f.world([rho * a.cos(), rho * a.sin(), minor_r * b.sin()])
-            }
+            _ => unreachable!("only coincidence patches have boundary edges"),
         }
     }
 
     /// The patch's boundary edges: no seam of a closed direction, no edge
     /// that collapses to a point, and no edge glued to another one.
-    pub fn boundary(&self) -> Vec<Edge> {
-        let ([u, v], closed) = self.parameters();
+    pub fn boundary(&self) -> Option<Vec<Edge>> {
+        let ([u, v], closed) = self.parameters()?;
         let mut edges = Vec::new();
         if !closed[0] {
             edges.push(Edge {
@@ -371,7 +357,7 @@ impl AnalyticPatch {
             }
             kept.push(edge);
         }
-        kept
+        Some(kept)
     }
 
     /// The point a fraction `w` along a boundary edge.

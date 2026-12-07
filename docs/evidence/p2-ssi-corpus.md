@@ -15,8 +15,11 @@ The tables below preserve that run. Its runner approximated the slope in
 on the intended tangent cones. A new run reconstructs the shared ruling and
 reports failures to represent input or draw an answered intersection as
 `runner error`. This includes declared spline seams that the encoded control
-net cannot represent exactly. The tables below still need a run with the
-corrected runner.
+net cannot represent exactly. It also includes `y23_t6_ex4_tangential_point`,
+whose written decimals separate the surfaces by about 5.9e-17 at the stated
+contact. The current report classifies an exact disjoint answer there as
+`runner error` with code `runner.input`. The tables below still need a run
+with the corrected runner.
 
 To score the current runner:
 

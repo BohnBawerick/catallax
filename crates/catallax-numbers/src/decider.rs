@@ -1661,6 +1661,12 @@ impl Decider {
         Ok(value.sqrt())
     }
 
+    /// Reserves fixed-cost entries before an exact algorithm visits or allocates
+    /// them. Operand-dependent arithmetic is reserved separately.
+    pub fn reserve_exact_steps(&mut self, count: u64) -> Result<(), Refusal> {
+        self.reserve_numeric_work(|work| work.charge(count))
+    }
+
     fn reserve_numeric_work(
         &mut self,
         reserve: impl FnOnce(&mut Work) -> Result<(), &'static str>,

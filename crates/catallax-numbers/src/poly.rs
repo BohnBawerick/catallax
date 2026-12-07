@@ -604,18 +604,36 @@ impl MPoly {
     ) -> Result<Self, Refusal> {
         assert!(axis < self.nvars);
         let mut p = Self::zero(self.nvars);
-        let mut powers = vec![Rational::one()];
+        let one = Rational::one();
+        let mut squares = Vec::new(); // x², x⁴, ..., shared by all terms
+        dec.reserve_exact_steps(self.terms.len() as u64)?;
         for (m, a) in &self.terms {
-            let mut e = m.exponents.clone();
-            let exponent = std::mem::take(&mut e[axis]) as usize;
-            while powers.len() <= exponent {
-                powers.push(dec.exact_mul(powers.last().unwrap(), value)?);
+            let exponent = m.exponents[axis];
+            if value.is_zero() && exponent != 0 {
+                continue;
             }
-            let c = if exponent == 0 {
-                dec.exact_clone(a)?
-            } else {
-                dec.exact_mul(a, &powers[exponent])?
+            let mut scaled = None;
+            if exponent != 0 && value != &one {
+                let bits = u32::BITS - exponent.leading_zeros();
+                dec.reserve_exact_steps(u64::from(bits))?;
+                while squares.len() + 1 < bits as usize {
+                    let previous = squares.last().unwrap_or(value);
+                    squares.push(dec.exact_mul(previous, previous)?);
+                }
+                let mut remaining = exponent;
+                while remaining != 0 {
+                    let bit = remaining.trailing_zeros() as usize;
+                    let power = if bit == 0 { value } else { &squares[bit - 1] };
+                    scaled = Some(dec.exact_mul(scaled.as_ref().unwrap_or(a), power)?);
+                    remaining &= remaining - 1;
+                }
+            }
+            let c = match scaled {
+                Some(c) => c,
+                None => dec.exact_clone(a)?,
             };
+            let mut e = m.exponents.clone();
+            e[axis] = 0;
             p.accumulate_with(Monomial::new(e), c, |a, b| dec.exact_add(a, b))?;
         }
         Ok(p)
@@ -819,10 +837,8 @@ impl MPoly {
     }
     /// Converts to a univariate polynomial if all other variables are absent.
     pub fn to_upoly(&self, var: usize) -> Option<UPoly> {
-        self.to_upoly_with(var, |value| {
-            Ok::<_, std::convert::Infallible>(value.clone())
-        })
-        .unwrap()
+        self.to_upoly_with(var, None)
+            .expect("unmetered coefficient conversion")
     }
 
     /// Copies the coefficients into a univariate polynomial within the allowance.
@@ -831,15 +847,21 @@ impl MPoly {
         var: usize,
         dec: &mut Decider,
     ) -> Result<Option<UPoly>, Refusal> {
-        self.to_upoly_with(var, |value| dec.exact_clone(value))
+        self.to_upoly_with(var, Some(dec))
     }
 
-    fn to_upoly_with<E>(
+    fn to_upoly_with(
         &self,
         var: usize,
-        mut copy: impl FnMut(&Rational) -> Result<Rational, E>,
-    ) -> Result<Option<UPoly>, E> {
+        mut dec: Option<&mut Decider>,
+    ) -> Result<Option<UPoly>, Refusal> {
         assert!(var < self.nvars);
+        if self.is_zero() {
+            return Ok(Some(UPoly::zero()));
+        }
+        if let Some(dec) = dec.as_deref_mut() {
+            dec.reserve_exact_steps((self.terms.len() as u64).saturating_mul(self.nvars as u64))?;
+        }
         if self.terms.keys().any(|m| {
             m.exponents
                 .iter()
@@ -854,9 +876,15 @@ impl MPoly {
             .map(|m| m.exponents[var] as usize)
             .max()
             .unwrap_or(0);
+        if let Some(dec) = dec.as_deref_mut() {
+            dec.reserve_exact_steps(degree as u64 + 1)?;
+        }
         let mut c = vec![Rational::zero(); degree + 1];
         for (m, a) in &self.terms {
-            c[m.exponents[var] as usize] = copy(a)?;
+            c[m.exponents[var] as usize] = match dec.as_deref_mut() {
+                Some(dec) => dec.exact_clone(a)?,
+                None => a.clone(),
+            };
         }
         Ok(Some(UPoly::new(c)))
     }

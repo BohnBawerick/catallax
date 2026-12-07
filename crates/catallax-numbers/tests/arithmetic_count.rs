@@ -123,6 +123,31 @@ fn polynomial_degree_borrows_and_equality_reserves_wide_coefficients() {
 }
 
 #[test]
+fn sparse_specialization_and_dense_conversion_respect_the_allowance() {
+    let p = MPoly::from_terms(1, vec![(vec![257], r("3")), (vec![0], r("2"))]);
+    let at = |value, limit| {
+        with_operation_budget(limit, || {
+            p.at_coordinate(0, &value, &mut Decider::default())
+        })
+        .0
+    };
+    assert_eq!(at(r("0"), 32).unwrap(), MPoly::constant(1, r("2")));
+    assert_eq!(at(r("-1"), 256).unwrap(), MPoly::constant(1, r("-1")));
+    let dense =
+        |limit| with_operation_budget(limit, || p.to_upoly_budgeted(0, &mut Decider::default())).0;
+    assert_eq!(dense(32).unwrap_err().code, "numbers.operation-budget");
+    assert_eq!(dense(1024).unwrap(), p.to_upoly(0));
+    let mut capped = Decider::new(BudgetPolicy {
+        max_work: 32,
+        ..BudgetPolicy::default()
+    });
+    assert_eq!(
+        p.to_upoly_budgeted(0, &mut capped).unwrap_err().code,
+        "numbers.budget-exhausted"
+    );
+}
+
+#[test]
 fn budgeted_ball_conversions_charge_for_expanded_dyadics() {
     let precision = 128;
     let one = Rational::one();

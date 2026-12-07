@@ -202,6 +202,12 @@ impl BSplineSurface {
         } else {
             2
         };
+        let d = degree as u128;
+        let entries = d * (d + 1) / 2 * sides as u128;
+        let entries = u64::try_from(entries).map_err(|_| {
+            Refusal::new("numbers.budget-exhausted", "blossom factor count overflows")
+        })?;
+        dec.reserve_exact_steps(entries)?;
         for r in 1..=degree {
             for j in (r..=degree).rev() {
                 let index = span - degree + j;
@@ -232,6 +238,9 @@ impl BSplineSurface {
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let degree = values.len() - 1;
+        // The first factor table has one entry per inner iteration, including
+        // endpoint and equal-control blends that do no rational arithmetic.
+        dec.reserve_exact_steps(factors[0].len() as u64)?;
         let mut index = 0;
         for r in 1..=degree {
             let side = usize::from(r > degree - high_arguments);
@@ -775,5 +784,30 @@ impl Net {
             }
         }
         Ok(net)
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use catallax_numbers::with_operation_budget;
+
+    #[test]
+    fn endpoint_blossom_reserves_the_traversal_before_moving_controls() {
+        let degree = 8;
+        let steps = degree * (degree + 1) / 2;
+        let factors = [vec![[Rational::one(), Rational::zero()]; steps], vec![]];
+        let mut controls: Vec<_> = (0..=degree)
+            .map(|i| std::array::from_fn(|_| Rc::new(Rational::from_i64(i as i64))))
+            .collect();
+        let original = controls.clone();
+        let (result, _) = with_operation_budget(steps as u64 - 1, || {
+            BSplineSurface::rational_blossom(&mut controls, &factors, 0, &mut Decider::default())
+        });
+        assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+        assert_eq!(controls, original);
+        BSplineSurface::rational_blossom(&mut controls, &factors, 0, &mut Decider::default())
+            .unwrap();
+        assert_eq!(controls[degree], original[0]);
     }
 }

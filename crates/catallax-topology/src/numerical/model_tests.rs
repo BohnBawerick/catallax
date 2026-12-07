@@ -259,6 +259,64 @@ fn a_definition_with_a_missing_edge_is_refused_not_indexed() {
     );
 }
 
+#[test]
+fn certified_boolean_floors_the_gap_of_an_unchanged_tolerant_edge() {
+    use tolerance::EntityKind;
+
+    let mut dec = Decider::default();
+    let mut definition = quarter();
+    let floor = q("0.0000001");
+    let gap = q("0.000000095");
+    let half = q("1/2");
+    let index = definition.faces[0].loops[0][0].edge;
+    let [a, b] = definition.edges[index]
+        .vertices
+        .map(|vertex| definition.vertices[vertex].position.clone());
+    let mut middle = std::array::from_fn(|i| (&a[i] + &b[i]) * half.clone());
+    middle[2] = &middle[2] + &gap;
+    definition.edges[index].curve = Curve::BSpline(
+        catallax_shapes::BSplineCurve::new(
+            1,
+            vec![q("0"), q("0"), half, q("1"), q("1")],
+            [a, middle, b]
+                .into_iter()
+                .map(|[x, y, z]| Point3::new(x.into(), y.into(), z.into()))
+                .collect(),
+            vec![catallax_numbers::Real::one(); 3],
+            &mut dec,
+        )
+        .unwrap(),
+    );
+    let source = build(definition.clone(), NumericalOptions::default(), &mut dec).unwrap();
+    let edge = &definition.edges[index];
+    let ordinary = source
+        .stored_tolerance(EntityKind::Edge, &edge.key)
+        .unwrap();
+    assert!(ordinary.mm() > &floor);
+
+    let proved = source.boolean_edge_bounds(&mut dec).unwrap();
+    let bound = &proved.as_map()[edge.key.as_str()];
+    assert!(bound >= &gap && bound < &floor);
+    let next = source
+        .rebuild_with_certified_edges(definition.clone(), Vec::new(), &proved, &mut dec)
+        .unwrap();
+    assert_eq!(
+        next.stored_tolerance(EntityKind::Edge, &edge.key)
+            .unwrap()
+            .mm(),
+        &floor
+    );
+    for index in edge.vertices {
+        let vertex = &definition.vertices[index];
+        assert_eq!(
+            next.stored_tolerance(EntityKind::Vertex, &vertex.key)
+                .unwrap()
+                .mm(),
+            &floor
+        );
+    }
+}
+
 /// The quarter cylinder with its wall this far off its edges.
 fn gapped(radius: &str) -> NumericalDefinition {
     let mut definition = quarter();

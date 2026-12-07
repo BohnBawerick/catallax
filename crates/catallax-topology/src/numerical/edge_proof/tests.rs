@@ -171,6 +171,41 @@ fn an_unchanged_edge_carries_its_proved_bow() {
 }
 
 #[test]
+fn certified_boolean_admits_a_gap_just_under_the_cap() {
+    use super::super::{
+        NumericalOptions, build, build_with_native_trims,
+        test_fixture::{bowed_copy, quarter},
+        tolerance::EntityKind,
+    };
+
+    let definition = quarter();
+    let (copy, key) = bowed_copy(&definition, "0.0076");
+    let options = NumericalOptions {
+        tolerance_mm: Rational::parse("0.006").unwrap(),
+        vertex_tolerance_mm: Some(Rational::parse("0.01").unwrap()),
+    };
+    let mut dec = Decider::default();
+    let source = build(definition.clone(), options.clone(), &mut dec).unwrap();
+    let ordinary = build_with_native_trims(
+        definition.clone(),
+        vec![copy.clone()],
+        options.clone(),
+        &mut dec,
+    )
+    .err()
+    .expect("ordinary admission pads the midpoint gap past the cap");
+    assert_eq!(ordinary.code, "numbers.numerical-tolerance-exceeded");
+
+    let proved = source.boolean_edge_bounds(&mut dec).unwrap();
+    let next = source
+        .rebuild_with_certified_edges(definition, vec![copy], &proved, &mut dec)
+        .unwrap();
+    let stored = next.stored_tolerance(EntityKind::Edge, &key).unwrap().mm();
+    let midpoint_gap = Rational::parse("0.0057").unwrap();
+    assert!(stored >= &midpoint_gap && stored <= &options.tolerance_mm);
+}
+
+#[test]
 fn published_bound_covers_the_bow_on_the_second_face() {
     use super::super::tolerance::EntityKind;
     use super::super::{

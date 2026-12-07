@@ -1133,7 +1133,7 @@ mod tests {
     };
 
     #[test]
-    fn retained_edge_uses_the_proved_gap_for_clearance() {
+    fn certified_boolean_clearance_uses_the_proved_edge_gap() {
         let mut dec = Decider::default();
         let mut model = Model::new();
         let ten = Rational::from(10);
@@ -1149,13 +1149,6 @@ mod tests {
             .pop()
             .unwrap();
         shell.definition.name = "Clearance fixture".into();
-        let original = build_with_native_trims(
-            shell.definition.clone(),
-            shell.native_trims.clone(),
-            NumericalOptions::default(),
-            &mut dec,
-        )
-        .unwrap();
         let edge = shell
             .definition
             .edges
@@ -1172,26 +1165,17 @@ mod tests {
             panic!("a block edge is a line")
         };
         line.origin.y = &line.origin.y + &catallax_numbers::Real::from(fit.clone());
-        let certified = original
-            .rebuild_with_certified_edges(
-                shell.definition.clone(),
-                shell.native_trims.clone(),
-                &original.boolean_edge_bounds(&mut dec).unwrap(),
-                &mut dec,
-            )
-            .unwrap();
-        let retained = certified
-            .rebuild_with_certified_edges(
-                shell.definition,
-                shell.native_trims,
-                &certified.boolean_edge_bounds(&mut dec).unwrap(),
-                &mut dec,
-            )
-            .unwrap();
-        let stored = retained.stored_tolerance(EntityKind::Edge, &key).unwrap();
-        assert!((stored.mm() - &fit).abs() < Rational::parse("0.000000000001").unwrap());
-        let gap =
-            &retained.tolerances().floor_mm + &(&fit * &Rational::from_ratio(21, 10).unwrap());
+        let source = build_with_native_trims(
+            shell.definition,
+            shell.native_trims,
+            NumericalOptions::default(),
+            &mut dec,
+        )
+        .unwrap();
+        let stored = source.stored_tolerance(EntityKind::Edge, &key).unwrap();
+        let padded = &fit * &Rational::from_ratio(11, 10).unwrap();
+        assert!((stored.mm() - &padded).abs() < Rational::parse("0.000000000001").unwrap());
+        let gap = &source.tolerances().floor_mm + &(&fit * &Rational::from_ratio(21, 10).unwrap());
         let cos = Rational::from_ratio(3, 5).unwrap();
         let sin = Rational::from_ratio(4, 5).unwrap();
         let half = Rational::from_ratio(1, 2).unwrap();
@@ -1212,7 +1196,7 @@ mod tests {
         .unwrap();
         let tool = tool_shells(&model, tool, &fit, &mut dec).unwrap();
         let result = boolean(
-            &retained,
+            &source,
             &tool,
             BooleanKind::Subtract,
             "clear",
@@ -1220,6 +1204,6 @@ mod tests {
             &mut dec,
         )
         .unwrap();
-        assert_eq!(result.body.counts().faces, retained.counts().faces + 4);
+        assert_eq!(result.body.counts().faces, source.counts().faces + 4);
     }
 }

@@ -47,6 +47,8 @@ pub(super) struct EdgeCertificates {
     pub check: BTreeSet<usize>,
     /// Unchanged edges and the proved bound each keeps.
     pub keep: BTreeMap<usize, Rational>,
+    /// Unchanged source edges that can stay exact under the result's floor.
+    pub keep_exact: BTreeSet<usize>,
 }
 
 pub(super) struct Index<'a> {
@@ -522,12 +524,8 @@ impl NumericalBody {
     ///
     /// `proved` is what [`NumericalBody::boolean_edge_bounds`] gave for this
     /// body's edges. An edge the edit leaves as it is, range and face copies
-    /// alike, carries its proved bound into the result where that bound is
-    /// over rule T1's floor, whether this body held a certificate for it or
-    /// not: an edge that ordinary admission stored as exact from its samples
-    /// is published with the gap that was proved for it. An unchanged edge
-    /// with a proved gap inside the floor stays as ordinary admission stores
-    /// it.
+    /// alike, carries its proved bound into the result. An unchanged exact
+    /// edge stays exact when its proved gap is within rule T1's floor.
     pub fn rebuild_with_certified_edges(
         &self,
         definition: NumericalDefinition,
@@ -599,6 +597,7 @@ impl NumericalBody {
                 .map(|b| ((b.face.as_str(), b.boundary, b.use_index), b))
                 .collect::<BTreeMap<_, _>>()
         });
+        let handles = certify_changes.then(|| self.model.edge_handles());
         let before: BTreeMap<_, _> = self
             .definition
             .edges
@@ -639,12 +638,10 @@ impl NumericalBody {
                             && (uv.is_some() || ends == trim.uv)
                     })
                 });
-            if unchanged && !certified {
-                let bound = &certify
-                    .expect("uncertified edges are selected only for a certified rebuild")
-                    [old.key.as_str()];
-                if bound > &self.tolerances.floor_mm {
-                    result.keep.insert(index, bound.clone());
+            if unchanged && let (Some(proved), Some(handles)) = (certify, &handles) {
+                result.keep.insert(index, proved[old.key.as_str()].clone());
+                if self.model.edge(handles[old_index]).tolerance.is_none() {
+                    result.keep_exact.insert(index);
                 }
                 continue;
             }

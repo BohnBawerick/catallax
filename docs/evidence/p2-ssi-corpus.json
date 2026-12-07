@@ -5,36 +5,36 @@
   "mode": "gsi",
   "approximation_tolerance": "1e-6"
  },
- "catallax": "282e785bfbd6364ae757de52fb36293817744c7b",
+ "catallax": "578bd1291f6b5fe4df992e053c9ac7b77bb3d8ca",
  "work_allowance": 100000000,
  "counts": {
   "as-given": {
    "answered": 63,
-   "refused": 32,
+   "refused": 33,
    "wrong": 0,
    "crashed": 0,
-   "runner error": 24
+   "runner error": 23
   },
   "moved": {
    "answered": 62,
-   "refused": 35,
+   "refused": 36,
    "wrong": 0,
    "crashed": 0,
-   "runner error": 22
+   "runner error": 21
   },
   "turned": {
    "answered": 61,
-   "refused": 34,
+   "refused": 35,
    "wrong": 0,
    "crashed": 0,
-   "runner error": 24
+   "runner error": 23
   },
   "scaled": {
    "answered": 63,
-   "refused": 32,
+   "refused": 33,
    "wrong": 0,
    "crashed": 0,
-   "runner error": 24
+   "runner error": 23
   }
  },
  "outcome_differs_by_pose": [
@@ -134,25 +134,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.301324
+     "time_ms": 0.264934
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.340754
+     "time_ms": 0.388952
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.299722
+     "time_ms": 0.369913
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.33195
+     "time_ms": 0.26380099999999995
     }
    }
   },
@@ -165,25 +165,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.349147
+     "time_ms": 0.300608
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.33907099999999996
+     "time_ms": 0.326958
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.329247
+     "time_ms": 0.386118
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.31273100000000004
+     "time_ms": 0.31911500000000004
     }
    }
   },
@@ -196,25 +196,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 10,
-     "time_ms": 0.507795
+     "time_ms": 0.50573
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 10,
-     "time_ms": 0.48931699999999995
+     "time_ms": 0.491227
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 10,
-     "time_ms": 0.5338050000000001
+     "time_ms": 0.5078520000000001
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 10,
-     "time_ms": 0.481525
+     "time_ms": 0.47286700000000004
     }
    }
   },
@@ -227,25 +227,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.25883
+     "time_ms": 0.273677
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.21822
+     "time_ms": 0.289551
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.299161
+     "time_ms": 0.27585
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.230318
+     "time_ms": 0.281078
     }
    }
   },
@@ -258,25 +258,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.250018
+     "time_ms": 0.333487
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.272871
+     "time_ms": 0.303442
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.258139
+     "time_ms": 0.316652
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.261805
+     "time_ms": 0.289551
     }
    }
   },
@@ -289,25 +289,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.280453
+     "time_ms": 0.231022
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.295095
+     "time_ms": 0.208077
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.296837
+     "time_ms": 0.262099
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.320222
+     "time_ms": 0.308358
     }
    }
   },
@@ -320,25 +320,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 66,
-     "time_ms": 0.53672
+     "time_ms": 0.53156
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 66,
-     "time_ms": 0.508526
+     "time_ms": 0.5119900000000001
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 66,
-     "time_ms": 0.496679
+     "time_ms": 0.532609
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 66,
-     "time_ms": 0.500093
+     "time_ms": 0.5071
     }
    }
   },
@@ -351,25 +351,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.340804
+     "time_ms": 0.33956600000000003
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.325892
+     "time_ms": 0.324083
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.36766499999999996
+     "time_ms": 0.422622
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.324168
+     "time_ms": 0.32278999999999997
     }
    }
   },
@@ -413,25 +413,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 1221962,
-     "time_ms": 13.125793999999999
+     "time_ms": 13.832374999999999
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 1222052,
-     "time_ms": 12.896678
+     "time_ms": 12.935713999999999
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99981581,
-     "time_ms": 887.916412
+     "time_ms": 1076.994805
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 550424,
-     "time_ms": 8.414036
+     "time_ms": 8.45013
     }
    }
   },
@@ -444,25 +444,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 17525,
-     "time_ms": 1.078757
+     "time_ms": 1.143643
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 17525,
-     "time_ms": 1.110324
+     "time_ms": 1.085042
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 18000,
-     "time_ms": 1.174741
+     "time_ms": 1.154725
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 17528,
-     "time_ms": 1.1082509999999999
+     "time_ms": 1.119643
     }
    }
   },
@@ -475,25 +475,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 3501,
-     "time_ms": 1.077615
+     "time_ms": 1.034175
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 3501,
-     "time_ms": 1.083253
+     "time_ms": 1.069377
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 3876,
-     "time_ms": 1.295584
+     "time_ms": 1.247166
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 3501,
-     "time_ms": 1.064925
+     "time_ms": 1.06619
     }
    }
   },
@@ -568,25 +568,25 @@
      "outcome": "refused",
      "detail": "intersect.traced-pair-required",
      "work": 0,
-     "time_ms": 0.266812
+     "time_ms": 0.392108
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.traced-pair-required",
      "work": 0,
-     "time_ms": 0.305191
+     "time_ms": 0.32804999999999995
     },
     "turned": {
      "outcome": "refused",
      "detail": "intersect.traced-pair-required",
      "work": 0,
-     "time_ms": 0.350379
+     "time_ms": 0.333857
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.traced-pair-required",
      "work": 0,
-     "time_ms": 0.244959
+     "time_ms": 0.23741199999999998
     }
    }
   },
@@ -599,25 +599,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.329698
+     "time_ms": 0.41355899999999995
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.32806399999999997
+     "time_ms": 0.33292700000000003
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.317088
+     "time_ms": 0.319566
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.306162
+     "time_ms": 0.272013
     }
    }
   },
@@ -630,25 +630,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.301075
+     "time_ms": 0.399709
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.280603
+     "time_ms": 0.259034
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.29330300000000004
+     "time_ms": 0.28980100000000003
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.25762799999999997
+     "time_ms": 0.261567
     }
    }
   },
@@ -661,25 +661,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.29319300000000004
+     "time_ms": 0.388252
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.30756300000000003
+     "time_ms": 0.258494
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.314825
+     "time_ms": 0.317784
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.224708
+     "time_ms": 0.32073799999999997
     }
    }
   },
@@ -692,25 +692,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.351821
+     "time_ms": 0.424116
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.315846
+     "time_ms": 0.340588
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.26311599999999996
+     "time_ms": 0.332766
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.345552
+     "time_ms": 0.324784
     }
    }
   },
@@ -754,25 +754,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 1507,
-     "time_ms": 0.555998
+     "time_ms": 0.811546
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 1507,
-     "time_ms": 0.706776
+     "time_ms": 0.632282
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 2010,
-     "time_ms": 0.6997950000000001
+     "time_ms": 0.708727
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 1507,
-     "time_ms": 0.666184
+     "time_ms": 0.6644100000000001
     }
    }
   },
@@ -785,25 +785,25 @@
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 45952,
-     "time_ms": 4.2847409999999995
+     "time_ms": 6.676067
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 45952,
-     "time_ms": 4.700669
+     "time_ms": 4.668834
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999998,
-     "time_ms": 16394.368164
+     "time_ms": 16385.222912
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 47048,
-     "time_ms": 5.077205
+     "time_ms": 5.32448
     }
    }
   },
@@ -816,25 +816,25 @@
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999995,
-     "time_ms": 1558.3295779999999
+     "time_ms": 2029.156527
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999996,
-     "time_ms": 1536.97856
+     "time_ms": 1585.2016170000002
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999974,
-     "time_ms": 2196.611577
+     "time_ms": 2194.8726340000003
     },
     "scaled": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999987,
-     "time_ms": 1341.882842
+     "time_ms": 1361.002477
     }
    }
   },
@@ -878,25 +878,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.243897
+     "time_ms": 0.233375
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.222887
+     "time_ms": 0.219714
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.24643199999999998
+     "time_ms": 0.23640999999999998
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.223428
+     "time_ms": 0.229009
     }
    }
   },
@@ -909,25 +909,25 @@
      "outcome": "refused",
      "detail": "intersect.traced-pair-required",
      "work": 0,
-     "time_ms": 0.18497000000000002
+     "time_ms": 0.334108
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.traced-pair-required",
      "work": 0,
-     "time_ms": 0.17972
+     "time_ms": 0.181706
     },
     "turned": {
      "outcome": "refused",
      "detail": "intersect.traced-pair-required",
      "work": 0,
-     "time_ms": 0.17441299999999998
+     "time_ms": 0.179843
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.traced-pair-required",
      "work": 0,
-     "time_ms": 0.268085
+     "time_ms": 0.16930800000000001
     }
    }
   },
@@ -940,25 +940,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.16736299999999998
+     "time_ms": 0.28631700000000004
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.172961
+     "time_ms": 0.185502
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.17060799999999998
+     "time_ms": 0.177329
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.167041
+     "time_ms": 0.290881
     }
    }
   },
@@ -971,25 +971,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.162765
+     "time_ms": 0.244273
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.173311
+     "time_ms": 0.164821
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.20336700000000002
+     "time_ms": 0.168486
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.173232
+     "time_ms": 0.15787
     }
    }
   },
@@ -1002,25 +1002,25 @@
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 785020,
-     "time_ms": 8.529453
+     "time_ms": 8.501066
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 785020,
-     "time_ms": 8.762313
+     "time_ms": 8.836027
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999969,
-     "time_ms": 16154.259683999999
+     "time_ms": 16142.253574000002
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 786554,
-     "time_ms": 9.338569999999999
+     "time_ms": 9.471102
     }
    }
   },
@@ -1033,25 +1033,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 2158,
-     "time_ms": 0.6340859999999999
+     "time_ms": 0.8305250000000001
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 2158,
-     "time_ms": 0.485752
+     "time_ms": 0.486821
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 2633,
-     "time_ms": 0.6001850000000001
+     "time_ms": 0.670571
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 2158,
-     "time_ms": 0.49178199999999994
+     "time_ms": 0.558238
     }
    }
   },
@@ -1064,25 +1064,25 @@
      "outcome": "refused",
      "detail": "intersect.spline-pair-tangent",
      "work": 187190,
-     "time_ms": 4.544873
+     "time_ms": 6.746364000000001
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.spline-pair-tangent",
      "work": 187310,
-     "time_ms": 4.715519
+     "time_ms": 4.618507
     },
     "turned": {
      "outcome": "refused",
      "detail": "intersect.spline-pair-tangent",
      "work": 1219027,
-     "time_ms": 114.092785
+     "time_ms": 114.794805
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.spline-pair-tangent",
      "work": 187190,
-     "time_ms": 4.711092
+     "time_ms": 4.737638
     }
    }
   },
@@ -1095,25 +1095,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.267103
+     "time_ms": 0.411516
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.255094
+     "time_ms": 0.242449
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.399211
+     "time_ms": 0.340198
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.230678
+     "time_ms": 0.269901
     }
    }
   },
@@ -1126,25 +1126,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.226982
+     "time_ms": 0.298504
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.21611499999999997
+     "time_ms": 0.217
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.32193499999999997
+     "time_ms": 0.342281
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.194252
+     "time_ms": 0.21417499999999998
     }
    }
   },
@@ -1157,25 +1157,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 1016,
-     "time_ms": 0.468517
+     "time_ms": 0.469065
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 5017,
-     "time_ms": 0.618572
+     "time_ms": 0.602027
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 5339,
-     "time_ms": 0.6815680000000001
+     "time_ms": 0.639693
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 3235,
-     "time_ms": 0.574036
+     "time_ms": 0.545048
     }
    }
   },
@@ -1188,25 +1188,25 @@
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 19017,
-     "time_ms": 1.856048
+     "time_ms": 2.725891
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 19017,
-     "time_ms": 1.8902109999999999
+     "time_ms": 1.921314
     },
     "turned": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 20930,
-     "time_ms": 2.032834
+     "time_ms": 2.0842080000000003
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 19477,
-     "time_ms": 1.9696900000000002
+     "time_ms": 1.9618499999999999
     }
    }
   },
@@ -1219,25 +1219,25 @@
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 696,
-     "time_ms": 0.38172500000000004
+     "time_ms": 0.34717800000000004
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 696,
-     "time_ms": 0.36039299999999996
+     "time_ms": 0.361751
     },
     "turned": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 1021,
-     "time_ms": 0.403849
+     "time_ms": 0.402911
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 696,
-     "time_ms": 0.33693900000000004
+     "time_ms": 0.417304
     }
    }
   },
@@ -1281,25 +1281,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.265039
+     "time_ms": 0.333378
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.263287
+     "time_ms": 0.24046599999999999
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.271919
+     "time_ms": 0.27863299999999996
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.25868
+     "time_ms": 0.264642
     }
    }
   },
@@ -1312,25 +1312,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.243658
+     "time_ms": 0.24246
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.218039
+     "time_ms": 0.226054
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.237378
+     "time_ms": 0.25533799999999995
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.217958
+     "time_ms": 0.22847699999999999
     }
    }
   },
@@ -1343,25 +1343,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.24585100000000001
+     "time_ms": 0.32018800000000003
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.23196
+     "time_ms": 0.31666099999999997
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.24583
+     "time_ms": 0.244241
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.246622
+     "time_ms": 0.22378
     }
    }
   },
@@ -1374,25 +1374,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.24182399999999998
+     "time_ms": 0.252413
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.23245000000000002
+     "time_ms": 0.24646500000000002
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.26339799999999997
+     "time_ms": 0.28725700000000004
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.227093
+     "time_ms": 0.219733
     }
    }
   },
@@ -1405,25 +1405,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.220251
+     "time_ms": 0.221107
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.19938
+     "time_ms": 0.201998
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.19339199999999998
+     "time_ms": 0.20263799999999998
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.24943600000000002
+     "time_ms": 0.234436
     }
    }
   },
@@ -1436,25 +1436,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.190306
+     "time_ms": 0.255029
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.284259
+     "time_ms": 0.16480999999999998
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.27836
+     "time_ms": 0.266445
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.240842
+     "time_ms": 0.16424899999999998
     }
    }
   },
@@ -1467,25 +1467,25 @@
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 82394,
-     "time_ms": 13.94543
+     "time_ms": 14.340107
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 82394,
-     "time_ms": 15.362766
+     "time_ms": 15.5821
     },
     "turned": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 83840,
-     "time_ms": 22.721557999999998
+     "time_ms": 23.241386
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 83149,
-     "time_ms": 14.502654
+     "time_ms": 14.388382
     }
    }
   },
@@ -1498,25 +1498,25 @@
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999918,
-     "time_ms": 1811.6200529999999
+     "time_ms": 2519.060502
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999998,
-     "time_ms": 3702.6685669999997
+     "time_ms": 3694.055245
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999988,
-     "time_ms": 1117.4526469999998
+     "time_ms": 1144.3839520000001
     },
     "scaled": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999913,
-     "time_ms": 1788.331301
+     "time_ms": 1818.578033
     }
    }
   },
@@ -1529,25 +1529,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.213492
+     "time_ms": 0.250682
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.196345
+     "time_ms": 0.166412
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.23096799999999998
+     "time_ms": 0.23280299999999998
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.24880600000000003
+     "time_ms": 0.23316499999999998
     }
    }
   },
@@ -1560,25 +1560,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.220442
+     "time_ms": 0.22830699999999998
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.20403700000000002
+     "time_ms": 0.20727500000000001
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.194383
+     "time_ms": 0.19071
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.167913
+     "time_ms": 0.163659
     }
    }
   },
@@ -1591,25 +1591,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.247572
+     "time_ms": 0.21856299999999998
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.234644
+     "time_ms": 0.219895
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.195374
+     "time_ms": 0.20419099999999998
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.200583
+     "time_ms": 0.206153
     }
    }
   },
@@ -1622,25 +1622,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.24646200000000001
+     "time_ms": 0.302251
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.22645099999999999
+     "time_ms": 0.235879
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.222205
+     "time_ms": 0.220305
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.210789
+     "time_ms": 0.238383
     }
    }
   },
@@ -1653,25 +1653,25 @@
      "outcome": "refused",
      "detail": "shapes.rational-patch-unproven",
      "work": 135074,
-     "time_ms": 20.41731
+     "time_ms": 28.278782
     },
     "moved": {
      "outcome": "refused",
      "detail": "shapes.rational-patch-unproven",
      "work": 14830109,
-     "time_ms": 3550.2547990000003
+     "time_ms": 3543.763262
     },
     "turned": {
      "outcome": "refused",
      "detail": "shapes.rational-patch-unproven",
      "work": 278938,
-     "time_ms": 60.17526
+     "time_ms": 59.645261999999995
     },
     "scaled": {
      "outcome": "refused",
      "detail": "shapes.rational-patch-unproven",
      "work": 135452,
-     "time_ms": 21.713056
+     "time_ms": 21.689896
     }
    }
   },
@@ -1684,25 +1684,25 @@
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 1486,
-     "time_ms": 0.562048
+     "time_ms": 0.5839690000000001
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 1501,
-     "time_ms": 0.585663
+     "time_ms": 0.6305189999999999
     },
     "turned": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 2915,
-     "time_ms": 0.830432
+     "time_ms": 0.718732
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 1486,
-     "time_ms": 0.677491
+     "time_ms": 0.562345
     }
    }
   },
@@ -1715,25 +1715,25 @@
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 135385,
-     "time_ms": 8.716125
+     "time_ms": 8.989369
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 149957,
-     "time_ms": 11.872853
+     "time_ms": 12.034633
     },
     "turned": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 140858,
-     "time_ms": 10.229904999999999
+     "time_ms": 10.469357
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 138197,
-     "time_ms": 9.139909
+     "time_ms": 9.240340999999999
     }
    }
   },
@@ -1746,25 +1746,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 1681,
-     "time_ms": 0.651482
+     "time_ms": 0.8525689999999999
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 1695,
-     "time_ms": 0.680446
+     "time_ms": 0.627325
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 2317,
-     "time_ms": 0.714988
+     "time_ms": 0.766095
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 1825,
-     "time_ms": 0.59679
+     "time_ms": 0.5698259999999999
     }
    }
   },
@@ -1777,25 +1777,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 1816,
-     "time_ms": 0.48297900000000005
+     "time_ms": 0.588215
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 1827,
-     "time_ms": 0.6896899999999999
+     "time_ms": 0.6098279999999999
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 2474,
-     "time_ms": 0.7720239999999999
+     "time_ms": 0.804103
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 1816,
-     "time_ms": 0.6289079999999999
+     "time_ms": 0.620002
     }
    }
   },
@@ -1808,25 +1808,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 1816,
-     "time_ms": 0.658833
+     "time_ms": 0.6335540000000001
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 1827,
-     "time_ms": 0.666474
+     "time_ms": 0.622507
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 2495,
-     "time_ms": 0.798063
+     "time_ms": 0.8136070000000001
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 1816,
-     "time_ms": 0.568617
+     "time_ms": 0.5405110000000001
     }
    }
   },
@@ -1839,25 +1839,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 1816,
-     "time_ms": 0.6077670000000001
+     "time_ms": 0.6405850000000001
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 1827,
-     "time_ms": 0.702289
+     "time_ms": 0.634386
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 2497,
-     "time_ms": 0.816712
+     "time_ms": 0.852797
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 1829,
-     "time_ms": 0.719815
+     "time_ms": 0.564988
     }
    }
   },
@@ -1870,25 +1870,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 1816,
-     "time_ms": 0.625613
+     "time_ms": 0.620365
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 1828,
-     "time_ms": 0.690701
+     "time_ms": 0.597951
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 2497,
-     "time_ms": 0.711143
+     "time_ms": 0.779114
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 1826,
-     "time_ms": 0.624882
+     "time_ms": 0.691971
     }
    }
   },
@@ -1901,25 +1901,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 1563,
-     "time_ms": 0.6573910000000001
+     "time_ms": 0.555696
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 1563,
-     "time_ms": 0.585122
+     "time_ms": 0.5558069999999999
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 1944,
-     "time_ms": 0.675729
+     "time_ms": 0.64452
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 1565,
-     "time_ms": 0.5994740000000001
+     "time_ms": 0.567852
     }
    }
   },
@@ -1932,25 +1932,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 62136,
-     "time_ms": 13.192945
+     "time_ms": 13.117765
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 62136,
-     "time_ms": 13.918026999999999
+     "time_ms": 13.82037
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 63582,
-     "time_ms": 21.246706
+     "time_ms": 21.259461
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 62136,
-     "time_ms": 13.710429999999999
+     "time_ms": 13.687887
     }
    }
   },
@@ -1963,25 +1963,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 74890,
-     "time_ms": 15.788961
+     "time_ms": 16.124805
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 75786,
-     "time_ms": 16.664618
+     "time_ms": 16.636544999999998
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 78062,
-     "time_ms": 23.636727999999998
+     "time_ms": 23.472236
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 74890,
-     "time_ms": 16.64249
+     "time_ms": 16.415521
     }
    }
   },
@@ -1994,25 +1994,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 62136,
-     "time_ms": 13.346487
+     "time_ms": 13.10834
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 62136,
-     "time_ms": 13.795122
+     "time_ms": 13.637151
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 63582,
-     "time_ms": 21.29018
+     "time_ms": 21.227673
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 62136,
-     "time_ms": 13.906867
+     "time_ms": 13.911866999999999
     }
    }
   },
@@ -2025,25 +2025,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.126921
+     "time_ms": 0.132551
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.168836
+     "time_ms": 0.13882
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.154233
+     "time_ms": 0.14965799999999999
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.118228
+     "time_ms": 0.153623
     }
    }
   },
@@ -2056,25 +2056,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.14585
+     "time_ms": 0.128086
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.136025
+     "time_ms": 0.128324
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.16015300000000002
+     "time_ms": 0.16096400000000002
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.13299899999999998
+     "time_ms": 0.135026
     }
    }
   },
@@ -2087,25 +2087,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.136466
+     "time_ms": 0.133083
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.136045
+     "time_ms": 0.129448
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.144008
+     "time_ms": 0.13166999999999998
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.11942
+     "time_ms": 0.125471
     }
    }
   },
@@ -2118,25 +2118,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.217228
+     "time_ms": 0.21907400000000002
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.21199
+     "time_ms": 0.230541
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.279091
+     "time_ms": 0.272134
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.22339699999999998
+     "time_ms": 0.22385
     }
    }
   },
@@ -2149,25 +2149,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.240282
+     "time_ms": 0.20926899999999998
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.218479
+     "time_ms": 0.21672
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.34480900000000003
+     "time_ms": 0.227997
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.278871
+     "time_ms": 0.262379
     }
    }
   },
@@ -2180,25 +2180,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.267944
+     "time_ms": 0.272284
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.277468
+     "time_ms": 0.233806
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.269876
+     "time_ms": 0.317152
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.24705099999999997
+     "time_ms": 0.219334
     }
    }
   },
@@ -2211,25 +2211,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.341544
+     "time_ms": 0.284895
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.28180499999999997
+     "time_ms": 0.25679
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.333303
+     "time_ms": 0.28896
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 8,
-     "time_ms": 0.296487
+     "time_ms": 0.257992
     }
    }
   },
@@ -2242,25 +2242,25 @@
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 7191,
-     "time_ms": 0.812144
+     "time_ms": 0.791124
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 7191,
-     "time_ms": 0.826216
+     "time_ms": 0.7938080000000001
     },
     "turned": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 7666,
-     "time_ms": 0.852335
+     "time_ms": 0.849081
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 7191,
-     "time_ms": 0.824001
+     "time_ms": 0.787066
     }
    }
   },
@@ -2273,25 +2273,25 @@
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 9511,
-     "time_ms": 0.972396
+     "time_ms": 0.9798229999999999
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 9511,
-     "time_ms": 1.0008389999999998
+     "time_ms": 0.9622050000000001
     },
     "turned": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 9986,
-     "time_ms": 1.04142
+     "time_ms": 1.04559
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 9540,
-     "time_ms": 0.9849150000000001
+     "time_ms": 0.9877219999999999
     }
    }
   },
@@ -2304,25 +2304,25 @@
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 7191,
-     "time_ms": 0.806516
+     "time_ms": 0.806759
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 7191,
-     "time_ms": 0.825144
+     "time_ms": 0.803102
     },
     "turned": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 7666,
-     "time_ms": 0.857773
+     "time_ms": 0.8309329999999999
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 7191,
-     "time_ms": 0.821708
+     "time_ms": 0.8106829999999999
     }
    }
   },
@@ -2335,25 +2335,25 @@
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 9540,
-     "time_ms": 1.0655370000000002
+     "time_ms": 1.0005140000000001
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 9840,
-     "time_ms": 1.012658
+     "time_ms": 0.997448
     },
     "turned": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 10015,
-     "time_ms": 1.1316869999999999
+     "time_ms": 1.0525300000000002
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.rational-patch-section",
      "work": 9540,
-     "time_ms": 1.043132
+     "time_ms": 0.9779249999999999
     }
    }
   },
@@ -2366,25 +2366,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.30623100000000003
+     "time_ms": 0.246667
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.260042
+     "time_ms": 0.243081
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.28756400000000004
+     "time_ms": 0.251973
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.276607
+     "time_ms": 0.29794400000000004
     }
    }
   },
@@ -2397,25 +2397,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.251059
+     "time_ms": 0.232174
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.269446
+     "time_ms": 0.24368099999999998
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.28711299999999995
+     "time_ms": 0.281607
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.325591
+     "time_ms": 0.242919
     }
    }
   },
@@ -2428,25 +2428,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.268055
+     "time_ms": 0.334399
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.253412
+     "time_ms": 0.237381
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.272671
+     "time_ms": 0.27278399999999997
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.23944
+     "time_ms": 0.275318
     }
    }
   },
@@ -2459,25 +2459,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.27701800000000004
+     "time_ms": 0.28309199999999995
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.286161
+     "time_ms": 0.279155
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.323157
+     "time_ms": 0.195828
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.284198
+     "time_ms": 0.232513
     }
    }
   },
@@ -2490,25 +2490,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.32402800000000004
+     "time_ms": 0.350003
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.330719
+     "time_ms": 0.33086299999999996
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.397729
+     "time_ms": 0.364224
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.372942
+     "time_ms": 0.312686
     }
    }
   },
@@ -2521,25 +2521,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.308946
+     "time_ms": 0.225674
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.280373
+     "time_ms": 0.183808
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.228995
+     "time_ms": 0.25327500000000003
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.242816
+     "time_ms": 0.257071
     }
    }
   },
@@ -2552,25 +2552,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 66,
-     "time_ms": 0.528848
+     "time_ms": 0.522495
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 66,
-     "time_ms": 0.49014900000000006
+     "time_ms": 0.507533
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 66,
-     "time_ms": 0.579203
+     "time_ms": 0.44775099999999995
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 66,
-     "time_ms": 0.522157
+     "time_ms": 0.48974399999999996
     }
    }
   },
@@ -2583,25 +2583,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.290018
+     "time_ms": 0.298795
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.31391399999999997
+     "time_ms": 0.26434100000000005
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.26666199999999995
+     "time_ms": 0.25035999999999997
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.265311
+     "time_ms": 0.275769
     }
    }
   },
@@ -2614,25 +2614,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.281464
+     "time_ms": 0.306097
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.257218
+     "time_ms": 0.24373
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.262506
+     "time_ms": 0.257251
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.326022
+     "time_ms": 0.32449300000000003
     }
    }
   },
@@ -2645,25 +2645,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.320473
+     "time_ms": 0.25638
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.289005
+     "time_ms": 0.300428
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.273923
+     "time_ms": 0.273416
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.250148
+     "time_ms": 0.244831
     }
    }
   },
@@ -2676,25 +2676,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.232681
+     "time_ms": 0.34244100000000005
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.310979
+     "time_ms": 0.306175
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.26494
+     "time_ms": 0.293236
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.230296
+     "time_ms": 0.23042
     }
    }
   },
@@ -2707,25 +2707,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.32762399999999997
+     "time_ms": 0.31594099999999997
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.37204000000000004
+     "time_ms": 0.299496
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.31273199999999995
+     "time_ms": 0.299485
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 0,
-     "time_ms": 0.280723
+     "time_ms": 0.303641
     }
    }
   },
@@ -2862,25 +2862,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 21256185,
-     "time_ms": 3755.975632
+     "time_ms": 3805.9317539999997
     },
     "moved": {
      "outcome": "answered",
      "detail": "",
      "work": 21266529,
-     "time_ms": 3764.149083
+     "time_ms": 3763.185046
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999986,
-     "time_ms": 28970.123676
+     "time_ms": 28769.500411999998
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 21260339,
-     "time_ms": 3770.030561
+     "time_ms": 3780.691057
     }
    }
   },
@@ -2893,25 +2893,25 @@
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99742178,
-     "time_ms": 10325.035488
+     "time_ms": 10446.816159
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99791652,
-     "time_ms": 10339.278771
+     "time_ms": 10339.199153
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99899529,
-     "time_ms": 11745.192696
+     "time_ms": 11760.507604
     },
     "scaled": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99611942,
-     "time_ms": 10390.701863
+     "time_ms": 10436.419321000001
     }
    }
   },
@@ -2924,25 +2924,25 @@
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99998732,
-     "time_ms": 2637.865813
+     "time_ms": 2719.300402
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99928524,
-     "time_ms": 3333.6937120000002
+     "time_ms": 3339.254497
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99871048,
-     "time_ms": 5282.231076
+     "time_ms": 5278.091687
     },
     "scaled": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99996213,
-     "time_ms": 2753.1454000000003
+     "time_ms": 2742.143744
     }
    }
   },
@@ -2955,25 +2955,25 @@
      "outcome": "answered",
      "detail": "",
      "work": 36120220,
-     "time_ms": 592.0121310000001
+     "time_ms": 588.235136
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 100000000,
-     "time_ms": 21310.873557
+     "time_ms": 21490.803450000003
     },
     "turned": {
      "outcome": "answered",
      "detail": "",
      "work": 91171244,
-     "time_ms": 12111.104557
+     "time_ms": 12223.096532
     },
     "scaled": {
      "outcome": "answered",
      "detail": "",
      "work": 36225624,
-     "time_ms": 592.602627
+     "time_ms": 596.172463
     }
    }
   },
@@ -2986,25 +2986,25 @@
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999983,
-     "time_ms": 25087.533734
+     "time_ms": 25875.823982
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999989,
-     "time_ms": 26350.208659
+     "time_ms": 26023.007786000002
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999969,
-     "time_ms": 25374.636117000002
+     "time_ms": 25276.470694
     },
     "scaled": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999983,
-     "time_ms": 25342.379028
+     "time_ms": 26283.684192
     }
    }
   },
@@ -3045,28 +3045,28 @@
    "title": "Appendix Example 2: P (Eq. 11) x Q (published exact data)",
    "poses": {
     "as-given": {
-     "outcome": "runner error",
-     "detail": "runner.input: spline closure is unspecified for P(u,v), Eq. (11), bicubic",
-     "work": null,
-     "time_ms": 0.0
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999994,
+     "time_ms": 9984.155081
     },
     "moved": {
-     "outcome": "runner error",
-     "detail": "runner.input: spline closure is unspecified for P(u,v), Eq. (11), bicubic",
-     "work": null,
-     "time_ms": 0.0
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999428,
+     "time_ms": 34656.904898999994
     },
     "turned": {
-     "outcome": "runner error",
-     "detail": "runner.input: spline closure is unspecified for P(u,v), Eq. (11), bicubic",
-     "work": null,
-     "time_ms": 0.0
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999893,
+     "time_ms": 11272.134059
     },
     "scaled": {
-     "outcome": "runner error",
-     "detail": "runner.input: spline closure is unspecified for P(u,v), Eq. (11), bicubic",
-     "work": null,
-     "time_ms": 0.0
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999888,
+     "time_ms": 10152.280048
     }
    }
   },
@@ -3141,25 +3141,25 @@
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999995,
-     "time_ms": 25528.329532
+     "time_ms": 26209.219061
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999996,
-     "time_ms": 25637.745727999998
+     "time_ms": 25511.822997
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999972,
-     "time_ms": 32977.867287
+     "time_ms": 32997.865226
     },
     "scaled": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999989,
-     "time_ms": 25930.494892
+     "time_ms": 26587.581890999998
     }
    }
   },
@@ -3172,25 +3172,25 @@
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999976,
-     "time_ms": 15558.366402000001
+     "time_ms": 15687.681399000001
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999999,
-     "time_ms": 15697.423534
+     "time_ms": 15559.240834
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999998,
-     "time_ms": 29445.967553
+     "time_ms": 29473.327676
     },
     "scaled": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999998,
-     "time_ms": 16021.30577
+     "time_ms": 16976.677915
     }
    }
   },
@@ -3234,25 +3234,25 @@
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999997,
-     "time_ms": 3455.270661
+     "time_ms": 3496.73678
     },
     "moved": {
      "outcome": "refused",
      "detail": "shapes.rational-atlas-unproven",
      "work": 24497356,
-     "time_ms": 6392.957593
+     "time_ms": 6429.16151
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999894,
-     "time_ms": 4644.156807
+     "time_ms": 4695.312365999999
     },
     "scaled": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999965,
-     "time_ms": 3554.459914
+     "time_ms": 4720.291209
     }
    }
   },
@@ -3265,25 +3265,25 @@
      "outcome": "refused",
      "detail": "shapes.rational-atlas-unproven",
      "work": 20440479,
-     "time_ms": 3301.522527
+     "time_ms": 3242.2249810000003
     },
     "moved": {
      "outcome": "refused",
      "detail": "shapes.rational-atlas-unproven",
      "work": 21320852,
-     "time_ms": 3234.430006
+     "time_ms": 3310.215495
     },
     "turned": {
      "outcome": "refused",
      "detail": "shapes.rational-atlas-unproven",
      "work": 21276176,
-     "time_ms": 3463.2076739999998
+     "time_ms": 3463.04749
     },
     "scaled": {
      "outcome": "refused",
      "detail": "shapes.rational-atlas-unproven",
      "work": 20701656,
-     "time_ms": 3291.709304
+     "time_ms": 3374.608251
     }
    }
   },
@@ -3296,25 +3296,25 @@
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999930,
-     "time_ms": 3371.225009
+     "time_ms": 3400.4761719999997
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999981,
-     "time_ms": 3413.0290099999997
+     "time_ms": 3453.855821
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999989,
-     "time_ms": 3748.25566
+     "time_ms": 3860.4617700000003
     },
     "scaled": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999993,
-     "time_ms": 3570.339433
+     "time_ms": 3633.699806
     }
    }
   },
@@ -3327,25 +3327,25 @@
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999933,
-     "time_ms": 2963.82171
+     "time_ms": 2991.341501
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999978,
-     "time_ms": 2961.7917629999997
+     "time_ms": 2990.798913
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999989,
-     "time_ms": 3402.508905
+     "time_ms": 3446.7899869999997
     },
     "scaled": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999993,
-     "time_ms": 3096.518293
+     "time_ms": 3511.644198
     }
    }
   },
@@ -3358,25 +3358,25 @@
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99997235,
-     "time_ms": 2403.28223
+     "time_ms": 2467.794276
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999988,
-     "time_ms": 2435.558102
+     "time_ms": 2511.7787749999998
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999965,
-     "time_ms": 3210.340409
+     "time_ms": 3257.598185
     },
     "scaled": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999993,
-     "time_ms": 2536.619979
+     "time_ms": 3226.321799
     }
    }
   },
@@ -3389,25 +3389,25 @@
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999990,
-     "time_ms": 2846.850105
+     "time_ms": 2903.04098
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999990,
-     "time_ms": 2838.814383
+     "time_ms": 2874.0510329999997
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999995,
-     "time_ms": 3972.126241
+     "time_ms": 4031.0826009999996
     },
     "scaled": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99996534,
-     "time_ms": 2964.82804
+     "time_ms": 3632.236872
     }
    }
   },
@@ -3451,25 +3451,25 @@
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999997,
-     "time_ms": 1579.564145
+     "time_ms": 1666.79404
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999897,
-     "time_ms": 1536.984351
+     "time_ms": 1672.951725
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999998,
-     "time_ms": 1480.848428
+     "time_ms": 1563.424443
     },
     "scaled": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 100000000,
-     "time_ms": 1586.366698
+     "time_ms": 1682.0199919999998
     }
    }
   },
@@ -3637,25 +3637,25 @@
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999986,
-     "time_ms": 2773.822576
+     "time_ms": 2815.8229490000003
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999947,
-     "time_ms": 2713.919547
+     "time_ms": 2795.948701
     },
     "turned": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999998,
-     "time_ms": 2683.631624
+     "time_ms": 2748.209756
     },
     "scaled": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999985,
-     "time_ms": 2572.385108
+     "time_ms": 2587.956035
     }
    }
   },
@@ -3668,25 +3668,25 @@
      "outcome": "runner error",
      "detail": "runner.input: the spline patch is not one connected G1 face",
      "work": 67601,
-     "time_ms": 44.650662000000004
+     "time_ms": 46.044527
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999817,
-     "time_ms": 26370.655767
+     "time_ms": 26419.739266
     },
     "turned": {
      "outcome": "runner error",
      "detail": "runner.input: the spline patch is not one connected G1 face",
      "work": 68312,
-     "time_ms": 51.278372000000005
+     "time_ms": 52.167753999999995
     },
     "scaled": {
      "outcome": "runner error",
      "detail": "runner.input: the spline patch is not one connected G1 face",
      "work": 67743,
-     "time_ms": 45.994852
+     "time_ms": 46.898988
     }
    }
   },
@@ -3699,25 +3699,25 @@
      "outcome": "runner error",
      "detail": "runner.input: the spline patch is not one connected G1 face",
      "work": 99698,
-     "time_ms": 58.056879
+     "time_ms": 57.896558
     },
     "moved": {
      "outcome": "refused",
      "detail": "work-limit",
      "work": 99999990,
-     "time_ms": 25952.57703
+     "time_ms": 26091.504223
     },
     "turned": {
      "outcome": "runner error",
      "detail": "runner.input: the spline patch is not one connected G1 face",
      "work": 143203,
-     "time_ms": 100.224388
+     "time_ms": 99.584636
     },
     "scaled": {
      "outcome": "runner error",
      "detail": "runner.input: the spline patch is not one connected G1 face",
      "work": 99943,
-     "time_ms": 60.16141
+     "time_ms": 61.075532
     }
    }
   },
@@ -3730,25 +3730,25 @@
      "outcome": "runner error",
      "detail": "runner.input: the written decimals separate the surfaces by about 5.9e-17",
      "work": 20144578,
-     "time_ms": 377.40019
+     "time_ms": 395.814727
     },
     "moved": {
      "outcome": "runner error",
      "detail": "runner.input: the written decimals separate the surfaces by about 5.9e-17",
      "work": 21235621,
-     "time_ms": 388.369703
+     "time_ms": 423.439884
     },
     "turned": {
      "outcome": "runner error",
      "detail": "runner.input: the written decimals separate the surfaces by about 5.9e-17",
      "work": 16223906,
-     "time_ms": 325.481085
+     "time_ms": 338.543369
     },
     "scaled": {
      "outcome": "runner error",
      "detail": "runner.input: the written decimals separate the surfaces by about 5.9e-17",
      "work": 21280429,
-     "time_ms": 387.81351600000005
+     "time_ms": 415.53529299999997
     }
    }
   },
@@ -3761,25 +3761,25 @@
      "outcome": "refused",
      "detail": "intersect.spline-pair-tangent",
      "work": 775444,
-     "time_ms": 20.716078
+     "time_ms": 25.703885
     },
     "moved": {
      "outcome": "refused",
      "detail": "intersect.spline-pair-tangent",
      "work": 818059,
-     "time_ms": 22.008645
+     "time_ms": 22.316039999999997
     },
     "turned": {
      "outcome": "refused",
      "detail": "intersect.spline-pair-tangent",
      "work": 2375611,
-     "time_ms": 67.85153
+     "time_ms": 67.866412
     },
     "scaled": {
      "outcome": "refused",
      "detail": "intersect.spline-pair-tangent",
      "work": 944799,
-     "time_ms": 24.319153
+     "time_ms": 28.887510000000002
     }
    }
   },
@@ -3792,25 +3792,25 @@
      "outcome": "refused",
      "detail": "shapes.rational-atlas-unproven",
      "work": 4712386,
-     "time_ms": 2811.014649
+     "time_ms": 2860.567764
     },
     "moved": {
      "outcome": "refused",
      "detail": "shapes.rational-atlas-unproven",
      "work": 4724855,
-     "time_ms": 2879.853087
+     "time_ms": 2858.007379
     },
     "turned": {
      "outcome": "refused",
      "detail": "shapes.rational-atlas-unproven",
      "work": 4731207,
-     "time_ms": 2976.846482
+     "time_ms": 2885.285593
     },
     "scaled": {
      "outcome": "refused",
      "detail": "shapes.rational-atlas-unproven",
      "work": 4767683,
-     "time_ms": 2846.643274
+     "time_ms": 2972.606163
     }
    }
   }

@@ -5,11 +5,10 @@ the public SSI corpus: 119 surface pairs with exact truth and their own scorer
 (<https://github.com/jyviko/ssi-corpus>, MIT OR Apache-2.0, commit
 `b04c8a6093a8`). Each pair ran as given and in moved, turned and scaled copies.
 
-Run on 7 Dec 2026 at commit `282e785bfbd6`, which is main `7a86b7cca` plus
+Run on 7 Dec 2026 at commit `578bd1291f6b`, which is main `7a86b7cca` plus
 the runner in `crates/catallax-intersect/examples/ssi_case` and
-`tools/ssi-corpus`. No kernel source differs from main. The tables describe that
-run. The current runner also accepts splines whose unspecified closure can be
-resolved from distinct exact corners on opposite clamped ends.
+`tools/ssi-corpus`. No kernel source differs from main. Later commits on this
+branch remove unreachable runner code only, so they do not change an outcome.
 The full per-pair data, with work and time for every pose, is in
 [p2-ssi-corpus.json](p2-ssi-corpus.json).
 
@@ -29,22 +28,22 @@ allowance of 100,000,000 units per pair and pose.
 
 | Pose | Answered | Refused | Wrong | Crashed | Runner error |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| as given | 63 | 32 | 0 | 0 | 24 |
-| moved | 62 | 35 | 0 | 0 | 22 |
-| turned | 61 | 34 | 0 | 0 | 24 |
-| scaled | 63 | 32 | 0 | 0 | 24 |
+| as given | 63 | 33 | 0 | 0 | 23 |
+| moved | 62 | 36 | 0 | 0 | 21 |
+| turned | 61 | 35 | 0 | 0 | 23 |
+| scaled | 63 | 33 | 0 | 0 | 23 |
 
-No pair is wrong in any pose. Every pair counted as answered passed the corpus's
-coverage, topology and accuracy checks, and every refusal names its code.
+No pair is wrong in any pose. Every pair counted as answered passed the
+corpus's coverage, topology and accuracy checks, and every refusal names its
+code.
 
 A runner error is a pair the runner could not hand to Catallax faithfully, or
-could not draw. It says nothing about the kernel. As given, all 24 are input
+could not draw. It says nothing about the kernel. As given, all 23 are input
 limitations:
 
 | Runner code and detail | Pairs |
 | --- | ---: |
 | `runner.input`: a spline direction the case declares closed has unequal exact end rows | 20 |
-| `runner.input`: the case does not say whether the spline closes | 1 |
 | `runner.input`: the spline patch is not one connected G1 face | 2 |
 | `runner.input`: the written decimals separate the surfaces by about 5.9e-17 | 1 |
 
@@ -52,7 +51,10 @@ The closed-direction rows are NURBS cylinders, spheres, tori and the fitted
 Y23 surfaces. Their seam rows differ in the last digits, for example
 `-2.4492935982947064e-16` where the other end has `0`. The runner takes
 closure only from the case's own declaration and never from a distance
-threshold, so it does not treat these as closed.
+threshold, so it does not treat these as closed. A clamped direction whose
+exact end corners differ is open by the same reading of the case, so
+`y23_appendix_ex2` reaches Catallax. It refuses on the work allowance in every
+pose.
 
 `y23_t6_ex4_tangential_point` states a tangential point. Its written decimals
 do not touch: at 80 significant digits the closest-point system between the
@@ -81,7 +83,7 @@ intersection. It does not split their other pairs into wrong and refused.
 | 7 near-degenerate | 24 | 20 | 4 | 0 |
 | 8 periodic/seam/pole | 12 | 8 | 0 | 4 |
 | 9 high degree/rational | 6 | 2 | 3 | 1 |
-| Y23 published parameters | 6 | 0 | 0 | 6 |
+| Y23 published parameters | 6 | 0 | 1 | 5 |
 | Y23 reconstruction | 19 | 0 | 12 | 7 |
 
 The 25 Y23 pairs come from Yang, Jia and Yan (2023): torus and ellipsoid pairs,
@@ -92,7 +94,7 @@ none of them that the runner can hand over.
 
 | Code | Pairs | What it means |
 | --- | ---: | --- |
-| `work-limit` | 14 | The intersection used the whole 100,000,000-unit allowance. |
+| `work-limit` | 15 | The intersection used the whole 100,000,000-unit allowance. |
 | `intersect.rational-patch-section` | 11 | A spline patch's section by an analytic surface reached a point it cannot certify, such as a higher-order crossing. |
 | `intersect.traced-pair-required` | 2 | The analytic pair needs a traced proof, and the traced path refused too. |
 | `intersect.spline-pair-tangent` | 2 | Two spline patches meet at a nonregular contact the pair solver cannot certify. |
@@ -242,7 +244,7 @@ The work meter counts decisions only, so most closed-form pairs show 0.
 | c9n_rational_deg5_cyl_arc | 9 high degree/rational | answered | refused: work-limit | answered | answered | 36,120,220 |
 | c9n_rational_deg5_sphere_arc | 9 high degree/rational | refused: work-limit | refused: work-limit | refused: work-limit | refused: work-limit | 99,999,983 |
 | c9n_refined_torus_sphere | 9 high degree/rational | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows | runner error: runner.input: closed u spline direction has unequal exact end rows |  |
-| y23_appendix_ex2 | Y23 published parameters | runner error: runner.input: spline closure is unspecified for P(u,v), Eq. (11), bicubic | runner error: runner.input: spline closure is unspecified for P(u,v), Eq. (11), bicubic | runner error: runner.input: spline closure is unspecified for P(u,v), Eq. (11), bicubic | runner error: runner.input: spline closure is unspecified for P(u,v), Eq. (11), bicubic |  |
+| y23_appendix_ex2 | Y23 published parameters | refused: work-limit | refused: work-limit | refused: work-limit | refused: work-limit | 99,999,994 |
 | y23_fig1a_two_loops_cross | Y23 reconstruction | runner error: runner.input: closed v spline direction has unequal exact end rows | runner error: runner.input: closed v spline direction has unequal exact end rows | runner error: runner.input: closed v spline direction has unequal exact end rows | runner error: runner.input: closed v spline direction has unequal exact end rows |  |
 | y23_fig1b_two_arcs_and_point | Y23 reconstruction | runner error: runner.input: closed v spline direction has unequal exact end rows | runner error: runner.input: closed v spline direction has unequal exact end rows | runner error: runner.input: closed v spline direction has unequal exact end rows | runner error: runner.input: closed v spline direction has unequal exact end rows |  |
 | y23_fig1c_boundary_triangle | Y23 reconstruction | refused: work-limit | refused: work-limit | refused: work-limit | refused: work-limit | 99,999,995 |

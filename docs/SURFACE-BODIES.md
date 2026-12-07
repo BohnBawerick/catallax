@@ -41,9 +41,9 @@ Sewing uses the existing finite line-segment and identical finite circle/ellipse
 
 Pass a nonzero signed distance in millimetres and a mutable `Decider` to `SplineSurfaceBody::certified_offset`. A positive distance follows the unit normal oriented by the cross product of the increasing u and v tangents. The method uses the sheet's tolerance.
 
-`CertifiedSplineOffset::net()` returns the fitted rational bicubic spline. `error_upper_mm()` returns a rational upper bound on the Euclidean position error at matching parameters over every closed knot rectangle, including one-sided values at source knots. Exact Bernstein bounds enclose the squared-length defect and tangential displacement and prove the requested side. Regularity, fold exclusion and solid admission require separate proofs.
+`CertifiedSplineOffset::net()` returns the fitted unit-weight bicubic spline. `error_upper_mm()` returns a rational upper bound no greater than the sheet's tolerance. It covers the Euclidean position error at matching parameters over every closed knot rectangle, including one-sided values at source knots. The proof uses exact Bernstein bounds for the squared-length defect, tangential displacement and offset side. It gets the positive denominator bound from the unreduced Bernstein weight nets. Regularity, fold exclusion and solid admission require separate proofs.
 
-If refinement reaches its cap without proving the tolerance, the method returns `surface-body.offset-not-certified`. A zero distance returns `surface-body.construction`. Arithmetic and work limits can also refuse the fit.
+The proof can subdivide a rectangle to tighten the bound without refitting the spline. If the fit and proof cannot meet the tolerance within their refinement caps, the method returns `surface-body.offset-not-certified`. A zero distance returns `surface-body.construction`. Arithmetic and work limits can also refuse the fit.
 
 ## Algorithm choices
 

@@ -313,7 +313,15 @@ fn cell_bound(
     let a = three(|i| difference(&g[i], &s[3], &s[i], &g[3], dec))?;
     let mut tangent = |axis| {
         let dw = s[3].derivative_with(axis, true, dec)?;
-        three(|i| difference(&s[i].derivative_with(axis, true, dec)?, &s[3], &s[i], &dw, dec))
+        three(|i| {
+            difference(
+                &s[i].derivative_with(axis, true, dec)?,
+                &s[3],
+                &s[i],
+                &dw,
+                dec,
+            )
+        })
     };
     let n = cross(&tangent(0)?, &tangent(1)?, dec)?;
     let n_box = three(|i| range(&n[i], dec))?;
@@ -428,10 +436,12 @@ fn cell_bound(
 
 impl BSplineSurface {
     /// Bounds `|fit - (self + distance * n)|` over the entire closed fit span,
-    /// where `n` follows the source's increasing parameter directions. Its
-    /// rectangle must lie in the given source span; homogeneous coefficients
-    /// must be rational. `None` means the hulls did not prove the requested side.
-    /// The tolerance guides subdivision. A returned bound can exceed it.
+    /// where `n` is the unit normal from the source's u tangent crossed with
+    /// its v tangent. The fit rectangle must lie inside the selected source
+    /// span. Both nets must have rational homogeneous coefficients.
+    /// Subdivision can tighten the bound without changing the fit.
+    /// A returned bound can exceed tolerance. `Ok(None)` means the proof
+    /// could not establish the requested side over the entire rectangle.
     /// Zero distance returns `shapes.normal-offset-distance`.
     pub fn normal_offset_span_error(
         &self,

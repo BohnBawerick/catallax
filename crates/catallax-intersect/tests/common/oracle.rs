@@ -359,6 +359,35 @@ fn cc(a: &RCylinder, b: &RCylinder) -> Expected {
         return point(fb.plus(&fs.minus(&fb).scaled(&(rb / &(rb + rs)))).to_real());
     }
     if delta2.is_zero() && rb == rs {
+        let h = root(&(&sq(rb) / &m2));
+        let singular = vec![plus_point(&fb, &m, &h), plus_point(&fb, &m, &(-h))];
+        if let Some(k) = square_root(&(big.axis.norm_squared() * small.axis.norm_squared())) {
+            let minus = big
+                .axis
+                .scaled(&small.axis.norm_squared())
+                .minus(&small.axis.scaled(&k));
+            let plus = big
+                .axis
+                .scaled(&small.axis.norm_squared())
+                .plus(&small.axis.scaled(&k));
+            let cos = big.axis.dot(&small.axis) / k;
+            let mut parts = vec![
+                ellipse(
+                    fb.clone(),
+                    minus.clone(),
+                    plus.clone(),
+                    n(2) * sq(rb) / (&n(1) - &cos),
+                    sq(rb),
+                ),
+                ellipse(fb, plus, minus, n(2) * sq(rb) / (n(1) + cos), sq(rb)),
+            ];
+            for part in &mut parts {
+                if let Part::Curve { singular: nodes, .. } = part {
+                    *nodes = singular.clone();
+                }
+            }
+            return Expected::Meets(parts);
+        }
         let u = big
             .axis
             .to_real()
@@ -367,8 +396,6 @@ fn cc(a: &RCylinder, b: &RCylinder) -> Expected {
             .axis
             .to_real()
             .scaled(&(rr(1) / root(&small.axis.norm_squared())));
-        let h = root(&(&sq(rb) / &m2));
-        let singular = vec![plus_point(&fb, &m, &h), plus_point(&fb, &m, &(-h))];
         return Expected::Meets(
             [u.minus(&v), u.plus(&v)]
                 .into_iter()

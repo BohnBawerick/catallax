@@ -592,25 +592,37 @@ fn shared_sphere_nappe_containment_preserves_support_refusal() {
         intersect_curve_surface_framed,
         intersect_curve_surface_with_line_parameter,
     ];
-    for hit in queries {
-        assert_eq!(
-            hit(&mut g, curve, target, &mut expired()).unwrap_err().code,
-            "numbers.deadline"
-        );
+    let alias = g.add_curve(g.curve(curve).clone());
+    g.record_fact(Fact {
+        kind: FactKind::Coincident,
+        a: GeomKey::Curve(alias),
+        b: GeomKey::Curve(curve),
+        at: None,
+        origin: FactOrigin::Construction("test.fixture"),
+    });
+    for handle in [curve, alias] {
+        for hit in queries {
+            assert_eq!(
+                hit(&mut g, handle, target, &mut expired()).unwrap_err().code,
+                "numbers.deadline"
+            );
+        }
     }
     let rational = g.add_surface(y);
     g.record_fact(Fact {
         kind: FactKind::Incident,
-        a: GeomKey::Curve(curve),
+        a: GeomKey::Curve(alias),
         b: GeomKey::Surface(rational),
         at: None,
         origin: FactOrigin::Construction("test.fixture"),
     });
-    for hit in queries {
-        assert_eq!(
-            exact(hit(&mut g, curve, target, &mut expired())),
-            CurveSurface::Disjoint
-        );
+    for handle in [curve, alias] {
+        for hit in queries {
+            assert_eq!(
+                exact(hit(&mut g, handle, target, &mut expired())),
+                CurveSurface::Disjoint
+            );
+        }
     }
 }
 
@@ -730,7 +742,11 @@ fn existing_circle_and_plane_cone_ellipse_keep_carrier_containment() {
     let [Component::Curve { curve: ellipse, .. }] = parts.as_slice() else {
         panic!("expected one curve");
     };
-    let cylinder = g.add_surface(cyl(pi([0, 0, -5]), vi([5, 0, 12]), n(3)));
+    let Surface::Cylinder(mut cylinder) = cyl(pi([0, 0, -5]), vi([5, 0, 12]), n(3)) else {
+        unreachable!();
+    };
+    cylinder.axis = cylinder.axis.scaled(&(rr(1) + root(&n(2))));
+    let cylinder = g.add_surface(Surface::Cylinder(cylinder));
     g.record_fact(Fact {
         kind: FactKind::Incident,
         a: GeomKey::Curve(*ellipse),
@@ -745,8 +761,12 @@ fn existing_circle_and_plane_cone_ellipse_keep_carrier_containment() {
         ref_dir: vi([1, 0, 0]).into(),
     }));
     let target = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, -1]), r("3/4")));
-    let mut dec = Decider::default();
     for curve in [circle, *ellipse] {
+        let mut dec = if curve == *ellipse {
+            expired()
+        } else {
+            Decider::default()
+        };
         assert!(matches!(
             exact(intersect_curve_surface(&mut g, curve, target, &mut dec)),
             CurveSurface::Contained

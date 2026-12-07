@@ -268,7 +268,7 @@ pub struct GeomStore {
     implicits: Vector<Option<RealPoly>>,
     curve_equations: EquationCells,
     approximate_points: Vector<[f64; 3]>,
-    closed_conic_supports: OrdMap<CurveId, OrdSet<SurfaceId>>,
+    closed_conic_supports: OrdMap<usize, OrdSet<SurfaceId>>,
     // What has been added since `journal_begin`, while a journal is kept.
     #[transfer(skip)]
     journal: Option<GeomJournal>,
@@ -506,8 +506,7 @@ impl GeomStore {
             GeomRead::Count(arena) => now[arena] == before[arena],
             GeomRead::ConicSupports(curve) => {
                 curve.index >= before[1]
-                    || base.closed_conic_supports.get(&curve)
-                        == self.closed_conic_supports.get(&curve)
+                    || base.conic_support_set(curve) == self.conic_support_set(curve)
             }
         }) && self
             .facts
@@ -654,20 +653,39 @@ impl GeomStore {
         if let Some(journal) = &mut self.journal {
             journal.ops.push(GeomOp::Fact(fact));
         }
+        let curve_coincidence = fact.kind == FactKind::Coincident
+            && matches!((fact.a, fact.b), (GeomKey::Curve(_), GeomKey::Curve(_)));
+        let previous = curve_coincidence
+            .then(|| [fact.a, fact.b].map(|key| self.facts.coincidence_class(key)));
         let recorded = self.facts.record(fact);
+        if recorded && let Some(previous) = previous {
+            let class = self.facts.coincidence_class(fact.a).unwrap();
+            for old in previous.into_iter().flatten().filter(|&old| old != class) {
+                #[cfg(feature = "work-span")]
+                self.conic_span.read("conic supports", old as u64);
+                if let Some(supports) = self.closed_conic_supports.remove(&old) {
+                    self.closed_conic_supports
+                        .entry(class)
+                        .or_default()
+                        .extend(supports);
+                    #[cfg(feature = "work-span")]
+                    self.conic_span.write("conic supports", class as u64);
+                }
+            }
+        }
         if fact.kind == FactKind::Incident
             && fact.at.is_none()
             && let (GeomKey::Curve(curve), GeomKey::Surface(surface)) = (fact.a, fact.b)
             && matches!(self.curve(curve), Curve::Circle(_) | Curve::Ellipse(_))
         {
             // An index of retained proofs, not a search for geometric matches.
+            let class = self.facts.coincidence_class(fact.a).unwrap();
             self.closed_conic_supports
-                .entry(curve)
+                .entry(class)
                 .or_default()
                 .insert(surface);
             #[cfg(feature = "work-span")]
-            self.conic_span
-                .write("conic supports", u64::from(curve.index));
+            self.conic_span.write("conic supports", class as u64);
         }
         if fact.kind == FactKind::Incident
             && fact.at.is_none()
@@ -912,15 +930,15 @@ impl GeomStore {
     }
 
     pub fn closed_conic_supports(&self, curve: CurveId) -> impl Iterator<Item = SurfaceId> + '_ {
-        #[cfg(feature = "work-span")]
-        self.conic_span
-            .read("conic supports", u64::from(curve.index));
         self.watch.note(|| GeomRead::ConicSupports(curve));
-        self.closed_conic_supports
-            .get(&curve)
-            .into_iter()
-            .flatten()
-            .copied()
+        self.conic_support_set(curve).into_iter().flatten().copied()
+    }
+
+    fn conic_support_set(&self, curve: CurveId) -> Option<&OrdSet<SurfaceId>> {
+        let class = self.facts.coincidence_class(GeomKey::Curve(curve))?;
+        #[cfg(feature = "work-span")]
+        self.conic_span.read("conic supports", class as u64);
+        self.closed_conic_supports.get(&class)
     }
 
     /// Whether retained plane and quadric facts prove circle/ellipse membership.
@@ -1665,8 +1683,8 @@ mod contact_fact_tests {
             at: None,
             origin: FactOrigin::Construction("test.section"),
         });
-        assert!(!store.closed_conic_supports[&circle].contains(&plane));
-        assert!(fork.closed_conic_supports[&circle].contains(&plane));
+        assert!(!store.closed_conic_supports(circle).any(|support| support == plane));
+        assert!(fork.closed_conic_supports(circle).any(|support| support == plane));
     }
 }
 

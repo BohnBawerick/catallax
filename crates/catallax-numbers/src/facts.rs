@@ -282,6 +282,13 @@ impl<K: Copy + Ord> FactBook<K> {
         false
     }
 
+    pub fn coincidence_class(&self, key: K) -> Option<usize> {
+        self.note(|| FactRead::Class(FactKind::Coincident, key));
+        self.classes
+            .get(&(FactKind::Coincident, key))
+            .map(|&node| self.root(node))
+    }
+
     fn root(&self, mut node: usize) -> usize {
         #[cfg(feature = "work-span")]
         self.span_class(node);

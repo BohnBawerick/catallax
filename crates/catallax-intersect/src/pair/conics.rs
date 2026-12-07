@@ -287,6 +287,19 @@ pub(crate) fn has_shared_sphere(
     y: &Cylinder,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
+    let offset = y.origin.minus(&c.apex);
+    if offset
+        .dot(&c.axis)
+        .rational_ref()
+        .is_some_and(|height| height.sign() != Sign::Positive)
+        && offset
+            .cross(&c.axis)
+            .norm_squared()
+            .rational_ref()
+            .is_some_and(Rational::is_zero)
+    {
+        return Ok(false);
+    }
     Ok(matches!(
         cone_cylinder_configuration(c, y, dec)?,
         ConeCylinder::SharedSphere { .. }

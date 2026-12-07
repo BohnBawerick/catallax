@@ -285,21 +285,35 @@ fn elevate_weights(grid: &Grid, axis: usize, dec: &mut Decider) -> Result<Grid, 
 }
 
 fn source_weight_min(weights: &Grid, dec: &mut Decider) -> Result<Rational, Refusal> {
+    let stride = weights.deg[1] + 1;
     dec.reserve_exact_steps(weights.v.len() as u64)?;
-    let mut constant = true;
-    for weight in &weights.v[1..] {
-        if !dec.exact_eq(weight, &weights.v[0])? {
-            constant = false;
+    let mut varies = [false; 2];
+    for (index, coefficient) in weights.v.iter().enumerate() {
+        if !varies[0] && index >= stride {
+            varies[0] = !dec.exact_eq(coefficient, &weights.v[index - stride])?;
+        }
+        if !varies[1] && index % stride != 0 {
+            varies[1] = !dec.exact_eq(coefficient, &weights.v[index - 1])?;
+        }
+        if varies == [true; 2] {
             break;
         }
     }
-    if constant {
+    let mut elevated = None;
+    for (axis, varies) in varies.into_iter().enumerate() {
+        if varies {
+            for _ in 0..3 {
+                elevated = Some(elevate_weights(
+                    elevated.as_ref().unwrap_or(weights),
+                    axis,
+                    dec,
+                )?);
+            }
+        }
+    }
+    let Some(elevated) = elevated else {
         return dec.exact_clone(&weights.v[0]);
-    }
-    let mut elevated = elevate_weights(weights, 0, dec)?;
-    for axis in [0, 0, 1, 1, 1] {
-        elevated = elevate_weights(&elevated, axis, dec)?;
-    }
+    };
     dec.reserve_exact_steps(elevated.v.len() as u64)?;
     let mut minimum = &elevated.v[0];
     for value in &elevated.v[1..] {
@@ -520,7 +534,7 @@ impl Net {
 mod tests {
     use super::*;
     use crate::work_test::first_allowance;
-    use catallax_numbers::with_operation_budget;
+    use catallax_numbers::{BudgetPolicy, with_operation_budget};
 
     #[test]
     fn source_weight_min_uses_the_elevated_unreduced_weights() {
@@ -533,6 +547,29 @@ mod tests {
             };
             assert_eq!(
                 source_weight_min(&weights, &mut Decider::default()).unwrap(),
+                Rational::from_ratio(1, 4).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn source_weight_min_skips_repeated_weight_slices() {
+        let one = Rational::one();
+        let sixth = Rational::from_ratio(1, 6).unwrap();
+        let profile = [one.clone(), sixth.clone(), sixth, one];
+        for axis in 0..2 {
+            let mut deg = [7; 2];
+            deg[axis] = 3;
+            let v = (0..=deg[0])
+                .flat_map(|u| (0..=deg[1]).map(move |v| [u, v][axis]))
+                .map(|i| profile[i].clone())
+                .collect();
+            let mut dec = Decider::new(BudgetPolicy {
+                max_work: 64,
+                ..BudgetPolicy::default()
+            });
+            assert_eq!(
+                source_weight_min(&Grid { deg, v }, &mut dec).unwrap(),
                 Rational::from_ratio(1, 4).unwrap()
             );
         }

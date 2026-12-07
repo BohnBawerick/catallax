@@ -8,10 +8,6 @@ mod unit;
 #[cfg(test)]
 mod unit_tests;
 
-fn binomials(degree: usize, dec: &mut Decider) -> Result<Vec<Rational>, Refusal> {
-    binomials_through(degree, degree, dec)
-}
-
 pub(super) fn binomials_through(
     degree: usize,
     last: usize,

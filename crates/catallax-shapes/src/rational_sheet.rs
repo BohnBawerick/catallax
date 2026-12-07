@@ -591,6 +591,7 @@ pub(crate) trait LineSheet: Sized {
         &self,
         high: bool,
         line: &[[Real; 3]; 2],
+        forward_only: bool,
         dec: &mut Decider,
     ) -> Result<Vec<Real>, Refusal>;
     fn on_boundary(&self, point: &Point3, dec: &mut Decider) -> Result<bool, Refusal>;
@@ -652,16 +653,17 @@ pub(crate) fn line_hits<S: LineSheet>(
     sheet: &S,
     origin: &Point3,
     direction: &Vector3,
+    forward_only: bool,
     dec: &mut Decider,
 ) -> Result<Vec<Point3>, Refusal> {
     dec.check_deadline()?;
     math::validate_point(origin, dec)?;
     math::validate_vector(direction, dec)?;
     let query = Query::new(sheet, origin, direction, dec)?;
-    let pieces = query.pieces(dec)?;
+    let pieces = query.pieces(forward_only, dec)?;
     let mut hits: Vec<Real> = Vec::with_capacity(pieces.len());
     for index in 0..pieces.len() {
-        if let Some(parameter) = query.decide(&pieces, index, dec)? {
+        if let Some(parameter) = query.decide(&pieces, index, forward_only, dec)? {
             let at = hits
                 .iter()
                 .try_fold(0, |at, hit| -> Result<usize, Refusal> {
@@ -753,12 +755,23 @@ impl<'a, S: LineSheet> Query<'a, S> {
     }
 
     // Rectangles that together hold every hit, each with its mean-value image.
-    fn pieces(&self, dec: &mut Decider) -> Result<Vec<Piece>, Refusal> {
+    fn pieces(&self, forward_only: bool, dec: &mut Decider) -> Result<Vec<Piece>, Refusal> {
+        let [origin, direction] = &self.enclosed;
+        let offset = forward_only.then(|| dot(origin, direction));
         let mut cells = self.spans.clone();
         for depth in 0..MAX_DEPTH {
             let mut kept = Vec::with_capacity(cells.len());
             for cell in cells {
                 dec.check_deadline()?;
+                if offset.as_ref().is_some_and(|offset| {
+                    cell.net.iter().all(|point| {
+                        let xyz = [point[0].clone(), point[1].clone(), point[2].clone()];
+                        point[3].lo() > Rational::zero()
+                            && (dot(&xyz, direction) - offset * &point[3]).hi() < Rational::zero()
+                    })
+                }) {
+                    continue;
+                }
                 let values = self.equations(&cell);
                 let apart = (0..2).any(|k| {
                     values.iter().all(|value| value[k].lo() > Rational::zero())
@@ -953,6 +966,7 @@ impl<'a, S: LineSheet> Query<'a, S> {
         &self,
         pieces: &[Piece],
         index: usize,
+        forward_only: bool,
         dec: &mut Decider,
     ) -> Result<Option<Real>, Refusal> {
         let piece = &pieces[index];
@@ -968,14 +982,23 @@ impl<'a, S: LineSheet> Query<'a, S> {
             if touched.is_empty()
                 && width(&core) < Rational::one().mul_pow2(-i64::from(self.bits / 4))
             {
-                return self.interior(piece, &core, dec);
+                let parameter = self.interior(piece, &core, dec)?;
+                if forward_only
+                    && let Some(parameter) = &parameter
+                    && math::sign(parameter, dec)? == Sign::Negative
+                {
+                    return Ok(None);
+                }
+                return Ok(parameter);
             }
             for section in touched {
                 if tried.contains(&section) {
                     continue;
                 }
                 tried.push(section);
-                if let Some(contact) = self.owned_contact(section, pieces, index, dec)? {
+                if let Some(contact) =
+                    self.owned_contact(section, pieces, index, forward_only, dec)?
+                {
                     return Ok(Some(contact));
                 }
             }
@@ -1003,9 +1026,10 @@ impl<'a, S: LineSheet> Query<'a, S> {
         section: Section,
         pieces: &[Piece],
         index: usize,
+        forward_only: bool,
         dec: &mut Decider,
     ) -> Result<Option<Real>, Refusal> {
-        for parameter in self.contacts(section, dec)? {
+        for parameter in self.contacts(section, forward_only, dec)? {
             let contact = self.contact(parameter, dec)?;
             let mut owners = Vec::new();
             for (other, piece) in pieces.iter().enumerate() {
@@ -1054,21 +1078,37 @@ impl<'a, S: LineSheet> Query<'a, S> {
     }
 
     // Exact line parameters where the line meets one section of the chart.
-    fn contacts(&self, section: Section, dec: &mut Decider) -> Result<Vec<Real>, Refusal> {
+    fn contacts(
+        &self,
+        section: Section,
+        forward_only: bool,
+        dec: &mut Decider,
+    ) -> Result<Vec<Real>, Refusal> {
         match section {
-            Section::Knot(index) => self.knot_contacts(index, dec),
+            Section::Knot(index) => self.knot_contacts(index, forward_only, dec),
             Section::Low | Section::High => {
-                let candidates =
-                    self.sheet
-                        .row_contacts(section == Section::High, &self.exact, dec)?;
-                self.on_boundary(candidates, dec)
+                let candidates = self.sheet.row_contacts(
+                    section == Section::High,
+                    &self.exact,
+                    forward_only,
+                    dec,
+                )?;
+                self.on_boundary(candidates, forward_only, dec)
             }
         }
     }
 
-    fn on_boundary(&self, candidates: Vec<Real>, dec: &mut Decider) -> Result<Vec<Real>, Refusal> {
+    fn on_boundary(
+        &self,
+        candidates: Vec<Real>,
+        forward_only: bool,
+        dec: &mut Decider,
+    ) -> Result<Vec<Real>, Refusal> {
         let mut kept = Vec::with_capacity(candidates.len());
         for candidate in candidates {
+            if forward_only && math::sign(&candidate, dec)? == Sign::Negative {
+                continue;
+            }
             if self.sheet.on_boundary(&self.world(&candidate), dec)? {
                 kept.push(candidate);
             }
@@ -1078,7 +1118,12 @@ impl<'a, S: LineSheet> Query<'a, S> {
 
     // The section at a knot is one rational quadratic in v with exact controls,
     // so its contacts are the common roots of the two equations of the line.
-    fn knot_contacts(&self, index: usize, dec: &mut Decider) -> Result<Vec<Real>, Refusal> {
+    fn knot_contacts(
+        &self,
+        index: usize,
+        forward_only: bool,
+        dec: &mut Decider,
+    ) -> Result<Vec<Real>, Refusal> {
         let section = self.sheet.knot_section(index);
         let [origin, direction] = &self.exact;
         let along = |normal: &[Real; 3], row: &[Real; 4]| -> Real {
@@ -1127,7 +1172,10 @@ impl<'a, S: LineSheet> Query<'a, S> {
             let weight = weighted(3);
             let relative: [Real; 3] =
                 std::array::from_fn(|k| &(&weighted(k) / &weight) - &origin[k]);
-            parameters.push(&dot_real(&relative, direction) / &dot_real(direction, direction));
+            let parameter = &dot_real(&relative, direction) / &dot_real(direction, direction);
+            if !forward_only || math::sign(&parameter, dec)? != Sign::Negative {
+                parameters.push(parameter);
+            }
         }
         Ok(parameters)
     }

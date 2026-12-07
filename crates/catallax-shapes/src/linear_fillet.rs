@@ -360,6 +360,16 @@ impl LinearFillet {
         direction: &Vector3,
         dec: &mut Decider,
     ) -> Result<Vec<Point3>, Refusal> {
+        self.line_hits_in_domain(origin, direction, false, dec)
+    }
+
+    pub(crate) fn line_hits_in_domain(
+        &self,
+        origin: &Point3,
+        direction: &Vector3,
+        forward_only: bool,
+        dec: &mut Decider,
+    ) -> Result<Vec<Point3>, Refusal> {
         math::validate_point(origin, dec)?;
         math::validate_vector(direction, dec)?;
         math::positive(&direction.norm_squared(), "shapes.zero-direction", dec)?;
@@ -386,6 +396,9 @@ impl LinearFillet {
         }
         let mut hits = Vec::new();
         for t in equation.real_roots(dec)? {
+            if forward_only && math::sign(&t, dec)? == Sign::Negative {
+                continue;
+            }
             let point = origin.plus(&direction.scaled(&t));
             let station = self.station(&point);
             if self.in_station(&station, dec)?

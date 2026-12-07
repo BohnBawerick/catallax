@@ -19,7 +19,7 @@ impl RollingEnvelope {
         direction: &Vector3,
         dec: &mut Decider,
     ) -> Result<Vec<Point3>, Refusal> {
-        line_hits(self, origin, direction, dec)
+        line_hits(self, origin, direction, false, dec)
     }
 }
 
@@ -66,6 +66,7 @@ impl LineSheet for RollingEnvelope {
         &self,
         high: bool,
         line: &[[Real; 3]; 2],
+        _forward_only: bool,
         dec: &mut Decider,
     ) -> Result<Vec<Real>, Refusal> {
         let [o, d] = line;

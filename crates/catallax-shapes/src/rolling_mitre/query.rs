@@ -375,6 +375,16 @@ impl RollingMitre {
         direction: &Vector3,
         dec: &mut Decider,
     ) -> Result<Vec<Point3>, Refusal> {
+        self.line_hits_in_domain(origin, direction, false, dec)
+    }
+
+    pub(crate) fn line_hits_in_domain(
+        &self,
+        origin: &Point3,
+        direction: &Vector3,
+        forward_only: bool,
+        dec: &mut Decider,
+    ) -> Result<Vec<Point3>, Refusal> {
         dec.check_deadline()?;
         math::validate_point(origin, dec)?;
         math::validate_vector(direction, dec)?;
@@ -466,6 +476,9 @@ impl RollingMitre {
                 }
             };
             for (parameter, double) in roots {
+                if forward_only && math::sign(&parameter, dec)? == Sign::Negative {
+                    continue;
+                }
                 self.place(
                     origin, direction, &tangent, parameter, double, &mut hits, dec,
                 )?;
@@ -482,6 +495,9 @@ impl RollingMitre {
                 continue;
             }
             let parameter = &rest.eval_real(at) / &(&wide.eval_real(at) * &across);
+            if forward_only && math::sign(&parameter, dec)? == Sign::Negative {
+                continue;
+            }
             let double = math::sign(&slope.eval_real(at), dec)? == Sign::Zero;
             self.place(
                 origin, direction, &tangent, parameter, double, &mut hits, dec,

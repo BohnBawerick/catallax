@@ -112,9 +112,22 @@ impl RationalAtlas {
         direction: &Vector3,
         dec: &mut Decider,
     ) -> Result<Vec<Point3>, Refusal> {
+        self.line_hits_in_domain(origin, direction, false, dec)
+    }
+
+    pub(crate) fn line_hits_in_domain(
+        &self,
+        origin: &Point3,
+        direction: &Vector3,
+        forward_only: bool,
+        dec: &mut Decider,
+    ) -> Result<Vec<Point3>, Refusal> {
         let mut hits: Vec<Point3> = Vec::new();
         for chart in self.charts() {
-            for point in chart.patch().line_hits(origin, direction, dec)? {
+            for point in chart
+                .patch()
+                .line_hits_in_domain(origin, direction, forward_only, dec)?
+            {
                 let mut position = hits.len();
                 let mut duplicate = false;
                 for (index, previous) in hits.iter().enumerate() {

@@ -16,6 +16,16 @@ impl BezierExtrusion {
         direction: &Vector3,
         dec: &mut Decider,
     ) -> Result<Vec<Point3>, Refusal> {
+        self.line_hits_in_domain(origin, direction, false, dec)
+    }
+
+    pub(crate) fn line_hits_in_domain(
+        &self,
+        origin: &Point3,
+        direction: &Vector3,
+        forward_only: bool,
+        dec: &mut Decider,
+    ) -> Result<Vec<Point3>, Refusal> {
         math::validate_point(origin, dec)?;
         math::validate_vector(direction, dec)?;
         math::positive(&direction.norm_squared(), "shapes.zero-direction", dec)?;
@@ -56,6 +66,9 @@ impl BezierExtrusion {
             }
             let base = curve.point_at(&parameter, dec)?;
             let station = &base.minus(origin).dot(&along) / &along_sq;
+            if forward_only && exact_sign(&station, dec)? == Sign::Negative {
+                continue;
+            }
             let point = origin.plus(&direction.scaled(&station));
             let height = &point.minus(&base).dot(axis) / &axis_sq;
             if !in_unit(&height, dec)? {

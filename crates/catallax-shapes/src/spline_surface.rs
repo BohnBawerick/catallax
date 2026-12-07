@@ -274,20 +274,65 @@ impl SplineSupport {
         direction: &Vector3,
         dec: &mut Decider,
     ) -> Result<Option<Vec<Point3>>, Refusal> {
+        self.line_hits_in_domain(origin, direction, false, dec)
+    }
+
+    /// Exact transverse meetings on the forward half of the ray carrier.
+    pub fn ray_hits(
+        &self,
+        ray: &crate::Ray,
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<Point3>>, Refusal> {
+        let crate::Line { origin, dir } = ray.carrier();
+        self.line_hits_in_domain(origin, dir, true, dec)
+    }
+
+    fn line_hits_in_domain(
+        &self,
+        origin: &Point3,
+        dir: &Vector3,
+        forward_only: bool,
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<Point3>>, Refusal> {
         match self {
-            Self::RationalAtlas(surface) => surface.line_hits(origin, direction, dec).map(Some),
-            Self::RationalPatch(surface) => surface.line_hits(origin, direction, dec).map(Some),
-            Self::EllipticOffset(surface) => surface.line_hits(origin, direction, dec).map(Some),
-            Self::RollingEnvelope(surface) => surface.line_hits(origin, direction, dec).map(Some),
-            Self::RollingPipe(surface) => surface.line_hits(origin, direction, dec),
-            Self::RollingSaddle(surface) => surface.line_hits(origin, direction, dec).map(Some),
-            Self::RollingSphere(surface) => surface.line_hits(origin, direction, dec).map(Some),
-            Self::SplineFillet(surface) => surface.line_hits(origin, direction, dec).map(Some),
-            Self::ObliqueDraft(surface) => surface.line_hits(origin, direction, dec).map(Some),
-            Self::LinearFillet(surface) => surface.line_hits(origin, direction, dec).map(Some),
-            Self::RollingMitre(surface) => surface.line_hits(origin, direction, dec).map(Some),
-            Self::BezierExtrusion(surface) => surface.line_hits(origin, direction, dec).map(Some),
+            Self::RationalAtlas(surface) => {
+                surface.line_hits_in_domain(origin, dir, forward_only, dec)
+            }
+            Self::RationalPatch(surface) => {
+                surface.line_hits_in_domain(origin, dir, forward_only, dec)
+            }
+            Self::EllipticOffset(surface) => {
+                surface.line_hits_in_domain(origin, dir, forward_only, dec)
+            }
+            Self::RollingPipe(surface) => {
+                return surface.line_hits_in_domain(origin, dir, forward_only, dec);
+            }
+            Self::RollingMitre(surface) => {
+                surface.line_hits_in_domain(origin, dir, forward_only, dec)
+            }
+            Self::BezierExtrusion(surface) => {
+                surface.line_hits_in_domain(origin, dir, forward_only, dec)
+            }
+            Self::ObliqueDraft(surface) => {
+                surface.line_hits_in_domain(origin, dir, forward_only, dec)
+            }
+            Self::LinearFillet(surface) => {
+                surface.line_hits_in_domain(origin, dir, forward_only, dec)
+            }
+            Self::RollingEnvelope(surface) => {
+                crate::rational_sheet::line_hits(surface, origin, dir, forward_only, dec)
+            }
+            Self::RollingSaddle(surface) => {
+                crate::rational_sheet::line_hits(surface, origin, dir, forward_only, dec)
+            }
+            Self::RollingSphere(surface) => {
+                crate::rational_sheet::line_hits(surface, origin, dir, forward_only, dec)
+            }
+            Self::SplineFillet(surface) => {
+                crate::rational_sheet::line_hits(surface, origin, dir, forward_only, dec)
+            }
         }
+        .map(Some)
     }
 
     // Every tensor span of the represented carrier lies in the hull of its own

@@ -499,3 +499,46 @@ blind_test!(outer_spindle_sheet_excludes_carrier_axis_nodes, {
         coincident(geom.same_point(hit.point, expected, &mut Decider::default()));
     }
 });
+
+#[test]
+fn outer_spindle_sheet_ray_refusal_leaves_store_unchanged() {
+    let mut geom = GeomStore::new();
+    let mut dec = Decider::default();
+    let major = rr(2).sqrt();
+    let sheet = geom.add_surface(Surface::TorusSheet(catallax_shapes::TorusSheet {
+        center: Point3::origin(),
+        axis: vi([0, 0, 1]).into(),
+        major: major.clone(),
+        minor: rr(3),
+        ref_dir: vi([1, 0, 0]).into(),
+    }));
+    let ray = geom.add_curve(Curve::Ray(
+        catallax_shapes::Ray::new(Point3::origin(), vi([1, 0, 1]).into(), &mut dec).unwrap(),
+    ));
+    let counts = |geom: &GeomStore| (geom.surface_count(), geom.point_count(), geom.facts().len());
+    let x = &rr(2) + &(&major / &rr(2));
+    let expected = Point3::new(x.clone(), rr(0), x);
+    for query in [
+        intersect_curve_surface,
+        catallax_intersect::intersect_curve_surface_framed,
+        catallax_intersect::intersect_curve_surface_with_line_parameter,
+    ] {
+        let before = counts(&geom);
+        assert_eq!(
+            query(&mut geom, ray, sheet, &mut expired())
+                .unwrap_err()
+                .code,
+            "numbers.deadline"
+        );
+        assert_eq!(counts(&geom), before);
+        let CurveSurface::Meets(hits) = query(&mut geom, ray, sheet, &mut dec).unwrap().value
+        else {
+            panic!("expected an outer sheet crossing");
+        };
+        let [hit] = hits.as_slice() else {
+            panic!("expected exactly one forward hit");
+        };
+        assert_eq!(hit.contact, Contact::Crossing);
+        coincident(dec.sign(&geom.position(hit.point).minus(&expected).norm_squared()));
+    }
+}

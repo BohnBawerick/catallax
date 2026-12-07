@@ -550,6 +550,16 @@ impl RationalPatch {
         direction: &Vector3,
         dec: &mut Decider,
     ) -> Result<Vec<Point3>, Refusal> {
+        self.line_hits_in_domain(origin, direction, false, dec)
+    }
+
+    pub(crate) fn line_hits_in_domain(
+        &self,
+        origin: &Point3,
+        direction: &Vector3,
+        forward_only: bool,
+        dec: &mut Decider,
+    ) -> Result<Vec<Point3>, Refusal> {
         math::validate_point(origin, dec)?;
         math::validate_vector(direction, dec)?;
         let coordinates = [&direction.x, &direction.y, &direction.z];
@@ -574,12 +584,16 @@ impl RationalPatch {
             });
             for at in roots(&equations, &span.domain, dec)? {
                 let point = span.point(&at);
+                let xyz = [&point.x, &point.y, &point.z];
+                let station = &(xyz[pivot] - values[pivot]) / coordinates[pivot];
+                if forward_only && exact_sign(&station, dec)? == Sign::Negative {
+                    continue;
+                }
                 let [u, v] = span.derivatives(&at);
                 if exact_sign(&u.cross(&v).dot(direction), dec)? == Sign::Zero {
                     return Err(unproven("the line is tangent to the finite rational patch"));
                 }
-                let xyz = [&point.x, &point.y, &point.z];
-                let station = &(xyz[pivot] - values[pivot]) / coordinates[pivot];
+
                 let expected = origin.plus(&direction.scaled(&station));
                 if exact_sign(&expected.minus(&point).norm_squared(), dec)? != Sign::Zero {
                     return Err(unproven(

@@ -1245,6 +1245,12 @@ fn intersect_with(
     let framed = matches!(construction, PointConstruction::Framed);
     if let Surface::TorusSheet(sheet) = geom.surface(s) {
         let sheet = sheet.clone();
+        if matches!(geom.curve(c), Curve::Ray(_)) {
+            let mut staged = geom.clone();
+            let answer = outer_sheet(&mut staged, c, s, &sheet, construction, dec)?;
+            *geom = staged;
+            return Ok(answer);
+        }
         return outer_sheet(geom, c, s, &sheet, construction, dec);
     }
     let plan = query::validate(geom, c, dec)?;
@@ -1292,7 +1298,12 @@ fn intersect_with(
         if support.misses_line(origin, dir, dec)? {
             return Ok(Answer::exact(CurveSurface::Disjoint));
         }
-        if let Some(positions) = support.line_hits(origin, dir, dec)? {
+        let positions = if let Curve::Ray(ray) = geom.curve(c) {
+            support.ray_hits(ray, dec)?
+        } else {
+            support.line_hits(origin, dir, dec)?
+        };
+        if let Some(positions) = positions {
             return finite_hits(geom, c, s, positions, &plan, dec);
         }
     }

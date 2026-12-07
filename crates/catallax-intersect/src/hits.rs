@@ -2,7 +2,7 @@ use crate::{
     Contact, CurveForm, CurveHit, CurveSurface,
     chart::{self, Chart},
     math::*,
-    pair::{CylinderTorusMode, Frame, Plan},
+    pair::{CylinderTorusMode, Frame, Plan, has_shared_sphere},
     query,
     solve::{self, Solutions},
 };
@@ -1140,38 +1140,29 @@ pub(super) fn plane_points(
 }
 
 fn is_cone_cylinder_section(geom: &GeomStore, c: CurveId) -> bool {
-    match geom.curve(c) {
-        Curve::Intersection(curve) => {
-            let [a, b] = curve.surfaces.map(|surface| geom.surface(surface));
-            matches!(
-                (a, b),
-                (Surface::Cone(_), Surface::Cylinder(_))
-                    | (Surface::Cylinder(_), Surface::Cone(_))
-            )
-        }
-        Curve::Ellipse(_) => {
-            let mut cone = false;
-            let mut cylinder = false;
-            for fact in geom.facts().facts_about(GeomKey::Curve(c)) {
-                if fact.kind == FactKind::Incident
-                    && fact.a == GeomKey::Curve(c)
-                    && fact.at.is_none()
-                    && let GeomKey::Surface(surface) = fact.b
-                {
-                    match geom.surface(surface) {
-                        Surface::Cone(_) => cone = true,
-                        Surface::Cylinder(_) => cylinder = true,
-                        _ => {}
-                    }
-                    if cone && cylinder {
-                        return true;
-                    }
-                }
-            }
-            false
-        }
-        _ => false,
+    let Curve::Intersection(curve) = geom.curve(c) else {
+        return false;
+    };
+    let [a, b] = curve.surfaces.map(|surface| geom.surface(surface));
+    matches!(
+        (a, b),
+        (Surface::Cone(_), Surface::Cylinder(_)) | (Surface::Cylinder(_), Surface::Cone(_))
+    )
+}
+
+fn is_shared_sphere_ellipse(geom: &GeomStore, c: CurveId, dec: &mut Decider) -> bool {
+    if !matches!(geom.curve(c), Curve::Ellipse(_)) {
+        return is_cone_cylinder_section(geom, c);
     }
+    geom.closed_conic_supports(c).any(|surface| {
+        let Surface::Cone(cone) = geom.surface(surface) else {
+            return false;
+        };
+        geom.closed_conic_supports(c).any(|surface| {
+            matches!(geom.surface(surface), Surface::Cylinder(cylinder)
+                if has_shared_sphere(cone, cylinder, dec))
+        })
+    })
 }
 
 fn contained_carrier(
@@ -1185,7 +1176,7 @@ fn contained_carrier(
         return Ok(Answer::exact(CurveSurface::Contained));
     };
     match form {
-        CurveForm::Ellipse { center, .. } if is_cone_cylinder_section(geom, c) => {
+        CurveForm::Ellipse { center, .. } if is_shared_sphere_ellipse(geom, c, dec) => {
             let inside = query::surface_domain(geom.surface(s), center, dec)?;
             return Ok(Answer::exact(if inside {
                 CurveSurface::Contained

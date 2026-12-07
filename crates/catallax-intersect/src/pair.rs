@@ -12,6 +12,7 @@ use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 mod bezier;
 pub(super) mod cone_torus;
 mod conics;
+pub(super) use conics::has_shared_sphere;
 mod cylinder_torus;
 mod rational_patch;
 mod trace_candidates;

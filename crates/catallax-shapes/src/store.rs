@@ -911,20 +911,25 @@ impl GeomStore {
         )
     }
 
-    /// Whether retained plane and quadric facts prove circle/ellipse membership.
-    /// `false` is inconclusive. This reads proofs without arithmetic or mutation;
-    /// callers consuming it as a decision must call `Decider::note_fact_decision`.
-    pub fn has_conic_incidence(&self, curve: CurveId, point: PointId) -> bool {
+    pub fn closed_conic_supports(&self, curve: CurveId) -> impl Iterator<Item = SurfaceId> + '_ {
         #[cfg(feature = "work-span")]
         self.conic_span
             .read("conic supports", u64::from(curve.index));
         self.watch.note(|| GeomRead::ConicSupports(curve));
-        let Some(supports) = self.closed_conic_supports.get(&curve) else {
-            return false;
-        };
+        self.closed_conic_supports
+            .get(&curve)
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+
+    /// Whether retained plane and quadric facts prove circle/ellipse membership.
+    /// `false` is inconclusive. This reads proofs without arithmetic or mutation;
+    /// callers consuming it as a decision must call `Decider::note_fact_decision`.
+    pub fn has_conic_incidence(&self, curve: CurveId, point: PointId) -> bool {
         let mut plane = false;
         let mut quadric = false;
-        for &surface in supports {
+        for surface in self.closed_conic_supports(curve) {
             if !self.facts.holds(
                 FactKind::Incident,
                 GeomKey::Point(point),

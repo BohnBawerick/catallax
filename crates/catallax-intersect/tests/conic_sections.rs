@@ -624,8 +624,8 @@ fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
 #[test]
 fn existing_circle_and_plane_cone_ellipse_keep_carrier_containment() {
     let (mut g, _, answer) = section(
-        plane(pi([0, 0, -1]), vi([3, 0, 5])),
-        cone(pi([0, 0, 0]), vi([0, 0, -1]), n(1)),
+        plane(p(["0", "0", "32/17"]), vi([-20, 0, 17])),
+        cone(pi([0, 0, 0]), vi([0, 0, 1]), r("3/4")),
     );
     let SurfacePair::Meets(parts) = answer else {
         panic!("expected an ellipse");
@@ -633,13 +633,21 @@ fn existing_circle_and_plane_cone_ellipse_keep_carrier_containment() {
     let [Component::Curve { curve: ellipse, .. }] = parts.as_slice() else {
         panic!("expected one curve");
     };
+    let cylinder = g.add_surface(cyl(pi([0, 0, -5]), vi([5, 0, 12]), n(3)));
+    g.record_fact(Fact {
+        kind: FactKind::Incident,
+        a: GeomKey::Curve(*ellipse),
+        b: GeomKey::Surface(cylinder),
+        at: None,
+        origin: FactOrigin::Construction("test.fixture"),
+    });
     let circle = g.add_curve(Curve::Circle(Circle {
-        center: pi([0, 0, -1]).into(),
+        center: pi([0, 0, 4]).into(),
         normal: vi([0, 0, 1]).into(),
-        radius_sq: rr(1),
+        radius_sq: rr(9),
         ref_dir: vi([1, 0, 0]).into(),
     }));
-    let target = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, 1]), n(1)));
+    let target = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, -1]), r("3/4")));
     let mut dec = Decider::default();
     for curve in [circle, *ellipse] {
         assert!(matches!(

@@ -244,25 +244,23 @@ pub(super) fn plane_cone(
     ))
 }
 
-pub(super) fn cone_cylinder(
+enum ConeCylinder {
+    Coaxial,
+    SharedSphere { axial: Vector3, transverse: Vector3 },
+    Other,
+}
+
+fn cone_cylinder_configuration(
     c: &Cone,
     y: &Cylinder,
-    sigma: Real,
     dec: &mut Decider,
-) -> Result<Plan, Refusal> {
+) -> Result<ConeCylinder, Refusal> {
     let cross = c.axis.cross(&y.axis);
     let cross_sq = cross.norm_squared();
     let offset = y.origin.minus(&c.apex);
     if is_zero(&cross_sq, dec)? {
         if is_zero(&offset.cross(&c.axis).norm_squared(), dec)? {
-            let t = root(&(&y.radius_sq / &(sq(&c.slope) * c.axis.norm_squared())));
-            return Ok(one_circle(
-                c.apex.plus(&c.axis.scaled(&t)),
-                c.axis.scaled(&(-sigma)),
-                real(&y.radius_sq),
-                c.ref_dir.clone(),
-                Contact::Crossing,
-            ));
+            return Ok(ConeCylinder::Coaxial);
         }
     } else if is_zero(&offset.dot(&cross), dec)? {
         let t = &offset.cross(&y.axis).dot(&cross) / &cross_sq;
@@ -275,13 +273,46 @@ pub(super) fn cone_cylinder(
         )? == Sign::Zero
             && sign(&t, dec)? == Sign::Positive
         {
-            let axial = c.axis.scaled(&t);
-            return shared_sphere_sections(c, y, sigma, &axial, &cross, dec);
+            return Ok(ConeCylinder::SharedSphere {
+                axial: c.axis.scaled(&t),
+                transverse: cross,
+            });
         }
     }
-    Err(traced(
-        "non-coaxial cone/cylinder intersection requires certified branch tracing",
-    ))
+    Ok(ConeCylinder::Other)
+}
+
+pub(crate) fn has_shared_sphere(c: &Cone, y: &Cylinder, dec: &mut Decider) -> bool {
+    matches!(
+        cone_cylinder_configuration(c, y, dec),
+        Ok(ConeCylinder::SharedSphere { .. })
+    )
+}
+
+pub(super) fn cone_cylinder(
+    c: &Cone,
+    y: &Cylinder,
+    sigma: Real,
+    dec: &mut Decider,
+) -> Result<Plan, Refusal> {
+    match cone_cylinder_configuration(c, y, dec)? {
+        ConeCylinder::Coaxial => {
+            let t = root(&(&y.radius_sq / &(sq(&c.slope) * c.axis.norm_squared())));
+            Ok(one_circle(
+                c.apex.plus(&c.axis.scaled(&t)),
+                c.axis.scaled(&(-sigma)),
+                real(&y.radius_sq),
+                c.ref_dir.clone(),
+                Contact::Crossing,
+            ))
+        }
+        ConeCylinder::SharedSphere { axial, transverse } => {
+            shared_sphere_sections(c, y, sigma, &axial, &transverse, dec)
+        }
+        ConeCylinder::Other => Err(traced(
+            "non-coaxial cone/cylinder intersection requires certified branch tracing",
+        )),
+    }
 }
 
 fn shared_sphere_sections(

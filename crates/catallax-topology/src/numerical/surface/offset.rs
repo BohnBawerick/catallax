@@ -21,7 +21,10 @@ impl CertifiedSplineOffset {
     }
 }
 
-fn planar_net(source: &RationalSplineSurface, dec: &mut Decider) -> Result<bool, Refusal> {
+fn planar_normal(
+    source: &RationalSplineSurface,
+    dec: &mut Decider,
+) -> Result<Option<RationalPoint>, Refusal> {
     let controls = source.controls();
     let mut direction: Option<RationalPoint> = None;
     let mut normal: Option<RationalPoint> = None;
@@ -31,7 +34,7 @@ fn planar_net(source: &RationalSplineSurface, dec: &mut Decider) -> Result<bool,
         if let Some(normal) = &normal {
             let dot = (0..3).fold(Rational::zero(), |sum, c| &sum + &(&normal[c] * &delta[c]));
             if !dot.is_zero() {
-                return Ok(false);
+                return Ok(None);
             }
         } else if let Some(direction) = &direction {
             let cross: RationalPoint = std::array::from_fn(|c| {
@@ -46,7 +49,7 @@ fn planar_net(source: &RationalSplineSurface, dec: &mut Decider) -> Result<bool,
             direction = Some(delta);
         }
     }
-    Ok(normal.is_some())
+    Ok(normal)
 }
 
 fn cubic_planar_direction(
@@ -244,9 +247,9 @@ impl SplineSurfaceBody {
             let source = &self.source;
             let carrier = source.to_surface(dec)?;
             let mut workspace = carrier.span_workspace();
-            let planar = planar_net(source, dec)?;
+            let normal = planar_normal(source, dec)?;
             let mut representable = |axis| {
-                if planar {
+                if normal.is_some() {
                     cubic_planar_direction(&carrier, axis, dec)
                 } else {
                     cubic_translation(&carrier, axis, dec)
@@ -262,6 +265,27 @@ impl SplineSurfaceBody {
                 offset_intervals(source, 0, divisions[0], dec)?,
                 offset_intervals(source, 1, divisions[1], dec)?,
             ];
+            let displacement = if let Some(normal) = normal {
+                let corner = carrier.domain().map(|axis| axis[0].clone());
+                let value = jet(&carrier, &corner, &mut workspace, dec)?;
+                let step = offset_displacement(&value, &distance_mm, dec)?;
+                let mut step = step.each_ref().map(Ball::mid);
+                // A coordinate plane has an exactly representable unit normal.
+                if normal.iter().filter(|x| !x.is_zero()).count() == 1 {
+                    let axis = normal.iter().position(|x| !x.is_zero()).unwrap();
+                    let magnitude = distance_mm.abs();
+                    let signed = if step[axis].sign() == Sign::Negative {
+                        -magnitude
+                    } else {
+                        magnitude
+                    };
+                    step = [Rational::zero(), Rational::zero(), Rational::zero()];
+                    step[axis] = signed;
+                }
+                Some(step)
+            } else {
+                None
+            };
             for _ in 0..14 {
                 let [nu, nv] = intervals.each_ref().map(Vec::len);
                 if product(nu, nv)? > 2048 {
@@ -273,14 +297,14 @@ impl SplineSurfaceBody {
                         offset_knots(&intervals[1], dec)?,
                     ],
                     |u, v, dec| {
-                        let value = jet(&carrier, &[u.clone(), v.clone()], &mut workspace, dec)?;
-                        if planar {
+                        if let Some(step) = &displacement {
                             // Rounding the position before interpolation introduces spurious
                             // high-degree terms along directions already represented exactly.
                             let point = source.point_at(u, v, dec)?;
-                            let step = offset_displacement(&value, &distance_mm, dec)?;
-                            Ok(std::array::from_fn(|a| &point[a] + &step[a].mid()))
+                            Ok(std::array::from_fn(|a| &point[a] + &step[a]))
                         } else {
+                            let value =
+                                jet(&carrier, &[u.clone(), v.clone()], &mut workspace, dec)?;
                             Ok(offset_point(&value, &distance_mm, dec)?
                                 .each_ref()
                                 .map(Ball::mid))

@@ -267,12 +267,25 @@ impl SplineSurfaceBody {
                 if product(nu, nv)? > 2048 {
                     break;
                 }
-                let net = offset_candidate(
-                    &carrier,
-                    &distance_mm,
-                    &intervals,
-                    &mut workspace,
-                    true,
+                let net = RationalSplineSurface::bicubic_grid_on_knots(
+                    [
+                        offset_knots(&intervals[0], dec)?,
+                        offset_knots(&intervals[1], dec)?,
+                    ],
+                    |u, v, dec| {
+                        let value = jet(&carrier, &[u.clone(), v.clone()], &mut workspace, dec)?;
+                        if planar {
+                            // Rounding the position before interpolation introduces spurious
+                            // high-degree terms along directions already represented exactly.
+                            let point = source.point_at(u, v, dec)?;
+                            let step = offset_displacement(&value, &distance_mm, dec)?;
+                            Ok(std::array::from_fn(|a| &point[a] + &step[a].mid()))
+                        } else {
+                            Ok(offset_point(&value, &distance_mm, dec)?
+                                .each_ref()
+                                .map(Ball::mid))
+                        }
+                    },
                     dec,
                 )?;
                 let fit = net.to_surface(dec)?;

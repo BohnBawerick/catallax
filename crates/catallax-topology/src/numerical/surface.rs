@@ -166,6 +166,15 @@ fn offset_point(
     thickness: &Rational,
     dec: &mut Decider,
 ) -> Result<[Ball; 3], Refusal> {
+    let step = offset_displacement(value, thickness, dec)?;
+    Ok(std::array::from_fn(|a| &value.value[a] + &step[a]))
+}
+
+fn offset_displacement(
+    value: &BSplineJet,
+    thickness: &Rational,
+    dec: &mut Decider,
+) -> Result<[Ball; 3], Refusal> {
     dec.charge_work(24)?;
     let [u, v] = &value.first;
     let n = [
@@ -179,7 +188,7 @@ fn offset_point(
     let scale = Ball::from_rational(thickness, BITS)
         .checked_div(&length)
         .ok_or_else(|| failure("surface normal may vanish"))?;
-    Ok(std::array::from_fn(|a| &value.value[a] + &(&n[a] * &scale)))
+    Ok(n.each_ref().map(|component| component * &scale))
 }
 
 fn parameter(lo: &Rational, hi: &Rational, i: usize, subdivisions: usize) -> Rational {
@@ -507,36 +516,27 @@ fn offset_nodes(knots: &[Rational], dec: &mut Decider) -> Result<Vec<Rational>, 
     Ok(nodes)
 }
 
-/// Fits the same cubic net for the sampled solid and certified sheet operations.
-/// The caller decides whether the candidate satisfies its own evidence contract.
 fn offset_candidate(
     carrier: &BSplineSurface,
     thickness: &Rational,
     intervals: &[Vec<OffsetInterval>; 2],
     workspace: &mut [Vec<[Ball; 4]>; 2],
-    direct: bool,
     dec: &mut Decider,
 ) -> Result<RationalSplineSurface, Refusal> {
     let knots = [
         offset_knots(&intervals[0], dec)?,
         offset_knots(&intervals[1], dec)?,
     ];
-    let mut sample = |u: &Rational, v: &Rational, dec: &mut Decider| {
-        let value = jet(carrier, &[u.clone(), v.clone()], workspace, dec)?;
-        Ok::<_, Refusal>(
-            offset_point(&value, thickness, dec)?
-                .each_ref()
-                .map(Ball::mid),
-        )
-    };
-    if direct {
-        return RationalSplineSurface::bicubic_grid_on_knots(knots, sample, dec);
-    }
     let parameters = [offset_nodes(&knots[0], dec)?, offset_nodes(&knots[1], dec)?];
     let mut samples = reserve(product(parameters[0].len(), parameters[1].len())?, dec)?;
     for u in &parameters[0] {
         for v in &parameters[1] {
-            samples.push(sample(u, v, dec)?);
+            let value = jet(carrier, &[u.clone(), v.clone()], workspace, dec)?;
+            samples.push(
+                offset_point(&value, thickness, dec)?
+                    .each_ref()
+                    .map(Ball::mid),
+            );
         }
     }
     RationalSplineSurface::through_grid_on_knots(
@@ -562,7 +562,7 @@ fn fit_normal_offset(
             offset_intervals(source, 0, divisions[0], dec)?,
             offset_intervals(source, 1, divisions[1], dec)?,
         ];
-        let offset = offset_candidate(&carrier, thickness, &intervals, &mut workspace, false, dec)?;
+        let offset = offset_candidate(&carrier, thickness, &intervals, &mut workspace, dec)?;
         let candidate = offset.to_surface(dec)?;
         let mut candidate_work = candidate.span_workspace();
         let mut checks = reserve(product(intervals[0].len(), intervals[1].len())?, dec)?;

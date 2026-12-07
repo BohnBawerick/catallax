@@ -419,6 +419,7 @@ fn shared_sphere_cone_and_cylinder_have_exact_nappe_sections() {
         let [first, second] = parts.as_slice() else {
             panic!("expected two components, got {parts:?}")
         };
+        let opposite_nappe = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, -1]), r("3/4")));
         let mut shared = None;
         let mut dec = Decider::default();
         for x in [-6, 6] {
@@ -474,6 +475,17 @@ fn shared_sphere_cone_and_cylinder_have_exact_nappe_sections() {
             }
             let point = closed(&mut g, sample, &supports);
             coincident(on_curve(&g, *curve, point, &mut dec));
+            for framed in [false, true] {
+                let hit = if framed {
+                    intersect_curve_surface_framed
+                } else {
+                    intersect_curve_surface
+                };
+                assert!(matches!(
+                    exact(hit(&mut g, *curve, opposite_nappe, &mut dec)),
+                    CurveSurface::Disjoint
+                ));
+            }
         }
     }
 
@@ -558,6 +570,104 @@ fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
     let on_ellipse = exact(arc_point(&g, *ellipse, None, None, &mut dec));
     let point = closed(&mut g, on_ellipse, &supports);
     assert_eq!(on_curve(&g, *ray, point, &mut dec), Outcome::Proven(Apart));
+
+    let target = g.add_surface(cone(pi([-3, 0, -4]), vi([0, 0, 1]), r("3/4")));
+    let away = g.add_surface(cone(pi([-3, 0, -4]), vi([0, 0, -1]), r("3/4")));
+    let partial = g.add_surface(cone(pi([3, 0, 4]), vi([0, 0, 1]), r("3/4")));
+    let apex_only = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, -1]), r("3/4")));
+    let line = g.add_curve(Curve::Line(Line {
+        origin: Point3::origin(),
+        dir: vi([3, 0, 4]).into(),
+    }));
+    for framed in [false, true] {
+        let hit = if framed {
+            intersect_curve_surface_framed
+        } else {
+            intersect_curve_surface
+        };
+        assert!(matches!(
+            exact(hit(&mut g, *ray, target, &mut dec)),
+            CurveSurface::Contained
+        ));
+        assert!(matches!(
+            exact(hit(&mut g, *ray, away, &mut dec)),
+            CurveSurface::Disjoint
+        ));
+        let CurveSurface::Meets(hits) = exact(hit(&mut g, *ray, apex_only, &mut dec)) else {
+            panic!("expected the common apex");
+        };
+        let [at] = hits.as_slice() else {
+            panic!("expected a single apex hit");
+        };
+        point_eq(&g.position(at.point), &Point3::origin());
+        assert_eq!(at.contact, Contact::Tangent);
+        for (curve, surface) in [(*ray, partial), (line, target)] {
+            assert_eq!(
+                hit(&mut g, curve, surface, &mut dec).unwrap_err().code,
+                "intersect.partial-containment-required"
+            );
+        }
+    }
+}
+
+#[test]
+fn translated_generator_and_ellipse_hits_use_the_selected_component() {
+    let offset = root(&n(2));
+    let Surface::Cone(mut c) = cone(pi([0, 0, 0]), vi([0, 0, 1]), r("3/4")) else {
+        unreachable!();
+    };
+    let Surface::Cylinder(mut y) = cyl(pi([0, 0, 5]), vi([3, 0, 4]), n(3)) else {
+        unreachable!();
+    };
+    c.apex.y = offset.clone();
+    y.origin.y = offset.clone();
+    let c = Surface::Cone(c);
+    let y = Surface::Cylinder(y);
+    for (a, b) in [(&c, &y), (&y, &c)] {
+        let (mut g, supports, answer) = section(a.clone(), b.clone());
+        let SurfacePair::Meets(parts) = answer else {
+            panic!("expected a ray and an ellipse");
+        };
+        let [Component::Curve { curve: ray, .. }, Component::Curve { curve: ellipse, .. }] =
+            parts.as_slice()
+        else {
+            panic!("expected two curve components");
+        };
+        let witness = g.add_point(PointDef::Explicit(Point3::new(
+            r("-15/4").into(),
+            offset.clone(),
+            rr(5),
+        )));
+        let raw_ellipse = g.add_curve(Curve::Intersection(IntersectionCurve {
+            surfaces: supports,
+            witness,
+        }));
+        let ellipse_plane = g.add_surface(plane(p(["40/3", "0", "0"]), vi([12, 0, 41])));
+        let ray_plane = g.add_surface(plane(pi([0, 0, 0]), vi([4, 0, -3])));
+        let expected = Point3::new(r("12/5").into(), offset.clone(), r("16/5").into());
+        for framed in [false, true] {
+            let hit = if framed {
+                intersect_curve_surface_framed
+            } else {
+                intersect_curve_surface
+            };
+            for (curve, target) in [
+                (*ray, ellipse_plane),
+                (*ellipse, ray_plane),
+                (raw_ellipse, ray_plane),
+            ] {
+                let CurveSurface::Meets(hits) =
+                    exact(hit(&mut g, curve, target, &mut Decider::default()))
+                else {
+                    panic!("expected the selected component to meet the plane");
+                };
+                let [at] = hits.as_slice() else {
+                    panic!("expected a single hit at the shared node");
+                };
+                point_eq(&g.position(at.point), &expected);
+            }
+        }
+    }
 }
 
 #[test]

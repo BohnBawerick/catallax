@@ -347,6 +347,35 @@ fn cc6_irrational_sections_are_invariant_under_axis_rescaling() {
     }
 }
 
+#[test]
+fn cc6_oblique_ellipses_have_distinct_exact_major_axes() {
+    let a = zc(1);
+    let b = cyl(pi([0, 0, 0]), vi([1, 0, 1]), n(1));
+    for (a, b) in [(&a, &b), (&b, &a)] {
+        let mut g = GeomStore::new();
+        let a = g.add_surface(a.clone());
+        let b = g.add_surface(b.clone());
+        let mut dec = Decider::default();
+        let SurfacePair::Meets(parts) = exact(intersect_surfaces(&mut g, a, b, &mut dec)) else {
+            panic!("expected two exact ellipses");
+        };
+        let [Component::Curve { curve: first, .. }, Component::Curve { curve: second, .. }] =
+            parts.as_slice()
+        else {
+            panic!("expected two curve components");
+        };
+        let sqrt_two = root(&n(2));
+        for (height, on, off) in [
+            (rr(1) + &sqrt_two, *first, *second),
+            (rr(1) - &sqrt_two, *second, *first),
+        ] {
+            let point = g.add_point(PointDef::Explicit(Point3::new(rr(1), rr(0), height)));
+            coincident(on_curve(&g, on, point, &mut dec));
+            assert_eq!(on_curve(&g, off, point, &mut dec), Outcome::Proven(Apart));
+        }
+    }
+}
+
 blind_test!(same_handle_and_repeated_calls, {
     for s in [axis_plane(2, n(0)), zc(5), sphere(pi([0, 0, 0]), n(5))] {
         let mut g = GeomStore::new();

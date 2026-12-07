@@ -89,13 +89,13 @@ It works on geometry only. It never sees faces or edges; trimming curves to face
 | What | Type | Meaning |
 | --- | --- | --- |
 | Configuration quantities: dot and cross products, squared distances, squared radii | `Rational` | Exact. Every configuration of a plane, cylinder and sphere pair is decided by the sign of a rational, with no `Decider` call |
-| Fields of the lines, circles and ellipses this piece adds | `Rational`, `RPoint3`, `RVector3` | Exact rationals, as piece 2's analytic curves require |
+| Fields of the lines, circles and ellipses this piece adds | `Real`, `Point3`, `Vector3` | Exact values, including algebraic ellipse fields |
 | Positions of the points this piece adds (witnesses, singular points, tangent points, hits) | `Point3`, whose coordinates are `Real` | Exact real numbers built from rationals, square roots and `Algebraic` leaves, or certified system roots |
-| Closed forms returned by `curve_form` | `Point3` for points, `RVector3` for directions, `Real` for squared lengths and focal length | Exact; points and dimensions may be irrational, directions remain rational |
+| Closed forms returned by `curve_form` | `Point3` for points, `Vector3` for directions, `Real` for squared lengths and focal length | Exact; points, directions and dimensions may be irrational |
 | Traces | `Ball` | Proven enclosures at the caller's precision |
 | Parameter values inside traces | `Rational` ranges, `Ball` arguments | Caches for measurement and export; no decision reads them |
 
-A conic's squared dimensions are exact `Real` expressions. Primitive analytic curves in piece 2 still have rational squared dimensions. Extract a `Rational` with `Real::as_rational` only when storing such a primitive; an irrational dimension stays in its intersection definition.
+A conic can store exact algebraic dimensions directly in its analytic definition.
 Directions are never normalised; unit vectors appear only inside `Real` and `Ball` expressions.
 For a vector `v`, `|v|` means `sqrt(v . v)` as a `Real`, and `v^` means `v / |v|`.
 
@@ -155,9 +155,9 @@ A component is either `Component::Curve { curve, contact, singular }` or `Compon
 
 **Exact configuration.** The plane/cylinder/sphere tables decide configuration boundaries with exact rational arithmetic, without a `Decider` call, statistics or marks, even after the deadline. CC6 uses an exact square root for the axis-length product when the product is irrational. New cone/torus paths use the caller's decider where an algebraic sign is needed; a refused pair adds no partial components and returns no marks.
 
-**Closed form.** The tables store rational lines, circles and ellipses as analytic curves. CC6 also stores ellipses with exact algebraic fields as analytic curves. Other components with irrational fields use an intersection curve `Curve::Intersection { surfaces: [a, b], witness }` with the witness the tables give, and `curve_form` returns its closed form. A line origin `F + sqrt(h2) v` is rational exactly when the rational `h2` is the square of a rational, and similarly for the other square roots. Tangent curves in the plane/cylinder/sphere tables have rational fields.
+**Closed form.** The tables store rational lines, circles and ellipses as analytic curves. CC6 and shared-sphere cone–cylinder pairs also store ellipses with exact algebraic fields as analytic curves. Other components with irrational fields use an intersection curve `Curve::Intersection { surfaces: [a, b], witness }` with the witness the tables give, and `curve_form` returns its closed form. A line origin `F + sqrt(h2) v` is rational exactly when the rational `h2` is the square of a rational, and similarly for the other square roots. Tangent curves in the plane/cylinder/sphere tables have rational fields.
 
-**Natural direction.** An intersection curve runs along `grad f_a x grad f_b` (piece 2), with `f_a` the implicit of the first argument. Every analytic curve this piece adds for a crossing component runs the same way, so the tables give each line's `dir` and each circle's and ellipse's `normal` with the sign that makes this true. Two exceptions, where `grad f_a x grad f_b` vanishes or changes sign: tangent curves, whose direction the tables fix by an axis; and the two ellipses of configuration CC6, which pass through singular points.
+**Natural direction.** Crossing curves follow `grad f_a x grad f_b` wherever it gives a consistent orientation, with `f_a` the implicit of the first argument. The tables give tangent curves an axis direction. When CC6 or a shared-sphere cone–cylinder pair gives two ellipses, the factor plane normals orient them because `grad f_a x grad f_b` changes sign at their shared singular points.
 
 **Points.** Every point this piece adds in `intersect_surfaces` is `PointDef::Meet(Meet { of: MeetOf::Surfaces(vec![a, b]), position: Position::Closed(p) })` with the exact position `p` of the tables.
 
@@ -337,6 +337,8 @@ The front end counts edges by `curve_form`, so an intersection curve with a line
 - `Meets(hits)`: the curve and the surface share exactly these points, each a `CurveHit { point, contact }`.
 
 The points of the curve are those of its closure: for an intersection curve that ends at a singular point, the singular point counts.
+
+For a cone target, containment uses its positive nappe. A generator ray can lie entirely on that nappe, miss it, or share only an apex. Partial overlaps that contain infinitely many points require a trim and return `intersect.partial-containment-required`.
 
 **Facts first.** When `holds(Incident, Curve(c), Surface(s))` is true, the answer is `Contained`, settled by one `Decider::note_fact_decision` call and no arithmetic. This covers every intersection curve against either of its own surfaces.
 
@@ -560,7 +562,7 @@ In cases 17 to 21, `A2` is the cylinder with origin `0`, axis `(0, 0, 1)`, radiu
 19. `A2` and `X1(1)` (CC4): two intersection curves with witnesses `(sqrt(3), 1, 1)` then `(-sqrt(3), 1, 1)`, each with `singular = [(0, 2, 0)]`, the same `PointId` in both. The call adds 2 curves and 3 points.
 20. `A2` and `X1(3)` (CC2): one point `(0, 2, 0)`. `X1(3 + 10^-30)`: `Disjoint`. `X1(3 - 10^-30)`: one intersection curve (CC3).
 21. Steinmetz: `A1` (origin `0`, axis `(0, 0, 1)`, radius 1) and `X1(0)`: two ellipses. First `center 0`, `normal (-1, 0, 1)`, `major_dir (1, 0, 1)`, `major_sq 2`, `minor_sq 1`; then `normal (1, 0, 1)`, `major_dir (-1, 0, 1)`, `major_sq 2`, `minor_sq 1`. Both list `singular = [(0, 1, 0), (0, -1, 0)]`. The facts `Incident(p, ellipse)` hold for both points and both ellipses.
-22. Steinmetz at another angle: `A1` and the cylinder with origin `0`, axis `(3, 0, 4)`, radius 1 (`k = 5`, `cos = 4/5`): first `normal (-15, 0, 5)`, `major_dir (15, 0, 45)`, `major_sq 10`, `minor_sq 1`; then `normal (15, 0, 45)`, `major_dir (-15, 0, 5)`, `major_sq 10/9`, `minor_sq 1`. With axis `(1, 1, 0)` instead (`k^2 = 2`): refused with `intersect.unsupported-pair`.
+22. Steinmetz at another angle: `A1` and the cylinder with origin `0`, axis `(3, 0, 4)`, radius 1 (`k = 5`, `cos = 4/5`): first `normal (-15, 0, 5)`, `major_dir (15, 0, 45)`, `major_sq 10`, `minor_sq 1`; then `normal (15, 0, 45)`, `major_dir (-15, 0, 5)`, `major_sq 10/9`, `minor_sq 1`. With axis `(1, 1, 0)` instead, the two ellipses are centered at the origin in the planes `x + y = ±sqrt(2) z`. Both have `major_sq 2`, `minor_sq 1`, and shared singular points `±(-1, 1, 0)/sqrt(2)`.
 
 ### Cylinder and sphere
 

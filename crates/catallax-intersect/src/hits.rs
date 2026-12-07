@@ -85,14 +85,18 @@ fn carrier_equations(
     geom: &GeomStore,
     c: CurveId,
     f: &CurveForm,
+    plan: Option<&Plan>,
     dec: &mut Decider,
 ) -> Result<Vec<RealPoly>, Refusal> {
+    let mixed_pencil = plan.is_some_and(|plan| {
+        matches!(plan.curves.as_slice(), [ray, ellipse]
+            if matches!(ray.form, CurveForm::Line { .. })
+                && matches!(ellipse.form, CurveForm::Ellipse { .. }))
+    });
     let curve = match f {
         CurveForm::Line { origin, dir } => {
             let mut rational_origin = origin.as_rational();
-            if rational_origin.is_none()
-                && let Some(plan) = query::validate(geom, c, dec)?
-            {
+            if rational_origin.is_none() && let Some(plan) = plan {
                 for spec in &plan.curves {
                     if let CurveForm::Line {
                         origin,
@@ -107,9 +111,12 @@ fn carrier_equations(
                     }
                 }
             }
-            rational_origin.map(|origin| {
+            let origin = rational_origin
+                .map(|origin| origin.to_real())
+                .or_else(|| mixed_pencil.then(|| origin.clone()));
+            origin.map(|origin| {
                 Curve::Line(Line {
-                    origin: origin.to_real(),
+                    origin,
                     dir: dir.clone(),
                 })
             })
@@ -133,9 +140,10 @@ fn carrier_equations(
             major_dir,
             major_sq,
             minor_sq,
-        } if center.as_rational().is_some()
-            && major_sq.rational_ref().is_some()
-            && minor_sq.rational_ref().is_some() =>
+        } if mixed_pencil
+            || (center.as_rational().is_some()
+                && major_sq.rational_ref().is_some()
+                && minor_sq.rational_ref().is_some()) =>
         {
             Some(Curve::Ellipse(Ellipse {
                 center: center.clone(),
@@ -1135,6 +1143,66 @@ pub(super) fn plane_points(
     Ok(Answer::with_marks(points, hits.marks))
 }
 
+fn contained_carrier(
+    geom: &mut GeomStore,
+    c: CurveId,
+    s: SurfaceId,
+    form: &CurveForm,
+    dec: &mut Decider,
+) -> Answered<CurveSurface> {
+    let Surface::Cone(target) = geom.surface(s) else {
+        return Ok(Answer::exact(CurveSurface::Contained));
+    };
+    match form {
+        CurveForm::Circle { center, .. } | CurveForm::Ellipse { center, .. } => {
+            let inside = query::surface_domain(geom.surface(s), center, dec)?;
+            return Ok(Answer::exact(if inside {
+                CurveSurface::Contained
+            } else {
+                CurveSurface::Disjoint
+            }));
+        }
+        CurveForm::Line { dir, .. } => {
+            if let Some(source) = query::cone_support(geom, c) {
+                let height = sign(&source.apex.minus(&target.apex).dot(&target.axis), dec)?;
+                let rate = sign(&dir.dot(&target.axis), dec)?;
+                let forward = sign(&dir.dot(&source.axis), dec)?;
+                match (rate == forward, height) {
+                    (true, Sign::Zero | Sign::Positive) => {
+                        return Ok(Answer::exact(CurveSurface::Contained));
+                    }
+                    (false, Sign::Negative) => return Ok(Answer::exact(CurveSurface::Disjoint)),
+                    (false, Sign::Zero) => {
+                        let position = source.apex.clone();
+                        let point = geom.add_point(PointDef::Meet(Meet {
+                            of: MeetOf::CurveSurface(c, s),
+                            position: Position::Closed(position),
+                        }));
+                        geom.record_fact(Fact {
+                            kind: FactKind::Tangent,
+                            a: GeomKey::Curve(c),
+                            b: GeomKey::Surface(s),
+                            at: Some(GeomKey::Point(point)),
+                            origin: FactOrigin::Construction("intersect.curve-surface"),
+                        });
+                        return Ok(Answer::exact(CurveSurface::Meets(vec![CurveHit {
+                            point,
+                            contact: Contact::Tangent,
+                        }])));
+                    }
+                    _ => {}
+                }
+            }
+            return Err(Refusal::new(
+                "intersect.partial-containment-required",
+                "the cone's retained nappe contains only part of the line carrier",
+            ));
+        }
+        _ => {}
+    }
+    Ok(Answer::exact(CurveSurface::Contained))
+}
+
 fn intersect_with(
     geom: &mut GeomStore,
     c: CurveId,
@@ -1235,17 +1303,11 @@ fn intersect_with(
     {
         algebraic_line(origin, dir, geom.surface(s), implicit, dec)?
     } else {
-        let equations = carrier_equations(geom, c, &form, dec)?;
+        let equations = carrier_equations(geom, c, &form, plan.as_deref(), dec)?;
         solve::intersections(&equations, implicit, dec)?
     };
     let Solutions::Points(points) = solutions else {
-        if matches!(geom.surface(s), Surface::Cone(_)) && matches!(form, CurveForm::Line { .. }) {
-            return Err(Refusal::new(
-                "intersect.partial-containment-required",
-                "a complete generator line is only partly on the cone's retained nappe",
-            ));
-        }
-        return Ok(Answer::exact(CurveSurface::Contained));
+        return contained_carrier(geom, c, s, &form, dec);
     };
     let mut candidates = vec![];
     for position in points {

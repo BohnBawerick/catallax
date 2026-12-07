@@ -374,7 +374,7 @@ fn equal_lines(a: &Point3, b: &Point3, d: &Vector3, dec: &mut Decider) -> Outcom
         other => other,
     }
 }
-fn cone_support(geom: &GeomStore, curve: CurveId) -> Option<&catallax_shapes::Cone> {
+pub(super) fn cone_support(geom: &GeomStore, curve: CurveId) -> Option<&catallax_shapes::Cone> {
     let Curve::Intersection(i) = geom.curve(curve) else {
         return None;
     };

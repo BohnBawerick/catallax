@@ -394,6 +394,29 @@ fn closed_form_conic_booleans_preserve_shells_and_pose_covariance() {
 }
 
 #[test]
+fn angled_countersink_and_bore_export_exact_intersection() {
+    let mut model = Model::new();
+    let head = topology::cone(
+        &mut model,
+        q("3/4"),
+        q("15/2"),
+        r(9),
+        &shifted(&Pose::identity(), [0, 0, 1]),
+    )
+    .unwrap();
+    let bore_pose = Pose::from_rational(
+        Rotation::from_quaternion(r(1), r(0), r(1), r(0)).unwrap(),
+        RVector3::new(r(-8), r(0), r(5)),
+    );
+    let bore = topology::cylinder(&mut model, r(3), r(16), &bore_pose).unwrap();
+    let mut dec = Decider::default();
+    let result = boolean(&mut model, head, bore, BoolOp::Intersect, &mut dec).unwrap();
+    assert!(result.marks.is_empty(), "{:?}", result.marks);
+    check_shells(&model, result.body, &[2]);
+    exported(&model, result.body, &mut dec);
+}
+
+#[test]
 fn countersink_with_cylindrical_bore_has_exact_mass_and_one_closed_handle() {
     for pose in poses() {
         let mut model = Model::new();

@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 
 use catallax_numbers::{
     Ball, Decider, MarkLog, NumericalCheck, NumericalEvidence, NumericalRepair, NumericalSample,
-    Rational, Refusal, Sign, operation_budget_active, with_operation_budget,
+    Rational, Refusal, Sign, WHOLE_RANGE_DERIVED_USE, WHOLE_RANGE_USE, operation_budget_active,
+    with_operation_budget,
 };
 use catallax_shapes::{Curve, Point3, PointDef, SplineSupport, Surface};
 
@@ -1880,8 +1881,14 @@ fn build_inner_kind_on(
             let bound = bounds
                 .get(&trim.edge)
                 .and_then(|uses| uses.get(&(face_index, boundary_index, use_index)));
+            if certified && bound.is_none() {
+                return Err(Refusal::new(
+                    "numerical.edge-proof",
+                    format!("missing whole-range bound for {scope}"),
+                ));
+            }
             let measured =
-                if bound.is_none() || (!certified && certificates.check.contains(&trim.edge)) {
+                if !certified && (bound.is_none() || certificates.check.contains(&trim.edge)) {
                     Some(edge_gap::stored_sample(
                         face,
                         trim,
@@ -1911,9 +1918,9 @@ fn build_inner_kind_on(
                     && (curve.is_some() || !analytic::projected_edge(face, edge));
                 checks.push(NumericalCheck::ProvedRange {
                     name: if derived {
-                        tolerance::PROVED_DERIVED_USE
+                        WHOLE_RANGE_DERIVED_USE
                     } else {
-                        tolerance::PROVED_USE
+                        WHOLE_RANGE_USE
                     }
                     .into(),
                     scope,

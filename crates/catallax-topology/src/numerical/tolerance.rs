@@ -634,9 +634,6 @@ pub const RECORDED_USE: &str = "trim.edge-surface-recorded-tolerance";
 /// is the tolerance the file recorded.
 pub const RECORDED_VERTEX: &str = "edge.vertex-recorded-tolerance";
 
-pub(super) const PROVED_USE: &str = catallax_numbers::WHOLE_RANGE_USE;
-pub(super) const PROVED_DERIVED_USE: &str = catallax_numbers::WHOLE_RANGE_DERIVED_USE;
-
 fn is_edge_surface_record(name: &str) -> bool {
     matches!(
         name,
@@ -645,8 +642,6 @@ fn is_edge_surface_record(name: &str) -> bool {
             | "trim.edge-surface-derived-bound"
             | "trim.numerical-pair-edge-surface-derived-bound"
             | RECORDED_USE
-            | PROVED_USE
-            | PROVED_DERIVED_USE
     )
 }
 

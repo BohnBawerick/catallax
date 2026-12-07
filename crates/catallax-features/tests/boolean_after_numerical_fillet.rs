@@ -982,6 +982,34 @@ fn close_concentric_rims_and_walls_are_clear() {
 }
 
 #[test]
+fn flush_cut_clears_the_round_boss_rim() {
+    let boss = json!({
+        "id": "boss-tool", "op": "cylinder", "radius": "3", "height": "5",
+        "pose": {"rotation": ["1","0","0","0"], "translation": ["-9","-65","60"]},
+    });
+    let drill = json!({
+        "id": "drill", "op": "cylinder", "radius": "1", "height": "2",
+        "pose": {"rotation": ["1","0","0","0"], "translation": ["-4.99995","-65","58"]},
+    });
+    let mut cut = boolean("cut", "subtract", "drill");
+    cut["target"] = json!("boss");
+    let (outcome, _) = build(&rounded_pocket(vec![
+        boss,
+        boolean("boss", "union", "boss-tool"),
+        drill,
+        cut,
+    ]));
+    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+        panic!("the flush cut stays numerical");
+    };
+    assert_eq!(
+        cut.body().counts().faces,
+        rounded().0.body().counts().faces + 6
+    );
+    step("flush-cut-clears-round-boss-rim", cut.body());
+}
+
+#[test]
 fn a_circular_rim_just_clear_of_the_top_cuts() {
     let tool = json!({
         "id": "drill", "op": "cylinder", "radius": "3", "height": "2",

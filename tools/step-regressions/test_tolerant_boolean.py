@@ -102,6 +102,8 @@ CASES = [
     case('flush-cut', 'subtract', block((-12, -70, 54), (6, 10, 6))),
     case('offset-round-boss', 'union', cylinder(3.0001, 5, (-9.001, -65.002, 60))),
     case('round-boss', 'union', cylinder(3, 5, (-9, -65, 60))),
+    case('flush-cut-clears-round-boss-rim', 'subtract', cylinder(1, 2, (-4.99995, -65, 58)),
+         source='round-boss', points=(((-4.99995, -65, 59), False), ((-9, -65, 62), True))),
     case('tall-round-boss', 'union', cylinder(3, 8000, (-9, -65, 60))),
     case('long-parallel-cylinder', 'subtract', cylinder(0.0005, 7998, (-7.2, -62.6, 61)),
          source='tall-round-boss', points=tuple(((x, y, z), inside)

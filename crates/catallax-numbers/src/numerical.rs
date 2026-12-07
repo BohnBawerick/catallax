@@ -115,7 +115,7 @@ impl crate::transfer::Codec for NumericalCheck {
 
     fn read(reader: &mut crate::transfer::Reader<'_>) -> Result<Self, Refusal> {
         use crate::transfer::Codec;
-        Ok(match <u32 as Codec>::read(reader)? {
+        let check = match <u32 as Codec>::read(reader)? {
             0 => Self::Passed {
                 name: <String as Codec>::read(reader)?,
                 scope: <String as Codec>::read(reader)?,
@@ -147,7 +147,9 @@ impl crate::transfer::Codec for NumericalCheck {
                 }
             }
             _ => return Err(crate::transfer::invalid("unknown record variant")),
-        })
+        };
+        check.validate_name()?;
+        Ok(check)
     }
 
     fn register(registry: &mut crate::transfer::Registry) {
@@ -304,7 +306,7 @@ impl NumericalEvidence {
 mod tests {
     use super::*;
     use crate::Decider;
-    use crate::transfer::{decode, encode};
+    use crate::transfer::{Codec, Reader, Writer, decode, encode};
 
     #[test]
     fn checks_keep_the_legacy_handover_layout() {
@@ -372,6 +374,65 @@ mod tests {
                     distance_upper_mm: upper_mm.clone(),
                 }],
             });
+        }
+    }
+
+    #[test]
+    fn reserved_names_refuse_other_legacy_shapes() {
+        #[derive(Debug)]
+        struct LegacyCheck(NumericalCheck);
+
+        impl Codec for LegacyCheck {
+            fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
+                let (tag, name, scope, samples) = match &self.0 {
+                    NumericalCheck::Passed { name, scope } => (0u32, name, scope, None),
+                    NumericalCheck::Samples {
+                        name,
+                        scope,
+                        samples,
+                    } => (1u32, name, scope, Some(samples)),
+                    NumericalCheck::ProvedRange { .. } => unreachable!(),
+                };
+                tag.write(writer)?;
+                name.write(writer)?;
+                scope.write(writer)?;
+                if let Some(samples) = samples {
+                    samples.write(writer)?;
+                }
+                Ok(())
+            }
+
+            fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+                NumericalCheck::read(reader).map(Self)
+            }
+        }
+
+        let scope = "wall/rim:0".to_owned();
+        let point = NumericalSample {
+            parameters: vec![Rational::zero()],
+            distance_upper_mm: Rational::zero(),
+        };
+        let range = NumericalSample {
+            parameters: vec![Rational::one(), Rational::zero()],
+            distance_upper_mm: Rational::zero(),
+        };
+        let reject = |check| {
+            let bytes = encode(&LegacyCheck(check), &mut Decider::default()).unwrap();
+            let refusal = decode::<LegacyCheck>(&bytes, &mut Decider::default()).unwrap_err();
+            assert_eq!(refusal.code, "numbers.invalid-numerical-evidence");
+        };
+        for name in [WHOLE_RANGE_USE, WHOLE_RANGE_DERIVED_USE] {
+            reject(NumericalCheck::Passed {
+                name: name.into(),
+                scope: scope.clone(),
+            });
+            for samples in [vec![], vec![point.clone()], vec![range.clone(); 2]] {
+                reject(NumericalCheck::Samples {
+                    name: name.into(),
+                    scope: scope.clone(),
+                    samples,
+                });
+            }
         }
     }
 }

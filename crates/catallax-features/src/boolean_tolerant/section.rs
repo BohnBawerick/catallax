@@ -237,10 +237,12 @@ fn paths_apart(
         return Ok([p, q].into_iter().all(|p| b.nearest(p, br).0 > margin)
             && [r, s].into_iter().all(|p| a.nearest(p, ar).0 > margin));
     }
-    if let (Path::Circle(a), Path::Circle(b)) = (a, b)
-        && (a.radius - b.radius).abs() > distance(a.center, b.center) + margin
-    {
-        return Ok(true);
+    if let (Path::Circle(a), Path::Circle(b)) = (a, b) {
+        let centers = distance(a.center, b.center);
+        if (a.radius - b.radius).abs() > centers + margin || centers > a.radius + b.radius + margin
+        {
+            return Ok(true);
+        }
     }
     for (line, range, circle) in [(a, ar, b), (b, br, a)] {
         if let (Path::Line { .. }, Path::Circle(circle)) = (line, circle) {

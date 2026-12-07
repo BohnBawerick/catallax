@@ -513,6 +513,7 @@ impl MPoly {
     }
 
     /// Tests polynomial equality with reservations for wide coefficients.
+    /// The caller reserves the term visits and monomial comparisons.
     pub fn eq_budgeted(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
         if self.nvars != other.nvars || self.terms.len() != other.terms.len() {
             return Ok(false);
@@ -582,7 +583,8 @@ impl MPoly {
                 .collect(),
         )
     }
-    /// Scalar multiplication within the current work allowance.
+    /// Multiplies coefficients within the current work allowance.
+    /// The caller reserves term traversal, including when the scalar is zero.
     pub fn scale_budgeted(&self, c: &Rational, dec: &mut Decider) -> Result<Self, Refusal> {
         let mut p = Self::zero(self.nvars);
         for (m, a) in &self.terms {
@@ -591,7 +593,8 @@ impl MPoly {
         Ok(p)
     }
 
-    /// Partial derivative within the current work allowance.
+    /// Differentiates with budgeted coefficient arithmetic.
+    /// The caller reserves traversal of all terms, including zero exponents.
     pub fn partial_budgeted(&self, axis: usize, dec: &mut Decider) -> Result<Self, Refusal> {
         assert!(axis < self.nvars);
         let mut p = Self::zero(self.nvars);
@@ -653,13 +656,15 @@ impl MPoly {
         Ok(p)
     }
 
-    /// Copies the polynomial within the current work allowance.
+    /// Copies the polynomial with reservations for wide coefficients.
+    /// The caller reserves traversal and structural copying of the terms.
     pub fn clone_budgeted(&self, dec: &mut Decider) -> Result<Self, Refusal> {
         dec.reserve_rational_copies(self.terms.values())?;
         Ok(self.clone())
     }
 
-    /// Polynomial sum within the current work allowance.
+    /// Adds polynomials with budgeted coefficient arithmetic and copies.
+    /// The caller reserves term traversal and output term construction.
     pub fn add_budgeted(&self, rhs: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
         assert_eq!(self.nvars, rhs.nvars);
         let mut p = self.clone_budgeted(dec)?;
@@ -669,7 +674,8 @@ impl MPoly {
         Ok(p)
     }
 
-    /// Polynomial difference within the current work allowance.
+    /// Subtracts polynomials with budgeted coefficient arithmetic and copies.
+    /// The caller reserves term traversal and output term construction.
     pub fn sub_budgeted(&self, rhs: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
         assert_eq!(self.nvars, rhs.nvars);
         let mut p = self.clone_budgeted(dec)?;
@@ -681,7 +687,8 @@ impl MPoly {
         Ok(p)
     }
 
-    /// Polynomial product within the current work allowance.
+    /// Multiplies polynomials with budgeted coefficient arithmetic.
+    /// The caller reserves term-pair traversal and output term construction.
     pub fn mul_budgeted(&self, rhs: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
         let degree = |p: &Self| {
             p.terms.last_key_value().map_or(Some(0), |(m, _)| {

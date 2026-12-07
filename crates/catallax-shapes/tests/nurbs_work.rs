@@ -229,7 +229,7 @@ fn clamped_cubic_knots(count: i64) -> Vec<Rational> {
 
 #[test]
 fn prescribed_bicubic_obeys_the_decision_cap_before_sampling() {
-    for (count, max_work) in [(1000, 1000), (16, 7 * 16), (4, 32)] {
+    for (count, max_work) in [(1000, 1000), (4, 32)] {
         let mut dec = Decider::new(BudgetPolicy {
             max_work,
             ..BudgetPolicy::default()
@@ -252,6 +252,31 @@ fn prescribed_bicubic_obeys_the_decision_cap_before_sampling() {
         grid.interpolate(samples, &mut solve_dec).unwrap_err().code,
         "numbers.budget-exhausted"
     );
+}
+
+#[test]
+fn prescribed_bicubic_refuses_grid_before_charging_axis_storage() {
+    let count = 16;
+    let mut dec = Decider::new(BudgetPolicy {
+        max_work: 7 * count,
+        ..BudgetPolicy::default()
+    });
+    let knots = clamped_cubic_knots(count as i64);
+    let adjacent_pairs = knots.len() as u64 - 1;
+    let simple_knot_pairs = count - 5;
+    let domain_comparison = 1;
+    let cross_sign_comparisons = 2;
+    let clamped_ends = 2;
+    let validation_work = 2
+        * (adjacent_pairs
+            + simple_knot_pairs
+            + domain_comparison
+            + cross_sign_comparisons
+            + clamped_ends);
+
+    let result = BicubicGrid::prepare([knots.clone(), knots], &mut dec);
+    assert_eq!(result.unwrap_err().code, "numbers.budget-exhausted");
+    assert_eq!(dec.stats().work, validation_work);
 }
 
 #[test]

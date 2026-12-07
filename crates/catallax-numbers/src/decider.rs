@@ -229,6 +229,85 @@ pub struct Decider {
     root_cache: HashMap<Arc<UPoly>, Arc<CachedRoots>>,
     root_cache_order: VecDeque<Arc<UPoly>>,
 }
+
+/// Access to the exact arithmetic and reservations used by spline fitting.
+pub struct ExactWork<'a>(&'a mut Decider);
+
+impl ExactWork<'_> {
+    /// Reserves fixed-cost work.
+    pub fn reserve_exact_steps(&mut self, count: u64) -> Result<(), Refusal> {
+        self.0.reserve_exact_steps(count)
+    }
+
+    /// Copies a rational.
+    pub fn exact_clone(&mut self, a: &Rational) -> Result<Rational, Refusal> {
+        self.0.exact_clone(a)
+    }
+
+    /// Compares two rationals.
+    pub fn exact_cmp(&mut self, a: &Rational, b: &Rational) -> Result<std::cmp::Ordering, Refusal> {
+        self.0.exact_cmp(a, b)
+    }
+
+    /// Tests two rationals for equality.
+    pub fn exact_eq(&mut self, a: &Rational, b: &Rational) -> Result<bool, Refusal> {
+        self.0.exact_eq(a, b)
+    }
+
+    /// Sums two rationals.
+    pub fn exact_add(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        self.0.exact_add(a, b)
+    }
+
+    /// Subtracts two rationals.
+    pub fn exact_sub(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        self.0.exact_sub(a, b)
+    }
+
+    /// Multiplies two rationals.
+    pub fn exact_mul(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        self.0.exact_mul(a, b)
+    }
+
+    /// Divides two rationals.
+    pub fn exact_div(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        self.0.exact_div(a, b)
+    }
+
+    /// Subtracts the reciprocal of a positive rational from an integer.
+    pub fn exact_integer_minus_reciprocal(
+        &mut self,
+        integer: i32,
+        value: &Rational,
+    ) -> Result<Rational, Refusal> {
+        if value.sign() != Sign::Positive {
+            return Err(Refusal::new(
+                "numbers.domain",
+                "expected a positive rational",
+            ));
+        }
+        let numerator_bits = value.n.bit_length();
+        let multiplier_bits = u64::from(u32::BITS - integer.unsigned_abs().leading_zeros());
+        let difference_bits = (numerator_bits + multiplier_bits)
+            .max(value.d.bit_length())
+            .saturating_add(1);
+        self.reserve_exact_steps(2 * numerator_bits.div_ceil(64) + difference_bits.div_ceil(64))?;
+        Ok(Rational {
+            n: crate::Integer(&value.n.0 * integer - &value.d.0),
+            d: value.n.clone(),
+        })
+    }
+
+    /// Finds the first knot above the parameter.
+    pub fn exact_knot_upper_bound(
+        &mut self,
+        knots: &[Rational],
+        t: &Rational,
+    ) -> Result<usize, Refusal> {
+        self.0.exact_knot_upper_bound(knots, t)
+    }
+}
+
 impl Default for Decider {
     fn default() -> Self {
         Self::new(BudgetPolicy::default())
@@ -293,16 +372,20 @@ impl Decider {
         self.deadline = deadline;
     }
 
+    /// Borrows exact arithmetic with the usual per-reservation policy cap.
+    pub fn exact_work(&mut self) -> ExactWork<'_> {
+        ExactWork(self)
+    }
+
     /// Runs an exact construction with one policy cap for all its reservations.
     pub fn with_exact_work_limit<T>(
         &mut self,
-        run: impl FnOnce(&mut Self) -> Result<T, Refusal>,
+        run: impl FnOnce(&mut ExactWork<'_>) -> Result<T, Refusal>,
     ) -> Result<T, Refusal> {
-        let mut scoped = Self::new(self.exact_work_policy());
+        let mut scoped = Self::new(self.policy);
         scoped.deadline = self.deadline;
         scoped.exact_work_remaining = Some(scoped.policy.max_work);
-        let result = run(&mut scoped);
-        self.debit_exact_work(scoped.policy.max_work - scoped.exact_work_policy().max_work);
+        let result = run(&mut scoped.exact_work());
         self.stats.absorb(&scoped.stats);
         result
     }
@@ -1553,30 +1636,6 @@ impl Decider {
         }
         self.reserve_exact_arithmetic(a, b, true)?;
         Ok(a / b)
-    }
-
-    /// Subtracts the reciprocal of a positive rational from an integer.
-    pub fn exact_integer_minus_reciprocal(
-        &mut self,
-        integer: i32,
-        value: &Rational,
-    ) -> Result<Rational, Refusal> {
-        if value.sign() != Sign::Positive {
-            return Err(Refusal::new(
-                "numbers.domain",
-                "expected a positive rational",
-            ));
-        }
-        let numerator_bits = value.n.bit_length();
-        let multiplier_bits = u64::from(u32::BITS - integer.unsigned_abs().leading_zeros());
-        let difference_bits = (numerator_bits + multiplier_bits)
-            .max(value.d.bit_length())
-            .saturating_add(1);
-        self.reserve_exact_steps(2 * numerator_bits.div_ceil(64) + difference_bits.div_ceil(64))?;
-        Ok(Rational {
-            n: crate::Integer(&value.n.0 * integer - &value.d.0),
-            d: value.n.clone(),
-        })
     }
 
     /// Compares two rationals, reserving any cross-products before computing them.

@@ -401,7 +401,11 @@ impl OffsetFit {
         let knots = source.knots();
         let count = source.control_count();
         for axis in 0..2 {
-            crate::spline_tools::validate_bicubic_axis(knots[axis], count[axis], dec)?;
+            crate::spline_tools::validate_bicubic_axis(
+                knots[axis],
+                count[axis],
+                &mut dec.exact_work(),
+            )?;
         }
         let one = Rational::one();
         dec.reserve_exact_steps(source.controls().len() as u64)?;

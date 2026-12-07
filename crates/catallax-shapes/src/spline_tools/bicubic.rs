@@ -7,7 +7,7 @@
 use super::{
     RationalPoint, RationalSplineSurface, build::try_capacity, invalid, validate_bicubic_axis,
 };
-use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_numbers::{Decider, ExactWork, Rational, Refusal};
 
 const DEGREE: usize = 3;
 const BAND: usize = 2 * DEGREE + 1;
@@ -32,7 +32,7 @@ impl BicubicGrid {
         dec.with_exact_work_limit(|dec| Self::prepare_exact(knots, dec))
     }
 
-    fn prepare_exact(knots: [Vec<Rational>; 2], dec: &mut Decider) -> Result<Self, Refusal> {
+    fn prepare_exact(knots: [Vec<Rational>; 2], dec: &mut ExactWork<'_>) -> Result<Self, Refusal> {
         let count = knots.each_ref().map(|k| k.len().saturating_sub(DEGREE + 1));
         for (knots, count) in knots.iter().zip(count) {
             validate_bicubic_axis(knots, count, dec)?;
@@ -131,7 +131,7 @@ impl RationalSplineSurface {
 
 fn allocate_axis(
     count: usize,
-    dec: &mut Decider,
+    dec: &mut ExactWork<'_>,
 ) -> Result<(Vec<Rational>, Vec<BandRow>), Refusal> {
     let slots = count
         .checked_mul(BAND)
@@ -145,7 +145,7 @@ fn allocate_axis(
 fn prepare_axis(
     knots: &[Rational],
     count: usize,
-    dec: &mut Decider,
+    dec: &mut ExactWork<'_>,
 ) -> Result<(Vec<Rational>, Vec<BandRow>), Refusal> {
     let (mut nodes, mut factors) = allocate_axis(count, dec)?;
     let three = Rational::from_i64(3);
@@ -242,7 +242,7 @@ fn collocation_row(
     count: usize,
     row: usize,
     node: &Rational,
-    dec: &mut Decider,
+    dec: &mut ExactWork<'_>,
 ) -> Result<BandRow, Refusal> {
     dec.reserve_exact_steps(1)?;
     let span = if dec.exact_eq(node, &knots[count])? {
@@ -284,13 +284,13 @@ fn solve_axis(
     stride: usize,
     across: usize,
     across_stride: usize,
-    dec: &mut Decider,
+    dec: &mut ExactWork<'_>,
 ) -> Result<(), Refusal> {
     let six = Rational::from_i64(6);
     let apply = |row: usize,
                  columns: std::ops::Range<usize>,
                  samples: &mut [RationalPoint],
-                 dec: &mut Decider| {
+                 dec: &mut ExactWork<'_>| {
         dec.reserve_exact_steps(columns.len() as u64)?;
         for column in columns {
             let factor = &factors[row].values[DEGREE + column - row];
@@ -366,7 +366,10 @@ mod tests {
     fn axis_allocation_charges_nodes_and_band_slots() {
         for count in [4, 9, 1000] {
             let allocate = |limit| {
-                with_operation_budget(limit, || allocate_axis(count, &mut Decider::default())).0
+                with_operation_budget(limit, || {
+                    allocate_axis(count, &mut Decider::default().exact_work())
+                })
+                .0
             };
             let allowance = first_allowance(|limit| allocate(limit).is_ok());
             let node_slots = count as u64;

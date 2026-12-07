@@ -8,7 +8,7 @@
 //! carry no regularity, trim, incidence or solid certificate.
 
 use crate::{BSplineCurve, BSplineSurface, OffsetFit, Point3};
-use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
+use catallax_numbers::{Decider, ExactWork, Rational, Real, Refusal, Sign};
 
 mod bicubic;
 mod build;
@@ -72,7 +72,7 @@ fn axis_with(
 pub(crate) fn validate_bicubic_axis(
     knots: &[Rational],
     count: usize,
-    dec: &mut Decider,
+    dec: &mut ExactWork<'_>,
 ) -> Result<(), Refusal> {
     axis_with(
         3,

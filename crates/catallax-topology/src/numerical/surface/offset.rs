@@ -56,6 +56,7 @@ fn affine_directions(
     }
     let [nu, nv] = source.control_count();
     let controls = source.controls();
+    dec.reserve_exact_steps(controls.len() as u64)?;
     let weights = source.weights();
     let origin = &controls[0];
     let mut directions = [[(); 3]; 2].map(|axis| axis.map(|_| Rational::zero()));
@@ -76,7 +77,6 @@ fn affine_directions(
             *component = dec.exact_add(&origin[i], &displacement)?;
         }
         for (v, b) in v_parameters.iter().enumerate() {
-            dec.reserve_exact_steps(1)?;
             let index = u * nv + v;
             if !dec.exact_eq(&weights[index], &weights[0])? {
                 return Ok(None);
@@ -98,10 +98,10 @@ fn planar_normal(
     dec: &mut Decider,
 ) -> Result<Option<RationalPoint>, Refusal> {
     let controls = source.controls();
+    dec.reserve_exact_steps(controls.len() as u64)?;
     let mut direction: Option<RationalPoint> = None;
     let mut normal: Option<RationalPoint> = None;
     for point in &controls[1..] {
-        dec.charge_work(1)?;
         let [x, y, z] = &controls[0];
         let delta = [
             dec.exact_sub(&point[0], x)?,

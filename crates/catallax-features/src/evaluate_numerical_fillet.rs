@@ -117,6 +117,26 @@ impl Context {
         self.bodies.contains_key(step)
     }
 
+    pub(super) fn continues_fillet(&self, target: &StepId, recipe: &Recipe) -> bool {
+        if !self.has(target) {
+            return false;
+        }
+        let mut ancestor = target;
+        for step in recipe.steps.iter().rev() {
+            if &step.id != ancestor {
+                continue;
+            }
+            match &step.op {
+                Operation::Fillet { .. } => return true,
+                Operation::Hole { target, .. } | Operation::Boolean { target, .. } => {
+                    ancestor = target
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// Drills a hole in a body with tolerant entities (Checkpoint 2
     /// decisions, section 4.5: "a hole after a numerical fillet works").
     ///

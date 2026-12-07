@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{Decider, Rational, Real, Refusal};
-use catallax_shapes::{Circle, Curve, Line, Point3};
+use catallax_numbers::{Decider, Outcome, Rational, Real, Refusal};
+use catallax_shapes::{Circle, Curve, Line, Point3, Surface};
 
 use super::geometry::{
     FLATTEST, Implicit, Meeting, Path, V, add, cross, distance, dot, lerp, meetings, mul, norm,
@@ -116,7 +116,7 @@ pub(super) fn fitted_face(key: &str) -> Refusal {
     refuse(
         "boolean.tolerant-fitted-face",
         format!(
-            "the tool reaches face {key}, which is on a fitted carrier, and a Boolean with a tolerant body cuts only planes, cylinders, cones, spheres and tori"
+            "the tool reaches face {key} on a fitted spline carrier, which has no construction in this slice"
         ),
     )
 }
@@ -180,24 +180,38 @@ pub(super) fn contacts(
     let [target, tool] = operands;
     let mut found = Vec::new();
     for (face, target_face) in target.faces.iter().enumerate() {
-        let Some(Implicit::Plane { origin, normal }) = &target_face.implicit else {
+        let (Some(Implicit::Plane { origin, normal }), Surface::Plane(target_plane)) =
+            (&target_face.implicit, &target_face.surface)
+        else {
             continue;
         };
         for (tool_index, tool_face) in tool.faces.iter().enumerate() {
-            let Some(Implicit::Plane {
-                origin: tool_origin,
-                normal: tool_normal,
-            }) = &tool_face.implicit
+            let (
+                Some(Implicit::Plane {
+                    origin: tool_origin,
+                    normal: tool_normal,
+                }),
+                Surface::Plane(tool_plane),
+            ) = (&tool_face.implicit, &tool_face.surface)
             else {
                 continue;
             };
             dec.charge_work(1)?;
-            // One plane: parallel to a part in a thousand million, and no
-            // farther apart than a thousandth of the floor. Planes nearer
-            // than the margin and not this near meet the contact refusal of
-            // the crossings.
             if norm(cross(*normal, *tool_normal)) > 1e-9
-                || dot(sub(*tool_origin, *origin), *normal).abs() > 1e-3 * settings.floor
+                || dot(sub(*tool_origin, *origin), *normal).abs() > settings.floor
+                || !matches!(
+                    dec.sign(&target_plane.normal.cross(&tool_plane.normal).norm_squared()),
+                    Outcome::ProvenCoincident(_)
+                )
+                || !matches!(
+                    dec.sign(
+                        &tool_plane
+                            .origin
+                            .minus(&target_plane.origin)
+                            .dot(&target_plane.normal)
+                    ),
+                    Outcome::ProvenCoincident(_)
+                )
             {
                 continue;
             }
@@ -351,15 +365,7 @@ pub(super) fn crossings(
                 let Some(implicit) = &operand_face.implicit else {
                     return Err(fitted_face(&operand_face.key));
                 };
-                let mut evaluations = 0;
-                let met = meetings(
-                    &edge.path,
-                    edge.range,
-                    &|p| implicit.signed(p),
-                    margin,
-                    &mut evaluations,
-                );
-                dec.charge_work(1 + evaluations / 8)?;
+                let met = meetings(&edge.path, edge.range, implicit, margin, dec)?;
                 for meeting in met {
                     match meeting {
                         Meeting::Through { at, .. } => {
@@ -559,10 +565,11 @@ fn walk(
     second: &Implicit,
     ends: &[End],
     start: usize,
-    reach: f64,
+    closed: bool,
     settings: &Settings,
     dec: &mut Decider,
 ) -> Result<Walk, Refusal> {
+    let reach = settings.size;
     let lost = |why: &str| refuse("boolean.tolerant-section", why.to_owned());
     let mut p = onto(first, second, ends[start].point)
         .ok_or_else(|| lost("a crossing is not on the curve its two faces share"))?;
@@ -605,13 +612,9 @@ fn walk(
         // curve, that the walk enters against the end's own direction.
         let chord = sub(next, p);
         let length = norm(chord);
+        let mut arrival = None;
         for (index, end) in ends.iter().enumerate() {
-            // An end where the walk started is a closed curve's other end,
-            // and is reached only once the walk has left.
-            if end.used
-                || index == start
-                || (points.len() < 4 && distance(end.point, points[0]) <= settings.reach)
-            {
+            if end.used || index == start || (closed && points.len() < 4) {
                 continue;
             }
             let ahead = dot(sub(end.point, p), chord) / (length * length);
@@ -630,7 +633,12 @@ fn walk(
             if distance(foot, end.point) > settings.reach {
                 continue;
             }
-            if dot(direction, end.inward) >= 0.0 {
+            if arrival.is_none_or(|(closest, _, _)| ahead < closest) {
+                arrival = Some((ahead, index, foot));
+            }
+        }
+        if let Some((_, index, foot)) = arrival {
+            if dot(direction, ends[index].inward) >= 0.0 {
                 return Err(lost(
                     "a shared curve arrives at a crossing from the side it should leave it on",
                 ));
@@ -1249,8 +1257,7 @@ pub(super) fn unseen(
                                     used,
                                 };
                                 let ends = [end(heading, true), end(mul(heading, -1.0), false)];
-                                let walked =
-                                    walk(first, second, &ends, 0, settings.size, settings, dec)?;
+                                let walked = walk(first, second, &ends, 0, true, settings, dec)?;
                                 let closed = || {
                                     refuse(
                                         "boolean.tolerant-section",
@@ -1298,7 +1305,58 @@ pub(super) fn unseen(
                     }
                 }
                 if reach <= finest {
-                    continue;
+                    let mut outside = false;
+                    for (operand, index, surface, opposite, other, other_index) in [
+                        (target, face, first, second, tool, tool_index),
+                        (tool, tool_index, second, first, target, face),
+                    ] {
+                        if let Some(normal) = surface.gradient(centre) {
+                            let signed = surface.signed(centre);
+                            let foot = sub(centre, mul(normal, signed));
+                            if operand.clearance(index, foot) > reach + signed.abs() + margin
+                                && operand.place(index, foot, margin, &settings.tolerance, dec)?
+                                    == Place::Outside
+                            {
+                                outside = true;
+                                break;
+                            }
+                            if near.is_none()
+                                && opposite.signed(foot).abs() <= margin
+                                && opposite.gradient(foot).is_some_and(|other_normal| {
+                                    norm(cross(normal, other_normal)) < FLATTEST
+                                })
+                                && operand.place(index, foot, margin, &settings.tolerance, dec)?
+                                    != Place::Outside
+                                && other.place(
+                                    other_index,
+                                    foot,
+                                    margin,
+                                    &settings.tolerance,
+                                    dec,
+                                )? != Place::Outside
+                            {
+                                return Err(refuse(
+                                    "boolean.tolerant-contact",
+                                    format!(
+                                        "faces {} and {} approach within tolerance without crossing",
+                                        target_face.key, tool_face.key
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    if outside {
+                        continue;
+                    }
+                    if reach <= margin {
+                        return Err(refuse(
+                            "boolean.tolerant-contact",
+                            format!(
+                                "faces {} and {} approach within tolerance without a proved separation or a clean crossing",
+                                target_face.key, tool_face.key
+                            ),
+                        ));
+                    }
                 }
                 for corner in 0..8 {
                     let quarter = mul(half, 0.5);
@@ -1412,7 +1470,7 @@ pub(super) fn chords(
                 continue;
             }
             ends[start].used = true;
-            let walked = walk(&first, &second, &ends, start, settings.size, settings, dec)?;
+            let walked = walk(&first, &second, &ends, start, false, settings, dec)?;
             ends[walked.arrived].used = true;
             let (from, to) = (&ends[start], &ends[walked.arrived]);
             let (from_vertex, to_vertex) = (from.vertex, to.vertex);

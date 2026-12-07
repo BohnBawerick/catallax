@@ -409,49 +409,84 @@ pub(super) const FLATTEST: f64 = 1e-3;
 pub(super) fn meetings(
     path: &Path,
     [a, b]: [f64; 2],
-    signed: &dyn Fn(V) -> f64,
+    surface: &Implicit,
     margin: f64,
-    evaluations: &mut u64,
-) -> Vec<Meeting> {
+    dec: &mut Decider,
+) -> Result<Vec<Meeting>, Refusal> {
     let (lo, hi) = (a.min(b), a.max(b));
     let speed = path.speed();
+    dec.charge_work(1)?;
     if hi.partial_cmp(&lo) != Some(std::cmp::Ordering::Greater)
         || !speed.is_finite()
         || speed <= 0.0
     {
-        return vec![Meeting::Along { from: lo, to: hi }];
+        return Ok(vec![Meeting::Along { from: lo, to: hi }]);
     }
-    // Leaves in order: a clear piece with its side, or an unresolved one.
+    let signed = |p| surface.signed(p);
+    if let (Path::Line { direction, .. }, Implicit::Plane { normal, .. }) = (path, surface) {
+        let start = signed(path.point(lo));
+        let end = signed(path.point(hi));
+        if start.min(end) > margin || start.max(end) < -margin {
+            return Ok(Vec::new());
+        }
+        let slope = dot(*direction, *normal);
+        if start.min(end) < -margin && start.max(end) > margin && slope.abs() >= FLATTEST * speed {
+            return Ok(vec![Meeting::Through {
+                at: lo - start / slope,
+                rising: slope > 0.0,
+            }]);
+        }
+        let [from, to] = if slope == 0.0 {
+            [lo, hi]
+        } else {
+            let a = lo + (-margin - start) / slope;
+            let b = lo + (margin - start) / slope;
+            [a.min(b).clamp(lo, hi), a.max(b).clamp(lo, hi)]
+        };
+        return Ok(vec![Meeting::Along { from, to }]);
+    }
+
+    let mut evaluations = 0u64;
+    let mut charge = || -> Result<(), Refusal> {
+        evaluations += 1;
+        if evaluations.is_multiple_of(8) {
+            dec.charge_work(1)?;
+        }
+        Ok(())
+    };
     let mut leaves: Vec<(f64, f64, Option<bool>)> = Vec::new();
     let mut pending = vec![(lo, hi)];
     while let Some((from, to)) = pending.pop() {
-        *evaluations += 1;
+        charge()?;
         let middle = 0.5 * (from + to);
         let value = signed(path.point(middle));
         let reach = 0.5 * (to - from) * speed;
-        if value.abs() > reach + margin {
-            leaves.push((from, to, Some(value > 0.0)));
-        } else if reach < 0.25 * margin || middle <= from || middle >= to {
-            leaves.push((from, to, None));
+        let side = if value.abs() > reach + margin {
+            Some(value > 0.0)
+        } else if value.abs() + reach <= margin
+            || reach < 0.25 * margin
+            || middle <= from
+            || middle >= to
+        {
+            None
         } else {
             pending.push((middle, to));
             pending.push((from, middle));
+            continue;
+        };
+        if let Some(last) = leaves.last_mut().filter(|last| last.2 == side) {
+            last.1 = to;
+        } else {
+            leaves.push((from, to, side));
         }
     }
     let mut found = Vec::new();
-    let mut index = 0;
-    while index < leaves.len() {
-        if leaves[index].2.is_some() {
-            index += 1;
+    for (index, &(from, to, side)) in leaves.iter().enumerate() {
+        if side.is_some() {
             continue;
         }
-        let start = index;
-        while index < leaves.len() && leaves[index].2.is_none() {
-            index += 1;
-        }
-        let (from, to) = (leaves[start].0, leaves[index - 1].1);
-        let before = start.checked_sub(1).and_then(|i| leaves[i].2);
-        let after = leaves.get(index).and_then(|leaf| leaf.2);
+        let before = index.checked_sub(1).and_then(|i| leaves[i].2);
+        let after = leaves.get(index + 1).and_then(|leaf| leaf.2);
         let (Some(before), Some(after)) = (before, after) else {
             found.push(Meeting::Along { from, to });
             continue;
@@ -467,7 +502,7 @@ pub(super) fn meetings(
             if middle <= low || middle >= high {
                 break;
             }
-            *evaluations += 1;
+            charge()?;
             if (signed(path.point(middle)) > 0.0) == before {
                 low = middle;
             } else {
@@ -479,7 +514,8 @@ pub(super) fn meetings(
         // the crossing angle.
         let h = (to - from).max((hi - lo) * 1e-9);
         let (left, right) = ((at - h).max(lo), (at + h).min(hi));
-        *evaluations += 2;
+        charge()?;
+        charge()?;
         let rate = (signed(path.point(right)) - signed(path.point(left))) / (right - left);
         if rate.abs() < FLATTEST * norm(path.tangent(at, [lo, hi])) {
             found.push(Meeting::Along { from, to });
@@ -487,7 +523,7 @@ pub(super) fn meetings(
             found.push(Meeting::Through { at, rising: after });
         }
     }
-    found
+    Ok(found)
 }
 
 /// The signed number of times a closed boundary in a plane of coordinates

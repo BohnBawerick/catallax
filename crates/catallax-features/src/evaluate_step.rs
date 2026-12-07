@@ -345,9 +345,9 @@ fn build(
         // cut, a boss, and a pattern of a cut, which is a patterned tool
         // subtracted once (RECIPE.md section 4.13).
         if let Operation::Boolean { kind, target, tool } = &step.op
-            && context.has(target)
-            && !context.has(tool)
             && matches!(kind, BooleanKind::Subtract | BooleanKind::Union)
+            && context.continues_fillet(target, recipe)
+            && !context.has(tool)
         {
             let tool = &bodies[tool];
             require_material(model, &[tool.body])?;

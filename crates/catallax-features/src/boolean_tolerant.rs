@@ -6,7 +6,10 @@
 //! body with a tolerant edge, so a cut, a boss or a pattern of a cut after a
 //! fillet the rolling ball built has this construction of its own. A pattern
 //! of a cut is a patterned tool subtracted once (RECIPE.md section 4.13),
-//! so the tool may be several lumps.
+//! so the tool may be several lumps. A tool that reaches a face on a fitted
+//! spline carrier, such as a cut across a rounded loft seam, refuses with
+//! `boolean.tolerant-fitted-face`. Cutting that carrier is the first case of
+//! the next slice.
 //!
 //! # The rule
 //!
@@ -27,12 +30,11 @@
 //!    of the other body without going through it, that goes through within
 //!    the margin of that face's boundary, or that goes through at too flat
 //!    an angle to place the crossing, refuses by name.
-//! 4. No tolerance is carried over. The result is embedded and admitted as
-//!    a continuation of the source body, so every edge use and every vertex
-//!    is measured again against the surfaces as they are, under the source
-//!    body's cap (rules T4 and T7). A new vertex on a tolerant edge takes
-//!    the tolerance that its measured distance to the ends of the edges
-//!    meeting there gives it.
+//! 4. Admission measures the result under the source body's cap (rules T4
+//!    and T7). Each new section edge also stores a whole-range bound on its
+//!    distance to the lifted u/v copy on each face, which bounds its
+//!    distance to both surfaces. A new vertex takes the tolerance that
+//!    admission measures from the ends of the edges meeting there.
 //! 5. A kept face keeps its key, and so its origins. Where the tool cuts a
 //!    face into several parts, the first keeps the key and the others are
 //!    named by the key, the step and a number. A face of the tool is named
@@ -260,15 +262,7 @@ fn contains(
             let Some(implicit) = &operand_face.implicit else {
                 continue 'rays;
             };
-            let mut evaluations = 0;
-            let met = meetings(
-                &path,
-                [0.0, length],
-                &|p| implicit.signed(p),
-                settings.floor,
-                &mut evaluations,
-            );
-            dec.charge_work(1 + evaluations / 8)?;
+            let met = meetings(&path, [0.0, length], implicit, settings.floor, dec)?;
             for meeting in met {
                 let at = match meeting {
                     Meeting::Through { at, .. } => at,
@@ -307,12 +301,6 @@ pub(crate) fn boolean(
     origins: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Built, Refusal> {
-    if !matches!(kind, BooleanKind::Subtract | BooleanKind::Union) {
-        return Err(refuse(
-            "features.tolerant-input",
-            "an intersection reads a body with tolerant entities, and has no construction on such a body",
-        ));
-    }
     // The tool's shells as one table.
     let mut tool_definition = NumericalDefinition {
         name: String::new(),
@@ -709,6 +697,7 @@ pub(crate) fn boolean(
     let mut edge_keys: BTreeMap<String, String> = BTreeMap::new();
     let mut curve_ids = BTreeMap::new();
     let mut known: BTreeMap<EdgeId, [Rational; 2]> = BTreeMap::new();
+    let mut section_edges = BTreeSet::new();
     let exact = |value: f64| {
         Rational::from_f64_exact(value)
             .ok_or_else(|| refuse("boolean.tolerant-range", "a parameter is not finite"))
@@ -795,6 +784,7 @@ pub(crate) fn boolean(
                     end: Some(end),
                     tolerance: None,
                 });
+                section_edges.insert(format!("{id:?}"));
                 if let Some(parameters) = &part.parameters {
                     known.insert(id, parameters.clone());
                 }
@@ -983,7 +973,11 @@ pub(crate) fn boolean(
     for vertex in &mut definition.vertices {
         vertex.key = renamed(&vertex_keys, &vertex.key);
     }
-    for edge in &mut definition.edges {
+    let mut selected = BTreeSet::new();
+    for (index, edge) in definition.edges.iter_mut().enumerate() {
+        if section_edges.contains(&edge.key) {
+            selected.insert(index);
+        }
         edge.key = renamed(&edge_keys, &edge.key);
     }
     for face in &mut definition.faces {
@@ -993,9 +987,16 @@ pub(crate) fn boolean(
         native.face = renamed(&face_keys, &native.face);
         native.edge = renamed(&edge_keys, &native.edge);
     }
-    let admitted = source
-        .rebuild_with_native_trims(definition, native_trims, source.options().clone(), dec)
-        .map_err(|refusal| staged("admission", refusal))?;
+    let admitted = Ball::with_series_reciprocals(|| {
+        source.rebuild_with_certified_edges(definition, native_trims, &selected, dec)
+    })
+    .map_err(|refusal| {
+        if refusal.code == "numerical.edge-proof" {
+            refuse("boolean.tolerant-fit", refusal.detail)
+        } else {
+            staged("admission", refusal)
+        }
+    })?;
     let origins = faces
         .into_iter()
         .map(|face| {

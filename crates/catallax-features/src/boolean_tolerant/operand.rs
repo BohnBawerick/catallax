@@ -800,15 +800,9 @@ impl Operand {
                 for place in places {
                     let edge = &self.edges[uses[*place].0];
                     let margin = floor + 2.0 * edge.tolerance;
-                    let mut evaluations = 0;
-                    let met = super::geometry::meetings(
-                        &edge.path,
-                        edge.range,
-                        &|p| dot(sub(p, origin), normal),
-                        margin,
-                        &mut evaluations,
-                    );
-                    dec.charge_work(1 + evaluations / 8)?;
+                    let plane = Implicit::Plane { origin, normal };
+                    let met =
+                        super::geometry::meetings(&edge.path, edge.range, &plane, margin, dec)?;
                     for meeting in met {
                         let at = match meeting {
                             super::geometry::Meeting::Through { at, .. } => at,

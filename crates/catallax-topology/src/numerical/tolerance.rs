@@ -684,6 +684,7 @@ pub(super) fn entity_tolerances(
     evidence: &NumericalEvidence,
     floor: &Rational,
     vertex_cap: Option<&Rational>,
+    bounds: &std::collections::BTreeMap<usize, Rational>,
 ) -> Result<Vec<EntityTolerance>, Refusal> {
     let mut edges = vec![floor.clone(); definition.edges.len()];
     let mut vertices = vec![floor.clone(); definition.vertices.len()];
@@ -719,6 +720,9 @@ pub(super) fn entity_tolerances(
         for sample in samples.iter() {
             edges[*edge] = edges[*edge].clone().max(sample.distance_upper_mm.clone());
         }
+    }
+    for (&index, bound) in bounds {
+        edges[index] = edges[index].clone().max(bound.clone());
     }
     for (index, edge) in definition.edges.iter().enumerate() {
         let (name, samples) = vertex_records[index];

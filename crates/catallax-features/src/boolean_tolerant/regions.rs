@@ -178,21 +178,25 @@ fn outline(
     Ok(polygon)
 }
 
+fn polygon_sides(polygon: &[[f64; 2]]) -> impl Iterator<Item = ([f64; 2], [f64; 2])> + '_ {
+    polygon
+        .iter()
+        .copied()
+        .zip(polygon.iter().copied().cycle().skip(1))
+}
+
 /// Twice the signed area of a polygon.
 fn area(polygon: &[[f64; 2]]) -> f64 {
-    (0..polygon.len())
-        .map(|i| {
-            let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
-            a[0] * b[1] - b[0] * a[1]
-        })
+    polygon_sides(polygon)
+        .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
         .sum()
 }
 
 /// The signed turns of a polygon round a point.
 fn turns(polygon: &[[f64; 2]], q: [f64; 2]) -> i64 {
     let mut winding = super::geometry::Winding::round(q);
-    for i in 0..polygon.len() {
-        winding.chord(polygon[i], polygon[(i + 1) % polygon.len()]);
+    for (a, b) in polygon_sides(polygon) {
+        winding.chord(a, b);
     }
     winding.turns()
 }
@@ -475,25 +479,51 @@ pub(super) fn regions(
                     holes.push((cycle, polygon));
                 }
             }
+            let all_sides: Vec<_> = outers
+                .iter()
+                .map(|(_, polygon, _, _)| polygon)
+                .chain(holes.iter().map(|(_, polygon)| polygon))
+                .flat_map(|polygon| polygon_sides(polygon))
+                .collect();
             for (cycle, polygon) in holes {
-                // A point just on the face's side of the hole's longest
-                // side: left of travel where the chart keeps the face's
-                // turning, right of it where the chart mirrors it.
-                let longest = (0..polygon.len())
-                    .max_by(|a, b| {
-                        let length = |i: usize| {
-                            let (p, q) = (polygon[i], polygon[(i + 1) % polygon.len()]);
-                            libm::hypot(q[0] - p[0], q[1] - p[1])
+                let mut probe = None;
+                let mut widest = 0.0;
+                for (a, b) in polygon_sides(&polygon) {
+                    let delta = [b[0] - a[0], b[1] - a[1]];
+                    let length = libm::hypot(delta[0], delta[1]);
+                    if 0.001 * length <= widest {
+                        continue;
+                    }
+                    let middle = [a[0] + 0.5 * delta[0], a[1] + 0.5 * delta[1]];
+                    let mut clearance = 0.002 * length;
+                    for &(p, q) in &all_sides {
+                        dec.charge_work(1)?;
+                        if (p, q) == (a, b) || (q, p) == (a, b) {
+                            continue;
+                        }
+                        let d = [q[0] - p[0], q[1] - p[1]];
+                        let offset = [middle[0] - p[0], middle[1] - p[1]];
+                        let square = d[0] * d[0] + d[1] * d[1];
+                        let at = if square == 0.0 {
+                            0.0
+                        } else {
+                            ((offset[0] * d[0] + offset[1] * d[1]) / square).clamp(0.0, 1.0)
                         };
-                        length(*a).total_cmp(&length(*b))
-                    })
-                    .expect("a cycle has a dart");
-                let (a, b) = (polygon[longest], polygon[(longest + 1) % polygon.len()]);
-                let turn = if reference > 0.0 { 1e-3 } else { -1e-3 };
-                let probe = [
-                    0.5 * (a[0] + b[0]) - turn * (b[1] - a[1]),
-                    0.5 * (a[1] + b[1]) + turn * (b[0] - a[0]),
-                ];
+                        clearance = clearance
+                            .min(libm::hypot(offset[0] - at * d[0], offset[1] - at * d[1]));
+                    }
+                    let step = 0.5 * clearance;
+                    if step > widest {
+                        let turn = step.copysign(reference) / length;
+                        let q = [middle[0] - turn * delta[1], middle[1] + turn * delta[0]];
+                        if q != middle {
+                            probe = Some(q);
+                            widest = step;
+                        }
+                    }
+                }
+                let probe = probe
+                    .ok_or_else(|| broken(operand, face, "a hole has no clear ownership probe"))?;
                 let holder = outers
                     .iter_mut()
                     .filter(|(_, outer, _, _)| turns(outer, probe) != 0)

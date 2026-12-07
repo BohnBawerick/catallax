@@ -14,11 +14,18 @@
 use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
 };
-use catallax_numbers::{Decider, OperationWork, with_operation_budget};
+use catallax_numbers::{Ball, Decider, NumericalCheck, OperationWork, with_operation_budget};
 use catallax_recipe::Recipe;
-use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};
+use catallax_topology::{
+    Tolerance,
+    numerical::{
+        NumericalBody,
+        edge_proof::{EdgeProofKey, EdgeProofOutcome, prove_selected_numerical_edges},
+        tolerance::EntityKind,
+    },
+};
 use serde_json::{Value, json};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, atomic::AtomicBool};
 
 fn side(step: &str, segment: &str) -> Value {
     json!({"step": step, "role": {"side": {"segment": segment}}})
@@ -109,8 +116,9 @@ fn edited(
 ) -> Arc<NumericalFilletEvaluation> {
     let (rounded, fillet_work) = rounded();
     let (outcome, work) = build(&rounded_pocket(steps));
+    let outcome = outcome.unwrap_or_else(|error| panic!("{name}: {error:?}, {work:?}"));
     assert!(!work.exhausted, "{name}: {work:?}");
-    let EvaluationOutcome::Numerical(edited) = outcome.unwrap() else {
+    let EvaluationOutcome::Numerical(edited) = outcome else {
         panic!("{name}: an edit of a body with tolerant entities stays one");
     };
     let body = edited.body();
@@ -200,24 +208,49 @@ fn a_cut_across_the_rolled_rim_builds() {
         [4, 1],
     );
     // The slot's sides meet the torus in curves no line or circle is: they
-    // are walked on the torus and the side's plane and fitted, and the
-    // fitted edges store what admission measured.
+    // are walked on the torus and the side's plane and fitted. The stored
+    // tolerance must cover the interval proof of the gap to both copies.
     let body = cut.body();
-    let fitted: Vec<_> = body
+    let fitted: std::collections::BTreeSet<_> = body
         .definition()
         .edges
         .iter()
-        .filter(|edge| {
-            edge.key.starts_with("slot/c")
-                && matches!(edge.curve, catallax_shapes::Curve::BSpline(_))
+        .enumerate()
+        .filter_map(|(index, edge)| {
+            (edge.key.starts_with("slot/c")
+                && matches!(edge.curve, catallax_shapes::Curve::BSpline(_)))
+            .then_some(index)
         })
         .collect();
     assert!(!fitted.is_empty());
-    for edge in fitted {
+    let cap = Tolerance::new(body.options().tolerance_mm.clone()).unwrap();
+    let proof = Ball::with_series_reciprocals(|| {
+        prove_selected_numerical_edges(body, &cap, 1_000_000, &AtomicBool::new(false), &fitted)
+    });
+    assert_eq!(proof.edges.len(), fitted.len());
+    for row in proof.edges {
+        let EdgeProofKey::Numerical(key) = row.edge else {
+            unreachable!()
+        };
+        let EdgeProofOutcome::Proved { upper_mm } = row.outcome else {
+            panic!(
+                "{key}: expected a bound over both complete face copies, got {:?}",
+                row.outcome
+            );
+        };
         assert!(
-            body.stored_tolerance(EntityKind::Edge, &edge.key).is_some(),
-            "{}",
-            edge.key
+            body.evidence().checks().iter().any(|check| matches!(
+                check,
+                NumericalCheck::Passed { name, scope }
+                    if name == "edge.whole-range-gap" && scope == &key
+            )),
+            "{key}: no whole-range check was recorded"
+        );
+        let stored = body.stored_tolerance(EntityKind::Edge, &key).unwrap();
+        assert!(
+            stored.mm() >= &upper_mm,
+            "{key}: {} < {upper_mm}",
+            stored.mm()
         );
     }
     // The rail of the torus on the near wall is tolerant, and the slot
@@ -415,4 +448,103 @@ fn what_the_construction_does_not_cut_refuses_by_name() {
     };
     assert_eq!(missed.body().counts(), rounded().0.body().counts());
     assert_eq!(missed.face_origins(), rounded().0.face_origins());
+}
+
+#[test]
+fn raised_boss_does_not_imprint_the_top() {
+    for height in ["60.00000000005", "60.00000005"] {
+        let (outcome, work) = build(&rounded_pocket(vec![
+            block("boss-tool", ["-12", "-70", height], ["6", "10", "6"]),
+            boolean("boss", "union", "boss-tool"),
+        ]));
+        assert!(!work.exhausted, "{height}: {work:?}");
+        let Err(BuildError::Geometry { refusal, .. }) = outcome else {
+            panic!("{height}: a gap within the floor cannot join the boss");
+        };
+        assert_eq!(refusal.code, "boolean.tolerant-contact", "{height}");
+    }
+}
+
+#[test]
+fn closely_spaced_flush_cuts_keep_each_footprint() {
+    edited(
+        "close-flush-pattern",
+        vec![
+            block("cut-tool", ["-12", "-70", "54"], ["2", "10", "6"]),
+            json!({"id": "cuts", "op": "pattern", "body": "cut-tool",
+                "layout": {"linear": {"vector": ["2.005", "0", "0"], "count": 3}}}),
+            boolean("cut", "subtract", "cuts"),
+        ],
+        "cut-tool",
+        [15, 0],
+    );
+}
+
+#[test]
+fn a_narrow_cut_joins_distinct_section_ends() {
+    edited(
+        "narrow-cut",
+        vec![
+            block("cut-tool", ["-12", "-70", "54"], ["0.0002", "10", "12"]),
+            boolean("cut", "subtract", "cut-tool"),
+        ],
+        "cut-tool",
+        [5, 0],
+    );
+}
+
+#[test]
+fn a_sliver_above_the_rolled_rim_refuses_near_contact() {
+    // The support of the torus along the tool's base normal is
+    // 24 times the radial component plus the 1 mm minor radius.
+    // This puts the base plane 5e-8 mm beyond that support.
+    let (outcome, work) = build(&rounded_pocket(vec![
+        json!({"id": "cut-tool", "op": "block", "size": ["12", "8", "3"],
+            "pose": {
+                "rotation": ["0.912267237", "-0.387554629", "0.132551490", "0"],
+                "translation": ["18.07213453184719", "-51.80985313569122", "62.49658166033488"]}}),
+        boolean("cut", "subtract", "cut-tool"),
+    ]));
+    assert!(!work.exhausted, "{work:?}");
+    let Err(BuildError::Geometry { step, refusal }) = outcome else {
+        panic!("the base plane is within the floor of the rolled rim");
+    };
+    assert_eq!(step.as_str(), "cut");
+    assert_eq!(refusal.code, "boolean.tolerant-contact");
+}
+
+#[test]
+fn booleans_on_deformed_bodies_still_refuse() {
+    let bend = json!({"id": "warped", "op": "bend", "body": "stock",
+        "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
+        "toward": ["0", "1", "0"], "radius": "20"});
+    let twist = json!({"id": "warped", "op": "twist", "body": "stock",
+        "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
+        "angle": "90", "length": "100"});
+    for (stock, warp, kind) in [
+        (
+            block("stock", ["-15", "19", "0"], ["30", "2", "20"]),
+            bend,
+            "subtract",
+        ),
+        (
+            block("stock", ["-5", "-5", "0"], ["10", "10", "100"]),
+            twist,
+            "union",
+        ),
+    ] {
+        let mut edit = boolean("edit", kind, "tool");
+        edit["target"] = json!("warped");
+        let recipe = Recipe::parse(&json!({
+            "format": "catallax-recipe/5", "name": "Boolean after deformation", "result": "edit",
+            "steps": [stock, warp, block("tool", ["200", "0", "0"], ["2", "2", "2"]), edit]
+        }).to_string()).unwrap();
+        let (outcome, work) = build(&recipe);
+        assert!(!work.exhausted, "{kind}: {work:?}");
+        let Err(BuildError::Geometry { step, refusal }) = outcome else {
+            panic!("{kind}: expected a refusal at the Boolean");
+        };
+        assert_eq!(step.as_str(), "edit");
+        assert_eq!(refusal.code, "features.tolerant-input");
+    }
 }

@@ -503,6 +503,7 @@ impl NumericalBody {
                         self.evidence.repairs().to_vec(),
                         Some(accounts),
                         None,
+                        None,
                         dec,
                     )?;
                     next.inherit(self, dec)?;
@@ -656,6 +657,7 @@ impl NumericalBody {
             self.options.clone(),
             self.evidence.repairs().to_vec(),
             Some(&mut accounts),
+            None,
             None,
             dec,
         )?;
@@ -1050,6 +1052,7 @@ fn admit_on(
             Vec::new(),
             Some(accounts),
             None,
+            None,
             dec,
         )
     })
@@ -1191,6 +1194,7 @@ pub fn admit_recorded(
             Vec::new(),
             None,
             Some(recorded_mm),
+            None,
             dec,
         )
     })
@@ -1431,6 +1435,7 @@ fn build_inner_kind(
         repairs,
         None,
         None,
+        None,
         dec,
     )
 }
@@ -1456,6 +1461,7 @@ fn build_inner_kind_on(
     repairs: Vec<NumericalRepair>,
     accounts: Option<&mut edge_gap::Accounts>,
     recorded: Option<&Rational>,
+    certify: Option<&BTreeSet<usize>>,
     dec: &mut Decider,
 ) -> Result<NumericalBody, Refusal> {
     let mut own_accounts;
@@ -1860,8 +1866,32 @@ fn build_inner_kind_on(
     } else {
         options.tolerance_mm.clone()
     };
+    let bounds = certify.map_or_else(
+        || Ok(std::collections::BTreeMap::new()),
+        |edges| {
+            edge_proof::certified_bounds(
+                &definition,
+                &native_trims,
+                edges,
+                &options.tolerance_mm,
+                dec,
+            )
+        },
+    )?;
+    checks.extend(bounds.keys().map(|&index| NumericalCheck::Passed {
+        name: "edge.whole-range-gap".to_owned(),
+        scope: definition.edges[index].key.clone(),
+    }));
     let evidence = NumericalEvidence::new(evidence_tolerance, checks, repairs)?;
-    let tolerances = tolerance_report(&definition, &native, &evidence, &options, recorded, dec)?;
+    let tolerances = tolerance_report(
+        &definition,
+        &native,
+        &evidence,
+        &options,
+        recorded,
+        &bounds,
+        dec,
+    )?;
     // The body's model: every vertex and edge with the tolerance admission
     // just stored for it, and every face with none, since a face's surface is
     // the authoritative copy and the gap lives on its edges. The model then
@@ -2100,6 +2130,7 @@ fn tolerance_report(
     evidence: &NumericalEvidence,
     options: &NumericalOptions,
     recorded: Option<&Rational>,
+    bounds: &std::collections::BTreeMap<usize, Rational>,
     dec: &mut Decider,
 ) -> Result<ToleranceReport, Refusal> {
     let frame = tolerance::BodyFrame::of(definition, dec)?;
@@ -2112,6 +2143,7 @@ fn tolerance_report(
         evidence,
         &floor_mm,
         options.vertex_tolerance_mm.as_ref(),
+        bounds,
     )?;
     let mut warnings = Vec::new();
     if frame.extent_mm > tolerance::body_size_warning_mm() {

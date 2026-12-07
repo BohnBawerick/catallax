@@ -453,9 +453,38 @@ impl NumericalBody {
     /// use they take over.
     pub fn rebuild_with_native_trims(
         &self,
+        definition: NumericalDefinition,
+        native_trims: Vec<NumericalNativeTrim>,
+        options: NumericalOptions,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        self.rebuild_native(definition, native_trims, options, None, dec)
+    }
+
+    /// Rebuilds under this body's cap and certifies the selected edge gaps
+    /// before storing the new tolerances. The edit keeps its fitted curves.
+    pub fn rebuild_with_certified_edges(
+        &self,
+        definition: NumericalDefinition,
+        native_trims: Vec<NumericalNativeTrim>,
+        edges: &BTreeSet<usize>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        self.rebuild_native(
+            definition,
+            native_trims,
+            self.options.clone(),
+            Some(edges),
+            dec,
+        )
+    }
+
+    fn rebuild_native(
+        &self,
         mut definition: NumericalDefinition,
         mut native_trims: Vec<NumericalNativeTrim>,
         options: NumericalOptions,
+        certify: Option<&BTreeSet<usize>>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         self.keep_unchanged_copy_tags(&mut definition, &mut native_trims);
@@ -473,7 +502,31 @@ impl NumericalBody {
             })
             .cloned()
             .collect();
-        self.rebuild_with_sampled_carriers(definition, native_trims, sampled_carriers, options, dec)
+        if certify.is_none() {
+            return self.rebuild_with_sampled_carriers(
+                definition,
+                native_trims,
+                sampled_carriers,
+                options,
+                dec,
+            );
+        }
+        guarded(|| {
+            let mut next = super::build_inner_kind_on(
+                self.kind(),
+                definition,
+                native_trims,
+                sampled_carriers,
+                options,
+                self.evidence.repairs().to_vec(),
+                None,
+                None,
+                certify,
+                dec,
+            )?;
+            next.inherit(self, dec)?;
+            Ok(next)
+        })
     }
 
     /// Rechecks an edit with an explicit current numerical-carrier declaration.

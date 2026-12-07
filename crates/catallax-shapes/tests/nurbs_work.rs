@@ -1,6 +1,8 @@
 //! Construction must stop at the caller's deterministic work allowance.
 
-use catallax_numbers::{Decider, MPoly, OperationTask, Rational, Real, with_operation_budget};
+use catallax_numbers::{
+    BudgetPolicy, Decider, MPoly, OperationTask, Rational, Real, with_operation_budget,
+};
 use catallax_shapes::spline_tools::{RationalPoint, RationalSplineSurface};
 use catallax_shapes::{BSplineSurface, Point3};
 
@@ -181,6 +183,30 @@ fn prescribed_bicubic_work_grows_with_sample_size() {
     let (refused, work) = fit(&large, small_work.used);
     assert_eq!(refused.unwrap_err().code, "numbers.operation-budget");
     assert!(work.exhausted);
+}
+
+#[test]
+fn prescribed_bicubic_obeys_the_decision_cap_before_sampling() {
+    let knots = |n: i64| {
+        let mut k = vec![Rational::zero(); 4];
+        k.extend((1..=n - 4).map(Rational::from_i64));
+        k.extend(vec![Rational::from_i64(n - 3); 4]);
+        k
+    };
+    // The square grid alone exceeds the cap. In the narrow grid the samples
+    // fit but the long axis's interpolation matrix does not.
+    for counts in [[1000, 1000], [128, 4], [4, 128]] {
+        let mut dec = Decider::new(BudgetPolicy {
+            max_work: 1000,
+            ..BudgetPolicy::default()
+        });
+        let result = RationalSplineSurface::bicubic_grid_on_knots(
+            counts.map(knots),
+            |_, _, _| panic!("oversized fit reached the sampler"),
+            &mut dec,
+        );
+        assert_eq!(result.unwrap_err().code, "numbers.budget-exhausted");
+    }
 }
 
 #[test]

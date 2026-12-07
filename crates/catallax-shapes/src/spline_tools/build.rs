@@ -26,6 +26,10 @@ fn capacity<T>(length: usize, dec: &mut Decider) -> Result<Vec<T>, Refusal> {
     let units =
         u64::try_from(length).map_err(|_| invalid("surface construction work count overflows"))?;
     dec.charge_work(units)?;
+    try_capacity(length)
+}
+
+fn try_capacity<T>(length: usize) -> Result<Vec<T>, Refusal> {
     let mut values = Vec::new();
     values
         .try_reserve_exact(length)
@@ -689,6 +693,28 @@ impl RationalSplineSurface {
         )
     }
 
+    // Each axis solve materializes n rows of n basis coefficients and three
+    // right-hand sides per control on the other axis. Only one matrix is live
+    // at a time. Check the larger one as a single decision, not row by row.
+    fn reserve_bicubic_grid(count: [usize; 2], dec: &mut Decider) -> Result<usize, Refusal> {
+        let points = size(&count)?;
+        let n = count[0].max(count[1]);
+        let entries = n
+            .checked_mul(n)
+            .and_then(|square| points.checked_mul(3)?.checked_add(square))
+            .ok_or_else(|| invalid("interpolation matrix dimension product overflows"))?;
+        if entries as u64 > dec.policy().max_work {
+            return Err(Refusal::new(
+                "numbers.budget-exhausted",
+                "bicubic interpolation matrix exceeds the decision work cap",
+            ));
+        }
+        // Matrix slots are charged as they are filled. Reserve the control
+        // grid now rather than charging it a second time at allocation.
+        dec.reserve_exact_steps(points as u64)?;
+        Ok(points)
+    }
+
     /// Interpolates at the Greville nodes of a clamped bicubic basis with simple interior knots.
     pub fn bicubic_grid_on_knots(
         knots: [Vec<Rational>; 2],
@@ -696,8 +722,6 @@ impl RationalSplineSurface {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let count = knots.each_ref().map(|k| k.len().saturating_sub(4));
-        let mut parameters = [Vec::new(), Vec::new()];
-        let three = Rational::from_i64(3);
         for axis_index in 0..2 {
             let n = count[axis_index];
             let k = &knots[axis_index];
@@ -725,6 +749,12 @@ impl RationalSplineSurface {
                     ));
                 }
             }
+        }
+        let point_count = Self::reserve_bicubic_grid(count, dec)?;
+        let mut parameters = [Vec::new(), Vec::new()];
+        let three = Rational::from_i64(3);
+        for (axis_index, k) in knots.iter().enumerate() {
+            let n = count[axis_index];
             let mut nodes = capacity(n, dec)?;
             for window in k.windows(3).skip(1).take(n) {
                 let sum = dec.exact_add(&window[0], &window[1])?;
@@ -733,8 +763,7 @@ impl RationalSplineSurface {
             }
             parameters[axis_index] = nodes;
         }
-        let point_count = size(&count)?;
-        let mut controls = capacity(point_count, dec)?;
+        let mut controls = try_capacity(point_count)?;
         for u in &parameters[0] {
             for v in &parameters[1] {
                 controls.push(sample(u, v, dec)?);

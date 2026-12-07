@@ -254,43 +254,49 @@ fn offset_hull_certifies_a_high_degree_rational_plane() {
     }
 }
 
+fn polynomial_plane(profiles: [&[Rational]; 2], dec: &Decider) -> RationalSplineSurface {
+    let count = profiles.map(<[Rational]>::len);
+    let points = profiles[0]
+        .iter()
+        .flat_map(|x| {
+            profiles[1]
+                .iter()
+                .map(move |y| [x.clone(), y.clone(), q("0")])
+        })
+        .collect();
+    RationalSplineSurface::new(
+        count.map(|n| n - 1),
+        count.map(|n| [vec![q("0"); n], vec![q("1"); n]].concat()),
+        count,
+        points,
+        vec![q("1"); count[0] * count[1]],
+        dec,
+    )
+    .unwrap()
+}
+
 #[test]
 fn certified_offset_refines_only_the_quartic_axis() {
     let mut dec = Decider::default();
     let tolerance = q("1/10000000000");
-    let knots = |d| [vec![q("0"); d + 1], vec![q("1"); d + 1]].concat();
     for (degrees, distance) in [
         ([4, 1], q("1")),
         ([1, 4], q("-1")),
         ([4, 2], q("1")),
         ([2, 4], q("-1")),
     ] {
-        let count = degrees.map(|d| d + 1);
         let quartic = ["0", "1/4", "1/2", "3/4", "2"].map(q);
         let linear = ["0", "1"].map(q);
         let quadratic = ["0", "1/2", "2"].map(q);
-        let controls = degrees.map(|d| match d {
+        let profiles = degrees.map(|d| match d {
             4 => &quartic[..],
             2 => &quadratic[..],
             _ => &linear[..],
         });
-        let points = controls[0]
-            .iter()
-            .flat_map(|x| {
-                controls[1]
-                    .iter()
-                    .map(move |y| [x.clone(), y.clone(), q("0")])
-            })
-            .collect();
-        let source = RationalSplineSurface::new(
-            degrees,
-            degrees.map(knots),
-            count,
-            points,
-            vec![q("1"); count[0] * count[1]],
-            &dec,
-        )
-        .unwrap();
+        let mut source = polynomial_plane(profiles, &dec);
+        if let Some(axis) = degrees.iter().position(|&d| d == 2) {
+            source = source.insert_knot(axis, &q("1/2"), 1, &dec).unwrap();
+        }
         let sheet = SplineSurfaceBody::new(
             "quartic-plane",
             source,
@@ -306,10 +312,41 @@ fn certified_offset_refines_only_the_quartic_axis() {
         for (degree, knots) in degrees.into_iter().zip(offset.net().knots()) {
             let spans = knots.windows(2).filter(|pair| pair[0] < pair[1]).count();
             if degree != 4 {
-                assert_eq!(spans, 1);
+                assert_eq!(spans, degree);
             } else {
                 assert!(spans >= 65);
             }
         }
+    }
+}
+
+#[test]
+fn certified_offset_subdivides_the_proof_without_refitting() {
+    let mut dec = Decider::default();
+    let quadratic = ["0", "1/4", "2/3", "5/4", "2"].map(q);
+    let cubic = ["0", "1", "1", "2"].map(q);
+    let tolerance = q("1/10000000000");
+    for (profiles, expected_spans, distance) in [
+        ([&quadratic[..], &cubic[..]], [2, 1], q("1")),
+        ([&cubic[..], &quadratic[..]], [1, 2], q("-1")),
+    ] {
+        let source = polynomial_plane(profiles, &dec);
+        let sheet = SplineSurfaceBody::new(
+            "loose-normal-hull",
+            source,
+            NumericalOptions {
+                tolerance_mm: tolerance.clone(),
+                vertex_tolerance_mm: None,
+            },
+            &mut dec,
+        )
+        .unwrap();
+        let offset = sheet.certified_offset(distance, &mut dec).unwrap();
+        assert!(offset.error_upper_mm() <= &tolerance);
+        let spans = offset
+            .net()
+            .knots()
+            .map(|axis| axis.windows(2).filter(|k| k[0] < k[1]).count());
+        assert_eq!(spans, expected_spans);
     }
 }

@@ -533,18 +533,12 @@ fn offset_candidate(
             );
         }
     }
-    let interpolate = if direct {
-        RationalSplineSurface::through_grid_on_knots_direct
+    let parameters = [&parameters[0][..], &parameters[1][..]];
+    if direct {
+        RationalSplineSurface::bicubic_grid_on_knots(parameters, knots, &samples, dec)
     } else {
-        RationalSplineSurface::through_grid_on_knots
-    };
-    interpolate(
-        [&parameters[0], &parameters[1]],
-        [3, 3],
-        knots,
-        &samples,
-        dec,
-    )
+        RationalSplineSurface::through_grid_on_knots(parameters, [3, 3], knots, &samples, dec)
+    }
 }
 
 fn fit_normal_offset(

@@ -14,7 +14,7 @@ fn bilinear_grid_fits_within_its_original_work_allowance() {
                 .map(move |v| [u.clone(), v.clone(), Rational::zero()])
         })
         .collect::<Vec<_>>();
-    let (surface, work) = with_operation_budget(256, || {
+    let (surface, work) = with_operation_budget(260, || {
         RationalSplineSurface::through_grid(
             [&nodes, &nodes],
             [1, 1],
@@ -23,6 +23,7 @@ fn bilinear_grid_fits_within_its_original_work_allowance() {
         )
     });
     assert!(!work.exhausted);
+    assert_eq!(work.used, 256);
     let middle = Rational::from_ratio(1, 2).unwrap();
     assert_eq!(
         surface

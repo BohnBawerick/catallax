@@ -673,10 +673,9 @@ impl RationalSplineSurface {
         )
     }
 
-    /// Interpolates in a prescribed clamped basis by solving for the grid controls directly.
-    pub fn through_grid_on_knots_direct(
+    /// Interpolates a bicubic grid in a prescribed clamped basis by solving for its controls directly.
+    pub fn bicubic_grid_on_knots(
         parameters: [&[Rational]; 2],
-        degrees: [usize; 2],
         knots: [Vec<Rational>; 2],
         points: &[RationalPoint],
         dec: &mut Decider,
@@ -694,11 +693,11 @@ impl RationalSplineSurface {
             let across = 1 - axis;
             let n = count[axis];
             let nodes = parameters[axis];
-            validate_interpolation_knots(nodes, degrees[axis], &knots[axis], dec)?;
+            validate_interpolation_knots(nodes, 3, &knots[axis], dec)?;
             let rhs = size(&[3, count[across]])?;
             let mut matrix = capacity(n, dec)?;
             for (i, node) in nodes.iter().enumerate() {
-                let mut row = basis(degrees[axis], &knots[axis], n, node, dec)?;
+                let mut row = basis(3, &knots[axis], n, node, dec)?;
                 dec.charge_work(rhs as u64)?;
                 row.try_reserve_exact(rhs).map_err(|e| {
                     Refusal::new("shapes.spline-construction-memory", e.to_string())
@@ -716,7 +715,7 @@ impl RationalSplineSurface {
             }
         }
         Self::new(
-            degrees,
+            [3, 3],
             knots,
             count,
             controls,

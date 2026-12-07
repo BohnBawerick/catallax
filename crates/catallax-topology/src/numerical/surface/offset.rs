@@ -49,7 +49,6 @@ fn cubic_translation(
     let Some(component) = displacement.iter().position(|d| !d.is_zero()) else {
         return Ok(false);
     };
-    let cubic_profile = degree <= 3 && count[axis] == degree + 1;
     let width = &knots[count[axis]] - &knots[degree];
     let scaled_width = &width * &Rational::from_i64(degree as i64);
     for i in 1..count[axis] {
@@ -57,7 +56,7 @@ fn cubic_translation(
         let step: RationalPoint = std::array::from_fn(|c| {
             &controls[i * stride[axis]][c] - &controls[(i - 1) * stride[axis]][c]
         });
-        if cubic_profile {
+        if degree <= 3 {
             let along = &step[component];
             let direction = &displacement[component];
             if (!along.is_zero() && along.sign() != direction.sign())
@@ -78,6 +77,48 @@ fn cubic_translation(
                 return Ok(false);
             }
         }
+    }
+    let interior = &knots[degree + 1..count[axis]];
+    if interior.is_empty()
+        || degree > 3
+        || (degree == 3 && interior.windows(2).all(|k| k[0] < k[1]))
+    {
+        return Ok(true);
+    }
+    let mut profile = reserve(count[axis], dec)?;
+    for i in 0..count[axis] {
+        profile.push([
+            controls[i * stride[axis]][component].clone(),
+            Rational::zero(),
+            Rational::zero(),
+        ]);
+    }
+    let profile = RationalSplineCurve::new(
+        degree,
+        knots.to_vec(),
+        profile,
+        vec![Rational::one(); count[axis]],
+        dec,
+    )?
+    .to_curve(dec)?;
+    let mut previous: Option<catallax_numbers::UPoly> = None;
+    for (span, [lo, _]) in profile.spans() {
+        dec.charge_work(1)?;
+        let poly = profile.span_polynomials(span, dec)?[0]
+            .as_rational()
+            .and_then(|p| p.to_upoly(0))
+            .ok_or_else(|| failure("expected a rational translation profile"))?;
+        if let Some(left) = previous {
+            let difference = &left - &poly;
+            let first = difference.derivative();
+            if !difference.eval(lo).is_zero()
+                || !first.eval(lo).is_zero()
+                || !first.derivative().eval(lo).is_zero()
+            {
+                return Ok(false);
+            }
+        }
+        previous = Some(poly);
     }
     Ok(true)
 }
@@ -141,9 +182,13 @@ impl SplineSurfaceBody {
                             Some(bound) if bound <= self.body.options.tolerance_mm => {
                                 maximum = maximum.max(bound);
                             }
-                            _ => {
+                            Some(_) => {
                                 splits[0][i] = refine[0];
                                 splits[1][j] = refine[1];
+                            }
+                            None => {
+                                splits[0][i] = true;
+                                splits[1][j] = true;
                             }
                         }
                     }

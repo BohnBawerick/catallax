@@ -167,11 +167,11 @@ impl BSplineSurface {
         Ok(())
     }
 
-    fn rational_span_net(
-        source: &Net<impl OffsetCoefficient>,
+    fn rational_span_net<const N: usize>(
+        source: &Net<[impl OffsetCoefficient; N]>,
         span: [usize; 2],
         dec: &mut Decider,
-    ) -> Result<Vec<[Rational; 4]>, Refusal> {
+    ) -> Result<Vec<[Rational; N]>, Refusal> {
         let count = (source.degrees[0] + 1) * (source.degrees[1] + 1);
         dec.reserve_exact_steps(count as u64)?;
         let mut net = Vec::new();
@@ -179,7 +179,7 @@ impl BSplineSurface {
             .map_err(|err| Refusal::new("shapes.spline-construction-memory", err.to_string()))?;
         for u in span[0] - source.degrees[0]..=span[0] {
             for v in span[1] - source.degrees[1]..=span[1] {
-                let mut point = [(); 4].map(|_| Rational::zero());
+                let mut point = [(); N].map(|_| Rational::zero());
                 for (out, value) in point
                     .iter_mut()
                     .zip(&source.controls[u * source.count[1] + v])
@@ -235,8 +235,8 @@ impl BSplineSurface {
         Ok(factors)
     }
 
-    fn rational_blossom(
-        values: &mut [[Rc<Rational>; 4]],
+    fn rational_blossom<const N: usize>(
+        values: &mut [[Rc<Rational>; N]],
         factors: &[Vec<[Rational; 2]>; 2],
         high_arguments: usize,
         dec: &mut Decider,
@@ -375,11 +375,11 @@ impl BSplineSurface {
         Self::own_rational_point(point, dec)
     }
 
-    fn own_rational_point(
-        point: [Rc<Rational>; 4],
+    fn own_rational_point<const N: usize>(
+        point: [Rc<Rational>; N],
         dec: &mut Decider,
-    ) -> Result<[Rational; 4], Refusal> {
-        let mut result = [(); 4].map(|_| Rational::zero());
+    ) -> Result<[Rational; N], Refusal> {
+        let mut result = [(); N].map(|_| Rational::zero());
         for (output, value) in result.iter_mut().zip(point) {
             *output = match Rc::try_unwrap(value) {
                 Ok(value) => value,
@@ -658,7 +658,7 @@ impl BSplineSurface {
     }
 }
 
-impl<C> Net<C> {
+impl<C, const N: usize> Net<[C; N]> {
     pub(crate) fn span_domain_budgeted(
         &self,
         span: [usize; 2],
@@ -696,7 +696,7 @@ impl<C> Net<C> {
         span: [usize; 2],
         bounds: [[&Rational; 2]; 2],
         dec: &mut Decider,
-    ) -> Result<Vec<[Rational; 4]>, Refusal>
+    ) -> Result<Vec<[Rational; N]>, Refusal>
     where
         C: OffsetCoefficient,
     {
@@ -743,11 +743,11 @@ impl<C> Net<C> {
         &self,
         span: [usize; 2],
         bounds: [[&Rational; 2]; 2],
-        mut net: Vec<[T; 4]>,
+        mut net: Vec<[T; N]>,
         dec: &mut D,
         mut blend: impl FnMut(
             &mut D,
-            &mut [[T; 4]],
+            &mut [[T; N]],
             usize,
             &[Rational],
             usize,
@@ -755,7 +755,7 @@ impl<C> Net<C> {
             usize,
         ) -> Result<(), Refusal>,
         mut equal: impl FnMut(&mut D, &Rational, &Rational) -> Result<bool, Refusal>,
-    ) -> Result<Vec<[T; 4]>, Refusal> {
+    ) -> Result<Vec<[T; N]>, Refusal> {
         let count = self.degrees.map(|degree| degree + 1);
         let maximum = count[0].max(count[1]);
         let mut row = Vec::new();

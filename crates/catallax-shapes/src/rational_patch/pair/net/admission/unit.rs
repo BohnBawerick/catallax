@@ -26,11 +26,11 @@ pub(super) fn polynomials(
     convert(degrees, coefficients, false, dec)
 }
 
-pub(super) fn from_rational_coefficients(
+pub(super) fn from_rational_coefficients<const N: usize>(
     degrees: [usize; 2],
-    coefficients: [Vec<Rational>; 4],
+    coefficients: [Vec<Rational>; N],
     dec: &mut Decider,
-) -> Result<[Dense; 4], Refusal> {
+) -> Result<[Dense; N], Refusal> {
     convert(degrees, coefficients, true, dec)
 }
 
@@ -71,12 +71,12 @@ fn collapse_constant_axes(polynomial: &mut Dense, dec: &mut Decider) -> Result<(
     Ok(())
 }
 
-fn convert(
+fn convert<const N: usize>(
     degrees: [usize; 2],
-    coefficients: [Vec<Rational>; 4],
+    coefficients: [Vec<Rational>; N],
     certified: bool,
     dec: &mut Decider,
-) -> Result<[Dense; 4], Refusal> {
+) -> Result<[Dense; N], Refusal> {
     let mut local = coefficients.map(|c| Dense { deg: degrees, c });
     if certified {
         // An axis with identical Bernstein slices contributes only a constant

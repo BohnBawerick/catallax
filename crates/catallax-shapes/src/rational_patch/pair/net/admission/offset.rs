@@ -2,7 +2,7 @@
 //! exact tensor Bernstein coefficients on the same closed parameter rectangle.
 
 use super::super::{Dense, Grid};
-use super::{binomials, unit};
+use super::unit;
 use crate::{
     BSplineSurface, OffsetFit,
     bspline::{Net, OffsetCoefficient},
@@ -206,15 +206,15 @@ fn prove_cell<T>(
     Ok(Some(maximum))
 }
 
-fn offset_nets(
-    surface: &Net<impl OffsetCoefficient>,
+fn offset_nets<const N: usize>(
+    surface: &Net<[impl OffsetCoefficient; N]>,
     span: [usize; 2],
     bounds: [[&Rational; 2]; 2],
     dec: &mut Decider,
-) -> Result<[Grid; 4], Refusal> {
+) -> Result<[Grid; N], Refusal> {
     let net = surface.rational_bezier_controls_on(span, bounds, dec)?;
-    dec.reserve_exact_steps(4u64.saturating_mul(net.len() as u64))?;
-    let mut coefficients = [(); 4].map(|_| Vec::with_capacity(net.len()));
+    dec.reserve_exact_steps((N as u64).saturating_mul(net.len() as u64))?;
+    let mut coefficients = [(); N].map(|_| Vec::with_capacity(net.len()));
     for point in net {
         for (column, value) in coefficients.iter_mut().zip(point) {
             column.push(value);
@@ -224,84 +224,95 @@ fn offset_nets(
     Ok(coefficients.map(|v| Grid { deg, v }))
 }
 
-fn split_net(
-    [x, y, z, w]: &[Grid; 4],
+fn split_net<const N: usize>(
+    net: &[Grid; N],
     axis: usize,
     dec: &mut Decider,
-) -> Result<[[Grid; 4]; 2], Refusal> {
-    let [x0, x1] = x.split_offset(axis, dec)?;
-    let [y0, y1] = y.split_offset(axis, dec)?;
-    let [z0, z1] = z.split_offset(axis, dec)?;
-    let [w0, w1] = w.split_offset(axis, dec)?;
-    Ok([[x0, y0, z0, w0], [x1, y1, z1, w1]])
+) -> Result<[[Grid; N]; 2], Refusal> {
+    let mut children = [(); 2].map(|_| {
+        [(); N].map(|_| Grid {
+            deg: [0; 2],
+            v: Vec::new(),
+        })
+    });
+    for (index, grid) in net.iter().enumerate() {
+        let [low, high] = grid.split_offset(axis, dec)?;
+        children[0][index] = low;
+        children[1][index] = high;
+    }
+    Ok(children)
 }
 
-fn offset_polynomials(net: &[Grid; 4], dec: &mut Decider) -> Result<[Dense; 4], Refusal> {
+fn offset_polynomials<const N: usize>(
+    net: &[Grid; N],
+    dec: &mut Decider,
+) -> Result<[Dense; N], Refusal> {
     dec.reserve_exact_steps(net.iter().map(|grid| grid.v.len() as u64).sum())?;
     dec.reserve_rational_copies(net.iter().flat_map(|grid| &grid.v))?;
     unit::from_rational_coefficients(net[0].deg, net.each_ref().map(|grid| grid.v.clone()), dec)
 }
 
-fn scaled_weights(grid: &Grid, dec: &mut Decider) -> Result<Vec<Rational>, Refusal> {
-    let [m, n] = grid.deg;
-    let u = binomials(m, dec)?;
-    let v = binomials(n, dec)?;
-    dec.reserve_exact_steps(grid.v.len() as u64)?;
-    let mut values = Vec::with_capacity(grid.v.len());
-    for (i, coefficient) in grid.v.iter().enumerate() {
-        let scale = dec.exact_mul(&u[i / (n + 1)], &v[i % (n + 1)])?;
-        values.push(dec.exact_mul(coefficient, &scale)?);
+fn elevate_weights(grid: &Grid, axis: usize, dec: &mut Decider) -> Result<Grid, Refusal> {
+    let mut deg = grid.deg;
+    deg[axis] += 1;
+    let degree = deg[axis];
+    let mut v = Dense::offset_zero(deg, dec)?.c;
+    let denominator = Rational::from_integer((degree as u64).into());
+    let one = Rational::one();
+    for i in 0..=degree {
+        let alpha = dec.exact_div(&Rational::from_integer((i as u64).into()), &denominator)?;
+        let beta = dec.exact_sub(&one, &alpha)?;
+        for j in 0..=deg[1 - axis] {
+            let at = |i, stride| {
+                if axis == 0 {
+                    i * stride + j
+                } else {
+                    j * stride + i
+                }
+            };
+            v[at(i, deg[1] + 1)] = if i == 0 {
+                dec.exact_clone(&grid.v[at(0, grid.deg[1] + 1)])?
+            } else if i == degree {
+                dec.exact_clone(&grid.v[at(i - 1, grid.deg[1] + 1)])?
+            } else {
+                let left = dec.exact_mul(&alpha, &grid.v[at(i - 1, grid.deg[1] + 1)])?;
+                let right = dec.exact_mul(&beta, &grid.v[at(i, grid.deg[1] + 1)])?;
+                dec.exact_add(&left, &right)?
+            };
+        }
     }
-    Ok(values)
+    Ok(Grid { deg, v })
 }
 
-fn weight_product_min(a: &Grid, b: &Grid, dec: &mut Decider) -> Result<Rational, Refusal> {
+fn source_weight_min(weights: &Grid, dec: &mut Decider) -> Result<Rational, Refusal> {
+    dec.reserve_exact_steps(weights.v.len() as u64)?;
     let mut constant = true;
-    for grid in [a, b] {
-        dec.reserve_exact_steps(grid.v.len() as u64)?;
-        for value in &grid.v[1..] {
-            if !dec.exact_eq(value, &grid.v[0])? {
-                constant = false;
-                break;
-            }
+    for weight in &weights.v[1..] {
+        if !dec.exact_eq(weight, &weights.v[0])? {
+            constant = false;
+            break;
         }
     }
     if constant {
-        return dec.exact_mul(&a.v[0], &b.v[0]);
+        return dec.exact_clone(&weights.v[0]);
     }
-    let [m, n] = [a.deg[0] + b.deg[0], a.deg[1] + b.deg[1]];
-    let av = scaled_weights(a, dec)?;
-    let bv = scaled_weights(b, dec)?;
-    let mut coefficients = Dense::offset_zero([m, n], dec)?.c;
-    dec.reserve_exact_steps((av.len() as u64).saturating_mul(bv.len() as u64))?;
-    for (i, x) in av.iter().enumerate() {
-        let (u, v) = (i / (a.deg[1] + 1), i % (a.deg[1] + 1));
-        for (j, y) in bv.iter().enumerate() {
-            let (p, q) = (j / (b.deg[1] + 1), j % (b.deg[1] + 1));
-            let entry = &mut coefficients[(u + p) * (n + 1) + v + q];
-            let term = dec.exact_mul(x, y)?;
-            *entry = dec.exact_add(entry, &term)?;
+    let mut elevated = elevate_weights(weights, 0, dec)?;
+    for axis in [0, 0, 1, 1, 1] {
+        elevated = elevate_weights(&elevated, axis, dec)?;
+    }
+    dec.reserve_exact_steps(elevated.v.len() as u64)?;
+    let mut minimum = &elevated.v[0];
+    for value in &elevated.v[1..] {
+        if dec.exact_cmp(value, minimum)?.is_lt() {
+            minimum = value;
         }
     }
-    let u = binomials(m, dec)?;
-    let v = binomials(n, dec)?;
-    let mut minimum = None;
-    for (i, coefficient) in coefficients.iter().enumerate() {
-        let scale = dec.exact_mul(&u[i / (n + 1)], &v[i % (n + 1)])?;
-        let weight = dec.exact_div(coefficient, &scale)?;
-        if match &minimum {
-            Some(old) => dec.exact_cmp(&weight, old)?.is_lt(),
-            None => true,
-        } {
-            minimum = Some(weight);
-        }
-    }
-    Ok(minimum.unwrap())
+    dec.exact_clone(minimum)
 }
 
 fn cell_bound(
     s: &[Dense; 4],
-    g: &[Dense; 4],
+    g: &[Dense; 3],
     w_min: &Rational,
     distance: &Rational,
     tolerance: &Rational,
@@ -309,8 +320,8 @@ fn cell_bound(
 ) -> Result<CellProof, Refusal> {
     // D = G - S = A / W. The positive parameter rescaling on this
     // rectangle leaves the direction of the oriented normal unchanged.
-    let mut w = product(&s[3], &g[3], dec)?;
-    let a = three(|i| difference(&g[i], &s[3], &s[i], &g[3], dec))?;
+    let w = &s[3];
+    let a = three(|i| product(&g[i], w, dec)?.sub_offset(&s[i], dec))?;
     let mut tangent = |axis| {
         let dw = s[3].derivative_with(axis, true, dec)?;
         three(|i| {
@@ -371,7 +382,7 @@ fn cell_bound(
             let mut varies =
                 std::array::from_fn(|k| w.deg[k] != 0 || a[i].deg[k] != 0 || a[j].deg[k] != 0);
             if dec.exact_cmp(&error, tolerance)?.is_gt() {
-                let weight = midpoint(&w, dec)?;
+                let weight = midpoint(w, dec)?;
                 let limit = dec.exact_mul(tolerance, &weight)?;
                 let x = absolute(midpoint(&a[i], dec)?, dec)?;
                 let y = absolute(midpoint(&a[j], dec)?, dec)?;
@@ -408,10 +419,11 @@ fn cell_bound(
     }
     let denominator = dec.exact_mul(w_min, &n_min)?;
     let t = dec.exact_div(&transverse, &denominator)?;
-    for c in &mut w.c {
-        *c = dec.exact_mul(c, distance)?;
+    let mut scaled = Dense::offset_zero(w.deg, dec)?;
+    for (value, c) in scaled.c.iter_mut().zip(&w.c) {
+        *value = dec.exact_mul(c, distance)?;
     }
-    let mut defect = product(&w, &w, dec)?;
+    let mut defect = product(&scaled, &scaled, dec)?;
     for p in &a {
         defect = defect.sub_offset(&product(p, p, dec)?, dec)?;
     }
@@ -467,7 +479,7 @@ impl Net {
     fn normal_offset_span_error(
         &self,
         source_span: [usize; 2],
-        fit: &Net<Rational>,
+        fit: &Net<[Rational; 3]>,
         fit_span: [usize; 2],
         distance: &Rational,
         tolerance: &Rational,
@@ -479,23 +491,23 @@ impl Net {
                 "expected a nonzero signed offset",
             ));
         }
-        let bound = |[source, fit]: &[[Grid; 4]; 2], dec: &mut Decider| {
+        let bound = |(source, fit): &([Grid; 4], [Grid; 3]), dec: &mut Decider| {
             let s = offset_polynomials(source, dec)?;
             let g = offset_polynomials(fit, dec)?;
-            let w_min = weight_product_min(&source[3], &fit[3], dec)?;
+            let w_min = source_weight_min(&source[3], dec)?;
             cell_bound(&s, &g, &w_min, distance, tolerance, dec)
         };
         let bounds = fit.span_domain_budgeted(fit_span, dec)?;
-        let cell = [
+        let cell = (
             offset_nets(self, source_span, bounds, dec)?,
             offset_nets(fit, fit_span, bounds, dec)?,
-        ];
+        );
         let result = bound(&cell, dec)?;
-        let mut split = |[source, fit]: &[[Grid; 4]; 2], axis, dec: &mut Decider| {
+        let mut split = |(source, fit): &([Grid; 4], [Grid; 3]), axis, dec: &mut Decider| {
             let [source_lo, source_hi] = split_net(source, axis, dec)?;
             let [fit_lo, fit_hi] = split_net(fit, axis, dec)?;
-            let low = [source_lo, fit_lo];
-            let high = [source_hi, fit_hi];
+            let low = (source_lo, fit_lo);
+            let high = (source_hi, fit_hi);
             let low_proof = bound(&low, dec)?;
             let high_proof = bound(&high, dec)?;
             Ok([(low, low_proof), (high, high_proof)])
@@ -509,6 +521,22 @@ mod tests {
     use super::*;
     use crate::work_test::first_allowance;
     use catallax_numbers::with_operation_budget;
+
+    #[test]
+    fn source_weight_min_uses_the_elevated_unreduced_weights() {
+        let one = Rational::one();
+        let sixth = Rational::from_ratio(1, 6).unwrap();
+        for deg in [[3, 0], [0, 3]] {
+            let weights = Grid {
+                deg,
+                v: vec![one.clone(), sixth.clone(), sixth.clone(), one.clone()],
+            };
+            assert_eq!(
+                source_weight_min(&weights, &mut Decider::default()).unwrap(),
+                Rational::from_ratio(1, 4).unwrap()
+            );
+        }
+    }
 
     #[test]
     fn sparse_offset_polynomials_pay_for_dense_work_on_both_axes() {

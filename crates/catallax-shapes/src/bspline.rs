@@ -152,11 +152,11 @@ fn positive_weight_bound(weight: &Real, dec: &mut Decider) -> Result<Rational, R
 }
 
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
-pub(crate) struct Net<T = Real> {
+pub(crate) struct Net<T = [Real; 4]> {
     pub(crate) degrees: [usize; 2],
     knots: [Arc<[Rational]>; 2],
     count: [usize; 2],
-    controls: Vec<[T; 4]>,
+    controls: Vec<T>,
 }
 
 pub(crate) trait OffsetCoefficient {
@@ -387,7 +387,7 @@ struct Data {
 
 /// Clamped unit-weight value net prepared for offset position proofs.
 #[derive(Debug)]
-pub struct OffsetFit(pub(crate) Net<Rational>);
+pub struct OffsetFit(pub(crate) Net<[Rational; 3]>);
 
 impl OffsetFit {
     pub(crate) fn from_unit_rational_spline(
@@ -409,7 +409,7 @@ impl OffsetFit {
         }
         let one = Rational::one();
         dec.reserve_exact_steps(source.controls().len() as u64)?;
-        let mut homogeneous = Vec::with_capacity(source.controls().len());
+        let mut controls = Vec::with_capacity(source.controls().len());
         for ([x, y, z], w) in source.controls().iter().zip(source.weights()) {
             dec.charge_work(1)?;
             if !dec.exact_eq(w, &one)? {
@@ -420,7 +420,7 @@ impl OffsetFit {
                 dec.exact_clone(y)?,
                 dec.exact_clone(z)?,
             ];
-            homogeneous.push([x, y, z, Rational::one()]);
+            controls.push([x, y, z]);
         }
         dec.reserve_exact_steps((knots[0].len() as u64).saturating_add(knots[1].len() as u64))?;
         dec.reserve_rational_copies(knots.into_iter().flatten())?;
@@ -428,7 +428,7 @@ impl OffsetFit {
             degrees,
             knots: knots.map(Arc::from),
             count,
-            controls: homogeneous,
+            controls,
         }))
     }
 }

@@ -14,7 +14,7 @@ pub fn assert_axial_inertia(tensor_entry: &Enclosure) {
     let step = ratio(1, 64);
     let at = |i| {
         let radius = q(12) + &step * &q(i);
-        let u = q(14) - &radius;
+        let u = &q(14) - &radius;
         let cap = Ball::from_rational(&(q(4) - &u * &u), 96).sqrt().unwrap();
         let height = &Ball::from_rational(&q(2), 96) - &cap;
         (&radius * &radius * radius, height)
@@ -24,8 +24,8 @@ pub fn assert_axial_inertia(tensor_entry: &Enclosure) {
     let mut left = at(0);
     for i in 1..=128 {
         let right = at(i);
-        lower = lower + &left.0 * right.1.lo();
-        upper = upper + &right.0 * left.1.hi();
+        lower = lower + &left.0 * &right.1.lo();
+        upper = upper + &right.0 * &left.1.hi();
         left = right;
     }
     let pi = Ball::pi(96);

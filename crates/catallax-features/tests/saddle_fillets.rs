@@ -12,7 +12,8 @@ use catallax_measure::{
 };
 use catallax_mesh::{Mesh, MeshOptions, mesh_body};
 use catallax_numbers::{
-    Ball, BudgetPolicy, Decider, Outcome, Rational, Real, with_operation_budget, with_operation_log,
+    Ball as Interval, BudgetPolicy, Decider, Outcome, Rational, Real, with_operation_budget,
+    with_operation_log,
 };
 use catallax_recipe::{Recipe, Role};
 use catallax_shapes::{EnvelopeGrid, RPoint3, SplineSupport, Surface};
@@ -581,23 +582,23 @@ fn assert_carrier_inertia(
     .unwrap()
     .value;
     assert_closed(&mesh);
-    let ball = |q: &Rational| Ball::from_rational(q, 96);
+    let ball = |q: &Rational| Interval::from_rational(q, 96);
     let int = |i| ball(&Rational::from_i64(i));
     let [two, five, six, twenty] = [2, 5, 6, 20].map(int);
     let quarter = ball(&q("1/4"));
-    let cross = |a: &[Ball; 3], c: &[Ball; 3]| {
+    let cross = |a: &[Interval; 3], c: &[Interval; 3]| {
         [
             &(&a[1] * &c[2]) - &(&a[2] * &c[1]),
             &(&a[2] * &c[0]) - &(&a[0] * &c[2]),
             &(&a[0] * &c[1]) - &(&a[1] * &c[0]),
         ]
     };
-    let l1 = |v: &[Ball; 3]| {
+    let l1 = |v: &[Interval; 3]| {
         v.iter().fold(Rational::zero(), |sum, i| {
             sum + i.lo().abs().max(i.hi().abs())
         })
     };
-    let vertices: Vec<[Ball; 3]> = mesh
+    let vertices: Vec<[Interval; 3]> = mesh
         .positions
         .iter()
         .map(|p| p.map(|x| ball(&Rational::from_f64_exact(x).unwrap())))
@@ -655,11 +656,12 @@ fn assert_carrier_inertia(
         "carrier inertia {reference:?} misses the enclosure {entry:?}"
     );
 
-    let projected_area = Ball::pi(96).lo() * q("74/11");
+    let projected_area = Interval::pi(96).lo() * q("74/11");
     let centre = &mass.centroid.as_ref().unwrap()[2].hi;
-    let reach = (q("10") - centre).max(Rational::zero());
+    let reach = (&q("10") - centre).max(Rational::zero());
     assert!(reach > Rational::zero());
-    assert!(entry.width() >= q("4") * &saddle.bound().upper * projected_area * &reach * reach);
+    let slack = &(&(&q("4") * &saddle.bound().upper) * &projected_area) * &(&reach * &reach);
+    assert!(entry.width() >= slack);
 }
 
 fn assert_volume(built: &Built, setting: &Setting, side: f64) {

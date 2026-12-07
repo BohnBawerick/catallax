@@ -46,6 +46,7 @@ fn convert(
         let lines = degrees[1 - axis] + 1;
         let mut factors = vec![Rational::one()];
         if certified {
+            dec.reserve_exact_steps(degree as u64 + 1)?;
             for k in 0..degree {
                 let numerator =
                     dec.exact_mul(&factors[k], &Rational::from_i64((degree - k) as i64))?;
@@ -99,6 +100,9 @@ fn convert(
                             polynomial.c[index(remaining)] = Rational::zero();
                         }
                         break;
+                    }
+                    if certified {
+                        dec.reserve_exact_steps((active - 1) as u64)?;
                     }
                     for i in 0..active - 1 {
                         work[i] = if certified {

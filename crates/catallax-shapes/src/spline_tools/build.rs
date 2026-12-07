@@ -687,7 +687,7 @@ impl RationalSplineSurface {
         )
     }
 
-    /// Samples and interpolates a bicubic grid at the Greville nodes of the prescribed clamped basis.
+    /// Interpolates at the Greville nodes of a clamped bicubic basis with simple interior knots.
     pub fn bicubic_grid_on_knots(
         knots: [Vec<Rational>; 2],
         mut sample: impl FnMut(&Rational, &Rational, &mut Decider) -> Result<RationalPoint, Refusal>,
@@ -699,31 +699,19 @@ impl RationalSplineSurface {
         for axis_index in 0..2 {
             let n = count[axis_index];
             let k = &knots[axis_index];
+            axis_with(3, k, n, || Ok(()), |a, b| dec.exact_cmp(a, b))?;
+            for pair in k[4..n].windows(2) {
+                if dec.exact_eq(&pair[0], &pair[1])? {
+                    return Err(invalid(
+                        "prescribed interpolation requires simple interior knots",
+                    ));
+                }
+            }
             let mut nodes = capacity(n, dec)?;
             for window in k.windows(3).skip(1).take(n) {
                 let sum = dec.exact_add(&window[0], &window[1])?;
                 let sum = dec.exact_add(&sum, &window[2])?;
                 nodes.push(dec.exact_div(&sum, &three)?);
-            }
-            axis_with(3, k, n, || Ok(()), |a, b| dec.exact_cmp(a, b))?;
-            if !dec.exact_eq(&k[0], &k[3])? || !dec.exact_eq(&k[n + 3], &k[n])? {
-                return Err(invalid(
-                    "prescribed interpolation requires clamped knot ends",
-                ));
-            }
-            for pair in nodes.windows(2) {
-                if !dec.exact_cmp(&pair[0], &pair[1])?.is_lt() {
-                    return Err(invalid(
-                        "interpolation nodes must increase inside the active knot domain",
-                    ));
-                }
-            }
-            if dec.exact_cmp(&nodes[0], &k[3])?.is_lt()
-                || dec.exact_cmp(&nodes[n - 1], &k[n])?.is_gt()
-            {
-                return Err(invalid(
-                    "interpolation nodes must increase inside the active knot domain",
-                ));
             }
             parameters[axis_index] = nodes;
         }

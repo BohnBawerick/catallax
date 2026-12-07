@@ -7,7 +7,7 @@
 
 use catallax_numbers::{
     Ball, BudgetPolicy, Decider, MPoly, OperationAllowance, OperationTask, OperationWork, Rational,
-    Real, uncounted_memo, with_operation_budget,
+    Real, UPoly, uncounted_memo, with_operation_budget,
 };
 
 fn r(text: &str) -> Rational {
@@ -136,7 +136,12 @@ fn sparse_specialization_and_dense_conversion_respect_the_allowance() {
     let dense =
         |limit| with_operation_budget(limit, || p.to_upoly_budgeted(0, &mut Decider::default())).0;
     assert_eq!(dense(32).unwrap_err().code, "numbers.operation-budget");
-    assert_eq!(dense(1024).unwrap(), p.to_upoly(0));
+    let dense = dense(1024).unwrap().unwrap();
+    let coefficients = dense.coefficients();
+    assert_eq!(coefficients.len(), 258);
+    assert_eq!(coefficients[0], r("2"));
+    assert!(coefficients[1..257].iter().all(Rational::is_zero));
+    assert_eq!(coefficients[257], r("3"));
     let mut capped = Decider::new(BudgetPolicy {
         max_work: 32,
         ..BudgetPolicy::default()
@@ -144,6 +149,24 @@ fn sparse_specialization_and_dense_conversion_respect_the_allowance() {
     assert_eq!(
         p.to_upoly_budgeted(0, &mut capped).unwrap_err().code,
         "numbers.budget-exhausted"
+    );
+}
+
+#[test]
+fn dense_division_reserves_work_for_zero_coefficients() {
+    let mut coefficients = vec![Rational::zero(); 258];
+    coefficients[257] = Rational::one();
+    let power = UPoly::new(coefficients);
+    let divide = |limit| {
+        with_operation_budget(limit, || {
+            power.div_rem_budgeted(&power, &mut Decider::default())
+        })
+        .0
+    };
+    assert_eq!(divide(4).unwrap_err().code, "numbers.operation-budget");
+    assert_eq!(
+        divide(1024).unwrap(),
+        Some((UPoly::constant(Rational::one()), UPoly::zero()))
     );
 }
 

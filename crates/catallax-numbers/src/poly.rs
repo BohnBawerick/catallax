@@ -126,12 +126,19 @@ impl UPoly {
         divisor: &Self,
         dec: &mut Decider,
     ) -> Result<Option<(Self, Self)>, Refusal> {
+        let Some(degree) = divisor.degree() else {
+            return Ok(None);
+        };
+        let slots = self.coefficients.len() as u64;
+        let quotient = self.coefficients.len().saturating_sub(degree) as u64;
+        dec.reserve_exact_steps(slots.saturating_add(quotient))?;
         dec.reserve_rational_copies(&self.coefficients)?;
         self.divide_with(divisor, |a, b, subtract| {
             if let Some(current) = subtract {
                 let product = dec.exact_mul(a, b)?;
                 dec.exact_sub(current, &product)
             } else {
+                dec.reserve_exact_steps(divisor.coefficients.len() as u64)?;
                 dec.exact_div(a, b)
             }
         })

@@ -12,14 +12,16 @@ fn three<T>(mut f: impl FnMut(usize) -> Result<T, Refusal>) -> Result<[T; 3], Re
 
 fn product(a: &Dense, b: &Dense, dec: &mut Decider) -> Result<Dense, Refusal> {
     if a.deg == [0; 2] && a.c[0] == Rational::one() {
+        dec.reserve_exact_steps(b.c.len() as u64)?;
         dec.reserve_rational_copies(&b.c)?;
         return Ok(b.clone());
     }
     if b.deg == [0; 2] && b.c[0] == Rational::one() {
+        dec.reserve_exact_steps(a.c.len() as u64)?;
         dec.reserve_rational_copies(&a.c)?;
         return Ok(a.clone());
     }
-    a.mul(b, dec)
+    a.mul_with(b, true, dec)
 }
 
 fn bounds_of(values: &[Rational], dec: &mut Decider) -> Result<[Rational; 2], Refusal> {
@@ -100,6 +102,7 @@ fn magnitude([lo, hi]: [Rational; 2], dec: &mut Decider) -> Result<Rational, Ref
 }
 
 fn midpoint(p: &Dense, dec: &mut Decider) -> Result<Rational, Refusal> {
+    dec.reserve_exact_steps(p.c.len() as u64)?;
     let half = Rational::from_ratio(1, 2).unwrap();
     let mut value = Rational::zero();
     for i in (0..=p.deg[0]).rev() {
@@ -196,6 +199,7 @@ fn offset_nets(
     dec: &mut Decider,
 ) -> Result<[Grid; 4], Refusal> {
     let net = surface.rational_bezier_controls_on(span, bounds, dec)?;
+    dec.reserve_exact_steps(4u64.saturating_mul(net.len() as u64))?;
     let mut coefficients = [(); 4].map(|_| Vec::with_capacity(net.len()));
     for point in net {
         for (column, value) in coefficients.iter_mut().zip(point) {
@@ -219,11 +223,13 @@ fn split_net(
 }
 
 fn offset_polynomials(net: &[Grid; 4], dec: &mut Decider) -> Result<[Dense; 4], Refusal> {
+    dec.reserve_exact_steps(net.iter().map(|grid| grid.v.len() as u64).sum())?;
     dec.reserve_rational_copies(net.iter().flat_map(|grid| &grid.v))?;
     unit::from_rational_coefficients(net[0].deg, net.each_ref().map(|grid| grid.v.clone()), dec)
 }
 
 fn binomials(degree: usize, dec: &mut Decider) -> Result<Vec<Rational>, Refusal> {
+    dec.reserve_exact_steps(degree as u64 + 1)?;
     let mut factors = vec![Rational::one()];
     for k in 0..degree {
         let ratio = Rational::from_ratio((degree - k) as i64, (k + 1) as i64).unwrap();
@@ -236,6 +242,7 @@ fn scaled_weights(grid: &Grid, dec: &mut Decider) -> Result<Vec<Rational>, Refus
     let [m, n] = grid.deg;
     let u = binomials(m, dec)?;
     let v = binomials(n, dec)?;
+    dec.reserve_exact_steps(grid.v.len() as u64)?;
     let mut values = Vec::with_capacity(grid.v.len());
     for (i, coefficient) in grid.v.iter().enumerate() {
         let scale = dec.exact_mul(&u[i / (n + 1)], &v[i % (n + 1)])?;
@@ -247,6 +254,7 @@ fn scaled_weights(grid: &Grid, dec: &mut Decider) -> Result<Vec<Rational>, Refus
 fn weight_product_min(a: &Grid, b: &Grid, dec: &mut Decider) -> Result<Rational, Refusal> {
     let mut constant = true;
     for grid in [a, b] {
+        dec.reserve_exact_steps(grid.v.len() as u64)?;
         for value in &grid.v[1..] {
             if !dec.exact_eq(value, &grid.v[0])? {
                 constant = false;
@@ -260,7 +268,8 @@ fn weight_product_min(a: &Grid, b: &Grid, dec: &mut Decider) -> Result<Rational,
     let [m, n] = [a.deg[0] + b.deg[0], a.deg[1] + b.deg[1]];
     let av = scaled_weights(a, dec)?;
     let bv = scaled_weights(b, dec)?;
-    let mut coefficients = vec![Rational::zero(); (m + 1) * (n + 1)];
+    let mut coefficients = Dense::offset_zero([m, n], dec)?.c;
+    dec.reserve_exact_steps((av.len() as u64).saturating_mul(bv.len() as u64))?;
     for (i, x) in av.iter().enumerate() {
         let (u, v) = (i / (a.deg[1] + 1), i % (a.deg[1] + 1));
         for (j, y) in bv.iter().enumerate() {
@@ -299,8 +308,8 @@ fn cell_bound(
     let mut w = product(&s[3], &g[3], dec)?;
     let a = three(|i| difference(&g[i], &s[3], &s[i], &g[3], dec))?;
     let mut tangent = |axis| {
-        let dw = s[3].derivative(axis, dec)?;
-        three(|i| difference(&s[i].derivative(axis, dec)?, &s[3], &s[i], &dw, dec))
+        let dw = s[3].derivative_with(axis, true, dec)?;
+        three(|i| difference(&s[i].derivative_with(axis, true, dec)?, &s[3], &s[i], &dw, dec))
     };
     let n = cross(&tangent(0)?, &tangent(1)?, dec)?;
     let n_box = three(|i| range(&n[i], dec))?;
@@ -330,7 +339,7 @@ fn cell_bound(
         } else {
             dec.exact_sub(&Rational::zero(), distance)?
         };
-        let mut axial = Dense::zero(w.deg);
+        let mut axial = Dense::offset_zero(w.deg, dec)?;
         for (target, c) in axial.c.iter_mut().zip(&w.c) {
             *target = dec.exact_mul(c, &signed)?;
         }
@@ -508,6 +517,43 @@ impl Net {
 mod tests {
     use super::*;
     use catallax_numbers::with_operation_budget;
+
+    #[test]
+    fn sparse_offset_polynomials_pay_for_dense_work_on_both_axes() {
+        for axis in 0..2 {
+            let mut degree = [0; 2];
+            degree[axis] = 257;
+            let mut power = Dense::zero(degree);
+            power.c[257] = Rational::one();
+            let zero = Dense::zero([0; 2]);
+            let square = |limit| {
+                with_operation_budget(limit, || product(&power, &power, &mut Decider::default())).0
+            };
+            let difference = |limit| {
+                with_operation_budget(limit, || power.sub_offset(&zero, &mut Decider::default())).0
+            };
+            let bernstein = |limit| {
+                with_operation_budget(limit, || power.offset_bernstein(&mut Decider::default())).0
+            };
+            assert_eq!(square(32).err().unwrap().code, "numbers.operation-budget");
+            assert_eq!(
+                difference(32).err().unwrap().code,
+                "numbers.operation-budget"
+            );
+            assert_eq!(bernstein(32).unwrap_err().code, "numbers.operation-budget");
+
+            let square = square(2048).unwrap();
+            assert_eq!(square.deg[axis], 514);
+            assert_eq!(square.c.len(), 515);
+            assert!(square.c[..514].iter().all(Rational::is_zero));
+            assert_eq!(square.c[514], Rational::one());
+            assert_eq!(difference(1024).unwrap().c, power.c);
+            let coefficients = bernstein(100_000).unwrap().v;
+            assert_eq!(coefficients.len(), 258);
+            assert!(coefficients[..257].iter().all(Rational::is_zero));
+            assert_eq!(coefficients[257], Rational::one());
+        }
+    }
 
     #[test]
     fn proof_finishes_with_only_the_allowance_for_a_cover() {

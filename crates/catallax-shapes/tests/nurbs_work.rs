@@ -140,6 +140,39 @@ fn prescribed_bicubic_work_grows_with_sample_size() {
 }
 
 #[test]
+fn prescribed_bicubic_rejects_repeated_interior_knots_before_sampling() {
+    let middle = Rational::from_ratio(1, 2).unwrap();
+    let mut simple = vec![Rational::zero(); 4];
+    simple.push(middle.clone());
+    simple.extend(vec![Rational::one(); 4]);
+    let mut repeated = simple.clone();
+    repeated.insert(4, middle);
+    for knots in [
+        [repeated.clone(), simple.clone()],
+        [simple.clone(), repeated],
+    ] {
+        let result = RationalSplineSurface::bicubic_grid_on_knots(
+            knots,
+            |_, _, _| panic!("invalid knots must be rejected before sampling"),
+            &mut Decider::default(),
+        );
+        assert_eq!(result.unwrap_err().code, "shapes.spline-exchange-data");
+    }
+    let surface = RationalSplineSurface::bicubic_grid_on_knots(
+        [simple.clone(), simple],
+        |u, v, _| Ok([u.clone(), v.clone(), u * v]),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let u = Rational::from_ratio(1, 4).unwrap();
+    let v = Rational::from_ratio(3, 4).unwrap();
+    assert_eq!(
+        surface.point_at(&u, &v, &Decider::default()).unwrap(),
+        [u, v, Rational::from_ratio(3, 16).unwrap()],
+    );
+}
+
+#[test]
 fn dense_grid_construction_refuses_when_its_rational_work_exhausts_the_allowance() {
     let nodes: Vec<_> = (0..4)
         .map(|i| Rational::from_ratio(i, 3).unwrap())

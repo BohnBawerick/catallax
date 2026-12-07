@@ -52,6 +52,16 @@ impl Dense {
             c: vec![Rational::zero(); (deg[0] + 1) * (deg[1] + 1)],
         }
     }
+    fn offset_zero(deg: [usize; 2], dec: &mut Decider) -> Result<Self, Refusal> {
+        let slots = (deg[0] + 1).checked_mul(deg[1] + 1).ok_or_else(|| {
+            Refusal::new(
+                "numbers.budget-exhausted",
+                "polynomial coefficient count overflows",
+            )
+        })?;
+        dec.reserve_exact_steps(slots as u64)?;
+        Ok(Self::zero(deg))
+    }
     fn at(&self, i: usize, j: usize) -> &Rational {
         &self.c[i * (self.deg[1] + 1) + j]
     }
@@ -119,34 +129,53 @@ impl Dense {
 
     /// Drops exactly zero highest-degree rows and columns.
     fn trimmed(mut self) -> Self {
-        loop {
-            let [m, n] = self.deg;
-            if m > 0 && (0..=n).all(|j| self.at(m, j).is_zero()) {
-                self.c.truncate(m * (n + 1));
-                self.deg[0] -= 1;
-                continue;
-            }
-            if n > 0 && (0..=m).all(|i| self.at(i, n).is_zero()) {
-                let mut j = 0;
-                self.c.retain(|_| {
-                    let keep = j != n;
-                    j = if keep { j + 1 } else { 0 };
-                    keep
-                });
-                self.deg[1] -= 1;
-                continue;
-            }
+        let stride = self.deg[1] + 1;
+        while self.deg[0] > 0 && self.c[self.deg[0] * stride..].iter().all(Rational::is_zero) {
+            self.c.truncate(self.deg[0] * stride);
+            self.deg[0] -= 1;
+        }
+        if self.deg[1] == 0 {
             return self;
         }
+        let mut degree = 0;
+        for row in self.c.chunks_exact(stride) {
+            if let Some(col) = row[degree + 1..].iter().rposition(|c| !c.is_zero()) {
+                degree += col + 1;
+                if degree == self.deg[1] {
+                    return self;
+                }
+            }
+        }
+        let mut j = 0;
+        self.c.retain(|_| {
+            let keep = j <= degree;
+            j = if j + 1 == stride { 0 } else { j + 1 };
+            keep
+        });
+        self.deg[1] = degree;
+        self
     }
 
     pub(super) fn mul(&self, other: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
-        let mut out = Self::zero([self.deg[0] + other.deg[0], self.deg[1] + other.deg[1]]);
+        self.mul_with(other, false, dec)
+    }
+
+    fn mul_with(&self, other: &Self, certified: bool, dec: &mut Decider) -> Result<Self, Refusal> {
+        let deg = [self.deg[0] + other.deg[0], self.deg[1] + other.deg[1]];
+        let mut out = if certified {
+            dec.reserve_exact_steps(self.c.len() as u64)?;
+            Self::offset_zero(deg, dec)?
+        } else {
+            Self::zero(deg)
+        };
         for i in 0..=self.deg[0] {
             for j in 0..=self.deg[1] {
                 let a = self.at(i, j);
                 if a.is_zero() {
                     continue;
+                }
+                if certified {
+                    dec.reserve_exact_steps(other.c.len() as u64)?;
                 }
                 for k in 0..=other.deg[0] {
                     for l in 0..=other.deg[1] {
@@ -174,7 +203,11 @@ impl Dense {
 
     fn sub_with(&self, other: &Self, certified: bool, dec: &mut Decider) -> Result<Self, Refusal> {
         let deg = [self.deg[0].max(other.deg[0]), self.deg[1].max(other.deg[1])];
-        let mut out = Self::zero(deg);
+        let mut out = if certified {
+            Self::offset_zero(deg, dec)?
+        } else {
+            Self::zero(deg)
+        };
         for i in 0..=deg[0] {
             for j in 0..=deg[1] {
                 let a = (i <= self.deg[0] && j <= self.deg[1]).then(|| self.at(i, j));
@@ -193,12 +226,25 @@ impl Dense {
     }
 
     pub(super) fn derivative(&self, axis: usize, dec: &mut Decider) -> Result<Self, Refusal> {
+        self.derivative_with(axis, false, dec)
+    }
+
+    fn derivative_with(
+        &self,
+        axis: usize,
+        certified: bool,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         let mut deg = self.deg;
         if deg[axis] == 0 {
             return Ok(Self::zero([0, 0]));
         }
         deg[axis] -= 1;
-        let mut out = Self::zero(deg);
+        let mut out = if certified {
+            Self::offset_zero(deg, dec)?
+        } else {
+            Self::zero(deg)
+        };
         for i in 0..=deg[0] {
             for j in 0..=deg[1] {
                 let (k, l, n) = if axis == 0 {
@@ -229,6 +275,7 @@ impl Dense {
     ) -> Result<Grid, Refusal> {
         let [m, n] = self.deg;
         if certified {
+            dec.reserve_exact_steps(self.c.len() as u64)?;
             dec.reserve_rational_copies(&self.c)?;
         }
         let mut values = self.c.clone();
@@ -251,6 +298,9 @@ impl Dense {
                 }
                 let source: Vec<Rational> = (0..=d).map(|k| values[index(k)].clone()).collect();
                 for i in usize::from(certified)..=d {
+                    if certified {
+                        dec.reserve_exact_steps(i as u64 + 1)?;
+                    }
                     let mut total = Rational::zero();
                     for (k, a) in source.iter().enumerate().take(i + 1) {
                         if a.is_zero() {
@@ -350,6 +400,7 @@ impl Grid<Rational> {
             axis,
             &half,
             |a, b, t, dec| {
+                dec.reserve_exact_steps(1)?;
                 let delta = dec.exact_sub(b, a)?;
                 let step = dec.exact_mul(&delta, t)?;
                 dec.exact_add(a, &step)
@@ -358,7 +409,10 @@ impl Grid<Rational> {
                 dec.charge_work(1)?;
                 dec.exact_eq(a, b)
             },
-            |values, dec| dec.reserve_rational_copies(values),
+            |values, dec| {
+                dec.reserve_exact_steps(values.len() as u64)?;
+                dec.reserve_rational_copies(values)
+            },
             dec,
         )
     }

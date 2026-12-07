@@ -587,7 +587,12 @@ fn cut_across_rounded_smooth_loft_names_the_fitted_face() {
     value["result"] = json!("slot");
     let recipe = Recipe::parse(&value.to_string()).unwrap();
     let (result, work) = with_operation_budget(100_000_000, || {
-        evaluate_incremental_outcome(&recipe, None, &ImportFiles::default(), &mut Decider::default())
+        evaluate_incremental_outcome(
+            &recipe,
+            None,
+            &ImportFiles::default(),
+            &mut Decider::default(),
+        )
     });
     let Err(BuildError::Geometry { step, refusal }) = result else {
         panic!("the cut must refuse on the fitted carrier");

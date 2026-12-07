@@ -147,8 +147,7 @@ fn an_unchanged_edge_carries_its_proved_bow() {
     let wrong = other.boolean_edge_bounds(&mut dec).unwrap();
     let refusal = body
         .rebuild_with_certified_edges(definition.clone(), vec![copy.clone()], &wrong, &mut dec)
-        .err()
-        .expect("a different body's proof must be refused");
+        .expect_err("a different body's proof must be refused");
     assert_eq!(refusal.code, "numerical.edge-proof");
 
     let proved = body.boolean_edge_bounds(&mut dec).unwrap();
@@ -277,8 +276,7 @@ fn certified_boolean_admits_a_gap_just_under_the_cap() {
         options.clone(),
         &mut dec,
     )
-    .err()
-    .expect("ordinary admission pads the midpoint gap past the cap");
+    .expect_err("ordinary admission pads the midpoint gap past the cap");
     assert_eq!(ordinary.code, "numbers.numerical-tolerance-exceeded");
 
     let proved = source.boolean_edge_bounds(&mut dec).unwrap();

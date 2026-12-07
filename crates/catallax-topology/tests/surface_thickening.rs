@@ -335,7 +335,11 @@ fn certified_offset_refines_only_the_quartic_axis() {
             &mut dec,
         )
         .unwrap();
-        let offset = sheet.certified_offset(distance, &mut dec).unwrap();
+        let offset = sheet
+            .certified_offset(distance, &mut dec)
+            .unwrap_or_else(|error| {
+                panic!("quartic offset {degrees:?}, elevated={elevated}, weighted={weighted}: {error:?}")
+            });
         assert!(offset.error_upper_mm() <= &tolerance);
         for (degree, knots) in degrees.into_iter().zip(offset.net().knots()) {
             let spans = knots.windows(2).filter(|pair| pair[0] < pair[1]).count();

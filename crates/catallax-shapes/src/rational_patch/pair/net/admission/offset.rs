@@ -36,6 +36,19 @@ fn magnitude([lo, hi]: [Rational; 2], dec: &mut Decider) -> Result<Rational, Ref
     Ok(if less(&lo, &hi, dec)? { hi } else { lo })
 }
 
+fn midpoint(p: &Dense, dec: &mut Decider) -> Result<Rational, Refusal> {
+    let half = Rational::from_ratio(1, 2).unwrap();
+    let mut value = Rational::zero();
+    for i in (0..=p.deg[0]).rev() {
+        let mut row = Rational::zero();
+        for j in (0..=p.deg[1]).rev() {
+            row = add(&mul(&row, &half, dec)?, p.at(i, j), dec)?;
+        }
+        value = add(&mul(&value, &half, dec)?, &row, dec)?;
+    }
+    Ok(value)
+}
+
 struct CellProof {
     error: Option<Rational>,
     varies: [bool; 2],
@@ -126,6 +139,7 @@ fn cell_bound(
     s: &[Dense; 4],
     g: &[Dense; 4],
     distance: &Rational,
+    tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<CellProof, Refusal> {
     // D = G - S = A / W. The positive parameter rescaling on this
@@ -185,11 +199,19 @@ fn cell_bound(
                 &magnitude(a_box[j].clone(), dec)?,
                 dec,
             )?;
+            let error = quotient(&transverse, &w_min, dec)?;
+            let mut varies =
+                std::array::from_fn(|k| w.deg[k] != 0 || a[i].deg[k] != 0 || a[j].deg[k] != 0);
+            if &error > tolerance {
+                let limit = mul(tolerance, &midpoint(&w, dec)?, dec)?;
+                if midpoint(&a[i], dec)?.abs() > limit || midpoint(&a[j], dec)?.abs() > limit {
+                    // The exact centre already exceeds tolerance, so splitting cannot help.
+                    varies = [false; 2];
+                }
+            }
             return Ok(CellProof {
-                error: Some(quotient(&transverse, &w_min, dec)?),
-                varies: std::array::from_fn(|k| {
-                    w.deg[k] != 0 || a[i].deg[k] != 0 || a[j].deg[k] != 0
-                }),
+                error: Some(error),
+                varies,
             });
         }
     }
@@ -263,7 +285,7 @@ impl BSplineSurface {
                 fit.span_bezier_controls_on(fit_span, bounds, dec)?,
                 dec,
             )?;
-            cell_bound(&s, &g, distance, dec)
+            cell_bound(&s, &g, distance, tolerance, dec)
         };
         let bounds = fit.span_domain(fit_span)?;
         let result = bound(bounds, dec)?;

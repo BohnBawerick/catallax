@@ -41,9 +41,9 @@ def git(*args, cwd=None):
 def fetch(dest):
     """Check out the corpus at the pinned commit into a new folder; data only,
     nothing in it runs except its scorer."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    git("clone", "--quiet", "--no-checkout", "--filter=blob:none", CORPUS_URL, str(dest))
-    git("fetch", "--quiet", "origin", CORPUS_COMMIT, cwd=dest)
+    dest.mkdir(parents=True)
+    git("init", "--quiet", cwd=dest)
+    git("fetch", "--quiet", "--depth=1", "--no-tags", CORPUS_URL, CORPUS_COMMIT, cwd=dest)
     git("-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", CORPUS_COMMIT, cwd=dest)
     if git("rev-parse", "HEAD", cwd=dest) != CORPUS_COMMIT:
         sys.exit("corpus pin mismatch")

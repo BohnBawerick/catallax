@@ -407,7 +407,6 @@ impl AnalyticPatch {
     /// The point at parameters `(s, t)` in the corpus's convention.
     fn at(&self, s: f64, t: f64) -> [f64; 3] {
         match self {
-            Self::Plane { f, .. } => f.world([s, t, 0.0]),
             Self::Cylinder { f, r, .. } => {
                 let a = s.to_radians();
                 f.world([r * a.cos(), r * a.sin(), t])
@@ -420,7 +419,7 @@ impl AnalyticPatch {
                     r * la.sin(),
                 ])
             }
-            _ => unreachable!("only coincidence patches have boundary edges"),
+            _ => unreachable!("only curved boundary edges use this evaluator"),
         }
     }
 

@@ -92,12 +92,9 @@ pub fn clip_line<'p>(
         }
     }
     let [lo, hi] = range.map(|end| end.expect("bounded drawing interval"));
-    let order = compare(dec, &lo, &hi)?;
-    if order.is_gt() {
-        return Ok(LineClip::Empty);
-    }
+    let is_point = compare(dec, &lo, &hi)?.is_eq();
     let start = case_coordinates(&origin.plus(&direction.scaled(&lo)), pose, dec)?;
-    if order.is_eq()
+    if is_point
         || direction
             .norm_squared()
             .rational_ref()

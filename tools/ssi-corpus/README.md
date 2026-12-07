@@ -61,9 +61,11 @@ contract. The supported invocation is `ssi_case <case.json> gsi 1e-6 <out.json>`
    points and segment endpoints before narrowing the coordinates to doubles.
    Coordinates proven to be zero stay zero. For the remaining trim checks,
    it uses doubles and the corpus's patch conventions. It bisects sampled
-   intervals that straddle a patch boundary. For coincident planes, cylinders
-   and spheres, it draws the overlap boundary. Other coincidence forms yield a
-   runner error. Spline control nets supply bounds for sampling.
+   intervals that straddle a patch boundary. An intersection arc inside both
+   patches that is shorter than the display sample spacing may be missing from
+   the drawing, though no pinned case has such an arc. For coincident planes,
+   cylinders and spheres, it draws the overlap boundary. Other coincidence
+   forms yield a runner error. Spline control nets supply bounds for sampling.
 
 Catallax answers for the whole surfaces. The runner draws and trims the
 answer, so a "wrong" pair can also be a runner fault. Read the flag before

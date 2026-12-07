@@ -596,9 +596,10 @@ mod tests {
             "points": [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0]],
             "weights": [1, 1, 1, 1],
         });
-        for (closed, axis) in [([true, false], "u"), ([false, true], "v")] {
+        // The corpus declares closure through the surface's label.
+        for (label, axis) in [("cylinder", "u"), ("spool (closed tube)", "v")] {
             let mut gapped = open.clone();
-            gapped["closed"] = json!(closed);
+            gapped["label"] = json!(label);
             let source = json!({"id": "seam-test", "surfaces": [open, gapped]}).to_string();
             let out = run(&source, &Pose::named("as-given").unwrap());
             assert_eq!(out["status"], 3);

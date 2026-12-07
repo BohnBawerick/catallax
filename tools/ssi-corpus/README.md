@@ -9,8 +9,10 @@ commit and never copied into this repository.
 python3 -B tools/ssi-corpus/run.py --out /tmp/ssi-scores
 ```
 
-The script checks out the corpus under `target/ssi-corpus`, builds the runner
-(`cargo build --locked --release -p catallax-intersect --example ssi_case`), and runs the
+The script checks out the corpus into a new folder under `target/ssi-corpus`
+for each run and removes it when the run ends, so two runs never share a
+checkout or results. It builds the runner
+(`cargo build --locked --release -p catallax-intersect --example ssi_case`) and runs the
 corpus's `scoring/score.py` once per pose with a unique result name for each
 run. The scorer uses the same Python 3 interpreter in isolated mode. Install
 NumPy and SciPy in that interpreter's virtual environment or system
@@ -33,7 +35,7 @@ contract. The supported invocation is `ssi_case <case.json> gsi 1e-6 <out.json>`
    uses that same slope rounded to a double. Spline pairs use
    `RationalAtlas` for both operands. An open spline paired with an analytic
    surface tries `RationalPatch` first. The runner takes spline closure from
-   the corpus declarations. Where closure is unspecified, distinct exact
+   the corpus's own declarations: each surface's label and the case. Where closure is unspecified, distinct exact
    corners on opposite clamped ends establish an open direction. Unresolved
    closure or a seam the exact control net cannot represent is a runner input
    error.

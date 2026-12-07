@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import uuid
@@ -38,26 +39,11 @@ def git(*args, cwd=None):
 
 
 def fetch(dest):
-    """Check out the corpus at the pinned commit; data only, nothing in it runs
-    except its scorer."""
-    if (dest / ".git").is_dir():
-        origin = git("remote", "get-url", "origin", cwd=dest)
-        if origin != CORPUS_URL:
-            sys.exit(f"{dest} has origin {origin}, expected {CORPUS_URL}; remove it and re-run")
-        if git("status", "--porcelain", "--untracked-files=no", cwd=dest):
-            sys.exit(f"{dest} has local changes; remove it and re-run")
-    elif dest.exists():
-        sys.exit(f"{dest} exists and is not a git checkout; remove it and re-run")
-    else:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        git("clone", "--quiet", "--no-checkout", "--filter=blob:none", CORPUS_URL, str(dest))
-    try:
-        head = git("rev-parse", "HEAD", cwd=dest)
-    except subprocess.CalledProcessError:
-        head = ""
-    if head != CORPUS_COMMIT:
-        git("fetch", "--quiet", "origin", CORPUS_COMMIT, cwd=dest)
-    # A fresh clone has no files yet, even at the pinned commit.
+    """Check out the corpus at the pinned commit into a new folder; data only,
+    nothing in it runs except its scorer."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    git("clone", "--quiet", "--no-checkout", "--filter=blob:none", CORPUS_URL, str(dest))
+    git("fetch", "--quiet", "origin", CORPUS_COMMIT, cwd=dest)
     git("-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", CORPUS_COMMIT, cwd=dest)
     if git("rev-parse", "HEAD", cwd=dest) != CORPUS_COMMIT:
         sys.exit("corpus pin mismatch")
@@ -145,7 +131,16 @@ def main():
     if a.out.exists():
         sys.exit(f"{a.out} exists; give a new folder")
     head = clean_head()
-    corpus = ROOT / "target" / "ssi-corpus"
+    namespace = uuid.uuid4().hex
+    # Each run gets its own checkout, so two runs never share a clone or results.
+    corpus = ROOT / "target" / "ssi-corpus" / namespace
+    try:
+        report(a.out, head, namespace, corpus)
+    finally:
+        shutil.rmtree(corpus, ignore_errors=True)
+
+
+def report(out, head, namespace, corpus):
     fetch(corpus)
     expected_ids = {
         pathlib.Path(path).stem
@@ -155,7 +150,6 @@ def main():
     if len(expected_ids) != CASE_COUNT:
         sys.exit(f"expected {CASE_COUNT} pinned corpus pairs, found {len(expected_ids)}")
     runner = build()
-    namespace = uuid.uuid4().hex
     cases = {}
     for pose in POSES:
         rows, raw = score(corpus, runner, pose, namespace)
@@ -197,8 +191,8 @@ def main():
         "work_increase_over_10_percent": work_increased,
         "cases": ordered,
     }
-    a.out.mkdir(parents=True)
-    (a.out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+    out.mkdir(parents=True)
+    (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     lines = [
         f"Catallax {head} on the SSI corpus at {CORPUS_COMMIT[:12]}.",
         f"Work allowance per pair and pose is {WORK_ALLOWANCE:,} units.",
@@ -213,7 +207,7 @@ def main():
               "## Poses with over 10% more work than as given", ""]
     lines += [f"- {case_id} ({', '.join(poses)})" for case_id, poses in work_increased.items()] or ["None."]
     lines += ["", table(ordered), ""]
-    (a.out / "summary.md").write_text("\n".join(lines))
+    (out / "summary.md").write_text("\n".join(lines))
 
 
 if __name__ == "__main__":

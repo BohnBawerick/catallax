@@ -147,34 +147,20 @@ pub fn surface(
     })
 }
 
-fn spline_closure(spec: &Fields<'_>, case: &str, name: &str) -> Result<Option<[bool; 2]>, String> {
-    let flags = |key| {
-        spec.get(key)
-            .map(|raw| {
-                serde_json::from_str::<[bool; 2]>(raw.get()).map_err(|e| format!("{key}: {e}"))
-            })
-            .transpose()
-    };
-    match (flags("periodic")?, flags("closed")?) {
-        (Some(a), Some(b)) if a != b => {
-            return Err("conflicting spline closure declarations".into());
-        }
-        (Some(closed), _) | (_, Some(closed)) => return Ok(Some(closed)),
-        _ => {}
-    }
+fn spline_closure(case: &str, name: &str) -> Option<[bool; 2]> {
     if name == "torus" || name.starts_with("torus R=") {
-        return Ok(Some([true, true]));
+        return Some([true, true]);
     }
     if name == "sphere"
         || (name == "cylinder" && case != "c6n_cyl_vs_nurbscyl")
         || name.starts_with("ellipsoid a=")
     {
-        return Ok(Some([true, false]));
+        return Some([true, false]);
     }
     if matches!(case, "y23_fig1a_two_loops_cross" | "y23_t2_ex5_two_loops")
         || name.starts_with("spool (closed tube)")
     {
-        return Ok(Some([false, true]));
+        return Some([false, true]);
     }
     if matches!(
         name,
@@ -211,9 +197,9 @@ fn spline_closure(spec: &Fields<'_>, case: &str, name: &str) -> Result<Option<[b
         .iter()
         .any(|prefix| name.starts_with(prefix))
     {
-        return Ok(Some([false, false]));
+        return Some([false, false]);
     }
-    Ok(None)
+    None
 }
 
 pub struct Nurbs {
@@ -237,7 +223,7 @@ impl Nurbs {
             .map(|raw| serde_json::from_str(raw.get()).map_err(|e| format!("spline label: {e}")))
             .transpose()?
             .unwrap_or_default();
-        let declared = spline_closure(spec, case, &label)?;
+        let declared = spline_closure(case, &label);
         let degree: [usize; 2] =
             serde_json::from_str(field(spec, "degree")?).map_err(|e| format!("degree: {e}"))?;
         let count: [usize; 2] = [

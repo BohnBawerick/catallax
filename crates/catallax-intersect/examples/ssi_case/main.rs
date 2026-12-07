@@ -365,11 +365,15 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
                 let edges = own.boundary().ok_or_else(boundary_error)?;
                 for edge in edges {
                     let at = Box::new(|w: f64| Ok(own.edge_point(&edge, w)));
+                    let mut segment = Segment {
+                        at,
+                        range: [0.0, 1.0],
+                    };
+                    if own.edge_is_linear(&edge) && !segment.clip_line([other])? {
+                        continue;
+                    }
                     let edge_path = Path {
-                        segments: vec![Segment {
-                            at,
-                            range: [0.0, 1.0],
-                        }],
+                        segments: vec![segment],
                         closed: false,
                     };
                     for line in sample::trimmed(&edge_path, &|p| other.inside(p), density)? {
@@ -401,8 +405,18 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
                         contact,
                         singular,
                     } => {
-                        let mut lines =
-                            sample::trimmed(&path(shape, pose, scene, &dec), &both, density)?;
+                        let mut path = path(shape, pose, scene, &dec);
+                        if matches!(shape, Shape::Line { .. })
+                            && !path.segments[0].clip_line(patches.iter().filter_map(|patch| {
+                                match patch {
+                                    Patch::Analytic(patch) => Some(patch),
+                                    Patch::Nurbs(_) => None,
+                                }
+                            }))?
+                        {
+                            continue;
+                        }
+                        let mut lines = sample::trimmed(&path, &both, density)?;
                         for s in singular {
                             let s = sample::finite_point(pose.back_point(*s))?;
                             if both(s) {
@@ -485,7 +499,6 @@ fn run(input: &str, pose: &Pose) -> Value {
     let as_given = Pose::named("as-given").expect("as-given pose");
     for kind in &kinds {
         if let SurfaceKind::Nurbs(spline) = kind
-            && spline.needs_seam_check()
             && let Err(error) = spline.check_joins(&as_given, &mut Decider::default())
         {
             let mut catallax = json!({
@@ -525,7 +538,9 @@ fn run(input: &str, pose: &Pose) -> Value {
             } else {
                 (REFUSED, refusal.code)
             };
-            catallax["refusal"] = json!(refusal.code);
+            if status == REFUSED {
+                catallax["refusal"] = json!(refusal.code);
+            }
             failure(status, code, &refusal.detail, time_ms, catallax)
         }
         Ok(answer) => {
@@ -654,7 +669,7 @@ mod tests {
     }
 
     #[test]
-    fn a_collapsed_span_does_not_hide_an_input_crease() {
+    fn collapsed_spans_and_double_knots_report_input_errors_for_creases() {
         let creased = json!({
             "type": "nurbs",
             "degree": [1, 1],
@@ -673,14 +688,75 @@ mod tests {
             "u": [0, 2],
             "v": [0, 1],
         });
-        for surfaces in [[&creased, &creased], [&plane, &creased], [&creased, &plane]] {
-            let source = json!({"id": "crease-test", "surfaces": surfaces}).to_string();
+        let mut double_knot = creased.clone();
+        double_knot["knots_u"] = json!([0, 0, 1, 1, 2, 2]);
+        double_knot["points"] = json!([
+            [0, 0, 0],
+            [0, 1, 0],
+            [1, 0, 0],
+            [1, 1, 0],
+            [1, 0, 0],
+            [1, 1, 0],
+            [2, 0, 1],
+            [2, 1, 1],
+        ]);
+        for (spline, detail) in [
+            (&creased, "the spline patch has a join that is not G1"),
+            (&double_knot, "discontinuous internal knot"),
+        ] {
+            for surfaces in [[spline, spline], [&plane, spline], [spline, &plane]] {
+                let source = json!({"id": "crease-test", "surfaces": surfaces}).to_string();
+                for name in ["as-given", "moved", "turned", "scaled"] {
+                    let out = run(&source, &Pose::named(name).unwrap());
+                    assert_eq!(out["status"], RUNNER_ERROR, "{name}: {out}");
+                    assert_eq!(out["status_name"], "runner.input", "{name}: {out}");
+                    assert_eq!(out["detail"], detail);
+                    assert!(out["catallax"].get("work").is_none(), "{name}: {out}");
+                    assert!(out["catallax"].get("refusal").is_none(), "{name}: {out}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_straight_overlaps_survive_trimming() {
+        let plane = |yaxis, u, v| {
+            json!({
+                "type": "plane", "origin": [0, 0, 0], "xaxis": [1, 0, 0],
+                "yaxis": yaxis, "u": u, "v": v,
+            })
+        };
+        let crossing = [
+            plane([0, 1, 0], [0.0, 1.0], [-100.0, 100.0]),
+            plane([0, 0, 1], [0.999, 2.0], [-101.0, 101.0]),
+        ];
+        let coincidence = [
+            plane([0, 1, 0], [-100.0, 100.0], [-1.0, 1.0]),
+            plane([0, 1, 0], [0.999, 1.0], [-101.0, 101.0]),
+        ];
+        for (surfaces, count) in [(crossing, 1), (coincidence, 4)] {
+            let input = json!({"id": "short-overlap", "surfaces": surfaces}).to_string();
             for name in ["as-given", "moved", "turned", "scaled"] {
-                let out = run(&source, &Pose::named(name).unwrap());
-                assert_eq!(out["status"], RUNNER_ERROR, "{name}: {out}");
-                assert_eq!(out["status_name"], "runner.input", "{name}: {out}");
-                assert_eq!(out["detail"], "the spline patch has a join that is not G1");
-                assert!(out["catallax"].get("work").is_none(), "{name}: {out}");
+                let out = run(&input, &Pose::named(name).unwrap());
+                assert_eq!(out["status"], ANSWERED, "{name}: {out}");
+                let curves = out["curves"].as_array().unwrap();
+                assert_eq!(curves.len(), count, "{name}: {out}");
+                for y in if count == 1 { &[0.0][..] } else { &[-1.0, 1.0] } {
+                    assert!(
+                        curves.iter().any(|curve| {
+                            let xyz = curve["xyz"].as_array().unwrap();
+                            let [first, last] = [&xyz[0], &xyz[xyz.len() - 1]];
+                            let at = |point: &Value, x: f64| {
+                                (point[0].as_f64().unwrap() - x).abs() < 1e-8
+                                    && (point[1].as_f64().unwrap() - y).abs() < 1e-8
+                                    && point[2].as_f64().unwrap().abs() < 1e-8
+                            };
+                            (at(first, 0.999) && at(last, 1.0))
+                                || (at(last, 0.999) && at(first, 1.0))
+                        }),
+                        "{name}: missing the short edge at y={y}: {out}"
+                    );
+                }
             }
         }
     }

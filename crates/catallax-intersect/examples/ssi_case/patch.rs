@@ -8,6 +8,8 @@ use crate::build::SurfaceKind;
 use catallax_numbers::Rational;
 use serde_json::Value;
 
+const LINEAR_TRIM_TOL: f64 = 1e-9;
+
 /// An orthonormal frame built the corpus's way: x normalised, then y made
 /// perpendicular to it.
 #[derive(Clone, Copy)]
@@ -212,20 +214,60 @@ impl Patch {
 }
 
 impl AnalyticPatch {
+    pub fn clip_line(
+        &self,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        mut range: [f64; 2],
+    ) -> Option<[f64; 2]> {
+        let (frame, first, second) = match self {
+            Self::Plane { f, u, v } => (f, (f.x, *u), Some((f.y, *v))),
+            Self::Cylinder { f, height, .. } | Self::Cone { f, height, .. } => {
+                (f, (f.z, *height), None)
+            }
+            _ => return Some(range),
+        };
+        let offset = sub(origin, frame.o);
+        for (axis, [lo, hi]) in std::iter::once(first).chain(second) {
+            let lo = lo - LINEAR_TRIM_TOL;
+            let hi = hi + LINEAR_TRIM_TOL;
+            if lo > hi {
+                return None;
+            }
+            let start = dot(offset, axis);
+            let slope = dot(direction, axis);
+            if slope == 0.0 {
+                if start < lo || start > hi {
+                    return None;
+                }
+                continue;
+            }
+            let a = (lo - start) / slope;
+            let b = (hi - start) / slope;
+            range[0] = range[0].max(a.min(b));
+            range[1] = range[1].min(a.max(b));
+            if range[0] > range[1] {
+                return None;
+            }
+        }
+        Some(range)
+    }
+
     /// Membership in the trimmed patch, with the corpus's tolerances.
     pub fn inside(&self, p: [f64; 3]) -> bool {
         match self {
             Self::Plane { f, u, v } => {
                 let l = f.local(p);
-                within(l[0], *u, 1e-9) && within(l[1], *v, 1e-9)
+                within(l[0], *u, LINEAR_TRIM_TOL) && within(l[1], *v, LINEAR_TRIM_TOL)
             }
             Self::Cylinder {
                 f, angle, height, ..
             } => {
                 let l = f.local(p);
-                angle_in(l[1].atan2(l[0]).to_degrees(), *angle, 1e-7) && within(l[2], *height, 1e-9)
+                angle_in(l[1].atan2(l[0]).to_degrees(), *angle, 1e-7)
+                    && within(l[2], *height, LINEAR_TRIM_TOL)
             }
-            Self::Cone { f, height, .. } => within(f.local(p)[2], *height, 1e-9),
+            Self::Cone { f, height, .. } => within(f.local(p)[2], *height, LINEAR_TRIM_TOL),
             Self::Sphere { f, r, lon, lat } => {
                 let l = f.local(p);
                 let n = norm(l).max(1e-300);
@@ -329,6 +371,10 @@ impl AnalyticPatch {
                 range: u,
             },
         ])
+    }
+
+    pub fn edge_is_linear(&self, e: &Edge) -> bool {
+        matches!(self, Self::Plane { .. }) || (matches!(self, Self::Cylinder { .. }) && e.axis == 0)
     }
 
     /// The point a fraction `w` along a boundary edge.

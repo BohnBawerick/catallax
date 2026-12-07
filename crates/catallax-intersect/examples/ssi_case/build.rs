@@ -274,7 +274,7 @@ impl Nurbs {
             && knots.iter().filter(|&k| k == knot).count() >= self.degree[axis]
     }
 
-    pub fn needs_seam_check(&self) -> bool {
+    fn needs_seam_check(&self) -> bool {
         self.closed.contains(&true)
             || (0..2).any(|axis| {
                 let knots = &self.knots[axis];
@@ -290,6 +290,9 @@ impl Nurbs {
 
     pub fn check_joins(&self, original: &Pose, dec: &mut Decider) -> Result<(), BuildError> {
         let carrier = self.carrier(original, dec)?;
+        if !self.needs_seam_check() {
+            return Ok(());
+        }
         let knots = carrier.knots();
         let spans: [Vec<usize>; 2] = std::array::from_fn(|axis| {
             (self.degree[axis]..self.count[axis])
@@ -329,7 +332,7 @@ impl Nurbs {
         Ok(())
     }
 
-    fn carrier(&self, pose: &Pose, dec: &mut Decider) -> Result<BSplineSurface, Refusal> {
+    fn carrier(&self, pose: &Pose, dec: &mut Decider) -> Result<BSplineSurface, BuildError> {
         let mut homogeneous = Vec::with_capacity(self.points.len());
         for (p, w) in self.points.iter().zip(&self.weights) {
             let posed = pose.point(p);
@@ -343,6 +346,10 @@ impl Nurbs {
             homogeneous,
             dec,
         )
+        .map_err(|error| match error.code {
+            "shapes.bspline-data" | "shapes.bspline-weight" => BuildError::Input(error.detail),
+            _ => BuildError::Refused(error),
+        })
     }
 
     pub fn admit(&self, pose: &Pose, pair: bool, dec: &mut Decider) -> Result<Surface, BuildError> {

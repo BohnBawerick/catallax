@@ -1,6 +1,6 @@
 //! Polylines from Catallax curves, trimmed to both patches.
 
-use crate::patch::{dot, norm, sub};
+use crate::patch::{AnalyticPatch, dot, norm, sub};
 use catallax_numbers::Refusal;
 
 /// One parametrised stretch of a curve, in the case's own frame.
@@ -23,6 +23,24 @@ pub fn finite_point(p: [f64; 3]) -> Result<[f64; 3], Refusal> {
 impl Segment<'_> {
     fn evaluate(&self, t: f64) -> Result<[f64; 3], Refusal> {
         finite_point((self.at)(t)?)
+    }
+
+    pub fn clip_line<'p>(
+        &mut self,
+        patches: impl IntoIterator<Item = &'p AnalyticPatch>,
+    ) -> Result<bool, Refusal> {
+        let [lo, hi] = self.range;
+        let origin = self.evaluate(lo)?;
+        let direction = sub(self.evaluate(hi)?, origin);
+        let mut range = [0.0, 1.0];
+        for patch in patches {
+            let Some(clipped) = patch.clip_line(origin, direction, range) else {
+                return Ok(false);
+            };
+            range = clipped;
+        }
+        self.range = range.map(|t| (1.0 - t) * lo + t * hi);
+        Ok(true)
     }
 }
 
@@ -133,7 +151,7 @@ pub fn trimmed(
 ) -> Result<Vec<Line>, Refusal> {
     let all = samples(path, density)?;
     let mut runs: Vec<Vec<[f64; 3]>> = Vec::new();
-    let mut current: Option<Vec<[f64; 3]>> = None;
+    let mut current = Vec::new();
     let mut previous: Option<(Sample, bool)> = None;
     for s in &all {
         let here = inside(s.p);
@@ -141,26 +159,18 @@ pub fn trimmed(
             && p.segment == s.segment
             && was != here
         {
-            let b = crossing(&path.segments[s.segment], inside, p, *s)?;
-            if was {
-                if let Some(mut run) = current.take() {
-                    run.push(b);
-                    runs.push(run);
-                }
-            } else {
-                current = Some(vec![b]);
-            }
+            current.push(crossing(&path.segments[s.segment], inside, p, *s)?);
         }
         if here {
-            current.get_or_insert_with(Vec::new).push(s.p);
-        } else if let Some(run) = current.take() {
-            runs.push(run);
+            current.push(s.p);
+        } else if !current.is_empty() {
+            runs.push(std::mem::take(&mut current));
         }
         previous = Some((*s, here));
     }
     let whole = !all.is_empty() && all.iter().all(|s| inside(s.p));
-    if let Some(run) = current.take() {
-        runs.push(run);
+    if !current.is_empty() {
+        runs.push(current);
     }
     let first_in = all.first().is_some_and(|s| inside(s.p));
     let last_in = all.last().is_some_and(|s| inside(s.p));

@@ -209,16 +209,17 @@ impl Dense {
 
     /// Tensor Bernstein coefficients on the unit square.
     pub(super) fn bernstein(&self, dec: &mut Decider) -> Result<Grid, Refusal> {
-        self.bernstein_with(ordinary_bernstein_factor, dec)
+        self.bernstein_with(ordinary_bernstein_factor, false, dec)
     }
 
     pub(super) fn offset_bernstein(&self, dec: &mut Decider) -> Result<Grid, Refusal> {
-        self.bernstein_with(offset_bernstein_factor, dec)
+        self.bernstein_with(offset_bernstein_factor, true, dec)
     }
 
     fn bernstein_with(
         &self,
         factor: impl Fn(usize, usize, usize, &mut Decider) -> Result<Rational, Refusal>,
+        certified: bool,
         dec: &mut Decider,
     ) -> Result<Grid, Refusal> {
         let [m, n] = self.deg;
@@ -242,8 +243,13 @@ impl Dense {
                             continue;
                         }
                         let factor = factor(i, d, k, dec)?;
-                        let term = mul(a, &factor, dec)?;
-                        total = add(&total, &term, dec)?;
+                        if certified {
+                            let term = dec.exact_mul(a, &factor)?;
+                            total = dec.exact_add(&total, &term)?;
+                        } else {
+                            let term = mul(a, &factor, dec)?;
+                            total = add(&total, &term, dec)?;
+                        }
                     }
                     values[index(i)] = total;
                 }
@@ -320,6 +326,24 @@ pub(super) struct Grid<T = Rational> {
 }
 
 impl Grid<Rational> {
+    fn split_offset(&self, axis: usize, dec: &mut Decider) -> Result<[Self; 2], Refusal> {
+        let half = Rational::from_ratio(1, 2).unwrap();
+        self.split_with(
+            axis,
+            &half,
+            |a, b, t, dec| {
+                let delta = dec.exact_sub(b, a)?;
+                let step = dec.exact_mul(&delta, t)?;
+                dec.exact_add(a, &step)
+            },
+            |a, b, dec| {
+                dec.charge_work(1)?;
+                Ok(a == b)
+            },
+            dec,
+        )
+    }
+
     fn all_positive(&self) -> bool {
         self.v.iter().all(|value| value.sign() == Sign::Positive)
     }
@@ -329,6 +353,17 @@ impl<T: Value> Grid<T> {
     /// de Casteljau at local parameter `t` along `axis`: the nets on `[0,t]`
     /// and `[t,1]`.
     fn split(&self, axis: usize, t: &Rational, dec: &mut Decider) -> Result<[Self; 2], Refusal> {
+        self.split_with(axis, t, T::lerp, T::same, dec)
+    }
+
+    fn split_with(
+        &self,
+        axis: usize,
+        t: &Rational,
+        blend: impl Fn(&T, &T, &Rational, &mut Decider) -> Result<T, Refusal>,
+        same: impl Fn(&T, &T, &mut Decider) -> Result<bool, Refusal>,
+        dec: &mut Decider,
+    ) -> Result<[Self; 2], Refusal> {
         let [m, n] = self.deg;
         let d = self.deg[axis];
         let mut low = self.clone();
@@ -347,7 +382,7 @@ impl<T: Value> Grid<T> {
             // does not change along `axis`, splits to itself.
             let mut constant = true;
             for k in 1..=d {
-                if !T::same(&work[0], &work[k], dec)? {
+                if !same(&work[0], &work[k], dec)? {
                     constant = false;
                     break;
                 }
@@ -359,7 +394,7 @@ impl<T: Value> Grid<T> {
             high.v[index(d)] = work[d].clone();
             for level in 1..=d {
                 for k in 0..=d - level {
-                    work[k] = T::lerp(&work[k], &work[k + 1], t, dec)?;
+                    work[k] = blend(&work[k], &work[k + 1], t, dec)?;
                 }
                 low.v[index(level)] = work[0].clone();
                 high.v[index(d - level)] = work[d - level].clone();

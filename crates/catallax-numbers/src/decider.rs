@@ -1450,6 +1450,60 @@ impl Decider {
         self.reserve(a, b, multiply, true)
     }
 
+    /// Adds exact rationals within the current work allowance.
+    pub fn exact_add(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        if a.is_zero() || b.is_zero() {
+            self.check_deadline_if_set()?;
+            return Ok(if a.is_zero() { b.clone() } else { a.clone() });
+        }
+        self.reserve_exact_arithmetic(a, b, false)?;
+        Ok(a + b)
+    }
+
+    /// Subtracts exact rationals within the current work allowance.
+    pub fn exact_sub(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        if a == b {
+            self.check_deadline_if_set()?;
+            return Ok(Rational::zero());
+        }
+        if a.is_zero() || b.is_zero() {
+            self.check_deadline_if_set()?;
+            return Ok(if a.is_zero() { -b } else { a.clone() });
+        }
+        self.reserve_exact_arithmetic(a, b, false)?;
+        Ok(a - b)
+    }
+
+    /// Multiplies exact rationals within the current work allowance.
+    pub fn exact_mul(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        if a.is_zero() || b.is_zero() {
+            self.check_deadline_if_set()?;
+            return Ok(Rational::zero());
+        }
+        let one = Rational::one();
+        if a == &one || b == &one {
+            self.check_deadline_if_set()?;
+            return Ok(if a == &one { b.clone() } else { a.clone() });
+        }
+        self.reserve_exact_arithmetic(a, b, true)?;
+        Ok(a * b)
+    }
+
+    /// Divides by a nonzero rational within the current work allowance.
+    pub fn exact_div(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        let one = Rational::one();
+        if b == &one || (a.is_zero() && !b.is_zero()) {
+            self.check_deadline_if_set()?;
+            return Ok(a.clone());
+        }
+        if a == b && !b.is_zero() {
+            self.check_deadline_if_set()?;
+            return Ok(one);
+        }
+        self.reserve_exact_arithmetic(a, b, true)?;
+        Ok(a / b)
+    }
+
     /// The same charge as [`Self::reserve_exact_arithmetic`], for exact
     /// arithmetic that does not count itself when it runs, so nothing is
     /// taken off [`crate::OperationWork::uncharged`]:

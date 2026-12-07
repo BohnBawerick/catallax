@@ -144,14 +144,7 @@ fn jet(
     dec: &mut Decider,
 ) -> Result<BSplineJet, Refusal> {
     dec.charge_work(1)?;
-    let count = source.control_count();
-    let span = std::array::from_fn(|a| {
-        if &uv[a] == source.domain()[a][1] {
-            count[a] - 1
-        } else {
-            source.knots()[a].partition_point(|k| k <= &uv[a]) - 1
-        }
-    });
+    let span = span_at(source, uv.each_ref());
     source.jet_on_span(
         span,
         &uv.clone().map(|q| [q.clone(), q]),
@@ -159,6 +152,17 @@ fn jet(
         dec,
         workspace,
     )
+}
+
+fn span_at(source: &BSplineSurface, uv: [&Rational; 2]) -> [usize; 2] {
+    let count = source.control_count();
+    std::array::from_fn(|a| {
+        if uv[a] == source.domain()[a][1] {
+            count[a] - 1
+        } else {
+            source.knots()[a].partition_point(|k| k <= uv[a]) - 1
+        }
+    })
 }
 
 fn offset_point(
@@ -458,6 +462,24 @@ fn offset_intervals(
     divisions: usize,
     dec: &mut Decider,
 ) -> Result<Vec<OffsetInterval>, Refusal> {
+    offset_intervals_with(source, axis, divisions, dec, |lo, hi, i, n, _| {
+        Ok(parameter(lo, hi, i, n))
+    })
+}
+
+fn offset_intervals_with(
+    source: &RationalSplineSurface,
+    axis: usize,
+    divisions: usize,
+    dec: &mut Decider,
+    mut interpolate: impl FnMut(
+        &Rational,
+        &Rational,
+        usize,
+        usize,
+        &mut Decider,
+    ) -> Result<Rational, Refusal>,
+) -> Result<Vec<OffsetInterval>, Refusal> {
     let knots = source.knots()[axis];
     let first = source.degrees()[axis];
     let last = source.control_count()[axis];
@@ -472,8 +494,8 @@ fn offset_intervals(
             intervals.push(OffsetInterval {
                 source_span: span,
                 bounds: [
-                    parameter(&knots[span], &knots[span + 1], part, divisions),
-                    parameter(&knots[span], &knots[span + 1], part + 1, divisions),
+                    interpolate(&knots[span], &knots[span + 1], part, divisions, dec)?,
+                    interpolate(&knots[span], &knots[span + 1], part + 1, divisions, dec)?,
                 ],
             });
         }

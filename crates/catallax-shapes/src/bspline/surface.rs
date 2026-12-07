@@ -1,7 +1,7 @@
 //! Exact homogeneous equations on finite tensor-product knot spans.
 
 use super::*;
-use catallax_numbers::RealPoly;
+use catallax_numbers::{MPoly, RealPoly};
 
 fn symbolic_de_boor(
     mut values: Vec<[RealPoly; 4]>,
@@ -122,6 +122,183 @@ impl BSplineSurface {
         Ok(value)
     }
 
+    /// Extracts exact rational span equations while charging the arithmetic.
+    pub fn rational_span_polynomials(
+        &self,
+        span: [usize; 2],
+        dec: &mut Decider,
+    ) -> Result<[MPoly; 4], Refusal> {
+        self.span_domain(span)?;
+        self.evaluate_rational_span(
+            span,
+            dec,
+            |point| point.each_ref().map(|c| MPoly::constant(2, c.clone())),
+            |line, axis, dec| self.rational_symbolic_line(line, span[axis], axis, dec),
+        )
+    }
+
+    fn rational_symbolic_line(
+        &self,
+        values: &mut [[MPoly; 4]],
+        span: usize,
+        axis: usize,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let degree = values.len() - 1;
+        let knots = &self.data.knots[axis];
+        let variable = MPoly::var(2, axis);
+        let one = MPoly::constant(2, Rational::one());
+        for r in 1..=degree {
+            for j in (r..=degree).rev() {
+                let index = span - degree + j;
+                let width = dec.exact_sub(&knots[index + degree + 1 - r], &knots[index])?;
+                let inverse = dec.exact_div(&Rational::one(), &width)?;
+                let alpha = variable
+                    .sub_budgeted(&MPoly::constant(2, knots[index].clone()), dec)?
+                    .scale_budgeted(&inverse, dec)?;
+                let beta = one.sub_budgeted(&alpha, dec)?;
+                let (before, current) = values.split_at_mut(j);
+                for (value, previous) in current[0].iter_mut().zip(&before[j - 1]) {
+                    let left = beta.mul_budgeted(previous, dec)?;
+                    let right = alpha.mul_budgeted(value, dec)?;
+                    *value = left.add_budgeted(&right, dec)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn rational_span_net(
+        &self,
+        span: [usize; 2],
+        dec: &mut Decider,
+    ) -> Result<Vec<[Rational; 4]>, Refusal> {
+        let source = self.data.jets[0].as_ref().expect("surface value net");
+        let mut net = Vec::new();
+        for u in span[0] - self.data.degrees[0]..=span[0] {
+            for v in span[1] - self.data.degrees[1]..=span[1] {
+                dec.charge_work(1)?;
+                let mut point = [(); 4].map(|_| Rational::zero());
+                for (out, value) in point
+                    .iter_mut()
+                    .zip(&source.controls[u * self.data.count[1] + v])
+                {
+                    *out = value.as_rational().ok_or_else(|| {
+                        Refusal::new(
+                            "shapes.rational-atlas-polynomial-coefficients",
+                            "polynomial-bound admission needs exact rational homogeneous span coefficients",
+                        )
+                    })?;
+                }
+                net.push(point);
+            }
+        }
+        Ok(net)
+    }
+
+    fn rational_blossom(
+        values: &mut [[Rational; 4]],
+        knots: &[Rational],
+        span: usize,
+        bounds: [&Rational; 2],
+        high_arguments: usize,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let degree = values.len() - 1;
+        let one = Rational::one();
+        for r in 1..=degree {
+            let parameter = bounds[usize::from(r > degree - high_arguments)];
+            for j in (r..=degree).rev() {
+                let index = span - degree + j;
+                let width = dec.exact_sub(&knots[index + degree + 1 - r], &knots[index])?;
+                let offset = dec.exact_sub(parameter, &knots[index])?;
+                let alpha = dec.exact_div(&offset, &width)?;
+                if alpha == one {
+                    continue;
+                }
+                let (before, current) = values.split_at_mut(j);
+                if alpha.is_zero() {
+                    current[0] = before[j - 1].clone();
+                    continue;
+                }
+                let beta = dec.exact_sub(&one, &alpha)?;
+                for (value, previous) in current[0].iter_mut().zip(&before[j - 1]) {
+                    if value == previous {
+                        continue;
+                    }
+                    let left = dec.exact_mul(&beta, previous)?;
+                    let right = dec.exact_mul(&alpha, value)?;
+                    *value = dec.exact_add(&left, &right)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rational_bezier_controls_on(
+        &self,
+        span: [usize; 2],
+        bounds: [[&Rational; 2]; 2],
+        dec: &mut Decider,
+    ) -> Result<Vec<[Rational; 4]>, Refusal> {
+        self.check_bezier_rectangle(span, bounds)?;
+        let net = self.rational_span_net(span, dec)?;
+        self.restrict_bezier_net(span, bounds, net, |row, knots, span, bounds, i| {
+            Self::rational_blossom(row, knots, span, bounds, i, dec)
+        })
+    }
+
+    /// Evaluates a rational point in the selected closed knot span.
+    pub fn rational_point_on_span(
+        &self,
+        span: [usize; 2],
+        uv: [&Rational; 2],
+        dec: &mut Decider,
+    ) -> Result<[Rational; 3], Refusal> {
+        for (axis, bounds) in self.span_domain(span)?.into_iter().enumerate() {
+            if uv[axis] < bounds[0] || uv[axis] > bounds[1] {
+                return Err(invalid("parameter leaves its owned knot rectangle"));
+            }
+        }
+        let [x, y, z, w] =
+            self.evaluate_rational_span(span, dec, Clone::clone, |line, axis, dec| {
+                Self::rational_blossom(
+                    line,
+                    &self.data.knots[axis],
+                    span[axis],
+                    [uv[axis]; 2],
+                    0,
+                    dec,
+                )
+            })?;
+        Ok([
+            dec.exact_div(&x, &w)?,
+            dec.exact_div(&y, &w)?,
+            dec.exact_div(&z, &w)?,
+        ])
+    }
+
+    fn evaluate_rational_span<T>(
+        &self,
+        span: [usize; 2],
+        dec: &mut Decider,
+        map: impl Fn(&[Rational; 4]) -> [T; 4],
+        mut reduce: impl FnMut(&mut [[T; 4]], usize, &mut Decider) -> Result<(), Refusal>,
+    ) -> Result<[T; 4], Refusal> {
+        let net = self.rational_span_net(span, dec)?;
+        let [nu, nv] = self.data.degrees.map(|degree| degree + 1);
+        let mut columns = Vec::with_capacity(nv);
+        let mut line = Vec::with_capacity(nu);
+        for v in 0..nv {
+            line.clear();
+            line.extend((0..nu).map(|u| map(&net[u * nv + v])));
+            reduce(&mut line, 0, dec)?;
+            columns.push(line.pop().unwrap());
+        }
+        reduce(&mut columns, 1, dec)?;
+        Ok(columns.pop().unwrap())
+    }
+
     /// Exact positive homogeneous Bézier net on one complete knot rectangle.
     /// Both parameter axes are normalised to [0,1], with u-major controls.
     /// Blossom extraction uses convex rational blends, not fitted samples or
@@ -144,6 +321,15 @@ impl BSplineSurface {
         bounds: [[&Rational; 2]; 2],
         dec: &Decider,
     ) -> Result<Vec<[Real; 4]>, Refusal> {
+        self.check_bezier_rectangle(span, bounds)?;
+        self.bezier_controls_on(span, bounds, dec)
+    }
+
+    fn check_bezier_rectangle(
+        &self,
+        span: [usize; 2],
+        bounds: [[&Rational; 2]; 2],
+    ) -> Result<(), Refusal> {
         let original = self.span_domain(span)?;
         for (part, whole) in bounds.iter().zip(original) {
             if part[0] < whole[0] || part[1] > whole[1] || part[0] >= part[1] {
@@ -153,7 +339,7 @@ impl BSplineSurface {
                 ));
             }
         }
-        self.bezier_controls_on(span, bounds, dec)
+        Ok(())
     }
 
     /// Validates an exact positive homogeneous tensor net without multiplying
@@ -265,6 +451,25 @@ impl BSplineSurface {
                 net.push(source.controls[u * self.data.count[1] + v].clone());
             }
         }
+        self.restrict_bezier_net(span, bounds, net, |row, knots, span, bounds, i| {
+            blossom(row, knots, span, bounds, i, dec)
+        })
+    }
+
+    fn restrict_bezier_net<T: Clone>(
+        &self,
+        span: [usize; 2],
+        bounds: [[&Rational; 2]; 2],
+        mut net: Vec<[T; 4]>,
+        mut blend: impl FnMut(
+            &mut [[T; 4]],
+            &[Rational],
+            usize,
+            [&Rational; 2],
+            usize,
+        ) -> Result<(), Refusal>,
+    ) -> Result<Vec<[T; 4]>, Refusal> {
+        let count = self.data.degrees.map(|degree| degree + 1);
         let maximum = count[0].max(count[1]);
         let mut row = Vec::new();
         let mut work = Vec::new();
@@ -293,7 +498,7 @@ impl BSplineSurface {
                 row.extend((0..count[axis]).map(|i| net[at(i)].clone()));
                 for i in 0..count[axis] {
                     work.clone_from(&row);
-                    blossom(&mut work, knots, span[axis], bounds[axis], i, dec)?;
+                    blend(&mut work, knots, span[axis], bounds[axis], i)?;
                     net[at(i)] = work.last().expect("positive degree").clone();
                 }
             }

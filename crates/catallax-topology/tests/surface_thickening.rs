@@ -207,6 +207,65 @@ fn offset_hull_sees_a_tangential_excursion_between_all_check_nodes() {
 }
 
 #[test]
+fn offset_hull_uses_positive_weights_before_degree_reduction() {
+    let mut dec = Decider::default();
+    for axis in 0..2 {
+        let mut degrees = [1, 1];
+        degrees[axis] = 3;
+        let count = degrees.map(|d| d + 1);
+        let knots = count.map(|n| [vec![q("0"); n], vec![q("1"); n]].concat());
+        let weights = ["1", "1/6", "1/6", "1"].map(q);
+        let numerators = ["0", "1/3", "-1/6", "1"].map(q);
+        let mut controls = Vec::new();
+        for u in 0..count[0] {
+            for v in 0..count[1] {
+                let ij = [u, v];
+                let w = &weights[ij[axis]];
+                let mut point = [q("0"), q("0"), q("0"), w.clone()];
+                point[axis] = numerators[ij[axis]].clone();
+                point[1 - axis] = &Rational::from_i64(ij[1 - axis] as i64) * w;
+                controls.push(point.map(Real::from));
+            }
+        }
+        let source =
+            BSplineSurface::from_homogeneous(degrees, knots, count, controls, &mut dec).unwrap();
+        // The source is (u, v, 0). Its quadratic weight has Bernstein controls
+        // [1, -1/4, 1], whereas the authored cubic controls are all positive.
+        for shift in [q("0"), q("1/8")] {
+            let points = [q("0"), q("1")]
+                .into_iter()
+                .flat_map(|u| {
+                    let x = &u + &shift;
+                    [q("0"), q("1")]
+                        .into_iter()
+                        .map(move |v| [x.clone(), v, q("1")])
+                })
+                .collect();
+            let fit = RationalSplineSurface::new(
+                [1, 1],
+                [(); 2].map(|_| ["0", "0", "1", "1"].map(q).to_vec()),
+                [2, 2],
+                points,
+                vec![q("1"); 4],
+                &dec,
+            )
+            .unwrap()
+            .to_surface(&mut dec)
+            .unwrap();
+            let bound = source
+                .normal_offset_span_error(degrees, &fit, [1, 1], &q("1"), &q("1"), &mut dec)
+                .unwrap()
+                .unwrap();
+            if shift.is_zero() {
+                assert!(bound.is_zero());
+            } else {
+                assert!(bound >= shift);
+            }
+        }
+    }
+}
+
+#[test]
 fn offset_hull_certifies_a_high_degree_rational_plane() {
     let mut dec = Decider::default();
     let plane = |axis: usize, degree: usize, z: Rational, dec: &mut Decider| {

@@ -35,6 +35,43 @@ fn bilinear_grid_preserves_baseline_work() {
 }
 
 #[test]
+fn prescribed_bicubic_work_grows_with_sample_size() {
+    let small = Rational::one();
+    let large = small.mul_pow2(512);
+    let fit = |scale: &Rational, allowance| {
+        with_operation_budget(allowance, || {
+            let knots = [vec![Rational::zero(); 4], vec![Rational::one(); 4]].concat();
+            RationalSplineSurface::bicubic_grid_on_knots(
+                [knots.clone(), knots],
+                |u, v, _| Ok([u * scale, v.clone(), Rational::zero()]),
+                &mut Decider::default(),
+            )
+        })
+    };
+    let (small_fit, small_work) = fit(&small, 100_000);
+    let (large_fit, large_work) = fit(&large, 100_000);
+    let middle = Rational::from_ratio(1, 2).unwrap();
+    for (surface, x) in [
+        (small_fit, middle.clone()),
+        (large_fit, small.mul_pow2(511)),
+    ] {
+        assert_eq!(
+            surface
+                .unwrap()
+                .point_at(&middle, &middle, &Decider::default())
+                .unwrap(),
+            [x, middle.clone(), Rational::zero()]
+        );
+    }
+    assert!(!small_work.exhausted);
+    assert!(!large_work.exhausted);
+    assert!(large_work.used > small_work.used);
+    let (refused, work) = fit(&large, small_work.used);
+    assert_eq!(refused.unwrap_err().code, "numbers.operation-budget");
+    assert!(work.exhausted);
+}
+
+#[test]
 fn dense_grid_construction_refuses_when_its_rational_work_exhausts_the_allowance() {
     let nodes: Vec<_> = (0..4)
         .map(|i| Rational::from_ratio(i, 3).unwrap())

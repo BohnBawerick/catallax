@@ -2,7 +2,7 @@
 // Checked and unbounded entry points share each exact algorithm. Checkpoints
 // do not charge work; callers keep their existing deterministic reservations.
 
-use crate::{Ball, Integer, Interval, Rational, Real, Sign};
+use crate::{Ball, Decider, Integer, Interval, Rational, Real, Refusal, Sign};
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, btree_map::Entry},
@@ -110,19 +110,49 @@ impl UPoly {
         divisor: &Self,
         check: &impl Fn() -> Result<(), &'static str>,
     ) -> Result<Option<(Self, Self)>, &'static str> {
+        self.divide_with(divisor, |a, b, subtract| {
+            check()?;
+            Ok(if let Some(current) = subtract {
+                current - &(a * b)
+            } else {
+                a / b
+            })
+        })
+    }
+
+    /// Exact polynomial division within the current work allowance.
+    pub fn div_rem_budgeted(
+        &self,
+        divisor: &Self,
+        dec: &mut Decider,
+    ) -> Result<Option<(Self, Self)>, Refusal> {
+        self.divide_with(divisor, |a, b, subtract| {
+            if let Some(current) = subtract {
+                let product = dec.exact_mul(a, b)?;
+                dec.exact_sub(current, &product)
+            } else {
+                dec.exact_div(a, b)
+            }
+        })
+    }
+
+    fn divide_with<E>(
+        &self,
+        divisor: &Self,
+        mut operation: impl FnMut(&Rational, &Rational, Option<&Rational>) -> Result<Rational, E>,
+    ) -> Result<Option<(Self, Self)>, E> {
         let Some(d) = divisor.degree() else {
             return Ok(None);
         };
         let mut r = self.clone();
         let mut q = vec![Rational::zero(); self.coefficients.len().saturating_sub(d)];
         while let Some(n) = r.degree().filter(|n| *n >= d) {
-            check()?;
-            let c = r.leading().unwrap() / divisor.leading().unwrap();
+            let c = operation(r.leading().unwrap(), divisor.leading().unwrap(), None)?;
             let k = n - d;
             q[k] = c.clone();
             for i in 0..=d {
-                check()?;
-                r.coefficients[i + k] = &r.coefficients[i + k] - &(&c * &divisor.coefficients[i]);
+                let current = &r.coefficients[i + k];
+                r.coefficients[i + k] = operation(&c, &divisor.coefficients[i], Some(current))?;
             }
             r = Self::new(r.coefficients);
         }
@@ -519,6 +549,87 @@ impl MPoly {
                 .collect(),
         )
     }
+    /// Scalar multiplication within the current work allowance.
+    pub fn scale_budgeted(&self, c: &Rational, dec: &mut Decider) -> Result<Self, Refusal> {
+        let mut p = Self::zero(self.nvars);
+        for (m, a) in &self.terms {
+            p.accumulate(m.clone(), dec.exact_mul(a, c)?);
+        }
+        Ok(p)
+    }
+
+    /// Partial derivative within the current work allowance.
+    pub fn partial_budgeted(&self, axis: usize, dec: &mut Decider) -> Result<Self, Refusal> {
+        assert!(axis < self.nvars);
+        let mut p = Self::zero(self.nvars);
+        for (m, a) in &self.terms {
+            let power = m.exponents[axis];
+            if power != 0 {
+                let mut e = m.exponents.clone();
+                e[axis] -= 1;
+                p.accumulate(
+                    Monomial::new(e),
+                    dec.exact_mul(a, &Rational::from_i64(power.into()))?,
+                );
+            }
+        }
+        Ok(p)
+    }
+
+    /// Substitutes a rational coordinate within the current work allowance.
+    pub fn at_coordinate(
+        &self,
+        axis: usize,
+        value: &Rational,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        assert!(axis < self.nvars);
+        let mut p = Self::zero(self.nvars);
+        let mut powers = vec![Rational::one()];
+        for (m, a) in &self.terms {
+            let mut e = m.exponents.clone();
+            let exponent = std::mem::take(&mut e[axis]) as usize;
+            while powers.len() <= exponent {
+                powers.push(dec.exact_mul(powers.last().unwrap(), value)?);
+            }
+            let c = if exponent == 0 {
+                a.clone()
+            } else {
+                dec.exact_mul(a, &powers[exponent])?
+            };
+            p.accumulate_with(Monomial::new(e), c, |a, b| dec.exact_add(a, b))?;
+        }
+        Ok(p)
+    }
+
+    /// Polynomial sum within the current work allowance.
+    pub fn add_budgeted(&self, rhs: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
+        assert_eq!(self.nvars, rhs.nvars);
+        let mut p = self.clone();
+        for (m, c) in &rhs.terms {
+            p.accumulate_with(m.clone(), c.clone(), |a, b| dec.exact_add(a, b))?;
+        }
+        Ok(p)
+    }
+
+    /// Polynomial difference within the current work allowance.
+    pub fn sub_budgeted(&self, rhs: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
+        assert_eq!(self.nvars, rhs.nvars);
+        let mut p = self.clone();
+        for (m, c) in &rhs.terms {
+            p.accumulate_with(m.clone(), -c, |a, b| dec.exact_add(a, b))?;
+        }
+        Ok(p)
+    }
+
+    /// Polynomial product within the current work allowance.
+    pub fn mul_budgeted(&self, rhs: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
+        self.product_with(rhs, |p, m, a, b| {
+            let c = dec.exact_mul(a, b)?;
+            p.accumulate_with(m, c, |a, b| dec.exact_add(a, b))
+        })
+    }
+
     /// Exact rational evaluation.
     pub fn eval(&self, x: &[Rational]) -> Rational {
         assert_eq!(x.len(), self.nvars);
@@ -778,15 +889,25 @@ impl MPoly {
         self.terms.len()
     }
     fn accumulate(&mut self, m: Monomial, c: Rational) {
+        self.accumulate_with(m, c, |a, b| Ok::<_, std::convert::Infallible>(a + b))
+            .unwrap();
+    }
+
+    fn accumulate_with<E>(
+        &mut self,
+        m: Monomial,
+        c: Rational,
+        add: impl FnOnce(&Rational, &Rational) -> Result<Rational, E>,
+    ) -> Result<(), E> {
         if c.is_zero() {
-            return;
+            return Ok(());
         }
         match self.terms.entry(m) {
             Entry::Vacant(entry) => {
                 entry.insert(c);
             }
             Entry::Occupied(mut entry) => {
-                let value = entry.get() + &c;
+                let value = add(entry.get(), &c)?;
                 if value.is_zero() {
                     entry.remove();
                 } else {
@@ -794,6 +915,7 @@ impl MPoly {
                 }
             }
         }
+        Ok(())
     }
     fn add(&self, rhs: &Self) -> Self {
         assert_eq!(self.nvars, rhs.nvars);
@@ -815,18 +937,29 @@ impl MPoly {
         rhs: &Self,
         check: &impl Fn() -> Result<(), &'static str>,
     ) -> Result<Self, &'static str> {
+        self.product_with(rhs, |p, m, a, b| {
+            check()?;
+            p.accumulate(m, a * b);
+            Ok(())
+        })
+    }
+
+    fn product_with<E>(
+        &self,
+        rhs: &Self,
+        mut term: impl FnMut(&mut Self, Monomial, &Rational, &Rational) -> Result<(), E>,
+    ) -> Result<Self, E> {
         assert_eq!(self.nvars, rhs.nvars);
         let mut p = Self::zero(self.nvars);
         for (m, c) in &self.terms {
             for (n, d) in &rhs.terms {
-                check()?;
                 let e = m
                     .exponents
                     .iter()
                     .zip(&n.exponents)
                     .map(|(a, b)| a.checked_add(*b).expect("monomial exponent overflow"))
                     .collect();
-                p.accumulate(Monomial::new(e), c * d);
+                term(&mut p, Monomial::new(e), c, d)?;
             }
         }
         Ok(p)

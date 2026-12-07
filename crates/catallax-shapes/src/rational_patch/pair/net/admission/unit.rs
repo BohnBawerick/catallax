@@ -16,7 +16,7 @@ pub(super) fn polynomials(
     )
 }
 
-pub(super) fn from_controls(
+fn from_controls(
     degrees: [usize; 2],
     controls: Vec<[Real; 4]>,
     dec: &mut Decider,
@@ -33,10 +33,35 @@ pub(super) fn from_controls(
             })?);
         }
     }
+    convert(degrees, coefficients, false, dec)
+}
+
+pub(super) fn from_rational_coefficients(
+    degrees: [usize; 2],
+    coefficients: [Vec<Rational>; 4],
+    dec: &mut Decider,
+) -> Result<[Dense; 4], Refusal> {
+    convert(degrees, coefficients, true, dec)
+}
+
+fn convert(
+    degrees: [usize; 2],
+    coefficients: [Vec<Rational>; 4],
+    certified: bool,
+    dec: &mut Decider,
+) -> Result<[Dense; 4], Refusal> {
     let mut local = coefficients.map(|c| Dense { deg: degrees, c });
     let mut work = Vec::with_capacity(degrees[0].max(degrees[1]) + 1);
     for (axis, &degree) in degrees.iter().enumerate() {
         let lines = degrees[1 - axis] + 1;
+        let mut factors = vec![Rational::one()];
+        if certified {
+            for k in 0..degree {
+                let numerator =
+                    dec.exact_mul(&factors[k], &Rational::from_i64((degree - k) as i64))?;
+                factors.push(dec.exact_div(&numerator, &Rational::from_i64((k + 1) as i64))?);
+            }
+        }
         for polynomial in &mut local {
             for line in 0..lines {
                 dec.check_deadline()?;
@@ -52,14 +77,24 @@ pub(super) fn from_controls(
                 let mut factor = Rational::one();
                 // Power coefficient k is C(degree,k) times forward difference k.
                 for k in 0..=degree {
-                    polynomial.c[index(k)] = mul(&work[0], &factor, dec)?;
+                    polynomial.c[index(k)] = if certified {
+                        dec.exact_mul(&work[0], &factors[k])?
+                    } else {
+                        mul(&work[0], &factor, dec)?
+                    };
                     let active = degree - k + 1;
                     if active == 1 {
                         break;
                     }
                     let mut constant = true;
                     for value in &work[1..active] {
-                        if !<Rational as Value>::same(&work[0], value, dec)? {
+                        let equal = if certified {
+                            dec.charge_work(1)?;
+                            &work[0] == value
+                        } else {
+                            <Rational as Value>::same(&work[0], value, dec)?
+                        };
+                        if !equal {
                             constant = false;
                             break;
                         }
@@ -71,10 +106,17 @@ pub(super) fn from_controls(
                         break;
                     }
                     for i in 0..active - 1 {
-                        work[i] = sub(&work[i + 1], &work[i], dec)?;
+                        work[i] = if certified {
+                            dec.exact_sub(&work[i + 1], &work[i])?
+                        } else {
+                            sub(&work[i + 1], &work[i], dec)?
+                        };
                     }
-                    let numerator = mul(&factor, &Rational::from_i64((degree - k) as i64), dec)?;
-                    factor = quotient(&numerator, &Rational::from_i64((k + 1) as i64), dec)?;
+                    if !certified {
+                        let numerator =
+                            mul(&factor, &Rational::from_i64((degree - k) as i64), dec)?;
+                        factor = quotient(&numerator, &Rational::from_i64((k + 1) as i64), dec)?;
+                    }
                 }
             }
         }

@@ -30,18 +30,30 @@ fn planar_normal(
     let mut normal: Option<RationalPoint> = None;
     for point in &controls[1..] {
         dec.charge_work(1)?;
-        let delta: RationalPoint = std::array::from_fn(|c| &point[c] - &controls[0][c]);
+        let [x, y, z] = &controls[0];
+        let delta = [
+            dec.exact_sub(&point[0], x)?,
+            dec.exact_sub(&point[1], y)?,
+            dec.exact_sub(&point[2], z)?,
+        ];
         if let Some(normal) = &normal {
-            let dot = (0..3).fold(Rational::zero(), |sum, c| &sum + &(&normal[c] * &delta[c]));
+            let mut dot = Rational::zero();
+            for (a, b) in normal.iter().zip(&delta) {
+                let term = dec.exact_mul(a, b)?;
+                dot = dec.exact_add(&dot, &term)?;
+            }
             if !dot.is_zero() {
                 return Ok(None);
             }
         } else if let Some(direction) = &direction {
-            let cross: RationalPoint = std::array::from_fn(|c| {
+            let mut cross = [(); 3].map(|_| Rational::zero());
+            for (c, value) in cross.iter_mut().enumerate() {
                 let j = (c + 1) % 3;
                 let k = (c + 2) % 3;
-                &(&direction[j] * &delta[k]) - &(&direction[k] * &delta[j])
-            });
+                let left = dec.exact_mul(&direction[j], &delta[k])?;
+                let right = dec.exact_mul(&direction[k], &delta[j])?;
+                *value = dec.exact_sub(&left, &right)?;
+            }
             if cross.iter().any(|c| !c.is_zero()) {
                 normal = Some(cross);
             }
@@ -74,15 +86,9 @@ fn cubic_planar_direction(
             dec.charge_work(1)?;
             let mut span = [j, j];
             span[axis] = i;
-            let [Some(x), Some(y), Some(z), Some(w)] = source
-                .span_polynomials(span, dec)?
-                .each_ref()
-                .map(|p| p.as_rational())
-            else {
-                return Ok(false);
-            };
+            let [x, y, z, w] = source.rational_span_polynomials(span, dec)?;
             let coords = [x, y, z];
-            let dw = w.partial(axis);
+            let dw = w.partial_budgeted(axis, dec)?;
             for coordinate in &coords {
                 if dw.is_zero() {
                     if coordinate
@@ -95,8 +101,12 @@ fn cubic_planar_direction(
                 } else {
                     let mut derivative = coordinate.clone();
                     for order in 1..=4 {
-                        derivative = &(&derivative.partial(axis) * &w)
-                            - &(&derivative * &dw.scale(&Rational::from_i64(order)));
+                        let scaled = dw.scale_budgeted(&Rational::from_i64(order), dec)?;
+                        let left = derivative
+                            .partial_budgeted(axis, dec)?
+                            .mul_budgeted(&w, dec)?;
+                        let right = derivative.mul_budgeted(&scaled, dec)?;
+                        derivative = left.sub_budgeted(&right, dec)?;
                         if derivative.is_zero() {
                             break;
                         }
@@ -107,15 +117,16 @@ fn cubic_planar_direction(
                 }
             }
             if let Some((left, weight)) = previous {
-                let knot = MPoly::constant(2, lo.clone());
                 for (before, after) in left.iter().zip(&coords) {
-                    let mut difference = &(before * &w) - &(after * &weight);
+                    let left = before.mul_budgeted(&w, dec)?;
+                    let right = after.mul_budgeted(&weight, dec)?;
+                    let mut difference = left.sub_budgeted(&right, dec)?;
                     for order in 0..3 {
-                        if !difference.substitute(axis, &knot).is_zero() {
+                        if !difference.at_coordinate(axis, lo, dec)?.is_zero() {
                             return Ok(false);
                         }
                         if order < 2 {
-                            difference = difference.partial(axis);
+                            difference = difference.partial_budgeted(axis, dec)?;
                         }
                     }
                 }
@@ -141,38 +152,39 @@ fn cubic_translation(
         if knots[across][j] == knots[across][j + 1] {
             continue;
         }
-        let mut previous: Option<[UPoly; 3]> = None;
-        let fixed_across = MPoly::constant(2, knots[across][j].clone());
+        let mut previous: Option<[MPoly; 3]> = None;
+        let fixed_across = &knots[across][j];
         let spans = (degrees[axis]..count[axis]).filter(|&i| knots[axis][i] < knots[axis][i + 1]);
         for (index, i) in spans.enumerate() {
             dec.charge_work(1)?;
             let lo = &knots[axis][i];
             let mut span = [j, j];
             span[axis] = i;
-            let [Some(x), Some(y), Some(z), Some(w)] = source
-                .span_polynomials(span, dec)?
-                .each_ref()
-                .map(|p| p.as_rational())
-            else {
-                return Ok(false);
-            };
-            let fixed_along = MPoly::constant(2, lo.clone());
-            let weight = w.substitute(across, &fixed_across).to_upoly(axis).unwrap();
-            let w_start = w.substitute(axis, &fixed_along);
-            let mut profile = [UPoly::zero(), UPoly::zero(), UPoly::zero()];
-            for (out, numerator) in profile.iter_mut().zip([x, y, z]) {
-                let slice = numerator.substitute(across, &fixed_across);
-                let Some((p, remainder)) = slice.to_upoly(axis).unwrap().div_rem(&weight) else {
+            let [x, y, z, w] = source.rational_span_polynomials(span, dec)?;
+            let weight = w
+                .at_coordinate(across, fixed_across, dec)?
+                .to_upoly(axis)
+                .unwrap();
+            let w_start = w.at_coordinate(axis, lo, dec)?;
+            let mut profile = [(); 3].map(|_| MPoly::zero(2));
+            let mut quotients = [UPoly::zero(), UPoly::zero(), UPoly::zero()];
+            for ((out, quotient), numerator) in
+                profile.iter_mut().zip(&mut quotients).zip([x, y, z])
+            {
+                let slice = numerator.at_coordinate(across, fixed_across, dec)?;
+                let Some((p, remainder)) = slice
+                    .to_upoly(axis)
+                    .unwrap()
+                    .div_rem_budgeted(&weight, dec)?
+                else {
                     return Ok(false);
                 };
                 if !remainder.is_zero() || p.degree().is_some_and(|d| d > 3) {
                     return Ok(false);
                 }
-                let shift = &p - &UPoly::constant(p.eval(lo));
-                let translation = MPoly::from_terms(
+                let polynomial = MPoly::from_terms(
                     2,
-                    shift
-                        .coefficients()
+                    p.coefficients()
                         .iter()
                         .enumerate()
                         .map(|(power, c)| {
@@ -182,44 +194,61 @@ fn cubic_translation(
                         })
                         .collect(),
                 );
-                if &(&numerator * &w_start) - &(&numerator.substitute(axis, &fixed_along) * &w)
-                    != &(&translation * &w) * &w_start
-                {
+                let shift = polynomial.at_coordinate(axis, lo, dec)?;
+                let translation = polynomial.sub_budgeted(&shift, dec)?;
+                let left = numerator.mul_budgeted(&w_start, dec)?;
+                let start = numerator
+                    .at_coordinate(axis, lo, dec)?
+                    .mul_budgeted(&w, dec)?;
+                let right = translation
+                    .mul_budgeted(&w, dec)?
+                    .mul_budgeted(&w_start, dec)?;
+                if left.sub_budgeted(&start, dec)? != right {
                     return Ok(false);
                 }
-                *out = p;
+                *out = polynomial;
+                *quotient = p;
             }
             if let Some(left) = previous {
                 for (old, new) in left.iter().zip(&profile) {
-                    let difference = old - new;
-                    let first = difference.derivative();
-                    if !difference.eval(lo).is_zero()
-                        || !first.eval(lo).is_zero()
-                        || !first.derivative().eval(lo).is_zero()
+                    let difference = old.sub_budgeted(new, dec)?;
+                    let first = difference.partial_budgeted(axis, dec)?;
+                    if !difference.at_coordinate(axis, lo, dec)?.is_zero()
+                        || !first.at_coordinate(axis, lo, dec)?.is_zero()
+                        || !first
+                            .partial_budgeted(axis, dec)?
+                            .at_coordinate(axis, lo, dec)?
+                            .is_zero()
                     {
                         return Ok(false);
                     }
                 }
             }
             for power in 1..=3 {
-                let coefficient: RationalPoint = profile.each_ref().map(|p| {
+                let coefficient: RationalPoint = quotients.each_ref().map(|p| {
                     p.coefficients()
                         .get(power)
                         .cloned()
                         .unwrap_or_else(Rational::zero)
                 });
                 if let Some(reference) = &direction {
-                    if (0..3).any(|c| {
+                    for c in 0..3 {
                         let next = (c + 1) % 3;
-                        &reference[c] * &coefficient[next] != &reference[next] * &coefficient[c]
-                    }) {
-                        return Ok(false);
+                        let left = dec.exact_mul(&reference[c], &coefficient[next])?;
+                        let right = dec.exact_mul(&reference[next], &coefficient[c])?;
+                        if left != right {
+                            return Ok(false);
+                        }
                     }
                 } else if coefficient.iter().any(|c| !c.is_zero()) {
                     direction = Some(coefficient);
                 }
             }
-            let derivatives = profile.each_ref().map(UPoly::derivative);
+            let derivatives = [
+                profile[0].partial_budgeted(axis, dec)?,
+                profile[1].partial_budgeted(axis, dec)?,
+                profile[2].partial_budgeted(axis, dec)?,
+            ];
             if j == degrees[across] {
                 translations.push(derivatives);
             } else if translations[index] != derivatives {
@@ -229,6 +258,25 @@ fn cubic_translation(
         }
     }
     Ok(direction.is_some())
+}
+
+fn exact_parameter(
+    lo: &Rational,
+    hi: &Rational,
+    i: usize,
+    subdivisions: usize,
+    dec: &mut Decider,
+) -> Result<Rational, Refusal> {
+    if i == 0 {
+        return Ok(lo.clone());
+    }
+    if i == subdivisions {
+        return Ok(hi.clone());
+    }
+    let width = dec.exact_sub(hi, lo)?;
+    let fraction = Rational::from_ratio(i as i64, subdivisions as i64).unwrap();
+    let offset = dec.exact_mul(&width, &fraction)?;
+    dec.exact_add(lo, &offset)
 }
 
 impl SplineSurfaceBody {
@@ -262,8 +310,8 @@ impl SplineSurfaceBody {
             };
             let divisions = source.degrees().map(|d| d.div_ceil(3).max(1));
             let mut intervals = [
-                offset_intervals(source, 0, divisions[0], dec)?,
-                offset_intervals(source, 1, divisions[1], dec)?,
+                offset_intervals_with(source, 0, divisions[0], dec, exact_parameter)?,
+                offset_intervals_with(source, 1, divisions[1], dec, exact_parameter)?,
             ];
             let displacement = if let Some(normal) = normal {
                 let corner = carrier.domain().map(|axis| axis[0].clone());
@@ -300,8 +348,14 @@ impl SplineSurfaceBody {
                         if let Some(step) = &displacement {
                             // Rounding the position before interpolation introduces spurious
                             // high-degree terms along directions already represented exactly.
-                            let point = source.point_at(u, v, dec)?;
-                            Ok(std::array::from_fn(|a| &point[a] + &step[a]))
+                            let uv = [u, v];
+                            let span = span_at(&carrier, uv);
+                            let point = carrier.rational_point_on_span(span, uv, dec)?;
+                            Ok([
+                                dec.exact_add(&point[0], &step[0])?,
+                                dec.exact_add(&point[1], &step[1])?,
+                                dec.exact_add(&point[2], &step[2])?,
+                            ])
                         } else {
                             let value =
                                 jet(&carrier, &[u.clone(), v.clone()], &mut workspace, dec)?;
@@ -352,7 +406,7 @@ impl SplineSurfaceBody {
                     for (interval, split) in axis.drain(..).zip(flags) {
                         if split {
                             let [lo, hi] = interval.bounds;
-                            let mid = parameter(&lo, &hi, 1, 2);
+                            let mid = exact_parameter(&lo, &hi, 1, 2, dec)?;
                             for bounds in [[lo, mid.clone()], [mid, hi]] {
                                 next.push(OffsetInterval {
                                     source_span: interval.source_span,

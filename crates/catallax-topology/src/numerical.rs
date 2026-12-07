@@ -35,7 +35,10 @@ mod native;
 /// (Checkpoint 2 decisions, section 4.5).
 pub mod predicate;
 mod retighten;
-pub use native::{NumericalNativeTrim, build_with_native_trims, build_with_sampled_carriers};
+pub use native::{
+    NumericalNativeTrim, boolean_operand_bounds, build_with_native_trims,
+    build_with_sampled_carriers,
+};
 mod source;
 pub use source::definition_from_model;
 /// Editable finite spline sheets with trim, extension and normal thickening.

@@ -849,3 +849,47 @@ fn radial_notches_cross_fixed_cylinder_charts() {
         rounded().0.body().counts().faces + 28
     );
 }
+
+#[test]
+fn cutter_crosses_the_boss_rim_at_a_chart_vertex() {
+    let boss = json!({"id":"boss-tool", "op":"cylinder", "radius":"3", "height":"5",
+        "pose":{"rotation":["1","0","0","0"], "translation":["-9","-65","60"]}});
+    let mut cut = boolean("cut", "subtract", "notch");
+    cut["target"] = json!("boss");
+    let (outcome, _) = build(&rounded_pocket(vec![
+        boss,
+        boolean("boss", "union", "boss-tool"),
+        block("notch", ["-13", "-65", "64"], ["2", "1", "2"]),
+        cut,
+    ]));
+    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+        panic!("the notch through the rim stays numerical");
+    };
+    assert_eq!(
+        cut.body().counts().faces,
+        rounded().0.body().counts().faces + 7
+    );
+}
+
+#[test]
+fn a_parallel_cutter_can_contain_a_boss_chart_ruling() {
+    let round = |id, radius, height, x, y, z| {
+        json!({
+            "id":id, "op":"cylinder", "radius":radius, "height":height,
+            "pose":{"rotation":["1","0","0","0"], "translation":[x,y,z]}
+        })
+    };
+    let mut cut = boolean("cut", "subtract", "drill");
+    cut["target"] = json!("boss");
+    let (outcome, _) = build(&rounded_pocket(vec![
+        round("boss-tool", "3", "5", "-9", "-65", "60"),
+        boolean("boss", "union", "boss-tool"),
+        round("drill", "2", "1", "-12", "-63", "62"),
+        cut,
+    ]));
+    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+        panic!("the cut radial to the boss stays numerical");
+    };
+    assert!(cut.face_origins().keys().any(|key| key.starts_with("cut/")));
+    assert!(cut.body().topology_faults().is_empty());
+}

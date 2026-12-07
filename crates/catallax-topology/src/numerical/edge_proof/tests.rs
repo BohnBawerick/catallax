@@ -93,6 +93,28 @@ fn a_gap_away_from_the_midpoint_is_not_admitted_as_a_certificate() {
 }
 
 #[test]
+fn boolean_reads_the_bow_on_an_exact_carrier_edge() {
+    use super::super::{
+        NumericalOptions, build_with_native_trims,
+        test_fixture::{bowed_copy, quarter},
+        tolerance::EntityKind,
+    };
+    let definition = quarter();
+    let (copy, key) = bowed_copy(&definition, "0.006");
+    let mut dec = Decider::default();
+    let body = build_with_native_trims(
+        definition,
+        vec![copy],
+        NumericalOptions::default(),
+        &mut dec,
+    )
+    .unwrap();
+    assert!(body.stored_tolerance(EntityKind::Edge, &key).is_none());
+    let bounds = body.boolean_edge_bounds(&mut dec).unwrap();
+    assert!(bounds[key.as_str()] >= Rational::from_ratio(45, 10_000).unwrap());
+}
+
+#[test]
 fn published_bound_covers_the_bow_on_the_second_face() {
     use super::super::tolerance::EntityKind;
     use super::super::{

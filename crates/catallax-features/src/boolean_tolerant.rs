@@ -94,6 +94,7 @@
 //! | a tool that reaches a face on a fitted spline carrier | `boolean.tolerant-fitted-face` |
 //! | crossings that do not pair into shared curves, or a cut face that does not close | `boolean.tolerant-section` |
 //! | a shared curve with no fit within its bound | `boolean.tolerant-fit` |
+//! | an exact tool edge that would require a fit | `boolean.tolerant-tool-fit` |
 //! | a part of either body that the other's boundary does not reach and that no ray places | `boolean.tolerant-side` |
 //! | a cone or sphere face | `boolean.tolerant-carrier` |
 //! | a face that goes all the way round a torus, or round a cylinder with more than one boundary at an end | `boolean.tolerant-seam` |
@@ -258,8 +259,9 @@ fn contains(
             std::array::from_fn(|axis| point[axis].min(far[axis]) - settings.floor),
             std::array::from_fn(|axis| point[axis].max(far[axis]) + settings.floor),
         ];
-        for (face, operand_face) in operand.faces.iter().enumerate() {
-            if section::boxes_apart(&ray_box, &operand_face.bounds) {
+        for face in operand.physical_faces() {
+            let operand_face = &operand.faces[face];
+            if section::boxes_apart(&ray_box, &operand.physical_bounds(face)) {
                 continue;
             }
             // A ray that comes to the box of a fitted face is given up.
@@ -279,7 +281,7 @@ fn contains(
                     Meeting::Through { at, .. } => at,
                     Meeting::Along { from, to } => 0.5 * (from + to),
                 };
-                let place = operand.place(
+                let place = operand.physical_place(
                     face,
                     path.point(at),
                     settings.floor,
@@ -312,6 +314,9 @@ pub(crate) fn boolean(
     origins: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
 ) -> Result<Built, Refusal> {
+    for face in &source.definition().faces {
+        check_carrier(&face.surface)?;
+    }
     // The tool's shells as one table.
     let mut tool_definition = NumericalDefinition {
         name: String::new(),
@@ -349,29 +354,44 @@ pub(crate) fn boolean(
         }
     }
     let bounds = Ball::with_series_reciprocals(|| source.boolean_edge_bounds(dec))?;
+    let tool_bounds = Ball::with_series_reciprocals(|| {
+        catallax_topology::numerical::boolean_operand_bounds(
+            &tool_definition,
+            &tool_natives,
+            &source.tolerances().cap_mm,
+            dec,
+        )
+    })?;
     let floor = source.tolerances().floor_mm.to_f64_nearest();
     let target = Operand::read(
         source.definition(),
         source.native_trims(),
         &|key| bounds[key].to_f64_nearest().next_up(),
         dec,
-    )?
-    .unseamed(floor, dec)?;
-    let tool =
-        Operand::read(&tool_definition, &tool_natives, &|_| 0.0, dec)?.unseamed(floor, dec)?;
+    )?;
+    let tool = Operand::read(
+        &tool_definition,
+        &tool_natives,
+        &|key| tool_bounds[key].to_f64_nearest().next_up(),
+        dec,
+    )?;
     let fit = tolerance::own_fitted(&source.tolerances().floor_mm, None).target_mm;
     let operands = [&target, &tool];
 
-    let widest = target
-        .edges
-        .iter()
-        .filter(|edge| !edge.chart_only && !edge.uses.is_empty())
-        .map(|edge| {
-            edge.ends
-                .into_iter()
-                .zip(edge.range)
-                .fold(edge.tolerance, |bound, (end, at)| {
-                    bound.max(distance(target.vertices[end], edge.path.point(at)))
+    let widest = operands
+        .into_iter()
+        .flat_map(|operand| {
+            operand
+                .edges
+                .iter()
+                .filter(|edge| !edge.chart_only && !edge.uses.is_empty())
+                .map(|edge| {
+                    edge.ends.into_iter().zip(edge.range).fold(
+                        edge.tolerance,
+                        |bound, (end, at)| {
+                            bound.max(distance(operand.vertices[end], edge.path.point(at)))
+                        },
+                    )
                 })
         })
         .fold(0.0f64, f64::max);
@@ -397,6 +417,14 @@ pub(crate) fn boolean(
         target: fit.to_f64_nearest(),
         tolerance: fit,
     };
+
+    let contacts = section::contacts(operands, &settings, dec)?;
+    let physical = section::crossings(operands, &contacts, &settings, dec)?;
+    let mut traces = section::physical_traces(operands, &physical, &settings, dec)?;
+    section::unseen(operands, &mut traces, &settings, dec)?;
+    let target = target.unseamed(floor, dec)?;
+    let tool = tool.unseamed(floor, dec)?;
+    let operands = [&target, &tool];
 
     let mut vertices = Vertices {
         points: target
@@ -432,7 +460,6 @@ pub(crate) fn boolean(
     // on the same side, a subtraction does, as a cut that starts flush with
     // it. In the other two cases the target's face stays whole. The tool's
     // face is in the result in none of the four.
-    let contacts = section::contacts(operands, &settings, dec)?;
     let mut imprints: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut lying = BTreeSet::new();
     let mut resting = BTreeSet::new();
@@ -450,15 +477,24 @@ pub(crate) fn boolean(
             });
         }
     }
-    let crossings = section::crossings(operands, &contacts, &mut vertices, &settings, dec)?;
+    let crossings = section::assembly_crossings(operands, physical, &mut vertices, &settings, dec)?;
     let mut cuts = Cuts([
         vec![Vec::new(); target.edges.len()],
         vec![Vec::new(); tool.edges.len()],
     ]);
     for crossing in &crossings {
-        cuts.0[crossing.side as usize][crossing.edge].push((crossing.at, crossing.vertex));
+        let mut add = |side: Side, edge: usize, at: f64| {
+            if !operands[side as usize].edges[edge]
+                .ends
+                .into_iter()
+                .any(|end| vertices.of(side, end) == crossing.vertex)
+            {
+                cuts.0[side as usize][edge].push((at, crossing.vertex));
+            }
+        };
+        add(crossing.side, crossing.edge, crossing.at);
         if let Some((edge, at)) = crossing.chart {
-            cuts.0[crossing.side.other() as usize][edge].push((at, crossing.vertex));
+            add(crossing.side.other(), edge, at);
         }
     }
     for side in [Side::Target, Side::Tool] {
@@ -472,33 +508,10 @@ pub(crate) fn boolean(
                     b.0.total_cmp(&a.0)
                 }
             });
-            // Two crossings of one edge, or a crossing and an end of the
-            // edge, nearer than the margin are one place.
-            let margin = if operand_edge.chart_only {
-                CHART_JOIN
-            } else {
-                settings.floor + 2.0 * operand_edge.tolerance
-            };
-            let mut places = vec![operand_edge.path.point(operand_edge.range[0])];
-            places.extend(row.iter().map(|(_, vertex)| vertices.points[*vertex]));
-            places.push(operand_edge.path.point(operand_edge.range[1]));
-            if !row.is_empty()
-                && places
-                    .windows(2)
-                    .any(|pair| distance(pair[0], pair[1]) <= margin)
-            {
-                return Err(refuse(
-                    "boolean.tolerant-contact",
-                    format!(
-                        "edge {} is crossed within tolerance of one of its ends or of another crossing",
-                        operand_edge.key
-                    ),
-                ));
-            }
         }
     }
     let mut chords = section::chords(operands, &crossings, &mut vertices, &settings, dec)?;
-    section::unseen(operands, &mut chords, &mut vertices, &settings, dec)?;
+    section::assemble_closed(operands, &mut chords, traces, &mut vertices, &settings, dec)?;
     if vertices
         .points
         .iter()
@@ -1047,6 +1060,19 @@ pub(crate) fn tool_shells(
     for face in model.faces_of_body(tool) {
         check_carrier(model.geom().surface(model.face(face).surface))?;
     }
+    use catallax_shapes::Curve;
+    for edge in model.edges_of_body(tool) {
+        dec.charge_work(1)?;
+        if !matches!(
+            model.geom().curve(model.edge(edge).curve),
+            Curve::Line(_) | Curve::Circle(_) | Curve::BSpline(_)
+        ) {
+            return Err(refuse(
+                "boolean.tolerant-tool-fit",
+                format!("the exact tool edge {edge:?} would need a fitted replacement"),
+            ));
+        }
+    }
     let lumps = model.body(tool).lumps.clone();
     let mut scratch = model.clone();
     for lump in lumps {
@@ -1071,6 +1097,23 @@ pub(crate) fn tool_shells(
             refusal.detail = format!("Boolean with a tolerant body, the tool: {}", refusal.detail);
             refusal
         })?;
+        let curves: BTreeMap<_, _> = definition
+            .edges
+            .iter()
+            .map(|edge| (edge.key.as_str(), &edge.curve))
+            .collect();
+        for edge in scratch.edges_of_body(single) {
+            let exact = scratch.geom().curve(scratch.edge(edge).curve);
+            if !curves
+                .get(format!("{edge:?}").as_str())
+                .is_some_and(|curve| curve.same_definition(exact))
+            {
+                return Err(refuse(
+                    "boolean.tolerant-tool-fit",
+                    format!("embedding did not retain exact tool edge {edge:?}"),
+                ));
+            }
+        }
         let origins = scratch
             .faces_of_body(single)
             .into_iter()
@@ -1088,7 +1131,7 @@ pub(crate) fn tool_shells(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use catallax_shapes::{Curve, Pose, Vector3};
+    use catallax_shapes::{Curve, Pose, RPoint3, RVector3};
     use catallax_topology::numerical::{
         NumericalOptions, build_with_native_trims, tolerance::EntityKind,
     };
@@ -1104,7 +1147,7 @@ mod tests {
             &Pose::identity(),
         )
         .unwrap();
-        let fit = Rational::parse("0.000001").unwrap();
+        let fit = Rational::parse("0.0001").unwrap();
         let mut shell = tool_shells(&model, exact, &fit, &mut dec)
             .unwrap()
             .pop()
@@ -1147,13 +1190,25 @@ mod tests {
         let padded = &fit * &Rational::from_ratio(11, 10).unwrap();
         assert!((stored.mm() - &padded).abs() < Rational::parse("0.000000000001").unwrap());
         let gap =
-            &retained.tolerances().floor_mm + &(&fit * &Rational::from_ratio(11, 10).unwrap());
-        let pose = Pose {
-            translation: Vector3::new(3.into(), (-(&Rational::one() + &gap)).into(), (-1).into()),
-            ..Pose::identity()
-        };
-        let tool =
-            catallax_topology::block(&mut model, [4.into(), 1.into(), 2.into()], &pose).unwrap();
+            &retained.tolerances().floor_mm + &(&fit * &Rational::from_ratio(21, 10).unwrap());
+        let cos = Rational::from_ratio(3, 5).unwrap();
+        let sin = Rational::from_ratio(4, 5).unwrap();
+        let half = Rational::from_ratio(1, 2).unwrap();
+        let corner = RPoint3::new(
+            3.into(),
+            &(&fit - &(&half * &cos)) - &(&gap * &sin),
+            &(&gap * &cos) - &(&half * &sin),
+        );
+        let tool = catallax_topology::block_in_frame(
+            &mut model,
+            &corner,
+            &[
+                RVector3::new(4.into(), 0.into(), 0.into()),
+                RVector3::new(0.into(), cos.clone(), sin.clone()),
+                RVector3::new(0.into(), -sin, cos),
+            ],
+        )
+        .unwrap();
         let tool = tool_shells(&model, tool, &fit, &mut dec).unwrap();
         let result = boolean(
             &retained,
@@ -1164,6 +1219,6 @@ mod tests {
             &mut dec,
         )
         .unwrap();
-        assert_eq!(result.body.counts(), retained.counts());
+        assert_eq!(result.body.counts().faces, retained.counts().faces + 4);
     }
 }

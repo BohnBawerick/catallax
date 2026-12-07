@@ -450,17 +450,13 @@ pub(super) fn regions(
             for (index, darts) in boundary.iter().enumerate() {
                 for (i, (dart, place, last)) in darts.iter().enumerate() {
                     let following = darts[(i + 1) % darts.len()].0;
-                    if *last {
-                        next.insert(*dart, following);
-                        continue;
-                    }
                     let Rail::Piece { edge, piece, .. } = dart.rail else {
                         unreachable!("a boundary dart is a piece of an edge");
                     };
                     let ends = cuts.ends(operands, vertices, side, edge, piece);
                     let head = if dart.forward { ends[1] } else { ends[0] };
                     let Some((arriving, leaving)) = attached.remove(&(index, *place, head)) else {
-                        if operand.edges[edge].chart_only {
+                        if *last || operand.edges[edge].chart_only {
                             next.insert(*dart, following);
                             continue;
                         }

@@ -432,6 +432,41 @@ pub fn build_with_sampled_carriers(
     })
 }
 
+/// Proves the face-copy gaps for an embedded Boolean operand.
+pub fn boolean_operand_bounds<'a>(
+    definition: &'a NumericalDefinition,
+    native_trims: &[NumericalNativeTrim],
+    limit: &Rational,
+    dec: &mut Decider,
+) -> Result<BTreeMap<&'a str, Rational>, Refusal> {
+    boolean_operand_bounds_on(definition, native_trims, limit, &BTreeMap::new(), dec)
+}
+
+fn boolean_operand_bounds_on<'a>(
+    definition: &'a NumericalDefinition,
+    native_trims: &[NumericalNativeTrim],
+    limit: &Rational,
+    proved: &BTreeMap<String, Rational>,
+    dec: &mut Decider,
+) -> Result<BTreeMap<&'a str, Rational>, Refusal> {
+    let mut check = BTreeSet::new();
+    let mut bounds = BTreeMap::new();
+    for (index, edge) in definition.edges.iter().enumerate() {
+        dec.charge_work(1)?;
+        if let Some(bound) = proved.get(&edge.key) {
+            bounds.insert(edge.key.as_str(), bound.clone());
+        } else {
+            check.insert(index);
+        }
+    }
+    for (index, bound) in
+        super::edge_proof::certified_bounds(definition, native_trims, &check, limit, false, dec)?
+    {
+        bounds.insert(definition.edges[index].key.as_str(), bound);
+    }
+    Ok(bounds)
+}
+
 impl NumericalBody {
     /// Original native parameter curves, including curves retained through edits.
     pub fn source_native_trims(&self) -> &[NumericalNativeTrim] {
@@ -483,36 +518,13 @@ impl NumericalBody {
         &self,
         dec: &mut Decider,
     ) -> Result<BTreeMap<&str, Rational>, Refusal> {
-        let handles = self.model.edge_handles();
-        let mut check = BTreeSet::new();
-        let mut bounds = BTreeMap::new();
-        for (index, edge) in self.definition.edges.iter().enumerate() {
-            dec.charge_work(1)?;
-            let key = edge.key.as_str();
-            match &self.model.edge(handles[index]).tolerance {
-                None => {
-                    bounds.insert(key, Rational::zero());
-                }
-                Some(_) => {
-                    if let Some(bound) = self.proved_edge_bounds.get(key) {
-                        bounds.insert(key, bound.clone());
-                    } else {
-                        check.insert(index);
-                    }
-                }
-            }
-        }
-        for (index, bound) in super::edge_proof::certified_bounds(
+        boolean_operand_bounds_on(
             &self.definition,
             &self.native_trims,
-            &check,
             &self.options.tolerance_mm,
-            false,
+            &self.proved_edge_bounds,
             dec,
-        )? {
-            bounds.insert(self.definition.edges[index].key.as_str(), bound);
-        }
-        Ok(bounds)
+        )
     }
 
     pub(super) fn edge_certificates(

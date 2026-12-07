@@ -344,6 +344,8 @@ pub(super) struct Operand {
     pub vertex_keys: Vec<String>,
     pub edges: Vec<OperandEdge>,
     pub faces: Vec<OperandFace>,
+    groups: Vec<Vec<usize>>,
+    pub group_of: Vec<usize>,
 }
 
 fn exact_point(p: V) -> Result<Point3, Refusal> {
@@ -404,7 +406,6 @@ impl Operand {
         }
         let mut faces = Vec::with_capacity(definition.faces.len());
         for (index, face) in definition.faces.iter().enumerate() {
-            super::check_carrier(&face.surface)?;
             let implicit = Implicit::read(&face.surface, dec)?;
             let mut loops = Vec::with_capacity(face.loops.len());
             for (boundary, row) in face.loops.iter().enumerate() {
@@ -600,7 +601,7 @@ impl Operand {
                 chart,
             });
         }
-        Ok(Self {
+        let mut operand = Self {
             vertex_keys: definition
                 .vertices
                 .iter()
@@ -614,7 +615,11 @@ impl Operand {
             vertices,
             edges,
             faces,
-        })
+            groups: Vec::new(),
+            group_of: Vec::new(),
+        };
+        operand.index_uses();
+        Ok(operand)
     }
 
     /// The vertex a use of an edge starts at.
@@ -748,6 +753,29 @@ impl Operand {
                 && matches!(a.implicit, Some(Implicit::Cylinder { .. }))
                 && a.sense == b.sense
                 && a.surface.same_definition(&b.surface);
+        }
+        fn root(groups: &mut [usize], mut face: usize) -> usize {
+            while groups[face] != face {
+                groups[face] = groups[groups[face]];
+                face = groups[face];
+            }
+            face
+        }
+
+        self.group_of = (0..self.faces.len()).collect();
+        for edge in self.edges.iter().filter(|edge| edge.chart_only) {
+            let [(a, ..), (b, ..)] = edge.uses.as_slice() else {
+                continue;
+            };
+            let a = root(&mut self.group_of, *a);
+            let b = root(&mut self.group_of, *b);
+            self.group_of[a.max(b)] = a.min(b);
+        }
+        self.groups = vec![Vec::new(); self.faces.len()];
+        for face in 0..self.faces.len() {
+            let group = root(&mut self.group_of, face);
+            self.group_of[face] = group;
+            self.groups[group].push(face);
         }
     }
 
@@ -1278,12 +1306,52 @@ impl Operand {
         )
     }
 
+    pub(super) fn charts(&self, face: usize) -> &[usize] {
+        &self.groups[self.group_of[face]]
+    }
+
+    pub(super) fn physical_faces(&self) -> impl Iterator<Item = usize> + '_ {
+        self.groups
+            .iter()
+            .filter_map(|group| group.first().copied())
+    }
+
+    pub(super) fn physical_bounds(&self, face: usize) -> [V; 2] {
+        self.charts(face)
+            .iter()
+            .fold(self.faces[face].bounds, |bounds, &chart| {
+                let other = self.faces[chart].bounds;
+                [
+                    std::array::from_fn(|i| bounds[0][i].min(other[0][i])),
+                    std::array::from_fn(|i| bounds[1][i].max(other[1][i])),
+                ]
+            })
+    }
+
+    pub(super) fn physical_place(
+        &self,
+        face: usize,
+        p: V,
+        margin: f64,
+        tolerance: &Rational,
+        dec: &mut Decider,
+    ) -> Result<Place, Refusal> {
+        let mut place = Place::Outside;
+        for &chart in self.charts(face) {
+            match self.place(chart, p, margin, tolerance, dec)? {
+                Place::Boundary => return Ok(Place::Boundary),
+                Place::Inside => place = Place::Inside,
+                Place::Outside => {}
+            }
+        }
+        Ok(place)
+    }
+
     /// The least distance from a point to the boundary edges of a face.
     pub(super) fn clearance(&self, face: usize, p: V) -> f64 {
-        self.faces[face]
-            .loops
+        self.charts(face)
             .iter()
-            .flatten()
+            .flat_map(|&chart| self.faces[chart].loops.iter().flatten())
             .filter_map(|(edge, _)| {
                 let edge = &self.edges[*edge];
                 (!edge.chart_only).then(|| edge.path.nearest(p, edge.range).0)

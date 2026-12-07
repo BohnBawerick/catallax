@@ -10,7 +10,8 @@ use catallax_numbers::{
     Decider, Fact, FactKind, FactOrigin, MPoly, Outcome, Real, RealPoly, Refusal, Sign,
 };
 use catallax_shapes::{
-    Curve, CurveId, GeomKey, Line, Meet, MeetOf, Point3, PointDef, PointId, Position, Vector3,
+    Curve, CurveId, Ellipse, GeomKey, GeomStore, Line, Meet, MeetOf, Point3, PointDef, PointId,
+    Position, Surface, Vector3,
 };
 use catallax_topology::Model;
 
@@ -205,7 +206,39 @@ pub(crate) fn finite_line_cover(
     patch::finite_line_cover(model, a, b, dec)
 }
 
-fn ray_line_meetings(
+fn ray_ellipse_positions(
+    geom: &GeomStore,
+    ray: &Line,
+    ellipse: Ellipse,
+    dec: &mut Decider,
+) -> Result<Vec<Point3>, Refusal> {
+    let before = dec.stats().coincident_separation;
+    let equations = Curve::Ellipse(ellipse).equations(geom).unwrap();
+    let along_ray = |equation| univariate(&substitute(equation, &ray.origin, &ray.dir, None), 0);
+    let plane = along_ray(&equations[0]);
+    let conic = along_ray(&equations[1]);
+    let coplanar = plane.is_zero(dec)?;
+    let equation = if coplanar { &conic } else { &plane };
+    let mut points = Vec::new();
+    let code = "boolean.imprint-ambiguous";
+    for station in equation.real_roots(dec)? {
+        if sign(&station, dec, code)? != Sign::Negative
+            && (coplanar
+                || sign(&conic.eval_real(std::slice::from_ref(&station)), dec, code)? == Sign::Zero)
+        {
+            points.push(ray.origin.plus(&ray.dir.scaled(&station)));
+        }
+    }
+    if dec.stats().coincident_separation != before {
+        return Err(refusal(
+            code,
+            "ray and ellipse meetings require exact decisions",
+        ));
+    }
+    Ok(points)
+}
+
+fn ray_analytic_meetings(
     model: &mut Model,
     a: CurveId,
     b: CurveId,
@@ -221,12 +254,43 @@ fn ray_line_meetings(
         Curve::Line(line) => (line.clone(), false),
         Curve::Ray(ray) => (ray.carrier().clone(), true),
         Curve::Intersection(branch) => {
-            let CurveForm::Line { origin, mut dir } = curve_form(model.geom(), other_id, dec)?
-            else {
-                return Ok(None);
+            let (origin, mut dir) = match curve_form(model.geom(), other_id, dec)? {
+                CurveForm::Line { origin, dir } => (origin, dir),
+                CurveForm::Ellipse {
+                    center,
+                    normal,
+                    major_dir,
+                    major_sq,
+                    minor_sq,
+                } if matches!(
+                    branch.surfaces.map(|id| model.geom().surface(id)),
+                    [Surface::Cone(_), Surface::Cylinder(_)]
+                        | [Surface::Cylinder(_), Surface::Cone(_)]
+                ) =>
+                {
+                    let ellipse = Ellipse {
+                        center,
+                        normal,
+                        major_dir,
+                        major_sq,
+                        minor_sq,
+                    };
+                    let positions = ray_ellipse_positions(model.geom(), ray, ellipse, dec)?;
+                    let points = positions
+                        .into_iter()
+                        .map(|position| {
+                            model.geom_mut().add_point(PointDef::Meet(Meet {
+                                of: MeetOf::Curves(a, b),
+                                position: Position::Closed(position),
+                            }))
+                        })
+                        .collect();
+                    return Ok(Some(Meetings::Points(points)));
+                }
+                _ => return Ok(None),
             };
             let cone = branch.surfaces.iter().find_map(|&surface| {
-                if let catallax_shapes::Surface::Cone(cone) = model.geom().surface(surface) {
+                if let Surface::Cone(cone) = model.geom().surface(surface) {
                     Some(cone)
                 } else {
                     None
@@ -323,7 +387,7 @@ pub(crate) fn meetings(
     )? {
         return Ok(Meetings::Coincident);
     }
-    if let Some(answer) = ray_line_meetings(model, a, b, dec)? {
+    if let Some(answer) = ray_analytic_meetings(model, a, b, dec)? {
         return Ok(answer);
     }
     if let Some(answer) = patch::native_line_meetings(model, a, b, dec)? {
@@ -563,9 +627,7 @@ pub(crate) fn meetings(
 mod tests {
     use super::*;
     use catallax_numbers::{Rational, StrictSign};
-    use catallax_shapes::{
-        Circle, Cylinder, Ellipse, IntersectionCurve, Line, Plane, RPoint3, RVector3, Surface,
-    };
+    use catallax_shapes::{Circle, Cylinder, IntersectionCurve, Line, Plane, RPoint3, RVector3};
 
     fn r(n: i64) -> Rational {
         Rational::from_i64(n)
@@ -867,6 +929,101 @@ mod tests {
                     GeomKey::Point(*hit),
                     GeomKey::Curve(curve)
                 ));
+            }
+        }
+    }
+
+    #[test]
+    fn ray_meets_the_selected_shared_sphere_ellipse() {
+        let mut model = Model::new();
+        let mut dec = Decider::default();
+        let p = |x, y, z| RPoint3::new(r(x), r(y), r(z)).to_real();
+        let cone = |apex| {
+            Surface::Cone(catallax_shapes::Cone {
+                apex,
+                axis: RVector3::new(r(0), r(0), r(1)).into(),
+                slope: (r(3) / r(4)).into(),
+                ref_dir: RVector3::new(r(1), r(0), r(0)).into(),
+            })
+        };
+        let cylinder = model.geom_mut().add_surface(Surface::Cylinder(Cylinder {
+            origin: p(0, 0, 5),
+            axis: RVector3::new(r(3), r(0), r(4)).into(),
+            radius_sq: r(9).into(),
+            ref_dir: RVector3::new(r(0), r(1), r(0)).into(),
+        }));
+        let original = model.geom_mut().add_surface(cone(p(0, 0, 0)));
+        let translated = model.geom_mut().add_surface(cone(p(-3, 0, -4)));
+        let SurfacePair::Meets(parts) =
+            intersect_surfaces(model.geom_mut(), translated, cylinder, &mut dec)
+                .unwrap()
+                .value
+        else {
+            panic!("expected a tangent generator and an ellipse");
+        };
+        let generator = parts
+            .into_iter()
+            .find_map(|part| match part {
+                Component::Curve { curve, .. }
+                    if matches!(model.geom().curve(curve), Curve::Ray(_)) =>
+                {
+                    Some(curve)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let Curve::Ray(ray) = model.geom().curve(generator) else {
+            unreachable!();
+        };
+        let backwards = catallax_shapes::Ray::new(
+            ray.carrier().origin.clone(),
+            ray.carrier().dir.scaled(&(-Real::one())),
+            &mut dec,
+        )
+        .unwrap();
+        let backwards = model.geom_mut().add_curve(Curve::Ray(backwards));
+        let witness = Point3::new((r(-15) / r(4)).into(), Real::zero(), r(5).into());
+        let node = Point3::new((r(12) / r(5)).into(), Real::zero(), (r(16) / r(5)).into());
+        let in_plane = model.geom_mut().add_curve(Curve::Ray(
+            catallax_shapes::Ray::new(witness.clone(), node.minus(&witness), &mut dec).unwrap(),
+        ));
+        let witness_id = model
+            .geom_mut()
+            .add_point(PointDef::Explicit(witness.clone()));
+        for surfaces in [[original, cylinder], [cylinder, original]] {
+            let ellipse = model
+                .geom_mut()
+                .add_curve(Curve::Intersection(IntersectionCurve {
+                    surfaces,
+                    witness: witness_id,
+                }));
+            for (ray, expected) in [
+                (generator, vec![&node]),
+                (backwards, vec![]),
+                (in_plane, vec![&witness, &node]),
+            ] {
+                for (a, b) in [(ray, ellipse), (ellipse, ray)] {
+                    let before = model.geom().point_count();
+                    let Meetings::Points(hits) = meetings(&mut model, a, b, &mut dec).unwrap()
+                    else {
+                        panic!("expected isolated ray-ellipse meetings");
+                    };
+                    assert_eq!(hits.len(), expected.len());
+                    for (&hit, expected) in hits.iter().zip(&expected) {
+                        assert_eq!(
+                            model.geom().position(hit).as_rational(),
+                            expected.as_rational()
+                        );
+                        for curve in [a, b] {
+                            assert!(model.geom().facts().holds(
+                                FactKind::Incident,
+                                GeomKey::Point(hit),
+                                GeomKey::Curve(curve)
+                            ));
+                        }
+                    }
+                    assert_eq!(model.geom().point_count(), before + expected.len());
+                }
             }
         }
     }

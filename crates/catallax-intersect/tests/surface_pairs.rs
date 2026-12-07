@@ -316,6 +316,37 @@ blind_test!(cases_01_to_27_both_argument_orders, {
         check(&case.b, &case.a, &mut Decider::default(), true);
     }
 });
+
+#[test]
+fn cc6_irrational_sections_are_invariant_under_axis_rescaling() {
+    let origin = pi([0, 0, 0]);
+    for (z, xy) in [(1, 1), (-3, 5), (7, -2)] {
+        let a = cyl(origin.clone(), vi([0, 0, z]), n(1));
+        let b = cyl(origin.clone(), vi([xy, xy, 0]), n(1));
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            let (mut g, answer) = check(a, b, &mut Decider::default(), true);
+            let SurfacePair::Meets(parts) = answer else {
+                panic!("expected two exact ellipse sections");
+            };
+            for height in [root(&r("1/2")), -root(&r("1/2"))] {
+                let point = g.add_point(PointDef::Explicit(Point3::new(rr(1), rr(0), height)));
+                let mut memberships = 0;
+                for part in &parts {
+                    let Component::Curve { curve, .. } = part else {
+                        panic!("expected an ellipse section");
+                    };
+                    match on_curve(&g, *curve, point, &mut Decider::default()) {
+                        Outcome::ProvenCoincident(_) => memberships += 1,
+                        Outcome::Proven(Apart) => {}
+                        other => panic!("expected exact membership, got {other:?}"),
+                    }
+                }
+                assert_eq!(memberships, 1);
+            }
+        }
+    }
+}
+
 blind_test!(same_handle_and_repeated_calls, {
     for s in [axis_plane(2, n(0)), zc(5), sphere(pi([0, 0, 0]), n(5))] {
         let mut g = GeomStore::new();

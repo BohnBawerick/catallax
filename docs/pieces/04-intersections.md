@@ -38,7 +38,7 @@ The required new coverage includes cone/plane open conics, torus/plane circles w
 
 Preserve nappe selectors, shared root correlations and construction incidences through all operations. Surface-pair and hit ordering must use exact comparisons in the documented order. Pair reversal changes orientation as specified, never the selected point sets. Traces enclose coefficient uncertainty and chart derivatives at the caller's precision and retain finite trims on open curves.
 
-Use independent section equations to check torus cuts with irrational squared radii, parabola orientation and both hyperbola branches. Test that a point on the opposite branch fails membership and that an open component cannot become a ring edge. Add irrational axis-length ratios to the CC6 cases when their coverage lands. A high-degree algebraic expression must take the shared proof path, not a rational-only special-case refusal.
+Use independent section equations to check torus cuts with irrational squared radii, parabola orientation and both hyperbola branches. Test that a point on the opposite branch fails membership and that an open component cannot become a ring edge. The CC6 corpus covers both rational and irrational axis-length ratios. High-degree algebraic expressions use the shared proof path.
 
 ## Finite spline curves and explicit coverage
 
@@ -120,7 +120,9 @@ sections retain only the cone's selected nappe. Intersections of the two
 sections are shared singular points; in the tangent limit the generator
 starts at the cone apex, not at the shared point. As for the two crossing
 cylinder ellipses, the gradient cross product cannot orient a conic
-consistently through its singular points.
+consistently through its singular points. Use the native ellipses for a
+two-ellipse pair. A manually defined intersection witness for that pair
+returns `intersect.unsupported-curve`.
 
 The Boolean caller can exclude finite parallel cone bands, or a cone band and
 a parallel cylinder, without tracing their unbounded supports. It first
@@ -151,9 +153,9 @@ A component is either `Component::Curve { curve, contact, singular }` or `Compon
 
 ### Rules shared by every configuration
 
-**Exact configuration.** The plane/cylinder/sphere tables decide configuration boundaries with exact rational arithmetic, without a `Decider` call, statistics or marks, even after the deadline. Their existing exception remains the CC6 equal-radius crossing-cylinder pair with an irrational axis-length ratio: it refuses with `intersect.unsupported-pair` before adding geometry. Question operands do not meet that exception because their axes are rational unit vectors. New cone/torus paths use the caller's decider where an algebraic sign is needed; a refused pair adds no partial components and returns no marks.
+**Exact configuration.** The plane/cylinder/sphere tables decide configuration boundaries with exact rational arithmetic, without a `Decider` call, statistics or marks, even after the deadline. CC6 uses an exact square root for the axis-length product when the product is irrational. New cone/torus paths use the caller's decider where an algebraic sign is needed; a refused pair adds no partial components and returns no marks.
 
-**When there is a rational closed form.** A curve component that is a line, circle or ellipse whose fields, as given by the tables, are all rational is added as that analytic curve. Otherwise it is added as an intersection curve `Curve::Intersection { surfaces: [a, b], witness }` with the witness the tables give, and `curve_form` returns its closed form. A table says when a field can be irrational: a line origin `F + sqrt(h2) v` is rational exactly when the rational `h2` is the square of a rational, and similarly for the other square roots. Tangent curves always have rational fields.
+**Closed form.** The tables store rational lines, circles and ellipses as analytic curves. CC6 also stores ellipses with exact algebraic fields as analytic curves. Other components with irrational fields use an intersection curve `Curve::Intersection { surfaces: [a, b], witness }` with the witness the tables give, and `curve_form` returns its closed form. A line origin `F + sqrt(h2) v` is rational exactly when the rational `h2` is the square of a rational, and similarly for the other square roots. Tangent curves in the plane/cylinder/sphere tables have rational fields.
 
 **Natural direction.** An intersection curve runs along `grad f_a x grad f_b` (piece 2), with `f_a` the implicit of the first argument. Every analytic curve this piece adds for a crossing component runs the same way, so the tables give each line's `dir` and each circle's and ellipse's `normal` with the sign that makes this true. Two exceptions, where `grad f_a x grad f_b` vanishes or changes sign: tangent curves, whose direction the tables fix by an axis; and the two ellipses of configuration CC6, which pass through singular points.
 
@@ -260,7 +262,7 @@ The plane and the cylinder are whichever arguments have those kinds. `s = n . w`
 
 In CC4 and CC5, with `X = sqrt(r_B^2 - delta2)`, the witnesses are `W+ = f_B + X e1 + (f_S - f_B) + ((gamma X + r_S) / alpha) e3` and `W- = f_B - X e1 + (f_S - f_B) + ((r_S - gamma X) / alpha) e3`. Each lies where `y = delta`, so `(alpha z - gamma x)^2 = r_S^2`. The branch with witness `W+` is the one on the side `(p - f_B) . e1 > 0`.
 
-In CC6 the axes meet at `O = f_B = f_S`. Let `k = |w_B| |w_S|`. When `k^2` is not the square of a rational, the pair is refused with `intersect.unsupported-pair`. Otherwise `k` is rational, `n- = |w_S|^2 w_B - k w_S` and `n+ = |w_S|^2 w_B + k w_S` are rational and perpendicular, and `cos = (w_B . w_S) / k`. With `r = r_B = r_S`:
+In CC6 the axes meet at `O = f_B = f_S`. Let `k = |w_B| |w_S|`. The perpendicular plane normals are `n- = |w_S|^2 w_B - k w_S` and `n+ = |w_S|^2 w_B + k w_S`, and `cos = (w_B . w_S) / k`. Scaling either axis by a nonzero factor preserves the two section planes as a set. With `r = r_B = r_S`:
 
 1. the ellipse with `center = O`, `normal = n-`, `major_dir = n+`, `major_sq = 2 r^2 / (1 - cos)`, `minor_sq = r^2`;
 2. the ellipse with `center = O`, `normal = n+`, `major_dir = n-`, `major_sq = 2 r^2 / (1 + cos)`, `minor_sq = r^2`.
@@ -432,8 +434,8 @@ A trace piece encloses its non-rational constants when a call needs them, at tha
 
 | Code | When |
 | --- | --- |
-| `intersect.unsupported-pair` | the CC6 pair whose axis lengths have an irrational ratio, or an unknown surface kind |
-| `intersect.unsupported-curve` | an unsupported manually defined intersection, including the CC6 definition described above |
+| `intersect.unsupported-pair` | an unknown surface kind |
+| `intersect.unsupported-curve` | an unsupported manually defined intersection, including manually defined witnesses for two-ellipse pairs |
 | `intersect.traced-pair-required` | a valid cone/torus pose needs the general certified branch tracer |
 | `intersect.algebraic-direction-required` | a valid closed form needs an irrational direction that the current rational frame cannot store |
 

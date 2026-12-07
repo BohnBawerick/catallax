@@ -421,6 +421,22 @@ fn shared_sphere_cone_and_cylinder_have_exact_nappe_sections() {
         };
         let mut shared = None;
         let mut dec = Decider::default();
+        for x in [-6, 6] {
+            let witness = explicit(&mut g, pi([x, 0, 8]));
+            let opposite = explicit(&mut g, pi([-x, 0, 8]));
+            let raw = g.add_curve(Curve::Intersection(IntersectionCurve {
+                surfaces: supports,
+                witness,
+            }));
+            assert_eq!(
+                curve_form(&g, raw, &mut dec).unwrap_err().code,
+                "intersect.unsupported-curve"
+            );
+            assert!(matches!(
+                on_curve(&g, raw, opposite, &mut dec),
+                Outcome::Refused(error) if error.code == "intersect.unsupported-curve"
+            ));
+        }
         for (index, part) in [first, second].into_iter().enumerate() {
             let Component::Curve {
                 curve,

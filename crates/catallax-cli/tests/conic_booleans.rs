@@ -1,6 +1,6 @@
 //! Complete conic boolean paths: closed shells, exact-reference properties,
 //! rational-pose covariance, certified STEP or refusals, and volume conservation.
-use catallax_boolean::{BoolOp, boolean};
+use catallax_boolean::{BoolOp, Containment, boolean, classify_point};
 use catallax_measure::{Accuracy, Enclosure, VolumeAreaCentroid, volume_area_centroid};
 use catallax_numbers::{Ball, Decider, Rational};
 use catallax_shapes::{Pose, RPoint3, RVector3, Rotation, Surface};
@@ -413,6 +413,18 @@ fn angled_countersink_and_bore_export_exact_intersection() {
     let result = boolean(&mut model, head, bore, BoolOp::Intersect, &mut dec).unwrap();
     assert!(result.marks.is_empty(), "{:?}", result.marks);
     check_shells(&model, result.body, &[2]);
+    for ([x, y, z], expected) in [
+        ([0, 0, 5], Containment::Inside),
+        ([0, 0, 9], Containment::Outside),
+        ([7, 0, 5], Containment::Outside),
+    ] {
+        let point = RPoint3::new(r(x), r(y), r(z));
+        assert_eq!(
+            classify_point(&mut model, result.body, &point, &mut dec).proven(),
+            Some(&expected),
+            "query {point:?}"
+        );
+    }
     exported(&model, result.body, &mut dec);
 }
 

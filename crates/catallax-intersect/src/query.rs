@@ -69,6 +69,13 @@ pub(super) fn validate(
                     "a raw intersection witness has no checked patch-parameter component binding",
                 ));
             }
+            if p.divider.is_none()
+                && let [first, second] = p.curves.as_slice()
+                && matches!(first.form, CurveForm::Ellipse { .. })
+                && matches!(second.form, CurveForm::Ellipse { .. })
+            {
+                return Err(refused_curve());
+            }
             if let (Surface::Cylinder(a), Surface::Cylinder(b)) =
                 (geom.surface(i.surfaces[0]), geom.surface(i.surfaces[1]))
                 && p.frame.is_none()

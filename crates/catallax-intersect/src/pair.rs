@@ -487,12 +487,7 @@ fn parallel_cylinders(a: &Cylinder, b: &Cylinder, dec: &mut Decider) -> Result<P
         true,
     ))
 }
-fn cylinders(
-    a: &Cylinder,
-    b: &Cylinder,
-    rational: bool,
-    dec: &mut Decider,
-) -> Result<Plan, Refusal> {
+fn cylinders(a: &Cylinder, b: &Cylinder, dec: &mut Decider) -> Result<Plan, Refusal> {
     if vector_zero(&a.axis.cross(&b.axis), dec)? {
         return parallel_cylinders(a, b, dec);
     }
@@ -525,19 +520,7 @@ fn cylinders(
     }
     let zero_delta = is_zero(&delta2, dec)?;
     if zero_delta && is_zero(&diff, dec)? {
-        let norm_product = big.axis.norm_squared() * small.axis.norm_squared();
-        let k = if rational {
-            // Preserve the existing rational CC6 coverage boundary and answers.
-            rational_sqrt(
-                norm_product
-                    .rational_ref()
-                    .expect("rational cylinder frame"),
-            )
-            .ok_or_else(refused_pair)?
-            .into()
-        } else {
-            root_real(&norm_product)
-        };
+        let k = root_real(&(big.axis.norm_squared() * small.axis.norm_squared()));
         let nm = big
             .axis
             .scaled(&small.axis.norm_squared())
@@ -965,7 +948,7 @@ fn uncached_plan(
         (Surface::Plane(p), Surface::Sphere(c)) => plane_sphere(p, c, s(1), dec),
         (Surface::Sphere(c), Surface::Plane(p)) => plane_sphere(p, c, s(-1), dec),
         (Surface::Sphere(a), Surface::Sphere(b)) => spheres(a, b, dec),
-        (Surface::Cylinder(a), Surface::Cylinder(b)) => cylinders(a, b, rational, dec),
+        (Surface::Cylinder(a), Surface::Cylinder(b)) => cylinders(a, b, dec),
         (Surface::Cylinder(c), Surface::Sphere(sphere)) => cylinder_sphere(c, sphere, s(1), dec),
         (Surface::Sphere(sphere), Surface::Cylinder(c)) => cylinder_sphere(c, sphere, s(-1), dec),
         (Surface::Plane(p), Surface::EllipticCylinder(c)) => plane_elliptic(p, c, s(1), dec),

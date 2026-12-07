@@ -2,7 +2,7 @@
 //! exact tensor Bernstein coefficients on the same closed parameter rectangle.
 
 use super::super::{Dense, add, interval_dot, less, mul};
-use super::{bernstein, quotient, unit};
+use super::{quotient, unit};
 use crate::BSplineSurface;
 use catallax_numbers::{Decider, Rational, Refusal, Sign};
 
@@ -28,7 +28,7 @@ fn cross(a: &[Dense; 3], b: &[Dense; 3], dec: &mut Decider) -> Result<[Dense; 3]
 }
 
 fn range(p: &Dense, dec: &mut Decider) -> Result<[Rational; 2], Refusal> {
-    bernstein(p, dec)?.range(dec)
+    p.bernstein(dec)?.range(dec)
 }
 
 fn magnitude([lo, hi]: [Rational; 2], dec: &mut Decider) -> Result<Rational, Refusal> {

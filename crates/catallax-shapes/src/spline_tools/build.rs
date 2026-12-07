@@ -360,6 +360,30 @@ fn cardinals(
     cardinals_on_knots(nodes, degree, knots, dec)
 }
 
+fn validate_interpolation_knots(
+    nodes: &[Rational],
+    degree: usize,
+    knots: &[Rational],
+    dec: &Decider,
+) -> Result<(), Refusal> {
+    let n = nodes.len();
+    axis(degree, knots, n, dec)?;
+    if knots.first() != Some(&knots[degree]) || knots.last() != Some(&knots[n]) {
+        return Err(invalid(
+            "prescribed interpolation requires clamped knot ends",
+        ));
+    }
+    if nodes.windows(2).any(|pair| pair[0] >= pair[1])
+        || nodes[0] < knots[degree]
+        || nodes[n - 1] > knots[n]
+    {
+        return Err(invalid(
+            "interpolation nodes must increase inside the active knot domain",
+        ));
+    }
+    Ok(())
+}
+
 fn cardinals_on_knots(
     nodes: &[Rational],
     degree: usize,
@@ -374,20 +398,7 @@ fn cardinals_on_knots(
     dec.charge_work(
         u64::try_from(entries).map_err(|_| invalid("interpolation work count overflows"))?,
     )?;
-    axis(degree, &knots, n, dec)?;
-    if knots.first() != Some(&knots[degree]) || knots.last() != Some(&knots[n]) {
-        return Err(invalid(
-            "prescribed interpolation requires clamped knot ends",
-        ));
-    }
-    if nodes.windows(2).any(|pair| pair[0] >= pair[1])
-        || nodes[0] < knots[degree]
-        || nodes[n - 1] > knots[n]
-    {
-        return Err(invalid(
-            "interpolation nodes must increase inside the active knot domain",
-        ));
-    }
+    validate_interpolation_knots(nodes, degree, &knots, dec)?;
     let mut matrix = capacity(n, dec)?;
     for (i, t) in nodes.iter().enumerate() {
         let mut row = basis(degree, &knots, n, t, dec)?;
@@ -396,33 +407,7 @@ fn cardinals_on_knots(
         row.extend((0..n).map(|j| Rational::from_i64(i64::from(i == j))));
         matrix.push(row);
     }
-    for pivot in 0..n {
-        dec.charge_work(
-            u64::try_from(n - pivot).map_err(|_| invalid("interpolation pivot work overflows"))?,
-        )?;
-        let source = (pivot..n)
-            .find(|i| !matrix[*i][pivot].is_zero())
-            .ok_or_else(|| invalid("singular interpolation parameters"))?;
-        matrix.swap(pivot, source);
-        let divisor = matrix[pivot][pivot].clone();
-        for j in pivot..width {
-            dec.charge_work(1)?;
-            matrix[pivot][j] = &matrix[pivot][j] / &divisor;
-        }
-        for i in 0..n {
-            if i == pivot {
-                continue;
-            }
-            let factor = matrix[i][pivot].clone();
-            if factor.is_zero() {
-                continue;
-            }
-            for j in pivot..width {
-                dec.charge_work(2)?;
-                matrix[i][j] = &matrix[i][j] - &(&factor * &matrix[pivot][j]);
-            }
-        }
-    }
+    solve_interpolation(&mut matrix, dec)?;
     let mut result = capacity(n, dec)?;
     for i in 0..n {
         let mut controls = capacity(n, dec)?;
@@ -440,6 +425,53 @@ fn cardinals_on_knots(
         )?);
     }
     Ok(result)
+}
+
+fn solve_interpolation(matrix: &mut [Vec<Rational>], dec: &mut Decider) -> Result<(), Refusal> {
+    let n = matrix.len();
+    let width = matrix[0].len();
+    let mut nonzero = capacity(width, dec)?;
+    for pivot in 0..n {
+        dec.charge_work((n as u64).saturating_add((width - pivot) as u64))?;
+        let source = (pivot..n)
+            .find(|i| !matrix[*i][pivot].is_zero())
+            .ok_or_else(|| invalid("singular interpolation parameters"))?;
+        matrix.swap(pivot, source);
+        let divisor = matrix[pivot][pivot].clone();
+        nonzero.clear();
+        for j in pivot..width {
+            let value = &mut matrix[pivot][j];
+            if !value.is_zero() {
+                dec.charge_work(1)?;
+                *value = &*value / &divisor;
+                nonzero.push(j);
+            }
+        }
+        for i in pivot + 1..n {
+            let factor = matrix[i][pivot].clone();
+            if factor.is_zero() {
+                continue;
+            }
+            for &j in &nonzero {
+                dec.charge_work(2)?;
+                matrix[i][j] = &matrix[i][j] - &(&factor * &matrix[pivot][j]);
+            }
+        }
+    }
+    for pivot in (1..n).rev() {
+        dec.charge_work(pivot as u64)?;
+        for i in 0..pivot {
+            let factor = matrix[i][pivot].clone();
+            if factor.is_zero() {
+                continue;
+            }
+            for j in n..width {
+                dec.charge_work(2)?;
+                matrix[i][j] = &matrix[i][j] - &(&factor * &matrix[pivot][j]);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn scalar_piece(
@@ -540,28 +572,6 @@ impl RationalSplineSurface {
         points: &[RationalPoint],
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        Self::interpolate_grid(parameters, degrees, points, None, dec)
-    }
-
-    /// Interpolates a u-major grid in a prescribed clamped expanded knot basis.
-    /// Parameters must increase inside each active domain; singular systems refuse.
-    pub fn through_grid_on_knots(
-        parameters: [&[Rational]; 2],
-        degrees: [usize; 2],
-        knots: [Vec<Rational>; 2],
-        points: &[RationalPoint],
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        Self::interpolate_grid(parameters, degrees, points, Some(knots), dec)
-    }
-
-    fn interpolate_grid(
-        parameters: [&[Rational]; 2],
-        degrees: [usize; 2],
-        points: &[RationalPoint],
-        knots: Option<[Vec<Rational>; 2]>,
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
         let count = parameters.map(<[Rational]>::len);
         if count[0] < 2 || count[1] < 2 || count[0].checked_mul(count[1]) != Some(points.len()) {
             return Err(invalid(
@@ -569,27 +579,20 @@ impl RationalSplineSurface {
             ));
         }
         let _tensor_work = size(&[points.len(), points.len(), 7])?;
-        let bases = if let Some([u, v]) = knots {
-            [
-                cardinals_on_knots(parameters[0], degrees[0], u, dec)?,
-                cardinals_on_knots(parameters[1], degrees[1], v, dec)?,
-            ]
-        } else {
-            [
-                cardinals(
-                    parameters[0],
-                    degrees[0],
-                    [&parameters[0][0], &parameters[0][count[0] - 1]],
-                    dec,
-                )?,
-                cardinals(
-                    parameters[1],
-                    degrees[1],
-                    [&parameters[1][0], &parameters[1][count[1] - 1]],
-                    dec,
-                )?,
-            ]
-        };
+        let bases = [
+            cardinals(
+                parameters[0],
+                degrees[0],
+                [&parameters[0][0], &parameters[0][count[0] - 1]],
+                dec,
+            )?,
+            cardinals(
+                parameters[1],
+                degrees[1],
+                [&parameters[1][0], &parameters[1][count[1] - 1]],
+                dec,
+            )?,
+        ];
         let mut controls = filled(points.len(), std::array::from_fn(|_| Rational::zero()), dec)?;
         for u in 0..count[0] {
             for v in 0..count[1] {
@@ -608,6 +611,59 @@ impl RationalSplineSurface {
         Self::new(
             degrees,
             [bases[0][0].knots.clone(), bases[1][0].knots.clone()],
+            count,
+            controls,
+            filled(points.len(), Rational::one(), dec)?,
+            dec,
+        )
+    }
+
+    /// Interpolates a u-major grid in a prescribed clamped expanded knot basis.
+    /// Parameters must increase inside each active domain; singular systems refuse.
+    pub fn through_grid_on_knots(
+        parameters: [&[Rational]; 2],
+        degrees: [usize; 2],
+        knots: [Vec<Rational>; 2],
+        points: &[RationalPoint],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let count = parameters.map(<[Rational]>::len);
+        if count[0] < 2 || count[1] < 2 || count[0].checked_mul(count[1]) != Some(points.len()) {
+            return Err(invalid(
+                "grid must contain at least two rows and columns and match its parameter counts",
+            ));
+        }
+        let mut controls = capacity(points.len(), dec)?;
+        controls.extend_from_slice(points);
+        let strides = [count[1], 1];
+        for axis in 0..2 {
+            let across = 1 - axis;
+            let n = count[axis];
+            let nodes = parameters[axis];
+            validate_interpolation_knots(nodes, degrees[axis], &knots[axis], dec)?;
+            let rhs = size(&[3, count[across]])?;
+            let mut matrix = capacity(n, dec)?;
+            for (i, node) in nodes.iter().enumerate() {
+                let mut row = basis(degrees[axis], &knots[axis], n, node, dec)?;
+                dec.charge_work(rhs as u64)?;
+                row.try_reserve_exact(rhs).map_err(|e| {
+                    Refusal::new("shapes.spline-construction-memory", e.to_string())
+                })?;
+                for j in 0..count[across] {
+                    row.extend_from_slice(&controls[i * strides[axis] + j * strides[across]]);
+                }
+                matrix.push(row);
+            }
+            solve_interpolation(&mut matrix, dec)?;
+            for (i, row) in matrix.iter().enumerate() {
+                for (j, point) in row[n..].chunks_exact(3).enumerate() {
+                    controls[i * strides[axis] + j * strides[across]].clone_from_slice(point);
+                }
+            }
+        }
+        Self::new(
+            degrees,
+            knots,
             count,
             controls,
             filled(points.len(), Rational::one(), dec)?,

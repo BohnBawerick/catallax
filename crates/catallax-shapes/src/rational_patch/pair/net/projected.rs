@@ -6,7 +6,7 @@
 //! Its determinant/trace bound, divided by max(W)², retains the same global
 //! strong-monotonicity invariant as interval admission. No sample is a proof.
 
-use super::admission::{bernstein, quotient, restricted_range, restriction};
+use super::admission::{quotient, restricted_range, restriction};
 use super::*;
 
 pub(crate) struct ProjectedJacobian {
@@ -169,7 +169,7 @@ impl ProjectedJacobian {
             Dense::local(&homogeneous[2], &domain, dec)?,
             Dense::local(&homogeneous[3], &domain, dec)?,
         ];
-        let weight = bernstein(&local[3], dec)?;
+        let weight = local[3].bernstein(dec)?;
         if !weight.all_positive() {
             return Err(Refusal::new(
                 "shapes.rational-atlas-polynomial-weights",
@@ -197,8 +197,8 @@ impl ProjectedJacobian {
         let n21 = derivative(&projected[1], 0, dec)?;
         let one = Rational::one();
         let off = combine(&[(&n12, &one), (&n21, &one)], dec)?;
-        let mut diagonal = [bernstein(&n11, dec)?, bernstein(&n22, dec)?];
-        let mut off_sum = bernstein(&off, dec)?;
+        let mut diagonal = [n11.bernstein(dec)?, n22.bernstein(dec)?];
+        let mut off_sum = off.bernstein(dec)?;
         let cuts = std::array::from_fn(|_| [Rational::zero(), Rational::one()]);
         let mut whole_margin = projection_bound(
             &weight,
@@ -210,9 +210,9 @@ impl ProjectedJacobian {
         )?;
         if whole_margin.sign() != Sign::Positive && *balance != one {
             let scaled = combine(&[(&n22, balance)], dec)?;
-            let scaled_diagonal = bernstein(&scaled, dec)?;
+            let scaled_diagonal = scaled.bernstein(dec)?;
             let scaled_off = combine(&[(&n12, &one), (&n21, balance)], dec)?;
-            let scaled_off = bernstein(&scaled_off, dec)?;
+            let scaled_off = scaled_off.bernstein(dec)?;
             let balanced_margin = projection_bound(
                 &weight,
                 [&diagonal[0], &scaled_diagonal],

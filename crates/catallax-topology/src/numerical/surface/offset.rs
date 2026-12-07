@@ -32,6 +32,41 @@ impl CertifiedSplineOffset<'_> {
     }
 }
 
+fn affine_translation(
+    source: &RationalSplineSurface,
+    axis: usize,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let count = source.control_count();
+    let stride = [count[1], 1];
+    let across = 1 - axis;
+    let degree = source.degrees()[axis];
+    let knots = source.knots()[axis];
+    let controls = source.controls();
+    let weights = source.weights();
+    let last = (count[axis] - 1) * stride[axis];
+    let displacement: RationalPoint = std::array::from_fn(|c| &controls[last][c] - &controls[0][c]);
+    let width = &knots[count[axis]] - &knots[degree];
+    let scaled_width = &width * &Rational::from_i64(degree as i64);
+    for i in 1..count[axis] {
+        let knot_step = &knots[i + degree] - &knots[i];
+        let expected = displacement.each_ref().map(|d| d * &knot_step);
+        for j in 0..count[across] {
+            dec.charge_work(13)?;
+            let index = i * stride[axis] + j * stride[across];
+            let prev = index - stride[axis];
+            if weights[index] != weights[prev]
+                || (0..3).any(|c| {
+                    &(&controls[index][c] - &controls[prev][c]) * &scaled_width != expected[c]
+                })
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 impl SplineSurfaceBody {
     /// Fits a signed offset to the sheet's stated tolerance. Every closed knot
     /// rectangle, including its one-sided boundary values, must certify. Only
@@ -48,6 +83,14 @@ impl SplineSurfaceBody {
             let source = &self.source;
             let carrier = source.to_surface(dec)?;
             let mut workspace = carrier.span_workspace();
+            let refine = match [
+                affine_translation(source, 0, dec)?,
+                affine_translation(source, 1, dec)?,
+            ] {
+                [true, false] => [false, true],
+                [false, true] => [true, false],
+                _ => [true, true],
+            };
             let divisions = source.degrees().map(|d| d.div_ceil(3).max(1));
             let mut intervals = [
                 offset_intervals(source, 0, divisions[0], dec)?,
@@ -78,13 +121,13 @@ impl SplineSurfaceBody {
                                 maximum = maximum.max(bound);
                             }
                             _ => {
-                                splits[0][i] = true;
-                                splits[1][j] = true;
+                                splits[0][i] = refine[0];
+                                splits[1][j] = refine[1];
                             }
                         }
                     }
                 }
-                if !splits[0].contains(&true) {
+                if splits.iter().all(|flags| !flags.contains(&true)) {
                     return Ok(CertifiedSplineOffset {
                         source,
                         distance_mm,

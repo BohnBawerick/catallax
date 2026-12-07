@@ -229,8 +229,7 @@ impl Dense {
                         if a.is_zero() {
                             continue;
                         }
-                        let factor = Rational::from_ratio(choose(i, k), choose(d, k))
-                            .expect("positive binomial");
+                        let factor = bernstein_factor(i, d, k, dec)?;
                         let term = mul(a, &factor, dec)?;
                         total = add(&total, &term, dec)?;
                     }
@@ -246,7 +245,22 @@ impl Dense {
 }
 
 fn choose(n: usize, k: usize) -> i64 {
-    (0..k).fold(1i64, |a, i| a * (n - i) as i64 / (i + 1) as i64)
+    (0..k.min(n - k)).fold(1i64, |a, i| a * (n - i) as i64 / (i + 1) as i64)
+}
+
+fn bernstein_factor(i: usize, d: usize, k: usize, dec: &mut Decider) -> Result<Rational, Refusal> {
+    if d <= 60 {
+        return Ok(Rational::from_ratio(choose(i, k), choose(d, k)).expect("positive binomial"));
+    }
+    let mut factor = Rational::one();
+    if i != d {
+        for j in 0..k {
+            let step =
+                Rational::from_ratio((i - j) as i64, (d - j) as i64).expect("positive binomial");
+            factor = mul(&factor, &step, dec)?;
+        }
+    }
+    Ok(factor)
 }
 
 /// A Bernstein coefficient.

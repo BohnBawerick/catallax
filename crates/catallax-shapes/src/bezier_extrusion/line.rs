@@ -42,7 +42,7 @@ impl BezierExtrusion {
         let curve = self.lower_edge();
         if exact_sign(&shadow.norm_squared(), dec)? == Sign::Zero {
             let height = &origin.minus(&self.controls()[0]).dot(axis) / &axis_sq;
-            let projected = origin.plus(&axis.scaled(&(-height)));
+            let projected = origin.plus(&axis.scaled(&(-&height)));
             if curve.unique_parameter_of(&projected, dec)?.is_none() {
                 return Ok(Vec::new());
             }

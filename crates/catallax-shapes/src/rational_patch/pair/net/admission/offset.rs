@@ -290,9 +290,11 @@ fn source_weight_min(weights: &Grid, dec: &mut Decider) -> Result<Rational, Refu
     let mut varies = [false; 2];
     for (index, coefficient) in weights.v.iter().enumerate() {
         if !varies[0] && index >= stride {
+            dec.charge_traversal(1)?;
             varies[0] = !dec.exact_eq(coefficient, &weights.v[index - stride])?;
         }
         if !varies[1] && index % stride != 0 {
+            dec.charge_traversal(1)?;
             varies[1] = !dec.exact_eq(coefficient, &weights.v[index - 1])?;
         }
         if varies == [true; 2] {
@@ -535,6 +537,29 @@ mod tests {
     use super::*;
     use crate::work_test::first_allowance;
     use catallax_numbers::{BudgetPolicy, with_operation_budget};
+
+    #[test]
+    fn source_weight_min_charges_both_directional_checks() {
+        let side = 8;
+        let weights = Grid {
+            deg: [side - 1; 2],
+            v: vec![Rational::one(); side * side],
+        };
+        let adjacent_pairs = 2 * side * (side - 1);
+        let allowance = (side * side + 1 + adjacent_pairs) as u64;
+        let check = |limit| {
+            with_operation_budget(limit, || {
+                source_weight_min(&weights, &mut Decider::default())
+            })
+        };
+        assert_eq!(
+            check(allowance - 1).0.unwrap_err().code,
+            "numbers.operation-budget"
+        );
+        let (minimum, work) = check(allowance);
+        assert_eq!(minimum.unwrap(), Rational::one());
+        assert_eq!(work.used, allowance);
+    }
 
     #[test]
     fn source_weight_min_uses_the_elevated_unreduced_weights() {

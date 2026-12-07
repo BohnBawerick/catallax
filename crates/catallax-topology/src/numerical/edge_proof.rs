@@ -532,6 +532,58 @@ impl Copies<'_> {
             &tangent[i] - &(&su[i] * &u + &sv[i] * &v)
         })))
     }
+
+    fn spline_residual_acceleration(&self, t: [&Rational; 2], dec: &Decider) -> Option<[Ball; 3]> {
+        let Surface::BSpline(surface) = self.surface else {
+            return None;
+        };
+        let surface = surface.carrier();
+        // The slope can jump at a knot, so bound one smooth span at a time.
+        let one_span = |knots: &[Rational], [lo, hi]: [&Rational; 2]| {
+            knots
+                .get(knots.partition_point(|knot| knot <= lo))
+                .is_none_or(|knot| knot >= hi)
+        };
+        let zero = || ball(&Rational::zero());
+        let curve_second = match self.curve {
+            Curve::Line(_) => [zero(), zero(), zero()],
+            Curve::BSpline(curve) if one_span(curve.knots(), t) => {
+                curve.jet_box(t, BITS, dec).ok()?.second
+            }
+            _ => return None,
+        };
+        let (uv, [u, v], [uu, vv]) = match &self.map {
+            ParameterMap::Linear { slope, .. } => (
+                self.map.uv(t, dec).ok()?,
+                slope.each_ref().map(ball),
+                [zero(), zero()],
+            ),
+            ParameterMap::Native(uv) if one_span(uv.knots(), t) => {
+                let jet = uv.jet_box(t, BITS, dec).ok()?;
+                let [u, v, _] = jet.value;
+                let [du, dv, _] = jet.first;
+                let [ddu, ddv, _] = jet.second;
+                ([[u.lo(), u.hi()], [v.lo(), v.hi()]], [du, dv], [ddu, ddv])
+            }
+            _ => return None,
+        };
+        let [a, b] = uv.each_ref().map(|axis| axis.each_ref());
+        let [ku, kv] = surface.knots();
+        if !one_span(ku, a) || !one_span(kv, b) {
+            return None;
+        }
+        let jet = surface.jet_box(a, b, BITS, dec).ok()?;
+        let [su, sv] = jet.first;
+        let [suu, suv, svv] = jet.second;
+        let u2 = u.square();
+        let twice_uv = &ball(&Rational::from(2)) * &(&u * &v);
+        let v2 = v.square();
+        Some(std::array::from_fn(|i| {
+            let lift_second =
+                &su[i] * &uu + &sv[i] * &vv + &suu[i] * &u2 + &suv[i] * &twice_uv + &svv[i] * &v2;
+            &curve_second[i] - &lift_second
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -967,6 +1019,20 @@ fn bisect(
     if let Ok(center) = copies.residual([&mid, &mid], dec) {
         if norm_squared(&center).lo() > *limit_sq {
             return Err(EdgeProofFailure::AboveLimit);
+        }
+        if copies.optimized
+            && let Some(acceleration) = copies.spline_residual_acceleration([lo, hi], dec)
+            && let Ok(Some(slope)) = copies.derivative([&mid, &mid], dec)
+        {
+            let offset = range([&(lo - &mid), &(hi - &mid)]);
+            let half_square = offset.square() * ball(&Rational::from_ratio(1, 2).unwrap());
+            let enclosure = std::array::from_fn(|i| {
+                &center[i] + &(&offset * &slope[i]) + &half_square * &acceleration[i]
+            });
+            let bound = norm_squared(&enclosure).hi();
+            if bound <= *limit_sq {
+                return Ok(bound);
+            }
         }
         // The residual is continuous and piecewise smooth. Spline jet boxes
         // include both knot sides, so the mean-value enclosure holds across knots.

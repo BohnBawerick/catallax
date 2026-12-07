@@ -5,7 +5,9 @@
 
 use std::num::NonZeroUsize;
 
-use catallax_features::{BuildError, Built, ImportFiles, evaluate, evaluate_with_files};
+use catallax_features::{
+    BuildError, Built, ImportFiles, evaluate, evaluate_incremental_outcome, evaluate_with_files,
+};
 use catallax_import::sha256_hex;
 use catallax_numbers::{Decider, Rational, Refusal, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
@@ -572,6 +574,27 @@ fn smooth_recipe() -> Recipe {
         .insert(1, json!({"profile":"middle","start":["m_0"]}));
     steps.insert(2, middle);
     Recipe::parse(&value.to_string()).unwrap()
+}
+
+#[test]
+fn cut_across_rounded_smooth_loft_names_the_fitted_face() {
+    let mut value = serde_json::to_value(smooth_recipe()).unwrap();
+    value["steps"].as_array_mut().unwrap().extend([
+        json!({"id":"tool","op":"block","size":["1.1","0.5","0.5"],
+            "pose":{"rotation":["1","0","0","0"],"translation":["0.7","-0.6","0.75"]}}),
+        json!({"id":"slot","op":"boolean","kind":"subtract","target":"round","tool":"tool"}),
+    ]);
+    value["result"] = json!("slot");
+    let recipe = Recipe::parse(&value.to_string()).unwrap();
+    let (result, work) = with_operation_budget(100_000_000, || {
+        evaluate_incremental_outcome(&recipe, None, &ImportFiles::default(), &mut Decider::default())
+    });
+    let Err(BuildError::Geometry { step, refusal }) = result else {
+        panic!("the cut must refuse on the fitted carrier");
+    };
+    assert_eq!(step.as_str(), "slot");
+    assert_eq!(refusal.code, "boolean.tolerant-fitted-face", "{work:?}");
+    assert!(!work.exhausted, "{work:?}");
 }
 
 #[test]

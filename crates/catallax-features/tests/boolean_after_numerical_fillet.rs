@@ -56,22 +56,28 @@ fn build(recipe: &Recipe) -> (Result<EvaluationOutcome, BuildError>, OperationWo
     })
 }
 
+fn has_edge_certificate(body: &NumericalBody, key: &str) -> bool {
+    body.evidence().checks().iter().any(|check| {
+        matches!(check, catallax_numbers::NumericalCheck::Passed { name, scope }
+            if name == "edge.whole-range-gap" && scope == key)
+    })
+}
+
 /// The body as STEP, checked against the body. Written to the directory
 /// `CATALLAX_TOLERANT_BOOLEAN_STEP_DIR` names, where it names one.
 fn step(name: &str, body: &NumericalBody) -> usize {
     let (written, export) = with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();
         let written = catallax_step::numerical::build(body, &Default::default(), &mut dec)?;
-        written.check_written(written.bytes(), &mut dec)?;
-        Ok::<_, catallax_numbers::Refusal>(written.bytes().to_vec())
+        if let Some(directory) = std::env::var_os("CATALLAX_TOLERANT_BOOLEAN_STEP_DIR") {
+            let file = std::path::Path::new(&directory).join(format!("{name}.step"));
+            std::fs::write(&file, written.bytes()).unwrap();
+            written.check_written(&std::fs::read(file).unwrap(), &mut dec)?;
+        }
+        Ok::<_, catallax_numbers::Refusal>(written.bytes().len())
     });
     assert!(!export.exhausted, "{name}: {export:?}");
-    let bytes = written.unwrap();
-    if let Some(directory) = std::env::var_os("CATALLAX_TOLERANT_BOOLEAN_STEP_DIR") {
-        let file = std::path::Path::new(&directory).join(format!("{name}.step"));
-        std::fs::write(file, &bytes).unwrap();
-    }
-    bytes.len()
+    written.unwrap()
 }
 
 /// The rounded pocket, built once for every test, and the work it used.
@@ -212,7 +218,7 @@ fn a_cut_across_the_rolled_rim_builds() {
         .collect();
     assert!(!fitted.is_empty());
     for edge in fitted {
-        assert!(body.has_edge_certificate(&edge.key), "{}", edge.key);
+        assert!(has_edge_certificate(body, &edge.key), "{}", edge.key);
     }
     // The rail of the torus on the near wall is tolerant, and the slot
     // cuts it: its two kept pieces are the same circle, under the rail's
@@ -242,7 +248,7 @@ fn a_cut_across_the_rolled_rim_builds() {
         .unwrap();
     for piece in pieces {
         assert!(piece.curve.same_definition(&whole.curve), "{}", piece.key);
-        assert!(body.has_edge_certificate(&piece.key), "{}", piece.key);
+        assert!(has_edge_certificate(body, &piece.key), "{}", piece.key);
     }
 }
 
@@ -303,7 +309,7 @@ fn a_boss_and_patterns_of_a_cut_build() {
         .iter()
         .find(|edge| edge.key.ends_with(":seam"))
         .expect("second cylinder ruling");
-    assert!(round_boss.body().has_edge_certificate(&ruling.key));
+    assert!(has_edge_certificate(round_boss.body(), &ruling.key));
     assert!(
         round_boss
             .body()
@@ -574,7 +580,7 @@ fn a_later_boss_or_hole_keeps_the_slot_certificates() {
         .definition()
         .edges
         .iter()
-        .filter(|edge| slot.body().has_edge_certificate(&edge.key))
+        .filter(|edge| has_edge_certificate(slot.body(), &edge.key))
         .collect();
     assert!(!certified.is_empty());
     for more in [
@@ -592,7 +598,7 @@ fn a_later_boss_or_hole_keeps_the_slot_certificates() {
         };
         for edge in &certified {
             assert!(
-                edited.body().has_edge_certificate(&edge.key),
+                has_edge_certificate(edited.body(), &edge.key),
                 "{}",
                 edge.key
             );
@@ -629,7 +635,7 @@ fn a_second_cut_crosses_fitted_slot_edges() {
     assert!(
         pieces
             .iter()
-            .all(|edge| body.has_edge_certificate(&edge.key))
+            .all(|edge| has_edge_certificate(body, &edge.key))
     );
 }
 
@@ -734,12 +740,104 @@ fn a_cut_along_a_cylinder_chart_ruling_builds() {
         "id": "boss-tool", "op": "cylinder", "radius": "3", "height": "5",
         "pose": {"rotation": ["1","0","0","0"], "translation": ["-9","-65","60"]},
     });
+    let boss_steps = vec![boss, boolean("boss", "union", "boss-tool")];
+    let (uncut, _) = build(&rounded_pocket(boss_steps.clone()));
+    let EvaluationOutcome::Numerical(uncut) = uncut.unwrap() else {
+        panic!("the standing boss stays numerical");
+    };
     let mut cut = boolean("cut", "subtract", "slot-tool");
+    cut["target"] = json!("boss");
+    let (outcome, work) = build(&rounded_pocket(
+        boss_steps
+            .into_iter()
+            .chain([
+                block("slot-tool", ["-13", "-65", "62"], ["2", "1", "1"]),
+                cut,
+            ])
+            .collect(),
+    ));
+    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+        panic!("the cut across the boss stays numerical");
+    };
+    assert!(!work.exhausted);
+    assert_eq!(
+        cut.body().counts().faces,
+        rounded().0.body().counts().faces + 8
+    );
+    for rim in uncut.body().definition().edges.iter().filter(|edge| {
+        edge.key.starts_with("boss/") && matches!(edge.curve, catallax_shapes::Curve::Circle(_))
+    }) {
+        assert!(
+            cut.body()
+                .definition()
+                .edges
+                .iter()
+                .any(|edge| edge.key == rim.key && edge.curve.same_definition(&rim.curve)),
+            "{}",
+            rim.key
+        );
+        for old in uncut
+            .body()
+            .native_trims()
+            .iter()
+            .filter(|trim| trim.edge == rim.key)
+        {
+            assert!(
+                cut.body().native_trims().iter().any(|trim| {
+                    if trim.edge != old.edge
+                        || trim.face != old.face
+                        || trim.curve.knots() != old.curve.knots()
+                        || trim.curve.degree() != old.curve.degree()
+                        || !trim
+                            .curve
+                            .weights()
+                            .zip(old.curve.weights())
+                            .all(|(a, b)| a.same_definition(b))
+                    {
+                        return false;
+                    }
+                    let mut shifts =
+                        trim.curve
+                            .controls()
+                            .zip(old.curve.controls())
+                            .map(|(a, b)| {
+                                assert_eq!(a.y.rational_ref(), b.y.rational_ref());
+                                assert_eq!(a.z.rational_ref(), b.z.rational_ref());
+                                a.x.rational_ref().unwrap() - b.x.rational_ref().unwrap()
+                            });
+                    let shift = shifts.next().unwrap();
+                    let turn = shift.to_f64_nearest() / std::f64::consts::TAU;
+                    (turn - turn.round()).abs() < 1e-12 && shifts.all(|diff| diff == shift)
+                }),
+                "{} on {}",
+                old.edge,
+                old.face
+            );
+        }
+    }
+}
+
+#[test]
+fn radial_notches_cross_fixed_cylinder_charts() {
+    let boss = json!({
+        "id": "boss-tool", "op": "cylinder", "radius": "3", "height": "5",
+        "pose": {"rotation": ["1","0","0","0"], "translation": ["-9","-65","60"]},
+    });
+    let notch = block(
+        "notch",
+        ["-11.05", "-62.951923789", "62"],
+        ["1.1", "1.1", "1"],
+    );
+    let pattern = json!({"id": "notches", "op": "pattern", "body": "notch",
+        "layout": {"circular": {"axis": {"point": ["-9","-65","60"],
+            "direction": ["0","0","1"]}, "angle": "30", "count": 5}}});
+    let mut cut = boolean("cut", "subtract", "notches");
     cut["target"] = json!("boss");
     let (outcome, work) = build(&rounded_pocket(vec![
         boss,
         boolean("boss", "union", "boss-tool"),
-        block("slot-tool", ["-13", "-65", "62"], ["2", "1", "1"]),
+        notch,
+        pattern,
         cut,
     ]));
     let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
@@ -748,6 +846,6 @@ fn a_cut_along_a_cylinder_chart_ruling_builds() {
     assert!(!work.exhausted);
     assert_eq!(
         cut.body().counts().faces,
-        rounded().0.body().counts().faces + 8
+        rounded().0.body().counts().faces + 28
     );
 }

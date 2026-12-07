@@ -478,31 +478,27 @@ impl NumericalBody {
         self.rebuild_native(definition, native_trims, self.options.clone(), true, dec)
     }
 
-    /// Whether the current evidence certifies this edge over its whole range.
-    pub fn has_edge_certificate(&self, key: &str) -> bool {
-        certified_edge_keys(&self.evidence).any(|scope| scope == key)
-    }
-
     /// Bounds the face copies of edges for a numerical Boolean's classification.
     pub fn boolean_edge_bounds(
         &self,
         dec: &mut Decider,
     ) -> Result<BTreeMap<&str, Rational>, Refusal> {
-        let certified: BTreeSet<_> = certified_edge_keys(&self.evidence).collect();
+        let handles = self.model.edge_handles();
         let mut check = BTreeSet::new();
         let mut bounds = BTreeMap::new();
         for (index, edge) in self.definition.edges.iter().enumerate() {
             dec.charge_work(1)?;
             let key = edge.key.as_str();
-            match &self.model.edge(self.model.edge_handles()[index]).tolerance {
+            match &self.model.edge(handles[index]).tolerance {
                 None => {
                     bounds.insert(key, Rational::zero());
                 }
-                Some(bound) if certified.contains(key) => {
-                    bounds.insert(key, bound.mm().clone());
-                }
                 Some(_) => {
-                    check.insert(index);
+                    if let Some(bound) = self.proved_edge_bounds.get(key) {
+                        bounds.insert(key, bound.clone());
+                    } else {
+                        check.insert(index);
+                    }
                 }
             }
         }
@@ -596,13 +592,10 @@ impl NumericalBody {
                 continue;
             }
             if unchanged
-                && let Some(bound) = &self
-                    .model
-                    .edge(self.model.edge_handles()[old_index])
-                    .tolerance
-                && bound.mm() <= &options.tolerance_mm
+                && let Some(bound) = self.proved_edge_bounds.get(&old.key)
+                && bound <= &options.tolerance_mm
             {
-                result.keep.insert(index, bound.mm().clone());
+                result.keep.insert(index, bound.clone());
             } else {
                 result.check.insert(index);
             }

@@ -230,12 +230,6 @@ pub(crate) struct Curve64 {
 }
 
 impl Curve64 {
-    pub(crate) fn shift_u(&mut self, offset: f64) {
-        for control in &mut self.controls {
-            control[0] += offset * control[3];
-        }
-    }
-
     pub fn new(source: &BSplineCurve, dec: &mut Decider) -> Result<Self, Refusal> {
         charge(source.knots().len() + 4 * source.controls().len(), dec)?;
         let mut controls = Vec::with_capacity(source.controls().len());

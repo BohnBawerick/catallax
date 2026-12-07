@@ -254,6 +254,7 @@ pub(super) fn regions(
     chords: &[Chord],
     imprints: &BTreeMap<usize, Vec<usize>>,
     lying: &BTreeSet<usize>,
+    resting: &mut BTreeSet<Rail>,
     vertices: &Vertices,
     settings: &Settings,
     dec: &mut Decider,
@@ -265,10 +266,49 @@ pub(super) fn regions(
         )
     };
     let mut found = Vec::new();
+    let mut by_ruling = BTreeMap::new();
+    let mut aliases = BTreeMap::new();
+    for (index, chord) in chords.iter().enumerate() {
+        let Some((side, edge)) = chord.ruling else {
+            continue;
+        };
+        let from = chord.chain[0];
+        let to = *chord.chain.last().expect("a section has ends");
+        let (piece, forward) = (0..cuts.pieces(side, edge))
+            .find_map(|piece| {
+                let ends = cuts.ends(operands, vertices, side, edge, piece);
+                if ends == [from, to] {
+                    Some((piece, true))
+                } else if ends == [to, from] {
+                    Some((piece, false))
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| {
+                broken(
+                    operands[side as usize],
+                    chord.faces[side as usize],
+                    "a section does not match its chart ruling",
+                )
+            })?;
+        let rail = Rail::Piece { side, edge, piece };
+        resting.insert(rail);
+        aliases.insert(index, Dart { rail, forward });
+        by_ruling.insert(rail, (index, forward));
+    }
     for side in [Side::Target, Side::Tool] {
         let operand = operands[side as usize];
         let mut by_face: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (index, chord) in chords.iter().enumerate() {
+            if let Some((owner, edge)) = chord.ruling
+                && side == owner
+            {
+                for &(face, ..) in &operand.edges[edge].uses {
+                    by_face.entry(face).or_default();
+                }
+                continue;
+            }
             by_face
                 .entry(chord.faces[side as usize])
                 .or_default()
@@ -333,12 +373,21 @@ pub(super) fn regions(
             let mut next: BTreeMap<Dart, Dart> = BTreeMap::new();
             for chord in own {
                 let segments = chords[*chord].segments.len();
-                let dart = |segment: usize, forward: bool| Dart {
-                    rail: Rail::Chord {
-                        chord: *chord,
-                        segment,
-                    },
-                    forward,
+                let dart = |segment: usize, forward: bool| {
+                    if let Some(alias) = aliases.get(chord) {
+                        Dart {
+                            rail: alias.rail,
+                            forward: alias.forward == forward,
+                        }
+                    } else {
+                        Dart {
+                            rail: Rail::Chord {
+                                chord: *chord,
+                                segment,
+                            },
+                            forward,
+                        }
+                    }
                 };
                 for segment in 0..segments {
                     if segment + 1 < segments {
@@ -365,8 +414,7 @@ pub(super) fn regions(
                     ),
                 ];
                 for (end, (vertex, arriving, leaving)) in at_ends.into_iter().enumerate() {
-                    let (owner, boundary, place) = chord_ends[end];
-                    if owner == side {
+                    if let Some((boundary, place)) = chord_ends[end][side as usize] {
                         if attached
                             .insert((boundary, place, vertex), (arriving, leaving))
                             .is_some()
@@ -412,6 +460,10 @@ pub(super) fn regions(
                     let ends = cuts.ends(operands, vertices, side, edge, piece);
                     let head = if dart.forward { ends[1] } else { ends[0] };
                     let Some((arriving, leaving)) = attached.remove(&(index, *place, head)) else {
+                        if operand.edges[edge].chart_only {
+                            next.insert(*dart, following);
+                            continue;
+                        }
                         return Err(broken(
                             operand,
                             face,
@@ -605,11 +657,15 @@ pub(super) fn regions(
                 // side of the other body's face the region is on.
                 let mut inside = None;
                 for dart in loops.iter().flatten() {
-                    let Rail::Chord { chord, segment } = dart.rail else {
-                        continue;
+                    let (chord, segment, forward) = match dart.rail {
+                        Rail::Chord { chord, segment } => (chord, segment, dart.forward),
+                        rail => match by_ruling.get(&rail) {
+                            Some(&(chord, forward)) => (chord, 0, dart.forward == forward),
+                            None => continue,
+                        },
                     };
                     let (middle, mut travel) = chords[chord].segments[segment].middle();
-                    if !dart.forward {
+                    if !forward {
                         travel = mul(travel, -1.0);
                     }
                     let other = operands[1 - side as usize];

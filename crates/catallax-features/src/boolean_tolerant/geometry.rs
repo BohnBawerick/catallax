@@ -377,6 +377,7 @@ pub(super) fn meetings(
     [a, b]: [f64; 2],
     surface: &Implicit,
     margin: f64,
+    flatness: f64,
     dec: &mut Decider,
 ) -> Result<Vec<Meeting>, Refusal> {
     let (lo, hi) = (a.min(b), a.max(b));
@@ -407,7 +408,7 @@ pub(super) fn meetings(
             return Ok(Vec::new());
         }
         let slope = dot(*direction, *normal);
-        if start.min(end) < -margin && start.max(end) > margin && slope.abs() >= FLATTEST * speed {
+        if start.min(end) < -margin && start.max(end) > margin && slope.abs() >= flatness * speed {
             return Ok(vec![Meeting::Through {
                 at: lo - start / slope,
                 rising: slope > 0.0,
@@ -516,7 +517,7 @@ pub(super) fn meetings(
         charge()?;
         charge()?;
         let rate = (signed(path.point(right)) - signed(path.point(left))) / (right - left);
-        if rate.abs() < FLATTEST * norm(path.tangent(at, [lo, hi])) {
+        if rate.abs() < flatness * norm(path.tangent(at, [lo, hi])) {
             found.push(Meeting::Along { from, to });
         } else {
             found.push(Meeting::Through { at, rising: after });

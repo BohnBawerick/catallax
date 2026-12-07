@@ -12,7 +12,7 @@ use catallax_topology::{
 };
 
 use super::geometry::{Implicit, Path, V, Winding, cross, dot, sub, unit, vector64};
-use super::refuse;
+use super::{CHART_JOIN, refuse};
 use crate::numerical_embedding::nurbs::Curve64;
 
 /// One edge of an operand.
@@ -41,16 +41,6 @@ pub(super) enum Trim {
 }
 
 impl Trim {
-    fn shift_u(&mut self, offset: f64) {
-        match self {
-            Self::Straight(a, b) => {
-                a[0] += offset;
-                b[0] += offset;
-            }
-            Self::Curved { curve, .. } => curve.shift_u(offset),
-        }
-    }
-
     fn ends(&self) -> [[f64; 2]; 2] {
         match self {
             Self::Straight(a, b) => [*a, *b],
@@ -352,7 +342,6 @@ pub(super) struct Operand {
     pub vertices: Vec<V>,
     pub positions: Vec<[Rational; 3]>,
     pub vertex_keys: Vec<String>,
-    pub vertex_tolerance: Vec<f64>,
     pub edges: Vec<OperandEdge>,
     pub faces: Vec<OperandFace>,
 }
@@ -611,15 +600,7 @@ impl Operand {
                 chart,
             });
         }
-        let mut vertex_tolerance = vec![0.0_f64; vertices.len()];
-        for edge in &edges {
-            for (end, at) in edge.ends.into_iter().zip(edge.range) {
-                let gap = super::geometry::distance(vertices[end], edge.path.point(at));
-                vertex_tolerance[end] = vertex_tolerance[end].max(gap).max(edge.tolerance);
-            }
-        }
         Ok(Self {
-            vertex_tolerance,
             vertex_keys: definition
                 .vertices
                 .iter()
@@ -655,7 +636,6 @@ impl Operand {
             .push([exact(point[0])?, exact(point[1])?, exact(point[2])?]);
         self.vertex_keys
             .push(format!("{}:half", self.edges[edge].key));
-        self.vertex_tolerance.push(self.edges[edge].tolerance);
         let parameter = exact(at)?;
         let old = &self.edges[edge];
         let share = (at - old.range[0]) / (old.range[1] - old.range[0]);
@@ -738,7 +718,7 @@ impl Operand {
             if let Some(((0, first), (0, second))) = seam
                 && self.faces[face].loops.len() == 1
             {
-                self.halve_face(face, [first, second], floor, None, dec)?;
+                self.halve_face(face, [first, second], floor, dec)?;
             } else if seam.is_some() {
                 return Err(self.no_seam(face));
             }
@@ -771,108 +751,6 @@ impl Operand {
         }
     }
 
-    pub(super) fn separate_charts(
-        &mut self,
-        other: &Operand,
-        floor: f64,
-        tolerance: &Rational,
-        dec: &mut Decider,
-    ) -> Result<(), Refusal> {
-        let edges = self.edges.len();
-        for ruling in 0..edges {
-            let edge = &self.edges[ruling];
-            let [(a, 0, at_a), (b, 0, at_b)] = edge.uses.as_slice() else {
-                continue;
-            };
-            if !edge.chart_only || a == b {
-                continue;
-            }
-            let [a, b, at_a, at_b] = [*a, *b, *at_a, *at_b];
-            let (first, second) = (&self.faces[a], &self.faces[b]);
-            if first.loops.len() != 1 || second.loops.len() != 1 {
-                continue;
-            }
-            let mut anchors = first.loops[0]
-                .iter()
-                .map(|(index, _)| *index)
-                .filter(|&index| {
-                    index != ruling
-                        && self.edges[index].chart_only
-                        && second.loops[0].iter().any(|(other, _)| *other == index)
-                });
-            let Some(anchor) = anchors.next() else {
-                continue;
-            };
-            if anchors.next().is_some() {
-                continue;
-            }
-            if !super::section::chart_conflict(
-                &edge.path,
-                edge.range,
-                other,
-                floor + 2.0 * edge.tolerance,
-                tolerance,
-                dec,
-            )? {
-                continue;
-            }
-            let [mut uses, rest] = [(first, at_a), (second, at_b)].map(|(face, at)| {
-                let row = &face.loops[0];
-                row[at + 1..]
-                    .iter()
-                    .chain(&row[..at])
-                    .copied()
-                    .collect::<Vec<_>>()
-            });
-            uses.extend(rest);
-            let [mut chart, mut rest] = [(first, at_a), (second, at_b)].map(|(face, at)| {
-                let Chart::Parameters { trims, .. } = &face.chart else {
-                    unreachable!()
-                };
-                let row = &trims[0];
-                row[at + 1..]
-                    .iter()
-                    .chain(&row[..at])
-                    .cloned()
-                    .collect::<Vec<_>>()
-            });
-            let turn = std::f64::consts::TAU;
-            let offset =
-                ((chart.last().unwrap().ends()[1][0] - rest[0].ends()[0][0]) / turn).round() * turn;
-            for trim in &mut rest {
-                trim.shift_u(offset);
-            }
-            chart.extend(rest);
-            let places: Vec<_> = uses
-                .iter()
-                .enumerate()
-                .filter_map(|(place, (index, _))| (*index == anchor).then_some(place))
-                .collect();
-            let [first, second] = places.as_slice() else {
-                return Err(self.no_seam(a));
-            };
-            let bounds_a = self.faces[a].bounds;
-            let bounds_b = self.faces[b].bounds;
-            self.faces[a].bounds = [
-                std::array::from_fn(|i| bounds_a[0][i].min(bounds_b[0][i])),
-                std::array::from_fn(|i| bounds_a[1][i].max(bounds_b[1][i])),
-            ];
-            self.faces[a].loops[0] = uses;
-            let Chart::Parameters { trims, .. } = &mut self.faces[a].chart else {
-                unreachable!()
-            };
-            trims[0] = chart;
-            self.faces[b].loops.clear();
-            self.halve_face(a, [*first, *second], floor, Some((other, tolerance)), dec)?;
-            let mut replaced = self.faces.pop().expect("the second chart");
-            replaced.key = self.faces[b].key.clone();
-            replaced.origin = self.faces[b].origin.clone();
-            self.faces[b] = replaced;
-            self.index_uses();
-        }
-        Ok(())
-    }
-
     fn no_seam(&self, face: usize) -> Refusal {
         refuse(
             "boolean.tolerant-seam",
@@ -888,7 +766,6 @@ impl Operand {
         face: usize,
         [first, second]: [usize; 2],
         floor: f64,
-        against: Option<(&Operand, &Rational)>,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let (origin, axis) = match &self.faces[face].implicit {
@@ -931,8 +808,14 @@ impl Operand {
                     let edge = &self.edges[uses[*place].0];
                     let margin = floor + 2.0 * edge.tolerance;
                     let plane = Implicit::Plane { origin, normal };
-                    let met =
-                        super::geometry::meetings(&edge.path, edge.range, &plane, margin, dec)?;
+                    let met = super::geometry::meetings(
+                        &edge.path,
+                        edge.range,
+                        &plane,
+                        margin,
+                        super::FLATTEST,
+                        dec,
+                    )?;
                     for meeting in met {
                         let at = match meeting {
                             super::geometry::Meeting::Through { at, .. } => at,
@@ -955,26 +838,6 @@ impl Operand {
                 }
             }
             if let [Some(a), Some(b)] = found {
-                if let Some((other, tolerance)) = against {
-                    let p = self.edges[a.0].path.point(a.1);
-                    let q = self.edges[b.0].path.point(b.1);
-                    let ruling = Path::Line {
-                        origin: p,
-                        direction: sub(q, p),
-                    };
-                    let margin =
-                        floor + 2.0 * self.edges[a.0].tolerance.max(self.edges[b.0].tolerance);
-                    if super::section::chart_conflict(
-                        &ruling,
-                        [0.0, 1.0],
-                        other,
-                        margin,
-                        tolerance,
-                        dec,
-                    )? {
-                        continue;
-                    }
-                }
                 cut = Some([a, b]);
                 break;
             }
@@ -1384,15 +1247,46 @@ impl Operand {
         Ok(None)
     }
 
+    pub(super) fn chart_edge(&self, face: usize, p: V, floor: f64) -> Option<(usize, f64)> {
+        self.faces[face]
+            .loops
+            .iter()
+            .flatten()
+            .find_map(|(index, _)| {
+                let edge = &self.edges[*index];
+                if !edge.chart_only {
+                    return None;
+                }
+                let (gap, at) = edge.path.nearest(p, edge.range);
+                (gap <= floor).then_some((*index, at))
+            })
+    }
+
+    pub(super) fn inward(&self, face: usize, edge: usize, p: V, at: f64) -> Option<V> {
+        let edge = &self.edges[edge];
+        let &(_, row, slot) = edge.uses.iter().find(|(index, ..)| *index == face)?;
+        let sense = self.faces[face].loops[row][slot].1;
+        let travel = edge.path.tangent(at, edge.range);
+        let normal = self.normal(face, p)?;
+        let inward = cross(normal, travel);
+        Some(
+            if (sense == Sense::Reversed) != (edge.range[1] < edge.range[0]) {
+                super::geometry::mul(inward, -1.0)
+            } else {
+                inward
+            },
+        )
+    }
+
     /// The least distance from a point to the boundary edges of a face.
     pub(super) fn clearance(&self, face: usize, p: V) -> f64 {
         self.faces[face]
             .loops
             .iter()
             .flatten()
-            .map(|(edge, _)| {
+            .filter_map(|(edge, _)| {
                 let edge = &self.edges[*edge];
-                edge.path.nearest(p, edge.range).0
+                (!edge.chart_only).then(|| edge.path.nearest(p, edge.range).0)
             })
             .fold(f64::INFINITY, f64::min)
     }
@@ -1410,10 +1304,22 @@ impl Operand {
         for (edge, _) in self.faces[face].loops.iter().flatten() {
             dec.charge_work(1)?;
             let edge = &self.edges[*edge];
+            if edge.chart_only {
+                continue;
+            }
             let (away, _) = edge.path.nearest(p, edge.range);
             if away <= margin + 2.0 * edge.tolerance {
                 return Ok(Place::Boundary);
             }
+        }
+        if let Some((edge, _)) = self.chart_edge(face, p, margin.min(CHART_JOIN)) {
+            return Ok(
+                if self.edges[edge].uses.iter().map(|(index, ..)| *index).min() == Some(face) {
+                    Place::Inside
+                } else {
+                    Place::Outside
+                },
+            );
         }
         if let Chart::Parameters { periodic, span, .. } = &self.faces[face].chart {
             let q = self.chart_point(face, p, tolerance, dec)?;

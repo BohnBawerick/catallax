@@ -12,7 +12,7 @@ use super::geometry::{
     sub, unit,
 };
 use super::operand::{Operand, Place};
-use super::{Settings, Side, Vertices, refuse};
+use super::{CHART_JOIN, Settings, Side, Vertices, refuse};
 use crate::fillet::numerical::native::{
     Samples, exact_vector, perpendicular, quintic, real_vector,
 };
@@ -29,6 +29,7 @@ pub(super) struct Crossing {
     pub face: usize,
     /// The vertex made here.
     pub vertex: usize,
+    pub chart: Option<(usize, f64)>,
 }
 
 /// One edge of a shared curve.
@@ -72,15 +73,17 @@ pub(super) struct Chord {
     /// For each end of the chain, the body whose edge was crossed there and
     /// the loop and place of the use the chord leaves from. `None` for a
     /// closed curve that crosses no edge: its chain ends where it starts.
-    pub ends: Option<[(Side, usize, usize); 2]>,
+    pub ends: Option<[FaceUses; 2]>,
+    pub ruling: Option<(Side, usize)>,
 }
+
+type FaceUses = [Option<(usize, usize)>; 2];
 
 /// One end of a shared curve, before the curve is known.
 struct End {
     vertex: usize,
     point: V,
-    owner: Side,
-    place: (usize, usize),
+    uses: FaceUses,
     /// The direction the curve leaves the end in, into both faces.
     inward: V,
     used: bool,
@@ -138,14 +141,16 @@ fn projection(path: &Path, range: [f64; 2], origin: V, axis: V) -> [f64; 2] {
 }
 
 fn axial_span(operand: &Operand, face: usize, origin: V, axis: V) -> [f64; 2] {
-    operand.faces[face].loops.iter().flatten().fold(
-        [f64::INFINITY, f64::NEG_INFINITY],
-        |[lo, hi], (edge, _)| {
-            let edge = &operand.edges[*edge];
+    operand.faces[face]
+        .loops
+        .iter()
+        .flatten()
+        .map(|(edge, _)| &operand.edges[*edge])
+        .filter(|edge| !edge.chart_only)
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], edge| {
             let [a, b] = projection(&edge.path, edge.range, origin, axis);
             [lo.min(a - edge.tolerance), hi.max(b + edge.tolerance)]
-        },
-    )
+        })
 }
 
 fn spans_apart([a, b]: [f64; 2], [c, d]: [f64; 2], margin: f64) -> bool {
@@ -278,47 +283,6 @@ fn paths_apart(
             return Ok(false);
         }
         count *= 4;
-    }
-    Ok(false)
-}
-
-pub(super) fn chart_conflict(
-    path: &Path,
-    range: [f64; 2],
-    other: &Operand,
-    margin: f64,
-    tolerance: &Rational,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    let [a, b] = range.map(|at| path.point(at));
-    let bounds = [
-        std::array::from_fn(|i| a[i].min(b[i]) - margin),
-        std::array::from_fn(|i| a[i].max(b[i]) + margin),
-    ];
-    for edge in &other.edges {
-        if edge.chart_only || edge.uses.is_empty() {
-            continue;
-        }
-        dec.charge_work(1)?;
-        let slack = margin + edge.tolerance;
-        if !boxes_apart(&bounds, &path_box(&edge.path, edge.range, slack))
-            && !paths_apart((path, range), (&edge.path, edge.range), slack, dec)?
-        {
-            return Ok(true);
-        }
-    }
-    for (face, region) in other.faces.iter().enumerate() {
-        let Some(plane @ Implicit::Plane { .. }) = &region.implicit else {
-            continue;
-        };
-        if boxes_apart(&bounds, &region.bounds)
-            || plane.signed(a).abs().max(plane.signed(b).abs()) > margin
-        {
-            continue;
-        }
-        if other.place(face, lerp(a, b, 0.5), margin, tolerance, dec)? != Place::Outside {
-            return Ok(true);
-        }
     }
     Ok(false)
 }
@@ -501,15 +465,24 @@ pub(super) fn crossings(
         }
     }
     let mut found = Vec::new();
-    for side in [Side::Target, Side::Tool] {
+    for (side, chart_only) in [
+        (Side::Target, false),
+        (Side::Tool, false),
+        (Side::Target, true),
+        (Side::Tool, true),
+    ] {
         let (own, other) = (operands[side as usize], operands[1 - side as usize]);
         for (index, edge) in own.edges.iter().enumerate() {
             // An edge that was cut in two with its face has no use left.
-            if edge.uses.is_empty() {
+            if edge.uses.is_empty() || edge.chart_only != chart_only {
                 continue;
             }
             dec.charge_work(1)?;
-            let margin = settings.floor + 2.0 * edge.tolerance;
+            let (margin, flatness) = if chart_only {
+                (CHART_JOIN, 0.0)
+            } else {
+                (settings.floor + 2.0 * edge.tolerance, FLATTEST)
+            };
             let edge_box = path_box(&edge.path, edge.range, margin);
             for (face, operand_face) in other.faces.iter().enumerate() {
                 if lying.contains(&(side, index, face)) {
@@ -521,6 +494,9 @@ pub(super) fn crossings(
                 // A fitted face has no signed distance here. It is left
                 // alone only where the edge is away from its box.
                 let Some(implicit) = &operand_face.implicit else {
+                    if chart_only {
+                        continue;
+                    }
                     return Err(fitted_face(&operand_face.key));
                 };
                 if let Implicit::Cylinder {
@@ -538,11 +514,25 @@ pub(super) fn crossings(
                 {
                     continue;
                 }
-                let met = meetings(&edge.path, edge.range, implicit, margin, dec)?;
+                let met = meetings(&edge.path, edge.range, implicit, margin, flatness, dec)?;
                 for meeting in met {
                     match meeting {
                         Meeting::Through { at, .. } => {
                             let point = edge.path.point(at);
+                            if chart_only
+                                && found.iter().any(|crossing: &Crossing| {
+                                    crossing.side != side
+                                        && crossing.chart.is_some_and(|(ruling, _)| ruling == index)
+                                        && other.edges[crossing.edge]
+                                            .uses
+                                            .iter()
+                                            .any(|(f, ..)| *f == face)
+                                        && distance(vertices.points[crossing.vertex], point)
+                                            <= CHART_JOIN
+                                })
+                            {
+                                continue;
+                            }
                             match other.place(face, point, margin, &settings.tolerance, dec)? {
                                 Place::Outside => {}
                                 Place::Inside => {
@@ -561,6 +551,7 @@ pub(super) fn crossings(
                                     surfaces.push(implicit);
                                     let point = meeting_point(&surfaces, point, settings.reach)
                                         .unwrap_or(point);
+                                    let chart = other.chart_edge(face, point, CHART_JOIN);
                                     let vertex = vertices.add(point);
                                     found.push(Crossing {
                                         side,
@@ -568,8 +559,10 @@ pub(super) fn crossings(
                                         at,
                                         face,
                                         vertex,
+                                        chart,
                                     });
                                 }
+                                Place::Boundary if chart_only => {}
                                 Place::Boundary => {
                                     return Err(refuse(
                                         "boolean.tolerant-contact",
@@ -581,6 +574,7 @@ pub(super) fn crossings(
                                 }
                             }
                         }
+                        Meeting::Along { .. } if chart_only => {}
                         Meeting::Along { from, to } => {
                             // A stretch along the surface matters only where
                             // it is in the face.
@@ -1457,8 +1451,7 @@ pub(super) fn unseen(
                                 let end = |inward: V, used: bool| End {
                                     vertex: 0,
                                     point,
-                                    owner: Side::Target,
-                                    place: (0, 0),
+                                    uses: [None, None],
                                     inward,
                                     used,
                                 };
@@ -1492,6 +1485,7 @@ pub(super) fn unseen(
                                     chain,
                                     segments,
                                     ends: None,
+                                    ruling: None,
                                 });
                                 continue;
                             }
@@ -1591,7 +1585,7 @@ pub(super) fn chords(
 ) -> Result<Vec<Chord>, Refusal> {
     // The ends of every pair of faces: one for each use, on its own body's
     // face, of an edge that goes through the other body's face.
-    let mut pairs: BTreeMap<(usize, usize), Vec<End>> = BTreeMap::new();
+    let mut pairs = BTreeMap::<_, Vec<End>>::new();
     for crossing in crossings {
         let own = operands[crossing.side as usize];
         let other = operands[1 - crossing.side as usize];
@@ -1599,10 +1593,6 @@ pub(super) fn chords(
         let point = vertices.points[crossing.vertex];
         for (face, boundary, place) in &edge.uses {
             dec.charge_work(1)?;
-            let pair = match crossing.side {
-                Side::Target => (*face, crossing.face),
-                Side::Tool => (crossing.face, *face),
-            };
             let implicit = |operand: &Operand, face: usize| {
                 operand.faces[face]
                     .implicit
@@ -1630,25 +1620,60 @@ pub(super) fn chords(
             let normal = own.normal(*face, point).ok_or_else(touching)?;
             let into = cross(normal, travel);
             let side = dot(shared, into);
-            if side.abs() < FLATTEST * norm(into) {
+            if !edge.chart_only && side.abs() < FLATTEST * norm(into) {
                 return Err(touching());
             }
+            let inward = if side > 0.0 {
+                shared
+            } else {
+                mul(shared, -1.0)
+            };
+            let mut uses = [None, None];
+            uses[crossing.side as usize] = Some((*boundary, *place));
+            let mut other_face = crossing.face;
+            let mut ruling = None;
+            if let Some((chart, at)) = crossing.chart {
+                let chart_edge = &other.edges[chart];
+                let along_chart = !matches!(first, Implicit::Torus { .. })
+                    && chart_edge
+                        .range
+                        .iter()
+                        .all(|t| first.signed(chart_edge.path.point(*t)).abs() <= CHART_JOIN)
+                    && norm(cross(inward, chart_edge.path.tangent(at, chart_edge.range)))
+                        <= CHART_JOIN * norm(chart_edge.path.tangent(at, chart_edge.range));
+                if along_chart {
+                    ruling = Some((crossing.side.other(), chart));
+                } else {
+                    let direction = onto(&first, &second, add(point, mul(inward, 1e-4)))
+                        .map_or(inward, |p| sub(p, point));
+                    let &(on, row, slot) = chart_edge
+                        .uses
+                        .iter()
+                        .find(|(on, ..)| {
+                            other
+                                .inward(*on, chart, point, at)
+                                .is_some_and(|inside| dot(direction, inside) > 0.0)
+                        })
+                        .ok_or_else(touching)?;
+                    other_face = on;
+                    uses[crossing.side.other() as usize] = Some((row, slot));
+                }
+            }
+            let pair = match crossing.side {
+                Side::Target => (*face, other_face, ruling),
+                Side::Tool => (other_face, *face, ruling),
+            };
             pairs.entry(pair).or_default().push(End {
                 vertex: crossing.vertex,
                 point,
-                owner: crossing.side,
-                place: (*boundary, *place),
-                inward: if side > 0.0 {
-                    shared
-                } else {
-                    mul(shared, -1.0)
-                },
+                uses,
+                inward,
                 used: false,
             });
         }
     }
     let mut found = Vec::new();
-    for ((target_face, tool_face), mut ends) in pairs {
+    for ((target_face, tool_face, ruling), mut ends) in pairs {
         dec.charge_work(ends.len() as u64)?;
         let first = operands[0].faces[target_face]
             .implicit
@@ -1679,10 +1704,7 @@ pub(super) fn chords(
             ends[walked.arrived].used = true;
             let (from, to) = (&ends[start], &ends[walked.arrived]);
             let (from_vertex, to_vertex) = (from.vertex, to.vertex);
-            let chord_ends = [
-                (from.owner, from.place.0, from.place.1),
-                (to.owner, to.place.0, to.place.1),
-            ];
+            let chord_ends = [from.uses, to.uses];
             let points = filled(&first, &second, walked.points).ok_or_else(odd)?;
             let (chain, segments) = shaped(
                 &first,
@@ -1698,6 +1720,7 @@ pub(super) fn chords(
                 chain,
                 segments,
                 ends: Some(chord_ends),
+                ruling,
             });
         }
     }

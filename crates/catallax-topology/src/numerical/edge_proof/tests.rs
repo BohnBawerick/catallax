@@ -1,6 +1,7 @@
 use super::*;
 use crate::Sense;
 use crate::numerical::CopyTag;
+use crate::numerical::certified_edge_keys;
 use catallax_numbers::Real;
 use catallax_shapes::{Plane, Point3, Vector3};
 
@@ -126,8 +127,10 @@ fn published_bound_covers_the_bow_on_the_second_face() {
     // The axial gap is 3 * 0.006 * t² * (1-t), maximized at t=2/3.
     let interior_gap = Rational::from_ratio(1, 375).unwrap();
     let stored = checked.stored_tolerance(EntityKind::Edge, &key).unwrap();
+    let bound = checked.boolean_edge_bounds(&mut dec).unwrap();
+    assert!(bound[key.as_str()] >= interior_gap);
     assert!(stored.mm() >= &interior_gap);
-    assert!(checked.has_edge_certificate(&key));
+    assert!(certified_edge_keys(checked.evidence()).any(|scope| scope == key));
 
     let vertex = (0..definition.vertices.len())
         .find(|i| !definition.edges[index].vertices.contains(i))
@@ -136,7 +139,7 @@ fn published_bound_covers_the_bow_on_the_second_face() {
     let mut moved = vertex.position.clone();
     moved[0] = &moved[0] + &Rational::from_ratio(1, 100_000_000).unwrap();
     let repaired = checked.repair_vertex(&vertex.key, moved, &mut dec).unwrap();
-    assert!(repaired.has_edge_certificate(&key));
+    assert!(certified_edge_keys(repaired.evidence()).any(|scope| scope == key));
     assert_eq!(
         repaired.stored_tolerance(EntityKind::Edge, &key),
         Some(stored)
@@ -146,7 +149,7 @@ fn published_bound_covers_the_bow_on_the_second_face() {
         .refit_face_copies(&Rational::from_ratio(1, 1000).unwrap(), &mut dec)
         .unwrap();
     assert!(rows.iter().any(|row| row.edge == key));
-    assert!(refitted.has_edge_certificate(&key));
+    assert!(certified_edge_keys(refitted.evidence()).any(|scope| scope == key));
     assert!(refitted.stored_tolerance(EntityKind::Edge, &key).unwrap() < stored);
 
     let sample_cap = Rational::from_ratio(265, 100_000).unwrap();

@@ -128,6 +128,8 @@ use geometry::{FLATTEST, Meeting, Path, V, distance, meetings, unit};
 use operand::{Operand, Place};
 use regions::{Cuts, Rail, Region};
 
+const CHART_JOIN: f64 = 1e-9;
+
 fn refuse(code: &'static str, detail: impl Into<String>) -> Refusal {
     Refusal::new(code, detail)
 }
@@ -137,6 +139,12 @@ fn refuse(code: &'static str, detail: impl Into<String>) -> Refusal {
 enum Side {
     Target = 0,
     Tool = 1,
+}
+
+impl Side {
+    fn other(self) -> Self {
+        [Self::Tool, Self::Target][self as usize]
+    }
 }
 
 /// The lengths the decisions are taken against.
@@ -258,7 +266,14 @@ fn contains(
             let Some(implicit) = &operand_face.implicit else {
                 continue 'rays;
             };
-            let met = meetings(&path, [0.0, length], implicit, settings.floor, dec)?;
+            let met = meetings(
+                &path,
+                [0.0, length],
+                implicit,
+                settings.floor,
+                FLATTEST,
+                dec,
+            )?;
             for meeting in met {
                 let at = match meeting {
                     Meeting::Through { at, .. } => at,
@@ -335,25 +350,30 @@ pub(crate) fn boolean(
     }
     let bounds = Ball::with_series_reciprocals(|| source.boolean_edge_bounds(dec))?;
     let floor = source.tolerances().floor_mm.to_f64_nearest();
-    let mut target = Operand::read(
+    let target = Operand::read(
         source.definition(),
         source.native_trims(),
         &|key| bounds[key].to_f64_nearest().next_up(),
         dec,
     )?
     .unseamed(floor, dec)?;
-    let mut tool =
+    let tool =
         Operand::read(&tool_definition, &tool_natives, &|_| 0.0, dec)?.unseamed(floor, dec)?;
     let fit = tolerance::own_fitted(&source.tolerances().floor_mm, None).target_mm;
-    target.separate_charts(&tool, floor, &fit, dec)?;
-    tool.separate_charts(&target, floor, &fit, dec)?;
     let operands = [&target, &tool];
 
     let widest = target
         .edges
         .iter()
-        .map(|edge| edge.tolerance)
-        .chain(target.vertex_tolerance.iter().copied())
+        .filter(|edge| !edge.chart_only && !edge.uses.is_empty())
+        .map(|edge| {
+            edge.ends
+                .into_iter()
+                .zip(edge.range)
+                .fold(edge.tolerance, |bound, (end, at)| {
+                    bound.max(distance(target.vertices[end], edge.path.point(at)))
+                })
+        })
         .fold(0.0f64, f64::max);
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
@@ -437,6 +457,9 @@ pub(crate) fn boolean(
     ]);
     for crossing in &crossings {
         cuts.0[crossing.side as usize][crossing.edge].push((crossing.at, crossing.vertex));
+        if let Some((edge, at)) = crossing.chart {
+            cuts.0[crossing.side.other() as usize][edge].push((at, crossing.vertex));
+        }
     }
     for side in [Side::Target, Side::Tool] {
         for (edge, row) in cuts.0[side as usize].iter_mut().enumerate() {
@@ -451,7 +474,11 @@ pub(crate) fn boolean(
             });
             // Two crossings of one edge, or a crossing and an end of the
             // edge, nearer than the margin are one place.
-            let margin = settings.floor + 2.0 * operand_edge.tolerance;
+            let margin = if operand_edge.chart_only {
+                CHART_JOIN
+            } else {
+                settings.floor + 2.0 * operand_edge.tolerance
+            };
             let mut places = vec![operand_edge.path.point(operand_edge.range[0])];
             places.extend(row.iter().map(|(_, vertex)| vertices.points[*vertex]));
             places.push(operand_edge.path.point(operand_edge.range[1]));
@@ -484,7 +511,15 @@ pub(crate) fn boolean(
         ));
     }
     let mut found = regions::regions(
-        operands, &cuts, &chords, &imprints, &lying, &vertices, &settings, dec,
+        operands,
+        &cuts,
+        &chords,
+        &imprints,
+        &lying,
+        &mut resting,
+        &vertices,
+        &settings,
+        dec,
     )?;
 
     // Two regions of one body that share a piece of an old edge are on the
@@ -1048,4 +1083,87 @@ pub(crate) fn tool_shells(
         });
     }
     Ok(shells)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catallax_shapes::{Curve, Pose, Vector3};
+    use catallax_topology::numerical::{
+        NumericalOptions, build_with_native_trims, tolerance::EntityKind,
+    };
+
+    #[test]
+    fn retained_edge_uses_the_proved_gap_for_clearance() {
+        let mut dec = Decider::default();
+        let mut model = Model::new();
+        let ten = Rational::from(10);
+        let exact = catallax_topology::block(
+            &mut model,
+            [ten.clone(), ten.clone(), ten],
+            &Pose::identity(),
+        )
+        .unwrap();
+        let fit = Rational::parse("0.000001").unwrap();
+        let mut shell = tool_shells(&model, exact, &fit, &mut dec)
+            .unwrap()
+            .pop()
+            .unwrap();
+        shell.definition.name = "Clearance fixture".into();
+        let original = build_with_native_trims(
+            shell.definition.clone(),
+            shell.native_trims.clone(),
+            NumericalOptions::default(),
+            &mut dec,
+        )
+        .unwrap();
+        let edge = shell
+            .definition
+            .edges
+            .iter_mut()
+            .find(|edge| {
+                edge.vertices.iter().all(|&index| {
+                    let [_, y, z] = &shell.definition.vertices[index].position;
+                    y.is_zero() && z.is_zero()
+                })
+            })
+            .unwrap();
+        let key = edge.key.clone();
+        let Curve::Line(line) = &mut edge.curve else {
+            panic!("a block edge is a line")
+        };
+        line.origin.y = &line.origin.y + &catallax_numbers::Real::from(fit.clone());
+        let certified = original
+            .rebuild_with_certified_edges(
+                shell.definition.clone(),
+                shell.native_trims.clone(),
+                &mut dec,
+            )
+            .unwrap();
+        let retained = certified
+            .rebuild_with_certified_edges(shell.definition, shell.native_trims, &mut dec)
+            .unwrap();
+        let stored = retained.stored_tolerance(EntityKind::Edge, &key).unwrap();
+        let padded = &fit * &Rational::from_ratio(11, 10).unwrap();
+        assert!((stored.mm() - &padded).abs() < Rational::parse("0.000000000001").unwrap());
+        let gap =
+            &retained.tolerances().floor_mm + &(&fit * &Rational::from_ratio(11, 10).unwrap());
+        let pose = Pose {
+            translation: Vector3::new(3.into(), (-(&Rational::one() + &gap)).into(), (-1).into()),
+            ..Pose::identity()
+        };
+        let tool =
+            catallax_topology::block(&mut model, [4.into(), 1.into(), 2.into()], &pose).unwrap();
+        let tool = tool_shells(&model, tool, &fit, &mut dec).unwrap();
+        let result = boolean(
+            &retained,
+            &tool,
+            BooleanKind::Subtract,
+            "clear",
+            &|_| Vec::new(),
+            &mut dec,
+        )
+        .unwrap();
+        assert_eq!(result.body.counts(), retained.counts());
+    }
 }

@@ -14,9 +14,9 @@ use catallax_numbers::{
     NumericalEvidence, Refusal,
     transfer::{Codec, Reader, Registry, Writer},
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-const BODY: &[u8; 8] = b"CXNUMB04";
+const BODY: &[u8; 8] = b"CXNUMB05";
 const HISTORY: &[u8; 8] = b"CXNUMH03";
 fn version(
     reader: &mut Reader<'_>,
@@ -50,7 +50,8 @@ impl Codec for NumericalBody {
         self.model.write(w)?;
         self.body.write(w)?;
         self.evidence.write(w)?;
-        self.tolerances.write(w)
+        self.tolerances.write(w)?;
+        self.proved_edge_bounds.write(w)
     }
     fn read(r: &mut Reader<'_>) -> Result<Self, Refusal> {
         // v04 adds the tolerance report. A v03 body reads without one: its
@@ -58,7 +59,7 @@ impl Codec for NumericalBody {
         let without_tolerances = r.version() < 3;
         let tag = r.take(8)?;
         let (carriers, report) = match tag {
-            t if t == BODY => (true, true),
+            t if t == BODY || t == b"CXNUMB04" => (true, true),
             t if t == b"CXNUMB03" => (true, false),
             t if t == b"CXNUMB02" => (false, false),
             _ => {
@@ -96,6 +97,11 @@ impl Codec for NumericalBody {
             // The rows of the gap rule for imports describe one admission
             // and are not stored.
             import_gaps: Vec::new(),
+            proved_edge_bounds: if tag == BODY {
+                Codec::read(r)?
+            } else {
+                BTreeMap::new()
+            },
         })
         .and_then(|mut body: NumericalBody| {
             // The options skip the vertex cap; the report keeps it.
@@ -116,6 +122,7 @@ impl Codec for NumericalBody {
         r.add::<BodyId>();
         r.add::<NumericalEvidence>();
         r.add::<ToleranceReport>();
+        r.add::<BTreeMap<String, catallax_numbers::Rational>>();
     }
 }
 impl Codec for NumericalHistory {

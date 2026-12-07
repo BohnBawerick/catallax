@@ -1,7 +1,7 @@
 //! Numerical admission of finite edges and explicit parameter boundaries.
 //! Exact constructors, incidence facts and checkpoints are not used for admission.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{
     Ball, Decider, MarkLog, NumericalCheck, NumericalEvidence, NumericalRepair, NumericalSample,
@@ -332,6 +332,7 @@ pub struct NumericalBody {
     evidence: NumericalEvidence,
     tolerances: ToleranceReport,
     import_gaps: Vec<ImportGapRow>,
+    proved_edge_bounds: BTreeMap<String, Rational>,
 }
 
 /// A previous checked state. Its checks apply to this definition and tolerance only.
@@ -1925,6 +1926,10 @@ fn build_inner_kind_on(
         return Err(Refusal::new(fault.code, fault.detail));
     }
     dec.check_deadline()?;
+    let proved_edge_bounds = bounds
+        .into_iter()
+        .map(|(i, bound)| (definition.edges[i].key.clone(), bound))
+        .collect();
     Ok(NumericalBody {
         source: definition.clone(),
         source_native_trims: native_trims.clone(),
@@ -1939,6 +1944,7 @@ fn build_inner_kind_on(
         evidence,
         tolerances,
         import_gaps: Vec::new(),
+        proved_edge_bounds,
     })
 }
 

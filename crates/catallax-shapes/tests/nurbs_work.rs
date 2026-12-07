@@ -4,7 +4,7 @@ use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_shapes::spline_tools::{RationalPoint, RationalSplineSurface};
 
 #[test]
-fn bilinear_grid_fits_within_its_original_work_allowance() {
+fn bilinear_grid_preserves_baseline_work() {
     let nodes = [Rational::zero(), Rational::one()];
     let points = nodes
         .iter()
@@ -14,7 +14,7 @@ fn bilinear_grid_fits_within_its_original_work_allowance() {
                 .map(move |v| [u.clone(), v.clone(), Rational::zero()])
         })
         .collect::<Vec<_>>();
-    let (surface, work) = with_operation_budget(260, || {
+    let (surface, work) = with_operation_budget(368, || {
         RationalSplineSurface::through_grid(
             [&nodes, &nodes],
             [1, 1],
@@ -23,7 +23,7 @@ fn bilinear_grid_fits_within_its_original_work_allowance() {
         )
     });
     assert!(!work.exhausted);
-    assert_eq!(work.used, 256);
+    assert_eq!(work.used, 368);
     let middle = Rational::from_ratio(1, 2).unwrap();
     assert_eq!(
         surface

@@ -13,7 +13,7 @@ use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, StrictSign, with_
 use catallax_shapes::{CurveId, GeomStore, Point3, PointDef, PointId, Vector3};
 use patch::{LinearPatch, Patch, cross, unit};
 use pose::Pose;
-use sample::{Density, LineClip, Path, Segment};
+use sample::{Density, LineClip, LineDomain, Path, Segment};
 use serde_json::{Value, json, value::RawValue};
 use std::cell::LazyCell;
 use std::process::ExitCode;
@@ -52,16 +52,17 @@ enum Piece {
     Curve {
         shape: Shape,
         contact: Contact,
-        singular: Vec<[f64; 3]>,
+        singular: Vec<Point3>,
     },
 }
 
 /// A curve in the posed frame, closed form or traced.
 enum Shape {
-    Line {
-        origin: Point3,
-        direction: Vector3,
-    },
+    Line { origin: Point3, direction: Vector3 },
+    Curved(CurvedShape),
+}
+
+enum CurvedShape {
     Circle {
         c: [f64; 3],
         e: [[f64; 3]; 2],
@@ -102,11 +103,11 @@ fn shape(geom: &mut GeomStore, c: CurveId, dec: &mut Decider) -> Result<Shape, R
             let r = f(radius_sq).sqrt();
             let e0 = unit(vector(ref_dir));
             let e1 = cross(unit(vector(normal)), e0);
-            return Ok(Shape::Circle {
+            return Ok(Shape::Curved(CurvedShape::Circle {
                 c: point(center),
                 e: [e0, e1],
                 r: [r, r],
-            });
+            }));
         }
         CurveForm::Ellipse {
             center,
@@ -118,11 +119,11 @@ fn shape(geom: &mut GeomStore, c: CurveId, dec: &mut Decider) -> Result<Shape, R
             let e0 = unit(vector(major_dir));
             let e1 = cross(unit(vector(normal)), e0);
             let r = [f(major_sq).sqrt(), f(minor_sq).sqrt()];
-            return Ok(Shape::Circle {
+            return Ok(Shape::Curved(CurvedShape::Circle {
                 c: point(center),
                 e: [e0, e1],
                 r,
-            });
+            }));
         }
         CurveForm::Hyperbola {
             center,
@@ -140,13 +141,13 @@ fn shape(geom: &mut GeomStore, c: CurveId, dec: &mut Decider) -> Result<Shape, R
                 1.0
             };
             let semi = [f(transverse_sq).sqrt(), f(conjugate_sq).sqrt()];
-            return Ok(Shape::Hyperbola {
+            return Ok(Shape::Curved(CurvedShape::Hyperbola {
                 c: point(center),
                 a,
                 b,
                 semi,
                 sign,
-            });
+            }));
         }
         CurveForm::PatchSection(branch) if !branch.is_closed() => Some(branch.endpoints()),
         CurveForm::PatchPair(branch) if !branch.is_closed() => Some(branch.endpoints()),
@@ -174,10 +175,10 @@ fn shape(geom: &mut GeomStore, c: CurveId, dec: &mut Decider) -> Result<Shape, R
         None => (None, None),
     };
     let trace = catallax_intersect::trace(geom, c, from, to, dec)?.value;
-    Ok(Shape::Traced {
+    Ok(Shape::Curved(CurvedShape::Traced {
         pieces: trace.pieces().to_vec(),
         closed,
-    })
+    }))
 }
 
 fn drawing_error(error: Refusal) -> Refusal {
@@ -244,7 +245,7 @@ fn intersect(
                         } => Piece::Curve {
                             shape: shape(&mut geom, curve, &mut dec)?,
                             contact,
-                            singular: singular.iter().map(|&p| point(&geom.position(p))).collect(),
+                            singular: singular.iter().map(|&p| geom.position(p)).collect(),
                         },
                     });
                 }
@@ -262,7 +263,7 @@ fn intersect(
 /// Curve segments in the case's own frame. `scene` is the smaller patch's
 /// posed bounding ball, which bounds the needed part of an unbounded curve.
 fn path<'a>(
-    shape: &'a Shape,
+    shape: &'a CurvedShape,
     pose: &'a Pose,
     scene: ([f64; 3], f64),
     dec: &'a Decider,
@@ -278,27 +279,12 @@ fn path<'a>(
     };
     let tau = std::f64::consts::TAU;
     match *shape {
-        Shape::Line {
-            ref origin,
-            ref direction,
-        } => {
-            let o = point(origin);
-            let d = vector(direction);
-            let dd = patch::dot(d, d);
-            let t0 = patch::dot(patch::sub(sc, o), d) / dd;
-            let half = 1.01 * sr / dd.sqrt();
-            single(
-                Box::new(move |t| back(along(o, &[(d, t)]))),
-                [t0 - half, t0 + half],
-                false,
-            )
-        }
-        Shape::Circle { c, e, r } => single(
+        CurvedShape::Circle { c, e, r } => single(
             Box::new(move |t| back(along(c, &[(e[0], r[0] * t.cos()), (e[1], r[1] * t.sin())]))),
             [0.0, tau],
             true,
         ),
-        Shape::Hyperbola {
+        CurvedShape::Hyperbola {
             c,
             a,
             b,
@@ -317,7 +303,7 @@ fn path<'a>(
                 false,
             )
         }
-        Shape::Traced { ref pieces, closed } => Path {
+        CurvedShape::Traced { ref pieces, closed } => Path {
             segments: pieces
                 .iter()
                 .map(|piece| Segment {
@@ -388,22 +374,19 @@ fn sample(
             let duplicate_tol = 1e-9 * size;
             for (i, (own, other)) in [(first, second), (second, first)].into_iter().enumerate() {
                 for edge in &edges[i] {
-                    let at = Box::new(|w: f64| Ok(own.edge_point(edge, w)));
-                    let mut segment = Segment {
-                        at,
-                        range: [0.0, 1.0],
-                    };
                     let linear_clipped = own.edge_is_linear(edge);
-                    if linear_clipped {
+                    let segment = if linear_clipped {
                         let linear = linear.as_ref().map_err(Clone::clone)?;
                         let (origin, direction) = linear[i]
                             .as_ref()
                             .expect("straight edge patch")
                             .edge_line(edge);
-                        match segment.clip_line(
+                        match sample::clip_line(
                             &origin,
                             &direction,
                             linear[1 - i].iter(),
+                            LineDomain::Edge,
+                            pose,
                             &mut clip_dec,
                         )? {
                             LineClip::Empty => continue,
@@ -417,9 +400,14 @@ fn sample(
                                 }
                                 continue;
                             }
-                            LineClip::Segment => {}
+                            LineClip::Segment(segment, _) => segment,
                         }
-                    }
+                    } else {
+                        Segment {
+                            at: Box::new(|w| Ok(own.edge_point(edge, w))),
+                            range: [0.0, 1.0],
+                        }
+                    };
                     let edge_path = Path {
                         segments: vec![segment],
                         closed: false,
@@ -465,32 +453,57 @@ fn sample(
                         contact,
                         singular,
                     } => {
-                        let mut path = path(shape, pose, scene, &dec);
-                        let linear_clipped = if let Shape::Line { origin, direction } = shape {
-                            let linear = linear.as_ref().map_err(Clone::clone)?;
-                            match path.segments[0].clip_line(
-                                origin,
-                                direction,
-                                linear.iter().flatten(),
-                                &mut clip_dec,
-                            )? {
-                                LineClip::Empty => continue,
-                                LineClip::Point(p) => {
-                                    if both(p, true) {
-                                        points.push(json!(p));
+                        let (path, clipped_range) = match shape {
+                            Shape::Line { origin, direction } => {
+                                let linear = linear.as_ref().map_err(Clone::clone)?;
+                                let (segment, range) = match sample::clip_line(
+                                    origin,
+                                    direction,
+                                    linear.iter().flatten(),
+                                    LineDomain::Scene(scene.0, scene.1),
+                                    pose,
+                                    &mut clip_dec,
+                                )? {
+                                    LineClip::Empty => continue,
+                                    LineClip::Point(p) => {
+                                        if both(p, true) {
+                                            points.push(json!(p));
+                                        }
+                                        continue;
                                     }
-                                    continue;
-                                }
-                                LineClip::Segment => true,
+                                    LineClip::Segment(segment, range) => (segment, range),
+                                };
+                                (
+                                    Path {
+                                        segments: vec![segment],
+                                        closed: false,
+                                    },
+                                    Some(range),
+                                )
                             }
-                        } else {
-                            false
+                            Shape::Curved(shape) => (path(shape, pose, scene, &dec), None),
                         };
+                        let linear_clipped = clipped_range.is_some();
                         let mut lines =
                             sample::trimmed(&path, &|p| both(p, linear_clipped), density)?;
                         for s in singular {
-                            let s = sample::finite_point(pose.back_point(*s))?;
-                            if both(s, false) {
+                            let s = if let (Shape::Line { origin, direction }, Some([lo, hi])) =
+                                (shape, &clipped_range)
+                            {
+                                let t = s.minus(origin).dot(direction) / direction.norm_squared();
+                                if build::compare(&mut clip_dec, &t, lo)?.is_lt()
+                                    || build::compare(&mut clip_dec, &t, hi)?.is_gt()
+                                {
+                                    continue;
+                                }
+                                sample::case_coordinates(s, pose, &mut clip_dec)?
+                                    .each_ref()
+                                    .map(Rational::to_f64_nearest)
+                            } else {
+                                pose.back_point(point(s))
+                            };
+                            let s = sample::finite_point(s)?;
+                            if both(s, linear_clipped) {
                                 lines = sample::split_at(lines, s, 1e-3 * size);
                             }
                         }
@@ -969,6 +982,39 @@ mod tests {
             (min_x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-10,
             "{out}"
         );
+    }
+
+    #[test]
+    fn exact_line_geometry_survives_cancellation() {
+        let first = r#"{"type":"plane","origin":[10000000000000000,0,0],"xaxis":[1,0,0],
+            "yaxis":[0,1,0],"u":[-10000000000000000,-9999999999999999],"v":[0,1]}"#;
+        let corner = r#"{"type":"plane","origin":[0,0,0],"xaxis":[1,0,0],
+            "yaxis":[0,1,0],"u":[1,2],"v":[1,2]}"#;
+        let cross = r#"{"type":"plane","origin":[10000000000000000,0,0],"xaxis":[1,0,0],
+            "yaxis":[0,0,1],"u":[-10000000000000000,-9999999999999999],"v":[-1,1]}"#;
+        for name in ["as-given", "moved", "turned", "scaled"] {
+            let pose = Pose::named(name).unwrap();
+            let source = format!(r#"{{"id":"exact-corner","surfaces":[{first},{corner}]}}"#);
+            let out = run(&source, &pose);
+            assert_eq!(out["status"], ANSWERED, "{name}: {out}");
+            assert_eq!(out["curves"], json!([]), "{name}: {out}");
+            assert_eq!(out["points"], json!([[1.0, 1.0, 0.0]]), "{name}: {out}");
+
+            let source = format!(r#"{{"id":"exact-segment","surfaces":[{first},{cross}]}}"#);
+            let out = run(&source, &pose);
+            assert_eq!(out["status"], ANSWERED, "{name}: {out}");
+            assert_eq!(out["points"], json!([]), "{name}: {out}");
+            let curves = out["curves"].as_array().unwrap();
+            assert_eq!(curves.len(), 1, "{name}: {out}");
+            let xyz = curves[0]["xyz"].as_array().unwrap();
+            for endpoint in [0.0, 1.0] {
+                assert!(
+                    xyz.iter()
+                        .any(|point| point == &json!([endpoint, 0.0, 0.0])),
+                    "{name}: {out}"
+                );
+            }
+        }
     }
 
     #[test]

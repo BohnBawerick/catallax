@@ -2,6 +2,7 @@
 
 use crate::build::compare;
 use crate::patch::{LinearPatch, dot, norm, sub};
+use crate::pose::Pose;
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::{Point3, Vector3};
 
@@ -14,7 +15,7 @@ pub struct Segment<'a> {
 pub enum LineClip {
     Empty,
     Point([f64; 3]),
-    Segment,
+    Segment(Segment<'static>, [Real; 2]),
 }
 
 pub fn finite_point(p: [f64; 3]) -> Result<[f64; 3], Refusal> {
@@ -32,51 +33,103 @@ impl Segment<'_> {
     fn evaluate(&self, t: f64) -> Result<[f64; 3], Refusal> {
         finite_point((self.at)(t)?)
     }
+}
 
-    pub fn clip_line<'p>(
-        &mut self,
-        origin: &Point3,
-        direction: &Vector3,
-        patches: impl IntoIterator<Item = &'p LinearPatch>,
-        dec: &mut Decider,
-    ) -> Result<LineClip, Refusal> {
-        let [Some(lo), Some(hi)] = self.range.map(Rational::from_f64_exact) else {
-            return Err(Refusal::new(
-                "runner.sample-coordinate",
-                "non-finite line range",
-            ));
-        };
-        let width = (&hi - &lo).abs().mul_pow2(-64);
-        let mut range = [lo.into(), hi.into()];
-        for patch in patches {
-            if !patch.clip_line(origin, direction, &mut range, dec)? {
-                return Ok(LineClip::Empty);
-            }
-        }
-        let singleton = compare(dec, &range[0], &range[1])?.is_eq()
-            || direction
-                .norm_squared()
-                .rational_ref()
-                .is_some_and(Rational::is_zero);
-        let parameter = |dec: &mut Decider, endpoint: &Real| {
-            if let Some(value) = endpoint.rational_ref() {
-                return Ok(value.to_f64_nearest());
-            }
-            let ball = dec.enclose(endpoint, &width)?;
+pub fn case_coordinates(
+    point: &Point3,
+    pose: &Pose,
+    dec: &mut Decider,
+) -> Result<[Rational; 3], Refusal> {
+    let width = Rational::one().mul_pow2(-80);
+    let values = pose.back_point_exact(point);
+    let mut out = [Rational::zero(), Rational::zero(), Rational::zero()];
+    for (value, out) in values.iter().zip(&mut out) {
+        *out = if let Some(rational) = value.rational_ref() {
+            rational.clone()
+        } else {
+            let ball = dec.enclose(value, &width)?;
             if ball.rad().mul_pow2(1) > width {
                 return Err(Refusal::new(
-                    "runner.sample-parameter",
-                    "clipped endpoint could not be enclosed at sampling precision",
+                    "runner.sample-coordinate",
+                    "clipped point could not be enclosed at sampling precision",
                 ));
             }
-            Ok(ball.mid().to_f64_nearest())
+            ball.mid()
         };
-        self.range = [parameter(dec, &range[0])?, parameter(dec, &range[1])?];
-        if singleton {
-            return self.evaluate(self.range[0]).map(LineClip::Point);
-        }
-        Ok(LineClip::Segment)
     }
+    Ok(out)
+}
+
+pub enum LineDomain {
+    Edge,
+    Scene([f64; 3], f64),
+}
+
+pub fn clip_line<'p>(
+    origin: &Point3,
+    direction: &Vector3,
+    patches: impl IntoIterator<Item = &'p LinearPatch>,
+    domain: LineDomain,
+    pose: &Pose,
+    dec: &mut Decider,
+) -> Result<LineClip, Refusal> {
+    let mut range = match domain {
+        LineDomain::Edge => [Some(Real::zero()), Some(Real::one())],
+        LineDomain::Scene(..) => [None, None],
+    };
+    for patch in patches {
+        if !patch.clip_line(origin, direction, &mut range, dec)? {
+            return Ok(LineClip::Empty);
+        }
+    }
+    if let LineDomain::Scene(center, radius) = domain
+        && range.iter().any(Option::is_none)
+    {
+        let roundoff =
+            center.into_iter().map(f64::abs).fold(radius, f64::max) * (8.0 * f64::EPSILON);
+        let finite = |value| {
+            Rational::from_f64_exact(value)
+                .map(Real::from)
+                .ok_or_else(|| {
+                    Refusal::new("runner.sample-coordinate", "non-finite line search bounds")
+                })
+        };
+        let [x, y, z] = center.map(finite);
+        let center = Point3::new(x?, y?, z?);
+        let dd = direction.norm_squared();
+        let middle = center.minus(origin).dot(direction) / dd.clone();
+        let half = finite(1.01 * radius + roundoff)? / dd.sqrt();
+        range[0].get_or_insert_with(|| &middle - &half);
+        range[1].get_or_insert_with(|| &middle + &half);
+    }
+    let [lo, hi] = range.map(|end| end.expect("bounded drawing interval"));
+    let order = compare(dec, &lo, &hi)?;
+    if order.is_gt() {
+        return Ok(LineClip::Empty);
+    }
+    let start = case_coordinates(&origin.plus(&direction.scaled(&lo)), pose, dec)?;
+    if order.is_eq()
+        || direction
+            .norm_squared()
+            .rational_ref()
+            .is_some_and(Rational::is_zero)
+    {
+        return finite_point(start.each_ref().map(Rational::to_f64_nearest)).map(LineClip::Point);
+    }
+    let end = case_coordinates(&origin.plus(&direction.scaled(&hi)), pose, dec)?;
+    let delta = std::array::from_fn::<_, 3, _>(|i| &end[i] - &start[i]);
+    Ok(LineClip::Segment(
+        Segment {
+            at: Box::new(move |t| {
+                let t = Rational::from_f64_exact(t).expect("subdivision of [0, 1]");
+                Ok(std::array::from_fn(|i| {
+                    (&start[i] + &(&delta[i] * &t)).to_f64_nearest()
+                }))
+            }),
+            range: [0.0, 1.0],
+        },
+        [lo, hi],
+    ))
 }
 
 /// A curve as segments in order, closed or not.

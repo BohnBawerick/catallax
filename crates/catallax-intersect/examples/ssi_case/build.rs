@@ -33,7 +33,7 @@ fn exact(token: &RawValue) -> Result<Rational, String> {
     Rational::parse(token.get()).map_err(|e| format!("input {}: {e:?}", token.get()))
 }
 
-fn scalar(spec: &Fields<'_>, key: &str) -> Result<Rational, String> {
+pub fn scalar(spec: &Fields<'_>, key: &str) -> Result<Rational, String> {
     let token = spec.get(key).ok_or_else(|| format!("missing {key}"))?;
     exact(token)
 }

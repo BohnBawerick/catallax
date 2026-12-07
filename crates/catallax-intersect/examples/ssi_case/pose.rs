@@ -1,6 +1,7 @@
 //! The moved, turned and scaled copies of a case, as exact rational maps.
 
-use catallax_numbers::Rational;
+use catallax_numbers::{Rational, Real};
+use catallax_shapes::Point3;
 
 /// `p -> scale * rotation * p + shift`, with an exact orthogonal rotation.
 pub struct Pose {
@@ -85,6 +86,19 @@ impl Pose {
     /// A posed point back in the case's own frame, in doubles.
     pub fn back_point(&self, p: [f64; 3]) -> [f64; 3] {
         self.back_vector([0, 1, 2].map(|i| p[i] - self.shift_f[i]))
+    }
+
+    pub fn back_point_exact(&self, p: &Point3) -> [Real; 3] {
+        let offset = [&p.x, &p.y, &p.z];
+        let offset =
+            std::array::from_fn::<_, 3, _>(|i| offset[i] - &Real::from(self.shift[i].clone()));
+        let scale = Real::from(self.scale.clone());
+        std::array::from_fn(|j| {
+            let a = &offset[0] * &Real::from(self.rotation[0][j].clone());
+            let b = &offset[1] * &Real::from(self.rotation[1][j].clone());
+            let c = &offset[2] * &Real::from(self.rotation[2][j].clone());
+            (a + b + c) / scale.clone()
+        })
     }
 
     /// A point of the case's own frame, posed, in doubles.

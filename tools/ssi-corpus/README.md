@@ -9,12 +9,11 @@ commit and never copied into this repository.
 python3 -B tools/ssi-corpus/run.py --out /tmp/ssi-scores
 ```
 
-The script checks out the corpus into a new folder under `target/ssi-corpus`
-for each run and removes it when the run ends, so two runs never share a
-checkout or results. It builds the runner
-(`cargo build --locked --release -p catallax-intersect --example ssi_case`) and runs the
-corpus's `scoring/score.py` once per pose with a unique result name for each
-run. The scorer uses the same Python 3 interpreter in isolated mode. Install
+Each run gets a scratch folder under `target/ssi-corpus` for its corpus
+checkout and Cargo build. The four poses use the same private runner
+executable. The script runs the corpus's `scoring/score.py` once per pose and
+removes the scratch folder when the run ends. The scorer uses the same
+Python 3 interpreter in isolated mode. Install
 NumPy and SciPy in that interpreter's virtual environment or system
 site-packages. Isolated mode ignores user site-packages. The scorer reads its
 worker count from `SSI_JOBS`. Catallax must have a clean tracked tree. `--out` must be a new folder.

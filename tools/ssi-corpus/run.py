@@ -55,10 +55,11 @@ def clean_head():
     return git("rev-parse", "HEAD", cwd=ROOT)
 
 
-def build():
+def build(target):
     args = [
         "cargo", "build", "--locked", "--release", "-p", "catallax-intersect",
         "--example", "ssi_case", "--message-format=json-render-diagnostics",
+        "--target-dir", str(target),
     ]
     result = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
     executables = [
@@ -128,22 +129,25 @@ def table(cases):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
     p.add_argument("--out", required=True, type=pathlib.Path, help="new folder for the summary")
     a = p.parse_args()
     if a.out.exists():
         sys.exit(f"{a.out} exists; give a new folder")
     head = clean_head()
     namespace = uuid.uuid4().hex
-    # Each run gets its own checkout, so two runs never share a clone or results.
-    corpus = ROOT / "target" / "ssi-corpus" / namespace
+    scratch = ROOT / "target" / "ssi-corpus" / namespace
     try:
-        report(a.out, head, namespace, corpus)
+        report(a.out, head, namespace, scratch)
     finally:
-        shutil.rmtree(corpus, ignore_errors=True)
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
-def report(out, head, namespace, corpus):
+def report(out, head, namespace, scratch):
+    corpus = scratch / "corpus"
     fetch(corpus)
     expected_ids = {
         pathlib.Path(path).stem
@@ -152,7 +156,7 @@ def report(out, head, namespace, corpus):
     }
     if len(expected_ids) != CASE_COUNT:
         sys.exit(f"expected {CASE_COUNT} pinned corpus pairs, found {len(expected_ids)}")
-    runner = build()
+    runner = build(scratch / "build")
     cases = {}
     for pose in POSES:
         rows, raw = score(corpus, runner, pose, namespace)

@@ -219,6 +219,7 @@ impl Patch {
 pub struct LinearPatch {
     origin: Point3,
     bounds: [Option<(Vector3, [Real; 2])>; 2],
+    radial: Option<[Vector3; 2]>,
 }
 
 impl LinearPatch {
@@ -231,6 +232,15 @@ impl LinearPatch {
             Patch::Analytic(AnalyticPatch::Cone { .. }) => build::frame(spec, "apex", pose)?,
             _ => return Ok(None),
         };
+        let radial = if matches!(patch, Patch::Analytic(AnalyticPatch::Cylinder { .. })) {
+            let radius = Real::from(pose.length(&build::scalar(spec, "radius")?));
+            Some([
+                unit(x.clone()).scaled(&radius),
+                unit(z.cross(&x)).scaled(&radius),
+            ])
+        } else {
+            None
+        };
         let bounds = if matches!(patch, Patch::Analytic(AnalyticPatch::Plane { .. })) {
             let y = unit(z.cross(&x));
             [
@@ -240,7 +250,11 @@ impl LinearPatch {
         } else {
             [None, Some((unit(z), build::range(spec, "height", pose)?))]
         };
-        Ok(Some(Self { origin, bounds }))
+        Ok(Some(Self {
+            origin,
+            bounds,
+            radial,
+        }))
     }
 
     pub fn edge_line(&self, edge: &Edge) -> (Point3, Vector3) {
@@ -249,7 +263,16 @@ impl LinearPatch {
             .expect("straight edge axis");
         let base = match &self.bounds[edge.axis] {
             Some((fixed, bounds)) => self.origin.plus(&fixed.scaled(&bounds[edge.end])),
-            None => self.origin.clone(),
+            None => {
+                let [x, y] = self.radial.as_ref().expect("cylinder edge");
+                let (sin, cos) = edge.value.to_radians().sin_cos();
+                let coefficient =
+                    |v| Real::from(Rational::from_f64_exact(v).expect("finite angle coefficient"));
+                self.origin.plus(
+                    &x.scaled(&coefficient(cos))
+                        .plus(&y.scaled(&coefficient(sin))),
+                )
+            }
         };
         (base.plus(&axis.scaled(lo)), axis.scaled(&(hi - lo)))
     }
@@ -258,7 +281,7 @@ impl LinearPatch {
         &self,
         origin: &Point3,
         direction: &Vector3,
-        range: &mut [Real; 2],
+        range: &mut [Option<Real>; 2],
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
         let offset = origin.minus(&self.origin);
@@ -280,13 +303,25 @@ impl LinearPatch {
             };
             let first = &(first - &start) / &slope;
             let last = &(last - &start) / &slope;
-            if compare(dec, &first, &range[0])?.is_gt() {
+            if range[0]
+                .as_ref()
+                .map(|lo| compare(dec, &first, lo))
+                .transpose()?
+                .is_none_or(Ordering::is_gt)
+            {
                 range[0] = first;
             }
-            if compare(dec, &last, &range[1])?.is_lt() {
+            if range[1]
+                .as_ref()
+                .map(|hi| compare(dec, &last, hi))
+                .transpose()?
+                .is_none_or(Ordering::is_lt)
+            {
                 range[1] = last;
             }
-            if compare(dec, &range[0], &range[1])?.is_gt() {
+            if let [Some(lo), Some(hi)] = range
+                && compare(dec, lo, hi)?.is_gt()
+            {
                 return Ok(false);
             }
         }

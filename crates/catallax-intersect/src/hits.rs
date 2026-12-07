@@ -1123,14 +1123,18 @@ fn finite_hits(
     c: CurveId,
     s: SurfaceId,
     positions: Vec<Point3>,
-    coplanar_touch: bool,
+    bezier_coplanar_touch: Option<bool>,
     plan: &Option<Arc<Plan>>,
     dec: &mut Decider,
 ) -> Answered<CurveSurface> {
     let mut candidates = vec![];
     for position in positions {
         if keep_branch(geom, c, s, &position, plan, dec)? {
-            let tangent = ray_hit_is_tangent(geom, c, s, &position, coplanar_touch, dec)?;
+            let tangent = if let Some(coplanar_touch) = bezier_coplanar_touch {
+                ray_hit_is_tangent(geom, c, s, &position, coplanar_touch, dec)?
+            } else {
+                false
+            };
             candidates.push((position, tangent));
         }
     }
@@ -1353,10 +1357,10 @@ fn intersect_with(
             (geom.curve(c), support)
         {
             let (positions, coplanar_touch) = patch.ray_hits_with_contact(ray, dec)?;
-            return finite_hits(geom, c, s, positions, coplanar_touch, &plan, dec);
+            return finite_hits(geom, c, s, positions, Some(coplanar_touch), &plan, dec);
         }
         if let Some(positions) = support.line_hits(origin, dir, dec)? {
-            return finite_hits(geom, c, s, positions, false, &plan, dec);
+            return finite_hits(geom, c, s, positions, None, &plan, dec);
         }
     }
     if let Curve::PatchSection(branch) = geom.curve(c)
@@ -1371,7 +1375,7 @@ fn intersect_with(
         return match branch.surface_hits(&surface, dec)? {
             catallax_shapes::SectionHits::Contained => Ok(Answer::exact(CurveSurface::Contained)),
             catallax_shapes::SectionHits::Points(positions) => {
-                finite_hits(geom, c, s, positions, false, &plan, dec)
+                finite_hits(geom, c, s, positions, None, &plan, dec)
             }
         };
     }

@@ -633,22 +633,28 @@ fn oblique_draft_ray_keeps_legacy_finite_hit() {
     let draft =
         ObliqueDraft::new(&cylinder, axis, &neutral, rr(1), [rr(0), rr(2)], &mut dec).unwrap();
     let surface = geom.add_surface(Surface::BSpline(SplineSupport::ObliqueDraft(draft)));
-    let ray = geom.add_curve(Curve::Ray(
-        Ray::new(pi([2, -1, 1]).to_real(), vi([0, 1, 0]).into(), &mut dec).unwrap(),
-    ));
-    for query in [
-        intersect_curve_surface,
-        intersect_curve_surface_framed,
-        intersect_curve_surface_with_line_parameter,
-    ] {
-        let CurveSurface::Meets(hits) = query(&mut geom, ray, surface, &mut dec).unwrap().value
-        else {
-            panic!("expected the finite draft's legacy hit");
-        };
-        let [hit] = hits.as_slice() else {
-            panic!("expected one hit at radius two");
-        };
-        point_eq(&geom.position(hit.point), &pi([2, 0, 1]).to_real());
-        assert_eq!(hit.contact, Contact::Crossing);
+    for y in [-1, 0] {
+        let ray = geom.add_curve(Curve::Ray(
+            Ray::new(pi([2, y, 1]).to_real(), vi([0, 1, 0]).into(), &mut dec).unwrap(),
+        ));
+        for query in [
+            intersect_curve_surface,
+            intersect_curve_surface_framed,
+            intersect_curve_surface_with_line_parameter,
+        ] {
+            let CurveSurface::Meets(hits) = exact(query(&mut geom, ray, surface, &mut dec)) else {
+                panic!("expected the finite draft's legacy hit");
+            };
+            let [hit] = hits.as_slice() else {
+                panic!("expected one hit at radius two");
+            };
+            point_eq(&geom.position(hit.point), &pi([2, 0, 1]).to_real());
+            assert_eq!(hit.contact, Contact::Crossing);
+            assert!(!geom.facts().holds(
+                FactKind::Tangent,
+                GeomKey::Curve(ray),
+                GeomKey::Surface(surface),
+            ));
+        }
     }
 }

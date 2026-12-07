@@ -878,11 +878,14 @@ fn existing_circle_and_plane_cone_ellipse_keep_carrier_containment() {
             CurveSurface::Contained
         );
     }
-    for origin in [[0, 0, -5], [5, 0, 7]] {
+    for (origin, rescale) in [([0, 0, -5], false), ([0, 0, -5], true), ([5, 0, 7], true)] {
+        let mut g = g.clone();
         let Surface::Cylinder(mut cylinder) = cyl(pi(origin), vi([5, 0, 12]), n(3)) else {
             unreachable!();
         };
-        cylinder.axis = cylinder.axis.scaled(&(rr(1) + root(&n(2))));
+        if rescale {
+            cylinder.axis = cylinder.axis.scaled(&(rr(1) + root(&n(2))));
+        }
         let cylinder = g.add_surface(Surface::Cylinder(cylinder));
         g.record_fact(Fact {
             kind: FactKind::Incident,

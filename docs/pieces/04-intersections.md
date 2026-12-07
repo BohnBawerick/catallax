@@ -355,7 +355,7 @@ A ray on the target cone's carrier can lie entirely on the positive nappe, miss 
 
 **Circles far from a cone.** When a circle and a cone are not both rational, the circle's axis-aligned box, taken relative to the apex, is enclosed and the cone's equation is evaluated over it. A strictly signed enclosure answers `Disjoint` before any elimination: no point of the circle lies on either nappe. An enclosure that contains zero, including every touching or crossing circle, or one that cannot be settled, keeps the solver below. Rational pairs keep the solver and its accounting. This is what lets two blind drill points with irrational tip slopes share one hole feature.
 
-**Contact.** A hit is `Crossing` when the sign of `f_s` (the surface's implicit) changes along the retained curve through the hit, and `Tangent` when it does not. At an interior hit, odd multiplicity is `Crossing` and even multiplicity is `Tangent`. A ray's apex is an endpoint and its contact is `Tangent`.
+**Contact.** A hit is `Crossing` when the sign of `f_s` (the surface's implicit) changes along the retained curve through the hit, and `Tangent` when it does not. At an interior hit, odd multiplicity is `Crossing` and even multiplicity is `Tangent`. Analytic and Bézier extrusion queries label a hit at the ray's apex `Tangent`. Other finite-support queries keep their existing contact labels.
 
 An exact tangent contact with proven branch membership records `Tangent(Curve(c), Surface(s))` at its new point, with origin `Construction("intersect.curve-surface")`. On a later query, the same curve, surface and exact point definition settle contact with one `note_fact_decision` and no arithmetic. Other hits of that pair still get their own contact decisions.
 

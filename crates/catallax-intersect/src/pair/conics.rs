@@ -372,11 +372,7 @@ fn shared_sphere_sections(
                 // generator through the apex. Only the forward ray belongs.
                 let node = &plan.points[0];
                 let dir = node.minus(&c.apex);
-                plan.divider = Some(Divider::pencil(
-                    node.clone(),
-                    cone.clone(),
-                    axis.scaled(&side),
-                ));
+                plan.divider = Some(Divider::conic(c.apex.clone(), normal.scaled(&s(-1))));
                 plan.points.push(c.apex.clone());
                 plan.curves.insert(
                     0,

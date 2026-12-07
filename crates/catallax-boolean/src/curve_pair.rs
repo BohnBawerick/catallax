@@ -677,6 +677,7 @@ mod tests {
                     panic!("an overlap with infinitely many points needs a refusal");
                 };
                 assert_eq!(error.code, "boolean.imprint-ambiguous");
+                assert!(error.undecided().is_none(), "{error:?}");
             }
             assert_eq!(
                 (model.geom().point_count(), model.geom().facts().len()),
@@ -737,6 +738,7 @@ mod tests {
                         panic!("expected refusal for an overlap interval");
                     };
                     assert_eq!(error.code, "boolean.imprint-ambiguous");
+                    assert!(error.undecided().is_none(), "{error:?}");
                     assert_eq!(model.geom().point_count(), before);
                 }
             }
@@ -789,6 +791,7 @@ mod tests {
                         panic!("the positive line contains the ray");
                     };
                     assert_eq!(error.code, "boolean.imprint-ambiguous");
+                    assert!(error.undecided().is_none(), "{error:?}");
                 } else {
                     assert!(points(&mut model, a, b).is_empty());
                 }

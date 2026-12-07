@@ -29,11 +29,6 @@ enum DividerValue {
         inverse_norm_sq: Real,
         radius_sq: Real,
     },
-    Pencil {
-        origin: Point3,
-        cone: Vector3,
-        cylinder: Vector3,
-    },
 }
 #[derive(Clone, Debug)]
 pub(super) struct Divider {
@@ -70,20 +65,6 @@ impl Divider {
         divider.canonical_direction = false;
         divider
     }
-    fn pencil(origin: Point3, cone: Vector3, cylinder: Vector3) -> Self {
-        Self {
-            value: DividerValue::Pencil {
-                origin,
-                cone,
-                cylinder,
-            },
-            // The absolute difference is twice the smaller absolute plane
-            // value. The cone vector has length at least one, the cylinder
-            // vector has length one.
-            length_lower: r(2),
-            canonical_direction: false,
-        }
-    }
     fn radial(origin: Point3, axis: Vector3, radius_sq: Real, radius_lower: Rational) -> Self {
         let inverse_norm_sq = s(1) / axis.norm_squared();
         Self {
@@ -109,16 +90,6 @@ impl Divider {
                 let d = p.minus(origin);
                 let radial = d.norm_squared() - &d.dot(axis).square() * inverse_norm_sq;
                 &radial - radius_sq
-            }
-            DividerValue::Pencil {
-                origin,
-                cone,
-                cylinder,
-            } => {
-                let d = p.minus(origin);
-                let a = d.dot(cone);
-                let b = d.dot(cylinder);
-                (&a - &b).square().sqrt() - (&a + &b).square().sqrt()
             }
         }
     }

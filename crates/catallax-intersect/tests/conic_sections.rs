@@ -861,51 +861,69 @@ fn translated_generator_and_ellipse_hits_use_the_selected_component() {
     c.apex.y = offset.clone();
     y.origin.y = offset.clone();
     let c = Surface::Cone(c);
-    let y = Surface::Cylinder(y);
-    for (a, b) in [(&c, &y), (&y, &c)] {
-        let (mut g, supports, answer) = section(a.clone(), b.clone());
-        let SurfacePair::Meets(parts) = answer else {
-            panic!("expected a ray and an ellipse");
-        };
-        let [
-            Component::Curve { curve: ray, .. },
-            Component::Curve { curve: ellipse, .. },
-        ] = parts.as_slice()
-        else {
-            panic!("expected two curve components");
-        };
-        let witness = g.add_point(PointDef::Explicit(Point3::new(
-            r("-15/4").into(),
-            offset.clone(),
-            rr(5),
-        )));
-        let raw_ellipse = g.add_curve(Curve::Intersection(IntersectionCurve {
-            surfaces: supports,
-            witness,
-        }));
-        let ellipse_plane = g.add_surface(plane(p(["40/3", "0", "0"]), vi([12, 0, 41])));
-        let ray_plane = g.add_surface(plane(pi([0, 0, 0]), vi([4, 0, -3])));
-        let expected = Point3::new(r("12/5").into(), offset.clone(), r("16/5").into());
-        for framed in [false, true] {
-            let hit = if framed {
-                intersect_curve_surface_framed
-            } else {
-                intersect_curve_surface
+    for axis in [y.axis.clone(), y.axis.scaled(&rr(-1))] {
+        let mut y = y.clone();
+        y.axis = axis;
+        let y = Surface::Cylinder(y);
+        for (a, b) in [(&c, &y), (&y, &c)] {
+            let (mut g, supports, answer) = section(a.clone(), b.clone());
+            let SurfacePair::Meets(parts) = answer else {
+                panic!("expected a ray and an ellipse");
             };
-            for (curve, target) in [
-                (*ray, ellipse_plane),
-                (*ellipse, ray_plane),
-                (raw_ellipse, ray_plane),
+            let [
+                Component::Curve { curve: ray, .. },
+                Component::Curve { curve: ellipse, .. },
+            ] = parts.as_slice()
+            else {
+                panic!("expected two curve components");
+            };
+            let witness = g.add_point(PointDef::Explicit(Point3::new(
+                r("-15/4").into(),
+                offset.clone(),
+                rr(5),
+            )));
+            let raw_ellipse = g.add_curve(Curve::Intersection(IntersectionCurve {
+                surfaces: supports,
+                witness,
+            }));
+            let generator_witness = g.add_point(PointDef::Explicit(Point3::new(
+                rr(3),
+                offset.clone(),
+                rr(4),
+            )));
+            let raw_generator = g.add_curve(Curve::Intersection(IntersectionCurve {
+                surfaces: supports,
+                witness: generator_witness,
+            }));
+            assert_eq!(
+                curve_form(&g, raw_generator, &mut Decider::default())
+                    .unwrap_err()
+                    .code,
+                "intersect.unsupported-curve"
+            );
+            let ellipse_plane = g.add_surface(plane(p(["40/3", "0", "0"]), vi([12, 0, 41])));
+            let ray_plane = g.add_surface(plane(pi([0, 0, 0]), vi([4, 0, -3])));
+            let expected = Point3::new(r("12/5").into(), offset.clone(), r("16/5").into());
+            for hit in [
+                intersect_curve_surface,
+                intersect_curve_surface_framed,
+                intersect_curve_surface_with_line_parameter,
             ] {
-                let CurveSurface::Meets(hits) =
-                    exact(hit(&mut g, curve, target, &mut Decider::default()))
-                else {
-                    panic!("expected the selected component to meet the plane");
-                };
-                let [at] = hits.as_slice() else {
-                    panic!("expected a single hit at the shared node");
-                };
-                point_eq(&g.position(at.point), &expected);
+                for (curve, target) in [
+                    (*ray, ellipse_plane),
+                    (*ellipse, ray_plane),
+                    (raw_ellipse, ray_plane),
+                ] {
+                    let CurveSurface::Meets(hits) =
+                        exact(hit(&mut g, curve, target, &mut Decider::default()))
+                    else {
+                        panic!("expected the selected component to meet the plane");
+                    };
+                    let [at] = hits.as_slice() else {
+                        panic!("expected a single hit at the shared node");
+                    };
+                    point_eq(&g.position(at.point), &expected);
+                }
             }
         }
     }

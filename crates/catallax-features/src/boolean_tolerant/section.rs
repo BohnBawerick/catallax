@@ -215,10 +215,19 @@ fn edges_apart(
 ) -> Result<bool, Refusal> {
     let a = &operands[first.0 as usize].edges[first.1];
     let b = &operands[second.0 as usize].edges[second.1];
-    if matches!(a.path, Path::Line { .. }) && matches!(b.path, Path::Line { .. }) {
+    paths_apart((&a.path, a.range), (&b.path, b.range), margin, dec)
+}
+
+fn paths_apart(
+    (a, ar): (&Path, [f64; 2]),
+    (b, br): (&Path, [f64; 2]),
+    margin: f64,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    if matches!(a, Path::Line { .. }) && matches!(b, Path::Line { .. }) {
         dec.charge_work(1)?;
-        let [p, q] = a.range.map(|t| a.path.point(t));
-        let [r, s] = b.range.map(|t| b.path.point(t));
+        let [p, q] = ar.map(|t| a.point(t));
+        let [r, s] = br.map(|t| b.point(t));
         let u = sub(q, p);
         let v = sub(s, r);
         let normal = cross(u, v);
@@ -231,26 +240,36 @@ fn edges_apart(
                 return Ok(dot(between, normal).abs() > margin * square.sqrt());
             }
         }
-        return Ok([p, q]
-            .into_iter()
-            .all(|p| b.path.nearest(p, b.range).0 > margin)
-            && [r, s]
-                .into_iter()
-                .all(|p| a.path.nearest(p, a.range).0 > margin));
+        return Ok([p, q].into_iter().all(|p| b.nearest(p, br).0 > margin)
+            && [r, s].into_iter().all(|p| a.nearest(p, ar).0 > margin));
     }
-    if let (Path::Circle(a), Path::Circle(b)) = (&a.path, &b.path)
+    if let (Path::Circle(a), Path::Circle(b)) = (a, b)
         && (a.radius - b.radius).abs() > distance(a.center, b.center) + margin
     {
         return Ok(true);
     }
+    for (line, range, circle) in [(a, ar, b), (b, br, a)] {
+        if let (Path::Line { .. }, Path::Circle(circle)) = (line, circle) {
+            let axis = cross(circle.x, circle.y);
+            if spans_apart(
+                projection(line, range, circle.center, axis),
+                [0.0; 2],
+                margin,
+            ) || radial(line, range, circle.center, axis)
+                .is_some_and(|span| spans_apart(span, [circle.radius; 2], margin))
+            {
+                return Ok(true);
+            }
+        }
+    }
     let mut count = 16usize;
     while count <= 16_384 {
         dec.charge_work(1 + count as u64 / 8)?;
-        let spacing = 0.5 * a.path.speed() * (a.range[1] - a.range[0]).abs() / count as f64;
+        let spacing = 0.5 * a.speed() * (ar[1] - ar[0]).abs() / count as f64;
         let mut least = f64::INFINITY;
         for i in 0..=count {
-            let t = a.range[0] + (a.range[1] - a.range[0]) * i as f64 / count as f64;
-            least = least.min(b.path.nearest(a.path.point(t), b.range).0);
+            let t = ar[0] + (ar[1] - ar[0]) * i as f64 / count as f64;
+            least = least.min(b.nearest(a.point(t), br).0);
         }
         if least - spacing > margin {
             return Ok(true);
@@ -259,6 +278,47 @@ fn edges_apart(
             return Ok(false);
         }
         count *= 4;
+    }
+    Ok(false)
+}
+
+pub(super) fn chart_conflict(
+    path: &Path,
+    range: [f64; 2],
+    other: &Operand,
+    margin: f64,
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let [a, b] = range.map(|at| path.point(at));
+    let bounds = [
+        std::array::from_fn(|i| a[i].min(b[i]) - margin),
+        std::array::from_fn(|i| a[i].max(b[i]) + margin),
+    ];
+    for edge in &other.edges {
+        if edge.chart_only || edge.uses.is_empty() {
+            continue;
+        }
+        dec.charge_work(1)?;
+        let slack = margin + edge.tolerance;
+        if !boxes_apart(&bounds, &path_box(&edge.path, edge.range, slack))
+            && !paths_apart((path, range), (&edge.path, edge.range), slack, dec)?
+        {
+            return Ok(true);
+        }
+    }
+    for (face, region) in other.faces.iter().enumerate() {
+        let Some(plane @ Implicit::Plane { .. }) = &region.implicit else {
+            continue;
+        };
+        if boxes_apart(&bounds, &region.bounds)
+            || plane.signed(a).abs().max(plane.signed(b).abs()) > margin
+        {
+            continue;
+        }
+        if other.place(face, lerp(a, b, 0.5), margin, tolerance, dec)? != Place::Outside {
+            return Ok(true);
+        }
     }
     Ok(false)
 }
@@ -501,7 +561,7 @@ pub(super) fn crossings(
                                     surfaces.push(implicit);
                                     let point = meeting_point(&surfaces, point, settings.reach)
                                         .unwrap_or(point);
-                                    let vertex = vertices.add(point, edge.tolerance);
+                                    let vertex = vertices.add(point);
                                     found.push(Crossing {
                                         side,
                                         edge: index,
@@ -1172,7 +1232,6 @@ fn shaped(
     [from, to]: [usize; 2],
     bound: f64,
     vertices: &mut Vertices,
-    settings: &Settings,
     dec: &mut Decider,
 ) -> Result<(Vec<usize>, Vec<Segment>), Refusal> {
     let mut chain = vec![from];
@@ -1199,7 +1258,7 @@ fn shaped(
                     distance(points[*a], points[0]).total_cmp(&distance(points[*b], points[0]))
                 })
                 .expect("a walk has points");
-            chain.push(vertices.add(points[half], settings.floor));
+            chain.push(vertices.add(points[half]));
             for samples in [&points[..=half], &points[half..]] {
                 segments.push(Segment {
                     curve: Curve::Circle(circle.clone()),
@@ -1237,7 +1296,7 @@ fn shaped(
                 dec,
             )?);
             if pair[1] + 1 != points.len() {
-                chain.push(vertices.add(end_point, settings.floor));
+                chain.push(vertices.add(end_point));
             }
         }
     }
@@ -1418,7 +1477,7 @@ pub(super) fn unseen(
                                     filled(first, second, walked.points).ok_or_else(closed)?;
                                 let last = points.len() - 1;
                                 points[last] = points[0];
-                                let vertex = vertices.add(points[0], settings.floor);
+                                let vertex = vertices.add(points[0]);
                                 let (chain, segments) = shaped(
                                     first,
                                     second,
@@ -1426,7 +1485,6 @@ pub(super) fn unseen(
                                     [vertex, vertex],
                                     settings.fit(operands, [face, tool_index]),
                                     vertices,
-                                    settings,
                                     dec,
                                 )?;
                                 chords.push(Chord {
@@ -1633,7 +1691,6 @@ pub(super) fn chords(
                 [from_vertex, to_vertex],
                 settings.fit(operands, [target_face, tool_face]),
                 vertices,
-                settings,
                 dec,
             )?;
             found.push(Chord {

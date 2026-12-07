@@ -7,9 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use catallax_numbers::{Ball, Decider, FactKind, Rational, Refusal};
-use catallax_shapes::{
-    BSplineCurve, Circle, Curve, GeomKey, ParamKind, Point3, Surface, Torus, Vector3,
-};
+use catallax_shapes::{BSplineCurve, Circle, Curve, GeomKey, ParamKind, Point3, Surface, Vector3};
 
 use super::edge_gap::{face_copy, traversal};
 use super::gap::FaceCopyRef;
@@ -196,6 +194,7 @@ pub fn prove_numerical_edges(
         work_cap,
         cancel,
         None,
+        false,
         &mut Decider::default(),
     )
 }
@@ -208,6 +207,7 @@ fn prove_numerical_selection(
     work_cap: u64,
     cancel: &AtomicBool,
     selected: Option<&BTreeSet<usize>>,
+    tight_bound: bool,
     dec: &mut Decider,
 ) -> EdgeProofReport {
     let native: BTreeMap<_, _> = native_trims
@@ -267,6 +267,7 @@ fn prove_numerical_selection(
                     work,
                     dec,
                     selected.is_some(),
+                    tight_bound,
                 )?);
             }
             let rounded = ball(&upper).sqrt().expect("nonnegative squared gap").hi();
@@ -289,8 +290,12 @@ pub(super) fn certified_bounds(
     native_trims: &[NumericalNativeTrim],
     selected: &BTreeSet<usize>,
     limit: &Rational,
+    tight_bound: bool,
     dec: &mut Decider,
 ) -> Result<BTreeMap<usize, Rational>, Refusal> {
+    if selected.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     if selected
         .last()
         .is_some_and(|last| *last >= definition.edges.len())
@@ -307,6 +312,7 @@ pub(super) fn certified_bounds(
         super::DEFAULT_WORK,
         &AtomicBool::new(false),
         Some(selected),
+        tight_bound,
         dec,
     );
     dec.charge_traversal(0)?;
@@ -510,7 +516,7 @@ fn prove_use(
     work: &mut Work<'_>,
     dec: &mut Decider,
 ) -> Result<Rational, EdgeProofFailure> {
-    prove_use_on(edge, face, trim, native, limit_sq, work, dec, false)
+    prove_use_on(edge, face, trim, native, limit_sq, work, dec, false, false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -522,7 +528,8 @@ fn prove_use_on(
     limit_sq: &Rational,
     work: &mut Work<'_>,
     dec: &mut Decider,
-    tight: bool,
+    optimized: bool,
+    tight_bound: bool,
 ) -> Result<Rational, EdgeProofFailure> {
     if !matches!(
         edge.curve,
@@ -586,7 +593,9 @@ fn prove_use_on(
             ParameterMap::Projected(&projection)
         }
     };
-    if tight && let (ParameterMap::Projected(plane), Curve::BSpline(curve)) = (&map, &edge.curve) {
+    if optimized
+        && let (ParameterMap::Projected(plane), Curve::BSpline(curve)) = (&map, &edge.curve)
+    {
         let mut hull = upper.clone();
         for p in curve.controls() {
             work.spend(Some(dec))?;
@@ -599,7 +608,7 @@ fn prove_use_on(
             return Ok(hull);
         }
     }
-    if tight && let (ParameterMap::Projected(plane), Curve::Circle(_)) = (&map, &edge.curve) {
+    if optimized && let (ParameterMap::Projected(plane), Curve::Circle(_)) = (&map, &edge.curve) {
         let mut values = Vec::with_capacity(3);
         for t in cardinal_angles() {
             work.spend(Some(dec))?;
@@ -613,20 +622,28 @@ fn prove_use_on(
         }
     }
     let (lo, hi) = (first.min(last), first.max(last));
-    if tight && let (Curve::Circle(_), ParameterMap::Native(uv)) = (&edge.curve, &map) {
-        if let Some(bound) = circular_copy(&edge.curve, &face.surface, uv, [lo, hi], work, dec)?
+    if optimized
+        && matches!(edge.curve, Curve::Circle(_))
+        && !matches!(map, ParameterMap::Projected(_))
+    {
+        if let Some(bound) = circular_copy(&edge.curve, &face.surface, &map, [lo, hi], work, dec)?
             && bound <= *limit_sq
         {
             return Ok(bound);
         }
     }
-    if tight
-        && let (Surface::Torus(surface), Curve::BSpline(curve), ParameterMap::Native(uv)) =
-            (&face.surface, &edge.curve, &map)
+    if optimized
+        && matches!(face.surface, Surface::Cylinder(_) | Surface::Torus(_))
+        && let (Curve::BSpline(curve), ParameterMap::Native(uv)) = (&edge.curve, &map)
     {
-        return TorusFit::new(surface, curve, uv, dec)
+        let preferred = if tight_bound {
+            limit_sq / &Rational::from(10_000)
+        } else {
+            limit_sq.clone()
+        };
+        return RoundFit::new(&face.surface, curve, uv, dec)
             .map_err(|_| EdgeProofFailure::Unresolved)?
-            .prove(lo, hi, limit_sq, work, dec);
+            .prove(lo, hi, limit_sq, &preferred, work, dec);
     }
     let copies = Copies {
         curve: &edge.curve,
@@ -661,37 +678,48 @@ fn harmonic_bound(values: &[[Ball; 3]]) -> Rational {
 fn circular_copy(
     curve: &Curve,
     surface: &Surface,
-    uv: &BSplineCurve,
+    map: &ParameterMap<'_>,
     [lo, hi]: [&Rational; 2],
     work: &mut Work<'_>,
     dec: &mut Decider,
 ) -> Result<Option<Rational>, EdgeProofFailure> {
-    let (around, across) = match surface {
-        Surface::Cylinder(cylinder) => (cylinder.radius_sq.sqrt(), catallax_numbers::Real::one()),
-        Surface::Torus(torus) => (&torus.major + &torus.minor, torus.minor.clone()),
-        _ => return Ok(None),
-    };
     let unproved = |_| EdgeProofFailure::Unresolved;
+    if !matches!(surface, Surface::Cylinder(_) | Surface::Torus(_)) {
+        return Ok(None);
+    }
     work.spend(Some(dec))?;
     let mid = &(lo + hi) / &Rational::from(2);
-    let jet = uv.jet_box([&mid, &mid], BITS, dec).map_err(unproved)?;
-    let sign = Rational::from(if jet.first[0].mid() < Rational::zero() {
+    let (uv, slope) = map.first([&mid, &mid], dec).map_err(unproved)?;
+    let (along, rates) = match surface {
+        Surface::Cylinder(cylinder) => (
+            0,
+            [cylinder.radius_sq.sqrt(), catallax_numbers::Real::one()],
+        ),
+        Surface::Torus(torus) => (
+            usize::from(slope[1].mid().abs() > slope[0].mid().abs()),
+            [&torus.major + &torus.minor, torus.minor.clone()],
+        ),
+        _ => unreachable!(),
+    };
+    let other = 1 - along;
+    let sign = Rational::from(if slope[along].mid() < Rational::zero() {
         -1
     } else {
         1
     });
-    let offset = &jet.value[0].mid() - &(&sign * &mid);
-    let fixed = jet.value[1].mid();
+    let level = uv.each_ref().map(|[a, b]| &(a + b) / &Rational::from(2));
+    let offset = &level[along] - &(&sign * &mid);
+    let fixed = &level[other];
     let mut values = Vec::with_capacity(3);
     for t in cardinal_angles() {
         work.spend(Some(dec))?;
         let u = ball(&offset) + &ball(&sign) * &t;
-        let lifted = chart(
-            surface,
-            &[[u.lo(), u.hi()], [fixed.clone(), fixed.clone()]],
-            dec,
-        )
-        .map_err(unproved)?;
+        let mut uv = [
+            [fixed.clone(), fixed.clone()],
+            [fixed.clone(), fixed.clone()],
+        ];
+        uv[along] = [u.lo(), u.hi()];
+        let lifted = chart(surface, &uv, dec).map_err(unproved)?;
         values.push(delta(
             &position(curve, [&t.lo(), &t.hi()], dec).map_err(unproved)?,
             &lifted,
@@ -700,10 +728,12 @@ fn circular_copy(
     let fixed_error = ball(&harmonic_bound(&values))
         .sqrt()
         .expect("nonnegative squared gap");
-    let around = dec.enclose_at(&around, BITS).map_err(unproved)?;
-    let across = dec.enclose_at(&across, BITS).map_err(unproved)?;
+    let around = dec.enclose_at(&rates[along], BITS).map_err(unproved)?;
+    let across = dec.enclose_at(&rates[other], BITS).map_err(unproved)?;
     let mut knots = vec![lo, hi];
-    knots.extend(uv.knots().iter().filter(|&t| lo < t && t < hi));
+    if let ParameterMap::Native(uv) = map {
+        knots.extend(uv.knots().iter().filter(|&t| lo < t && t < hi));
+    }
     knots.sort_unstable();
     knots.dedup();
     let mut error = Rational::zero();
@@ -711,30 +741,30 @@ fn circular_copy(
         work.spend(Some(dec))?;
         let [a, b] = [span[0], span[1]];
         let mid = &(a + b) / &Rational::from(2);
-        let mid_uv = uv.evaluate_box([&mid, &mid], BITS, dec).map_err(unproved)?;
-        let slope = uv.jet_box([a, b], BITS, dec).map_err(unproved)?.first;
+        let uv = map.uv([&mid, &mid], dec).map_err(unproved)?;
+        let (_, slope) = map.first([a, b], dec).map_err(unproved)?;
         let dt = range([&(a - &mid), &(b - &mid)]);
-        let du =
-            &mid_uv[0] - &ball(&(&offset + &(&sign * &mid))) + &dt * &(&slope[0] - &ball(&sign));
-        let dv = &mid_uv[1] - &ball(&fixed) + &dt * &slope[1];
+        let du = &range(uv[along].each_ref()) - &ball(&(&offset + &(&sign * &mid)))
+            + &dt * &(&slope[along] - &ball(&sign));
+        let dv = &range(uv[other].each_ref()) - &ball(fixed) + &dt * &slope[other];
         let magnitude = |x: Ball| ball(&x.lo().abs().max(x.hi().abs()));
         error = error.max((&around * &magnitude(du) + &across * &magnitude(dv)).hi());
     }
     Ok(Some((fixed_error + ball(&error)).square().hi()))
 }
 
-struct TorusFit<'a> {
+struct RoundFit<'a> {
     curve: &'a BSplineCurve,
     uv: &'a BSplineCurve,
     centre: [Ball; 3],
     frame: [[Ball; 3]; 3],
     major: Ball,
-    minor: Ball,
+    minor: Option<Ball>,
 }
 
-impl<'a> TorusFit<'a> {
+impl<'a> RoundFit<'a> {
     fn new(
-        torus: &Torus,
+        surface: &Surface,
         curve: &'a BSplineCurve,
         uv: &'a BSplineCurve,
         dec: &Decider,
@@ -746,18 +776,26 @@ impl<'a> TorusFit<'a> {
                 dec,
             )
         };
-        let centre = &torus.center;
+        let (centre, axis, reference, major, minor) = match surface {
+            Surface::Cylinder(c) => (&c.origin, &c.axis, &c.ref_dir, c.radius_sq.sqrt(), None),
+            Surface::Torus(t) => (
+                &t.center,
+                &t.axis,
+                &t.ref_dir,
+                t.major.clone(),
+                Some(&t.minor),
+            ),
+            _ => unreachable!(),
+        };
         Ok(Self {
             curve,
             uv,
             centre: vector([&centre.x, &centre.y, &centre.z], dec)?,
-            frame: [
-                unit(&torus.ref_dir)?,
-                unit(&torus.axis.cross(&torus.ref_dir))?,
-                unit(&torus.axis)?,
-            ],
-            major: dec.enclose_at(&torus.major, BITS)?,
-            minor: dec.enclose_at(&torus.minor, BITS)?,
+            frame: [unit(reference)?, unit(&axis.cross(reference))?, unit(axis)?],
+            major: dec.enclose_at(&major, BITS)?,
+            minor: minor
+                .map(|radius| dec.enclose_at(radius, BITS))
+                .transpose()?,
         })
     }
 
@@ -775,19 +813,27 @@ impl<'a> TorusFit<'a> {
             [&mid.sin() + &remainder, &mid.cos() + &remainder]
         };
         let [sin_u, cos_u] = sin_cos(&uv.value[0]);
-        let [sin_v, cos_v] = sin_cos(&uv.value[1]);
         let [u, v, _] = &uv.first;
         let [uu, vv, _] = &uv.second;
         let [x, y, z] = &self.frame;
         let radial: [Ball; 3] = std::array::from_fn(|i| &cos_u * &x[i] + &sin_u * &y[i]);
         let tangent: [Ball; 3] = std::array::from_fn(|i| &cos_u * &y[i] - &sin_u * &x[i]);
-        let r = &self.major + &(&self.minor * &cos_v);
-        let z0 = &self.minor * &sin_v;
-        let z1 = &self.minor * &cos_v;
-        let dr = -(&z0 * v);
-        let ddr = -(&z1 * &v.square() + &z0 * vv);
-        let z2 = &z1 * vv - &z0 * &v.square();
-        let axial = [z0, &z1 * v, z2];
+        let ([r, dr, ddr], axial) = if let Some(minor) = &self.minor {
+            let [sin_v, cos_v] = sin_cos(&uv.value[1]);
+            let r = &self.major + &(minor * &cos_v);
+            let z0 = minor * &sin_v;
+            let z1 = minor * &cos_v;
+            let dr = -(&z0 * v);
+            let ddr = -(&z1 * &v.square() + &z0 * vv);
+            let z2 = &z1 * vv - &z0 * &v.square();
+            ([r, dr, ddr], [z0, &z1 * v, z2])
+        } else {
+            let zero = ball(&Rational::zero());
+            (
+                [self.major.clone(), zero.clone(), zero],
+                [uv.value[1].clone(), v.clone(), vv.clone()],
+            )
+        };
         let along = [&r * u, &ball(&Rational::from(2)) * &(&dr * u) + &r * uu];
         let r2 = &ddr - &(&r * &u.square());
         let across = [r, dr, r2];
@@ -811,10 +857,10 @@ impl<'a> TorusFit<'a> {
         lo: &Rational,
         hi: &Rational,
         limit_sq: &Rational,
+        preferred: &Rational,
         work: &mut Work<'_>,
         dec: &mut Decider,
     ) -> Result<Rational, EdgeProofFailure> {
-        let preferred = limit_sq / &Rational::from(10_000);
         let mut knots = vec![lo, hi];
         knots.extend(
             self.curve
@@ -827,7 +873,7 @@ impl<'a> TorusFit<'a> {
         knots.dedup();
         let mut upper = Rational::zero();
         for span in knots.windows(2) {
-            upper = upper.max(self.span([span[0], span[1]], limit_sq, &preferred, work, dec, 0)?);
+            upper = upper.max(self.span([span[0], span[1]], limit_sq, preferred, work, dec, 0)?);
         }
         Ok(upper)
     }

@@ -483,18 +483,75 @@ impl NumericalBody {
         certified_edge_keys(&self.evidence).any(|scope| scope == key)
     }
 
+    /// Bounds the face copies of edges for a numerical Boolean's classification.
+    pub fn boolean_edge_bounds(
+        &self,
+        dec: &mut Decider,
+    ) -> Result<BTreeMap<&str, Rational>, Refusal> {
+        let certified: BTreeSet<_> = certified_edge_keys(&self.evidence).collect();
+        let mut check = BTreeSet::new();
+        let mut bounds = BTreeMap::new();
+        for (index, edge) in self.definition.edges.iter().enumerate() {
+            dec.charge_work(1)?;
+            let key = edge.key.as_str();
+            match &self.model.edge(self.model.edge_handles()[index]).tolerance {
+                None => {
+                    bounds.insert(key, Rational::zero());
+                }
+                Some(bound) if certified.contains(key) => {
+                    bounds.insert(key, bound.mm().clone());
+                }
+                Some(_) => {
+                    check.insert(index);
+                }
+            }
+        }
+        for (index, bound) in super::edge_proof::certified_bounds(
+            &self.definition,
+            &self.native_trims,
+            &check,
+            &self.options.tolerance_mm,
+            false,
+            dec,
+        )? {
+            bounds.insert(self.definition.edges[index].key.as_str(), bound);
+        }
+        Ok(bounds)
+    }
+
     pub(super) fn edge_certificates(
         &self,
         definition: &NumericalDefinition,
         native_trims: &[NumericalNativeTrim],
         certify_changes: bool,
         options: &NumericalOptions,
-    ) -> EdgeCertificates {
+        dec: &mut Decider,
+    ) -> Result<EdgeCertificates, Refusal> {
         let mut result = EdgeCertificates::default();
         let keys: BTreeSet<_> = certified_edge_keys(&self.evidence).collect();
         if keys.is_empty() && !certify_changes {
-            return result;
+            return Ok(result);
         }
+        let uses = |definition: &NumericalDefinition, dec: &mut Decider| -> Result<_, Refusal> {
+            let mut by_edge = vec![Vec::new(); definition.edges.len()];
+            for (face, f) in definition.faces.iter().enumerate() {
+                for (boundary, row) in f.loops.iter().enumerate() {
+                    for (slot, trim) in row.iter().enumerate() {
+                        dec.charge_work(1)?;
+                        by_edge[trim.edge].push((face, boundary, slot));
+                    }
+                }
+            }
+            Ok(by_edge)
+        };
+        let old_uses = uses(&self.definition, dec)?;
+        let new_uses = uses(definition, dec)?;
+        let [old_native, new_native] = [&self.native_trims[..], native_trims].map(|bindings| {
+            bindings
+                .iter()
+                .map(|b| ((b.face.as_str(), b.boundary, b.use_index), b))
+                .collect::<BTreeMap<_, _>>()
+        });
         let before: BTreeMap<_, _> = self
             .definition
             .edges
@@ -513,23 +570,8 @@ impl NumericalBody {
                 }
                 continue;
             };
-            let uses = |definition: &NumericalDefinition, edge| {
-                definition
-                    .faces
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(face, f)| {
-                        f.loops.iter().enumerate().flat_map(move |(boundary, row)| {
-                            row.iter()
-                                .enumerate()
-                                .filter(move |(_, trim)| trim.edge == edge)
-                                .map(move |(slot, _)| (face, boundary, slot))
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let old_uses = uses(&self.definition, old_index);
-            let new_uses = uses(definition, index);
+            let old_uses = &old_uses[old_index];
+            let new_uses = &new_uses[index];
             let unchanged = old.curve.same_definition(&edge.curve)
                 && old.parameters == edge.parameters
                 && old_uses.len() == new_uses.len()
@@ -539,8 +581,8 @@ impl NumericalBody {
                     old_uses.iter().any(|&(of, ob, os)| {
                         let before = &self.definition.faces[of];
                         let previous = &before.loops[ob][os];
-                        let uv = native_at(native_trims, &f.key, boundary, slot);
-                        let old_uv = native_at(&self.native_trims, &before.key, ob, os);
+                        let uv = new_native.get(&(f.key.as_str(), boundary, slot)).copied();
+                        let old_uv = old_native.get(&(before.key.as_str(), ob, os)).copied();
                         let mut ends = previous.uv.clone();
                         if trim.sense != previous.sense {
                             ends.reverse();
@@ -554,15 +596,18 @@ impl NumericalBody {
                 continue;
             }
             if unchanged
-                && let Some(bound) = self.tolerances.of(tolerance::EntityKind::Edge, &old.key)
-                && bound <= &options.tolerance_mm
+                && let Some(bound) = &self
+                    .model
+                    .edge(self.model.edge_handles()[old_index])
+                    .tolerance
+                && bound.mm() <= &options.tolerance_mm
             {
-                result.keep.insert(index, bound.clone());
+                result.keep.insert(index, bound.mm().clone());
             } else {
                 result.check.insert(index);
             }
         }
-        result
+        Ok(result)
     }
 
     fn rebuild_native(

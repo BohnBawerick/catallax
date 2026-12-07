@@ -707,3 +707,47 @@ fn close_concentric_rims_and_walls_are_clear() {
         );
     }
 }
+
+#[test]
+fn a_circular_rim_just_clear_of_the_top_cuts() {
+    let tool = json!({
+        "id": "drill", "op": "cylinder", "radius": "3", "height": "2",
+        "pose": {"rotation": ["1","0","0","0"], "translation": ["-9","-65","58.00000011"]},
+    });
+    let (outcome, work) = build(&rounded_pocket(vec![
+        tool,
+        boolean("cut", "subtract", "drill"),
+    ]));
+    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+        panic!("the cylindrical cut stays numerical");
+    };
+    assert!(!work.exhausted);
+    assert_eq!(
+        cut.body().counts().faces,
+        rounded().0.body().counts().faces + 3
+    );
+}
+
+#[test]
+fn a_cut_along_a_cylinder_chart_ruling_builds() {
+    let boss = json!({
+        "id": "boss-tool", "op": "cylinder", "radius": "3", "height": "5",
+        "pose": {"rotation": ["1","0","0","0"], "translation": ["-9","-65","60"]},
+    });
+    let mut cut = boolean("cut", "subtract", "slot-tool");
+    cut["target"] = json!("boss");
+    let (outcome, work) = build(&rounded_pocket(vec![
+        boss,
+        boolean("boss", "union", "boss-tool"),
+        block("slot-tool", ["-13", "-65", "62"], ["2", "1", "1"]),
+        cut,
+    ]));
+    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+        panic!("the cut across the boss stays numerical");
+    };
+    assert!(!work.exhausted);
+    assert_eq!(
+        cut.body().counts().faces,
+        rounded().0.body().counts().faces + 8
+    );
+}

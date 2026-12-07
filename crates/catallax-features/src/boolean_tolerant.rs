@@ -116,10 +116,7 @@ use catallax_recipe::{BooleanKind, Origin};
 use catallax_shapes::{Point3, PointDef, Surface};
 use catallax_topology::{
     Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, Loop, Lump, Model, Sense, Shell, Vertex,
-    numerical::{
-        NumericalBody, NumericalDefinition, NumericalNativeTrim,
-        tolerance::{self, EntityKind},
-    },
+    numerical::{NumericalBody, NumericalDefinition, NumericalNativeTrim, tolerance},
 };
 
 mod geometry;
@@ -181,7 +178,6 @@ impl Settings {
 struct Vertices {
     points: Vec<V>,
     exact: Vec<[Rational; 3]>,
-    tolerance: Vec<f64>,
     keys: Vec<Option<String>>,
     tool_starts: usize,
     made_start: usize,
@@ -195,14 +191,13 @@ impl Vertices {
         }
     }
 
-    fn add(&mut self, point: V, tolerance: f64) -> usize {
+    fn add(&mut self, point: V) -> usize {
         self.points.push(point);
         // A coordinate that is not finite is refused before anything is
         // built from the table.
         self.exact.push(
             point.map(|value| Rational::from_f64_exact(value).unwrap_or_else(Rational::zero)),
         );
-        self.tolerance.push(tolerance);
         self.keys.push(None);
         self.points.len() - 1
     }
@@ -338,23 +333,20 @@ pub(crate) fn boolean(
             tool_origins.insert(face.as_str(), found);
         }
     }
-    let stored = |vertex: bool, key: &str| -> f64 {
-        source
-            .stored_tolerance(
-                if vertex {
-                    EntityKind::Vertex
-                } else {
-                    EntityKind::Edge
-                },
-                key,
-            )
-            .map_or(0.0, |tolerance| tolerance.mm().to_f64_nearest())
-    };
+    let bounds = Ball::with_series_reciprocals(|| source.boolean_edge_bounds(dec))?;
     let floor = source.tolerances().floor_mm.to_f64_nearest();
-    let target = Operand::read(source.definition(), source.native_trims(), &stored, dec)?
-        .unseamed(floor, dec)?;
-    let tool =
-        Operand::read(&tool_definition, &tool_natives, &|_, _| 0.0, dec)?.unseamed(floor, dec)?;
+    let mut target = Operand::read(
+        source.definition(),
+        source.native_trims(),
+        &|key| bounds[key].to_f64_nearest().next_up(),
+        dec,
+    )?
+    .unseamed(floor, dec)?;
+    let mut tool =
+        Operand::read(&tool_definition, &tool_natives, &|_| 0.0, dec)?.unseamed(floor, dec)?;
+    let fit = tolerance::own_fitted(&source.tolerances().floor_mm, None).target_mm;
+    target.separate_charts(&tool, floor, &fit, dec)?;
+    tool.separate_charts(&target, floor, &fit, dec)?;
     let operands = [&target, &tool];
 
     let widest = target
@@ -382,10 +374,8 @@ pub(crate) fn boolean(
         floor,
         reach: 4.0 * (widest + floor) / FLATTEST,
         size,
-        target: tolerance::own_fitted(&source.tolerances().floor_mm, None)
-            .target_mm
-            .to_f64_nearest(),
-        tolerance: tolerance::own_fitted(&source.tolerances().floor_mm, None).target_mm,
+        target: fit.to_f64_nearest(),
+        tolerance: fit,
     };
 
     let mut vertices = Vertices {
@@ -400,12 +390,6 @@ pub(crate) fn boolean(
             .iter()
             .chain(&tool.positions)
             .cloned()
-            .collect(),
-        tolerance: target
-            .vertex_tolerance
-            .iter()
-            .chain(&tool.vertex_tolerance)
-            .copied()
             .collect(),
         keys: target
             .vertex_keys

@@ -1879,13 +1879,19 @@ fn build_inner_kind_on(
         options.tolerance_mm.clone()
     };
     let bounds = if let Some((previous, certify_changes)) = continuation {
-        let certificates =
-            previous.edge_certificates(&definition, &native_trims, certify_changes, &options);
+        let certificates = previous.edge_certificates(
+            &definition,
+            &native_trims,
+            certify_changes,
+            &options,
+            dec,
+        )?;
         let mut bounds = edge_proof::certified_bounds(
             &definition,
             &native_trims,
             &certificates.check,
             &options.tolerance_mm,
+            true,
             dec,
         )?;
         bounds.extend(certificates.keep);

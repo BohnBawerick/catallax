@@ -389,6 +389,17 @@ pub(super) fn meetings(
         return Ok(vec![Meeting::Along { from: lo, to: hi }]);
     }
     let signed = |p| surface.signed(p);
+    let harmonic = match (path, surface) {
+        (Path::Circle(circle), Implicit::Plane { normal, .. }) => {
+            let [x, y] = [dot(circle.x, *normal), dot(circle.y, *normal)];
+            Some((
+                signed(circle.center),
+                circle.radius * libm::hypot(x, y),
+                libm::atan2(y, x),
+            ))
+        }
+        _ => None,
+    };
     if let (Path::Line { direction, .. }, Implicit::Plane { normal, .. }) = (path, surface) {
         let start = signed(path.point(lo));
         let end = signed(path.point(hi));
@@ -427,9 +438,31 @@ pub(super) fn meetings(
         let middle = 0.5 * (from + to);
         let value = signed(path.point(middle));
         let reach = 0.5 * (to - from) * speed;
-        let side = if value.abs() > reach + margin {
-            Some(value > 0.0)
-        } else if value.abs() + reach <= margin
+        let [low, high] = if let Some((centre, amplitude, phase)) = harmonic {
+            let a = centre + amplitude * libm::cos(from - phase);
+            let b = centre + amplitude * libm::cos(to - phase);
+            let hits = |angle: f64| {
+                let turn = std::f64::consts::TAU;
+                ((from - angle) / turn).ceil() <= ((to - angle) / turn).floor()
+            };
+            [
+                if hits(phase + std::f64::consts::PI) {
+                    centre - amplitude
+                } else {
+                    a.min(b)
+                },
+                if hits(phase) {
+                    centre + amplitude
+                } else {
+                    a.max(b)
+                },
+            ]
+        } else {
+            [value - reach, value + reach]
+        };
+        let side = if low > margin || high < -margin {
+            Some(low > margin)
+        } else if (low >= -margin && high <= margin)
             || reach < 0.25 * margin
             || middle <= from
             || middle >= to

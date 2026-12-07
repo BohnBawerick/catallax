@@ -470,6 +470,7 @@ fn solve_interpolation(matrix: &mut [Vec<Rational>], dec: &mut Decider) -> Resul
     let n = matrix.len();
     let width = matrix[0].len();
     let mut nonzero = capacity(width, dec)?;
+    let one = Rational::one();
     for pivot in 0..n {
         dec.charge_work((n as u64).saturating_add((width - pivot) as u64))?;
         let source = (pivot..n)
@@ -481,7 +482,9 @@ fn solve_interpolation(matrix: &mut [Vec<Rational>], dec: &mut Decider) -> Resul
         for j in pivot..width {
             let value = &mut matrix[pivot][j];
             if !value.is_zero() {
-                *value = dec.exact_div(value, &divisor)?;
+                if divisor != one {
+                    *value = dec.exact_div(value, &divisor)?;
+                }
                 nonzero.push(j);
             }
         }
@@ -504,6 +507,9 @@ fn solve_interpolation(matrix: &mut [Vec<Rational>], dec: &mut Decider) -> Resul
                 continue;
             }
             for j in n..width {
+                if matrix[pivot][j].is_zero() {
+                    continue;
+                }
                 let product = dec.exact_mul(&factor, &matrix[pivot][j])?;
                 matrix[i][j] = dec.exact_sub(&matrix[i][j], &product)?;
             }

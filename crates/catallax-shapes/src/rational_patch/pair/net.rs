@@ -226,6 +226,9 @@ impl Dense {
         let mut values = self.c.clone();
         // b_i = sum_{k <= i} C(i,k) / C(m,k) a_k along each axis.
         for (axis, &d) in self.deg.iter().enumerate() {
+            if certified && d == 0 {
+                continue;
+            }
             let lines = if axis == 0 { n + 1 } else { m + 1 };
             for line in 0..lines {
                 let index = |k: usize| {
@@ -236,7 +239,7 @@ impl Dense {
                     }
                 };
                 let source: Vec<Rational> = (0..=d).map(|k| values[index(k)].clone()).collect();
-                for i in 0..=d {
+                for i in usize::from(certified)..=d {
                     let mut total = Rational::zero();
                     for (k, a) in source.iter().enumerate().take(i + 1) {
                         if a.is_zero() {
@@ -245,7 +248,11 @@ impl Dense {
                         let factor = factor(i, d, k, dec)?;
                         if certified {
                             let term = dec.exact_mul(a, &factor)?;
-                            total = dec.exact_add(&total, &term)?;
+                            total = if total.is_zero() {
+                                term
+                            } else {
+                                dec.exact_add(&total, &term)?
+                            };
                         } else {
                             let term = mul(a, &factor, dec)?;
                             total = add(&total, &term, dec)?;

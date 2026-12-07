@@ -6,7 +6,7 @@
 //! `src/operation.rs`, "The count the number types keep".
 
 use catallax_numbers::{
-    Ball, Decider, OperationAllowance, OperationTask, OperationWork, Rational, Real,
+    Ball, BudgetPolicy, Decider, OperationAllowance, OperationTask, OperationWork, Rational, Real,
     uncounted_memo, with_operation_budget,
 };
 
@@ -73,6 +73,33 @@ fn what_the_decider_has_no_price_for_is_not_counted() {
 }
 
 #[test]
+fn budgeted_rational_identities_reserve_their_copies() {
+    let value = &Rational::one() + &Rational::one().mul_pow2(-65_536);
+    let mut expression = Real::from(value.clone());
+    for _ in 0..32 {
+        expression = &expression + &Real::zero();
+    }
+    let evaluate = |allowance| {
+        with_operation_budget(allowance, || {
+            expression.rational_budgeted(&mut Decider::default())
+        })
+    };
+    let (refused, work) = evaluate(8_000);
+    assert_eq!(refused.unwrap_err().code, "numbers.operation-budget");
+    assert!(work.exhausted);
+    let (result, _) = evaluate(100_000);
+    assert_eq!(result.unwrap(), Some(value.clone()));
+
+    let leaf = Real::from(value);
+    for expression in [leaf.clone(), -&leaf, leaf.pow_u32(1), leaf.square()] {
+        let (refused, _) = with_operation_budget(100, || {
+            expression.rational_budgeted(&mut Decider::default())
+        });
+        assert_eq!(refused.unwrap_err().code, "numbers.operation-budget");
+    }
+}
+
+#[test]
 fn budgeted_ball_conversions_charge_for_expanded_dyadics() {
     let precision = 128;
     let one = Rational::one();
@@ -92,6 +119,14 @@ fn budgeted_ball_conversions_charge_for_expanded_dyadics() {
     let root = root.unwrap().unwrap();
     assert!(&root.lo() * &root.lo() <= x && x <= &root.hi() * &root.hi());
 
+    let mut capped = Decider::new(BudgetPolicy {
+        max_work: 128,
+        ..BudgetPolicy::default()
+    });
+    let (root, work) = with_operation_budget(1_000_000, || capped.exact_ball_sqrt(&near_one));
+    assert_eq!(root.unwrap_err().code, "numbers.budget-exhausted");
+    assert!(!work.exhausted);
+
     for exponent in [-8192, 8192] {
         let x = one.mul_pow2(exponent);
         let exact = Ball::from_rational(&x, precision);
@@ -99,6 +134,9 @@ fn budgeted_ball_conversions_charge_for_expanded_dyadics() {
         assert_eq!(mid.unwrap_err().code, "numbers.operation-budget");
         let (mid, _) = with_operation_budget(1_000, || Decider::default().exact_ball_mid(&exact));
         assert_eq!(mid.unwrap(), x);
+        let (mid, work) = with_operation_budget(1_000_000, || capped.exact_ball_mid(&exact));
+        assert_eq!(mid.unwrap_err().code, "numbers.budget-exhausted");
+        assert!(!work.exhausted);
     }
 }
 

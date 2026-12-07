@@ -77,11 +77,13 @@ fn convert(
                 let mut factor = Rational::one();
                 // Power coefficient k is C(degree,k) times forward difference k.
                 for k in 0..=degree {
-                    polynomial.c[index(k)] = if certified {
-                        dec.exact_mul(&work[0], &factors[k])?
-                    } else {
-                        mul(&work[0], &factor, dec)?
-                    };
+                    if !certified {
+                        polynomial.c[index(k)] = mul(&work[0], &factor, dec)?;
+                    } else if k == degree {
+                        polynomial.c[index(k)] = std::mem::take(&mut work[0]);
+                    } else if k != 0 {
+                        polynomial.c[index(k)] = dec.exact_mul(&work[0], &factors[k])?;
+                    }
                     let active = degree - k + 1;
                     if active == 1 {
                         break;

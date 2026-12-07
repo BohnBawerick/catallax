@@ -1453,8 +1453,9 @@ impl Decider {
     /// Adds exact rationals within the current work allowance.
     pub fn exact_add(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
         if a.is_zero() || b.is_zero() {
-            self.check_deadline_if_set()?;
-            return Ok(if a.is_zero() { b.clone() } else { a.clone() });
+            let value = if a.is_zero() { b } else { a };
+            self.reserve_rational_copy(value)?;
+            return Ok(value.clone());
         }
         self.reserve_exact_arithmetic(a, b, false)?;
         Ok(a + b)
@@ -1466,9 +1467,13 @@ impl Decider {
             self.check_deadline_if_set()?;
             return Ok(Rational::zero());
         }
-        if a.is_zero() || b.is_zero() {
-            self.check_deadline_if_set()?;
-            return Ok(if a.is_zero() { -b } else { a.clone() });
+        if a.is_zero() {
+            self.reserve_rational_copy(b)?;
+            return Ok(-b);
+        }
+        if b.is_zero() {
+            self.reserve_rational_copy(a)?;
+            return Ok(a.clone());
         }
         self.reserve_exact_arithmetic(a, b, false)?;
         Ok(a - b)
@@ -1482,8 +1487,9 @@ impl Decider {
         }
         let one = Rational::one();
         if a == &one || b == &one {
-            self.check_deadline_if_set()?;
-            return Ok(if a == &one { b.clone() } else { a.clone() });
+            let value = if a == &one { b } else { a };
+            self.reserve_rational_copy(value)?;
+            return Ok(value.clone());
         }
         self.reserve_exact_arithmetic(a, b, true)?;
         Ok(a * b)
@@ -1492,8 +1498,12 @@ impl Decider {
     /// Divides by a nonzero rational within the current work allowance.
     pub fn exact_div(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
         let one = Rational::one();
-        if b == &one || (a.is_zero() && !b.is_zero()) {
+        if a.is_zero() && !b.is_zero() {
             self.check_deadline_if_set()?;
+            return Ok(Rational::zero());
+        }
+        if b == &one {
+            self.reserve_rational_copy(a)?;
             return Ok(a.clone());
         }
         if a == b && !b.is_zero() {
@@ -1545,44 +1555,48 @@ impl Decider {
         Ok(Real::from_rational(value))
     }
 
+    pub(crate) fn reserve_rational_copy(&mut self, value: &Rational) -> Result<(), Refusal> {
+        self.reserve_numeric_work(|work| work.charge(value.limbs()))
+    }
+
     /// Rounds a rational to a binary enclosure within the current allowance.
     pub fn exact_ball(&mut self, value: &Rational, precision: u32) -> Result<Ball, Refusal> {
-        self.reserve_uncounted_arithmetic(value, value, true)?;
-        self.reserve_ball_arithmetic(precision, true, false)?;
+        self.reserve_numeric_work(|work| {
+            work.ball(precision, true)?;
+            work.exact(value, value, true)
+        })?;
         Ok(Ball::from_rational(value, precision))
     }
 
     /// Converts the exact midpoint after reserving its expanded dyadic size.
     pub fn exact_ball_mid(&mut self, value: &Ball) -> Result<Rational, Refusal> {
-        self.charge_work(value.expanded_mid_bits().div_ceil(64))?;
+        self.reserve_numeric_work(|work| work.charge(value.expanded_mid_bits().div_ceil(64)))?;
         Ok(value.mid())
     }
 
     /// Encloses a square root within the current allowance.
     pub fn exact_ball_sqrt(&mut self, value: &Ball) -> Result<Option<Ball>, Refusal> {
+        let precision = value.precision();
         let bits = value
             .expanded_endpoint_bits()
-            .saturating_add(u64::from(value.precision()).saturating_mul(2));
+            .saturating_add(u64::from(precision).saturating_mul(2));
         let limbs = bits.div_ceil(64);
-        self.charge_work(limbs.saturating_mul(limbs).saturating_mul(4))?;
-        self.reserve_ball_arithmetic(value.precision(), true, true)?;
+        self.reserve_numeric_work(|work| {
+            work.ball(precision, true)?;
+            work.charge(limbs.saturating_mul(limbs).saturating_mul(4))
+        })?;
+        crate::operation::reserved_arithmetic(ball_cost(precision, true).saturating_add(1));
         Ok(value.sqrt())
     }
 
-    fn reserve_ball_arithmetic(
+    fn reserve_numeric_work(
         &mut self,
-        precision: u32,
-        product: bool,
-        counted: bool,
+        reserve: impl FnOnce(&mut Work) -> Result<(), &'static str>,
     ) -> Result<(), Refusal> {
         let mut work = Work::new(self.policy, self.deadline);
-        let result = work.ball(precision, product);
+        let result = reserve(&mut work);
         self.account(&work);
-        drop(work);
-        if result.is_ok() && counted {
-            crate::operation::reserved_arithmetic(ball_cost(precision, product).saturating_add(1));
-        }
-        result.map_err(|code| Refusal::new(code, "binary enclosure arithmetic stopped"))
+        result.map_err(|code| Refusal::new(code, "exact geometric proof arithmetic stopped"))
     }
 
     /// The same charge as [`Self::reserve_exact_arithmetic`], for exact

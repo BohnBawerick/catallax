@@ -246,14 +246,22 @@ impl Node {
                 .filter(|(_, b)| !b.is_zero())
                 .map(|(a, b)| dec.exact_div(a, b))
                 .transpose()?,
-            Expr::Neg(a) => operand(a, values).map(|a| -a),
+            Expr::Neg(a) => {
+                let Some(value) = operand(a, values) else {
+                    return Ok(None);
+                };
+                dec.reserve_rational_copy(value)?;
+                Some(-value)
+            }
+
             Expr::Square(a) => operand(a, values)
                 .map(|a| dec.exact_mul(a, a))
                 .transpose()?,
             Expr::Pow(a, exponent) => {
-                let Some(mut factor) = operand(a, values).cloned() else {
+                let Some(factor) = operand(a, values) else {
                     return Ok(None);
                 };
+                let mut factor = std::borrow::Cow::Borrowed(factor);
                 let mut value = Rational::one();
                 let mut n = *exponent;
                 while n != 0 {
@@ -262,7 +270,7 @@ impl Node {
                     }
                     n >>= 1;
                     if n != 0 {
-                        factor = dec.exact_mul(&factor, &factor)?;
+                        factor = std::borrow::Cow::Owned(dec.exact_mul(&factor, &factor)?);
                     }
                 }
                 Some(value)
@@ -549,7 +557,11 @@ impl Real {
         let root = self.node.as_ref();
         let mut values = HashMap::new();
         if let Some(value) = root.budgeted_operand(&values) {
-            return Ok(value.cloned());
+            if let Some(value) = value {
+                dec.reserve_rational_copy(value)?;
+                return Ok(Some(value.clone()));
+            }
+            return Ok(None);
         }
         dec.charge_work(1)?;
         let mut pending = vec![root];

@@ -144,7 +144,14 @@ fn jet(
     dec: &mut Decider,
 ) -> Result<BSplineJet, Refusal> {
     dec.charge_work(1)?;
-    let span = span_at(source, uv.each_ref());
+    let count = source.control_count();
+    let span = std::array::from_fn(|a| {
+        if &uv[a] == source.domain()[a][1] {
+            count[a] - 1
+        } else {
+            source.knots()[a].partition_point(|k| k <= &uv[a]) - 1
+        }
+    });
     source.jet_on_span(
         span,
         &uv.clone().map(|q| [q.clone(), q]),
@@ -154,27 +161,7 @@ fn jet(
     )
 }
 
-fn span_at(source: &BSplineSurface, uv: [&Rational; 2]) -> [usize; 2] {
-    let count = source.control_count();
-    std::array::from_fn(|a| {
-        if uv[a] == source.domain()[a][1] {
-            count[a] - 1
-        } else {
-            source.knots()[a].partition_point(|k| k <= uv[a]) - 1
-        }
-    })
-}
-
 fn offset_point(
-    value: &BSplineJet,
-    thickness: &Rational,
-    dec: &mut Decider,
-) -> Result<[Ball; 3], Refusal> {
-    let step = offset_displacement(value, thickness, dec)?;
-    Ok(std::array::from_fn(|a| &value.value[a] + &step[a]))
-}
-
-fn offset_displacement(
     value: &BSplineJet,
     thickness: &Rational,
     dec: &mut Decider,
@@ -192,7 +179,7 @@ fn offset_displacement(
     let scale = Ball::from_rational(thickness, BITS)
         .checked_div(&length)
         .ok_or_else(|| failure("surface normal may vanish"))?;
-    Ok(n.each_ref().map(|component| component * &scale))
+    Ok(std::array::from_fn(|a| &value.value[a] + &(&n[a] * &scale)))
 }
 
 fn parameter(lo: &Rational, hi: &Rational, i: usize, subdivisions: usize) -> Rational {
@@ -538,38 +525,6 @@ fn offset_nodes(knots: &[Rational], dec: &mut Decider) -> Result<Vec<Rational>, 
     Ok(nodes)
 }
 
-fn offset_candidate(
-    carrier: &BSplineSurface,
-    thickness: &Rational,
-    intervals: &[Vec<OffsetInterval>; 2],
-    workspace: &mut [Vec<[Ball; 4]>; 2],
-    dec: &mut Decider,
-) -> Result<RationalSplineSurface, Refusal> {
-    let knots = [
-        offset_knots(&intervals[0], dec)?,
-        offset_knots(&intervals[1], dec)?,
-    ];
-    let parameters = [offset_nodes(&knots[0], dec)?, offset_nodes(&knots[1], dec)?];
-    let mut samples = reserve(product(parameters[0].len(), parameters[1].len())?, dec)?;
-    for u in &parameters[0] {
-        for v in &parameters[1] {
-            let value = jet(carrier, &[u.clone(), v.clone()], workspace, dec)?;
-            samples.push(
-                offset_point(&value, thickness, dec)?
-                    .each_ref()
-                    .map(Ball::mid),
-            );
-        }
-    }
-    RationalSplineSurface::through_grid_on_knots(
-        [&parameters[0], &parameters[1]],
-        [3, 3],
-        knots,
-        &samples,
-        dec,
-    )
-}
-
 fn fit_normal_offset(
     source: &RationalSplineSurface,
     thickness: &Rational,
@@ -584,7 +539,31 @@ fn fit_normal_offset(
             offset_intervals(source, 0, divisions[0], dec)?,
             offset_intervals(source, 1, divisions[1], dec)?,
         ];
-        let offset = offset_candidate(&carrier, thickness, &intervals, &mut workspace, dec)?;
+        let knots = [
+            offset_knots(&intervals[0], dec)?,
+            offset_knots(&intervals[1], dec)?,
+        ];
+        let parameters = [offset_nodes(&knots[0], dec)?, offset_nodes(&knots[1], dec)?];
+        let counts = parameters.each_ref().map(|nodes| nodes.len());
+        let size = product(counts[0], counts[1])?;
+        let mut samples = reserve(size, dec)?;
+        for u in &parameters[0] {
+            for v in &parameters[1] {
+                let value = jet(&carrier, &[u.clone(), v.clone()], &mut workspace, dec)?;
+                samples.push(
+                    offset_point(&value, thickness, dec)?
+                        .each_ref()
+                        .map(Ball::mid),
+                );
+            }
+        }
+        let offset = RationalSplineSurface::through_grid_on_knots(
+            [&parameters[0], &parameters[1]],
+            [3, 3],
+            knots,
+            &samples,
+            dec,
+        )?;
         let candidate = offset.to_surface(dec)?;
         let mut candidate_work = candidate.span_workspace();
         let mut checks = reserve(product(intervals[0].len(), intervals[1].len())?, dec)?;

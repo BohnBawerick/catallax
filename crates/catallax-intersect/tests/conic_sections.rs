@@ -404,6 +404,147 @@ fn torus_sections_keep_concentric_and_axial_components_distinct() {
 }
 
 #[test]
+fn shared_sphere_cone_and_cylinder_have_exact_nappe_sections() {
+    let c = cone(pi([0, 0, 0]), vi([0, 0, 2]), r("3/4"));
+    for reversed in [false, true] {
+        let y = cyl(pi([8, 0, 5]), vi([2, 0, 0]), n(3));
+        let (mut g, supports, answer) = if reversed {
+            section(y, c.clone())
+        } else {
+            section(c.clone(), y)
+        };
+        let SurfacePair::Meets(parts) = answer else {
+            panic!("expected two ellipses, got {answer:?}")
+        };
+        let [first, second] = parts.as_slice() else {
+            panic!("expected two components, got {parts:?}")
+        };
+        let mut shared = None;
+        let mut dec = Decider::default();
+        for (index, part) in [first, second].into_iter().enumerate() {
+            let Component::Curve {
+                curve,
+                contact: Contact::Crossing,
+                singular,
+            } = part
+            else {
+                panic!("expected a crossing ellipse, got {part:?}")
+            };
+            let [a, b] = singular.as_slice() else {
+                panic!("expected two shared singularities")
+            };
+            if let Some(nodes) = shared {
+                assert_eq!([*a, *b], nodes);
+            }
+            shared = Some([*a, *b]);
+            for &node in singular {
+                let point = g.position(node);
+                real_eq(&point.x, &rr(0));
+                real_eq(&point.y.square(), &Real::from(r("144/25")));
+                real_eq(&point.z, &Real::from(r("16/5")));
+                coincident(on_curve(&g, *curve, node, &mut dec));
+            }
+            real_eq(&(&g.position(*a).y + &g.position(*b).y), &rr(0));
+            let Curve::Ellipse(ellipse) = g.curve(*curve) else {
+                panic!("expected a native exact ellipse")
+            };
+            let x = if index == 0 { "-9/4" } else { "9/4" };
+            point_eq(&ellipse.center, &Point3::new(r(x).into(), rr(0), rr(5)));
+            real_eq(&ellipse.major_sq, &r("369/16").into());
+            real_eq(&ellipse.minor_sq, &rr(9));
+            let sample = exact(arc_point(&g, *curve, None, None, &mut dec));
+            for support in supports {
+                coincident(g.side_of(support, &sample, &mut dec));
+            }
+            let point = closed(&mut g, sample, &supports);
+            coincident(on_curve(&g, *curve, point, &mut dec));
+        }
+    }
+
+    // A factor on the opposite nappe must not appear in the answer.
+    let (g, supports, answer) = section(c, cyl(pi([0, 0, 5]), vi([5, 0, 12]), n(3)));
+    let SurfacePair::Meets(parts) = answer else {
+        panic!("expected one positive-nappe component, got {answer:?}")
+    };
+    let [
+        Component::Curve {
+            curve,
+            contact: Contact::Crossing,
+            singular,
+        },
+    ] = parts.as_slice()
+    else {
+        panic!("expected only the positive-nappe ellipse, got {parts:?}")
+    };
+    assert!(singular.is_empty());
+    assert!(matches!(g.curve(*curve), Curve::Ellipse(_)));
+    let mut dec = Decider::default();
+    let point = exact(arc_point(&g, *curve, None, None, &mut dec));
+    assert_eq!(
+        dec.sign(&point.z),
+        Outcome::Proven(catallax_numbers::StrictSign::Positive)
+    );
+    for support in supports {
+        coincident(g.side_of(support, &point, &mut dec));
+    }
+}
+
+#[test]
+fn shared_sphere_tangent_generator_is_a_ray_distinct_from_the_ellipse() {
+    let c = cone(pi([0, 0, 0]), vi([0, 0, 1]), r("3/4"));
+    let y = cyl(pi([0, 0, 5]), vi([3, 0, 4]), n(3));
+    let (mut g, supports, answer) = section(c, y);
+    let SurfacePair::Meets(parts) = answer else {
+        panic!("expected a ray and an ellipse, got {answer:?}")
+    };
+    let [
+        Component::Curve {
+            curve: ray,
+            contact: Contact::Tangent,
+            singular: ray_points,
+        },
+        Component::Curve {
+            curve: ellipse,
+            contact: Contact::Crossing,
+            singular: ellipse_points,
+        },
+    ] = parts.as_slice()
+    else {
+        panic!("expected a tangent ray and a crossing ellipse, got {parts:?}")
+    };
+    let [node, apex] = ray_points.as_slice() else {
+        panic!("expected the node and apex on the ray")
+    };
+    assert_eq!(ellipse_points.as_slice(), &[*node]);
+    point_eq(
+        &g.position(*node),
+        &Point3::new(r("12/5").into(), rr(0), r("16/5").into()),
+    );
+    point_eq(&g.position(*apex), &pi([0, 0, 0]).to_real());
+    let mut dec = Decider::default();
+    assert!(matches!(
+        curve_form(&g, *ray, &mut dec).unwrap(),
+        CurveForm::Line { .. }
+    ));
+    coincident(on_curve(&g, *ray, *node, &mut dec));
+    coincident(on_curve(&g, *ellipse, *node, &mut dec));
+    let point = closed(&mut g, pi([3, 0, 4]).to_real(), &supports);
+    coincident(on_curve(&g, *ray, point, &mut dec));
+    assert_eq!(
+        on_curve(&g, *ellipse, point, &mut dec),
+        Outcome::Proven(Apart)
+    );
+    let negative = explicit(&mut g, pi([-3, 0, -4]));
+    assert_eq!(
+        on_curve(&g, *ray, negative, &mut dec),
+        Outcome::Proven(Apart)
+    );
+    let on_ellipse = exact(arc_point(&g, *ellipse, None, None, &mut dec));
+    let point = closed(&mut g, on_ellipse, &supports);
+    assert_eq!(on_curve(&g, *ray, point, &mut dec), Outcome::Proven(Apart));
+}
+
+#[test]
 fn coaxial_cone_and_torus_pairs_reduce_to_exact_circles() {
     let c = cone(pi([0, 0, 0]), vi([0, 0, 1]), n(1));
     let t = torus(pi([0, 0, 0]), n(3), n(1));

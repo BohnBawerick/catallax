@@ -106,12 +106,21 @@ For a vector `v`, `|v|` means `sqrt(v . v)` as a `Real`, and `v^` means `v / |v|
 | Pair | Current cone/torus coverage |
 | --- | --- |
 | Plane–cone | Circles, ellipses, parabolas, the selected positive-nappe hyperbola branch, apex points and generator rays, subject to the native compatibility boundary below |
-| Cone–cylinder, cone–sphere, cone–cone | Coaxial circles, tangent circles, isolated apex points, coincidence and separation |
+| Cone–cylinder | Coaxial circles; meeting axes with an inscribed sphere in common give exact ellipses or an ellipse and a tangent generator ray |
+| Cone–sphere, cone–cone | Coaxial circles, tangent circles, isolated apex points, coincidence and separation |
 | Plane–torus | Perpendicular circular sections, meridian circles through the axis, supporting-plane separation and isolated supporting tangency |
 | Cylinder–torus, sphere–torus, cone–torus, torus–torus | Coaxial circles, tangencies and separation |
 | Sphere–torus off axis | Certified containment/separation bounds, including a sphere inside the tube, and the meridian tangency circle of a sphere centred on the core |
 
 Unimplemented intersecting poses return `intersect.traced-pair-required`. The rational fast path retains the established `intersect.algebraic-direction-required` cases so existing native answers stay unchanged. Algebraic definitions use `Real` directions and certified coefficient decisions rather than that rational-only direction restriction. These temporary coverage codes do not mean impossible geometry.
+
+For the shared-sphere cone–cylinder pair, subtracting the two normalized
+quadric equations factors their difference into two planes. Their cylinder
+sections retain only the cone's selected nappe. Intersections of the two
+sections are shared singular points; in the tangent limit the generator
+starts at the cone apex, not at the shared point. As for the two crossing
+cylinder ellipses, the gradient cross product cannot orient a conic
+consistently through its singular points.
 
 The Boolean caller can exclude finite parallel cone bands, or a cone band and
 a parallel cylinder, without tracing their unbounded supports. It first

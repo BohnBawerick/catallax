@@ -330,7 +330,7 @@ fn whole_line_bezier_query_declines_a_ray() {
 }
 
 #[test]
-fn finite_ray_discards_backward_tangency() {
+fn finite_ray_keeps_only_forward_hits_and_admits_a_tangent_apex() {
     let mut dec = Decider::default();
     let mut geom = GeomStore::new();
     let controls = [(0, -9), (64, 19), (128, -33), (192, 27)].map(|(x, y)| {
@@ -345,36 +345,53 @@ fn finite_ray_discards_backward_tangency() {
             .unwrap()
             .into(),
     ));
-    let half = Rational::from_ratio(1, 2).unwrap();
-    let apex = RPoint3::new(half.clone(), 0.into(), half.clone());
-    let ray = geom.add_curve(Curve::Ray(
-        catallax_shapes::Ray::new(apex.to_real(), v(1, 0, 0).into(), &mut dec).unwrap(),
-    ));
+    let height = Rational::from_ratio(1, 2).unwrap();
+    let at = |numerator, denominator| {
+        RPoint3::new(
+            Rational::from_ratio(numerator, denominator).unwrap(),
+            0.into(),
+            height.clone(),
+        )
+        .to_real()
+    };
     let line = geom.add_curve(Curve::Line(
-        Line::new(apex.to_real(), v(1, 0, 0).into(), &mut dec).unwrap(),
+        Line::new(at(0, 1), v(1, 0, 0).into(), &mut dec).unwrap(),
     ));
-    let expected = RPoint3::new(Rational::from_ratio(3, 4).unwrap(), 0.into(), half).to_real();
+    let [interior_ray, apex_ray, past_ray] = [at(0, 1), at(1, 4), at(1, 2)].map(|apex| {
+        geom.add_curve(Curve::Ray(
+            catallax_shapes::Ray::new(apex, v(1, 0, 0).into(), &mut dec).unwrap(),
+        ))
+    });
+    let crossing = (at(3, 4), Contact::Crossing);
     for query in [
         intersect_curve_surface,
         intersect_curve_surface_framed,
         intersect_curve_surface_with_line_parameter,
     ] {
-        assert_eq!(
-            query(&mut geom, line, wall, &mut dec).unwrap_err().code,
-            "intersect.parametric-surface"
-        );
-        let CurveSurface::Meets(hits) = query(&mut geom, ray, wall, &mut dec).unwrap().value else {
-            panic!("expected the forward crossing");
-        };
-        let [hit] = hits.as_slice() else {
-            panic!("expected exactly one hit");
-        };
-        assert_eq!(hit.contact, Contact::Crossing);
-        let point = geom.position(hit.point);
-        assert!(
-            dec.sign(&point.minus(&expected).norm_squared())
-                .is_coincident()
-        );
+        for curve in [line, interior_ray] {
+            assert_eq!(
+                query(&mut geom, curve, wall, &mut dec).unwrap_err().code,
+                "intersect.parametric-surface"
+            );
+        }
+        let apex_hits = [(at(1, 4), Contact::Tangent), crossing.clone()];
+        for (ray, expected) in [
+            (apex_ray, apex_hits.as_slice()),
+            (past_ray, std::slice::from_ref(&crossing)),
+        ] {
+            let CurveSurface::Meets(hits) = query(&mut geom, ray, wall, &mut dec).unwrap().value
+            else {
+                panic!("expected finite ray hits");
+            };
+            assert_eq!(hits.len(), expected.len());
+            for (hit, (position, contact)) in hits.iter().zip(expected) {
+                assert_eq!(hit.contact, *contact);
+                assert!(
+                    dec.sign(&geom.position(hit.point).minus(position).norm_squared())
+                        .is_coincident()
+                );
+            }
+        }
     }
 }
 

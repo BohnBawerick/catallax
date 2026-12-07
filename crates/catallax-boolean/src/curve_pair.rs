@@ -370,6 +370,36 @@ pub(crate) fn meetings(
                     result.push(point);
                 }
             }
+        } else if let Some(other) = line_carrier(model.geom().curve(b))
+            && (matches!(model.geom().curve(a), Curve::Ray(_))
+                || matches!(model.geom().curve(b), Curve::Ray(_)))
+        {
+            if matches!(
+                (model.geom().curve(a), model.geom().curve(b)),
+                (Curve::Ray(_), Curve::Ray(_))
+            ) && sign(&line.dir.dot(&other.dir), dec, "boolean.imprint-ambiguous")?
+                == Sign::Negative
+            {
+                match sign(
+                    &other.origin.minus(&line.origin).dot(&line.dir),
+                    dec,
+                    "boolean.imprint-ambiguous",
+                )? {
+                    Sign::Negative => return Ok(Meetings::Points(result)),
+                    Sign::Zero => {
+                        result.push(model.geom_mut().add_point(PointDef::Meet(Meet {
+                            of: MeetOf::Curves(a, b),
+                            position: Position::Closed(line.origin),
+                        })));
+                        return Ok(Meetings::Points(result));
+                    }
+                    Sign::Positive => {}
+                }
+            }
+            return Err(refusal(
+                "boolean.imprint-ambiguous",
+                "collinear ray domains overlap in more than one point",
+            ));
         }
         return Ok(Meetings::Points(result));
     }
@@ -515,6 +545,83 @@ mod tests {
             };
             assert_eq!(hit.as_rational(), Some(RPoint3::new(r(2), r(0), r(0))));
             assert_eq!(model.geom().point_count(), before + 1);
+        }
+    }
+
+    #[test]
+    fn collinear_ray_meetings_respect_both_domains() {
+        let mut model = Model::new();
+        let mut dec = Decider::default();
+        let mut ray = |x, direction| {
+            model.geom_mut().add_curve(Curve::Ray(
+                catallax_shapes::Ray::new(
+                    RPoint3::new(r(x), r(0), r(0)).into(),
+                    RVector3::new(r(direction), r(0), r(0)).into(),
+                    &mut dec,
+                )
+                .unwrap(),
+            ))
+        };
+        let forward = ray(0, 1);
+        let touches = ray(0, -2);
+        let apart = ray(-1, -1);
+        let interval = ray(1, -1);
+        let half_line = ray(1, 2);
+        let same = ray(0, 2);
+        let line = model.geom_mut().add_curve(Curve::Line(
+            Line::new(
+                Point3::origin(),
+                RVector3::new(r(1), r(0), r(0)).into(),
+                &mut dec,
+            )
+            .unwrap(),
+        ));
+
+        for reverse in [false, true] {
+            let pair = |other| {
+                if reverse {
+                    (other, forward)
+                } else {
+                    (forward, other)
+                }
+            };
+            let (a, b) = pair(touches);
+            let Meetings::Points(hits) = meetings(&mut model, a, b, &mut dec).unwrap() else {
+                panic!("opposite rays meet only at their shared apex");
+            };
+            let [hit] = hits.as_slice() else {
+                panic!("expected the shared apex");
+            };
+            assert_eq!(
+                model.geom().position(*hit).as_rational(),
+                Some(RPoint3::new(r(0), r(0), r(0)))
+            );
+            for curve in [a, b] {
+                assert!(model.geom().facts().holds(
+                    FactKind::Incident,
+                    GeomKey::Point(*hit),
+                    GeomKey::Curve(curve)
+                ));
+            }
+            let before = (model.geom().point_count(), model.geom().facts().len());
+            let (a, b) = pair(apart);
+            assert!(points(&mut model, a, b).is_empty());
+            let (a, b) = pair(same);
+            assert!(matches!(
+                meetings(&mut model, a, b, &mut dec).unwrap(),
+                Meetings::Coincident
+            ));
+            for other in [interval, half_line, line] {
+                let (a, b) = pair(other);
+                let Err(error) = meetings(&mut model, a, b, &mut dec) else {
+                    panic!("an overlap with infinitely many points needs a refusal");
+                };
+                assert_eq!(error.code, "boolean.imprint-ambiguous");
+            }
+            assert_eq!(
+                (model.geom().point_count(), model.geom().facts().len()),
+                before
+            );
         }
     }
 

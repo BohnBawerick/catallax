@@ -366,16 +366,6 @@ impl ObliqueDraft {
         direction: &Vector3,
         dec: &mut Decider,
     ) -> Result<Vec<Point3>, Refusal> {
-        self.line_hits_in_domain(origin, direction, false, dec)
-    }
-
-    pub(crate) fn line_hits_in_domain(
-        &self,
-        origin: &Point3,
-        direction: &Vector3,
-        forward_only: bool,
-        dec: &mut Decider,
-    ) -> Result<Vec<Point3>, Refusal> {
         math::validate_point(origin, dec)?;
         math::validate_vector(direction, dec)?;
         if math::sign(&direction.norm_squared(), dec)? == Sign::Zero {
@@ -404,9 +394,6 @@ impl ObliqueDraft {
         }
         let mut hits = Vec::new();
         for t in equation.real_roots(dec)? {
-            if forward_only && math::sign(&t, dec)? == Sign::Negative {
-                continue;
-            }
             let point = origin.plus(&direction.scaled(&t));
             let z = self.coordinates(&point)[2].clone();
             if math::sign(&(&z - &self.data.heights[0]), dec)? == Sign::Negative

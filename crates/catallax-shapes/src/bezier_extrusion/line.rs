@@ -19,7 +19,14 @@ impl BezierExtrusion {
         self.line_hits_in_domain(origin, direction, false, dec)
     }
 
-    pub(crate) fn line_hits_in_domain(
+    /// Forward meetings of a ray with the finite patch, including its apex.
+    /// Interior tangencies and contained generators retain their refusal.
+    pub fn ray_hits(&self, ray: &crate::Ray, dec: &mut Decider) -> Result<Vec<Point3>, Refusal> {
+        let crate::Line { origin, dir } = ray.carrier();
+        self.line_hits_in_domain(origin, dir, true, dec)
+    }
+
+    fn line_hits_in_domain(
         &self,
         origin: &Point3,
         direction: &Vector3,
@@ -66,17 +73,29 @@ impl BezierExtrusion {
             }
             let base = curve.point_at(&parameter, dec)?;
             let station = &base.minus(origin).dot(&along) / &along_sq;
-            if forward_only && exact_sign(&station, dec)? == Sign::Negative {
-                continue;
-            }
-            let point = origin.plus(&direction.scaled(&station));
+            let apex = if forward_only {
+                match exact_sign(&station, dec)? {
+                    Sign::Negative => continue,
+                    Sign::Zero => true,
+                    Sign::Positive => false,
+                }
+            } else {
+                false
+            };
+            let point = if apex {
+                origin.clone()
+            } else {
+                origin.plus(&direction.scaled(&station))
+            };
             let height = &point.minus(&base).dot(axis) / &axis_sq;
             if !in_unit(&height, dec)? {
                 continue;
             }
-            let tangent = curve.first_at(&parameter, dec)?;
-            if exact_sign(&tangent.dot(&shadow), dec)? == Sign::Zero {
-                return Err(unresolved("the line is tangent to the finite Bezier patch"));
+            if !apex {
+                let tangent = curve.first_at(&parameter, dec)?;
+                if exact_sign(&tangent.dot(&shadow), dec)? == Sign::Zero {
+                    return Err(unresolved("the line is tangent to the finite Bezier patch"));
+                }
             }
             let mut position = hits.len();
             let mut duplicate = false;

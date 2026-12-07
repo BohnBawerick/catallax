@@ -1247,8 +1247,27 @@ fn intersect_with(
         let sheet = sheet.clone();
         if matches!(geom.curve(c), Curve::Ray(_)) {
             let mut staged = geom.clone();
-            let answer = outer_sheet(&mut staged, c, s, &sheet, construction, dec)?;
-            *geom = staged;
+            let mut answer = outer_sheet(&mut staged, c, s, &sheet, construction, dec)?;
+            if let CurveSurface::Meets(hits) = &mut answer.value {
+                for hit in hits {
+                    let PointDef::Meet(Meet {
+                        of: MeetOf::CurveSurface(_, carrier),
+                        position: Position::Closed(position),
+                    }) = staged.point(hit.point)
+                    else {
+                        unreachable!("ray hit on the torus carrier must be closed");
+                    };
+                    hit.point = geom.add_point(PointDef::Meet(Meet {
+                        of: MeetOf::CurveSurface(c, s),
+                        position: Position::Closed(position.clone()),
+                    }));
+                    if hit.contact == Contact::Tangent
+                        && known_tangent(&staged, c, *carrier, position)
+                    {
+                        record_tangent(geom, c, s, hit.point);
+                    }
+                }
+            }
             return Ok(answer);
         }
         return outer_sheet(geom, c, s, &sheet, construction, dec);
@@ -1298,11 +1317,14 @@ fn intersect_with(
         if support.misses_line(origin, dir, dec)? {
             return Ok(Answer::exact(CurveSurface::Disjoint));
         }
-        let positions = if let Curve::Ray(ray) = geom.curve(c) {
-            support.ray_hits(ray, dec)?
-        } else {
-            support.line_hits(origin, dir, dec)?
-        };
+        let positions =
+            if let (Curve::Ray(ray), catallax_shapes::SplineSupport::BezierExtrusion(patch)) =
+                (geom.curve(c), support)
+            {
+                Some(patch.ray_hits(ray, dec)?)
+            } else {
+                support.line_hits(origin, dir, dec)?
+            };
         if let Some(positions) = positions {
             return finite_hits(geom, c, s, positions, &plan, dec);
         }

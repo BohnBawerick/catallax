@@ -24,7 +24,7 @@ impl RollingSphere {
         direction: &Vector3,
         dec: &mut Decider,
     ) -> Result<Vec<Point3>, Refusal> {
-        line_hits(self, origin, direction, false, dec)
+        line_hits(self, origin, direction, dec)
     }
 }
 
@@ -67,7 +67,6 @@ impl LineSheet for RollingSphere {
         &self,
         high: bool,
         line: &[[Real; 3]; 2],
-        _forward_only: bool,
         dec: &mut Decider,
     ) -> Result<Vec<Real>, Refusal> {
         let def = &self.data.definition;

@@ -368,7 +368,7 @@ impl SplineFillet {
         direction: &Vector3,
         dec: &mut Decider,
     ) -> Result<Vec<Point3>, Refusal> {
-        line_hits(self, origin, direction, false, dec)
+        line_hits(self, origin, direction, dec)
     }
 }
 
@@ -412,7 +412,6 @@ impl LineSheet for SplineFillet {
         &self,
         high: bool,
         line: &[[Real; 3]; 2],
-        forward_only: bool,
         dec: &mut Decider,
     ) -> Result<Vec<Real>, Refusal> {
         let support = &self.data.fit.definition.supports[usize::from(high)];
@@ -422,7 +421,7 @@ impl LineSheet for SplineFillet {
         let scale = direction.dot(&direction);
         // The direction is nonzero, so the division is defined.
         Ok(support
-            .line_hits_in_domain(&origin, &direction, forward_only, dec)?
+            .line_hits(&origin, &direction, dec)?
             .iter()
             .map(|hit| &hit.minus(&origin).dot(&direction) / &scale)
             .collect())

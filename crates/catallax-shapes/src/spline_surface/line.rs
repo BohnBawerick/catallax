@@ -54,7 +54,6 @@ struct Cell {
     from: Rational,
     to: Rational,
     net: [Ball; 4],
-    along: Option<[Ball; 4]>,
     ends: [Sign; 2],
     depth: u32,
 }
@@ -95,22 +94,11 @@ impl SplineSurface {
         direction: &Vector3,
         dec: &mut Decider,
     ) -> Result<Vec<Point3>, Refusal> {
-        self.line_hits_in_domain(origin, direction, false, dec)
-    }
-
-    pub(crate) fn line_hits_in_domain(
-        &self,
-        origin: &Point3,
-        direction: &Vector3,
-        forward_only: bool,
-        dec: &mut Decider,
-    ) -> Result<Vec<Point3>, Refusal> {
         dec.check_deadline()?;
         if let Some(transport) = &self.data.transport {
-            let hits = transport.source.line_hits_in_domain(
+            let hits = transport.source.line_hits(
                 &transport.inverse.apply_point(origin),
                 &transport.inverse.apply_vector(direction),
-                forward_only,
                 dec,
             )?;
             return Ok(hits
@@ -138,11 +126,8 @@ impl SplineSurface {
         let lean = direction.dot(self.axis());
         let level = math::sign(&lean, dec)? == Sign::Zero;
         let mut parameters = Vec::with_capacity(2);
-        for (span, root) in query.roots(forward_only, dec)? {
+        for (span, root) in query.roots(dec)? {
             let parameter = query.parameter(span, &root, dec)?;
-            if forward_only && math::sign(&parameter, dec)? == Sign::Negative {
-                continue;
-            }
             // A level line keeps one exact height, with no root in the comparison.
             let axial = if level {
                 height.clone()
@@ -218,7 +203,7 @@ impl<'a> Query<'a> {
     }
 
     // Every crossing of the closed curve, once. A convex loop has two or none.
-    fn roots(&self, forward_only: bool, dec: &mut Decider) -> Result<Vec<(usize, Root)>, Refusal> {
+    fn roots(&self, dec: &mut Decider) -> Result<Vec<(usize, Root)>, Refusal> {
         let count = self.exact.len();
         let mut joins = Vec::with_capacity(count);
         for (exact, net) in self.exact.iter().zip(&self.nets) {
@@ -232,24 +217,13 @@ impl<'a> Query<'a> {
         for span in 0..count {
             let previous = (span + count - 1) % count;
             let ends = [joins[span], joins[(span + 1) % count]];
-            if ends[0] == Sign::Zero
-                && (!forward_only || math::sign(&self.along[span][0], dec)? != Sign::Negative)
-            {
+            if ends[0] == Sign::Zero {
                 self.transverse_join(previous, span, dec)?;
                 roots.push((span, Root::Exact(Rational::zero())));
             }
-            let along = if forward_only {
-                let mut net = Vec::with_capacity(4);
-                for value in &self.along[span] {
-                    net.push(dec.enclose_budgeted_at(value, self.bits)?);
-                }
-                Some(net.try_into().expect("four along controls"))
-            } else {
-                None
-            };
-            self.span_roots(span, ends, along, &mut cells, &mut roots, dec)?;
+            self.span_roots(span, ends, &mut cells, &mut roots, dec)?;
         }
-        if !forward_only && !matches!(roots.len(), 0 | 2) {
+        if !matches!(roots.len(), 0 | 2) {
             return Err(unresolved(
                 "a line contact on this convex section is not a separated crossing pair",
             ));
@@ -280,7 +254,6 @@ impl<'a> Query<'a> {
         &self,
         span: usize,
         ends: [Sign; 2],
-        along: Option<[Ball; 4]>,
         cells: &mut usize,
         roots: &mut Vec<(usize, Root)>,
         dec: &mut Decider,
@@ -289,19 +262,13 @@ impl<'a> Query<'a> {
             from: Rational::zero(),
             to: Rational::one(),
             net: self.nets[span].clone(),
-            along,
             ends,
             depth: 0,
         }];
         while let Some(cell) = pending.pop() {
             dec.check_deadline()?;
             *cells += 1;
-            if settled(&cell.net)
-                || cell.along.as_ref().is_some_and(|row| {
-                    row.iter()
-                        .all(|value| strict(value) == Some(Sign::Negative))
-                })
-            {
+            if settled(&cell.net) {
                 continue;
             }
             if cell.monotone() {
@@ -326,31 +293,12 @@ impl<'a> Query<'a> {
                 }
             };
             if sign == Sign::Zero {
-                if cell.along.is_some() {
-                    let at = Real::from_rational(middle.clone());
-                    if math::sign(&bernstein(&self.along[span], &at), dec)? != Sign::Negative {
-                        let [a, b, c, d] = &self.exact[span];
-                        let rest = &Real::one() - &at;
-                        let slope = &(&rest.square() * &(b - a))
-                            + &(&(&Real::from_i64(2) * &(&rest * &at)) * &(c - b))
-                            + &(&at.square() * &(d - c));
-                        if math::sign(&slope, dec)? == Sign::Zero {
-                            return Err(unresolved("a line is tangent to the finite spline"));
-                        }
-                        roots.push((span, Root::Exact(middle.clone())));
-                    }
-                } else {
-                    roots.push((span, Root::Exact(middle.clone())));
-                }
+                roots.push((span, Root::Exact(middle.clone())));
             }
-            let [left_along, right_along] = cell.along.map_or([None, None], |row| {
-                split_bernstein(row, &self.half).map(Some)
-            });
             pending.push(Cell {
                 from: middle.clone(),
                 to: cell.to,
                 net: right,
-                along: right_along,
                 ends: [sign, cell.ends[1]],
                 depth: cell.depth + 1,
             });
@@ -358,7 +306,6 @@ impl<'a> Query<'a> {
                 from: cell.from,
                 to: middle,
                 net: left,
-                along: left_along,
                 ends: [cell.ends[0], sign],
                 depth: cell.depth + 1,
             });

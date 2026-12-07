@@ -62,24 +62,12 @@ impl RollingPipe {
         direction: &Vector3,
         dec: &mut Decider,
     ) -> Result<Option<Vec<Point3>>, Refusal> {
-        self.line_hits_in_domain(origin, direction, false, dec)
-    }
-
-    pub(crate) fn line_hits_in_domain(
-        &self,
-        origin: &Point3,
-        direction: &Vector3,
-        forward_only: bool,
-        dec: &mut Decider,
-    ) -> Result<Option<Vec<Point3>>, Refusal> {
         dec.check_deadline()?;
         math::validate_point(origin, dec)?;
         math::validate_vector(direction, dec)?;
         let d = &self.data.law;
         if d.is_conical() {
-            return self
-                .algebraic_line_hits(origin, direction, forward_only, dec)
-                .map(Some);
+            return self.algebraic_line_hits(origin, direction, dec).map(Some);
         }
         let gap = origin.minus(&d.base);
         let parts = [
@@ -95,9 +83,7 @@ impl RollingPipe {
         ];
         let parts: Option<Vec<Rational>> = parts.iter().map(Real::as_rational).collect();
         let Some(parts) = parts else {
-            return self
-                .algebraic_line_hits(origin, direction, forward_only, dec)
-                .map(Some);
+            return self.algebraic_line_hits(origin, direction, dec).map(Some);
         };
         let frame = Frame {
             origin: [parts[0].clone(), parts[1].clone(), parts[2].clone()],
@@ -113,17 +99,11 @@ impl RollingPipe {
             let closed = index == 0;
             for (tangent, _) in roots_within(&chart.shared, &edge, closed, dec)? {
                 for (parameter, count) in chart.in_section(&frame, &tangent, dec)? {
-                    if forward_only && math::sign(&parameter, dec)? == Sign::Negative {
-                        continue;
-                    }
                     self.place(&frame, sign, &mut hits, parameter, &tangent, count, dec)?;
                 }
             }
             for (tangent, count) in roots_within(&chart.distance, &edge, closed, dec)? {
                 let parameter = chart.parameter(&tangent);
-                if forward_only && math::sign(&parameter, dec)? == Sign::Negative {
-                    continue;
-                }
                 self.place(&frame, sign, &mut hits, parameter, &tangent, count, dec)?;
             }
         }
@@ -365,7 +345,6 @@ impl RollingPipe {
         &self,
         origin: &Point3,
         direction: &Vector3,
-        forward_only: bool,
         dec: &mut Decider,
     ) -> Result<Vec<Point3>, Refusal> {
         let d = &self.data.law;
@@ -416,9 +395,6 @@ impl RollingPipe {
             };
             for tangent in within(holding, dec)? {
                 for (parameter, count) in chart.in_section(&dv, d, &tangent, dec)? {
-                    if forward_only && math::sign(&parameter, dec)? == Sign::Negative {
-                        continue;
-                    }
                     self.place_algebraic(
                         &first, sign, &mut hits, parameter, &tangent, &dv, origin, count, dec,
                     )?;
@@ -439,9 +415,6 @@ impl RollingPipe {
                     continue;
                 }
                 let parameter = &chart.rest.eval_real(at) / &(&chart.q.eval_real(at) * &along);
-                if forward_only && math::sign(&parameter, dec)? == Sign::Negative {
-                    continue;
-                }
                 let count = if math::sign(&slope.eval_real(at), dec)? == Sign::Zero {
                     2
                 } else {

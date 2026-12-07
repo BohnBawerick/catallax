@@ -540,5 +540,107 @@ fn outer_spindle_sheet_ray_refusal_leaves_store_unchanged() {
         };
         assert_eq!(hit.contact, Contact::Crossing);
         coincident(dec.sign(&geom.position(hit.point).minus(&expected).norm_squared()));
+        assert_eq!(geom.surface_count(), before.0);
+        assert_eq!(geom.point_count(), before.1 + 1);
+        assert!(geom.facts().holds(
+            FactKind::Incident,
+            GeomKey::Point(hit.point),
+            GeomKey::Surface(sheet),
+        ));
+    }
+}
+
+#[test]
+fn outer_spindle_sheet_ray_publishes_only_sheet_hits() {
+    let mut geom = GeomStore::new();
+    let mut dec = Decider::default();
+    let sheet = geom.add_surface(Surface::TorusSheet(TorusSheet {
+        center: Point3::origin(),
+        axis: vi([0, 0, 1]).into(),
+        major: rr(2),
+        minor: rr(3),
+        ref_dir: vi([1, 0, 0]).into(),
+    }));
+    let axial = geom.add_curve(Curve::Ray(
+        Ray::new(Point3::origin(), vi([0, 0, 1]).into(), &mut dec).unwrap(),
+    ));
+    let apex = pi([5, 0, 0]).to_real();
+    let radial = geom.add_curve(Curve::Ray(
+        Ray::new(apex.clone(), vi([1, 0, 0]).into(), &mut dec).unwrap(),
+    ));
+    for query in [
+        intersect_curve_surface,
+        intersect_curve_surface_framed,
+        intersect_curve_surface_with_line_parameter,
+    ] {
+        let before = (geom.surface_count(), geom.point_count(), geom.facts().len());
+        assert_eq!(
+            query(&mut geom, axial, sheet, &mut dec).unwrap().value,
+            CurveSurface::Disjoint
+        );
+        assert_eq!(
+            (geom.surface_count(), geom.point_count(), geom.facts().len()),
+            before
+        );
+        let CurveSurface::Meets(hits) = query(&mut geom, radial, sheet, &mut dec).unwrap().value
+        else {
+            panic!("expected the apex on the outer sheet");
+        };
+        let [hit] = hits.as_slice() else {
+            panic!("expected one retained point");
+        };
+        assert_eq!(hit.contact, Contact::Tangent);
+        point_eq(&geom.position(hit.point), &apex);
+        assert_eq!(geom.surface_count(), before.0);
+        assert_eq!(geom.point_count(), before.1 + 1);
+        let point = GeomKey::Point(hit.point);
+        let ray = GeomKey::Curve(radial);
+        let surface = GeomKey::Surface(sheet);
+        assert!(geom.facts().holds(FactKind::Incident, point, ray));
+        assert!(geom.facts().holds(FactKind::Incident, point, surface));
+        assert!(geom.facts().iter().any(|fact| {
+            fact.kind == FactKind::Tangent
+                && fact.at == Some(point)
+                && ((fact.a, fact.b) == (ray, surface) || (fact.a, fact.b) == (surface, ray))
+        }));
+    }
+}
+
+#[test]
+fn oblique_draft_ray_keeps_legacy_finite_hit() {
+    let mut geom = GeomStore::new();
+    let mut dec = Decider::default();
+    let origin = Point3::origin();
+    let axis = vi([0, 0, 1]).to_real();
+    let reference = vi([1, 0, 0]).to_real();
+    let cylinder = Cylinder::new(
+        origin.clone(),
+        axis.clone(),
+        rr(3),
+        reference.clone(),
+        &mut dec,
+    )
+    .unwrap();
+    let neutral = Plane::new(origin, axis.clone(), reference, &mut dec).unwrap();
+    let draft =
+        ObliqueDraft::new(&cylinder, axis, &neutral, rr(1), [rr(0), rr(2)], &mut dec).unwrap();
+    let surface = geom.add_surface(Surface::BSpline(SplineSupport::ObliqueDraft(draft)));
+    let ray = geom.add_curve(Curve::Ray(
+        Ray::new(pi([2, -1, 1]).to_real(), vi([0, 1, 0]).into(), &mut dec).unwrap(),
+    ));
+    for query in [
+        intersect_curve_surface,
+        intersect_curve_surface_framed,
+        intersect_curve_surface_with_line_parameter,
+    ] {
+        let CurveSurface::Meets(hits) = query(&mut geom, ray, surface, &mut dec).unwrap().value
+        else {
+            panic!("expected the finite draft's legacy hit");
+        };
+        let [hit] = hits.as_slice() else {
+            panic!("expected one hit at radius two");
+        };
+        point_eq(&geom.position(hit.point), &pi([2, 0, 1]).to_real());
+        assert_eq!(hit.contact, Contact::Crossing);
     }
 }

@@ -32,8 +32,8 @@ use catallax_numbers::{
     Answer, Answered, Ball, BoundKind, Decider, Mark, MarkLog, Outcome, Rational, Real, Refusal,
 };
 use catallax_shapes::{
-    BSplineSurface, ContactBandMoments, Curve, RPoint3, RollingEnvelope, RollingSaddle,
-    RollingSphere, SaddleRing, SplineSupport, Surface, Vector3,
+    BSplineSurface, Curve, RPoint3, RollingEnvelope, RollingSaddle, RollingSphere, SaddleRing,
+    SplineSupport, Surface, Vector3,
 };
 use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, saddle_added};
 use std::sync::{Condvar, Mutex, atomic::AtomicUsize};
@@ -104,7 +104,8 @@ pub(crate) struct Ring {
     // first moment it can carry along each axis.
     tube: Rational,
     moment_slack: [Rational; 3],
-    envelope_moments: Vec<ContactBandMoments>,
+    envelope_areas: Vec<Ball>,
+    envelope_moments: Vec<[Ball; 4]>,
     envelope_tube: Rational,
     saddle_transfers: Vec<SaddleTransfer>,
 }
@@ -257,12 +258,13 @@ impl Junction<'_> {
                 moment: std::array::from_fn(|_| zero_ball()),
                 tube: Rational::zero(),
                 moment_slack: std::array::from_fn(|_| Rational::zero()),
+                envelope_areas: Vec::new(),
                 envelope_moments: Vec::new(),
                 envelope_tube: Rational::zero(),
                 saddle_transfers: Vec::new(),
             }
         } else {
-            self.envelope_ring::<AREA>(width, dec)?
+            self.envelope_ring::<AREA>(width, retain_transfers, dec)?
         };
         let mut changes: Vec<(catallax_shapes::SaddleLaw, crate::saddle::Change)> = Vec::new();
         for (saddle, added) in &self.saddles {
@@ -359,6 +361,7 @@ impl Junction<'_> {
     fn envelope_ring<const AREA: bool>(
         &self,
         width: &Rational,
+        retain_moments: bool,
         dec: &mut Decider,
     ) -> Result<Ring, Refusal> {
         let first = self.envelopes[0].definition();
@@ -384,7 +387,8 @@ impl Junction<'_> {
         let mut axial = zero_ball();
         let mut radial: [Ball; 3] = std::array::from_fn(|_| zero_ball());
         let mut tube = Rational::zero();
-        let mut envelope_moments = Vec::with_capacity(self.envelopes.len());
+        let mut envelope_areas = Vec::new();
+        let mut envelope_moments = Vec::new();
         for envelope in &self.envelopes {
             let definition = envelope.definition();
             for (a, c) in [
@@ -399,28 +403,51 @@ impl Junction<'_> {
             ] {
                 same_ring(a, c, dec)?;
             }
-            let moments = if AREA {
+            let full;
+            let band;
+            let ([half, sector_volume, sector_axial, sector_radial], band_area, turning) = if AREA {
                 #[cfg(test)]
                 area_observations::record(2);
-                let moments = envelope.contact_moments(width, dec)?;
-                area = &(&area + &moments.envelope_area)
-                    - &(&moments.plane_area + &moments.cylinder_area);
-                ContactBandMoments::from(moments.as_ref())
+                full = envelope.contact_moments(width, dec)?;
+                area = &(&area + &full.envelope_area) - &(&full.plane_area + &full.cylinder_area);
+                envelope_areas.push(full.envelope_area.clone());
+                (
+                    [
+                        &full.half_angle,
+                        &full.volume,
+                        &full.axial_moment,
+                        &full.radial_moment,
+                    ],
+                    &full.envelope_area,
+                    &full.turning,
+                )
             } else {
-                envelope.contact_band_moments(width, dec)?.as_ref().clone()
+                band = envelope.contact_band_moments(width, dec)?;
+                (
+                    [
+                        &band.half_angle,
+                        &band.volume,
+                        &band.axial_moment,
+                        &band.radial_moment,
+                    ],
+                    &band.envelope_area,
+                    &band.turning,
+                )
             };
-            let half = &moments.half_angle;
             angle = &angle - &(&two * half);
-            volume = &volume + &moments.volume;
-            axial = &axial + &moments.axial_moment;
+            volume = &volume + sector_volume;
+            axial = &axial + sector_axial;
             let toward = coordinates(definition.toward(), dec)?;
             let sine = half.sin();
-            let arm = &moments.radial_moment - &(&(&two * &section_radial) * &sine);
+            let arm = sector_radial - &(&(&two * &section_radial) * &sine);
             for i in 0..3 {
                 radial[i] = &radial[i] + &(&toward[i] * &arm);
             }
-            tube = tube + transfer(envelope, &moments, dec)?;
-            envelope_moments.push(moments);
+            tube = tube + transfer(envelope, band_area, turning, dec)?;
+            if retain_moments {
+                envelope_moments
+                    .push([half, sector_volume, sector_axial, sector_radial].map(Ball::clone));
+            }
         }
         let volume = &volume + &(&section_volume * &angle);
         if let Some(section_area) = section_area {
@@ -446,6 +473,7 @@ impl Junction<'_> {
             envelope_tube: tube.clone(),
             tube,
             moment_slack,
+            envelope_areas,
             envelope_moments,
             saddle_transfers: Vec::new(),
         })
@@ -842,7 +870,7 @@ impl Junction<'_> {
     // (h - sin(h) cos(h)) a a^T per sector, for `a` its `across`.
     fn envelope_second(
         &self,
-        envelope_moments: &[ContactBandMoments],
+        envelope_moments: &[[Ball; 4]],
         second_width: &Rational,
         anchor: &[Ball; 3],
         work: u64,
@@ -906,21 +934,20 @@ impl Junction<'_> {
                 definition.contact_second_moments_with_work(second_width, share, dec)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        for ((envelope, moments), sector) in
+        for ((envelope, [half, sector_volume, sector_axial, sector_radial]), sector) in
             self.envelopes.iter().zip(envelope_moments).zip(sectors)
         {
             let definition = envelope.definition();
             let sector = &measured[sector];
-            let half = &moments.half_angle.with_precision(bits);
+            let half = &half.with_precision(bits);
             angle = &angle - &(&two * half);
-            volume = &volume + &moments.volume.with_precision(bits);
-            axial = &axial + &moments.axial_moment.with_precision(bits);
+            volume = &volume + &sector_volume.with_precision(bits);
+            axial = &axial + &sector_axial.with_precision(bits);
             axial_second = &axial_second + &sector.axial;
             let toward = coordinates(definition.toward())?;
             let across = coordinates(definition.across())?;
             let (sine, cosine) = (half.sin(), half.cos());
-            let arm =
-                &moments.radial_moment.with_precision(bits) - &(&(&two * &section_radial) * &sine);
+            let arm = &sector_radial.with_precision(bits) - &(&(&two * &section_radial) * &sine);
             let lean = &sector.mixed - &(&(&two * &section_second.mixed) * &sine);
             let double = &sine * &cosine;
             let along = &sector.toward - &(&section_second.radial * &(half + &double));
@@ -1005,7 +1032,7 @@ impl Junction<'_> {
     ) -> Result<Option<Enclosure>, Refusal> {
         if !self.saddles.is_empty()
             || !self.spheres.is_empty()
-            || ring.envelope_moments.len() != self.envelopes.len()
+            || ring.envelope_areas.len() != self.envelopes.len()
         {
             return Ok(None);
         }
@@ -1031,13 +1058,13 @@ impl Junction<'_> {
             Err(refusal) if refusal.code == "shapes.area-cell-budget" => return Ok(None),
             Err(refusal) => return Err(refusal),
         };
-        for ((envelope, moments), carrier) in self
+        for ((envelope, band_area), carrier) in self
             .envelopes
             .iter()
-            .zip(&ring.envelope_moments)
+            .zip(&ring.envelope_areas)
             .zip(carriers)
         {
-            change = &change + &(&carrier - &moments.envelope_area);
+            change = &change + &(&carrier - band_area);
             let body = dec
                 .enclose_at(envelope.definition().body(), BITS)?
                 .hi()
@@ -1297,7 +1324,8 @@ where
 // meridian is a quarter of the tube circle.
 fn transfer(
     envelope: &RollingEnvelope,
-    moments: &ContactBandMoments,
+    band_area: &Ball,
+    turning: &Rational,
     dec: &mut Decider,
 ) -> Result<Rational, Refusal> {
     let definition = envelope.definition();
@@ -1312,8 +1340,7 @@ fn transfer(
     let mouth = dec.enclose_at(definition.mouth(), BITS)?.hi();
     let pi = Ball::pi_checked(BITS, dec)?.hi();
     let length = pi.mul_pow2(1) * (body + mouth) + radius.hi().mul_pow2(3);
-    let normal = (&upper * &(&moments.envelope_area.hi() + &(&upper * &moments.turning)))
-        .mul_pow2(1)
+    let normal = (&upper * &(&band_area.hi() + &(&upper * turning))).mul_pow2(1)
         * (Rational::one() + &upper / &radius.lo());
     Ok(normal + pi * (&upper * &upper) * length)
 }

@@ -379,6 +379,7 @@ fn integrals(
     range: [Rational; 2],
     crossing: bool,
     keep_best: bool,
+    bound_only: Option<usize>,
     work: &mut Work,
 ) -> Result<Vec<Ball>, Stop> {
     let count = if crossing { PANELS / 2 } else { PANELS };
@@ -398,6 +399,12 @@ fn integrals(
     // A panel's share, per unit of turn, with `pi < 4` for the closing product.
     let share = target.mul_pow2(-3);
     let mut best = None;
+    let needs_refinement = |values: &[Ball], allowed: &Rational| {
+        values
+            .iter()
+            .enumerate()
+            .any(|(i, value)| Some(i) != bound_only && width(value) > *allowed)
+    };
     loop {
         let mut next = Vec::with_capacity(panels.len());
         let mut halved = false;
@@ -428,7 +435,7 @@ fn integrals(
             Err(Stop::Budget) => return best.ok_or(Stop::Budget),
             Err(other) => return Err(other),
         };
-        if found.iter().all(|value| width(value) <= *target) {
+        if !needs_refinement(&found, target) {
             return Ok(found);
         }
         let wide = |panel: &Panel| {
@@ -437,7 +444,7 @@ fn integrals(
                 && panel
                     .values
                     .as_ref()
-                    .is_some_and(|values| values.iter().any(|value| width(value) > allowed))
+                    .is_some_and(|values| needs_refinement(values, &allowed))
         };
         if !panels.iter().any(wide) {
             return Ok(found);
@@ -492,15 +499,18 @@ pub(crate) fn change(
     let bits = BITS.min(policy.max_precision_bits);
     let values = {
         let mut work = Work::new(&policy, bits, policy.max_work, dec).map_err(stop)?;
-        integrals(&program, &target, range, crossing, false, &mut work)
-            .and_then(|values| {
-                if !crossing {
-                    return Ok(values);
-                }
-                let two = work.rational(&Rational::from_i64(2))?;
-                values.iter().map(|value| work.mul(value, &two)).collect()
-            })
-            .map_err(stop)?
+        let bound_only = (!area && matches!(law.ring, SaddleRing::Through)).then_some(1);
+        integrals(
+            &program, &target, range, crossing, false, bound_only, &mut work,
+        )
+        .and_then(|values| {
+            if !crossing {
+                return Ok(values);
+            }
+            let two = work.rational(&Rational::from_i64(2))?;
+            values.iter().map(|value| work.mul(value, &two)).collect()
+        })
+        .map_err(stop)?
     };
     if !matches!(law.ring, SaddleRing::Through) {
         return loop_change(saddle, &law, &values, dec);
@@ -585,6 +595,7 @@ pub(crate) fn second_moments(
         range,
         false,
         true,
+        None,
         &mut work,
     )
     .map_err(stop)?;

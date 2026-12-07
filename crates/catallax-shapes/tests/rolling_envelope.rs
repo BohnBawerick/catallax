@@ -119,6 +119,58 @@ fn sector_moments_enclose_the_independent_quadrature() {
     }
 }
 
+#[test]
+fn scaled_p5_sector_does_not_refine_band_area_for_inertia() {
+    let mut dec = Decider::default();
+    let scale = q("1/1024");
+    let definition = RollingEnvelopeDefinition::new(
+        Point3::origin(),
+        v(0, 1, 0),
+        v(1, 0, 0),
+        &q("12") * &scale,
+        &q("4") * &scale,
+        &q("17") * &scale,
+        &q("2") * &scale,
+        [q("1"), q("1")],
+        &mut dec,
+    )
+    .unwrap();
+    let envelope = RollingEnvelope::fit(definition, &mut dec).unwrap();
+    for invalid in [Rational::zero(), Rational::from_i64(-1)] {
+        for code in [
+            envelope
+                .contact_band_moments(&invalid, &dec)
+                .unwrap_err()
+                .code,
+            envelope.contact_moments(&invalid, &dec).unwrap_err().code,
+            envelope
+                .definition()
+                .contact_moments(&invalid, &dec)
+                .unwrap_err()
+                .code,
+        ] {
+            assert_eq!(code, "shapes.rolling-envelope");
+        }
+    }
+
+    let coarse = envelope.contact_moments(&Rational::one(), &dec).unwrap();
+    let required = coarse
+        .volume
+        .rad()
+        .mul_pow2(1)
+        .max(coarse.axial_moment.rad().mul_pow2(-2))
+        .max(coarse.radial_moment.rad().mul_pow2(-2));
+    let area_width = coarse.envelope_area.rad().mul_pow2(1);
+    assert!(required < area_width);
+    let width = (&required + &area_width).mul_pow2(-1);
+
+    let band = envelope.contact_band_moments(&width, &dec).unwrap();
+    assert!(band.volume.rad().mul_pow2(1) <= width);
+    assert!(band.axial_moment.rad().mul_pow2(-2) <= width);
+    assert!(band.radial_moment.rad().mul_pow2(-2) <= width);
+    assert!(band.envelope_area.rad().mul_pow2(1) > width);
+}
+
 // The sector's added material as columns over the mouth plane, in double
 // precision. A ball of radius `ball` touching the cylinder of radius `body`
 // sits on the plane, or on the mouth circle of radius `mouth` at `offset`

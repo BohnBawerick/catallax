@@ -57,19 +57,6 @@ pub struct ContactBandMoments {
     pub turning: Rational,
 }
 
-impl From<&ContactMoments> for ContactBandMoments {
-    fn from(moments: &ContactMoments) -> Self {
-        Self {
-            half_angle: moments.half_angle.clone(),
-            volume: moments.volume.clone(),
-            axial_moment: moments.axial_moment.clone(),
-            radial_moment: moments.radial_moment.clone(),
-            envelope_area: moments.envelope_area.clone(),
-            turning: moments.turning.clone(),
-        }
-    }
-}
-
 /// Per-radian constants of the untouched circular section between the plane,
 /// the cylinder and the ball.
 #[derive(Clone, Debug)]
@@ -495,6 +482,10 @@ impl RollingEnvelopeDefinition {
         width: &Rational,
         dec: &Decider,
     ) -> Result<(Ball, [Ball; N], Rational), Refusal> {
+        if width <= &Rational::zero() {
+            return Err(refusal("contact moment width must be positive"));
+        }
+        let checked = if N == 6 { N } else { 3 };
         let bits = 128.min(dec.policy().max_precision_bits);
         let k = Constants::new(self, bits, dec)?;
         let body = (N == 6)
@@ -539,7 +530,7 @@ impl RollingEnvelopeDefinition {
             // Each halving of a panel gains a factor of sixteen.
             let mut ratio = sums
                 .iter()
-                .zip(&limits)
+                .zip(&limits[..checked])
                 .map(|(sum, limit)| sum.rad().mul_pow2(1) / limit.clone())
                 .max()
                 .expect("sector moments");

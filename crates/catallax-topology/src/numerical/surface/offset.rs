@@ -112,6 +112,7 @@ fn reserve_classifier_span<'a>(
 fn cubic_planar_direction(
     source: &BSplineSurface,
     axis: usize,
+    mut equations_on: impl FnMut([usize; 2], &mut Decider) -> Result<[MPoly; 4], Refusal>,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
     let across = 1 - axis;
@@ -132,7 +133,7 @@ fn cubic_planar_direction(
             }
             let mut span = [j, j];
             span[axis] = i;
-            let equations = source.rational_span_polynomials(span, dec)?;
+            let equations = equations_on(span, dec)?;
             reserve_classifier_span(
                 equations.iter().chain(
                     previous
@@ -193,6 +194,7 @@ fn cubic_planar_direction(
 fn cubic_translation(
     source: &BSplineSurface,
     axis: usize,
+    mut equations_on: impl FnMut([usize; 2], &mut Decider) -> Result<[MPoly; 4], Refusal>,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
     let across = 1 - axis;
@@ -217,7 +219,7 @@ fn cubic_translation(
             }
             let mut span = [j, j];
             span[axis] = i;
-            let equations = source.rational_span_polynomials(span, dec)?;
+            let equations = equations_on(span, dec)?;
             reserve_classifier_span(
                 equations.iter().chain(previous.iter().flatten()),
                 &equations[3],
@@ -473,10 +475,12 @@ impl SplineSurfaceBody {
             let carrier = patch.carrier();
             let normal = planar_normal(source, dec)?;
             let mut representable = |axis| {
+                let equations_on =
+                    |span, dec: &mut Decider| carrier.rational_span_polynomials(span, dec);
                 if normal.is_some() {
-                    cubic_planar_direction(carrier, axis, dec)
+                    cubic_planar_direction(carrier, axis, equations_on, dec)
                 } else {
-                    cubic_translation(carrier, axis, dec)
+                    cubic_translation(carrier, axis, equations_on, dec)
                 }
             };
             let refine = match [representable(0)?, representable(1)?] {
@@ -623,23 +627,64 @@ mod tests {
 
     #[test]
     fn classifier_refuses_sparse_input_before_polynomial_work() {
-        let dense_terms = MPoly::from_terms(
-            2,
-            (0..=100_000)
-                .map(|i| (vec![0, i], Rational::one()))
-                .collect(),
-        );
-        let weight = MPoly::constant(2, Rational::one());
-        for planar in [false, true] {
-            let (result, _) = with_operation_budget(0, || {
-                reserve_classifier_span(
-                    [&dense_terms, &weight].into_iter(),
-                    &weight,
-                    planar,
-                    &mut Decider::default(),
-                )
-            });
-            assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+        let knots = [0, 0, 1, 1].map(Rational::from_i64).to_vec();
+        let controls =
+            [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0]].map(|point| point.map(Rational::from_i64));
+        let source = RationalSplineSurface::new(
+            [1; 2],
+            [knots.clone(), knots],
+            [2; 2],
+            controls.to_vec(),
+            vec![Rational::one(); 4],
+            &Decider::default(),
+        )
+        .unwrap()
+        .to_surface(&mut Decider::default())
+        .unwrap();
+        for axis in 0..2 {
+            let polynomial = MPoly::from_terms(
+                2,
+                (0..=100_000)
+                    .map(|i| {
+                        let mut term = vec![0; 2];
+                        term[axis] = i;
+                        (term, Rational::one())
+                    })
+                    .collect(),
+            );
+            let mut exponent = vec![0; 2];
+            exponent[axis] = 1;
+            let weight = MPoly::from_terms(
+                2,
+                vec![
+                    (vec![0; 2], Rational::one()),
+                    (exponent, Rational::one().mul_pow2(8192)),
+                ],
+            );
+            for planar in [false, true] {
+                let mut equations = Some([
+                    polynomial.clone(),
+                    MPoly::zero(2),
+                    MPoly::zero(2),
+                    weight.clone(),
+                ]);
+                let input = |span, dec: &mut Decider| {
+                    assert_eq!(span, [1, 1]);
+                    dec.take_stats();
+                    Ok(equations.take().unwrap())
+                };
+                let mut dec = Decider::default();
+                let (result, _) = with_operation_budget(512, || {
+                    if planar {
+                        cubic_planar_direction(&source, axis, input, &mut dec)
+                    } else {
+                        cubic_translation(&source, axis, input, &mut dec)
+                    }
+                });
+                assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+                assert!(equations.is_none());
+                assert_eq!(dec.stats().work, 0);
+            }
         }
     }
 

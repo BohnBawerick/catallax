@@ -583,6 +583,11 @@ impl Real {
         self.node.rational_ref()
     }
 
+    /// Whether the exact rational expression result is already memoized.
+    pub fn rational_memoized(&self) -> bool {
+        self.node.rational.get().is_some()
+    }
+
     /// Whether immutable construction definitions agree. Different definitions
     /// do not prove different values. This does not preserve expression-node sharing.
     pub fn same_definition(&self, other: &Self) -> bool {

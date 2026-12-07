@@ -120,17 +120,6 @@ impl BSplineSurface {
         dec: &mut Decider,
     ) -> Result<[MPoly; 4], Refusal> {
         self.span_domain_budgeted(span, dec)?;
-        let [u, v] = self.data.degrees.map(|degree| degree as u64);
-        let nu = u + 1;
-        let nv = v + 1;
-        let triangular = |d: u64| d.saturating_mul(d + 1) / 2;
-        let terms = nu.saturating_mul(nv);
-        dec.reserve_exact_steps(
-            triangular(u)
-                .saturating_add(triangular(v))
-                .saturating_mul(terms)
-                .saturating_mul(64),
-        )?;
         Self::evaluate_rational_span(
             self.data.jets[0].as_ref().unwrap(),
             span,
@@ -152,6 +141,12 @@ impl BSplineSurface {
         let variable = MPoly::var(2, axis);
         let one = MPoly::constant(2, Rational::one());
         for r in 1..=degree {
+            let active = &values[r - 1..];
+            dec.reserve_exact_steps((active.len() as u64).saturating_mul(16))?;
+            let terms = active.iter().flatten().fold(0u64, |total, polynomial| {
+                total.saturating_add(polynomial.term_count() as u64)
+            });
+            dec.reserve_exact_steps(terms.saturating_mul(16))?;
             for j in (r..=degree).rev() {
                 let index = span - degree + j;
                 let width = dec.exact_sub(&knots[index + degree + 1 - r], &knots[index])?;

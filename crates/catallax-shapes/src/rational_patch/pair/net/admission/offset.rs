@@ -611,40 +611,37 @@ mod tests {
 
     #[test]
     fn completed_split_does_not_compare_wide_bounds_again() {
-        let tolerance = Rational::one().mul_pow2(8192);
-        for (complete_axis, allowance) in [(0, 387), (1, 516)] {
-            let (bound, _) = with_operation_budget(allowance, || {
-                prove_cell(
-                    (),
-                    CellProof {
-                        error: None,
-                        varies: [true; 2],
-                    },
-                    0,
-                    &mut 2,
-                    &tolerance,
-                    &mut |_, axis, _| {
-                        Ok([
-                            (
-                                (),
-                                CellProof {
-                                    error: Some(tolerance.clone()),
-                                    varies: [true; 2],
-                                },
-                            ),
-                            (
-                                (),
-                                CellProof {
-                                    error: (axis == complete_axis).then(|| tolerance.clone()),
-                                    varies: [true; 2],
-                                },
-                            ),
-                        ])
-                    },
-                    &mut Decider::default(),
-                )
-            });
-            assert_eq!(bound.unwrap(), Some(tolerance.clone()));
+        let lower = Rational::one().mul_pow2(8192);
+        let tolerance = &lower + &Rational::one();
+        for bounds in [[&lower, &tolerance], [&tolerance, &lower]] {
+            for (complete_axis, allowance) in [(0, 390), (1, 520)] {
+                let (bound, _) = with_operation_budget(allowance, || {
+                    prove_cell(
+                        (),
+                        CellProof {
+                            error: None,
+                            varies: [true; 2],
+                        },
+                        0,
+                        &mut 2,
+                        &tolerance,
+                        &mut |_, axis, _| {
+                            Ok(std::array::from_fn(|i| {
+                                (
+                                    (),
+                                    CellProof {
+                                        error: (i == 0 || axis == complete_axis)
+                                            .then(|| bounds[i].clone()),
+                                        varies: [true; 2],
+                                    },
+                                )
+                            }))
+                        },
+                        &mut Decider::default(),
+                    )
+                });
+                assert_eq!(bound.unwrap(), Some(tolerance.clone()));
+            }
         }
     }
 }

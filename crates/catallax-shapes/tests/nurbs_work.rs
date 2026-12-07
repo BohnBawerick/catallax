@@ -1,6 +1,6 @@
 //! Construction must stop at the caller's deterministic work allowance.
 
-use catallax_numbers::{Decider, OperationTask, Rational, Real, with_operation_budget};
+use catallax_numbers::{Decider, MPoly, OperationTask, Rational, Real, with_operation_budget};
 use catallax_shapes::spline_tools::{RationalPoint, RationalSplineSurface};
 use catallax_shapes::{BSplineSurface, Point3};
 
@@ -37,9 +37,15 @@ fn weighted_span_refuses_before_realizing_a_large_control_product() {
 
     let scale = Rational::one().mul_pow2(8192);
     let large = corner(&scale);
+    let controls = large
+        .span_bezier_controls([1, 1], &Decider::default())
+        .unwrap();
+    let weighted_x = &controls[3][0];
+    assert!(!weighted_x.rational_memoized());
     let (refused, work) = check(&large, 512);
     assert_eq!(refused.unwrap_err().code, "numbers.operation-budget");
     assert!(work.uncharged < 130 * 130);
+    assert!(!weighted_x.rational_memoized());
 
     let (result, full) = check(&large, 100_000);
     assert_eq!(result.unwrap(), origin);
@@ -73,6 +79,46 @@ fn weighted_span_refuses_before_realizing_a_large_control_product() {
     });
     assert_eq!(result.unwrap(), origin);
     assert_eq!(work.used, full.used);
+}
+
+#[test]
+fn degree_elevated_affine_span_keeps_sparse_equations() {
+    let mut dec = Decider::default();
+    for axis in 0..2 {
+        let mut degrees = [1; 2];
+        degrees[axis] = 400;
+        let count = degrees.map(|d| d + 1);
+        let knots = count.map(|n| [vec![Rational::zero(); n], vec![Rational::one(); n]].concat());
+        let controls = (0..count[0])
+            .flat_map(|i| {
+                (0..count[1]).map(move |j| {
+                    let x = Rational::from_ratio(i as i64, degrees[0] as i64).unwrap();
+                    let y = Rational::from_ratio(j as i64, degrees[1] as i64).unwrap();
+                    Point3::new(x.into(), y.into(), Real::zero())
+                })
+            })
+            .collect();
+        let surface = BSplineSurface::new(
+            degrees,
+            knots,
+            count,
+            controls,
+            vec![Real::one(); count[0] * count[1]],
+            &mut dec,
+        )
+        .unwrap();
+        assert_eq!(
+            surface
+                .rational_span_polynomials(degrees, &mut dec)
+                .unwrap(),
+            [
+                MPoly::var(2, 0),
+                MPoly::var(2, 1),
+                MPoly::zero(2),
+                MPoly::constant(2, Rational::one()),
+            ]
+        );
+    }
 }
 
 #[test]

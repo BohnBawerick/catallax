@@ -282,30 +282,6 @@ fn cone_cylinder_configuration(
     Ok(ConeCylinder::Other)
 }
 
-pub(crate) fn has_shared_sphere(
-    c: &Cone,
-    y: &Cylinder,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    let offset = y.origin.minus(&c.apex);
-    if offset
-        .dot(&c.axis)
-        .rational_ref()
-        .is_some_and(|height| height.sign() != Sign::Positive)
-        && offset
-            .cross(&c.axis)
-            .norm_squared()
-            .rational_ref()
-            .is_some_and(Rational::is_zero)
-    {
-        return Ok(false);
-    }
-    Ok(matches!(
-        cone_cylinder_configuration(c, y, dec)?,
-        ConeCylinder::SharedSphere { .. }
-    ))
-}
-
 pub(super) fn cone_cylinder(
     c: &Cone,
     y: &Cylinder,
@@ -363,7 +339,10 @@ fn shared_sphere_sections(
         (_, Sign::Zero) => [Sign::Positive, Sign::Zero],
         (_, Sign::Negative) => [Sign::Positive, Sign::Negative],
     };
-    let mut plan = Plan::empty();
+    let mut plan = Plan {
+        shared_sphere: true,
+        ..Plan::empty()
+    };
     if crossing != Sign::Positive {
         // On both planes, p - center is perpendicular to the cylinder axis.
         // Intersect the resulting line with that cylinder equator.

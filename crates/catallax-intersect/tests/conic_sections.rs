@@ -561,62 +561,50 @@ fn shared_sphere_rational_factor_selection_works_after_deadline() {
 }
 
 #[test]
-fn shared_sphere_nappe_containment_preserves_support_refusal() {
-    let mut g = GeomStore::new();
-    let c = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, 1]), r("3/4")));
-    let target = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, -1]), r("3/4")));
-    let y = cyl(pi([0, 0, 5]), vi([1, 0, 0]), n(3));
-    let Surface::Cylinder(mut scaled) = y.clone() else {
-        unreachable!();
+fn shared_sphere_raw_ellipse_proof_survives_coincidence_and_replay() {
+    let (mut g, surfaces, answer) = section(
+        cone(pi([0, 0, 0]), vi([0, 0, 1]), r("3/4")),
+        cyl(pi([0, 0, 5]), vi([5, 0, 12]), n(3)),
+    );
+    let SurfacePair::Meets(parts) = answer else {
+        panic!("expected a shared-sphere ellipse");
     };
-    scaled.axis = scaled.axis.scaled(&(rr(1) + root(&n(2))));
-    let scaled = g.add_surface(Surface::Cylinder(scaled));
-    let curve = g.add_curve(Curve::Ellipse(Ellipse {
-        center: p(["-9/4", "0", "5"]).into(),
-        normal: vi([4, 0, 5]).into(),
-        major_dir: vi([-5, 0, 4]).into(),
-        major_sq: r("369/16").into(),
-        minor_sq: rr(9),
-    }));
-    for surface in [c, scaled] {
-        g.record_fact(Fact {
-            kind: FactKind::Incident,
-            a: GeomKey::Curve(curve),
-            b: GeomKey::Surface(surface),
-            at: None,
-            origin: FactOrigin::Construction("test.fixture"),
-        });
-    }
+    let [Component::Curve { curve, .. }] = parts.as_slice() else {
+        panic!("expected one ellipse");
+    };
+    let alias = g.add_curve(g.curve(*curve).clone());
+    let native_alias = g.add_curve(g.curve(*curve).clone());
+    let witness = explicit(&mut g, p(["21/8", "0", "7/2"]));
+    let raw = g.add_curve(Curve::Intersection(IntersectionCurve { surfaces, witness }));
+    let target = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, -1]), r("3/4")));
     let queries = [
         intersect_curve_surface,
         intersect_curve_surface_framed,
         intersect_curve_surface_with_line_parameter,
     ];
-    let alias = g.add_curve(g.curve(curve).clone());
-    g.record_fact(Fact {
-        kind: FactKind::Coincident,
-        a: GeomKey::Curve(alias),
-        b: GeomKey::Curve(curve),
-        at: None,
-        origin: FactOrigin::Construction("test.fixture"),
-    });
-    for handle in [curve, alias] {
-        for hit in queries {
-            assert_eq!(
-                hit(&mut g, handle, target, &mut expired()).unwrap_err().code,
-                "numbers.deadline"
-            );
-        }
+    for hit in queries {
+        assert_eq!(
+            exact(hit(&mut g, alias, target, &mut expired())),
+            CurveSurface::Contained
+        );
     }
-    let rational = g.add_surface(y);
-    g.record_fact(Fact {
-        kind: FactKind::Incident,
-        a: GeomKey::Curve(alias),
-        b: GeomKey::Surface(rational),
-        at: None,
-        origin: FactOrigin::Construction("test.fixture"),
-    });
-    for handle in [curve, alias] {
+    let mut fork = g.clone();
+    fork.journal_begin();
+    for (source, alias) in [(raw, alias), (*curve, native_alias)] {
+        let Outcome::ProvenCoincident(proof) = same_curve(&fork, alias, source, &mut Decider::default())
+        else {
+            panic!("expected coincident ellipse definitions");
+        };
+        fork.record_fact(Fact {
+            kind: FactKind::Coincident,
+            a: GeomKey::Curve(alias),
+            b: GeomKey::Curve(source),
+            at: None,
+            origin: FactOrigin::Proof(proof.proof),
+        });
+    }
+    g.replay(&fork.journal_end());
+    for handle in [alias, native_alias, raw, *curve] {
         for hit in queries {
             assert_eq!(
                 exact(hit(&mut g, handle, target, &mut expired())),
@@ -742,18 +730,6 @@ fn existing_circle_and_plane_cone_ellipse_keep_carrier_containment() {
     let [Component::Curve { curve: ellipse, .. }] = parts.as_slice() else {
         panic!("expected one curve");
     };
-    let Surface::Cylinder(mut cylinder) = cyl(pi([0, 0, -5]), vi([5, 0, 12]), n(3)) else {
-        unreachable!();
-    };
-    cylinder.axis = cylinder.axis.scaled(&(rr(1) + root(&n(2))));
-    let cylinder = g.add_surface(Surface::Cylinder(cylinder));
-    g.record_fact(Fact {
-        kind: FactKind::Incident,
-        a: GeomKey::Curve(*ellipse),
-        b: GeomKey::Surface(cylinder),
-        at: None,
-        origin: FactOrigin::Construction("test.fixture"),
-    });
     let circle = g.add_curve(Curve::Circle(Circle {
         center: pi([0, 0, 4]).into(),
         normal: vi([0, 0, 1]).into(),
@@ -761,26 +737,36 @@ fn existing_circle_and_plane_cone_ellipse_keep_carrier_containment() {
         ref_dir: vi([1, 0, 0]).into(),
     }));
     let target = g.add_surface(cone(pi([0, 0, 0]), vi([0, 0, -1]), r("3/4")));
-    for curve in [circle, *ellipse] {
-        let mut dec = if curve == *ellipse {
-            expired()
-        } else {
-            Decider::default()
+    let queries = [
+        intersect_curve_surface,
+        intersect_curve_surface_framed,
+        intersect_curve_surface_with_line_parameter,
+    ];
+    for hit in queries {
+        assert_eq!(
+            exact(hit(&mut g, circle, target, &mut Decider::default())),
+            CurveSurface::Contained
+        );
+    }
+    for origin in [[0, 0, -5], [5, 0, 7]] {
+        let Surface::Cylinder(mut cylinder) = cyl(pi(origin), vi([5, 0, 12]), n(3)) else {
+            unreachable!();
         };
-        assert!(matches!(
-            exact(intersect_curve_surface(&mut g, curve, target, &mut dec)),
-            CurveSurface::Contained
-        ));
-        assert!(matches!(
-            exact(intersect_curve_surface_framed(&mut g, curve, target, &mut dec)),
-            CurveSurface::Contained
-        ));
-        assert!(matches!(
-            exact(intersect_curve_surface_with_line_parameter(
-                &mut g, curve, target, &mut dec,
-            )),
-            CurveSurface::Contained
-        ));
+        cylinder.axis = cylinder.axis.scaled(&(rr(1) + root(&n(2))));
+        let cylinder = g.add_surface(Surface::Cylinder(cylinder));
+        g.record_fact(Fact {
+            kind: FactKind::Incident,
+            a: GeomKey::Curve(*ellipse),
+            b: GeomKey::Surface(cylinder),
+            at: None,
+            origin: FactOrigin::Construction("test.fixture"),
+        });
+        for hit in queries {
+            assert_eq!(
+                exact(hit(&mut g, *ellipse, target, &mut expired())),
+                CurveSurface::Contained
+            );
+        }
     }
 }
 

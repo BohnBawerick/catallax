@@ -3,7 +3,7 @@
 use catallax_intersect::{Cyclic, curve_is_closed, cyclic_order, on_curve, order_on_curve};
 use catallax_numbers::{
     Decider, Fact, FactKind, FactOrigin, NotExact, Outcome, Rational, Real, RealPoly, Refusal,
-    Sign, StrictOrder, StrictSign,
+    Sign, StrictOrder, StrictSign, ZeroProof,
 };
 use catallax_shapes::{Curve, CurveId, GeomKey, PointId, RVector3, Surface, Torus, Vector3};
 use catallax_topology::{EdgeId, Model, Sense};
@@ -57,6 +57,18 @@ pub(crate) fn coincident<T>(outcome: Outcome<T>, code: &'static str) -> Result<b
         Outcome::NotExact(n) => Err(undecided(code, n)),
         Outcome::Refused(r) => Err(r),
     }
+}
+
+pub(crate) fn curve_coincidence_origin(
+    outcome: Outcome<catallax_shapes::Apart>,
+) -> Result<Option<FactOrigin>, Refusal> {
+    let proof = match &outcome {
+        Outcome::ProvenCoincident(proof) if proof.proof == ZeroProof::SharedSphereEllipse => {
+            proof.proof
+        }
+        _ => ZeroProof::Algebraic,
+    };
+    Ok(coincident(outcome, "boolean.imprint-ambiguous")?.then_some(FactOrigin::Proof(proof)))
 }
 
 pub(crate) fn on_surface(

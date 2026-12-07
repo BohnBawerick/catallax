@@ -338,7 +338,7 @@ The front end counts edges by `curve_form`, so an intersection curve with a line
 
 The points of the curve are those of its closure: for an intersection curve that ends at a singular point, the singular point counts.
 
-For an ellipse or generator ray from a shared-sphere cone–cylinder pair, containment on a cone target uses the target's positive nappe. The ray can lie entirely on that nappe, miss it, or share only an apex. A partial overlap with infinitely many points requires a trim and returns `intersect.partial-containment-required`.
+For an ellipse or generator ray selected by the shared-sphere cone–cylinder construction, containment on a cone target uses the target's positive nappe. The ellipse retains this construction proof through an exact isometry or a proved curve coincidence. Other ellipses keep their carrier containment rule. The ray can lie entirely on that nappe, miss it, or share only an apex. A partial overlap with infinitely many points requires a trim and returns `intersect.partial-containment-required`.
 
 **Facts first.** When `holds(Incident, Curve(c), Surface(s))` is true, the answer is `Contained`, settled by one `Decider::note_fact_decision` call and no arithmetic. This covers every intersection curve against either of its own surfaces.
 

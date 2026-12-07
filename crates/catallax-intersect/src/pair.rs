@@ -12,7 +12,6 @@ use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 mod bezier;
 pub(super) mod cone_torus;
 mod conics;
-pub(super) use conics::has_shared_sphere;
 mod cylinder_torus;
 mod rational_patch;
 mod trace_candidates;
@@ -189,6 +188,7 @@ pub(super) struct Plan {
     pub curves: Vec<Spec>,
     pub divider: Option<Divider>,
     pub frame: Option<Frame>,
+    pub shared_sphere: bool,
 }
 impl Plan {
     fn empty() -> Self {
@@ -198,6 +198,7 @@ impl Plan {
             curves: vec![],
             divider: None,
             frame: None,
+            shared_sphere: false,
         }
     }
     fn disjoint() -> Self {
@@ -250,6 +251,7 @@ impl Plan {
                 .collect(),
             divider,
             frame: Some(frame),
+            shared_sphere: false,
         }
     }
 }
@@ -1109,6 +1111,9 @@ pub(super) fn construct(
                         None,
                     );
                 }
+            }
+            if plan.shared_sphere && matches!(spec.form, CurveForm::Ellipse { .. }) {
+                geom.mark_shared_sphere_ellipse(curve);
             }
             // A circular component remains a circular section when its exact
             // definition needs an intersection witness. GeomStore can infer

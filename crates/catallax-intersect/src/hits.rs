@@ -2,7 +2,7 @@ use crate::{
     Contact, CurveForm, CurveHit, CurveSurface,
     chart::{self, Chart},
     math::*,
-    pair::{CylinderTorusMode, Frame, Plan, has_shared_sphere},
+    pair::{CylinderTorusMode, Frame, Plan},
     query,
     solve::{self, Solutions},
 };
@@ -88,7 +88,7 @@ fn carrier_equations(
     plan: Option<&Plan>,
     dec: &mut Decider,
 ) -> Result<Vec<RealPoly>, Refusal> {
-    let shared_sphere = plan.is_some() && is_cone_cylinder_section(geom, c);
+    let shared_sphere = plan.is_some_and(|plan| plan.shared_sphere);
     let curve = match f {
         CurveForm::Line { origin, dir } => {
             let mut rational_origin = origin.as_rational();
@@ -1139,58 +1139,19 @@ pub(super) fn plane_points(
     Ok(Answer::with_marks(points, hits.marks))
 }
 
-fn is_cone_cylinder_section(geom: &GeomStore, c: CurveId) -> bool {
-    let Curve::Intersection(curve) = geom.curve(c) else {
-        return false;
-    };
-    let [a, b] = curve.surfaces.map(|surface| geom.surface(surface));
-    matches!(
-        (a, b),
-        (Surface::Cone(_), Surface::Cylinder(_)) | (Surface::Cylinder(_), Surface::Cone(_))
-    )
-}
-
-fn is_shared_sphere_ellipse(
-    geom: &GeomStore,
-    c: CurveId,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    if !matches!(geom.curve(c), Curve::Ellipse(_)) {
-        return Ok(is_cone_cylinder_section(geom, c));
-    }
-    let mut refusal = None;
-    for surface in geom.closed_conic_supports(c) {
-        let Surface::Cone(cone) = geom.surface(surface) else {
-            continue;
-        };
-        for surface in geom.closed_conic_supports(c) {
-            let Surface::Cylinder(cylinder) = geom.surface(surface) else {
-                continue;
-            };
-            match has_shared_sphere(cone, cylinder, dec) {
-                Ok(true) => return Ok(true),
-                Ok(false) => {}
-                Err(error) => {
-                    refusal.get_or_insert(error);
-                }
-            }
-        }
-    }
-    refusal.map_or(Ok(false), Err)
-}
-
 fn contained_carrier(
     geom: &mut GeomStore,
     c: CurveId,
     s: SurfaceId,
     form: &CurveForm,
+    shared_sphere: bool,
     dec: &mut Decider,
 ) -> Answered<CurveSurface> {
     let Surface::Cone(target) = geom.surface(s) else {
         return Ok(Answer::exact(CurveSurface::Contained));
     };
     match form {
-        CurveForm::Ellipse { center, .. } if is_shared_sphere_ellipse(geom, c, dec)? => {
+        CurveForm::Ellipse { center, .. } if geom.is_shared_sphere_ellipse(c) => {
             let inside = query::surface_domain(geom.surface(s), center, dec)?;
             return Ok(Answer::exact(if inside {
                 CurveSurface::Contained
@@ -1199,7 +1160,7 @@ fn contained_carrier(
             }));
         }
         CurveForm::Line { dir, .. } => {
-            if is_cone_cylinder_section(geom, c)
+            if shared_sphere
                 && let Some(source) = query::cone_support(geom, c)
             {
                 let height = sign(&source.apex.minus(&target.apex).dot(&target.axis), dec)?;
@@ -1266,6 +1227,10 @@ fn intersect_with(
         return Ok(Answer::exact(CurveSurface::Contained));
     }
     let form = query::form(geom, c, dec)?;
+    let shared_sphere = plan.as_ref().is_some_and(|plan| plan.shared_sphere);
+    if shared_sphere && matches!(form, CurveForm::Ellipse { .. }) {
+        geom.mark_shared_sphere_ellipse(c);
+    }
     if matches!(construction, PointConstruction::LineParameter)
         && let CurveForm::Line { dir, .. } = &form
         && sign(&dir.norm_squared(), dec)? == Sign::Zero
@@ -1349,7 +1314,7 @@ fn intersect_with(
         solve::intersections(&equations, implicit, dec)?
     };
     let Solutions::Points(points) = solutions else {
-        return contained_carrier(geom, c, s, &form, dec);
+        return contained_carrier(geom, c, s, &form, shared_sphere, dec);
     };
     let mut candidates = vec![];
     for position in points {

@@ -1,7 +1,9 @@
 //! Boundary intersections trimmed to both operands, with canonical exact
 //! points and curves. Temporary carrier cuts are removed from the answer.
 
-use crate::geometry::{canonical_point, coincident, on_arc, refusal, undecided};
+use crate::geometry::{
+    canonical_point, coincident, curve_coincidence_origin, on_arc, refusal, undecided,
+};
 use crate::points::curve_sample;
 use crate::region::{Location, RegionCache};
 use crate::stages::{IntersectionGraph, SectionEdge};
@@ -11,8 +13,7 @@ use catallax_intersect::{
     on_curve, order_on_curve, same_curve,
 };
 use catallax_numbers::{
-    Answer, Answered, Ball, Decider, Fact, FactKind, FactOrigin, MarkLog, Outcome, Refusal,
-    StrictOrder, ZeroProof,
+    Answer, Answered, Ball, Decider, Fact, FactKind, MarkLog, Outcome, Refusal, StrictOrder,
 };
 use catallax_shapes::{
     Curve, CurveId, GeomKey, Meet, MeetOf, PointDef, PointId, Position, SurfaceId,
@@ -197,16 +198,13 @@ fn add_curve(
                 let _ = same_curve(model.geom(), curve, pool[index], dec);
             }
         });
-        if coincident(
-            same_curve(model.geom(), curve, other, dec),
-            "boolean.imprint-ambiguous",
-        )? {
+        if let Some(origin) = curve_coincidence_origin(same_curve(model.geom(), curve, other, dec))? {
             model.geom_mut().record_fact(Fact {
                 kind: FactKind::Coincident,
                 a: GeomKey::Curve(curve),
                 b: GeomKey::Curve(other),
                 at: None,
-                origin: FactOrigin::Proof(ZeroProof::Algebraic),
+                origin,
             });
             return Ok(index);
         }

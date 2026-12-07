@@ -268,7 +268,8 @@ pub struct GeomStore {
     implicits: Vector<Option<RealPoly>>,
     curve_equations: EquationCells,
     approximate_points: Vector<[f64; 3]>,
-    closed_conic_supports: OrdMap<usize, OrdSet<SurfaceId>>,
+    closed_conic_supports: OrdMap<CurveId, OrdSet<SurfaceId>>,
+    shared_sphere_ellipses: OrdSet<usize>,
     // What has been added since `journal_begin`, while a journal is kept.
     #[transfer(skip)]
     journal: Option<GeomJournal>,
@@ -280,6 +281,9 @@ pub struct GeomStore {
     #[cfg(feature = "work-span")]
     #[transfer(skip)]
     conic_span: catallax_numbers::work_span::Entries,
+    #[cfg(feature = "work-span")]
+    #[transfer(skip)]
+    shared_sphere_span: catallax_numbers::work_span::Entries,
 }
 
 /// One change to a store, as its caller asked for it.
@@ -289,6 +293,7 @@ enum GeomOp {
     Curve(Curve),
     Point(PointDef),
     Fact(Fact<GeomKey>),
+    SharedSphereEllipse(CurveId),
 }
 
 /// What was added to a copy of a store between [`GeomStore::journal_begin`]
@@ -321,6 +326,7 @@ enum GeomRead {
     Count(usize),
     // The surfaces a closed conic is known to lie on.
     ConicSupports(CurveId),
+    SharedSphereEllipse(CurveId),
 }
 
 /// What work on a copy of a store asked it, between [`GeomStore::watch`] and
@@ -469,6 +475,9 @@ impl GeomStore {
                         origin: fact.origin,
                     });
                 }
+                GeomOp::SharedSphereEllipse(curve) => {
+                    self.mark_shared_sphere_ellipse(remap.curve(*curve));
+                }
             }
         }
         remap
@@ -506,7 +515,12 @@ impl GeomStore {
             GeomRead::Count(arena) => now[arena] == before[arena],
             GeomRead::ConicSupports(curve) => {
                 curve.index >= before[1]
-                    || base.conic_support_set(curve) == self.conic_support_set(curve)
+                    || base.closed_conic_supports.get(&curve)
+                        == self.closed_conic_supports.get(&curve)
+            }
+            GeomRead::SharedSphereEllipse(curve) => {
+                curve.index >= before[1]
+                    || base.is_shared_sphere_ellipse(curve) == self.is_shared_sphere_ellipse(curve)
             }
         }) && self
             .facts
@@ -654,23 +668,23 @@ impl GeomStore {
             journal.ops.push(GeomOp::Fact(fact));
         }
         let curve_coincidence = fact.kind == FactKind::Coincident
+            && fact.a != fact.b
             && matches!((fact.a, fact.b), (GeomKey::Curve(_), GeomKey::Curve(_)));
         let previous = curve_coincidence
             .then(|| [fact.a, fact.b].map(|key| self.facts.coincidence_class(key)));
         let recorded = self.facts.record(fact);
-        if recorded && let Some(previous) = previous {
+        if let Some(previous) = previous
+            && (recorded || fact.origin == FactOrigin::Proof(ZeroProof::SharedSphereEllipse))
+        {
             let class = self.facts.coincidence_class(fact.a).unwrap();
+            let mut marked = fact.origin == FactOrigin::Proof(ZeroProof::SharedSphereEllipse);
             for old in previous.into_iter().flatten().filter(|&old| old != class) {
                 #[cfg(feature = "work-span")]
-                self.conic_span.read("conic supports", old as u64);
-                if let Some(supports) = self.closed_conic_supports.remove(&old) {
-                    self.closed_conic_supports
-                        .entry(class)
-                        .or_default()
-                        .extend(supports);
-                    #[cfg(feature = "work-span")]
-                    self.conic_span.write("conic supports", class as u64);
-                }
+                self.shared_sphere_span.read("shared sphere ellipse", old as u64);
+                marked |= self.shared_sphere_ellipses.remove(&old).is_some();
+            }
+            if marked {
+                self.mark_shared_sphere_class(class);
             }
         }
         if fact.kind == FactKind::Incident
@@ -679,13 +693,13 @@ impl GeomStore {
             && matches!(self.curve(curve), Curve::Circle(_) | Curve::Ellipse(_))
         {
             // An index of retained proofs, not a search for geometric matches.
-            let class = self.facts.coincidence_class(fact.a).unwrap();
             self.closed_conic_supports
-                .entry(class)
+                .entry(curve)
                 .or_default()
                 .insert(surface);
             #[cfg(feature = "work-span")]
-            self.conic_span.write("conic supports", class as u64);
+            self.conic_span
+                .write("conic supports", u64::from(curve.index));
         }
         if fact.kind == FactKind::Incident
             && fact.at.is_none()
@@ -930,15 +944,41 @@ impl GeomStore {
     }
 
     pub fn closed_conic_supports(&self, curve: CurveId) -> impl Iterator<Item = SurfaceId> + '_ {
+        #[cfg(feature = "work-span")]
+        self.conic_span
+            .read("conic supports", u64::from(curve.index));
         self.watch.note(|| GeomRead::ConicSupports(curve));
-        self.conic_support_set(curve).into_iter().flatten().copied()
+        self.closed_conic_supports
+            .get(&curve)
+            .into_iter()
+            .flatten()
+            .copied()
     }
 
-    fn conic_support_set(&self, curve: CurveId) -> Option<&OrdSet<SurfaceId>> {
-        let class = self.facts.coincidence_class(GeomKey::Curve(curve))?;
+    pub fn mark_shared_sphere_ellipse(&mut self, curve: CurveId) {
+        let class = self.facts.ensure_coincidence_class(GeomKey::Curve(curve));
+        if self.mark_shared_sphere_class(class) && let Some(journal) = &mut self.journal {
+            journal.ops.push(GeomOp::SharedSphereEllipse(curve));
+        }
+    }
+
+    fn mark_shared_sphere_class(&mut self, class: usize) -> bool {
+        let added = self.shared_sphere_ellipses.insert(class).is_none();
         #[cfg(feature = "work-span")]
-        self.conic_span.read("conic supports", class as u64);
-        self.closed_conic_supports.get(&class)
+        if added {
+            self.shared_sphere_span.write("shared sphere ellipse", class as u64);
+        }
+        added
+    }
+
+    pub fn is_shared_sphere_ellipse(&self, curve: CurveId) -> bool {
+        self.watch.note(|| GeomRead::SharedSphereEllipse(curve));
+        let Some(class) = self.facts.coincidence_class(GeomKey::Curve(curve)) else {
+            return false;
+        };
+        #[cfg(feature = "work-span")]
+        self.shared_sphere_span.read("shared sphere ellipse", class as u64);
+        self.shared_sphere_ellipses.contains(&class)
     }
 
     /// Whether retained plane and quadric facts prove circle/ellipse membership.
@@ -1683,8 +1723,8 @@ mod contact_fact_tests {
             at: None,
             origin: FactOrigin::Construction("test.section"),
         });
-        assert!(!store.closed_conic_supports(circle).any(|support| support == plane));
-        assert!(fork.closed_conic_supports(circle).any(|support| support == plane));
+        assert!(!store.closed_conic_supports[&circle].contains(&plane));
+        assert!(fork.closed_conic_supports[&circle].contains(&plane));
     }
 }
 

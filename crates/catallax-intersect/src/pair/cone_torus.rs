@@ -636,6 +636,7 @@ pub(super) fn parallel(
         frame: (!curves.is_empty()).then_some(Frame::ConeTorus(frame)),
         curves,
         divider: None,
+        shared_sphere: false,
     })
 }
 

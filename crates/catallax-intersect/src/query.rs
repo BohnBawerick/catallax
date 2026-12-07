@@ -488,9 +488,11 @@ fn witness_separation<I: Iterator<Item = Point3>>(
 }
 
 pub(super) fn same(geom: &GeomStore, a: CurveId, b: CurveId, dec: &mut Decider) -> Outcome<Apart> {
-    if let Err(e) = validate(geom, a, dec).and_then(|_| validate(geom, b, dec)) {
-        return Outcome::Refused(e);
-    }
+    let (pa, pb) =
+        match validate(geom, a, dec).and_then(|pa| validate(geom, b, dec).map(|pb| (pa, pb))) {
+            Ok(plans) => plans,
+            Err(e) => return Outcome::Refused(e),
+        };
     if geom
         .facts()
         .holds(FactKind::Coincident, GeomKey::Curve(a), GeomKey::Curve(b))
@@ -761,7 +763,15 @@ pub(super) fn same(geom: &GeomStore, a: CurveId, b: CurveId, dec: &mut Decider) 
                     other => return other,
                 }
             }
-            equal_points(&a, &b, dec)
+            let result = equal_points(&a, &b, dec);
+            if result.is_coincident()
+                && [pa, pb].into_iter().flatten().any(|plan| plan.shared_sphere)
+            {
+                return Outcome::ProvenCoincident(catallax_numbers::Coincidence {
+                    proof: catallax_numbers::ZeroProof::SharedSphereEllipse,
+                });
+            }
+            result
         }
         (
             CurveForm::Parabola {

@@ -88,6 +88,7 @@ pub enum ZeroProof {
     SeparationBound,
     /// A recorded construction fact (produced by piece 2, not by this piece).
     ConstructionFact,
+    SharedSphereEllipse,
 }
 
 /// The proof attached to a `ProvenCoincident` outcome.

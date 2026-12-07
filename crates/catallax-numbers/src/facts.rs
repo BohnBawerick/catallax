@@ -289,6 +289,10 @@ impl<K: Copy + Ord> FactBook<K> {
             .map(|&node| self.root(node))
     }
 
+    pub fn ensure_coincidence_class(&mut self, key: K) -> usize {
+        self.component(FactKind::Coincident, key)
+    }
+
     fn root(&self, mut node: usize) -> usize {
         #[cfg(feature = "work-span")]
         self.span_class(node);

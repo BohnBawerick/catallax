@@ -5,6 +5,7 @@
 //! Adapted from `scoring/ssi_geom.py` under MIT (see `licenses/ssi-corpus-MIT.txt`).
 
 use crate::build::SurfaceKind;
+use catallax_numbers::Rational;
 use serde_json::Value;
 
 /// An orthonormal frame built the corpus's way: x normalised, then y made
@@ -143,39 +144,55 @@ fn within(x: f64, range: [f64; 2], tol: f64) -> bool {
 
 impl Patch {
     pub fn parse(raw: &serde_json::value::RawValue, kind: &SurfaceKind) -> Result<Self, String> {
-        let spec: Value = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
-        let spec = &spec;
+        let decode = || serde_json::from_str::<Value>(raw.get()).map_err(|e| e.to_string());
         Ok(Self::Analytic(match kind {
-            SurfaceKind::Plane => AnalyticPatch::Plane {
-                f: frame(spec, "origin")?,
-                u: vector(spec, "u")?,
-                v: vector(spec, "v")?,
-            },
-            SurfaceKind::Cylinder => AnalyticPatch::Cylinder {
-                f: frame(spec, "origin")?,
-                r: number(spec, "radius")?,
-                angle: vector(spec, "angle")?,
-                height: vector(spec, "height")?,
-            },
-            SurfaceKind::Cone(slope) => AnalyticPatch::Cone {
-                f: frame(spec, "apex")?,
-                tan: slope.to_f64_nearest(),
-                height: vector(spec, "height")?,
-            },
-            SurfaceKind::Sphere => AnalyticPatch::Sphere {
-                f: frame(spec, "center")?,
-                r: number(spec, "radius")?,
-                lon: vector(spec, "lon")?,
-                lat: vector(spec, "lat")?,
-            },
-            SurfaceKind::Torus => AnalyticPatch::Torus {
-                f: frame(spec, "center")?,
-                major_r: number(spec, "R")?,
-                minor_r: number(spec, "r")?,
-                major: vector(spec, "major")?,
-                minor: vector(spec, "minor")?,
-            },
-            SurfaceKind::Nurbs(_) => return Ok(Self::Nurbs(control_net_bound(spec)?)),
+            SurfaceKind::Plane => {
+                let spec = &decode()?;
+                AnalyticPatch::Plane {
+                    f: frame(spec, "origin")?,
+                    u: vector(spec, "u")?,
+                    v: vector(spec, "v")?,
+                }
+            }
+            SurfaceKind::Cylinder => {
+                let spec = &decode()?;
+                AnalyticPatch::Cylinder {
+                    f: frame(spec, "origin")?,
+                    r: number(spec, "radius")?,
+                    angle: vector(spec, "angle")?,
+                    height: vector(spec, "height")?,
+                }
+            }
+            SurfaceKind::Cone(slope) => {
+                let spec = &decode()?;
+                AnalyticPatch::Cone {
+                    f: frame(spec, "apex")?,
+                    tan: slope.to_f64_nearest(),
+                    height: vector(spec, "height")?,
+                }
+            }
+            SurfaceKind::Sphere => {
+                let spec = &decode()?;
+                AnalyticPatch::Sphere {
+                    f: frame(spec, "center")?,
+                    r: number(spec, "radius")?,
+                    lon: vector(spec, "lon")?,
+                    lat: vector(spec, "lat")?,
+                }
+            }
+            SurfaceKind::Torus => {
+                let spec = &decode()?;
+                AnalyticPatch::Torus {
+                    f: frame(spec, "center")?,
+                    major_r: number(spec, "R")?,
+                    minor_r: number(spec, "r")?,
+                    major: vector(spec, "major")?,
+                    minor: vector(spec, "minor")?,
+                }
+            }
+            SurfaceKind::Nurbs(spline) => {
+                return Ok(Self::Nurbs(control_net_bound(spline.points())?));
+            }
         }))
     }
 
@@ -332,15 +349,14 @@ pub struct Edge {
     range: [f64; 2],
 }
 
-fn control_net_bound(spec: &Value) -> Result<([f64; 3], f64), String> {
-    let points = spec["points"]
-        .as_array()
-        .filter(|p| !p.is_empty())
-        .ok_or("missing points")?;
+fn control_net_bound(points: &[[Rational; 3]]) -> Result<([f64; 3], f64), String> {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     for point in points {
-        let point = numbers::<3>(point)?;
+        let point = point.each_ref().map(Rational::to_f64_nearest);
+        if !point.iter().all(|x| x.is_finite()) {
+            return Err("non-finite spline control point".into());
+        }
         for i in 0..3 {
             lo[i] = lo[i].min(point[i]);
             hi[i] = hi[i].max(point[i]);

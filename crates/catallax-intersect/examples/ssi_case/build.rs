@@ -276,22 +276,33 @@ impl Nurbs {
             })
     }
 
-    pub fn admit(&self, pose: &Pose, pair: bool, dec: &mut Decider) -> Result<Surface, BuildError> {
-        let closed = self.closed;
+    pub fn points(&self) -> &[[Rational; 3]] {
+        &self.points
+    }
+
+    pub fn check_joins(&self, original: &Pose, dec: &mut Decider) -> Result<(), BuildError> {
+        self.atlas(self.carrier(original, dec)?, dec).map(|_| ())
+    }
+
+    fn carrier(&self, pose: &Pose, dec: &mut Decider) -> Result<BSplineSurface, Refusal> {
         let mut homogeneous = Vec::with_capacity(self.points.len());
         for (p, w) in self.points.iter().zip(&self.weights) {
             let posed = pose.point(p);
             let [hx, hy, hz] = posed.each_ref().map(|c| Real::from(c * w));
             homogeneous.push([hx, hy, hz, Real::from(w.clone())]);
         }
-        let carrier = BSplineSurface::from_homogeneous(
+        BSplineSurface::from_homogeneous(
             self.degree,
             self.knots.clone(),
             self.count,
             homogeneous,
             dec,
-        )?;
-        let patch_refusal = if !pair && !closed.contains(&true) {
+        )
+    }
+
+    pub fn admit(&self, pose: &Pose, pair: bool, dec: &mut Decider) -> Result<Surface, BuildError> {
+        let carrier = self.carrier(pose, dec)?;
+        let patch_refusal = if !pair && !self.closed.contains(&true) {
             match RationalPatch::new(carrier.clone(), dec) {
                 Ok(patch) => return Ok(Surface::BSpline(patch.into())),
                 Err(refusal) => Some(refusal),
@@ -299,39 +310,52 @@ impl Nurbs {
         } else {
             None
         };
-        let parts = RationalAtlas::partition(carrier, closed, dec).map_err(|error| {
+        match self.atlas(carrier, dec) {
+            Ok(atlas) => Ok(Surface::BSpline(atlas.into())),
+            Err(BuildError::Refused(error)) => Err(patch_refusal.unwrap_or(error).into()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn atlas(
+        &self,
+        carrier: BSplineSurface,
+        dec: &mut Decider,
+    ) -> Result<RationalAtlas, BuildError> {
+        let parts = RationalAtlas::partition(carrier, self.closed, dec).map_err(|error| {
             if matches!(
                 error.code,
                 "shapes.rational-atlas-open" | "shapes.rational-atlas-folded"
             ) {
                 BuildError::Input(error.to_string())
             } else {
-                BuildError::Refused(patch_refusal.clone().unwrap_or(error))
+                BuildError::Refused(error)
             }
         })?;
         let [atlas] = <[RationalAtlas; 1]>::try_from(parts).map_err(|_| {
-            patch_refusal.map_or_else(
-                || BuildError::Input("the spline patch is not one connected G1 face".into()),
-                BuildError::Refused,
-            )
+            BuildError::Input("the spline patch is not one connected G1 face".into())
         })?;
         let domain = atlas.source().domain();
         for (axis, side) in [SplineBoundary::UMin, SplineBoundary::VMin]
             .into_iter()
             .enumerate()
         {
-            if closed[axis]
-                && atlas.charts().iter().any(|chart| {
-                    chart.patch().domain()[axis][0] == *domain[axis][0]
-                        && chart.neighbor(side).is_none()
-                })
-            {
-                return Err(BuildError::Input(format!(
-                    "closed {} spline direction has an unjoined seam",
-                    ["u", "v"][axis]
-                )));
+            for chart in atlas.charts() {
+                if chart.neighbor(side).is_none() {
+                    if chart.patch().domain()[axis][0] != *domain[axis][0] {
+                        return Err(BuildError::Input(
+                            "the spline patch has an interior join that is not G1".into(),
+                        ));
+                    }
+                    if self.closed[axis] {
+                        return Err(BuildError::Input(format!(
+                            "closed {} spline direction has an unjoined seam",
+                            ["u", "v"][axis]
+                        )));
+                    }
+                }
             }
         }
-        Ok(Surface::BSpline(atlas.into()))
+        Ok(atlas)
     }
 }

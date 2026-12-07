@@ -474,7 +474,7 @@ fn run(input: &str, pose: &Pose) -> Value {
         if let SurfaceKind::Nurbs(spline) = kind
             && spline.needs_seam_check()
             && let Err(build::BuildError::Input(detail)) =
-                spline.admit(&as_given, spline_pair, &mut Decider::default())
+                spline.check_joins(&as_given, &mut Decider::default())
         {
             return failure(
                 RUNNER_ERROR,
@@ -632,16 +632,26 @@ mod tests {
             "points": [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0], [2, 0, 1], [2, 1, 1]],
             "weights": [1, 1, 1, 1, 1, 1],
         });
-        let source = json!({"id": "crease-test", "surfaces": [creased, creased]}).to_string();
-        for name in ["as-given", "moved", "turned", "scaled"] {
-            let out = run(&source, &Pose::named(name).unwrap());
-            assert_eq!(out["status"], RUNNER_ERROR, "{name}: {out}");
-            assert_eq!(out["status_name"], "runner.input", "{name}: {out}");
-            assert_eq!(
-                out["detail"],
-                "the spline patch is not one connected G1 face"
-            );
-            assert!(out["catallax"].get("work").is_none(), "{name}: {out}");
+        let plane = json!({
+            "type": "plane",
+            "origin": [0, 0, 2],
+            "xaxis": [1, 0, 0],
+            "yaxis": [0, 1, 0],
+            "u": [0, 2],
+            "v": [0, 1],
+        });
+        for surfaces in [[&creased, &creased], [&plane, &creased], [&creased, &plane]] {
+            let source = json!({"id": "crease-test", "surfaces": surfaces}).to_string();
+            for name in ["as-given", "moved", "turned", "scaled"] {
+                let out = run(&source, &Pose::named(name).unwrap());
+                assert_eq!(out["status"], RUNNER_ERROR, "{name}: {out}");
+                assert_eq!(out["status_name"], "runner.input", "{name}: {out}");
+                assert_eq!(
+                    out["detail"],
+                    "the spline patch is not one connected G1 face"
+                );
+                assert!(out["catallax"].get("work").is_none(), "{name}: {out}");
+            }
         }
     }
 

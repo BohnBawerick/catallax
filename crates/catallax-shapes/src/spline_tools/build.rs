@@ -698,12 +698,14 @@ impl RationalSplineSurface {
     // at a time. Check the larger one as a single decision, not row by row.
     fn reserve_bicubic_grid(count: [usize; 2], dec: &mut Decider) -> Result<usize, Refusal> {
         let points = size(&count)?;
-        let n = count[0].max(count[1]);
-        let entries = n
-            .checked_mul(n)
-            .and_then(|square| points.checked_mul(3)?.checked_add(square))
-            .ok_or_else(|| invalid("interpolation matrix dimension product overflows"))?;
-        if entries as u64 > dec.policy().max_work {
+        let matrix_entries = |n: usize| {
+            n.checked_mul(n)
+                .and_then(|square| points.checked_mul(3)?.checked_add(square))
+                .ok_or_else(|| invalid("interpolation matrix dimension product overflows"))
+        };
+        let [u, v] = count.map(matrix_entries);
+        let (u, v) = (u?, v?);
+        if u.max(v) as u64 > dec.policy().max_work {
             return Err(Refusal::new(
                 "numbers.budget-exhausted",
                 "bicubic interpolation matrix exceeds the decision work cap",
@@ -712,7 +714,10 @@ impl RationalSplineSurface {
         // Matrix slots are charged as they are filled. Reserve the control
         // grid now rather than charging it a second time at allocation.
         dec.reserve_exact_steps(points as u64)?;
-        dec.check_remaining_work(entries as u64)?;
+        let work = u
+            .checked_add(v)
+            .ok_or_else(|| invalid("interpolation matrix work overflows"))?;
+        dec.check_remaining_work(work as u64)?;
         Ok(points)
     }
 
@@ -723,33 +728,8 @@ impl RationalSplineSurface {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let count = knots.each_ref().map(|k| k.len().saturating_sub(4));
-        for axis_index in 0..2 {
-            let n = count[axis_index];
-            let k = &knots[axis_index];
-            axis_with(
-                3,
-                k,
-                n,
-                || Ok(()),
-                |a, b| {
-                    dec.reserve_exact_steps(1)?;
-                    dec.exact_cmp(a, b)
-                },
-            )?;
-            dec.reserve_exact_steps(2)?;
-            if !dec.exact_eq(&k[0], &k[3])? || !dec.exact_eq(&k[n], &k[n + 3])? {
-                return Err(invalid(
-                    "prescribed interpolation requires clamped knot ends",
-                ));
-            }
-            dec.reserve_exact_steps(n.saturating_sub(5) as u64)?;
-            for pair in k[4..n].windows(2) {
-                if dec.exact_eq(&pair[0], &pair[1])? {
-                    return Err(invalid(
-                        "prescribed interpolation requires simple interior knots",
-                    ));
-                }
-            }
+        for (k, n) in knots.iter().zip(count) {
+            validate_bicubic_axis(k, n, dec)?;
         }
         let point_count = Self::reserve_bicubic_grid(count, dec)?;
         let mut parameters = [Vec::new(), Vec::new()];

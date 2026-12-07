@@ -207,8 +207,12 @@ fn prescribed_bicubic_obeys_the_decision_cap_before_sampling() {
         );
         assert_eq!(result.unwrap_err().code, "numbers.budget-exhausted");
     }
-    for counts in [[1000, 4], [4, 1000]] {
-        let (result, _) = with_operation_budget(100_000, || {
+    for (counts, allowance) in [
+        ([1000, 4], 100_000),
+        ([4, 1000], 100_000),
+        ([128; 2], 120_000),
+    ] {
+        let (result, _) = with_operation_budget(allowance, || {
             RationalSplineSurface::bicubic_grid_on_knots(
                 counts.map(knots),
                 |_, _, _| panic!("unaffordable fit reached the sampler"),
@@ -272,6 +276,33 @@ fn prescribed_bicubic_rejects_invalid_knots_before_sampling() {
         surface.point_at(&u, &v, &Decider::default()).unwrap(),
         [u, v, Rational::from_ratio(3, 16).unwrap()],
     );
+    surface.to_offset_fit(&mut Decider::default()).unwrap();
+}
+
+#[test]
+fn prepared_offset_fit_requires_the_prescribed_bicubic_basis() {
+    let zero = Rational::zero();
+    let one = Rational::one();
+    let mut dec = Decider::default();
+    for (degree, interior) in [(1, 0), (3, 2), (4, 0)] {
+        let mut knots = vec![zero.clone(); degree + 1];
+        knots.extend(std::iter::repeat_n(
+            Rational::from_ratio(1, 2).unwrap(),
+            interior,
+        ));
+        knots.extend(std::iter::repeat_n(one.clone(), degree + 1));
+        let count = degree + 1 + interior;
+        let spline = RationalSplineSurface::new(
+            [degree; 2],
+            [knots.clone(), knots],
+            [count; 2],
+            vec![[zero.clone(), zero.clone(), zero.clone()]; count * count],
+            vec![one.clone(); count * count],
+            &dec,
+        )
+        .unwrap();
+        assert!(spline.to_offset_fit(&mut dec).is_err());
+    }
 }
 
 #[test]

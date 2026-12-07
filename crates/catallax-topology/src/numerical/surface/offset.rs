@@ -22,15 +22,39 @@ impl CertifiedSplineOffset {
     }
 }
 
-fn reduced_affine_bezier(
+fn affine_parameters(
+    source: &RationalSplineSurface,
+    axis: usize,
+    dec: &mut Decider,
+) -> Result<Vec<Rational>, Refusal> {
+    let degree = source.degrees()[axis];
+    let count = source.control_count()[axis];
+    let knots = source.knots()[axis];
+    let [lo, hi] = source.domain()[axis];
+    let width = dec.exact_sub(hi, lo)?;
+    let degree_value = Rational::from_integer((degree as u64).into());
+    let denominator = dec.exact_mul(&width, &degree_value)?;
+    dec.reserve_exact_steps(count as u64)?;
+    let mut parameters = reserve(count, dec)?;
+    parameters.push(Rational::zero());
+    let mut sum = Rational::zero();
+    for i in 1..count {
+        let delta = dec.exact_sub(&knots[i + degree], &knots[i])?;
+        sum = dec.exact_add(&sum, &delta)?;
+        parameters.push(dec.exact_div(&sum, &denominator)?);
+    }
+    Ok(parameters)
+}
+
+fn affine_directions(
     source: &RationalSplineSurface,
     dec: &mut Decider,
-) -> Result<Option<RationalSplineSurface>, Refusal> {
+) -> Result<Option<[RationalPoint; 2]>, Refusal> {
     let [du, dv] = source.degrees();
-    let [nu, nv] = source.control_count();
-    if du.max(dv) <= 3 || [nu, nv] != [du + 1, dv + 1] {
+    if du.max(dv) <= 3 {
         return Ok(None);
     }
+    let [nu, nv] = source.control_count();
     let controls = source.controls();
     let weights = source.weights();
     let origin = &controls[0];
@@ -43,22 +67,22 @@ fn reduced_affine_bezier(
             *component = dec.exact_sub(&endpoint[i], &origin[i])?;
         }
     }
-    for u in 0..nu {
-        let a = Rational::from_ratio(u as i64, du as i64).unwrap();
+    let u_parameters = affine_parameters(source, 0, dec)?;
+    let v_parameters = affine_parameters(source, 1, dec)?;
+    for (u, a) in u_parameters.iter().enumerate() {
         let mut start = [(); 3].map(|_| Rational::zero());
         for (i, component) in start.iter_mut().enumerate() {
-            let displacement = dec.exact_mul(&directions[0][i], &a)?;
+            let displacement = dec.exact_mul(&directions[0][i], a)?;
             *component = dec.exact_add(&origin[i], &displacement)?;
         }
-        for v in 0..nv {
+        for (v, b) in v_parameters.iter().enumerate() {
             dec.reserve_exact_steps(1)?;
             let index = u * nv + v;
             if !dec.exact_eq(&weights[index], &weights[0])? {
                 return Ok(None);
             }
-            let b = Rational::from_ratio(v as i64, dv as i64).unwrap();
             for (i, coordinate) in controls[index].iter().enumerate() {
-                let displacement = dec.exact_mul(&directions[1][i], &b)?;
+                let displacement = dec.exact_mul(&directions[1][i], b)?;
                 let expected = dec.exact_add(&start[i], &displacement)?;
                 if !dec.exact_eq(coordinate, &expected)? {
                     return Ok(None);
@@ -66,19 +90,7 @@ fn reduced_affine_bezier(
             }
         }
     }
-    let mut knots = [Vec::new(), Vec::new()];
-    for (knots, [lo, hi]) in knots.iter_mut().zip(source.domain()) {
-        for knot in [lo, lo, hi, hi] {
-            knots.push(dec.exact_clone(knot)?);
-        }
-    }
-    let mut corners = Vec::new();
-    for index in [0, nv - 1, (nu - 1) * nv, nu * nv - 1] {
-        let [x, y, z] = &controls[index];
-        corners.push([dec.exact_clone(x)?, dec.exact_clone(y)?, dec.exact_clone(z)?]);
-    }
-    RationalSplineSurface::new([1; 2], knots, [2; 2], corners, vec![Rational::one(); 4], dec)
-        .map(Some)
+    Ok(Some(directions))
 }
 
 fn planar_normal(
@@ -429,7 +441,7 @@ fn certified_span_at(
 }
 
 fn certified_normal(
-    [u, v]: [RationalPoint; 2],
+    [u, v]: [&RationalPoint; 2],
     dec: &mut Decider,
 ) -> Result<RationalPoint, Refusal> {
     let mut normal = [(); 3].map(|_| Rational::zero());
@@ -443,17 +455,22 @@ fn certified_normal(
     Ok(normal)
 }
 
+fn certified_squared_length(point: &RationalPoint, dec: &mut Decider) -> Result<Rational, Refusal> {
+    let mut squared = Rational::zero();
+    for component in point {
+        let square = dec.exact_mul(component, component)?;
+        squared = dec.exact_add(&squared, &square)?;
+    }
+    Ok(squared)
+}
+
 fn certified_displacement(
     mut normal: RationalPoint,
     distance: &Rational,
     tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<(RationalPoint, bool), Refusal> {
-    let mut squared = Rational::zero();
-    for component in &normal {
-        let square = dec.exact_mul(component, component)?;
-        squared = dec.exact_add(&squared, &square)?;
-    }
+    let squared = certified_squared_length(&normal, dec)?;
     if squared.is_zero() {
         return Err(failure("surface normal may vanish"));
     }
@@ -469,6 +486,9 @@ fn certified_displacement(
             .ok_or_else(|| failure("surface normal magnitude is unresolved"))?;
         dec.exact_ball_mid(&length)?
     };
+    if length.sign() != Sign::Positive {
+        return Err(failure("surface normal magnitude is unresolved"));
+    }
     let scale = dec.exact_div(distance, &length)?;
     for component in &mut normal {
         *component = dec.exact_mul(component, &scale)?;
@@ -484,6 +504,73 @@ fn sampling_precision(value: &Rational, tolerance: &Rational, dec: &Decider) -> 
     needed.min(i128::from(dec.policy().max_precision_bits)) as u32
 }
 
+fn affine_offset(
+    source: &RationalSplineSurface,
+    directions: [RationalPoint; 2],
+    distance: &Rational,
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Result<CertifiedSplineOffset, Refusal> {
+    let normal = certified_normal(directions.each_ref(), dec)?;
+    let (step, _) = certified_displacement(normal, distance, tolerance, dec)?;
+    let length_squared = certified_squared_length(&step, dec)?;
+    let distance_squared = dec.exact_mul(distance, distance)?;
+    let residual = dec.exact_sub(&length_squared, &distance_squared)?;
+    let residual = if residual.sign() == Sign::Negative {
+        dec.exact_sub(&Rational::zero(), &residual)?
+    } else {
+        residual
+    };
+    let distance_magnitude = if distance.sign() == Sign::Negative {
+        dec.exact_sub(&Rational::zero(), distance)?
+    } else {
+        dec.exact_clone(distance)?
+    };
+    let error_upper_mm = dec.exact_div(&residual, &distance_magnitude)?;
+    if dec.exact_cmp(&error_upper_mm, tolerance)?.is_gt() {
+        return Err(Refusal::new(
+            "surface-body.offset-not-certified",
+            "could not prove the affine offset within tolerance",
+        ));
+    }
+
+    let domain = source.domain();
+    let mut knots = [Vec::new(), Vec::new()];
+    let mut widths = [Rational::zero(), Rational::zero()];
+    for (axis, [lo, hi]) in domain.into_iter().enumerate() {
+        widths[axis] = dec.exact_sub(hi, lo)?;
+        for knot in [lo, lo, lo, lo, hi, hi, hi, hi] {
+            knots[axis].push(dec.exact_clone(knot)?);
+        }
+    }
+    let mut origin = step;
+    for (coordinate, original) in origin.iter_mut().zip(&source.controls()[0]) {
+        *coordinate = dec.exact_add(coordinate, original)?;
+    }
+    let net = RationalSplineSurface::bicubic_grid_on_knots(
+        knots,
+        |u, v, dec| {
+            let u = dec.exact_sub(u, domain[0][0])?;
+            let v = dec.exact_sub(v, domain[1][0])?;
+            let u = dec.exact_div(&u, &widths[0])?;
+            let v = dec.exact_div(&v, &widths[1])?;
+            let mut point = [(); 3].map(|_| Rational::zero());
+            for (i, coordinate) in point.iter_mut().enumerate() {
+                let along_u = dec.exact_mul(&directions[0][i], &u)?;
+                let along_v = dec.exact_mul(&directions[1][i], &v)?;
+                let position = dec.exact_add(&origin[i], &along_u)?;
+                *coordinate = dec.exact_add(&position, &along_v)?;
+            }
+            Ok(point)
+        },
+        dec,
+    )?;
+    Ok(CertifiedSplineOffset {
+        net,
+        error_upper_mm,
+    })
+}
+
 impl SplineSurfaceBody {
     /// Fits a signed offset to the sheet's stated tolerance. Every closed knot
     /// rectangle, including its one-sided boundary values, must certify. Only
@@ -497,21 +584,17 @@ impl SplineSurfaceBody {
             if distance_mm.is_zero() {
                 return Err(failure("offset distance must be nonzero"));
             }
-            let reduced = reduced_affine_bezier(&self.source, dec)?;
-            let source = reduced.as_ref().unwrap_or(&self.source);
+            let source = &self.source;
             let tolerance = &self.body.options.tolerance_mm;
-            let reduced_carrier;
-            let carrier = if let Some(reduced) = &reduced {
-                reduced_carrier = reduced.to_surface(dec)?;
-                &reduced_carrier
-            } else {
-                let Surface::BSpline(SplineSupport::RationalPatch(patch)) =
-                    &self.body.definition().faces[0].surface
-                else {
-                    return Err(failure("sheet has no rational spline carrier"));
-                };
-                patch.carrier()
+            if let Some(directions) = affine_directions(source, dec)? {
+                return affine_offset(source, directions, &distance_mm, tolerance, dec);
+            }
+            let Surface::BSpline(SplineSupport::RationalPatch(patch)) =
+                &self.body.definition().faces[0].surface
+            else {
+                return Err(failure("sheet has no rational spline carrier"));
             };
+            let carrier = patch.carrier();
             let divisions = source.degrees().map(|d| d.div_ceil(3).max(1));
             let mut intervals = [
                 offset_intervals_with(
@@ -554,7 +637,7 @@ impl SplineSurfaceBody {
                 let corner = carrier.domain().map(|axis| axis[0]);
                 let span = certified_span_at(carrier, corner, dec)?;
                 let (_, first) = carrier.rational_first_on_span(span, corner, dec)?;
-                let corner_normal = certified_normal(first, dec)?;
+                let corner_normal = certified_normal(first.each_ref(), dec)?;
                 if normal.iter().filter(|x| !x.is_zero()).count() == 1 {
                     let axis = normal.iter().position(|x| !x.is_zero()).unwrap();
                     let mut step = [(); 3].map(|_| Rational::zero());
@@ -595,7 +678,7 @@ impl SplineSurfaceBody {
                         } else {
                             let (mut point, first) =
                                 carrier.rational_first_on_span(span, uv, dec)?;
-                            let normal = certified_normal(first, dec)?;
+                            let normal = certified_normal(first.each_ref(), dec)?;
                             let (step, approximate) =
                                 certified_displacement(normal, &distance_mm, tolerance, dec)?;
                             for (coordinate, displacement) in point.iter_mut().zip(&step) {

@@ -313,19 +313,39 @@ impl Dense {
                 }
             };
             dec.reserve_exact_steps(values.len() as u64)?;
-            let last = (1..degree)
-                .rev()
-                .find(|&k| (0..lines).any(|line| !values[index(k, line)].is_zero()))
-                .unwrap_or(0);
-            let denominator = admission::binomials_through(degree, last, dec)?;
-            for i in (1..=degree).rev() {
-                let mut factors = if i == degree || last == 0 {
-                    Vec::new()
+            let support: Vec<_> = (1..degree)
+                .filter(|&k| (0..lines).any(|line| !values[index(k, line)].is_zero()))
+                .collect();
+            dec.reserve_exact_steps(support.len() as u64)?;
+            let (denominator, mut ratios) =
+                if let Some(last) = support.iter().map(|&k| k.min(degree - k)).max() {
+                    dec.reserve_exact_steps(degree as u64)?;
+                    (
+                        admission::binomials_through(degree, last, dec)?,
+                        vec![Rational::one(); degree],
+                    )
                 } else {
-                    admission::binomials_through(i, i.min(last), dec)?
+                    (Vec::new(), Vec::new())
                 };
-                for (numerator, denominator) in factors.iter_mut().zip(&denominator).skip(1) {
-                    *numerator = dec.exact_div(numerator, denominator)?;
+            let mut active = support.as_slice();
+            for i in (1..=degree).rev() {
+                if i != degree {
+                    while let Some((&k, rest)) = active.split_last() {
+                        if k <= i {
+                            break;
+                        }
+                        active = rest;
+                    }
+                    dec.reserve_exact_steps((active.len() as u64).saturating_mul(2))?;
+                    if let Some(last) = active.iter().map(|&k| k.min(i - k)).max() {
+                        let numerator = admission::binomials_through(i, last, dec)?;
+                        for &k in active {
+                            ratios[k] = dec.exact_div(
+                                &numerator[k.min(i - k)],
+                                &denominator[k.min(degree - k)],
+                            )?;
+                        }
+                    }
                 }
                 for line in 0..lines {
                     dec.reserve_exact_steps(i as u64 + 1)?;
@@ -335,7 +355,8 @@ impl Dense {
                         if coefficient.is_zero() {
                             continue;
                         }
-                        total = if let Some(factor) = factors.get(k) {
+                        total = if i != degree && k != 0 {
+                            let factor = &ratios[k];
                             let term = dec.exact_mul(coefficient, factor)?;
                             if total.is_zero() {
                                 term

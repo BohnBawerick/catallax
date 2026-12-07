@@ -188,23 +188,31 @@ fn certified_offset_reduces_a_degree_elevated_affine_plane() {
             &dec,
         )
         .unwrap();
-        let sheet = SplineSurfaceBody::new(
-            "elevated affine plane",
-            source,
-            NumericalOptions {
-                tolerance_mm: q("1/1000"),
-                vertex_tolerance_mm: None,
-            },
-            &mut dec,
-        )
-        .unwrap();
-        for distance in [q("-1"), q("1")] {
-            let fit = sheet.certified_offset(distance.clone(), &mut dec).unwrap();
-            assert!(fit.error_upper_mm().is_zero());
-            assert_eq!(
-                fit.net().point_at(&q("0"), &q("1"), &dec).unwrap(),
-                [q("1/3"), q("2/3"), distance],
-            );
+        let elevated = usize::from(degrees[0] < degrees[1]);
+        let inserted = source.insert_knot(elevated, &q("1/2"), 1, &dec).unwrap();
+        for source in [source, inserted] {
+            let sheet = SplineSurfaceBody::new(
+                "elevated affine plane",
+                source,
+                NumericalOptions {
+                    tolerance_mm: q("1/1000"),
+                    vertex_tolerance_mm: None,
+                },
+                &mut dec,
+            )
+            .unwrap();
+            for distance in [q("-1"), q("1")] {
+                let fit = sheet.certified_offset(distance.clone(), &mut dec).unwrap();
+                assert!(fit.error_upper_mm().is_zero());
+                assert_eq!(
+                    fit.net().point_at(&q("0"), &q("1"), &dec).unwrap(),
+                    [q("1/3"), q("2/3"), distance.clone()],
+                );
+                assert_eq!(
+                    fit.net().point_at(&q("1"), &q("0"), &dec).unwrap(),
+                    [q("2/3"), q("1/3"), distance],
+                );
+            }
         }
     }
 }

@@ -66,6 +66,38 @@ fn axis_with(
     Ok(())
 }
 
+pub(crate) fn validate_bicubic_axis(
+    knots: &[Rational],
+    count: usize,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    axis_with(
+        3,
+        knots,
+        count,
+        || Ok(()),
+        |a, b| {
+            dec.reserve_exact_steps(1)?;
+            dec.exact_cmp(a, b)
+        },
+    )?;
+    dec.reserve_exact_steps(2)?;
+    if !dec.exact_eq(&knots[0], &knots[3])? || !dec.exact_eq(&knots[count], &knots[count + 3])? {
+        return Err(invalid(
+            "prescribed interpolation requires clamped knot ends",
+        ));
+    }
+    dec.reserve_exact_steps(count.saturating_sub(5) as u64)?;
+    for pair in knots[4..count].windows(2) {
+        if dec.exact_eq(&pair[0], &pair[1])? {
+            return Err(invalid(
+                "prescribed interpolation requires simple interior knots",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn weights(weights: &[Rational], count: usize, dec: &Decider) -> Result<(), Refusal> {
     if weights.len() != count {
         return Err(invalid("control and weight counts differ"));
@@ -397,7 +429,7 @@ impl RationalSplineSurface {
             self.extracted(self.domain(), dec)
         }
     }
-    /// Prepares the value net of a clamped unit-weight fit for position proofs.
+    /// Prepares a clamped, simple-knot, unit-weight bicubic value net for position proofs.
     pub fn to_offset_fit(&self, dec: &mut Decider) -> Result<OffsetFit, Refusal> {
         OffsetFit::from_unit_rational_spline(self, dec)
     }

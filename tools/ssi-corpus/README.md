@@ -55,13 +55,15 @@ contract. The supported invocation is `ssi_case <case.json> gsi 1e-6 <out.json>`
    from the chord midpoint by more than 1e-6 of the smaller patch's bounding
    radius or the chord exceeds 1e-2 of that radius. It subdivides at most 18
    levels beyond its initial samples.
-4. It clips straight lines and straight coincidence edges against plane
-   bounds and cylinder or cone heights using the exact case geometry. A clip
-   can be empty, a point, or a segment. It trims the sampled geometry in
-   doubles using the corpus's patch conventions and bisects intervals that
-   straddle a patch boundary. For coincident planes, cylinders and spheres, it
-   draws the overlap boundary. Other coincidence forms yield a runner error.
-   Spline control nets supply bounds for sampling.
+4. It clips straight lines and straight coincidence edges against exact plane
+   bounds and cylinder or cone heights before sampling. A clip can be empty,
+   a point, or a segment. The runner applies the exact inverse pose to clipped
+   points and segment endpoints before narrowing the coordinates to doubles.
+   Coordinates proven to be zero stay zero. For the remaining trim checks,
+   it uses doubles and the corpus's patch conventions. It bisects sampled
+   intervals that straddle a patch boundary. For coincident planes, cylinders
+   and spheres, it draws the overlap boundary. Other coincidence forms yield a
+   runner error. Spline control nets supply bounds for sampling.
 
 Catallax answers for the whole surfaces. The runner draws and trims the
 answer, so a "wrong" pair can also be a runner fault. Read the flag before

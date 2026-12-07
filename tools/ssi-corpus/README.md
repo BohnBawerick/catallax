@@ -43,7 +43,10 @@ contract. The supported invocation is `ssi_case <case.json> gsi 1e-6 <out.json>`
    checks declared seams and interior knots whose multiplicity reaches the
    degree. This check uses the original spline for both mixed and spline-only
    pairs. If it finds a break in tangent-plane continuity (G1), the runner
-   reports `runner.input`.
+   reports `runner.input`. Because the interior join check starts at knot
+   multiplicity equal to the degree, a spline with a vanishing derivative at a
+   simple knot may receive a chart-regularity refusal. No pinned operand has
+   such a knot.
 2. It intersects the two whole surfaces the way the Boolean does: the plain
    pair first, then the traced proof for pairs that need one. The work
    allowance is fixed at 100,000,000 units and recorded in both summaries.

@@ -9,6 +9,12 @@ pub struct Segment<'a> {
     pub range: [f64; 2],
 }
 
+pub enum LineClip {
+    Empty,
+    Point([f64; 3]),
+    Segment,
+}
+
 pub fn finite_point(p: [f64; 3]) -> Result<[f64; 3], Refusal> {
     if p.iter().all(|x| x.is_finite()) {
         Ok(p)
@@ -28,19 +34,22 @@ impl Segment<'_> {
     pub fn clip_line<'p>(
         &mut self,
         patches: impl IntoIterator<Item = &'p AnalyticPatch>,
-    ) -> Result<bool, Refusal> {
+    ) -> Result<LineClip, Refusal> {
         let [lo, hi] = self.range;
         let origin = self.evaluate(lo)?;
         let direction = sub(self.evaluate(hi)?, origin);
         let mut range = [0.0, 1.0];
         for patch in patches {
             let Some(clipped) = patch.clip_line(origin, direction, range) else {
-                return Ok(false);
+                return Ok(LineClip::Empty);
             };
             range = clipped;
         }
         self.range = range.map(|t| (1.0 - t) * lo + t * hi);
-        Ok(true)
+        if self.range[0] == self.range[1] || direction == [0.0; 3] {
+            return self.evaluate(self.range[0]).map(LineClip::Point);
+        }
+        Ok(LineClip::Segment)
     }
 }
 

@@ -228,14 +228,22 @@ impl AnalyticPatch {
             _ => return Some(range),
         };
         let offset = sub(origin, frame.o);
+        let roundoff = 16.0
+            * f64::EPSILON
+            * origin
+                .into_iter()
+                .chain(frame.o)
+                .chain(direction)
+                .map(f64::abs)
+                .fold(0.0, f64::max);
         for (axis, [lo, hi]) in std::iter::once(first).chain(second) {
             if lo > hi {
                 return None;
             }
             let start = dot(offset, axis);
             let slope = dot(direction, axis);
-            if slope == 0.0 {
-                if start < lo || start > hi {
+            if slope.abs() <= roundoff {
+                if lo - start > roundoff || start - hi > roundoff {
                     return None;
                 }
                 continue;

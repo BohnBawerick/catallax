@@ -13,7 +13,7 @@ use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, StrictSign, with_
 use catallax_shapes::{CurveId, GeomStore, PointDef, PointId};
 use patch::{Patch, cross, unit};
 use pose::Pose;
-use sample::{Density, Path, Segment};
+use sample::{Density, LineClip, Path, Segment};
 use serde_json::{Value, json, value::RawValue};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -361,6 +361,8 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
             };
             // The overlap's boundary: each patch's edges inside the other.
             let mut drawn: Vec<Vec<[f64; 3]>> = Vec::new();
+            let mut touches = Vec::new();
+            let duplicate_tol = 1e-9 * size;
             for (own, other) in [(first, second), (second, first)] {
                 let edges = own.boundary().ok_or_else(boundary_error)?;
                 for edge in edges {
@@ -369,8 +371,21 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
                         at,
                         range: [0.0, 1.0],
                     };
-                    if own.edge_is_linear(&edge) && !segment.clip_line([other])? {
-                        continue;
+                    if own.edge_is_linear(&edge) {
+                        match segment.clip_line([other])? {
+                            LineClip::Empty => continue,
+                            LineClip::Point(p) => {
+                                if both(p)
+                                    && !touches
+                                        .iter()
+                                        .any(|&q| patch::norm(patch::sub(p, q)) <= duplicate_tol)
+                                {
+                                    touches.push(p);
+                                }
+                                continue;
+                            }
+                            LineClip::Segment => {}
+                        }
                     }
                     let edge_path = Path {
                         segments: vec![segment],
@@ -378,13 +393,23 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
                     };
                     for line in sample::trimmed(&edge_path, &|p| other.inside(p), density)? {
                         let line = line.points;
-                        let repeated = line
-                            .iter()
-                            .all(|p| drawn.iter().any(|d| sample::distance(*p, d) <= 1e-9 * size));
+                        let repeated = line.iter().all(|p| {
+                            drawn
+                                .iter()
+                                .any(|d| sample::distance(*p, d) <= duplicate_tol)
+                        });
                         if !repeated {
                             drawn.push(line);
                         }
                     }
+                }
+            }
+            for p in touches {
+                if !drawn
+                    .iter()
+                    .any(|d| sample::distance(p, d) <= duplicate_tol)
+                {
+                    points.push(json!(p));
                 }
             }
             for line in &drawn {
@@ -406,15 +431,21 @@ fn sample(answer: &Answer, patches: &[Patch; 2], pose: &Pose) -> Result<Drawing,
                         singular,
                     } => {
                         let mut path = path(shape, pose, scene, &dec);
-                        if matches!(shape, Shape::Line { .. })
-                            && !path.segments[0].clip_line(patches.iter().filter_map(|patch| {
-                                match patch {
-                                    Patch::Analytic(patch) => Some(patch),
-                                    Patch::Nurbs(_) => None,
+                        if matches!(shape, Shape::Line { .. }) {
+                            let patches = patches.iter().filter_map(|patch| match patch {
+                                Patch::Analytic(patch) => Some(patch),
+                                Patch::Nurbs(_) => None,
+                            });
+                            match path.segments[0].clip_line(patches)? {
+                                LineClip::Empty => continue,
+                                LineClip::Point(p) => {
+                                    if both(p) {
+                                        points.push(json!(p));
+                                    }
+                                    continue;
                                 }
-                            }))?
-                        {
-                            continue;
+                                LineClip::Segment => {}
+                            }
                         }
                         let mut lines = sample::trimmed(&path, &both, density)?;
                         for s in singular {
@@ -782,6 +813,56 @@ mod tests {
                 assert_eq!(out["status"], ANSWERED, "{name}: {out}");
                 assert_eq!(out["catallax"]["answer"], answer, "{name}: {out}");
                 assert_eq!(out["curves"], json!([]), "{name}: {out}");
+                assert_eq!(out["points"], json!([]), "{name}: {out}");
+            }
+        }
+    }
+
+    #[test]
+    fn straight_clipping_keeps_boundary_lines_and_point_contacts() {
+        let first = json!({
+            "type": "plane", "origin": [0, 0, 0],
+            "xaxis": [1, 0, 0], "yaxis": [0, 1, 0],
+            "u": [0, 2], "v": [0, 2],
+        });
+        let cross = |u| {
+            json!({
+                "type": "plane", "origin": [0, 0, 0],
+                "xaxis": [0, 1, 0], "yaxis": [0, 0, 1], "u": u, "v": [-1, 1],
+            })
+        };
+        let mut corner = first.clone();
+        corner["u"] = json!([2, 3]);
+        corner["v"] = json!([2, 3]);
+        for (second, contact) in [
+            (cross([0, 2]), None),
+            (cross([2, 3]), Some([0.0, 2.0, 0.0])),
+            (corner, Some([2.0, 2.0, 0.0])),
+        ] {
+            let input = json!({"id": "boundary-contact", "surfaces": [first, second]}).to_string();
+            for name in ["as-given", "moved", "turned", "scaled"] {
+                let out = run(&input, &Pose::named(name).unwrap());
+                let at = |p: &Value, target: [f64; 3]| {
+                    target
+                        .iter()
+                        .enumerate()
+                        .all(|(i, x)| (p[i].as_f64().unwrap() - x).abs() < 1e-10)
+                };
+                assert_eq!(out["status"], ANSWERED, "{name}: {out}");
+                if let Some(expected) = contact {
+                    let points = out["points"].as_array().unwrap();
+                    assert_eq!(points.len(), 1, "{name}: {out}");
+                    assert!(at(&points[0], expected), "{name}: {out}");
+                    assert_eq!(out["curves"], json!([]), "{name}: {out}");
+                } else {
+                    let curves = out["curves"].as_array().unwrap();
+                    assert_eq!(curves.len(), 1, "{name}: {out}");
+                    let line = curves[0]["xyz"].as_array().unwrap();
+                    for end in [[0.0, 0.0, 0.0], [0.0, 2.0, 0.0]] {
+                        assert!(line.iter().any(|p| at(p, end)), "{name}: {out}");
+                    }
+                    assert_eq!(out["points"], json!([]), "{name}: {out}");
+                }
             }
         }
     }

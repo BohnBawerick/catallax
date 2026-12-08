@@ -639,19 +639,25 @@ impl Crossing {
 }
 
 pub(super) struct Track {
-    pub(super) start: Real,
-    pub(super) from: Point3,
-    pub(super) to: Point3,
+    start: Real,
+    before: Point3,
+    from: Point3,
+    to: Point3,
 }
 
 impl Track {
-    fn at(&self, scale: &Real) -> Point3 {
-        self.from.plus(
+    fn at(&self, scale: &Real, dec: &mut Decider) -> Result<Point3, Refusal> {
+        if sign(&(scale - &self.start), dec)? == Sign::Negative {
+            return Ok(self
+                .before
+                .plus(&self.from.minus(&self.before).scaled(&(scale / &self.start))));
+        }
+        Ok(self.from.plus(
             &self
                 .to
                 .minus(&self.from)
                 .scaled(&((scale - &self.start) / (&Real::one() - &self.start))),
-        )
+        ))
     }
 }
 
@@ -662,15 +668,17 @@ pub(super) fn foot_track(
     v: VertexId,
     crossings: &[Crossing],
 ) -> Track {
+    let before = position(model, old);
     let (start, from) = crossings
         .iter()
         .find(|crossing| crossing.foot(run, old, v, model))
         .map_or_else(
-            || (Real::zero(), position(model, old)),
+            || (Real::zero(), before.clone()),
             |crossing| crossing.onset(model),
         );
     Track {
         start,
+        before,
         from,
         to: position(model, v),
     }
@@ -697,15 +705,32 @@ pub(super) fn cross(
         shared,
         end,
     } = crossing;
-    let x = line_line(rail(&runs[i], shared)?, rail(&runs[j], shared)?, dec)?;
+    let singular = |mut refusal: Refusal, dec: &mut Decider| {
+        if refusal.code == "chamfer.unsupported-topology" {
+            refusal.code = "chamfer.unsupported-overflow";
+            name_size(
+                &mut refusal,
+                distances,
+                &crossing.onset(model).0,
+                "this corner span stays open",
+                dec,
+            );
+        }
+        refusal
+    };
+    let x = line_line(rail(&runs[i], shared)?, rail(&runs[j], shared)?, dec)
+        .map_err(|refusal| singular(refusal, dec))?;
     let [ci, cj] = [strip_plane(&runs[i])?, strip_plane(&runs[j])?];
     let face = plane(model, end)?.clone();
     let rhs = [&ci, &cj, &face].map(|p| p.origin.minus(&Point3::origin()).dot(&p.normal));
-    let y = Point3::origin().plus(&solve3(
-        [&ci.normal, &cj.normal, &face.normal],
-        [&rhs[0], &rhs[1], &rhs[2]],
-        dec,
-    )?);
+    let y = Point3::origin().plus(
+        &solve3(
+            [&ci.normal, &cj.normal, &face.normal],
+            [&rhs[0], &rhs[1], &rhs[2]],
+            dec,
+        )
+        .map_err(|refusal| singular(refusal, dec))?,
+    );
     if !catallax_boolean::face_contains(model, end, &y, dec)? {
         let (start, from) = crossing.onset(model);
         return Err(name_foot_limit(
@@ -715,7 +740,12 @@ pub(super) fn cross(
                 "crossing chamfer ends meet outside the face between them",
             ),
             end,
-            &Track { start, from, to: y },
+            &Track {
+                start,
+                before: from.clone(),
+                from,
+                to: y,
+            },
             distances,
             dec,
         )?);
@@ -726,9 +756,44 @@ pub(super) fn cross(
     let [vx, vy] = [x, y].map(|p| vertex(model, p));
     let [si, sj] = [i, j].map(|k| runs[k].definition.surface.clone());
     let end_surface = Surface::Plane(face);
-    let crease = connector(model, &si, &sj, vx, vy, dec)?;
-    let ya = connector(model, &si, &end_surface, vy, za, dec)?;
-    let yb = connector(model, &sj, &end_surface, vy, zb, dec)?;
+    let connect = |model: &mut Model,
+                   a: &Surface,
+                   b: &Surface,
+                   from: VertexId,
+                   to: VertexId,
+                   old: Option<VertexId>,
+                   dec: &mut Decider| {
+        connector(model, a, b, from, to, dec).or_else(|mut refusal| {
+            if refusal.code == "chamfer.unsupported-topology"
+                && same(&position(model, from), &position(model, to), dec)?
+            {
+                let (onset, point) = crossing.onset(model);
+                let limit = if let Some(old) = old {
+                    let origin = position(model, old);
+                    let at_onset = origin.plus(&position(model, to).minus(&origin).scaled(&onset));
+                    if same(&point, &at_onset, dec)? {
+                        onset
+                    } else {
+                        Real::one()
+                    }
+                } else {
+                    onset
+                };
+                refusal.code = "chamfer.unsupported-overflow";
+                name_size(
+                    &mut refusal,
+                    distances,
+                    &limit,
+                    "this crossing connector stays open",
+                    dec,
+                );
+            }
+            Err(refusal)
+        })
+    };
+    let crease = connect(model, &si, &sj, vx, vy, None, dec)?;
+    let ya = connect(model, &si, &end_surface, vy, za, Some(va), dec)?;
+    let yb = connect(model, &sj, &end_surface, vy, zb, Some(vb), dec)?;
     runs[i].ends.insert((va, shared), vx);
     runs[j].ends.insert((vb, shared), vx);
     runs[i].caps.insert(va, vec![crease, ya]);
@@ -808,7 +873,7 @@ pub(super) fn name_foot_limit(
         name_size(
             &mut refusal,
             distances,
-            &scale_between(&track.start, &factor),
+            &scale_between(&track.start, &Real::one(), &factor),
             "this corner point stays on its face",
             dec,
         );
@@ -844,38 +909,37 @@ pub(super) fn name_support_limit(
         return Ok(unknown(refusal));
     };
     let value = |point: &Point3| point.minus(&plane.origin).dot(&plane.normal);
-    let start = track_start(tracks.iter(), dec)?;
-    let Some(first_track) = tracks.first() else {
+    let breaks = track_breaks(tracks.iter(), dec)?;
+    let Some(first) = tracks.first() else {
         return Ok(unknown(refusal));
     };
-    let side = sign(&value(&first_track.at(&start)), dec)?;
-    let mut first: Option<Real> = None;
-    for track in tracks {
-        let a = value(&track.at(&start));
-        let b = value(&track.to);
-        let before = sign(&a, dec)?;
-        let after = sign(&b, dec)?;
-        if before == Sign::Zero || before != side {
-            return Ok(unknown(refusal));
-        }
-        if before == after {
-            continue;
-        }
-        let scale = scale_between(&start, &(&a / &(&a - &b)));
-        if first.as_ref().map_or(Ok(true), |f| {
-            sign(&(&scale - f), dec).map(|s| s == Sign::Negative)
-        })? {
-            first = Some(scale);
-        }
+    let side = sign(&value(&first.before), dec)?;
+    if side == Sign::Zero {
+        return Ok(unknown(refusal));
     }
-    if let Some(scale) = first {
-        name_size(
-            &mut refusal,
-            distances,
-            &scale,
-            "this corner stays clear of the support",
-            dec,
-        );
+    for interval in breaks.windows(2) {
+        let [lo, hi] = [&interval[0], &interval[1]];
+        let mut first = None;
+        for track in tracks {
+            let a = value(&track.at(lo, dec)?);
+            let b = value(&track.at(hi, dec)?);
+            if sign(&a, dec)? != side {
+                return Ok(unknown(refusal));
+            }
+            if sign(&b, dec)? != side {
+                keep_first(&mut first, &a / &(&a - &b), dec)?;
+            }
+        }
+        if let Some(fraction) = first {
+            name_size(
+                &mut refusal,
+                distances,
+                &scale_between(lo, hi, &fraction),
+                "this corner stays clear of the support",
+                dec,
+            );
+            break;
+        }
     }
     Ok(unknown(refusal))
 }
@@ -887,74 +951,108 @@ pub(super) fn name_overlap_limit(
     distances: &[Real; 2],
     dec: &mut Decider,
 ) -> Result<Refusal, Refusal> {
-    let start = track_start(a.iter().chain(b), dec)?;
-    let coordinates = |p: &Point3| [p.x.clone(), p.y.clone(), p.z.clone()];
-    let samples = |tracks: &[Track]| {
-        tracks
-            .iter()
-            .map(|t| (coordinates(&t.at(&start)), coordinates(&t.to)))
-            .collect::<Vec<_>>()
-    };
-    let [a, b] = [samples(a), samples(b)];
-    let mut limit: Option<Real> = None;
-    for (low, high) in [(&a, &b), (&b, &a)] {
-        for axis in 0..3 {
-            let mut separated = true;
-            let mut first = None;
-            for (p, q) in low.iter().flat_map(|p| high.iter().map(move |q| (p, q))) {
-                let from = &q.0[axis] - &p.0[axis];
-                if sign(&from, dec)? != Sign::Positive {
-                    separated = false;
-                    break;
+    let breaks = track_breaks(a.iter().chain(b), dec)?;
+    let coordinates = |p: Point3| [p.x, p.y, p.z];
+    for interval in breaks.windows(2) {
+        let [lo, hi] = [&interval[0], &interval[1]];
+        let mut samples = |tracks: &[Track]| {
+            tracks
+                .iter()
+                .map(|t| Ok((coordinates(t.at(lo, dec)?), coordinates(t.at(hi, dec)?))))
+                .collect::<Result<Vec<_>, Refusal>>()
+        };
+        let [a, b] = [samples(a)?, samples(b)?];
+        let mut candidates = vec![Real::zero()];
+        for (low, high) in [(&a, &b), (&b, &a)] {
+            for axis in 0..3 {
+                let mut first = None;
+                for (p, q) in low.iter().flat_map(|p| high.iter().map(move |q| (p, q))) {
+                    let from = &q.0[axis] - &p.0[axis];
+                    let to = &q.1[axis] - &p.1[axis];
+                    if sign(&to, dec)? == Sign::Positive {
+                        continue;
+                    }
+                    if sign(&from, dec)? != Sign::Positive {
+                        first = None;
+                        break;
+                    }
+                    keep_first(&mut first, &from / &(&from - &to), dec)?;
                 }
-                let to = &q.1[axis] - &p.1[axis];
-                if sign(&to, dec)? != Sign::Positive {
-                    let factor = &from / &(&from - &to);
-                    if first.as_ref().map_or(Ok(true), |f| {
-                        sign(&(&factor - f), dec).map(|s| s == Sign::Negative)
-                    })? {
-                        first = Some(factor);
+                candidates.extend(first);
+            }
+        }
+        let mut first = None;
+        for fraction in candidates {
+            let mut separated = false;
+            'axes: for (low, high) in [(&a, &b), (&b, &a)] {
+                for axis in 0..3 {
+                    let mut clear = true;
+                    for (p, q) in low.iter().flat_map(|p| high.iter().map(move |q| (p, q))) {
+                        let from = &q.0[axis] - &p.0[axis];
+                        let to = &q.1[axis] - &p.1[axis];
+                        if sign(&scale_between(&from, &to, &fraction), dec)? != Sign::Positive {
+                            clear = false;
+                            break;
+                        }
+                    }
+                    if clear {
+                        separated = true;
+                        break 'axes;
                     }
                 }
             }
-            if let Some(first) = first
-                && separated
-                && limit.as_ref().map_or(Ok(true), |f| {
-                    sign(&(&first - f), dec).map(|s| s == Sign::Positive)
-                })?
-            {
-                limit = Some(first);
+            if !separated {
+                keep_first(&mut first, fraction, dec)?;
             }
         }
-    }
-    if let Some(limit) = limit {
-        let scale = scale_between(&start, &limit);
-        name_size(
-            &mut refusal,
-            distances,
-            &scale,
-            "these corner bounds remain separate",
-            dec,
-        );
+        if let Some(fraction) = first {
+            let scale = scale_between(lo, hi, &fraction);
+            if sign(&scale, dec)? == Sign::Positive {
+                name_size(
+                    &mut refusal,
+                    distances,
+                    &scale,
+                    "these corner bounds remain separate",
+                    dec,
+                );
+            }
+            break;
+        }
     }
     Ok(unknown(refusal))
 }
 
-fn scale_between(start: &Real, fraction: &Real) -> Real {
-    start + &((&Real::one() - start) * fraction)
+fn keep_first(first: &mut Option<Real>, candidate: Real, dec: &mut Decider) -> Result<(), Refusal> {
+    if first.as_ref().map_or(Ok(true), |f| {
+        sign(&(&candidate - f), dec).map(|s| s == Sign::Negative)
+    })? {
+        *first = Some(candidate);
+    }
+    Ok(())
 }
 
-fn track_start<'a>(
+fn scale_between(lo: &Real, hi: &Real, fraction: &Real) -> Real {
+    lo + &(&(hi - lo) * fraction)
+}
+
+fn track_breaks<'a>(
     tracks: impl Iterator<Item = &'a Track>,
     dec: &mut Decider,
-) -> Result<Real, Refusal> {
-    let mut start = Real::zero();
+) -> Result<Vec<Real>, Refusal> {
+    let mut breaks = vec![Real::zero(), Real::one()];
     for track in tracks {
-        if sign(&(&track.start - &start), dec)? == Sign::Positive {
-            start = track.start.clone();
+        for i in 0..breaks.len() {
+            match sign(&(&track.start - &breaks[i]), dec)? {
+                Sign::Negative => {
+                    breaks.insert(i, track.start.clone());
+                    break;
+                }
+                Sign::Zero => break,
+                Sign::Positive => {}
+            }
         }
     }
-    Ok(start)
+    Ok(breaks)
 }
 
 pub(super) fn name_rail_limit(
@@ -962,20 +1060,30 @@ pub(super) fn name_rail_limit(
     distances: &[Real; 2],
     direction: &Vector3,
     [a, b]: &[Track; 2],
-    trimmed: &Real,
     dec: &mut Decider,
 ) -> Result<Refusal, Refusal> {
-    let start = track_start([a, b].into_iter(), dec)?;
-    let original = b.at(&start).minus(&a.at(&start)).dot(direction);
-    if sign(&original, dec)? == Sign::Positive {
-        let scale = scale_between(&start, &(&original / &(&original - trimmed)));
-        name_size(
-            &mut refusal,
-            distances,
-            &scale,
-            "this corner span stays open",
-            dec,
-        );
+    let span = |at: &Real, dec: &mut Decider| -> Result<Real, Refusal> {
+        Ok(b.at(at, dec)?.minus(&a.at(at, dec)?).dot(direction))
+    };
+    let breaks = track_breaks([a, b].into_iter(), dec)?;
+    for interval in breaks.windows(2) {
+        let [lo, hi] = [&interval[0], &interval[1]];
+        let original = span(lo, dec)?;
+        let trimmed = span(hi, dec)?;
+        if sign(&original, dec)? != Sign::Positive {
+            break;
+        }
+        if sign(&trimmed, dec)? != Sign::Positive {
+            let scale = scale_between(lo, hi, &(&original / &(&original - &trimmed)));
+            name_size(
+                &mut refusal,
+                distances,
+                &scale,
+                "this corner span stays open",
+                dec,
+            );
+            break;
+        }
     }
     Ok(unknown(refusal))
 }

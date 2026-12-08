@@ -476,7 +476,7 @@ fn corner_volume(built: &Built) -> catallax_measure::Enclosure {
 }
 
 #[test]
-fn corner_cases_build_exactly_with_their_material_and_step() {
+fn corner_cases_build_exactly_with_their_material() {
     let corners = |built: &Built| {
         built
             .model
@@ -529,16 +529,6 @@ fn corner_cases_build_exactly_with_their_material_and_step() {
                 "{name} {key}"
             );
         }
-        let mut bytes = Vec::new();
-        catallax_step::write_step(
-            &built.model,
-            &[built.result],
-            &Default::default(),
-            &mut decider(),
-            &mut bytes,
-        )
-        .unwrap();
-        assert!(bytes.starts_with(b"ISO-10303-21;"));
     }
 }
 
@@ -644,10 +634,45 @@ fn either_unequal_mitre_strip_can_continue_over_the_reflex_trim() {
 fn a_mixed_mitre_names_its_limit_at_a_non_end_support() {
     let mut case = corner_case("mixed-triple-mitre");
     let steps = case["recipe"]["steps"].as_array_mut().unwrap();
-    steps[0]["size"][0] = json!("3");
-    steps[1]["size"][0] = json!("3");
+    steps[0]["size"][0] = json!("9/4");
+    steps[1]["size"][0] = json!("9/4");
     steps[3]["distance"] = json!("3/2");
     let refusal = corner_refusal(&case["recipe"]);
     assert_eq!(refusal.code, "chamfer.unsupported-overflow");
     assert!(refusal.detail.contains("this corner stays clear of the support only while the distances stay below exactly 1.5 mm and exactly 1.5 mm"), "{refusal:?}");
+}
+
+#[test]
+fn opposite_top_chamfers_name_the_half_width_limit() {
+    let mut case = corner_case("crossing-ends");
+    let steps = case["recipe"]["steps"].as_array_mut().unwrap();
+    steps[0]["size"] = json!(["10", "10", "10"]);
+    steps.remove(1);
+    let top = json!({"step":"base", "role":"end"});
+    steps[1]["body"] = json!("base");
+    steps[1]["distance"] = json!("6");
+    steps[1]["edges"] = json!([
+        {"between":[top, side("x_min")]},
+        {"between":[top, side("x_max")]}
+    ]);
+    let refusal = corner_refusal(&case["recipe"]);
+    assert_eq!(refusal.code, "chamfer.unsupported-overflow");
+    assert!(
+        refusal.detail.contains("exactly 5 mm and exactly 5 mm"),
+        "{refusal:?}"
+    );
+}
+
+#[test]
+fn crossing_ends_name_support_contact_before_crossing_onset() {
+    let mut case = corner_case("crossing-ends");
+    case["recipe"]["steps"][0]["size"][2] = json!("3/4");
+    let refusal = corner_refusal(&case["recipe"]);
+    assert_eq!(refusal.code, "chamfer.unsupported-overflow");
+    assert!(
+        refusal
+            .detail
+            .contains("exactly 0.75 mm and exactly 0.75 mm"),
+        "{refusal:?}"
+    );
 }

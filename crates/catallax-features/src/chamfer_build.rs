@@ -676,56 +676,58 @@ pub(crate) fn build(
     for i in 0..runs.len() {
         guard(model, body, (i, &runs), &uses, &crossings, distances, dec)?;
     }
-    for (i, a) in runs.iter().enumerate() {
-        for (j, b) in runs.iter().enumerate().skip(i + 1) {
-            if crossings.iter().any(|crossing| crossing.runs == [i, j]) {
+    let resolved: BTreeSet<_> = crossings.iter().map(|c| (c.runs[0], c.runs[1])).collect();
+    let changed: BTreeSet<_> = crossings.iter().flat_map(|c| c.runs).collect();
+    unresolved.retain(|(i, j)| !changed.contains(i) && !changed.contains(j));
+    for &i in &changed {
+        for j in 0..runs.len() {
+            if i == j || (j < i && changed.contains(&j)) {
                 continue;
             }
-            let updated = crossings
-                .iter()
-                .any(|crossing| crossing.runs.contains(&i) || crossing.runs.contains(&j));
-            let overlaps = if updated {
-                nonincident(model, a, b)
-                    && !a.definition.avoids_region(
-                        &b.definition,
-                        &region_points(model, a),
-                        &region_points(model, b),
-                        dec,
-                    )?
-            } else {
-                unresolved.contains(&(i, j))
-            };
-            if !overlaps {
-                continue;
+            let pair = (i.min(j), i.max(j));
+            let (a, b) = (&runs[pair.0], &runs[pair.1]);
+            if !resolved.contains(&pair)
+                && nonincident(model, a, b)
+                && !a.definition.avoids_region(
+                    &b.definition,
+                    &region_points(model, a),
+                    &region_points(model, b),
+                    dec,
+                )?
+            {
+                unresolved.insert(pair);
             }
-            let refusal = Refusal::new(
-                "chamfer.unsupported-overflow",
-                "nonincident affected regions need a simultaneous overlap proof",
-            );
-            let corner =
-                corner_run(model, &runs, i, &crossings) || corner_run(model, &runs, j, &crossings);
-            return Err(
-                if corner
-                    && matches!(
-                        (&a.definition.edge, &b.definition.edge),
-                        (Curve::Line(_), Curve::Line(_))
-                    )
-                {
-                    corner::name_overlap_limit(
-                        refusal,
-                        &region_tracks(model, a, &crossings),
-                        &region_tracks(model, b, &crossings),
-                        distances,
-                        dec,
-                    )
-                    .map_err(unknown)?
-                } else if corner {
-                    unknown(refusal)
-                } else {
-                    refusal
-                },
-            );
         }
+    }
+    if let Some((i, j)) = unresolved.first().copied() {
+        let (a, b) = (&runs[i], &runs[j]);
+        let refusal = Refusal::new(
+            "chamfer.unsupported-overflow",
+            "nonincident affected regions need a simultaneous overlap proof",
+        );
+        let corner =
+            corner_run(model, &runs, i, &crossings) || corner_run(model, &runs, j, &crossings);
+        return Err(
+            if corner
+                && matches!(
+                    (&a.definition.edge, &b.definition.edge),
+                    (Curve::Line(_), Curve::Line(_))
+                )
+            {
+                corner::name_overlap_limit(
+                    refusal,
+                    &region_tracks(model, a, &crossings),
+                    &region_tracks(model, b, &crossings),
+                    distances,
+                    dec,
+                )
+                .map_err(unknown)?
+            } else if corner {
+                unknown(refusal)
+            } else {
+                refusal
+            },
+        );
     }
     for (old, incident) in &uses {
         let e = model.edge(*old).clone();
@@ -806,7 +808,6 @@ pub(crate) fn build(
                         &direction,
                         &[(start, a), (end, b)]
                             .map(|(old, v)| corner::foot_track(model, run, old, v, &crossings)),
-                        &trimmed,
                         dec,
                     )
                     .map_err(unknown)?);

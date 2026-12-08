@@ -404,31 +404,58 @@ fn non_end_faces(
         .filter(move |face| !supports.contains(face) && !neighbours.contains(face))
 }
 
-fn describe_crossing_failure(
+fn describe_support_failure(
     model: &Model,
     body: BodyId,
-    crossing: corner::Crossing,
-    (runs, uses, applied): (&[Run], &Uses, &[corner::Crossing]),
+    (runs, uses, applied, pending): (&[Run], &Uses, &[corner::Crossing], &[corner::Crossing]),
     mut failure: corner::CrossingFailure,
     distances: &[Real; 2],
     dec: &mut Decider,
 ) -> Refusal {
     if failure.refusal.code.starts_with("chamfer.") {
-        let (onset, _) = crossing.onset(model);
-        for i in crossing.runs {
-            let tracks = region_tracks(model, &runs[i], applied);
-            for face in non_end_faces(model, body, &runs[i], uses) {
-                let support = model.geom().surface(model.face(face).surface);
-                if let Ok(Some(scale)) = corner::support_limit(support, &tracks, dec)
-                    && matches!(
-                        sign(&(&scale - &onset), dec),
-                        Ok(Sign::Negative | Sign::Zero)
-                    )
-                    && failure.limit.as_ref().is_none_or(|(limit, _)| {
-                        matches!(sign(&(&scale - limit), dec), Ok(Sign::Negative))
+        for (i, run) in runs.iter().enumerate() {
+            let vertices = region_vertices(model, run);
+            let provisional: Vec<_> = pending
+                .iter()
+                .filter_map(|c| c.provisional_foot(i).map(|v| (v, c.onset(model).0)))
+                .collect();
+            let supports: Vec<_> = non_end_faces(model, body, run, uses)
+                .map(|face| model.geom().surface(model.face(face).surface))
+                .filter(|surface| matches!(surface, Surface::Plane(_)))
+                .collect();
+            for until in provisional
+                .iter()
+                .map(|(_, scale)| Some(scale))
+                .chain([None])
+            {
+                let tracks: Vec<_> = vertices
+                    .iter()
+                    .filter(|&&(_, v)| {
+                        provisional
+                            .iter()
+                            .filter(|(foot, _)| *foot == v)
+                            .all(|(_, onset)| {
+                                until.is_some_and(|end| {
+                                    matches!(
+                                        sign(&(onset - end), dec),
+                                        Ok(Sign::Positive | Sign::Zero)
+                                    )
+                                })
+                            })
                     })
-                {
-                    failure.limit = Some((scale, "this corner stays clear of the support"));
+                    .map(|&(old, v)| corner::foot_track(model, run, old, v, applied))
+                    .collect();
+                for support in &supports {
+                    if let Ok(Some(scale)) = corner::support_limit(support, &tracks, dec)
+                        && until.is_none_or(|end| {
+                            matches!(sign(&(&scale - end), dec), Ok(Sign::Negative | Sign::Zero))
+                        })
+                        && failure.limit.as_ref().is_none_or(|(limit, _)| {
+                            matches!(sign(&(&scale - limit), dec), Ok(Sign::Negative))
+                        })
+                    {
+                        failure.limit = Some((scale, "this corner stays clear of the support"));
+                    }
                 }
             }
         }
@@ -437,40 +464,22 @@ fn describe_crossing_failure(
 }
 
 fn guard(
-    model: &mut Model,
+    model: &Model,
     body: BodyId,
-    (i, runs): (usize, &[Run]),
+    run: &Run,
     uses: &Uses,
-    crossings: &[corner::Crossing],
-    distances: &[Real; 2],
     dec: &mut Decider,
-) -> Result<(), Refusal> {
-    let run = &runs[i];
+) -> Result<Option<FaceId>, Refusal> {
     for face in non_end_faces(model, body, run, uses) {
-        let other = model.geom().surface(model.face(face).surface);
+        let support = model.geom().surface(model.face(face).surface);
         if !run
             .definition
-            .avoids_support(other, &region_points(model, run), dec)?
+            .avoids_support(support, &region_points(model, run), dec)?
         {
-            let refusal = Refusal::new(
-                "chamfer.unsupported-overflow",
-                "the affected region may reach a non-end support; neighbour continuation needs proof",
-            );
-            return Err(if corner_run(model, runs, i, crossings) {
-                corner::name_support_limit(
-                    refusal,
-                    other,
-                    &region_tracks(model, run, crossings),
-                    distances,
-                    dec,
-                )
-                .map_err(unknown)?
-            } else {
-                refusal
-            });
+            return Ok(Some(face));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 pub(crate) fn build(
@@ -694,20 +703,7 @@ pub(crate) fn build(
                 dec,
             )? {
                 match corner::crossing(model, &uses, &runs, [i, j], dec).map_err(unknown)? {
-                    Some(crossing) => {
-                        if let Some(failure) = crossing.blocked(model) {
-                            return Err(describe_crossing_failure(
-                                model,
-                                body,
-                                crossing,
-                                (&runs, &uses, &[]),
-                                failure,
-                                distances,
-                                dec,
-                            ));
-                        }
-                        crossings.push(crossing);
-                    }
+                    Some(crossing) => crossings.push(crossing),
                     None => {
                         unresolved.insert((i, j));
                     }
@@ -715,23 +711,86 @@ pub(crate) fn build(
             }
         }
     }
+    if let Some(failure) = crossings.iter().find_map(|c| c.blocked(model)) {
+        return Err(describe_support_failure(
+            model,
+            body,
+            (&runs, &uses, &[], &crossings),
+            failure,
+            distances,
+            dec,
+        ));
+    }
+    let mut ends = BTreeMap::new();
+    for &crossing in &crossings {
+        for end in crossing.runs.into_iter().zip(crossing.at) {
+            if let Some(previous) = ends.insert(end, crossing) {
+                let first = previous.onset(model).0;
+                let second = crossing.onset(model).0;
+                let limit = match sign(&(&first - &second), dec) {
+                    Ok(Sign::Positive) => Some(first),
+                    Ok(_) => Some(second),
+                    Err(_) => None,
+                };
+                return Err(describe_support_failure(
+                    model,
+                    body,
+                    (&runs, &uses, &[], &crossings),
+                    corner::CrossingFailure {
+                        refusal: Refusal::new(
+                            "chamfer.unsupported-overflow",
+                            "multiple crossings at one chamfer end need a joint trim",
+                        ),
+                        limit: limit
+                            .map(|scale| (scale, "these crossings do not share a chamfer end")),
+                    },
+                    distances,
+                    dec,
+                ));
+            }
+        }
+    }
     for (index, &crossing) in crossings.iter().enumerate() {
         if let Err(failure) =
             corner::cross(model, crossing, &mut runs, &mut edit, &mut end_changes, dec)
         {
-            return Err(describe_crossing_failure(
+            return Err(describe_support_failure(
                 model,
                 body,
-                crossing,
-                (&runs, &uses, &crossings[..index]),
+                (&runs, &uses, &crossings[..index], &crossings[index..]),
                 failure,
                 distances,
                 dec,
             ));
         }
     }
-    for i in 0..runs.len() {
-        guard(model, body, (i, &runs), &uses, &crossings, distances, dec)?;
+    for run in &runs {
+        if let Some(face) = guard(model, body, run, &uses, dec)? {
+            let mut refusal = Refusal::new(
+                "chamfer.unsupported-overflow",
+                "the affected region may reach a non-end support; neighbour continuation needs proof",
+            );
+            if !matches!(
+                model.geom().surface(model.face(face).surface),
+                Surface::Plane(_)
+            ) {
+                refusal.detail.push_str("; a smaller setback may build, but this version computes support limits only against planar supports");
+            }
+            return Err(
+                if (0..runs.len()).any(|i| corner_run(model, &runs, i, &crossings)) {
+                    describe_support_failure(
+                        model,
+                        body,
+                        (&runs, &uses, &crossings, &[]),
+                        refusal.into(),
+                        distances,
+                        dec,
+                    )
+                } else {
+                    refusal
+                },
+            );
+        }
     }
     let resolved: BTreeSet<_> = crossings.iter().map(|c| (c.runs[0], c.runs[1])).collect();
     let changed: BTreeSet<_> = crossings.iter().flat_map(|c| c.runs).collect();

@@ -665,13 +665,29 @@ fn opposite_top_chamfers_name_the_half_width_limit() {
             "{refusal:?}"
         );
     }
+    case["recipe"]["steps"][0]["size"] = json!(["10", "2", "10"]);
+    case["recipe"]["steps"][1]["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"between":[top, side("y_min")]}));
+    let refusal = corner_refusal(&case["recipe"]);
+    assert_eq!(refusal.code, "chamfer.unsupported-overflow");
+    assert!(
+        refusal.detail.contains("exactly 2 mm and exactly 2 mm"),
+        "{refusal:?}"
+    );
 }
 
 #[test]
-fn crossing_ends_name_support_contact_before_crossing_onset() {
+fn crossing_ends_name_the_first_support_contact() {
     let mut case = corner_case("crossing-ends");
-    for (height, limit) in [("3/4", "0.75"), ("1/4", "0.25")] {
+    for (height, setback, limit) in [
+        ("3/4", "3/2", "0.75"),
+        ("1/4", "3/2", "0.25"),
+        ("5/4", "5/2", "1.25"),
+    ] {
         case["recipe"]["steps"][0]["size"][2] = json!(height);
+        case["recipe"]["steps"][2]["distance"] = json!(setback);
         let refusal = corner_refusal(&case["recipe"]);
         assert_eq!(refusal.code, "chamfer.unsupported-overflow");
         assert!(

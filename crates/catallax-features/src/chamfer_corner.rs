@@ -306,9 +306,9 @@ fn mixed(
             .iter()
             .copied()
             .find(|f| runs[y].faces.contains(f))
-            .ok_or_else(|| {
-                CornerRefusal::Coverage("three strips must meet pairwise on three input planes")
-            })
+            .ok_or(CornerRefusal::Coverage(
+                "three strips must meet pairwise on three input planes",
+            ))
     };
     let faces = [shared(p, q)?, shared(p, o)?, shared(q, o)?];
     if faces[0] == faces[1] || faces[0] == faces[2] || faces[1] == faces[2] {
@@ -355,8 +355,8 @@ fn mixed(
         &side * &m.dot(&normals[2]),
         -(&side * &m.dot(&normals[0])),
     ];
-    for (x, k) in crossings {
-        forms.push(-(&h[k] * &(&x.dot(n[k]) - &h[k])));
+    for (x, k) in &crossings {
+        forms.push(-(&h[*k] * &(&x.dot(n[*k]) - &h[*k])));
     }
     for form in &forms {
         if sign(form, dec)? != Sign::Positive {
@@ -365,9 +365,7 @@ fn mixed(
             )));
         }
     }
-    let x_pq = line_line(rail(&runs[p], faces[0])?, rail(&runs[q], faces[0])?, dec)?;
-    let x_po = line_line(rail(&runs[p], faces[1])?, rail(&runs[o], faces[1])?, dec)?;
-    let x_qo = line_line(rail(&runs[q], faces[2])?, rail(&runs[o], faces[2])?, dec)?;
+    let [x_pq, x_po, x_qo] = crossings.map(|(point, _)| origin.plus(&point));
     let apex = origin.plus(&m);
     let [v_pq, v_po, v_qo, v_m] = [x_pq, x_po, x_qo, apex].map(|point| vertex(model, point));
     runs[p].ends.insert((old, faces[0]), v_pq);
@@ -689,6 +687,13 @@ impl Crossing {
         (scale, point)
     }
 
+    pub(super) fn provisional_foot(self, run: usize) -> Option<VertexId> {
+        self.runs
+            .into_iter()
+            .zip(self.feet)
+            .find_map(|(i, v)| (i == run).then_some(v))
+    }
+
     fn foot(self, run: &Run, old: VertexId, v: VertexId, model: &Model) -> bool {
         self.at.contains(&old)
             && run.caps.get(&old).is_some_and(|caps| {
@@ -984,25 +989,6 @@ pub(super) fn name_span_limit(
         dec,
     );
     unknown(refusal)
-}
-
-pub(super) fn name_support_limit(
-    mut refusal: Refusal,
-    surface: &Surface,
-    tracks: &[Track],
-    distances: &[Real; 2],
-    dec: &mut Decider,
-) -> Result<Refusal, Refusal> {
-    if let Some(scale) = support_limit(surface, tracks, dec)? {
-        name_size(
-            &mut refusal,
-            distances,
-            &scale,
-            "this corner stays clear of the support",
-            dec,
-        );
-    }
-    Ok(unknown(refusal))
 }
 
 pub(super) fn support_limit(

@@ -6,23 +6,24 @@ use super::*;
 pub(super) fn lift(
     model: &Model,
     body: BodyId,
-    carriers: &[Carrier<'_>],
+    carriers: &[Option<Carrier<'_>>],
     edge_ends: &BTreeMap<EdgeId, [usize; 2]>,
     known: &BTreeMap<EdgeId, [Rational; 2]>,
     corners: &CornerUvs,
-    whole: &BTreeSet<FaceId>,
-    points: &[[f64; 3]],
+    vertices: &[NumericalVertex],
     uvs: &mut BTreeMap<(usize, usize), Uv>,
     endpoints: &mut BTreeMap<(usize, EdgeId, usize), Uv>,
     tolerances: &Tolerances,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
+    let point = |vertex: usize| {
+        vertices[vertex]
+            .position
+            .each_ref()
+            .map(Rational::to_f64_nearest)
+    };
     for (index, id) in model.faces_of_body(body).iter().enumerate() {
-        // A face copied whole keeps the turns its copies are in.
-        if whole.contains(id) {
-            continue;
-        }
-        let Carrier::Native(surface) = &carriers[index] else {
+        let Some(Carrier::Native(surface)) = &carriers[index] else {
             continue;
         };
         let periodic = surface
@@ -61,7 +62,7 @@ pub(super) fn lift(
             let start_uv = match (start, anchor) {
                 (Some((_, uv)), _) => uv.clone(),
                 (None, Some(seed)) => {
-                    let approx = face.invert(points[first_vertex], Some(seed), tolerances, dec)?;
+                    let approx = face.invert(point(first_vertex), Some(seed), tolerances, dec)?;
                     Uv {
                         exact: [exact(approx[0])?, exact(approx[1])?],
                         approx,
@@ -159,7 +160,7 @@ pub(super) fn lift(
                 }
                 let ends = edge_ends[&coedge.edge];
                 let end = ends[usize::from(coedge.sense == Sense::Same)];
-                let at = face.invert(points[end], Some(previous), tolerances, dec)?;
+                let at = face.invert(point(end), Some(previous), tolerances, dec)?;
                 let mut exact_at = [exact(at[0])?, exact(at[1])?];
                 for axis in 0..2 {
                     bounds[axis][0] = bounds[axis][0].min(at[axis]);

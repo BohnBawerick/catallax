@@ -250,50 +250,6 @@ fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEval
     edited
 }
 
-/// One use of an edge on a face: the edge's key, the sense, the u/v ends and
-/// the retained u/v curve as text.
-type FaceCopy = (
-    String,
-    catallax_topology::Sense,
-    [[Rational; 2]; 2],
-    Option<String>,
-);
-
-/// Every face of a body by its key, with the copies of its edge uses in
-/// boundary order.
-fn face_copies(body: &NumericalBody) -> BTreeMap<String, Vec<Vec<FaceCopy>>> {
-    let definition = body.definition();
-    definition
-        .faces
-        .iter()
-        .map(|face| {
-            let mut loops = Vec::new();
-            for (boundary, row) in face.loops.iter().enumerate() {
-                let mut uses = Vec::new();
-                for (slot, trim) in row.iter().enumerate() {
-                    let curve = body
-                        .native_trims()
-                        .iter()
-                        .find(|native| {
-                            native.face == face.key
-                                && native.boundary == boundary
-                                && native.use_index == slot
-                        })
-                        .map(|native| format!("{:?}", native.curve));
-                    uses.push((
-                        definition.edges[trim.edge].key.clone(),
-                        trim.sense,
-                        trim.uv.clone(),
-                        curve,
-                    ));
-                }
-                loops.push(uses);
-            }
-            (face.key.clone(), loops)
-        })
-        .collect()
-}
-
 #[derive(PartialEq)]
 enum EditSite {
     Floor,
@@ -302,8 +258,8 @@ enum EditSite {
 
 fn assert_untouched_faces(edited: &NumericalFilletEvaluation, sites: &[EditSite]) {
     let source = &rounded().0;
-    let before = face_copies(source.body());
-    let after = face_copies(edited.body());
+    let before = source.body().definition();
+    let after = edited.body().definition();
     let mut checked = 0;
     for (key, origins) in source.face_origins() {
         let changed = origins
@@ -321,14 +277,56 @@ fn assert_untouched_faces(edited: &NumericalFilletEvaluation, sites: &[EditSite]
                 }
                 _ => false,
             });
-        if !changed {
-            assert_eq!(
-                after.get(key),
-                Some(&before[key]),
-                "{key} was not copied whole"
-            );
-            checked += 1;
+        if changed {
+            continue;
         }
+        let original = before.faces.iter().find(|face| &face.key == key).unwrap();
+        let kept = after.faces.iter().find(|face| &face.key == key).unwrap();
+        assert!(
+            original.surface.same_definition(&kept.surface),
+            "{key}: carrier"
+        );
+        assert_eq!(original.sense, kept.sense, "{key}: face sense");
+        assert_eq!(original.loops.len(), kept.loops.len(), "{key}: loop count");
+        for (boundary, (old, new)) in original.loops.iter().zip(&kept.loops).enumerate() {
+            assert_eq!(old.len(), new.len(), "{key}: uses in loop {boundary}");
+            for (slot, (old, new)) in old.iter().zip(new).enumerate() {
+                let location = format!("{key}, loop {boundary}, use {slot}");
+                assert_eq!(old.sense, new.sense, "{location}: coedge sense");
+                assert_eq!(old.uv, new.uv, "{location}: UV endpoints");
+                let old = &before.edges[old.edge];
+                let new = &after.edges[new.edge];
+                assert_eq!(old.key, new.key, "{location}: edge key");
+                assert!(
+                    old.curve.same_definition(&new.curve),
+                    "{location}: edge curve"
+                );
+                assert_eq!(
+                    old.parameters, new.parameters,
+                    "{location}: edge parameters"
+                );
+                for (a, b) in old.vertices.into_iter().zip(new.vertices) {
+                    let a = &before.vertices[a];
+                    let b = &after.vertices[b];
+                    assert_eq!(a.key, b.key, "{location}: vertex key");
+                    assert_eq!(a.position, b.position, "{location}: vertex position");
+                }
+                let native_at = |trim: &&catallax_topology::numerical::NumericalNativeTrim| {
+                    &trim.face == key && trim.boundary == boundary && trim.use_index == slot
+                };
+                let a = source.body().native_trims().iter().find(native_at);
+                let b = edited.body().native_trims().iter().find(native_at);
+                assert!(
+                    match (a, b) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => a.edge == b.edge && a.curve.same_definition(&b.curve),
+                        _ => false,
+                    },
+                    "{location}: native trim"
+                );
+            }
+        }
+        checked += 1;
     }
     assert!(checked > 0);
 }

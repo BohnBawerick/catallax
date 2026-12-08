@@ -100,7 +100,6 @@ pub(super) fn vertices(
     model: &Model,
     body: BodyId,
     vertices: &mut Vec<NumericalVertex>,
-    approx: &mut Vec<[f64; 3]>,
     dec: &mut Decider,
 ) -> Result<BTreeMap<EdgeId, usize>, Refusal> {
     let mut rings = BTreeMap::new();
@@ -142,7 +141,6 @@ pub(super) fn vertices(
             key: format!("{id:?}:ring-vertex"),
             position,
         });
-        approx.push(point);
     }
     Ok(rings)
 }

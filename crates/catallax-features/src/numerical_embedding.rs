@@ -192,7 +192,7 @@ impl SplineFace {
 }
 
 enum Carrier<'a> {
-    Plane { origin: [f64; 3], normal: [f64; 3] },
+    Plane(&'a Plane),
     Spline(Box<SplineFace>),
     Native(&'a Surface),
 }
@@ -200,7 +200,7 @@ enum Carrier<'a> {
 impl Carrier<'_> {
     fn parametric(&self) -> Option<ParametricFace<'_>> {
         match self {
-            Self::Plane { .. } => None,
+            Self::Plane(_) => None,
             Self::Spline(face) => Some(ParametricFace::Spline(face)),
             Self::Native(surface) => Some(ParametricFace::Native(surface)),
         }
@@ -225,18 +225,7 @@ fn carrier<'a>(surface: &'a Surface, dec: &mut Decider) -> Result<Carrier<'a>, R
         bounds.expect("a face has at least one chart")
     };
     Ok(match surface {
-        Surface::Plane(Plane { origin, normal, .. }) => {
-            let n = [
-                scalar(&normal.x, dec)?.to_f64_nearest(),
-                scalar(&normal.y, dec)?.to_f64_nearest(),
-                scalar(&normal.z, dec)?.to_f64_nearest(),
-            ];
-            let length = dot(n, n).sqrt();
-            Carrier::Plane {
-                origin: f64_point(origin, dec)?,
-                normal: n.map(|c| c / length),
-            }
-        }
+        Surface::Plane(plane) => Carrier::Plane(plane),
         Surface::BSpline(SplineSupport::RationalPatch(patch)) => {
             Carrier::Spline(Box::new(SplineFace::new(
                 Surface64::new(patch.carrier(), dec)?,
@@ -437,6 +426,22 @@ enum Native {
 }
 
 impl Native {
+    fn new(curve: &Curve, dec: &mut Decider) -> Result<Self, Refusal> {
+        Ok(match curve {
+            Curve::Line(line) => Self::Line {
+                origin: f64_point(&line.origin, dec)?,
+                dir: [
+                    scalar(&line.dir.x, dec)?.to_f64_nearest(),
+                    scalar(&line.dir.y, dec)?.to_f64_nearest(),
+                    scalar(&line.dir.z, dec)?.to_f64_nearest(),
+                ],
+            },
+            Curve::Circle(circle) => Self::Circle(Circle64::new(circle, dec)?),
+            Curve::BSpline(spline) => Self::Spline(Curve64::new(spline, dec)?),
+            _ => unreachable!("retained primitive curve"),
+        })
+    }
+
     fn point(&self, t: f64) -> [f64; 3] {
         match self {
             Self::Line { origin, dir } => std::array::from_fn(|c| origin[c] + t * dir[c]),
@@ -1107,18 +1112,16 @@ fn embed(
         .map(|(i, id)| (*id, i))
         .collect();
     let mut vertices = Vec::with_capacity(vertex_ids.len());
-    let mut approx = Vec::with_capacity(vertex_ids.len());
     for id in &vertex_ids {
         dec.charge_work(1)?;
         let p = model.geom().position(model.vertex(*id).point);
         let position = [scalar(&p.x, dec)?, scalar(&p.y, dec)?, scalar(&p.z, dec)?];
-        approx.push(position.each_ref().map(Rational::to_f64_nearest));
         vertices.push(NumericalVertex {
             key: format!("{id:?}"),
             position,
         });
     }
-    let ring_vertices = rings::vertices(model, body, &mut vertices, &mut approx, dec)?;
+    let ring_vertices = rings::vertices(model, body, &mut vertices, dec)?;
     let edge_ends: BTreeMap<EdgeId, [usize; 2]> = model
         .edges_of_body(body)
         .into_iter()
@@ -1140,8 +1143,8 @@ fn embed(
         dec.charge_work(1)?;
         let face = model.face(*id);
         let surface = model.geom().surface(face.surface);
-        carriers.push(carrier(surface, dec)?);
         if whole.contains(id) {
+            carriers.push(None);
             // Copied whole: its uses are registered and nothing is inverted.
             for lp in &face.loops {
                 let Loop::Coedges(uses) = model.loop_(*lp) else {
@@ -1157,6 +1160,7 @@ fn embed(
             }
             continue;
         }
+        let carrier = carrier(surface, dec)?;
         if let Some(retained) = retained {
             for lp in &face.loops {
                 let Loop::Coedges(uses) = model.loop_(*lp) else {
@@ -1211,8 +1215,8 @@ fn embed(
                         }
                         continue;
                     }
-                    let uv = match &carriers[index] {
-                        Carrier::Plane { .. } => {
+                    let uv = match &carrier {
+                        Carrier::Plane(_) => {
                             let p = vertices[vertex]
                                 .position
                                 .each_ref()
@@ -1230,7 +1234,10 @@ fn embed(
                             }
                         }
                         Carrier::Spline(spline) => {
-                            let target = approx[vertex];
+                            let target = vertices[vertex]
+                                .position
+                                .each_ref()
+                                .map(Rational::to_f64_nearest);
                             let at = spline.surface.invert(target, spline.region, None, dec)?;
                             if distance(spline.surface.point(at), target) > tolerances.sample {
                                 return Err(fit_failure("a vertex has no spline face parameter"));
@@ -1242,7 +1249,10 @@ fn embed(
                         }
                         Carrier::Native(surface) => {
                             let face = ParametricFace::Native(surface);
-                            let target = approx[vertex];
+                            let target = vertices[vertex]
+                                .position
+                                .each_ref()
+                                .map(Rational::to_f64_nearest);
                             let at = face.invert(target, previous_native_uv, &tolerances, dec)?;
                             let error = distance(face.point(at, dec)?, target);
                             if error > tolerances.sample {
@@ -1262,6 +1272,7 @@ fn embed(
                 }
             }
         }
+        carriers.push(Some(carrier));
     }
     let mut endpoint_uvs = BTreeMap::new();
     charts::lift(
@@ -1271,8 +1282,7 @@ fn embed(
         &edge_ends,
         known,
         &corners,
-        &whole,
-        &approx,
+        &vertices,
         &mut uvs,
         &mut endpoint_uvs,
         &tolerances,
@@ -1294,20 +1304,10 @@ fn embed(
         let curve = model.geom().curve(edge.curve);
         match curve {
             Curve::Line(_) | Curve::Circle(_) | Curve::BSpline(_) => {
-                let native = match curve {
-                    Curve::Line(line) => Native::Line {
-                        origin: f64_point(&line.origin, dec)?,
-                        dir: [
-                            scalar(&line.dir.x, dec)?.to_f64_nearest(),
-                            scalar(&line.dir.y, dec)?.to_f64_nearest(),
-                            scalar(&line.dir.z, dec)?.to_f64_nearest(),
-                        ],
-                    },
-                    Curve::Circle(circle) => Native::Circle(Circle64::new(circle, dec)?),
-                    Curve::BSpline(spline) => Native::Spline(Curve64::new(spline, dec)?),
-                    _ => unreachable!("retained primitive curve"),
-                };
-                let parameter = |vertex: usize, dec: &mut Decider| -> Result<Rational, Refusal> {
+                let mut native = None;
+                let mut parameter = |vertex: usize,
+                                     dec: &mut Decider|
+                 -> Result<Rational, Refusal> {
                     Ok(match curve {
                         Curve::Line(line) => {
                             let p = model
@@ -1319,10 +1319,17 @@ fn embed(
                             )?
                         }
                         Curve::Circle(_) => {
-                            let Native::Circle(circle) = &native else {
+                            if native.is_none() {
+                                native = Some(Native::new(curve, dec)?);
+                            }
+                            let Some(Native::Circle(circle)) = &native else {
                                 unreachable!("retained circle proposal")
                             };
-                            exact(circle.phase(approx[vertex]))?
+                            let point = vertices[vertex]
+                                .position
+                                .each_ref()
+                                .map(Rational::to_f64_nearest);
+                            exact(circle.phase(point))?
                         }
                         Curve::BSpline(spline) => {
                             let p = model
@@ -1381,7 +1388,8 @@ fn embed(
                         }
                         continue;
                     }
-                    let Some(parametric) = carriers[face].parametric() else {
+                    let carrier = carriers[face].as_ref().expect("face of a new trim");
+                    let Some(parametric) = carrier.parametric() else {
                         continue;
                     };
                     if ends[0] == ends[1]
@@ -1462,9 +1470,13 @@ fn embed(
                             continue;
                         }
                     }
+                    if native.is_none() {
+                        native = Some(Native::new(curve, dec)?);
+                    }
+                    let native = native.as_ref().expect("native curve for a new trim");
                     uv_curves.insert(
                         (face, index, sense),
-                        native_uv(parametric, &native, interval, ends, &tolerances, dec).map_err(
+                        native_uv(parametric, native, interval, ends, &tolerances, dec).map_err(
                             |mut refusal| {
                                 refusal.detail = format!(
                                     "native trim of {id:?} on {:?}, parameter range {:?}, UV ends {:?}: {}",
@@ -1500,11 +1512,12 @@ fn embed(
                 let mut parametric_faces = Vec::new();
                 let mut planes = Vec::new();
                 for &(face, sense) in &faces {
-                    match &carriers[face] {
+                    let carrier = carriers[face].as_ref().expect("face of a fitted edge");
+                    match carrier {
                         Carrier::Spline(_) | Carrier::Native(_) => {
                             parametric_faces.push((face, sense));
                             uses.push(FittedUse {
-                                face: carriers[face].parametric().expect("parametric carrier"),
+                                face: carrier.parametric().expect("parametric carrier"),
                                 ends: [0, 1].map(|end| {
                                     let vertex = ends[end];
                                     corners
@@ -1515,7 +1528,15 @@ fn embed(
                                 }),
                             });
                         }
-                        Carrier::Plane { origin, normal } => planes.push((*origin, *normal)),
+                        Carrier::Plane(plane) => {
+                            let n = [
+                                scalar(&plane.normal.x, dec)?.to_f64_nearest(),
+                                scalar(&plane.normal.y, dec)?.to_f64_nearest(),
+                                scalar(&plane.normal.z, dec)?.to_f64_nearest(),
+                            ];
+                            let length = dot(n, n).sqrt();
+                            planes.push((f64_point(&plane.origin, dec)?, n.map(|c| c / length)));
+                        }
                     }
                 }
                 let (fit, fitted_uvs) = fitted_edge(
@@ -1523,7 +1544,10 @@ fn embed(
                     *id,
                     &uses,
                     &planes,
-                    ends.map(|vertex| (&vertices[vertex].position, approx[vertex])),
+                    ends.map(|vertex| {
+                        let p = &vertices[vertex].position;
+                        (p, p.each_ref().map(Rational::to_f64_nearest))
+                    }),
                     &tolerances,
                     dec,
                 )?;

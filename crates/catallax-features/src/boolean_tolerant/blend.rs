@@ -548,9 +548,9 @@ struct Band {
     /// The signed distance of each of those faces, positive where the strip
     /// takes nothing.
     supports: [(Implicit, f64); 2],
-    /// The signed distance of the strip's own surface where it has one,
+    /// The signed distance of the strip's own surface,
     /// negative past the strip from its edge.
-    surface: Option<(Implicit, f64)>,
+    surface: (Implicit, f64),
     /// A box that holds the part.
     bounds: [V; 2],
 }
@@ -573,10 +573,7 @@ impl Band {
                 .supports
                 .iter()
                 .any(|(surface, side)| side * surface.signed(at) - reach > margin)
-            || self
-                .surface
-                .as_ref()
-                .is_some_and(|(surface, side)| side * surface.signed(at) + reach < -margin)
+            || self.surface.1 * self.surface.0.signed(at) + reach < -margin
     }
 }
 
@@ -698,10 +695,16 @@ fn clearance(
         };
         let at_middle = source.path.point(0.5 * (source.range[0] + source.range[1]));
         let own = network.model.face(network.strips[strip]).surface;
-        let surface = Implicit::read(network.model.geom().surface(own), dec)?.map(|surface| {
-            let side = surface.signed(at_middle).signum();
-            (surface, side)
-        });
+        let surface = Implicit::read(network.model.geom().surface(own), dec)?.ok_or_else(|| {
+            refuse(
+                edit.code(Cause::Support),
+                format!(
+                    "strip of edge {} has no signed-distance equation",
+                    source.key
+                ),
+            )
+        })?;
+        let side = surface.signed(at_middle).signum();
         let reach = widths[0].max(widths[1]) + margin;
         const PIECES: usize = 32;
         let bulge = 0.5 * source.path.speed() * (span[1] - span[0]) / PIECES as f64 + reach;
@@ -722,7 +725,7 @@ fn clearance(
             faces,
             widths,
             supports: [first, second],
-            surface,
+            surface: (surface, side),
             bounds,
         });
     }

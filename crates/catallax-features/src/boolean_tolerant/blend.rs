@@ -16,16 +16,16 @@
 //!    face, u/v ends and u/v curve alike. A use of an edge a strip ends on
 //!    is shortened: the same curve and the same copy over the kept range,
 //!    with the new end a point of the old copy in exact rationals. Every
-//!    other use is new. A face whose uses are all carried is copied whole
-//!    ([`Handover`]).
+//!    other use is new. See [`Handover`] for how embedding uses these records.
 //! 2. What is new is solved on the definitions. The path of a strip is
 //!    placed on the surfaces of the edge's two faces, and not at the edge's
 //!    vertices or on its curve, which are only near them. A rail is the
 //!    line or circle a strip meets a face along. A strip's end is the curve
-//!    its surface shares with the surface of the face that cuts it, walked
-//!    on the two surfaces and fitted once. A ball's face between planes and
-//!    cylinders is a cylinder or a torus, and a bevel's along a straight
-//!    edge is a plane, so each new surface is its own definition.
+//!    its surface shares with the face that cuts it. Where a plane cuts a
+//!    bevel, the closure is the line through the two rail-plane intersections.
+//!    Curved closures are walked on the two surfaces and fitted once. A ball's
+//!    face between planes and cylinders is a cylinder or a torus. A bevel
+//!    along a straight edge lies in a plane.
 //! 3. A strip takes a part of the body, which RECIPE.md section 4.5 calls
 //!    the blend region: within the strip's width of its edge, between the
 //!    edge's two faces and on the edge's side of the strip. The construction
@@ -856,7 +856,8 @@ fn clearance(
                             };
                         at_vertex[own.ends[end]].contains(&group)
                             && (past_end
-                                || (band.ends[end][0] - pad..=band.ends[end][1] + pad).contains(&at))
+                                || (band.ends[end][0] - pad..=band.ends[end][1] + pad)
+                                    .contains(&at))
                     })
                 });
                 if !cuts {

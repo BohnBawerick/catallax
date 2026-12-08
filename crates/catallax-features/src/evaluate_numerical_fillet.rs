@@ -715,13 +715,14 @@ fn both_refusals(mut exact: Refusal, mut numerical: Refusal) -> Refusal {
     exact
 }
 
-/// Evaluates the matching exact prefix, then each fillet.
+/// Resumes from a matching exact prefix and evaluates the remaining recipe.
 ///
 /// A fillet the exact builders finish stays exact and keeps its continuation
 /// checkpoint. Any refusal of theirs, a spent allowance included, returns what
 /// it charged and hands the fillet to the rolling-ball construction, which
-/// keeps the request allowance it found. A numerical result never enters an
-/// exact checkpoint.
+/// keeps the request allowance it found. Supported edits on a numerical
+/// result use the numerical construction for that operation. A numerical
+/// result never enters an exact checkpoint.
 pub fn evaluate_incremental_outcome(
     recipe: &Recipe,
     prefix: Option<EvaluationCheckpoint>,

@@ -43,7 +43,9 @@ After the change
 
 OpenCASCADE 8.0.1 (cadquery-ocp 8.0.1.1.0), raw read with no healing
   tools/step-regressions/test_tolerant_edge_edits.py, check_solids on the files above.
-  Every body is one valid solid. Residuals below are measured volume minus predicted volume.
+  Each measured body was one valid solid. The current test also opens oblique-bevel-end.step
+  and rounded-bevel-end.step. Those cases are outside this recorded run.
+  Residuals below are measured volume minus predicted volume.
   The prediction starts with the source's 318,189.5719547681 mm3 and applies the expected edit.
 
   second-fillet        -1.4e-8 mm3
@@ -63,4 +65,4 @@ Untouched cases
   features.tolerant-input on a fillet and now shows it on a pattern, and one test added:
   a fillet of one rim of a drilled bore, named by a near point, rounds that whole rim in its
   four charts and leaves the copies of the other rim as they were.
-  cargo clippy --workspace --all-targets -- -D warnings is clean.
+  cargo clippy --workspace --all-targets -- -D warnings passed on the recorded revision.

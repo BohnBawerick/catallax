@@ -516,7 +516,7 @@ fn edits_follow_one_another_and_run_round_a_circle() {
     let mut foot = between(side("blank", "top"), side("boss-tool", "wall"));
     foot["near"] = json!(["-9", "-62", "60"]);
     steps.push(fillet("foot", "boss", "1", vec![foot]));
-    let foot = edited("boss-foot-fillet", steps, 2);
+    let foot = edited("boss-foot-fillet", steps.clone(), 2);
     for (key, role) in made(&foot, "foot") {
         assert!(matches!(role, Role::Blend { .. }), "{key}: {role:?}");
         let face = foot
@@ -528,6 +528,43 @@ fn edits_follow_one_another_and_run_round_a_circle() {
             .unwrap();
         assert!(matches!(face.surface, catallax_shapes::Surface::Torus(_)));
     }
+
+    steps.extend([
+        json!({"id": "seam-tool", "op": "block", "size": ["2", "0.5", "1.2"],
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-6.5", "-65.25", "60.9"]}}),
+        json!({"id": "seam-cut", "op": "boolean", "kind": "subtract", "target": "foot",
+            "tool": "seam-tool"}),
+    ]);
+    let (cut, work) = build(&rounded_pocket(steps));
+    let EvaluationOutcome::Numerical(cut) =
+        cut.unwrap_or_else(|error| panic!("{error:?}, {work:?}"))
+    else {
+        panic!("the cut across the torus join should build a numerical body");
+    };
+    assert!(cut.body().topology_faults().is_empty());
+    let definition = cut.body().definition();
+    let tool_edges: std::collections::BTreeSet<_> = definition
+        .faces
+        .iter()
+        .filter(|face| {
+            cut.face_origins()[&face.key]
+                .iter()
+                .any(|origin| origin.step.as_str() == "seam-tool")
+        })
+        .flat_map(|face| face.loops.iter().flatten().map(|trim| trim.edge))
+        .collect();
+    let torus_charts_cut = definition
+        .faces
+        .iter()
+        .filter(|face| matches!(face.surface, catallax_shapes::Surface::Torus(_)))
+        .filter(|face| {
+            face.loops
+                .iter()
+                .flatten()
+                .any(|trim| tool_edges.contains(&trim.edge))
+        })
+        .count();
+    assert_eq!(torus_charts_cut, 2);
 }
 
 #[test]

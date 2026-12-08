@@ -83,7 +83,7 @@ use catallax_topology::{
 };
 
 use super::geometry::{FLATTEST, Implicit, Path, V, cross, dot, mul, norm, point64, sub};
-use super::operand::{Operand, Place};
+use super::operand::{ChartJoins, Operand, Place};
 use super::section::{boxes_apart, physical_runs};
 use super::{Built, refuse};
 use crate::fillet::numerical::native::{Blend, Network, Part, construct};
@@ -936,6 +936,7 @@ pub(crate) fn blend(
         definition,
         source.native_trims(),
         &|key| bounds.as_map()[key].to_f64_nearest().next_up(),
+        ChartJoins::Periodic,
         dec,
     )
     .map_err(|refusal| {

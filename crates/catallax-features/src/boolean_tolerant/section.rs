@@ -582,9 +582,9 @@ pub(super) fn physical_runs(operand: &Operand, dec: &mut Decider) -> Vec<Physica
                             _ => continue,
                         };
                         let scale = (&a.ref_dir.norm_squared() * &b.ref_dir.norm_squared()).sqrt();
-                        let x = a.ref_dir.dot(&b.ref_dir) / &scale;
+                        let x = a.ref_dir.dot(&b.ref_dir) / scale.clone();
                         let y = a.normal.cross(&a.ref_dir).dot(&b.ref_dir)
-                            / &(&scale * &a.normal.norm_squared().sqrt());
+                            / (&scale * &a.normal.norm_squared().sqrt());
                         let (Ok(x), Ok(y)) = (number(&x, dec), number(&y, dec)) else {
                             continue;
                         };
@@ -2831,6 +2831,7 @@ mod tests {
             drilled.body.definition(),
             drilled.body.native_trims(),
             &|_| 0.0,
+            super::super::operand::ChartJoins::CylinderRulings,
             &mut dec,
         )
         .unwrap();

@@ -337,6 +337,12 @@ pub(super) enum Place {
     Boundary,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ChartJoins {
+    CylinderRulings,
+    Periodic,
+}
+
 /// One body as the construction reads it.
 pub(super) struct Operand {
     pub vertices: Vec<V>,
@@ -366,6 +372,7 @@ impl Operand {
         definition: &NumericalDefinition,
         native_trims: &[NumericalNativeTrim],
         tolerance: &dyn Fn(&str) -> f64,
+        joins: ChartJoins,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         dec.charge_work(
@@ -618,7 +625,7 @@ impl Operand {
             groups: Vec::new(),
             group_of: Vec::new(),
         };
-        operand.index_uses(dec);
+        operand.index_uses(joins, dec);
         Ok(operand)
     }
 
@@ -729,11 +736,11 @@ impl Operand {
             }
             face += 1;
         }
-        self.index_uses(dec);
+        self.index_uses(ChartJoins::CylinderRulings, dec);
         Ok(self)
     }
 
-    fn index_uses(&mut self, dec: &mut Decider) {
+    fn index_uses(&mut self, joins: ChartJoins, dec: &mut Decider) {
         for edge in &mut self.edges {
             edge.uses.clear();
         }
@@ -749,12 +756,19 @@ impl Operand {
                 continue;
             };
             let (a, b) = (&self.faces[*a], &self.faces[*b]);
-            edge.chart_only = a.sense == b.sense
+            let can_join =
+                match joins {
+                    ChartJoins::CylinderRulings => {
+                        matches!(edge.path, Path::Line { .. })
+                            && matches!(a.implicit, Some(Implicit::Cylinder { .. }))
+                    }
+                    ChartJoins::Periodic => a.surface.domain().into_iter().any(|kind| {
+                        matches!(kind, ParamKind::Periodic | ParamKind::PeriodicFinite)
+                    }),
+                };
+            edge.chart_only = can_join
+                && a.sense == b.sense
                 && a.surface.kind() == b.surface.kind()
-                && a.surface
-                    .domain()
-                    .into_iter()
-                    .any(|kind| matches!(kind, ParamKind::Periodic | ParamKind::PeriodicFinite))
                 && (a.surface.same_definition(&b.surface) || {
                     let mut geometry = GeomStore::default();
                     let first = geometry.add_surface(a.surface.clone());

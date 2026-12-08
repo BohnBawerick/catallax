@@ -399,12 +399,14 @@ pub(crate) fn boolean(
         source.definition(),
         source.native_trims(),
         &|key| bounds.as_map()[key].to_f64_nearest().next_up(),
+        operand::ChartJoins::CylinderRulings,
         dec,
     )?;
     let tool = Operand::read(
         &tool_definition,
         &tool_natives,
         &|key| tool_bounds[key].to_f64_nearest().next_up(),
+        operand::ChartJoins::CylinderRulings,
         dec,
     )?;
     let fit = tolerance::own_fitted(&source.tolerances().floor_mm, None).target_mm;

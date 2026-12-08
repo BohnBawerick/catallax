@@ -803,8 +803,10 @@ fn clearance(
         }
         // How far along the edge a box may lie from a closing curve and
         // still be at it.
-        let pad = 4.0 * coarsest / own.path.speed();
+        let speed = own.path.speed();
+        let pad = 4.0 * coarsest / speed;
         let centre = 0.5 * (band.span[0] + band.span[1]);
+        let low_end = usize::from(own.range[1] < own.range[0]);
         for (index, face) in operand.faces.iter().enumerate() {
             let group = operand.group_of[index];
             if groups.contains(&group) {
@@ -843,9 +845,18 @@ fn clearance(
                     continue;
                 }
                 let cuts = along(&own.path, at, centre).is_some_and(|at| {
+                    let param_reach = (reach + margin) / speed;
                     (0..2).any(|end| {
+                        // The distance band has a round cap beyond a straight strip's span.
+                        let past_end = matches!(own.path, Path::Line { .. })
+                            && if end == low_end {
+                                at + param_reach < band.span[0]
+                            } else {
+                                at - param_reach > band.span[1]
+                            };
                         at_vertex[own.ends[end]].contains(&group)
-                            && (band.ends[end][0] - pad..=band.ends[end][1] + pad).contains(&at)
+                            && (past_end
+                                || (band.ends[end][0] - pad..=band.ends[end][1] + pad).contains(&at))
                     })
                 });
                 if !cuts {

@@ -308,7 +308,7 @@ fn conflicting_or_ambiguous_orders_refuse_without_publishing() {
         let recipe = block_recipe(edges, "2", Some("3"));
         let err = evaluate(&recipe, &mut decider()).unwrap_err();
         assert!(
-            matches!(err, catallax_features::BuildError::Geometry { refusal, .. } if refusal.code == expected)
+            matches!(err, catallax_features::BuildError::Geometry { refusal, .. } if refusal.code == expected && !refusal.detail.contains("maximum unknown"))
         );
     }
 }
@@ -327,7 +327,7 @@ fn nonpositive_distances_and_unproved_overflow_are_distinct() {
         );
         let err = evaluate(&recipe, &mut decider()).unwrap_err();
         assert!(
-            matches!(err, catallax_features::BuildError::Geometry { refusal, .. } if refusal.code == expected),
+            matches!(err, catallax_features::BuildError::Geometry { refusal, .. } if refusal.code == expected && !refusal.detail.contains("maximum unknown")),
             "{distance}"
         );
     }
@@ -496,6 +496,7 @@ fn corner_cases_build_exactly_with_their_material_and_step() {
         ("mixed-triple-mitre", 0),
         ("four-chamfer-facet", 1),
         ("crossing-ends", 0),
+        ("concave-crossing-ends", 0),
     ] {
         let case = corner_case(name);
         let recipe = Recipe::parse(&case["recipe"].to_string()).unwrap();
@@ -541,24 +542,61 @@ fn corner_cases_build_exactly_with_their_material_and_step() {
     }
 }
 
-#[test]
-fn a_mixed_corner_too_wide_for_its_mitre_names_the_size_it_builds_below() {
-    let mut case = corner_case("mixed-triple-mitre");
-    let bevel = &mut case["recipe"]["steps"][3];
-    bevel["other_distance"] = json!("3");
-    // The base's top edge takes 1 on the step face and 3 on the end face.
-    bevel["edges"][0]["between"] = json!([{"step":"base","role":"end"}, side("x_min")]);
-    let recipe = Recipe::parse(&case["recipe"].to_string()).unwrap();
+fn corner_refusal(input: &Value) -> catallax_numbers::Refusal {
+    let recipe = Recipe::parse(&input.to_string()).unwrap();
     let err = evaluate(&recipe, &mut decider()).unwrap_err();
     let catallax_features::BuildError::Geometry { refusal, .. } = err else {
         panic!("expected a geometric refusal");
     };
-    assert_eq!(refusal.code, "chamfer.unsupported-topology", "{refusal:?}");
+    refusal
+}
+
+#[test]
+fn an_invalid_mixed_mitre_ratio_refuses_at_every_common_scale() {
+    for (distance, other_distance) in [("1", "2"), ("1", "3"), ("1/2", "3/2")] {
+        let mut case = corner_case("mixed-triple-mitre");
+        let bevel = &mut case["recipe"]["steps"][3];
+        bevel["distance"] = json!(distance);
+        bevel["other_distance"] = json!(other_distance);
+        bevel["edges"][0]["between"] = json!([{"step":"base","role":"end"}, side("x_min")]);
+        let refusal = corner_refusal(&case["recipe"]);
+        assert_eq!(refusal.code, "chamfer.unsupported-topology", "{refusal:?}");
+        assert!(
+            refusal
+                .detail
+                .contains("no positive common scale of the two setbacks fits this mitre"),
+            "{refusal:?}"
+        );
+    }
+}
+
+#[test]
+fn a_collapsed_neighbouring_edge_names_the_common_setback_limit() {
+    let mut input = json!({
+        "format": "catallax-recipe/4",
+        "name": "triangular prism chamfer limit",
+        "result": "bevel",
+        "steps": [
+            {"id":"profile", "op":"sketch",
+             "plane":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},
+             "loops":[[
+                 {"kind":"line","id":"x","to":["3","0"]},
+                 {"kind":"line","id":"diagonal","to":["0","3"]},
+                 {"kind":"line","id":"y","to":["0","0"]}
+             ]]},
+            {"id":"base", "op":"extrude", "profile":"profile", "distance":"5"},
+            {"id":"bevel", "op":"chamfer", "body":"base", "distance":"3/2", "edges":[
+                {"between":[{"step":"base","role":"start"},side("x")]},
+                {"between":[{"step":"base","role":"start"},side("y")]}
+            ]}
+        ]
+    });
+    let refusal = corner_refusal(&input);
+    assert_eq!(refusal.code, "chamfer.unsupported-overflow", "{refusal:?}");
     assert!(
-        refusal.detail.contains(
-            "the mitre holds only while the distances stay below exactly 2/3 mm and exactly 2 mm"
-        ),
+        refusal.detail.contains("this corner span stays open only while the distances stay below exactly 1.5 mm and exactly 1.5 mm"),
         "{refusal:?}"
     );
-    assert!(refusal.detail.ends_with("; maximum unknown"), "{refusal:?}");
+    input["steps"][2]["distance"] = json!("1");
+    build(&Recipe::parse(&input.to_string()).unwrap());
 }

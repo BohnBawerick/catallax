@@ -12,6 +12,7 @@ use crate::{
     edge_blend::{self, Gap, Replacement},
     extrude::reverse,
     profile::sign,
+    refusal_limit::unknown,
 };
 
 type Uses = BTreeMap<EdgeId, Vec<(FaceId, Sense)>>;
@@ -471,11 +472,14 @@ pub(crate) fn build(
                 })
                 .count();
             if incident.len() > 3 && active.len() == edges {
-                let face = corner::facet(model, body, old, &active, &mut runs, step, dec)?;
+                let face = corner::facet(model, body, old, &active, &mut runs, step, dec)
+                    .map_err(unknown)?;
                 edit.faces.push((runs[active[0]].faces[0], face));
                 continue;
             }
-            return Err(bad("line-strip end needs a regular three-face vertex"));
+            return Err(unknown(bad(
+                "line-strip end needs a regular three-face vertex",
+            )));
         }
         match active.as_slice() {
             [i] => {
@@ -508,7 +512,7 @@ pub(crate) fn build(
                     end_changes.insert((*edge, old), v);
                 }
             }
-            [i, j] => {
+            [i, j] => (|| {
                 let common = *runs[*i]
                     .faces
                     .iter()
@@ -532,7 +536,7 @@ pub(crate) fn build(
                         &mut end_changes,
                         dec,
                     )?;
-                    continue;
+                    return Ok(());
                 }
                 let p = vertex(model, p);
                 let q = vertex(model, qa);
@@ -563,15 +567,22 @@ pub(crate) fn build(
                         end_changes.insert((*edge, old), q);
                     }
                 }
-            }
+                Ok(())
+            })()
+            .map_err(unknown)?,
             [i, j, k] => {
                 if let Some(face) =
-                    corner::three(model, body, old, [*i, *j, *k], &mut runs, step, dec)?
+                    corner::three(model, body, old, [*i, *j, *k], &mut runs, step, dec)
+                        .map_err(unknown)?
                 {
                     edit.faces.push((runs[*i].faces[0], face));
                 }
             }
-            _ => return Err(bad("a regular vertex has at most three selected strips")),
+            _ => {
+                return Err(unknown(bad(
+                    "a regular vertex has at most three selected strips",
+                )));
+            }
         }
     }
     for run in &runs {
@@ -598,7 +609,9 @@ pub(crate) fn build(
             )? {
                 // Only where the old proof fails: two ends that reach past
                 // each other across an unchosen edge between them.
-                match corner::crossing(model, &uses, &runs, [i, j], dec)? {
+                match corner::crossing(model, &uses, &runs, [i, j], distances, dec)
+                    .map_err(unknown)?
+                {
                     Some(crossing) => crossings.push(crossing),
                     None => {
                         return Err(Refusal::new(
@@ -611,7 +624,8 @@ pub(crate) fn build(
         }
     }
     for crossing in crossings {
-        corner::cross(model, crossing, &mut runs, &mut edit, &mut end_changes, dec)?;
+        corner::cross(model, crossing, &mut runs, &mut edit, &mut end_changes, dec)
+            .map_err(unknown)?;
     }
     for (old, incident) in &uses {
         let e = model.edge(*old).clone();
@@ -629,14 +643,17 @@ pub(crate) fn build(
         {
             let position = |v| model.geom().position(model.vertex(v).point);
             let old_direction = position(old_end).minus(&position(old_start));
-            if sign(
-                &position(end).minus(&position(start)).dot(&old_direction),
-                dec,
-            )? != Sign::Positive
-            {
-                return Err(Refusal::new(
-                    "chamfer.unsupported-overflow",
-                    "end trimming consumes or reverses a neighbouring edge",
+            let trimmed = position(end).minus(&position(start)).dot(&old_direction);
+            if sign(&trimmed, dec)? != Sign::Positive {
+                return Err(corner::name_span_limit(
+                    Refusal::new(
+                        "chamfer.unsupported-overflow",
+                        "end trimming consumes or reverses a neighbouring edge",
+                    ),
+                    distances,
+                    &old_direction.norm_squared(),
+                    &trimmed,
+                    dec,
                 ));
             }
         }
@@ -665,7 +682,8 @@ pub(crate) fn build(
                         > 1
                     {
                         refusal =
-                            corner::name_foot_limit(model, refusal, *face, old, &p, run, dec)?;
+                            corner::name_foot_limit(model, refusal, *face, old, &p, distances, dec)
+                                .map_err(unknown)?;
                     }
                     return Err(refusal);
                 }
@@ -675,11 +693,31 @@ pub(crate) fn build(
                 let direction = position(end).minus(&position(start));
                 let a = run.ends[&(start, *face)];
                 let b = run.ends[&(end, *face)];
-                if sign(&position(b).minus(&position(a)).dot(&direction), dec)? != Sign::Positive {
-                    return Err(Refusal::new(
+                let trimmed = position(b).minus(&position(a)).dot(&direction);
+                if sign(&trimmed, dec)? != Sign::Positive {
+                    let refusal = Refusal::new(
                         "chamfer.unsupported-overflow",
                         "contact runs collapse or reverse and need continuation",
-                    ));
+                    );
+                    let crosses = edit.removed.iter().any(|(support, edge)| {
+                        let edge = model.edge(*edge);
+                        *support == *face
+                            && [edge.start, edge.end]
+                                .into_iter()
+                                .flatten()
+                                .any(|v| v == start || v == end)
+                    });
+                    return Err(if crosses {
+                        unknown(refusal)
+                    } else {
+                        corner::name_span_limit(
+                            refusal,
+                            distances,
+                            &direction.norm_squared(),
+                            &trimmed,
+                            dec,
+                        )
+                    });
                 }
             }
             let curve = model

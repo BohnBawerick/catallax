@@ -544,6 +544,146 @@
           }
         ]
       }
+    },
+    {
+      "name": "concave-crossing-ends",
+      "volume": "169855/24",
+      "outside": [
+        "3",
+        "3",
+        "5"
+      ],
+      "inside": [
+        "6/5",
+        "6/5",
+        "159/20"
+      ],
+      "recipe": {
+        "format": "catallax-recipe/4",
+        "name": "crossing chamfer ends in a cavity",
+        "result": "top",
+        "steps": [
+          {
+            "id": "base",
+            "op": "block",
+            "size": [
+              "10",
+              "12",
+              "8"
+            ],
+            "pose": {
+              "rotation": [
+                "1",
+                "0",
+                "0",
+                "0"
+              ],
+              "translation": [
+                "0",
+                "0",
+                "0"
+              ]
+            }
+          },
+          {
+            "id": "upright",
+            "op": "chamfer",
+            "body": "base",
+            "distance": "2",
+            "edges": [
+              {
+                "between": [
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "x_min"
+                      }
+                    }
+                  },
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "y_min"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "outer",
+            "op": "block",
+            "size": [
+              "20",
+              "20",
+              "20"
+            ],
+            "pose": {
+              "rotation": [
+                "1",
+                "0",
+                "0",
+                "0"
+              ],
+              "translation": [
+                "-4",
+                "-4",
+                "-4"
+              ]
+            }
+          },
+          {
+            "id": "cavity",
+            "op": "boolean",
+            "kind": "subtract",
+            "target": "outer",
+            "tool": "upright"
+          },
+          {
+            "id": "top",
+            "op": "chamfer",
+            "body": "cavity",
+            "distance": "3/2",
+            "edges": [
+              {
+                "between": [
+                  {
+                    "step": "base",
+                    "role": "end"
+                  },
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "x_min"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "between": [
+                  {
+                    "step": "base",
+                    "role": "end"
+                  },
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "y_min"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

@@ -220,8 +220,8 @@ pub(super) struct Outcome {
     pub(super) effects: Effects,
 }
 
-/// Builds one step. A refusal is the step's outward refusal: a fillet, chamfer
-/// or distance feature that found no contact reports an unknown size limit.
+/// Builds one step. A refusal is the step's outward refusal: a fillet or
+/// distance feature that found no contact reports an unknown radius limit.
 pub(super) fn run(
     recipe: &Recipe,
     files: &ImportFiles<'_>,
@@ -258,14 +258,12 @@ fn outward(op: &Operation, refusal: Refusal) -> Refusal {
     let limit_feature = matches!(
         op,
         Operation::Fillet { .. }
-            | Operation::Chamfer { .. }
             | Operation::FilletVariable { .. }
             | Operation::FilletG2 { .. }
             | Operation::Shell { .. }
             | Operation::Thicken { .. }
     );
     let contact_refusal = refusal.code.starts_with("fillet.")
-        || refusal.code.starts_with("chamfer.")
         || refusal.code.starts_with("shapes.rolling-")
         || refusal.code.starts_with("distance.")
         || refusal.code.starts_with("offset.");

@@ -150,10 +150,13 @@ fn solve3(rows: [&Vector3; 3], rhs: [&Real; 3], dec: &mut Decider) -> Result<Vec
     Ok(sum.scaled(&(Real::one() / det)))
 }
 
-/// Appends the sizes of one strip that the corner still builds at: its two
-/// distances times \`factor\`.
-fn name_size(refusal: &mut Refusal, run: &Run, factor: &Real, what: &str, dec: &mut Decider) {
-    let [a, b] = &run.definition.distances;
+fn name_size(
+    refusal: &mut Refusal,
+    [a, b]: &[Real; 2],
+    factor: &Real,
+    what: &str,
+    dec: &mut Decider,
+) {
     if let (Some((a, _)), Some((b, _))) = (bound(&(factor * a), dec), bound(&(factor * b), dec)) {
         refusal.detail.push_str(&format!(
             "; {what} only while the distances stay below {a} and {b}"
@@ -184,20 +187,23 @@ pub(super) fn mitre_pair(
             "unequal end contacts of a convex and a concave strip need a corner continuation",
         ));
     }
-    let vertex = position(model, old);
-    let reach = qa.minus(&vertex).norm_squared() - qb.minus(&vertex).norm_squared();
+    let origin = position(model, old);
+    let reach = qa.minus(&origin).norm_squared() - qb.minus(&origin).norm_squared();
     let (deep, shallow, deep_face, shallow_face, q) = match sign(&reach, dec)? {
-        Sign::Positive => (i, j, a, b, qa),
-        Sign::Negative => (j, i, b, a, qb),
+        Sign::Positive => (i, j, a, b, qa.clone()),
+        Sign::Negative => (j, i, b, a, qb.clone()),
         Sign::Zero => return Err(bad("the end contacts lie either side of the vertex")),
     };
     let cut = strip_plane(&runs[deep])?;
     let m = line_plane(rail(&runs[shallow], shallow_face)?, &cut, dec)?;
-    let [vp, vq, vm] = [p, q, m].map(|point| vertex_at(model, point));
+    let [vp, vq, vm] = [p, q.clone(), m].map(|point| vertex(model, point));
     runs[deep].ends.insert((old, common), vp);
     runs[deep].ends.insert((old, deep_face), vq);
     runs[shallow].ends.insert((old, common), vp);
     runs[shallow].ends.insert((old, shallow_face), vm);
+    runs[shallow]
+        .continuations
+        .insert(vm, (if shallow == i { qa } else { qb }, q));
     let deep_surface = runs[deep].definition.surface.clone();
     let shallow_surface = runs[shallow].definition.surface.clone();
     let face_surface = model
@@ -219,10 +225,6 @@ pub(super) fn mitre_pair(
         }
     }
     Ok(())
-}
-
-fn vertex_at(model: &mut Model, p: Point3) -> VertexId {
-    super::vertex(model, p)
 }
 
 /// Three strips at a three-plane vertex, one of the other convexity than the
@@ -259,11 +261,11 @@ fn mixed(
     if faces[0] == faces[1] || faces[0] == faces[2] || faces[1] == faces[2] {
         return Err(bad("three strips must meet pairwise on three input planes"));
     }
-    let vertex = position(model, old);
+    let origin = position(model, old);
     let mut normals = Vec::with_capacity(3);
     for face in faces {
         plane(model, face)?;
-        normals.push(outward(model, face, &vertex, dec)?);
+        normals.push(outward(model, face, &origin, dec)?);
     }
     let planes = [
         strip_plane(&runs[p])?,
@@ -272,7 +274,7 @@ fn mixed(
     ];
     let h = planes
         .each_ref()
-        .map(|plane| plane.origin.minus(&vertex).dot(&plane.normal));
+        .map(|plane| plane.origin.minus(&origin).dot(&plane.normal));
     let zero = Real::zero();
     // Positive when the odd strip adds material, so M lies in the air.
     let side = Real::from_i64(if convex[odd] { -1 } else { 1 });
@@ -311,8 +313,8 @@ fn mixed(
     let x_pq = line_line(rail(&runs[p], faces[0])?, rail(&runs[q], faces[0])?, dec)?;
     let x_po = line_line(rail(&runs[p], faces[1])?, rail(&runs[o], faces[1])?, dec)?;
     let x_qo = line_line(rail(&runs[q], faces[2])?, rail(&runs[o], faces[2])?, dec)?;
-    let apex = vertex.plus(&m);
-    let [v_pq, v_po, v_qo, v_m] = [x_pq, x_po, x_qo, apex].map(|point| vertex_at(model, point));
+    let apex = origin.plus(&m);
+    let [v_pq, v_po, v_qo, v_m] = [x_pq, x_po, x_qo, apex].map(|point| vertex(model, point));
     runs[p].ends.insert((old, faces[0]), v_pq);
     runs[p].ends.insert((old, faces[1]), v_po);
     runs[q].ends.insert((old, faces[0]), v_pq);
@@ -438,8 +440,8 @@ pub(super) fn facet(
             }
         }
     }
-    let vertex = position(model, old);
-    let reverse = match sign(&vertex.minus(&points[0]).dot(&normal), dec)? {
+    let origin = position(model, old);
+    let reverse = match sign(&origin.minus(&points[0]).dot(&normal), dec)? {
         Sign::Positive => false,
         Sign::Negative => true,
         Sign::Zero => return Err(bad("the corner plane has no removed-material side")),
@@ -454,7 +456,7 @@ pub(super) fn facet(
         },
         ref_dir: reference,
     });
-    let vertices: Vec<_> = points.into_iter().map(|p| vertex_at(model, p)).collect();
+    let vertices: Vec<_> = points.into_iter().map(|p| vertex(model, p)).collect();
     for (k, (face, run)) in cycle.iter().enumerate() {
         let before = cycle[(k + n - 1) % n].1;
         runs[before].ends.insert((old, *face), vertices[k]);
@@ -498,10 +500,12 @@ pub(super) fn facet(
 /// Two strips of one convexity sharing face \`shared\` that end, each alone, on face \`end\`
 /// at the two ends of the unchosen edge between those faces, and whose rails
 /// on \`shared\` reach past each other across it.
+#[derive(Clone, Copy)]
 pub(super) struct Crossing {
-    runs: [usize; 2],
+    pub(super) runs: [usize; 2],
     edge: EdgeId,
-    at: [VertexId; 2],
+    pub(super) at: [VertexId; 2],
+    feet: [VertexId; 2],
     shared: FaceId,
     end: FaceId,
 }
@@ -585,9 +589,15 @@ pub(super) fn crossing(
                         ));
                     }
                     Sign::Negative if a.definition.convex != b.definition.convex => {
-                        return Err(Refusal::new(
-                            "chamfer.unsupported-overflow",
-                            "crossing chamfer ends of opposite convexities need continuation",
+                        return Err(name_span_limit(
+                            Refusal::new(
+                                "chamfer.unsupported-overflow",
+                                "crossing chamfer ends of opposite convexities need continuation",
+                            ),
+                            distances,
+                            &direction.norm_squared(),
+                            &span,
+                            dec,
                         ));
                     }
                     Sign::Negative => {
@@ -595,6 +605,7 @@ pub(super) fn crossing(
                             runs: [i, j],
                             edge: *edge,
                             at: [va, vb],
+                            feet: [*pa, *pb],
                             shared,
                             end,
                         }));
@@ -604,6 +615,65 @@ pub(super) fn crossing(
         }
     }
     Ok(None)
+}
+
+impl Crossing {
+    fn onset(self, model: &Model) -> (Real, Point3) {
+        let [a, b] = self.at.map(|v| position(model, v));
+        let [pa, pb] = self.feet.map(|v| position(model, v));
+        let direction = b.minus(&a);
+        let original = direction.norm_squared();
+        let span = pb.minus(&pa).dot(&direction);
+        let scale = &original / &(&original - &span);
+        let point = a.plus(&pa.minus(&a).scaled(&scale));
+        (scale, point)
+    }
+
+    fn foot(self, run: &Run, old: VertexId, v: VertexId, model: &Model) -> bool {
+        self.at.contains(&old)
+            && run.caps.get(&old).is_some_and(|caps| {
+                let crease = model.edge(caps[0]);
+                crease.start == Some(v) || crease.end == Some(v)
+            })
+    }
+}
+
+pub(super) struct Track {
+    pub(super) start: Real,
+    pub(super) from: Point3,
+    pub(super) to: Point3,
+}
+
+impl Track {
+    fn at(&self, scale: &Real) -> Point3 {
+        self.from.plus(
+            &self
+                .to
+                .minus(&self.from)
+                .scaled(&((scale - &self.start) / (&Real::one() - &self.start))),
+        )
+    }
+}
+
+pub(super) fn foot_track(
+    model: &Model,
+    run: &Run,
+    old: VertexId,
+    v: VertexId,
+    crossings: &[Crossing],
+) -> Track {
+    let (start, from) = crossings
+        .iter()
+        .find(|crossing| crossing.foot(run, old, v, model))
+        .map_or_else(
+            || (Real::zero(), position(model, old)),
+            |crossing| crossing.onset(model),
+        );
+    Track {
+        start,
+        from,
+        to: position(model, v),
+    }
 }
 
 /// Builds a [\`Crossing\`]. The two planes meet on the line from their rails' crossing
@@ -616,12 +686,14 @@ pub(super) fn cross(
     runs: &mut [Run],
     edit: &mut Replacement,
     end_changes: &mut BTreeMap<(EdgeId, VertexId), VertexId>,
+    distances: &[Real; 2],
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let Crossing {
         runs: [i, j],
         edge,
         at: [va, vb],
+        feet: _,
         shared,
         end,
     } = crossing;
@@ -635,15 +707,23 @@ pub(super) fn cross(
         dec,
     )?);
     if !catallax_boolean::face_contains(model, end, &y, dec)? {
-        return Err(Refusal::new(
-            "chamfer.unsupported-overflow",
-            "crossing chamfer ends meet outside the face between them",
-        ));
+        let (start, from) = crossing.onset(model);
+        return Err(name_foot_limit(
+            model,
+            Refusal::new(
+                "chamfer.unsupported-overflow",
+                "crossing chamfer ends meet outside the face between them",
+            ),
+            end,
+            &Track { start, from, to: y },
+            distances,
+            dec,
+        )?);
     }
     let other = |k: usize| *runs[k].faces.iter().find(|f| **f != shared).unwrap();
     let za = runs[i].ends[&(va, other(i))];
     let zb = runs[j].ends[&(vb, other(j))];
-    let [vx, vy] = [x, y].map(|p| vertex_at(model, p));
+    let [vx, vy] = [x, y].map(|p| vertex(model, p));
     let [si, sj] = [i, j].map(|k| runs[k].definition.surface.clone());
     let end_surface = Surface::Plane(face);
     let crease = connector(model, &si, &sj, vx, vy, dec)?;
@@ -665,25 +745,18 @@ pub(super) fn cross(
     Ok(())
 }
 
-/// For a corner point that leaves its face: the factor on the chamfer's size
-/// where the ray from the vertex through the point first crosses the face's
-/// boundary away from the vertex. Every corner point lies on such a ray at a
-/// distance proportional to the size, so smaller sizes keep this one on the
-/// face; other causes can still refuse below it.
 pub(super) fn name_foot_limit(
-    model: &Model,
+    model: &mut Model,
     mut refusal: Refusal,
     face: FaceId,
-    old: VertexId,
-    foot: &Point3,
+    track: &Track,
     distances: &[Real; 2],
     dec: &mut Decider,
 ) -> Result<Refusal, Refusal> {
     let Surface::Plane(support) = model.geom().surface(model.face(face).surface) else {
         return Ok(unknown(refusal));
     };
-    let vertex = position(model, old);
-    let ray = foot.minus(&vertex);
+    let ray = track.to.minus(&track.from);
     let mut best: Option<Real> = None;
     for lp in &model.face(face).loops {
         let Loop::Coedges(cs) = model.loop_(*lp) else {
@@ -697,16 +770,13 @@ pub(super) fn name_foot_limit(
             if !matches!(model.geom().curve(e.curve), Curve::Line(_)) {
                 return Ok(unknown(refusal));
             }
-            if s == old || t == old {
-                continue;
-            }
             let a = position(model, s);
             let along = position(model, t).minus(&a);
             let denominator = ray.cross(&along).dot(&support.normal);
             if sign(&denominator, dec)? == Sign::Zero {
                 continue;
             }
-            let offset = a.minus(&vertex);
+            let offset = a.minus(&track.from);
             let factor = offset.cross(&along).dot(&support.normal) / denominator.clone();
             let place = offset.cross(&ray).dot(&support.normal) / denominator;
             if sign(&factor, dec)? != Sign::Positive
@@ -729,14 +799,16 @@ pub(super) fn name_foot_limit(
         && catallax_boolean::face_contains(
             model,
             face,
-            &vertex.plus(&ray.scaled(&(&factor / &Real::from_i64(2)))),
+            &track
+                .from
+                .plus(&ray.scaled(&(&factor / &Real::from_i64(2)))),
             dec,
         )?
     {
         name_size(
             &mut refusal,
             distances,
-            &factor,
+            &scale_between(&track.start, &factor),
             "this corner point stays on its face",
             dec,
         );
@@ -759,4 +831,151 @@ pub(super) fn name_span_limit(
         dec,
     );
     unknown(refusal)
+}
+
+pub(super) fn name_support_limit(
+    mut refusal: Refusal,
+    surface: &Surface,
+    tracks: &[Track],
+    distances: &[Real; 2],
+    dec: &mut Decider,
+) -> Result<Refusal, Refusal> {
+    let Surface::Plane(plane) = surface else {
+        return Ok(unknown(refusal));
+    };
+    let value = |point: &Point3| point.minus(&plane.origin).dot(&plane.normal);
+    let start = track_start(tracks.iter(), dec)?;
+    let Some(first_track) = tracks.first() else {
+        return Ok(unknown(refusal));
+    };
+    let side = sign(&value(&first_track.at(&start)), dec)?;
+    let mut first: Option<Real> = None;
+    for track in tracks {
+        let a = value(&track.at(&start));
+        let b = value(&track.to);
+        let before = sign(&a, dec)?;
+        let after = sign(&b, dec)?;
+        if before == Sign::Zero || before != side {
+            return Ok(unknown(refusal));
+        }
+        if before == after {
+            continue;
+        }
+        let scale = scale_between(&start, &(&a / &(&a - &b)));
+        if first.as_ref().map_or(Ok(true), |f| {
+            sign(&(&scale - f), dec).map(|s| s == Sign::Negative)
+        })? {
+            first = Some(scale);
+        }
+    }
+    if let Some(scale) = first {
+        name_size(
+            &mut refusal,
+            distances,
+            &scale,
+            "this corner stays clear of the support",
+            dec,
+        );
+    }
+    Ok(unknown(refusal))
+}
+
+pub(super) fn name_overlap_limit(
+    mut refusal: Refusal,
+    a: &[Track],
+    b: &[Track],
+    distances: &[Real; 2],
+    dec: &mut Decider,
+) -> Result<Refusal, Refusal> {
+    let start = track_start(a.iter().chain(b), dec)?;
+    let coordinates = |p: &Point3| [p.x.clone(), p.y.clone(), p.z.clone()];
+    let samples = |tracks: &[Track]| {
+        tracks
+            .iter()
+            .map(|t| (coordinates(&t.at(&start)), coordinates(&t.to)))
+            .collect::<Vec<_>>()
+    };
+    let [a, b] = [samples(a), samples(b)];
+    let mut limit: Option<Real> = None;
+    for (low, high) in [(&a, &b), (&b, &a)] {
+        for axis in 0..3 {
+            let mut separated = true;
+            let mut first = None;
+            for (p, q) in low.iter().flat_map(|p| high.iter().map(move |q| (p, q))) {
+                let from = &q.0[axis] - &p.0[axis];
+                if sign(&from, dec)? != Sign::Positive {
+                    separated = false;
+                    break;
+                }
+                let to = &q.1[axis] - &p.1[axis];
+                if sign(&to, dec)? != Sign::Positive {
+                    let factor = &from / &(&from - &to);
+                    if first.as_ref().map_or(Ok(true), |f| {
+                        sign(&(&factor - f), dec).map(|s| s == Sign::Negative)
+                    })? {
+                        first = Some(factor);
+                    }
+                }
+            }
+            if let Some(first) = first
+                && separated
+                && limit.as_ref().map_or(Ok(true), |f| {
+                    sign(&(&first - f), dec).map(|s| s == Sign::Positive)
+                })?
+            {
+                limit = Some(first);
+            }
+        }
+    }
+    if let Some(limit) = limit {
+        let scale = scale_between(&start, &limit);
+        name_size(
+            &mut refusal,
+            distances,
+            &scale,
+            "these corner bounds remain separate",
+            dec,
+        );
+    }
+    Ok(unknown(refusal))
+}
+
+fn scale_between(start: &Real, fraction: &Real) -> Real {
+    start + &((&Real::one() - start) * fraction)
+}
+
+fn track_start<'a>(
+    tracks: impl Iterator<Item = &'a Track>,
+    dec: &mut Decider,
+) -> Result<Real, Refusal> {
+    let mut start = Real::zero();
+    for track in tracks {
+        if sign(&(&track.start - &start), dec)? == Sign::Positive {
+            start = track.start.clone();
+        }
+    }
+    Ok(start)
+}
+
+pub(super) fn name_rail_limit(
+    mut refusal: Refusal,
+    distances: &[Real; 2],
+    direction: &Vector3,
+    [a, b]: &[Track; 2],
+    trimmed: &Real,
+    dec: &mut Decider,
+) -> Result<Refusal, Refusal> {
+    let start = track_start([a, b].into_iter(), dec)?;
+    let original = b.at(&start).minus(&a.at(&start)).dot(direction);
+    if sign(&original, dec)? == Sign::Positive {
+        let scale = scale_between(&start, &(&original / &(&original - trimmed)));
+        name_size(
+            &mut refusal,
+            distances,
+            &scale,
+            "this corner span stays open",
+            dec,
+        );
+    }
+    Ok(unknown(refusal))
 }

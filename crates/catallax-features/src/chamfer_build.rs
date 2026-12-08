@@ -138,6 +138,7 @@ struct Run {
     senses: [Sense; 2],
     definition: ChamferDefinition,
     ends: BTreeMap<(VertexId, FaceId), VertexId>,
+    continuations: BTreeMap<VertexId, (Point3, Point3)>,
     /// At each input end vertex, the connected edges that close the strip
     /// between its two rails' ends.
     caps: BTreeMap<VertexId, Vec<EdgeId>>,
@@ -296,28 +297,55 @@ fn connector(
         tolerance: None,
     }))
 }
-fn region_vertices(model: &Model, run: &Run) -> Vec<Point3> {
+fn region_vertices(model: &Model, run: &Run) -> Vec<(VertexId, VertexId)> {
     let input = model.edge(run.edge);
     let mut vertices: Vec<_> = [input.start, input.end]
         .into_iter()
         .flatten()
-        .chain(run.ends.values().copied())
+        .map(|v| (v, v))
+        .chain(run.ends.iter().map(|(&(old, _), &v)| (old, v)))
         .collect();
-    // A mitre's apex lies past the rails' ends, on the caps alone. Ends that
-    // a cap merely joins add nothing, so a strip without such a point keeps
-    // exactly its earlier list.
-    for edge in run.caps.values().flatten() {
-        let edge = model.edge(*edge);
-        for v in [edge.start, edge.end].into_iter().flatten() {
-            if !vertices.contains(&v) {
-                vertices.push(v);
+    for (&old, cap) in &run.caps {
+        for edge in cap {
+            let edge = model.edge(*edge);
+            for v in [edge.start, edge.end].into_iter().flatten() {
+                if !vertices.iter().any(|&(_, point)| point == v) {
+                    vertices.push((old, v));
+                }
             }
         }
     }
     vertices
+}
+
+fn region_points(model: &Model, run: &Run) -> Vec<Point3> {
+    region_vertices(model, run)
         .into_iter()
-        .map(|v| model.geom().position(model.vertex(v).point))
+        .map(|(_, v)| model.geom().position(model.vertex(v).point))
         .collect()
+}
+
+fn region_tracks(model: &Model, run: &Run, crossings: &[corner::Crossing]) -> Vec<corner::Track> {
+    region_vertices(model, run)
+        .into_iter()
+        .map(|(old, v)| corner::foot_track(model, run, old, v, crossings))
+        .collect()
+}
+
+fn corner_at(runs: &[Run], old: VertexId) -> bool {
+    runs.iter()
+        .filter(|run| run.ends.keys().any(|(at, _)| *at == old))
+        .nth(1)
+        .is_some()
+}
+
+fn corner_run(model: &Model, runs: &[Run], i: usize, crossings: &[corner::Crossing]) -> bool {
+    let edge = model.edge(runs[i].edge);
+    crossings.iter().any(|crossing| crossing.runs.contains(&i))
+        || [edge.start, edge.end]
+            .into_iter()
+            .flatten()
+            .any(|v| corner_at(runs, v))
 }
 
 /// Appends the connected cap edges to a strip boundary from `from`, each in
@@ -354,10 +382,13 @@ fn chain(
 fn guard(
     model: &mut Model,
     body: BodyId,
-    run: &Run,
+    (i, runs): (usize, &[Run]),
     uses: &Uses,
+    crossings: &[corner::Crossing],
+    distances: &[Real; 2],
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
+    let run = &runs[i];
     let edge = model.edge(run.edge);
     let ends = [edge.start, edge.end];
     let neighbours: BTreeSet<_> = uses
@@ -377,12 +408,24 @@ fn guard(
         let other = model.geom().surface(model.face(face).surface);
         if !run
             .definition
-            .avoids_support(other, &region_vertices(model, run), dec)?
+            .avoids_support(other, &region_points(model, run), dec)?
         {
-            return Err(Refusal::new(
+            let refusal = Refusal::new(
                 "chamfer.unsupported-overflow",
                 "the affected region may reach a non-end support; neighbour continuation needs proof",
-            ));
+            );
+            return Err(if corner_run(model, runs, i, crossings) {
+                corner::name_support_limit(
+                    refusal,
+                    other,
+                    &region_tracks(model, run, crossings),
+                    distances,
+                    dec,
+                )
+                .map_err(unknown)?
+            } else {
+                refusal
+            });
         }
     }
     Ok(())
@@ -438,6 +481,7 @@ pub(crate) fn build(
             senses: [*sa, *sb],
             definition,
             ends: BTreeMap::new(),
+            continuations: BTreeMap::new(),
             caps: BTreeMap::new(),
         });
     }
@@ -585,47 +629,103 @@ pub(crate) fn build(
             }
         }
     }
-    for run in &runs {
-        guard(model, body, run, &uses, dec)?;
-    }
     let mut crossings = Vec::new();
-    for i in 0..runs.len() {
-        for j in i + 1..runs.len() {
-            let (a, b) = (&runs[i], &runs[j]);
-            let ae = model.edge(a.edge);
-            let be = model.edge(b.edge);
-            if [ae.start, ae.end]
-                .into_iter()
-                .flatten()
-                .any(|v| be.start == Some(v) || be.end == Some(v))
-            {
+    let mut unresolved = BTreeSet::new();
+    let nonincident = |model: &Model, a: &Run, b: &Run| {
+        let a = model.edge(a.edge);
+        let b = model.edge(b.edge);
+        ![a.start, a.end]
+            .into_iter()
+            .flatten()
+            .any(|v| b.start == Some(v) || b.end == Some(v))
+    };
+    for (i, a) in runs.iter().enumerate() {
+        for (j, b) in runs.iter().enumerate().skip(i + 1) {
+            if !nonincident(model, a, b) {
                 continue;
             }
             if !a.definition.avoids_region(
                 &b.definition,
-                &region_vertices(model, a),
-                &region_vertices(model, b),
+                &region_points(model, a),
+                &region_points(model, b),
                 dec,
             )? {
-                // Only where the old proof fails: two ends that reach past
-                // each other across an unchosen edge between them.
                 match corner::crossing(model, &uses, &runs, [i, j], distances, dec)
                     .map_err(unknown)?
                 {
                     Some(crossing) => crossings.push(crossing),
                     None => {
-                        return Err(Refusal::new(
-                            "chamfer.unsupported-overflow",
-                            "nonincident affected regions need a simultaneous overlap proof",
-                        ));
+                        unresolved.insert((i, j));
                     }
                 }
             }
         }
     }
-    for crossing in crossings {
-        corner::cross(model, crossing, &mut runs, &mut edit, &mut end_changes, dec)
-            .map_err(unknown)?;
+    for &crossing in &crossings {
+        corner::cross(
+            model,
+            crossing,
+            &mut runs,
+            &mut edit,
+            &mut end_changes,
+            distances,
+            dec,
+        )
+        .map_err(unknown)?;
+    }
+    for i in 0..runs.len() {
+        guard(model, body, (i, &runs), &uses, &crossings, distances, dec)?;
+    }
+    for (i, a) in runs.iter().enumerate() {
+        for (j, b) in runs.iter().enumerate().skip(i + 1) {
+            if crossings.iter().any(|crossing| crossing.runs == [i, j]) {
+                continue;
+            }
+            let updated = crossings
+                .iter()
+                .any(|crossing| crossing.runs.contains(&i) || crossing.runs.contains(&j));
+            let overlaps = if updated {
+                nonincident(model, a, b)
+                    && !a.definition.avoids_region(
+                        &b.definition,
+                        &region_points(model, a),
+                        &region_points(model, b),
+                        dec,
+                    )?
+            } else {
+                unresolved.contains(&(i, j))
+            };
+            if !overlaps {
+                continue;
+            }
+            let refusal = Refusal::new(
+                "chamfer.unsupported-overflow",
+                "nonincident affected regions need a simultaneous overlap proof",
+            );
+            let corner =
+                corner_run(model, &runs, i, &crossings) || corner_run(model, &runs, j, &crossings);
+            return Err(
+                if corner
+                    && matches!(
+                        (&a.definition.edge, &b.definition.edge),
+                        (Curve::Line(_), Curve::Line(_))
+                    )
+                {
+                    corner::name_overlap_limit(
+                        refusal,
+                        &region_tracks(model, a, &crossings),
+                        &region_tracks(model, b, &crossings),
+                        distances,
+                        dec,
+                    )
+                    .map_err(unknown)?
+                } else if corner {
+                    unknown(refusal)
+                } else {
+                    refusal
+                },
+            );
+        }
     }
     for (old, incident) in &uses {
         let e = model.edge(*old).clone();
@@ -670,19 +770,20 @@ pub(crate) fn build(
                 let v = run.ends[&(old, *face)];
                 let p = model.geom().position(model.vertex(v).point);
                 if !catallax_boolean::face_contains(model, *face, &p, dec)? {
+                    if let Some((shallow, deep)) = run.continuations.get(&v)
+                        && catallax_boolean::face_contains(model, *face, shallow, dec)?
+                        && catallax_boolean::face_contains(model, *face, deep, dec)?
+                    {
+                        continue;
+                    }
                     let mut refusal = Refusal::new(
                         "chamfer.unsupported-overflow",
                         "a contact foot leaves the input face and needs neighbour continuation",
                     );
-                    // A corner point: more than one strip ends at this vertex.
-                    if runs
-                        .iter()
-                        .filter(|other| other.ends.keys().any(|(at, _)| *at == old))
-                        .count()
-                        > 1
-                    {
+                    if corner_at(&runs, old) || crossings.iter().any(|c| c.at.contains(&old)) {
+                        let track = corner::foot_track(model, run, old, v, &crossings);
                         refusal =
-                            corner::name_foot_limit(model, refusal, *face, old, &p, distances, dec)
+                            corner::name_foot_limit(model, refusal, *face, &track, distances, dec)
                                 .map_err(unknown)?;
                     }
                     return Err(refusal);
@@ -699,25 +800,16 @@ pub(crate) fn build(
                         "chamfer.unsupported-overflow",
                         "contact runs collapse or reverse and need continuation",
                     );
-                    let crosses = edit.removed.iter().any(|(support, edge)| {
-                        let edge = model.edge(*edge);
-                        *support == *face
-                            && [edge.start, edge.end]
-                                .into_iter()
-                                .flatten()
-                                .any(|v| v == start || v == end)
-                    });
-                    return Err(if crosses {
-                        unknown(refusal)
-                    } else {
-                        corner::name_span_limit(
-                            refusal,
-                            distances,
-                            &direction.norm_squared(),
-                            &trimmed,
-                            dec,
-                        )
-                    });
+                    return Err(corner::name_rail_limit(
+                        refusal,
+                        distances,
+                        &direction,
+                        &[(start, a), (end, b)]
+                            .map(|(old, v)| corner::foot_track(model, run, old, v, &crossings)),
+                        &trimmed,
+                        dec,
+                    )
+                    .map_err(unknown)?);
                 }
             }
             let curve = model

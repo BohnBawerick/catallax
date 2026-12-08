@@ -600,3 +600,54 @@ fn a_collapsed_neighbouring_edge_names_the_common_setback_limit() {
     input["steps"][2]["distance"] = json!("1");
     build(&Recipe::parse(&input.to_string()).unwrap());
 }
+
+#[test]
+fn crossing_ends_check_the_final_caps_at_both_convexities() {
+    for (name, volume) in [
+        ("crossing-ends", "172021/192"),
+        ("concave-crossing-ends", "1363979/192"),
+    ] {
+        let mut case = corner_case(name);
+        let steps = case["recipe"]["steps"].as_array_mut().unwrap();
+        steps.last_mut().unwrap()["distance"] = json!("9/4");
+        let built = build(&Recipe::parse(&case["recipe"].to_string()).unwrap());
+        let actual = corner_volume(&built);
+        let expected = Rational::parse(volume).unwrap();
+        assert_eq!(actual.lo, expected, "{name}");
+        assert_eq!(actual.hi, expected, "{name}");
+    }
+}
+
+#[test]
+fn either_unequal_mitre_strip_can_continue_over_the_reflex_trim() {
+    for (reversed, junction) in [(0, ["1", "9/2", "5"]), (1, ["1", "5", "9/2"])] {
+        let mut case = corner_case("mixed-triple-mitre");
+        let bevel = &mut case["recipe"]["steps"][3];
+        bevel["other_distance"] = json!("2");
+        let edges = bevel["edges"].as_array_mut().unwrap();
+        edges.truncate(2);
+        edges[reversed]["between"].as_array_mut().unwrap().reverse();
+        let mut built = build(&Recipe::parse(&case["recipe"].to_string()).unwrap());
+        assert!(matches!(
+            catallax_boolean::classify_point(
+                &mut built.model,
+                built.result,
+                &point(junction),
+                &mut decider(),
+            ),
+            Outcome::ProvenCoincident(_)
+        ));
+    }
+}
+
+#[test]
+fn a_mixed_mitre_names_its_limit_at_a_non_end_support() {
+    let mut case = corner_case("mixed-triple-mitre");
+    let steps = case["recipe"]["steps"].as_array_mut().unwrap();
+    steps[0]["size"][0] = json!("3");
+    steps[1]["size"][0] = json!("3");
+    steps[3]["distance"] = json!("3/2");
+    let refusal = corner_refusal(&case["recipe"]);
+    assert_eq!(refusal.code, "chamfer.unsupported-overflow");
+    assert!(refusal.detail.contains("this corner stays clear of the support only while the distances stay below exactly 1.5 mm and exactly 1.5 mm"), "{refusal:?}");
+}

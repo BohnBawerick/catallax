@@ -451,3 +451,114 @@ fn copied_and_reflected_bevels_keep_their_generating_definitions() {
         );
     }
 }
+
+fn corner_case(name: &str) -> Value {
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/chamfer-corners.json")).unwrap();
+    fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == name)
+        .unwrap()
+        .clone()
+}
+
+fn corner_volume(built: &Built) -> catallax_measure::Enclosure {
+    catallax_measure::volume(
+        &built.model,
+        built.result,
+        &Default::default(),
+        &mut decider(),
+    )
+    .unwrap()
+    .value
+}
+
+#[test]
+fn corner_cases_build_exactly_with_their_material_and_step() {
+    let corners = |built: &Built| {
+        built
+            .model
+            .faces_of_body(built.result)
+            .into_iter()
+            .filter(|face| {
+                built
+                    .model
+                    .face_origins(*face)
+                    .iter()
+                    .any(|origin| matches!(origin.role, Role::Corner { .. }))
+            })
+            .count()
+    };
+    for (name, corner_faces) in [
+        ("unequal-pair-mitre", 0),
+        ("mixed-triple-mitre", 0),
+        ("four-chamfer-facet", 1),
+        ("crossing-ends", 0),
+    ] {
+        let case = corner_case(name);
+        let recipe = Recipe::parse(&case["recipe"].to_string()).unwrap();
+        let mut built = build(&recipe);
+        assert_eq!(corners(&built), corner_faces, "{name}");
+        let volume = corner_volume(&built);
+        if let Some(expected) = case["volume"].as_str() {
+            let expected = Rational::parse(expected).unwrap();
+            assert_eq!(volume.lo, expected, "{name}");
+            assert_eq!(volume.hi, expected, "{name}");
+        } else {
+            // 3910/3 + sqrt(6)/2: the square facet sits sqrt(6)/2 below the apex.
+            let [lo, hi] = ["2449489742783178", "2449489742783179"]
+                .map(|s| Rational::parse(&format!("{s}/1000000000000000")).unwrap());
+            let six = Rational::from_i64(6);
+            assert!(&lo * &lo < six && &hi * &hi > six);
+            let base = Rational::parse("3910/3").unwrap();
+            let half = Rational::parse("1/2").unwrap();
+            assert!(volume.lo >= &base + &(&lo * &half) - Rational::parse("1e-9").unwrap());
+            assert!(volume.hi <= &base + &(&hi * &half) + Rational::parse("1e-9").unwrap());
+        }
+        for (key, expected) in [
+            ("outside", catallax_boolean::Containment::Outside),
+            ("inside", catallax_boolean::Containment::Inside),
+        ] {
+            let p = case[key].as_array().unwrap();
+            let p = point([0, 1, 2].map(|i| p[i].as_str().unwrap()));
+            assert!(
+                matches!(catallax_boolean::classify_point(&mut built.model, built.result, &p, &mut decider()), Outcome::Proven(actual) if actual == expected),
+                "{name} {key}"
+            );
+        }
+        let mut bytes = Vec::new();
+        catallax_step::write_step(
+            &built.model,
+            &[built.result],
+            &Default::default(),
+            &mut decider(),
+            &mut bytes,
+        )
+        .unwrap();
+        assert!(bytes.starts_with(b"ISO-10303-21;"));
+    }
+}
+
+#[test]
+fn a_mixed_corner_too_wide_for_its_mitre_names_the_size_it_builds_below() {
+    let mut case = corner_case("mixed-triple-mitre");
+    let bevel = &mut case["recipe"]["steps"][3];
+    bevel["other_distance"] = json!("3");
+    // The base's top edge takes 1 on the step face and 3 on the end face.
+    bevel["edges"][0]["between"] = json!([{"step":"base","role":"end"}, side("x_min")]);
+    let recipe = Recipe::parse(&case["recipe"].to_string()).unwrap();
+    let err = evaluate(&recipe, &mut decider()).unwrap_err();
+    let catallax_features::BuildError::Geometry { refusal, .. } = err else {
+        panic!("expected a geometric refusal");
+    };
+    assert_eq!(refusal.code, "chamfer.unsupported-topology", "{refusal:?}");
+    assert!(
+        refusal.detail.contains(
+            "the mitre holds only while the distances stay below exactly 2/3 mm and exactly 2 mm"
+        ),
+        "{refusal:?}"
+    );
+    assert!(refusal.detail.ends_with("; maximum unknown"), "{refusal:?}");
+}

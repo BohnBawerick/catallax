@@ -137,7 +137,9 @@ struct Run {
     senses: [Sense; 2],
     definition: ChamferDefinition,
     ends: BTreeMap<(VertexId, FaceId), VertexId>,
-    caps: BTreeMap<VertexId, EdgeId>,
+    /// At each input end vertex, the connected edges that close the strip
+    /// between its two rails' ends.
+    caps: BTreeMap<VertexId, Vec<EdgeId>>,
 }
 fn outward(
     model: &Model,
@@ -295,12 +297,57 @@ fn connector(
 }
 fn region_vertices(model: &Model, run: &Run) -> Vec<Point3> {
     let input = model.edge(run.edge);
-    [input.start, input.end]
+    let mut vertices: Vec<_> = [input.start, input.end]
         .into_iter()
         .flatten()
         .chain(run.ends.values().copied())
+        .collect();
+    // A mitre's apex lies past the rails' ends, on the caps alone. Ends that
+    // a cap merely joins add nothing, so a strip without such a point keeps
+    // exactly its earlier list.
+    for edge in run.caps.values().flatten() {
+        let edge = model.edge(*edge);
+        for v in [edge.start, edge.end].into_iter().flatten() {
+            if !vertices.contains(&v) {
+                vertices.push(v);
+            }
+        }
+    }
+    vertices
+        .into_iter()
         .map(|v| model.geom().position(model.vertex(v).point))
         .collect()
+}
+
+/// Appends the connected cap edges to a strip boundary from `from`, each in
+/// the sense that continues the walk, and returns the vertex reached.
+fn chain(
+    model: &Model,
+    from: VertexId,
+    edges: &[EdgeId],
+    path: &mut Vec<(EdgeId, Sense)>,
+) -> Result<VertexId, Refusal> {
+    let mut at = from;
+    let mut left = edges.to_vec();
+    while !left.is_empty() {
+        let k = left
+            .iter()
+            .position(|e| {
+                let e = model.edge(*e);
+                e.start == Some(at) || e.end == Some(at)
+            })
+            .ok_or_else(|| bad("corner connectors do not join the strip's rails"))?;
+        let edge = left.remove(k);
+        let e = model.edge(edge);
+        let (sense, next) = if e.start == Some(at) {
+            (Sense::Same, e.end)
+        } else {
+            (Sense::Reversed, e.start)
+        };
+        path.push((edge, sense));
+        at = next.ok_or_else(|| bad("a corner connector has no end vertex"))?;
+    }
+    Ok(at)
 }
 
 fn guard(
@@ -416,6 +463,18 @@ pub(crate) fn build(
             .flat_map(|(_, incident)| incident.iter().map(|(f, _)| *f))
             .collect();
         if incident.len() != 3 {
+            let edges = uses
+                .keys()
+                .filter(|edge| {
+                    let e = model.edge(**edge);
+                    e.start == Some(old) || e.end == Some(old)
+                })
+                .count();
+            if incident.len() > 3 && active.len() == edges {
+                let face = corner::facet(model, body, old, &active, &mut runs, step, dec)?;
+                edit.faces.push((runs[active[0]].faces[0], face));
+                continue;
+            }
             return Err(bad("line-strip end needs a regular three-face vertex"));
         }
         match active.as_slice() {
@@ -431,7 +490,7 @@ pub(crate) fn build(
                 let surface = runs[*i].definition.surface.clone();
                 let third_surface = model.geom().surface(model.face(third).surface).clone();
                 let cap = connector(model, &surface, &third_surface, a, b, dec)?;
-                runs[*i].caps.insert(old, cap);
+                runs[*i].caps.insert(old, vec![cap]);
                 edit.gaps.insert((third, old), Gap::Edge(cap));
                 for (edge, adjacent) in &uses {
                     if *edge == runs[*i].edge {
@@ -461,9 +520,19 @@ pub(crate) fn build(
                 let qa = line_plane(rail(&runs[*i], a)?, plane(model, b)?, dec)?;
                 let qb = line_plane(rail(&runs[*j], b)?, plane(model, a)?, dec)?;
                 if !same(&qa, &qb, dec)? {
-                    return Err(bad(
-                        "unequal endpoint contacts require a corner continuation patch",
-                    ));
+                    corner::mitre_pair(
+                        model,
+                        old,
+                        [*i, *j],
+                        [common, a, b],
+                        [p, qa, qb],
+                        &uses,
+                        &mut runs,
+                        &mut edit,
+                        &mut end_changes,
+                        dec,
+                    )?;
+                    continue;
                 }
                 let p = vertex(model, p);
                 let q = vertex(model, qa);
@@ -483,7 +552,7 @@ pub(crate) fn build(
                     dec,
                 )?;
                 for index in [*i, *j] {
-                    runs[index].caps.insert(old, cap);
+                    runs[index].caps.insert(old, vec![cap]);
                 }
                 for edge in uses.keys() {
                     if *edge == runs[*i].edge || *edge == runs[*j].edge {
@@ -496,8 +565,11 @@ pub(crate) fn build(
                 }
             }
             [i, j, k] => {
-                let face = corner::three(model, body, old, [*i, *j, *k], &mut runs, step, dec)?;
-                edit.faces.push((runs[*i].faces[0], face));
+                if let Some(face) =
+                    corner::three(model, body, old, [*i, *j, *k], &mut runs, step, dec)?
+                {
+                    edit.faces.push((runs[*i].faces[0], face));
+                }
             }
             _ => return Err(bad("a regular vertex has at most three selected strips")),
         }
@@ -505,8 +577,10 @@ pub(crate) fn build(
     for run in &runs {
         guard(model, body, run, &uses, dec)?;
     }
-    for (i, a) in runs.iter().enumerate() {
-        for b in &runs[i + 1..] {
+    let mut crossings = Vec::new();
+    for i in 0..runs.len() {
+        for j in i + 1..runs.len() {
+            let (a, b) = (&runs[i], &runs[j]);
             let ae = model.edge(a.edge);
             let be = model.edge(b.edge);
             if [ae.start, ae.end]
@@ -522,12 +596,22 @@ pub(crate) fn build(
                 &region_vertices(model, b),
                 dec,
             )? {
-                return Err(Refusal::new(
-                    "chamfer.unsupported-overflow",
-                    "nonincident affected regions need a simultaneous overlap proof",
-                ));
+                // Only where the old proof fails: two ends that reach past
+                // each other across an unchosen edge between them.
+                match corner::crossing(model, &uses, &runs, [i, j], dec)? {
+                    Some(crossing) => crossings.push(crossing),
+                    None => {
+                        return Err(Refusal::new(
+                            "chamfer.unsupported-overflow",
+                            "nonincident affected regions need a simultaneous overlap proof",
+                        ));
+                    }
+                }
             }
         }
+    }
+    for crossing in crossings {
+        corner::cross(model, crossing, &mut runs, &mut edit, &mut end_changes, dec)?;
     }
     for (old, incident) in &uses {
         let e = model.edge(*old).clone();
@@ -569,10 +653,21 @@ pub(crate) fn build(
                 let v = run.ends[&(old, *face)];
                 let p = model.geom().position(model.vertex(v).point);
                 if !catallax_boolean::face_contains(model, *face, &p, dec)? {
-                    return Err(Refusal::new(
+                    let mut refusal = Refusal::new(
                         "chamfer.unsupported-overflow",
                         "a contact foot leaves the input face and needs neighbour continuation",
-                    ));
+                    );
+                    // A corner point: more than one strip ends at this vertex.
+                    if runs
+                        .iter()
+                        .filter(|other| other.ends.keys().any(|(at, _)| *at == old))
+                        .count()
+                        > 1
+                    {
+                        refusal =
+                            corner::name_foot_limit(model, refusal, *face, old, &p, run, dec)?;
+                    }
+                    return Err(refusal);
                 }
             }
             if let (Some(start), Some(end)) = (input.start, input.end) {
@@ -603,34 +698,17 @@ pub(crate) fn build(
         let paths = if input.start.is_none() && input.end.is_none() {
             vec![vec![rails[0]], vec![rails[1]]]
         } else {
-            let mut path = vec![rails[0]];
-            let end = edge_blend::ends(model, rails[0].0, rails[0].1).1.unwrap();
-            let old = if rails[0].1 == Sense::Same {
-                input.end.unwrap()
-            } else {
-                input.start.unwrap()
-            };
-            let cap = run.caps[&old];
-            let sense = if model.edge(cap).start == Some(end) {
-                Sense::Same
-            } else {
-                Sense::Reversed
-            };
-            path.push((cap, sense));
-            path.push(rails[1]);
-            let end = edge_blend::ends(model, rails[1].0, rails[1].1).1.unwrap();
-            let old = if rails[1].1 == Sense::Same {
-                input.end.unwrap()
-            } else {
-                input.start.unwrap()
-            };
-            let cap = run.caps[&old];
-            let sense = if model.edge(cap).start == Some(end) {
-                Sense::Same
-            } else {
-                Sense::Reversed
-            };
-            path.push((cap, sense));
+            let mut path = Vec::new();
+            for rail in rails {
+                path.push(rail);
+                let end = edge_blend::ends(model, rail.0, rail.1).1.unwrap();
+                let old = if rail.1 == Sense::Same {
+                    input.end.unwrap()
+                } else {
+                    input.start.unwrap()
+                };
+                chain(model, end, &run.caps[&old], &mut path)?;
+            }
             vec![path]
         };
         let face = crate::extrude::face(

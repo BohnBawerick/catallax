@@ -347,7 +347,7 @@ pub(super) fn contacts(
 ) -> Result<Vec<Contact>, Refusal> {
     let [target, tool] = operands;
     let mut found = Vec::new();
-    let [target_runs, tool_runs] = operands.map(physical_runs);
+    let [target_runs, tool_runs] = operands.map(|operand| physical_runs(operand, dec));
     let by_face = |operand: &Operand, runs: &[PhysicalRun]| {
         let mut by_face = vec![Vec::new(); operand.faces.len()];
         for (index, run) in runs.iter().enumerate() {
@@ -495,7 +495,7 @@ pub(super) fn contacts(
 /// lie in it. An edge of the tool that ends at a vertex of such a face
 /// leaves the target's face there, which is not a crossing either.
 pub(super) struct PhysicalRun {
-    pub(super) parts: Vec<(usize, f64)>,
+    pub(super) parts: Vec<(usize, f64, f64)>,
     range: [f64; 2],
     closed: bool,
 }
@@ -504,12 +504,12 @@ impl PhysicalRun {
     fn slack(&self, operand: &Operand) -> f64 {
         self.parts
             .iter()
-            .map(|&(edge, _)| operand.edges[edge].tolerance)
+            .map(|&(edge, ..)| operand.edges[edge].tolerance)
             .fold(0.0, f64::max)
     }
 }
 
-pub(super) fn physical_runs(operand: &Operand) -> Vec<PhysicalRun> {
+pub(super) fn physical_runs(operand: &Operand, dec: &mut Decider) -> Vec<PhysicalRun> {
     let mut join = vec![false; operand.vertices.len()];
     let mut at_vertex = vec![Vec::new(); operand.vertices.len()];
     for (index, edge) in operand.edges.iter().enumerate() {
@@ -534,7 +534,7 @@ pub(super) fn physical_runs(operand: &Operand) -> Vec<PhysicalRun> {
         if edge.chart_only || edge.uses.is_empty() || !seen.insert(index) {
             continue;
         }
-        let mut parts = vec![(index, 0.0)];
+        let mut parts = vec![(index, 1.0, 0.0)];
         let mut range = [
             edge.range[0].min(edge.range[1]),
             edge.range[0].max(edge.range[1]),
@@ -547,7 +547,7 @@ pub(super) fn physical_runs(operand: &Operand) -> Vec<PhysicalRun> {
         let face_pair = faces(index);
         let mut read = 0;
         while read < parts.len() {
-            let (part, offset) = parts[read];
+            let (part, direction, offset) = parts[read];
             read += 1;
             let piece = &operand.edges[part];
             for (vertex, t) in piece.ends.into_iter().zip(piece.range) {
@@ -556,25 +556,51 @@ pub(super) fn physical_runs(operand: &Operand) -> Vec<PhysicalRun> {
                 }
                 for &next in &at_vertex[vertex] {
                     let candidate = &operand.edges[next];
-                    if seen.contains(&next)
-                        || !edge.curve.same_definition(&candidate.curve)
-                        || faces(next) != face_pair
-                    {
+                    if seen.contains(&next) || faces(next) != face_pair {
                         continue;
                     }
                     let at = candidate.range[usize::from(candidate.ends[1] == vertex)];
-                    let offset = if period == 0.0 {
-                        0.0
-                    } else {
-                        ((t + offset - at) / period).round() * period
-                    };
-                    if (t + parts[read - 1].1 - at - offset).abs() * edge.path.speed() > CHART_JOIN
+                    let end = direction * t + offset;
+                    let (direction, phase) = if edge.curve.same_definition(&candidate.curve) {
+                        (1.0, 0.0)
+                    } else if let (Curve::Circle(a), Curve::Circle(b), Path::Circle(frame)) =
+                        (&edge.curve, &candidate.curve, &edge.path)
                     {
+                        if !dec.sign(&(&a.radius_sq - &b.radius_sq)).is_coincident()
+                            || !dec
+                                .sign(&a.center.minus(&b.center).norm_squared())
+                                .is_coincident()
+                            || !dec
+                                .sign(&a.normal.cross(&b.normal).norm_squared())
+                                .is_coincident()
+                        {
+                            continue;
+                        }
+                        let direction = match dec.sign(&a.normal.dot(&b.normal)) {
+                            Outcome::Proven(StrictSign::Positive) => 1.0,
+                            Outcome::Proven(StrictSign::Negative) => -1.0,
+                            _ => continue,
+                        };
+                        (
+                            direction,
+                            frame.phase(candidate.path.point(at)) - direction * at,
+                        )
+                    } else {
+                        continue;
+                    };
+                    let mapped = direction * at + phase;
+                    let offset = if period == 0.0 {
+                        phase
+                    } else {
+                        phase + ((end - mapped) / period).round() * period
+                    };
+                    if (end - direction * at - offset).abs() * edge.path.speed() > CHART_JOIN {
                         continue;
                     }
                     seen.insert(next);
-                    parts.push((next, offset));
+                    parts.push((next, direction, offset));
                     for t in candidate.range {
+                        let t = direction * t;
                         range[0] = range[0].min(t + offset);
                         range[1] = range[1].max(t + offset);
                     }
@@ -662,7 +688,7 @@ pub(super) fn crossings(
     let mut found = Vec::new();
     for side in [Side::Target, Side::Tool] {
         let (own, other) = (operands[side as usize], operands[side.other() as usize]);
-        for run in physical_runs(own) {
+        for run in physical_runs(own, dec) {
             let mut places = Vec::new();
             dec.charge_work(1)?;
             let edge = &own.edges[run.parts[0].0];
@@ -679,7 +705,7 @@ pub(super) fn crossings(
                 if run
                     .parts
                     .iter()
-                    .all(|&(idx, _)| lying.contains(&(side, idx, face)))
+                    .all(|&(idx, ..)| lying.contains(&(side, idx, face)))
                     || boxes_apart(&bounds, &other.physical_bounds(face))
                 {
                     continue;
@@ -710,11 +736,12 @@ pub(super) fn crossings(
                                 Place::Inside => {
                                     // The part whose range holds the
                                     // parameter, or comes nearest to.
-                                    let inside = |&(idx, offset): &(usize, f64)| {
+                                    let inside = |&(idx, direction, offset): &(usize, f64, f64)| {
                                         let [a, b] = own.edges[idx].range;
-                                        (at - a.min(b) - offset).min(a.max(b) + offset - at)
+                                        let local = direction * (at - offset);
+                                        (local - a.min(b)).min(a.max(b) - local)
                                     };
-                                    let &(index, offset) = run
+                                    let &(index, direction, offset) = run
                                         .parts
                                         .iter()
                                         .max_by(|a, b| inside(a).total_cmp(&inside(b)))
@@ -724,7 +751,7 @@ pub(super) fn crossings(
                                         side,
                                         edge: index,
                                         origin: own.edges[index].origin.clone(),
-                                        at: at - offset,
+                                        at: direction * (at - offset),
                                         face,
                                         point: crossing_point(
                                             own,
@@ -753,11 +780,11 @@ pub(super) fn crossings(
                                 continue;
                             }
                             let length = edge.path.speed() * (to - from);
-                            let end = run.parts.iter().any(|&(idx, offset)| {
+                            let end = run.parts.iter().any(|&(idx, direction, offset)| {
                                 let piece = &own.edges[idx];
                                 piece.ends.into_iter().zip(piece.range).any(|(vertex, t)| {
-                                    (t + offset <= from + CHART_JOIN
-                                        || t + offset >= to - CHART_JOIN)
+                                    let at = direction * t + offset;
+                                    (at <= from + CHART_JOIN || at >= to - CHART_JOIN)
                                         && standing.contains(&(vertex, face))
                                 })
                             });

@@ -143,6 +143,62 @@ fn a_hole_after_a_numerical_fillet_builds() {
 }
 
 #[test]
+fn near_selects_one_complete_bore_rim() {
+    let drill = lengthwise(json!("through"));
+    let (before, _) = build(&rounded_pocket(vec![drill.clone()]));
+    let EvaluationOutcome::Numerical(drilled) = before.unwrap() else {
+        panic!("the through hole should build");
+    };
+    let (result, work) = build(&rounded_pocket(vec![
+        drill,
+        json!({"id": "bevel", "op": "chamfer", "body": "drilled", "distance": "2",
+            "edges": [{"between": [side("blank", "bottom"), side("blank", "right")]}]}),
+        json!({"id": "rim", "op": "fillet", "body": "bevel", "radius": "0.5",
+            "edges": [{"between": [{"step": "blank"}, {"step": "drilled"}],
+                "near": ["-23", "0", "17"]}]}),
+    ]));
+    assert!(!work.exhausted, "{work:?}");
+    let EvaluationOutcome::Numerical(rounded) = result.unwrap() else {
+        panic!("the cap-to-bore fillet should build");
+    };
+    assert!(rounded.body().topology_faults().is_empty());
+    assert_eq!(
+        rounded
+            .face_origins()
+            .values()
+            .filter(|origins| origins.iter().any(|origin| origin.step.as_str() == "rim"))
+            .count(),
+        4,
+    );
+    let arc_copies = |body: &catallax_topology::numerical::NumericalBody| {
+        let definition = body.definition();
+        let mut copies = std::collections::BTreeMap::new();
+        for face in &definition.faces {
+            if !face.key.starts_with("drilled/a/wall/") {
+                continue;
+            }
+            for (boundary, row) in face.loops.iter().enumerate() {
+                for (slot, trim) in row.iter().enumerate() {
+                    let edge = &definition.edges[trim.edge];
+                    if edge.key.starts_with("drilled/a/ring/1/arc") {
+                        assert!(!body.native_trims().iter().any(|native| {
+                            native.face == face.key
+                                && native.boundary == boundary
+                                && native.use_index == slot
+                        }));
+                        copies.insert((face.key.clone(), edge.key.clone()), trim.uv.clone());
+                    }
+                }
+            }
+        }
+        copies
+    };
+    let opposite_rim = arc_copies(drilled.body());
+    assert_eq!(opposite_rim.len(), 4);
+    assert_eq!(arc_copies(rounded.body()), opposite_rim);
+}
+
+#[test]
 fn what_has_no_construction_on_a_tolerant_body_refuses_by_its_own_name() {
     let refusal = |steps: Vec<Value>| {
         let (outcome, work) = build(&rounded_pocket(steps));

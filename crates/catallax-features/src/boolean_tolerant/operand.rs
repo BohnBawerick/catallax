@@ -618,7 +618,7 @@ impl Operand {
             groups: Vec::new(),
             group_of: Vec::new(),
         };
-        operand.index_uses();
+        operand.index_uses(dec);
         Ok(operand)
     }
 
@@ -729,11 +729,11 @@ impl Operand {
             }
             face += 1;
         }
-        self.index_uses();
+        self.index_uses(dec);
         Ok(self)
     }
 
-    fn index_uses(&mut self) {
+    fn index_uses(&mut self, dec: &mut Decider) {
         for edge in &mut self.edges {
             edge.uses.clear();
         }
@@ -752,7 +752,19 @@ impl Operand {
             edge.chart_only = matches!(edge.path, Path::Line { .. })
                 && matches!(a.implicit, Some(Implicit::Cylinder { .. }))
                 && a.sense == b.sense
-                && a.surface.same_definition(&b.surface);
+                && (a.surface.same_definition(&b.surface)
+                    || match (&a.surface, &b.surface) {
+                        (Surface::Cylinder(a), Surface::Cylinder(b)) => {
+                            dec.sign(&(&a.radius_sq - &b.radius_sq)).is_coincident()
+                                && dec
+                                    .sign(&a.axis.cross(&b.axis).norm_squared())
+                                    .is_coincident()
+                                && dec
+                                    .sign(&b.origin.minus(&a.origin).cross(&a.axis).norm_squared())
+                                    .is_coincident()
+                        }
+                        _ => false,
+                    });
         }
         fn root(groups: &mut [usize], mut face: usize) -> usize {
             while groups[face] != face {

@@ -13,7 +13,7 @@
 use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
 };
-use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
+use catallax_numbers::{Ball, Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::{Recipe, Role};
 use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};
 use serde_json::{Value, json};
@@ -87,6 +87,54 @@ fn step(name: &str, body: &NumericalBody) -> usize {
     });
     assert!(!work.exhausted, "{name}: {work:?}");
     written.unwrap()
+}
+
+fn assert_new_edge_gap_is_covered(body: &NumericalBody, step: &str) {
+    const BITS: u32 = 128;
+    let prefix = format!("{step}/");
+    let definition = body.definition();
+    let dec = Decider::default();
+    let mut witnessed = false;
+    for trim in body
+        .native_trims()
+        .iter()
+        .filter(|trim| trim.edge.starts_with(&prefix))
+    {
+        let edge = definition
+            .edges
+            .iter()
+            .find(|edge| edge.key == trim.edge)
+            .unwrap();
+        let face = definition
+            .faces
+            .iter()
+            .find(|face| face.key == trim.face)
+            .unwrap();
+        let span = &edge.parameters[1] - &edge.parameters[0];
+        for numerator in 1..4 {
+            let t = &edge.parameters[0] + &(&span * &Rational::from_ratio(numerator, 4).unwrap());
+            let t = Ball::from_rational(&t, BITS);
+            let on_edge = edge.curve.evaluate(&t, &dec).unwrap().unwrap();
+            let [u, v, _] = trim.curve.evaluate(&t, &dec).unwrap();
+            let on_face = face.surface.evaluate(&u, &v, &dec).unwrap();
+            let gap_sq = (0..3)
+                .map(|axis| (&on_edge[axis] - &on_face[axis]).square())
+                .reduce(|a, b| a + b)
+                .unwrap()
+                .lo();
+            if gap_sq > Rational::zero() {
+                let stored = body
+                    .stored_tolerance(EntityKind::Edge, &edge.key)
+                    .unwrap_or_else(|| panic!("{} omits a witnessed gap", edge.key));
+                assert!(stored.mm() * stored.mm() >= gap_sq, "{}", edge.key);
+                witnessed = true;
+            }
+        }
+    }
+    assert!(
+        witnessed,
+        "the fixture must exercise a nonzero new edge gap"
+    );
 }
 
 /// The rounded pocket, built once for every test, and the work it used.
@@ -288,6 +336,7 @@ fn a_second_fillet_builds() {
         vec![fillet("second", "round", "2", vec![floor_edge()])],
         1,
     );
+    assert_new_edge_gap_is_covered(second.body(), "second");
     let (role, surface, corners) = one_made(&second, "second");
     assert!(matches!(role, Role::Blend { .. }), "{role:?}");
     // Two planes: the ball's face is a cylinder, its own definition. Its

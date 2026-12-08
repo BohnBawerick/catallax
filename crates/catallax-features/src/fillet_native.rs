@@ -2386,26 +2386,33 @@ pub(crate) fn construct(
             "the native strip network is not a closed body: {faults:?}"
         )));
     }
-    let sides = strips.iter().map(|strip| strip.faces).collect();
-    let convex = strips.iter().map(|strip| strip.convex).collect();
-    let mut closing_points = vec![[Vec::new(), Vec::new()]; strips.len()];
-    for found in &junctions {
-        let mut points = vec![found.common, found.on_third];
-        for shared in std::iter::once(&found.shared).chain(found.step.iter().map(|step| &step.2)) {
-            if let Shared::Fitted(samples) = shared {
-                points.extend(&samples.0);
+    let (sides, convex, closing_points, rails) = if proposed {
+        let sides = strips.iter().map(|strip| strip.faces).collect();
+        let convex = strips.iter().map(|strip| strip.convex).collect();
+        let mut closing_points = vec![[Vec::new(), Vec::new()]; strips.len()];
+        for found in &junctions {
+            let mut points = vec![found.common, found.on_third];
+            for shared in
+                std::iter::once(&found.shared).chain(found.step.iter().map(|step| &step.2))
+            {
+                if let Shared::Fitted(samples) = shared {
+                    points.extend(&samples.0);
+                }
+            }
+            for (strip, end) in found.ends {
+                closing_points[strip][end].extend(&points);
             }
         }
-        for (strip, end) in found.ends {
-            closing_points[strip][end].extend(&points);
+        for found in &open_ends {
+            closing_points[found.end.0][found.end.1].extend(&found.cut.0);
         }
-    }
-    for found in &open_ends {
-        closing_points[found.end.0][found.end.1].extend(&found.cut.0);
-    }
-    let rails = (0..strips.len())
-        .map(|index| [0, 1].map(|side| [0, 1].map(|end| rail_ends[&(index, side, end)].1)))
-        .collect();
+        let rails = (0..strips.len())
+            .map(|index| [0, 1].map(|side| [0, 1].map(|end| rail_ends[&(index, side, end)].1)))
+            .collect();
+        (sides, convex, closing_points, rails)
+    } else {
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+    };
     Ok(Ok(Network {
         model: scratch_model,
         body: rounded,
@@ -2415,7 +2422,7 @@ pub(crate) fn construct(
         rails,
         convex,
         closings: closing_points,
-        replaced,
+        replaced: if proposed { replaced } else { BTreeMap::new() },
     }))
 }
 

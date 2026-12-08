@@ -9,6 +9,7 @@ pub(super) fn lift(
     carriers: &[Carrier<'_>],
     edge_ends: &BTreeMap<EdgeId, [usize; 2]>,
     known: &BTreeMap<EdgeId, [Rational; 2]>,
+    retained_ends: Option<&RetainedEnds>,
     points: &[[f64; 3]],
     uvs: &mut BTreeMap<(usize, usize), Uv>,
     endpoints: &mut BTreeMap<(usize, EdgeId, usize), Uv>,
@@ -31,8 +32,18 @@ pub(super) fn lift(
             let Loop::Coedges(uses) = model.loop_(*lp) else {
                 unreachable!("prechecked")
             };
-            let Some(first) = uses.first() else { continue };
-            let first = model.coedge(*first);
+            if uses.is_empty() {
+                continue;
+            }
+            let start = retained_ends.and_then(|retained| {
+                uses.iter().enumerate().find_map(|(index, handle)| {
+                    let use_ = model.coedge(*handle);
+                    let end = usize::from(use_.sense == Sense::Reversed);
+                    Some((index, retained.get(&(*id, use_.edge))?[end].as_ref()?))
+                })
+            });
+            let first_index = start.map_or(0, |(index, _)| index);
+            let first = model.coedge(uses[first_index]);
             let edge = first.edge;
             if model.edge(edge).start == model.edge(edge).end
                 && matches!(model.geom().curve(model.edge(edge).curve), Curve::Circle(_))
@@ -41,9 +52,12 @@ pub(super) fn lift(
                 continue;
             }
             let first_vertex = edge_ends[&edge][usize::from(first.sense == Sense::Reversed)];
-            let initial = match anchor {
-                Some(seed) => face.invert(points[first_vertex], Some(seed), tolerances, dec)?,
-                None => uvs[&(index, first_vertex)].approx,
+            let initial = match (start, anchor) {
+                (Some((_, uv)), _) => uv.each_ref().map(Rational::to_f64_nearest),
+                (None, Some(seed)) => {
+                    face.invert(points[first_vertex], Some(seed), tolerances, dec)?
+                }
+                (None, None) => uvs[&(index, first_vertex)].approx,
             };
             uvs.insert(
                 (index, first_vertex),
@@ -54,7 +68,7 @@ pub(super) fn lift(
             );
             let mut previous = initial;
             let mut bounds = initial.map(|value| [value, value]);
-            for coedge in uses {
+            for coedge in uses[first_index..].iter().chain(&uses[..first_index]) {
                 let coedge = model.coedge(*coedge);
                 let edge = model.edge(coedge.edge);
                 let natural_reverse = edge.sense == Sense::Reversed;

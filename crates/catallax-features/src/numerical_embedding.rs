@@ -25,7 +25,7 @@ use catallax_topology::numerical::{
     NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim, NumericalTrim,
     NumericalVertex,
 };
-use catallax_topology::{BodyId, EdgeId, Loop, Model, Sense, VertexId};
+use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, Sense, VertexId};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod charts;
@@ -947,10 +947,12 @@ pub fn definition_from_exact_model(
         tolerance_mm,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        false,
+        None,
         dec,
     )
 }
+
+pub(crate) type RetainedEnds = BTreeMap<(FaceId, EdgeId), [Option<[Rational; 2]>; 2]>;
 
 /// [`definition_from_exact_model`] with what is already known of some edges.
 ///
@@ -974,7 +976,7 @@ pub(crate) fn definition_from_exact_model_with(
     tolerance_mm: &Rational,
     known: &BTreeMap<EdgeId, [Rational; 2]>,
     kept: &BTreeMap<(catallax_topology::FaceId, EdgeId), BSplineCurve>,
-    require_kept: bool,
+    retained_ends: Option<&RetainedEnds>,
     dec: &mut Decider,
 ) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
     if !embeds(model, body) {
@@ -1099,6 +1101,7 @@ pub(crate) fn definition_from_exact_model_with(
         &carriers,
         &edge_ends,
         known,
+        retained_ends,
         &approx,
         &mut uvs,
         &mut endpoint_uvs,
@@ -1191,6 +1194,23 @@ pub(crate) fn definition_from_exact_model_with(
                     [&parameters[1], &parameters[0]]
                 };
                 for face in &faces {
+                    let use_key = (face_ids[*face], *id);
+                    if retained_ends.is_some_and(|uses| uses.contains_key(&use_key)) {
+                        if let Some(curve) = kept.get(&use_key) {
+                            let [lo, hi] = curve.domain();
+                            if interval[0] < lo || interval[1] > hi {
+                                return Err(Refusal::new(
+                                    "features.retained-trim",
+                                    format!(
+                                        "edge {id:?} has no retained UV range on {:?}",
+                                        face_ids[*face]
+                                    ),
+                                ));
+                            }
+                            uv_curves.insert((*face, index), curve.clone());
+                        }
+                        continue;
+                    }
                     let Some(parametric) = carriers[*face].parametric() else {
                         continue;
                     };
@@ -1206,7 +1226,7 @@ pub(crate) fn definition_from_exact_model_with(
                             .unwrap_or(&uvs[&(*face, vertex)])
                     });
                     let ends = if ascending { [a, b] } else { [b, a] };
-                    if let Some(curve) = kept.get(&(face_ids[*face], *id)) {
+                    if let Some(curve) = kept.get(&use_key) {
                         // The kept curve is taken where it ends, to a
                         // thousandth of a parameter unit, at the u/v ends
                         // found here, or at them one or more whole turns of
@@ -1267,15 +1287,6 @@ pub(crate) fn definition_from_exact_model_with(
                             };
                             uv_curves.insert((*face, index), curve);
                             continue;
-                        }
-                        if require_kept {
-                            return Err(Refusal::new(
-                                "features.retained-trim",
-                                format!(
-                                    "edge {id:?} has no retained UV range on {:?}",
-                                    face_ids[*face]
-                                ),
-                            ));
                         }
                     }
                     uv_curves.insert(
@@ -1357,21 +1368,25 @@ pub(crate) fn definition_from_exact_model_with(
             for coedge in coedges {
                 let coedge = model.coedge(*coedge);
                 let edge = edge_index[&coedge.edge];
-                let mut walked = edges[edge].vertices;
-                if coedge.sense == Sense::Reversed {
-                    walked.reverse();
-                }
-                trims.push(NumericalTrim {
-                    tag: catallax_topology::numerical::CopyTag::Independent,
-                    edge,
-                    sense: coedge.sense,
-                    uv: walked.map(|vertex| {
+                let stored = retained_ends.and_then(|uses| uses.get(&(*id, coedge.edge)));
+                let mut uv = [0, 1].map(|end| {
+                    let vertex = edges[edge].vertices[end];
+                    stored.and_then(|row| row[end].clone()).unwrap_or_else(|| {
                         endpoint_uvs
                             .get(&(index, coedge.edge, vertex))
                             .unwrap_or(&uvs[&(index, vertex)])
                             .exact
                             .clone()
-                    }),
+                    })
+                });
+                if coedge.sense == Sense::Reversed {
+                    uv.reverse();
+                }
+                trims.push(NumericalTrim {
+                    tag: catallax_topology::numerical::CopyTag::Independent,
+                    edge,
+                    sense: coedge.sense,
+                    uv,
                 });
             }
             loops.push(trims);
@@ -1383,7 +1398,13 @@ pub(crate) fn definition_from_exact_model_with(
             loops,
         };
         planar::outer_first(&mut numerical_face, &edges, dec)?;
-        rings::close_band(&mut numerical_face, &vertices, &mut edges, dec)?;
+        rings::close_band(
+            &mut numerical_face,
+            &vertices,
+            &mut edges,
+            retained_ends.is_some_and(|uses| uses.keys().any(|(face, _)| face == id)),
+            dec,
+        )?;
         for (boundary, uses) in numerical_face.loops.iter().enumerate() {
             for (use_index, trim) in uses.iter().enumerate() {
                 if let Some(curve) = uv_curves.get(&(index, trim.edge)) {

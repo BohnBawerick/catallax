@@ -70,7 +70,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Ball, Decider, Rational, Refusal, Sign};
 use catallax_recipe::{EdgeSelection, Origin, StepId};
-use catallax_shapes::{BSplineCurve, Point3, PointDef};
+use catallax_shapes::{BSplineCurve, Curve, Point3, PointDef, Surface};
 use catallax_topology::{
     Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, FaceId, Loop, Lump, Model, Sense, Shell,
     Vertex, VertexId,
@@ -82,6 +82,7 @@ use super::operand::{Operand, Place};
 use super::section::{boxes_apart, physical_runs};
 use super::{Built, refuse};
 use crate::fillet::numerical::native::{Blend, Network, Part, construct};
+use crate::numerical_embedding::RetainedEnds;
 
 /// The edit of the selected edges.
 pub(crate) enum Edit<'a> {
@@ -146,6 +147,7 @@ struct Source {
     /// The u/v curve the body retained for an edge on a face that uses it
     /// once.
     retained: BTreeMap<(FaceId, EdgeId), BSplineCurve>,
+    trim_ends: RetainedEnds,
 }
 
 impl Source {
@@ -266,6 +268,27 @@ impl Source {
                 ));
             }
         }
+        let mut trim_ends = BTreeMap::new();
+        for (face, &id) in definition.faces.iter().zip(&faces) {
+            for trim in face.loops.iter().flatten() {
+                let mut uv = trim.uv.clone();
+                if trim.sense == Sense::Reversed {
+                    uv.reverse();
+                }
+                if trim_ends
+                    .insert((id, edges[trim.edge]), uv.map(Some))
+                    .is_some()
+                {
+                    return Err(refuse(
+                        edit.code(Cause::Border),
+                        format!(
+                            "edge {} has multiple uses on face {}",
+                            definition.edges[trim.edge].key, face.key
+                        ),
+                    ));
+                }
+            }
+        }
         Ok(Self {
             model,
             body,
@@ -274,6 +297,7 @@ impl Source {
             faces,
             known,
             retained,
+            trim_ends,
         })
     }
 }
@@ -291,7 +315,7 @@ fn select(
 ) -> Result<Selected, Refusal> {
     dec.charge_work(operand.edges.len() as u64)?;
     let mut at_vertex = vec![Vec::new(); operand.vertices.len()];
-    let groups: Vec<_> = physical_runs(operand)
+    let groups: Vec<_> = physical_runs(operand, dec)
         .into_iter()
         .filter_map(|run| {
             let [(a, ..), (b, ..)] = operand.edges[run.parts[0].0].uses[..] else {
@@ -301,7 +325,7 @@ fn select(
             if faces[0] == faces[1] {
                 return None;
             }
-            let pieces: Vec<_> = run.parts.into_iter().map(|(piece, _)| piece).collect();
+            let pieces: Vec<_> = run.parts.into_iter().map(|(piece, ..)| piece).collect();
             Some((faces, pieces))
         })
         .collect();
@@ -1043,19 +1067,58 @@ pub(crate) fn blend(
     // left as it was, and the u/v curves the source retained for those
     // edges on the faces that were kept.
     let face_now: BTreeMap<FaceId, FaceId> = network.kept.iter().copied().collect();
+    let mut kept_curves = BTreeMap::new();
+    let mut kept_ends = BTreeMap::new();
+    for ((face, edge), mut ends) in read.trim_ends {
+        let Some(new_face) = face_now.get(&face) else {
+            continue;
+        };
+        let new_edge = network.replaced.get(&edge).copied().unwrap_or(edge);
+        let spline = read.retained.get(&(face, edge));
+        if let Some(spline) = spline {
+            kept_curves.insert((*new_face, new_edge), spline.clone());
+        }
+        if let Some(range) = shortened.get(&edge) {
+            let old = &read.known[&edge];
+            let surface = read.model.geom().surface(read.model.face(face).surface);
+            let curve = read.model.geom().curve(read.model.edge(edge).curve);
+            let projected = matches!(surface, Surface::Plane(_))
+                && matches!(curve, Curve::Circle(_) | Curve::BSpline(_));
+            let original = ends.clone();
+            for (end, t) in range.iter().enumerate() {
+                if t == &old[end] {
+                    continue;
+                }
+                ends[end] = if let Some(spline) = spline {
+                    let [lo, hi] = spline.domain();
+                    if t < lo || t > hi {
+                        return Err(refuse(
+                            edit.code(Cause::Border),
+                            "the moved end leaves the retained UV range",
+                        ));
+                    }
+                    let [u, v, _] = spline.evaluate_box([t, t], 128, dec)?;
+                    Some([u.mid(), v.mid()])
+                } else if projected {
+                    None
+                } else {
+                    let share = (t - &old[0]) / (&old[1] - &old[0]);
+                    let a = original[0].as_ref().expect("source trim start");
+                    let b = original[1].as_ref().expect("source trim end");
+                    Some(std::array::from_fn(|axis| {
+                        &a[axis] + &(&share * &(&b[axis] - &a[axis]))
+                    }))
+                };
+            }
+        }
+        kept_ends.insert((*new_face, new_edge), ends);
+    }
     let mut known = read.known;
     known.extend(
         shortened
             .into_iter()
             .map(|(old, range)| (network.replaced[&old], range)),
     );
-    let mut kept_curves = BTreeMap::new();
-    for ((face, edge), curve) in &read.retained {
-        if let Some(face) = face_now.get(face) {
-            let edge = network.replaced.get(edge).unwrap_or(edge);
-            kept_curves.insert((*face, *edge), curve.clone());
-        }
-    }
     let (mut built, mut native_trims) = Ball::with_series_reciprocals(|| {
         crate::numerical_embedding::definition_from_exact_model_with(
             &network.model,
@@ -1064,7 +1127,7 @@ pub(crate) fn blend(
             &fit,
             &known,
             &kept_curves,
-            true,
+            Some(&kept_ends),
             dec,
         )
     })

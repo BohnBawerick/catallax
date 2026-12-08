@@ -1046,7 +1046,7 @@ pub(crate) fn boolean(
             &settings.tolerance,
             &known,
             &kept_curves,
-            false,
+            None,
             dec,
         )
     })

@@ -379,16 +379,12 @@ fn chain(
     Ok(at)
 }
 
-fn guard(
-    model: &mut Model,
+fn non_end_faces(
+    model: &Model,
     body: BodyId,
-    (i, runs): (usize, &[Run]),
+    run: &Run,
     uses: &Uses,
-    crossings: &[corner::Crossing],
-    distances: &[Real; 2],
-    dec: &mut Decider,
-) -> Result<(), Refusal> {
-    let run = &runs[i];
+) -> impl Iterator<Item = FaceId> {
     let edge = model.edge(run.edge);
     let ends = [edge.start, edge.end];
     let neighbours: BTreeSet<_> = uses
@@ -401,10 +397,56 @@ fn guard(
         })
         .flat_map(|(_, incident)| incident.iter().map(|(f, _)| *f))
         .collect();
-    for face in model.faces_of_body(body) {
-        if run.faces.contains(&face) || neighbours.contains(&face) {
-            continue;
+    let supports = run.faces;
+    model
+        .faces_of_body(body)
+        .into_iter()
+        .filter(move |face| !supports.contains(face) && !neighbours.contains(face))
+}
+
+fn describe_crossing_failure(
+    model: &Model,
+    body: BodyId,
+    crossing: corner::Crossing,
+    (runs, uses, applied): (&[Run], &Uses, &[corner::Crossing]),
+    mut failure: corner::CrossingFailure,
+    distances: &[Real; 2],
+    dec: &mut Decider,
+) -> Refusal {
+    if failure.refusal.code.starts_with("chamfer.") {
+        let (onset, _) = crossing.onset(model);
+        for i in crossing.runs {
+            let tracks = region_tracks(model, &runs[i], applied);
+            for face in non_end_faces(model, body, &runs[i], uses) {
+                let support = model.geom().surface(model.face(face).surface);
+                if let Ok(Some(scale)) = corner::support_limit(support, &tracks, dec)
+                    && matches!(
+                        sign(&(&scale - &onset), dec),
+                        Ok(Sign::Negative | Sign::Zero)
+                    )
+                    && failure.limit.as_ref().is_none_or(|(limit, _)| {
+                        matches!(sign(&(&scale - limit), dec), Ok(Sign::Negative))
+                    })
+                {
+                    failure.limit = Some((scale, "this corner stays clear of the support"));
+                }
+            }
         }
+    }
+    failure.describe(distances, dec)
+}
+
+fn guard(
+    model: &mut Model,
+    body: BodyId,
+    (i, runs): (usize, &[Run]),
+    uses: &Uses,
+    crossings: &[corner::Crossing],
+    distances: &[Real; 2],
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let run = &runs[i];
+    for face in non_end_faces(model, body, run, uses) {
         let other = model.geom().surface(model.face(face).surface);
         if !run
             .definition
@@ -517,13 +559,14 @@ pub(crate) fn build(
                 .count();
             if incident.len() > 3 && active.len() == edges {
                 let face = corner::facet(model, body, old, &active, &mut runs, step, dec)
-                    .map_err(unknown)?;
+                    .map_err(corner::CornerRefusal::describe)?;
                 edit.faces.push((runs[active[0]].faces[0], face));
                 continue;
             }
-            return Err(unknown(bad(
+            return Err(corner::CornerRefusal::Coverage(
                 "line-strip end needs a regular three-face vertex",
-            )));
+            )
+            .describe());
         }
         match active.as_slice() {
             [i] => {
@@ -611,13 +654,13 @@ pub(crate) fn build(
                         end_changes.insert((*edge, old), q);
                     }
                 }
-                Ok(())
+                Ok::<_, corner::CornerRefusal>(())
             })()
-            .map_err(unknown)?,
+            .map_err(corner::CornerRefusal::describe)?,
             [i, j, k] => {
                 if let Some(face) =
                     corner::three(model, body, old, [*i, *j, *k], &mut runs, step, dec)
-                        .map_err(unknown)?
+                        .map_err(corner::CornerRefusal::describe)?
                 {
                     edit.faces.push((runs[*i].faces[0], face));
                 }
@@ -650,10 +693,21 @@ pub(crate) fn build(
                 &region_points(model, b),
                 dec,
             )? {
-                match corner::crossing(model, &uses, &runs, [i, j], distances, dec)
-                    .map_err(unknown)?
-                {
-                    Some(crossing) => crossings.push(crossing),
+                match corner::crossing(model, &uses, &runs, [i, j], dec).map_err(unknown)? {
+                    Some(crossing) => {
+                        if let Some(failure) = crossing.blocked(model) {
+                            return Err(describe_crossing_failure(
+                                model,
+                                body,
+                                crossing,
+                                (&runs, &uses, &[]),
+                                failure,
+                                distances,
+                                dec,
+                            ));
+                        }
+                        crossings.push(crossing);
+                    }
                     None => {
                         unresolved.insert((i, j));
                     }
@@ -661,17 +715,20 @@ pub(crate) fn build(
             }
         }
     }
-    for &crossing in &crossings {
-        corner::cross(
-            model,
-            crossing,
-            &mut runs,
-            &mut edit,
-            &mut end_changes,
-            distances,
-            dec,
-        )
-        .map_err(unknown)?;
+    for (index, &crossing) in crossings.iter().enumerate() {
+        if let Err(failure) =
+            corner::cross(model, crossing, &mut runs, &mut edit, &mut end_changes, dec)
+        {
+            return Err(describe_crossing_failure(
+                model,
+                body,
+                crossing,
+                (&runs, &uses, &crossings[..index]),
+                failure,
+                distances,
+                dec,
+            ));
+        }
     }
     for i in 0..runs.len() {
         guard(model, body, (i, &runs), &uses, &crossings, distances, dec)?;

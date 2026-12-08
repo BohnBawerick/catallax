@@ -646,7 +646,6 @@ fn a_mixed_mitre_names_its_limit_at_a_non_end_support() {
 fn opposite_top_chamfers_name_the_half_width_limit() {
     let mut case = corner_case("crossing-ends");
     let steps = case["recipe"]["steps"].as_array_mut().unwrap();
-    steps[0]["size"] = json!(["10", "10", "10"]);
     steps.remove(1);
     let top = json!({"step":"base", "role":"end"});
     steps[1]["body"] = json!("base");
@@ -655,24 +654,42 @@ fn opposite_top_chamfers_name_the_half_width_limit() {
         {"between":[top, side("x_min")]},
         {"between":[top, side("x_max")]}
     ]);
-    let refusal = corner_refusal(&case["recipe"]);
-    assert_eq!(refusal.code, "chamfer.unsupported-overflow");
-    assert!(
-        refusal.detail.contains("exactly 5 mm and exactly 5 mm"),
-        "{refusal:?}"
-    );
+    for (height, limit) in [("10", "5"), ("4", "4")] {
+        case["recipe"]["steps"][0]["size"] = json!(["10", "10", height]);
+        let refusal = corner_refusal(&case["recipe"]);
+        assert_eq!(refusal.code, "chamfer.unsupported-overflow");
+        assert!(
+            refusal
+                .detail
+                .contains(&format!("exactly {limit} mm and exactly {limit} mm")),
+            "{refusal:?}"
+        );
+    }
 }
 
 #[test]
 fn crossing_ends_name_support_contact_before_crossing_onset() {
     let mut case = corner_case("crossing-ends");
-    case["recipe"]["steps"][0]["size"][2] = json!("3/4");
+    for (height, limit) in [("3/4", "0.75"), ("1/4", "0.25")] {
+        case["recipe"]["steps"][0]["size"][2] = json!(height);
+        let refusal = corner_refusal(&case["recipe"]);
+        assert_eq!(refusal.code, "chamfer.unsupported-overflow");
+        assert!(
+            refusal
+                .detail
+                .contains(&format!("exactly {limit} mm and exactly {limit} mm")),
+            "{refusal:?}"
+        );
+    }
+}
+
+#[test]
+fn a_noncoplanar_four_chamfer_corner_names_a_zero_limit() {
+    let mut case = corner_case("four-chamfer-facet");
+    let steps = case["recipe"]["steps"].as_array_mut().unwrap();
+    steps.last_mut().unwrap()["other_distance"] = json!("2");
     let refusal = corner_refusal(&case["recipe"]);
-    assert_eq!(refusal.code, "chamfer.unsupported-overflow");
-    assert!(
-        refusal
-            .detail
-            .contains("exactly 0.75 mm and exactly 0.75 mm"),
-        "{refusal:?}"
-    );
+    assert_eq!(refusal.code, "chamfer.unsupported-topology");
+    assert!(refusal.detail.contains("do not lie in one plane; no setback builds this corner at the current ratio (limit 0 mm)"), "{refusal:?}");
+    assert!(!refusal.detail.contains("maximum unknown"), "{refusal:?}");
 }

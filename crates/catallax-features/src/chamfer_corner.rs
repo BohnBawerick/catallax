@@ -13,6 +13,37 @@ use super::*;
 use crate::refusal_limit::{bound, unknown};
 use catallax_shapes::{Plane, Vector3};
 
+pub(super) enum CornerRefusal {
+    Invariant(&'static str),
+    Coverage(&'static str),
+    Sized(Refusal),
+    Other(Refusal),
+}
+
+impl From<Refusal> for CornerRefusal {
+    fn from(refusal: Refusal) -> Self {
+        Self::Other(refusal)
+    }
+}
+
+impl CornerRefusal {
+    pub(super) fn describe(self) -> Refusal {
+        let (detail, size) = match self {
+            Self::Invariant(detail) => (
+                detail,
+                "no setback builds this corner at the current ratio (limit 0 mm)",
+            ),
+            Self::Coverage(detail) => (detail, "this corner kind is not supported at any size"),
+            Self::Sized(refusal) => return refusal,
+            Self::Other(refusal) => return unknown(refusal),
+        };
+        let mut refusal = bad(detail);
+        refusal.detail.push_str("; ");
+        refusal.detail.push_str(size);
+        refusal
+    }
+}
+
 pub(super) fn three(
     model: &mut Model,
     body: BodyId,
@@ -21,10 +52,10 @@ pub(super) fn three(
     runs: &mut [Run],
     step: &StepId,
     dec: &mut Decider,
-) -> Result<Option<FaceId>, Refusal> {
+) -> Result<Option<FaceId>, CornerRefusal> {
     let convex = active.map(|i| runs[i].definition.convex);
     if convex.iter().all(|c| !c) {
-        return Err(bad(
+        return Err(CornerRefusal::Coverage(
             "three concave strips at a vertex need a corner continuation",
         ));
     }
@@ -43,7 +74,9 @@ pub(super) fn three(
             .filter(|i| runs[*i].faces.contains(&face))
             .collect();
         let [a, b] = touching.as_slice() else {
-            return Err(bad("three strips must meet pairwise on three input planes"));
+            return Err(CornerRefusal::Coverage(
+                "three strips must meet pairwise on three input planes",
+            ));
         };
         let point = line_line(rail(&runs[*a], face)?, rail(&runs[*b], face)?, dec)?;
         let vertex = vertex(model, point.clone());
@@ -54,18 +87,26 @@ pub(super) fn three(
         }
     }
     let [(a, p), (b, q), (c, r)] = points.as_slice() else {
-        return Err(bad("a three-strip corner needs three incident input faces"));
+        return Err(CornerRefusal::Coverage(
+            "a three-strip corner needs three incident input faces",
+        ));
     };
     let reference = q.minus(p);
     let mut normal = reference.cross(&r.minus(p));
     if sign(&normal.norm_squared(), dec)? == Sign::Zero {
-        return Err(bad("the three corner contacts collapse to a line"));
+        return Err(CornerRefusal::Invariant(
+            "the three corner contacts collapse to a line",
+        ));
     }
     let old_point = model.geom().position(model.vertex(old).point);
     let reverse = match sign(&old_point.minus(p).dot(&normal), dec)? {
         Sign::Positive => false,
         Sign::Negative => true,
-        Sign::Zero => return Err(bad("the corner plane has no removed-material side")),
+        Sign::Zero => {
+            return Err(CornerRefusal::Invariant(
+                "the corner plane has no removed-material side",
+            ));
+        }
     };
     if reverse {
         normal = normal.scaled(&Real::from_i64(-1));
@@ -127,20 +168,26 @@ fn position(model: &Model, v: VertexId) -> Point3 {
     model.geom().position(model.vertex(v).point)
 }
 
-fn strip_plane(run: &Run) -> Result<Plane, Refusal> {
+fn strip_plane(run: &Run) -> Result<Plane, CornerRefusal> {
     match &run.definition.surface {
         Surface::Plane(plane) => Ok(plane.clone()),
-        _ => Err(bad("corner strips must be planes")),
+        _ => Err(CornerRefusal::Coverage("corner strips must be planes")),
     }
 }
 
 /// The point where three planes \`n_k . x = r_k\` meet, with \`x\` measured from
 /// wherever the right-hand sides are.
-fn solve3(rows: [&Vector3; 3], rhs: [&Real; 3], dec: &mut Decider) -> Result<Vector3, Refusal> {
+fn solve3(
+    rows: [&Vector3; 3],
+    rhs: [&Real; 3],
+    dec: &mut Decider,
+) -> Result<Vector3, CornerRefusal> {
     let [a, b, c] = rows;
     let det = a.dot(&b.cross(c));
     if sign(&det, dec)? == Sign::Zero {
-        return Err(bad("corner planes do not meet in one point"));
+        return Err(CornerRefusal::Invariant(
+            "corner planes do not meet in one point",
+        ));
     }
     let sum = b
         .cross(c)
@@ -181,9 +228,9 @@ pub(super) fn mitre_pair(
     edit: &mut Replacement,
     end_changes: &mut BTreeMap<(EdgeId, VertexId), VertexId>,
     dec: &mut Decider,
-) -> Result<(), Refusal> {
+) -> Result<(), CornerRefusal> {
     if runs[i].definition.convex != runs[j].definition.convex {
-        return Err(bad(
+        return Err(CornerRefusal::Coverage(
             "unequal end contacts of a convex and a concave strip need a corner continuation",
         ));
     }
@@ -192,7 +239,11 @@ pub(super) fn mitre_pair(
     let (deep, shallow, deep_face, shallow_face, q) = match sign(&reach, dec)? {
         Sign::Positive => (i, j, a, b, qa.clone()),
         Sign::Negative => (j, i, b, a, qb.clone()),
-        Sign::Zero => return Err(bad("the end contacts lie either side of the vertex")),
+        Sign::Zero => {
+            return Err(CornerRefusal::Invariant(
+                "the end contacts lie either side of the vertex",
+            ));
+        }
     };
     let cut = strip_plane(&runs[deep])?;
     let m = line_plane(rail(&runs[shallow], shallow_face)?, &cut, dec)?;
@@ -241,7 +292,7 @@ fn mixed(
     active: [usize; 3],
     runs: &mut [Run],
     dec: &mut Decider,
-) -> Result<(), Refusal> {
+) -> Result<(), CornerRefusal> {
     let convex = active.map(|i| runs[i].definition.convex);
     let odd = (0..3)
         .find(|k| convex.iter().filter(|c| **c == convex[*k]).count() == 1)
@@ -255,11 +306,15 @@ fn mixed(
             .iter()
             .copied()
             .find(|f| runs[y].faces.contains(f))
-            .ok_or_else(|| bad("three strips must meet pairwise on three input planes"))
+            .ok_or_else(|| {
+                CornerRefusal::Coverage("three strips must meet pairwise on three input planes")
+            })
     };
     let faces = [shared(p, q)?, shared(p, o)?, shared(q, o)?];
     if faces[0] == faces[1] || faces[0] == faces[2] || faces[1] == faces[2] {
-        return Err(bad("three strips must meet pairwise on three input planes"));
+        return Err(CornerRefusal::Coverage(
+            "three strips must meet pairwise on three input planes",
+        ));
     }
     let origin = position(model, old);
     let mut normals = Vec::with_capacity(3);
@@ -305,9 +360,9 @@ fn mixed(
     }
     for form in &forms {
         if sign(form, dec)? != Sign::Positive {
-            return Err(bad(
+            return Err(CornerRefusal::Sized(bad(
                 "a chamfer at a mixed corner is too wide for the mitre; no positive common scale of the two setbacks fits this mitre (both setbacks reach their limit at 0 mm)",
-            ));
+            )));
         }
     }
     let x_pq = line_line(rail(&runs[p], faces[0])?, rail(&runs[q], faces[0])?, dec)?;
@@ -343,15 +398,17 @@ pub(super) fn facet(
     runs: &mut [Run],
     step: &StepId,
     dec: &mut Decider,
-) -> Result<FaceId, Refusal> {
+) -> Result<FaceId, CornerRefusal> {
     if active.iter().any(|i| !runs[*i].definition.convex) {
-        return Err(bad(
+        return Err(CornerRefusal::Coverage(
             "a corner of four or more strips of both convexities needs a corner patch",
         ));
     }
     let faces: BTreeSet<_> = active.iter().flat_map(|i| runs[*i].faces).collect();
     if faces.len() != active.len() {
-        return Err(bad("the chosen strips at a vertex must pair up its faces"));
+        return Err(CornerRefusal::Coverage(
+            "the chosen strips at a vertex must pair up its faces",
+        ));
     }
     let mut touching = BTreeMap::new();
     for face in &faces {
@@ -362,7 +419,9 @@ pub(super) fn facet(
             .filter(|i| runs[*i].faces.contains(face))
             .collect();
         let [a, b] = at.as_slice() else {
-            return Err(bad("each face at the vertex must lie between two strips"));
+            return Err(CornerRefusal::Coverage(
+                "each face at the vertex must lie between two strips",
+            ));
         };
         touching.insert(*face, [*a, *b]);
     }
@@ -382,11 +441,15 @@ pub(super) fn facet(
             break;
         }
         if cycle.len() == faces.len() {
-            return Err(bad("the faces at the vertex do not form one ring"));
+            return Err(CornerRefusal::Coverage(
+                "the faces at the vertex do not form one ring",
+            ));
         }
     }
     if cycle.len() != faces.len() {
-        return Err(bad("the faces at the vertex do not form one ring"));
+        return Err(CornerRefusal::Coverage(
+            "the faces at the vertex do not form one ring",
+        ));
     }
     let n = cycle.len();
     let mut points = Vec::with_capacity(n);
@@ -402,11 +465,13 @@ pub(super) fn facet(
         .minus(&points[0])
         .cross(&points[2].minus(&points[0]));
     if sign(&normal.norm_squared(), dec)? == Sign::Zero {
-        return Err(bad("the corner crossings collapse to a line"));
+        return Err(CornerRefusal::Invariant(
+            "the corner crossings collapse to a line",
+        ));
     }
     for point in &points[3..] {
         if sign(&point.minus(&points[0]).dot(&normal), dec)? != Sign::Zero {
-            return Err(bad(
+            return Err(CornerRefusal::Invariant(
                 "the crossings of four or more chamfers at a vertex do not lie in one plane",
             ));
         }
@@ -417,7 +482,7 @@ pub(super) fn facet(
         let c = &points[(k + 1) % n];
         let turn = b.minus(a).cross(&c.minus(b)).dot(&normal);
         if sign(&turn, dec)? != Sign::Positive {
-            return Err(bad(
+            return Err(CornerRefusal::Invariant(
                 "the crossings of the chamfers at a vertex do not bound a convex polygon",
             ));
         }
@@ -434,7 +499,7 @@ pub(super) fn facet(
             let at = sign(&point.minus(&plane.origin).dot(&plane.normal), dec)?;
             let removed = sign(&vertex.minus(&plane.origin).dot(&plane.normal), dec)?;
             if at == Sign::Zero || at == removed {
-                return Err(bad(
+                return Err(CornerRefusal::Invariant(
                     "a chamfer crossing at the vertex lies inside another chamfer",
                 ));
             }
@@ -444,7 +509,11 @@ pub(super) fn facet(
     let reverse = match sign(&origin.minus(&points[0]).dot(&normal), dec)? {
         Sign::Positive => false,
         Sign::Negative => true,
-        Sign::Zero => return Err(bad("the corner plane has no removed-material side")),
+        Sign::Zero => {
+            return Err(CornerRefusal::Invariant(
+                "the corner plane has no removed-material side",
+            ));
+        }
     };
     let reference = points[1].minus(&points[0]);
     let surface = Surface::Plane(Plane {
@@ -508,6 +577,7 @@ pub(super) struct Crossing {
     feet: [VertexId; 2],
     shared: FaceId,
     end: FaceId,
+    blocked: Option<&'static str>,
 }
 
 /// Finds a [\`Crossing\`] between two strips whose regions overlap. Only the
@@ -517,7 +587,6 @@ pub(super) fn crossing(
     uses: &Uses,
     runs: &[Run],
     [i, j]: [usize; 2],
-    distances: &[Real; 2],
     dec: &mut Decider,
 ) -> Result<Option<Crossing>, Refusal> {
     let (a, b) = (&runs[i], &runs[j]);
@@ -574,43 +643,23 @@ pub(super) fn crossing(
                 let span = position(model, *pb)
                     .minus(&position(model, *pa))
                     .dot(&direction);
-                match sign(&span, dec)? {
+                let blocked = match sign(&span, dec)? {
                     Sign::Positive => continue,
-                    Sign::Zero => {
-                        return Err(name_span_limit(
-                            Refusal::new(
-                                "chamfer.unsupported-overflow",
-                                "chamfer ends meet exactly on a neighbouring edge",
-                            ),
-                            distances,
-                            &direction.norm_squared(),
-                            &span,
-                            dec,
-                        ));
-                    }
+                    Sign::Zero => Some("chamfer ends meet exactly on a neighbouring edge"),
                     Sign::Negative if a.definition.convex != b.definition.convex => {
-                        return Err(name_span_limit(
-                            Refusal::new(
-                                "chamfer.unsupported-overflow",
-                                "crossing chamfer ends of opposite convexities need continuation",
-                            ),
-                            distances,
-                            &direction.norm_squared(),
-                            &span,
-                            dec,
-                        ));
+                        Some("crossing chamfer ends of opposite convexities need continuation")
                     }
-                    Sign::Negative => {
-                        return Ok(Some(Crossing {
-                            runs: [i, j],
-                            edge: *edge,
-                            at: [va, vb],
-                            feet: [*pa, *pb],
-                            shared,
-                            end,
-                        }));
-                    }
-                }
+                    Sign::Negative => None,
+                };
+                return Ok(Some(Crossing {
+                    runs: [i, j],
+                    edge: *edge,
+                    at: [va, vb],
+                    feet: [*pa, *pb],
+                    shared,
+                    end,
+                    blocked,
+                }));
             }
         }
     }
@@ -618,7 +667,18 @@ pub(super) fn crossing(
 }
 
 impl Crossing {
-    fn onset(self, model: &Model) -> (Real, Point3) {
+    pub(super) fn blocked(self, model: &Model) -> Option<CrossingFailure> {
+        self.blocked.map(|detail| self.span_failure(model, detail))
+    }
+
+    fn span_failure(self, model: &Model, detail: &str) -> CrossingFailure {
+        CrossingFailure {
+            refusal: Refusal::new("chamfer.unsupported-overflow", detail),
+            limit: Some((self.onset(model).0, "this corner span stays open")),
+        }
+    }
+
+    pub(super) fn onset(self, model: &Model) -> (Real, Point3) {
         let [a, b] = self.at.map(|v| position(model, v));
         let [pa, pb] = self.feet.map(|v| position(model, v));
         let direction = b.minus(&a);
@@ -635,6 +695,29 @@ impl Crossing {
                 let crease = model.edge(caps[0]);
                 crease.start == Some(v) || crease.end == Some(v)
             })
+    }
+}
+
+pub(super) struct CrossingFailure {
+    pub(super) refusal: Refusal,
+    pub(super) limit: Option<(Real, &'static str)>,
+}
+
+impl From<Refusal> for CrossingFailure {
+    fn from(refusal: Refusal) -> Self {
+        Self {
+            refusal,
+            limit: None,
+        }
+    }
+}
+
+impl CrossingFailure {
+    pub(super) fn describe(mut self, distances: &[Real; 2], dec: &mut Decider) -> Refusal {
+        if let Some((scale, what)) = self.limit {
+            name_size(&mut self.refusal, distances, &scale, what, dec);
+        }
+        unknown(self.refusal)
     }
 }
 
@@ -694,9 +777,8 @@ pub(super) fn cross(
     runs: &mut [Run],
     edit: &mut Replacement,
     end_changes: &mut BTreeMap<(EdgeId, VertexId), VertexId>,
-    distances: &[Real; 2],
     dec: &mut Decider,
-) -> Result<(), Refusal> {
+) -> Result<(), CrossingFailure> {
     let Crossing {
         runs: [i, j],
         edge,
@@ -704,23 +786,18 @@ pub(super) fn cross(
         feet: _,
         shared,
         end,
+        blocked: _,
     } = crossing;
-    let singular = |mut refusal: Refusal, dec: &mut Decider| {
+    let singular = |refusal: Refusal| {
         if refusal.code == "chamfer.unsupported-topology" {
-            refusal.code = "chamfer.unsupported-overflow";
-            name_size(
-                &mut refusal,
-                distances,
-                &crossing.onset(model).0,
-                "this corner span stays open",
-                dec,
-            );
+            crossing.span_failure(model, &refusal.detail)
+        } else {
+            refusal.into()
         }
-        refusal
     };
-    let x = line_line(rail(&runs[i], shared)?, rail(&runs[j], shared)?, dec)
-        .map_err(|refusal| singular(refusal, dec))?;
-    let [ci, cj] = [strip_plane(&runs[i])?, strip_plane(&runs[j])?];
+    let x = line_line(rail(&runs[i], shared)?, rail(&runs[j], shared)?, dec).map_err(singular)?;
+    let ci = strip_plane(&runs[i]).map_err(CornerRefusal::describe)?;
+    let cj = strip_plane(&runs[j]).map_err(CornerRefusal::describe)?;
     let face = plane(model, end)?.clone();
     let rhs = [&ci, &cj, &face].map(|p| p.origin.minus(&Point3::origin()).dot(&p.normal));
     let y = Point3::origin().plus(
@@ -729,26 +806,29 @@ pub(super) fn cross(
             [&rhs[0], &rhs[1], &rhs[2]],
             dec,
         )
-        .map_err(|refusal| singular(refusal, dec))?,
+        .map_err(|error| match error {
+            CornerRefusal::Invariant(detail) => crossing.span_failure(model, detail),
+            other => other.describe().into(),
+        })?,
     );
     if !catallax_boolean::face_contains(model, end, &y, dec)? {
         let (start, from) = crossing.onset(model);
-        return Err(name_foot_limit(
-            model,
-            Refusal::new(
+        let track = Track {
+            start,
+            before: from.clone(),
+            from,
+            to: y,
+        };
+        return Err(CrossingFailure {
+            refusal: Refusal::new(
                 "chamfer.unsupported-overflow",
                 "crossing chamfer ends meet outside the face between them",
             ),
-            end,
-            &Track {
-                start,
-                before: from.clone(),
-                from,
-                to: y,
-            },
-            distances,
-            dec,
-        )?);
+            limit: foot_limit(model, end, &track, dec)
+                .ok()
+                .flatten()
+                .map(|scale| (scale, "this corner point stays on its face")),
+        });
     }
     let other = |k: usize| *runs[k].faces.iter().find(|f| **f != shared).unwrap();
     let za = runs[i].ends[&(va, other(i))];
@@ -763,32 +843,28 @@ pub(super) fn cross(
                    to: VertexId,
                    old: Option<VertexId>,
                    dec: &mut Decider| {
-        connector(model, a, b, from, to, dec).or_else(|mut refusal| {
-            if refusal.code == "chamfer.unsupported-topology"
-                && same(&position(model, from), &position(model, to), dec)?
-            {
+        connector(model, a, b, from, to, dec).map_err(|mut refusal| {
+            let limit = if refusal.code == "chamfer.unsupported-topology"
+                && matches!(
+                    same(&position(model, from), &position(model, to), dec),
+                    Ok(true)
+                ) {
                 let (onset, point) = crossing.onset(model);
                 let limit = if let Some(old) = old {
                     let origin = position(model, old);
                     let at_onset = origin.plus(&position(model, to).minus(&origin).scaled(&onset));
-                    if same(&point, &at_onset, dec)? {
-                        onset
-                    } else {
-                        Real::one()
-                    }
+                    same(&point, &at_onset, dec)
+                        .ok()
+                        .map(|coincident| if coincident { onset } else { Real::one() })
                 } else {
-                    onset
+                    Some(onset)
                 };
                 refusal.code = "chamfer.unsupported-overflow";
-                name_size(
-                    &mut refusal,
-                    distances,
-                    &limit,
-                    "this crossing connector stays open",
-                    dec,
-                );
-            }
-            Err(refusal)
+                limit.map(|scale| (scale, "this crossing connector stays open"))
+            } else {
+                None
+            };
+            CrossingFailure { refusal, limit }
         })
     };
     let crease = connect(model, &si, &sj, vx, vy, None, dec)?;
@@ -818,22 +894,40 @@ pub(super) fn name_foot_limit(
     distances: &[Real; 2],
     dec: &mut Decider,
 ) -> Result<Refusal, Refusal> {
+    if let Some(scale) = foot_limit(model, face, track, dec)? {
+        name_size(
+            &mut refusal,
+            distances,
+            &scale,
+            "this corner point stays on its face",
+            dec,
+        );
+    }
+    Ok(unknown(refusal))
+}
+
+fn foot_limit(
+    model: &mut Model,
+    face: FaceId,
+    track: &Track,
+    dec: &mut Decider,
+) -> Result<Option<Real>, Refusal> {
     let Surface::Plane(support) = model.geom().surface(model.face(face).surface) else {
-        return Ok(unknown(refusal));
+        return Ok(None);
     };
     let ray = track.to.minus(&track.from);
     let mut best: Option<Real> = None;
     for lp in &model.face(face).loops {
         let Loop::Coedges(cs) = model.loop_(*lp) else {
-            return Ok(unknown(refusal));
+            return Ok(None);
         };
         for c in cs {
             let e = model.edge(model.coedge(*c).edge);
             let (Some(s), Some(t)) = (e.start, e.end) else {
-                return Ok(unknown(refusal));
+                return Ok(None);
             };
             if !matches!(model.geom().curve(e.curve), Curve::Line(_)) {
-                return Ok(unknown(refusal));
+                return Ok(None);
             }
             let a = position(model, s);
             let along = position(model, t).minus(&a);
@@ -870,15 +964,9 @@ pub(super) fn name_foot_limit(
             dec,
         )?
     {
-        name_size(
-            &mut refusal,
-            distances,
-            &scale_between(&track.start, &Real::one(), &factor),
-            "this corner point stays on its face",
-            dec,
-        );
+        return Ok(Some(scale_between(&track.start, &Real::one(), &factor)));
     }
-    Ok(unknown(refusal))
+    Ok(None)
 }
 
 pub(super) fn name_span_limit(
@@ -905,17 +993,34 @@ pub(super) fn name_support_limit(
     distances: &[Real; 2],
     dec: &mut Decider,
 ) -> Result<Refusal, Refusal> {
+    if let Some(scale) = support_limit(surface, tracks, dec)? {
+        name_size(
+            &mut refusal,
+            distances,
+            &scale,
+            "this corner stays clear of the support",
+            dec,
+        );
+    }
+    Ok(unknown(refusal))
+}
+
+pub(super) fn support_limit(
+    surface: &Surface,
+    tracks: &[Track],
+    dec: &mut Decider,
+) -> Result<Option<Real>, Refusal> {
     let Surface::Plane(plane) = surface else {
-        return Ok(unknown(refusal));
+        return Ok(None);
     };
     let value = |point: &Point3| point.minus(&plane.origin).dot(&plane.normal);
     let breaks = track_breaks(tracks.iter(), dec)?;
     let Some(first) = tracks.first() else {
-        return Ok(unknown(refusal));
+        return Ok(None);
     };
     let side = sign(&value(&first.before), dec)?;
     if side == Sign::Zero {
-        return Ok(unknown(refusal));
+        return Ok(None);
     }
     for interval in breaks.windows(2) {
         let [lo, hi] = [&interval[0], &interval[1]];
@@ -924,24 +1029,17 @@ pub(super) fn name_support_limit(
             let a = value(&track.at(lo, dec)?);
             let b = value(&track.at(hi, dec)?);
             if sign(&a, dec)? != side {
-                return Ok(unknown(refusal));
+                return Ok(None);
             }
             if sign(&b, dec)? != side {
                 keep_first(&mut first, &a / &(&a - &b), dec)?;
             }
         }
         if let Some(fraction) = first {
-            name_size(
-                &mut refusal,
-                distances,
-                &scale_between(lo, hi, &fraction),
-                "this corner stays clear of the support",
-                dec,
-            );
-            break;
+            return Ok(Some(scale_between(lo, hi, &fraction)));
         }
     }
-    Ok(unknown(refusal))
+    Ok(None)
 }
 
 pub(super) fn name_overlap_limit(

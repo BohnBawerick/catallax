@@ -158,10 +158,12 @@ fn what_has_no_construction_on_a_tolerant_body_refuses_by_its_own_name() {
         (step.as_str(), blind.code),
         ("drilled", "hole.numerical-tool")
     );
-    // An operation with no construction on such a body says so. The old
-    // name is gone.
-    let (step, again) = refusal(vec![json!({"id": "again", "op": "fillet", "body": "round",
-        "radius": "1", "edges": [{"between": [side("blank", "top"), side("blank", "left-round")]}]})]);
+    // An operation with no construction on such a body says so: a pattern
+    // of the body is one. The old name is gone.
+    let (step, again) = refusal(vec![
+        json!({"id": "again", "op": "pattern", "body": "round",
+        "layout": {"linear": {"vector": ["100", "0", "0"], "count": 2}}}),
+    ]);
     assert_eq!(
         (step.as_str(), again.code),
         ("again", "features.tolerant-input")

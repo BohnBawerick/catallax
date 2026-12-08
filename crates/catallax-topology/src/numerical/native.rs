@@ -460,7 +460,7 @@ pub fn boolean_operand_bounds<'a>(
 ) -> Result<BTreeMap<&'a str, Rational>, Refusal> {
     dec.charge_work(definition.edges.len() as u64)?;
     let selected = (0..definition.edges.len()).collect();
-    let uses = edge_proof::certified_bounds(definition, native_trims, &selected, limit, dec)?;
+    let uses = edge_proof::certified_bounds(definition, native_trims, &selected, limit, true, dec)?;
     Ok(by_edge_key(definition, &uses))
 }
 
@@ -560,6 +560,7 @@ impl NumericalBody {
             &self.native_trims,
             &check,
             &self.options.tolerance_mm,
+            true,
             dec,
         )?);
         Ok(BooleanEdgeBounds {

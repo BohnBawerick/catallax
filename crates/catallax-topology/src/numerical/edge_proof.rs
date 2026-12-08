@@ -199,6 +199,7 @@ pub fn prove_numerical_edges(
         cancel,
         None,
         None,
+        false,
         &mut Decider::default(),
     )
 }
@@ -212,6 +213,7 @@ fn prove_numerical_selection(
     cancel: &AtomicBool,
     selected: Option<&BTreeSet<usize>>,
     mut bounds: Option<&mut EdgeUseBounds>,
+    optimized: bool,
     dec: &mut Decider,
 ) -> EdgeProofReport {
     let native: BTreeMap<_, _> = native_trims
@@ -262,16 +264,8 @@ fn prove_numerical_selection(
                 let face = &definition.faces[face_index];
                 let trim = &face.loops[boundary][slot];
                 let native = native.get(&(face.key.as_str(), boundary, slot)).copied();
-                let squared = prove_use_on(
-                    edge,
-                    face,
-                    trim,
-                    native,
-                    &limit_sq,
-                    work,
-                    dec,
-                    selected.is_some(),
-                )?;
+                let squared =
+                    prove_use_on(edge, face, trim, native, &limit_sq, work, dec, optimized)?;
                 if let Some(bounds) = bounds.as_deref_mut() {
                     bounds.entry(i).or_default().insert(
                         (face_index, boundary, slot),
@@ -299,6 +293,7 @@ pub(super) fn certified_bounds(
     native_trims: &[NumericalNativeTrim],
     selected: &BTreeSet<usize>,
     limit: &Rational,
+    optimized: bool,
     dec: &mut Decider,
 ) -> Result<EdgeUseBounds, Refusal> {
     if selected.is_empty() {
@@ -322,6 +317,7 @@ pub(super) fn certified_bounds(
         &AtomicBool::new(false),
         Some(selected),
         Some(&mut bounds),
+        optimized,
         dec,
     );
     dec.charge_traversal(0)?;
@@ -354,16 +350,34 @@ pub(super) fn certified_refit_bound(
             cancel: &AtomicBool::new(false),
             charged: true,
         };
-        let proof = prove_use_on(
-            edge,
-            face,
-            trim,
-            Some(curve),
-            &(cap * cap),
-            &mut work,
-            dec,
-            true,
-        );
+        let limit_sq = cap * cap;
+        let [first, last] = traversal(trim, edge);
+        let proof = (|| {
+            if matches!(edge.curve, Curve::Circle(_))
+                && let Some(bound) = circular_copy(
+                    &edge.curve,
+                    &face.surface,
+                    &ParameterMap::Native(curve),
+                    [first.min(last), first.max(last)],
+                    harmonic_norm_bound,
+                    &mut work,
+                    dec,
+                )?
+                && bound <= limit_sq
+            {
+                return Ok(bound);
+            }
+            prove_use_on(
+                edge,
+                face,
+                trim,
+                Some(curve),
+                &limit_sq,
+                &mut work,
+                dec,
+                false,
+            )
+        })();
         *spent = limits.work - work.left;
         dec.charge_traversal(0)?;
         Ok(proof.ok().map(|squared| distance_bound(&squared, cap)))
@@ -737,7 +751,15 @@ fn prove_use_on(
     if optimized
         && matches!(edge.curve, Curve::Circle(_))
         && !matches!(map, ParameterMap::Projected(_))
-        && let Some(bound) = circular_copy(&edge.curve, &face.surface, &map, [lo, hi], work, dec)?
+        && let Some(bound) = circular_copy(
+            &edge.curve,
+            &face.surface,
+            &map,
+            [lo, hi],
+            harmonic_bound,
+            work,
+            dec,
+        )?
         && bound <= *limit_sq
     {
         return Ok(bound);
@@ -782,11 +804,29 @@ fn harmonic_bound(values: &[[Ball; 3]]) -> Rational {
     norm_squared(&residual).hi()
 }
 
+fn harmonic_norm_bound(values: &[[Ball; 3]]) -> Rational {
+    let half = ball(&Rational::from_ratio(1, 2).unwrap());
+    let constant = std::array::from_fn(|i| &half * &(&values[0][i] + &values[1][i]));
+    let cosine = delta(&values[0], &constant);
+    let sine = delta(&values[2], &constant);
+    let mixed = (0..3).fold(ball(&Rational::zero()), |sum, i| {
+        sum + &cosine[i] * &sine[i]
+    });
+    let radial_sq = norm_squared(&cosine).hi().max(norm_squared(&sine).hi())
+        + mixed.lo().abs().max(mixed.hi().abs());
+    let constant = norm_squared(&constant)
+        .sqrt()
+        .expect("nonnegative squared gap");
+    let radial = ball(&radial_sq).sqrt().expect("nonnegative squared gap");
+    (constant + radial).square().hi()
+}
+
 fn circular_copy(
     curve: &Curve,
     surface: &Surface,
     map: &ParameterMap<'_>,
     [lo, hi]: [&Rational; 2],
+    fixed_bound: fn(&[[Ball; 3]]) -> Rational,
     work: &mut Work<'_>,
     dec: &mut Decider,
 ) -> Result<Option<Rational>, EdgeProofFailure> {
@@ -832,7 +872,7 @@ fn circular_copy(
             &lifted,
         ));
     }
-    let fixed_error = ball(&harmonic_bound(&values))
+    let fixed_error = ball(&fixed_bound(&values))
         .sqrt()
         .expect("nonnegative squared gap");
     let around = dec.enclose_at(&rates[along], BITS).map_err(unproved)?;

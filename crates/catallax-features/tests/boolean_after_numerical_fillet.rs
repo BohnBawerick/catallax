@@ -1196,12 +1196,13 @@ fn cutter_crosses_the_boss_rim_at_a_chart_vertex() {
         "pose":{"rotation":["1","0","0","0"], "translation":["-9","-65","60"]}});
     let mut cut = boolean("cut", "subtract", "notch");
     cut["target"] = json!("boss");
-    let (outcome, _) = build(&rounded_pocket(vec![
+    let mut steps = vec![
         boss,
         boolean("boss", "union", "boss-tool"),
         block("notch", ["-13", "-65", "64"], ["2", "1", "2"]),
         cut,
-    ]));
+    ];
+    let (outcome, _) = build(&rounded_pocket(steps.clone()));
     let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
         panic!("the notch through the rim stays numerical");
     };
@@ -1210,6 +1211,20 @@ fn cutter_crosses_the_boss_rim_at_a_chart_vertex() {
         cut.body().counts().faces,
         rounded().0.body().counts().faces + 7
     );
+    steps.push(json!({
+        "id":"drill", "op":"cylinder", "radius":"0.249999", "height":"1",
+        "pose":{"rotation":["1","0","0","0"], "translation":["-12","-64.75","65"]}
+    }));
+    let mut clear = boolean("clear", "subtract", "drill");
+    clear["target"] = json!("cut");
+    steps.push(clear);
+    let (outcome, _) = build(&rounded_pocket(steps));
+    let EvaluationOutcome::Numerical(unchanged) = outcome.unwrap() else {
+        panic!("the clear cut leaves the pocket numerical");
+    };
+    assert_eq!(unchanged.body().counts(), cut.body().counts());
+    assert_eq!(unchanged.face_origins(), cut.face_origins());
+    step("cutter-clears-finite-boss-rim", unchanged.body());
 }
 
 #[test]

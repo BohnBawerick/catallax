@@ -1702,6 +1702,7 @@ fn build_inner_kind_on(
         &native_trims,
         &certificates.check,
         &options.tolerance_mm,
+        certified,
         dec,
     )?);
     let bounds = certificates.keep;

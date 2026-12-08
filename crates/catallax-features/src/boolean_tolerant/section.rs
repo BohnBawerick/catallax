@@ -237,12 +237,14 @@ fn paths_apart(
         return Ok([p, q].into_iter().all(|p| b.nearest(p, br).0 > margin)
             && [r, s].into_iter().all(|p| a.nearest(p, ar).0 > margin));
     }
-    if let (Path::Circle(a), Path::Circle(b)) = (a, b) {
-        let centers = distance(a.center, b.center);
-        if (a.radius - b.radius).abs() > centers + margin || centers > a.radius + b.radius + margin
+    if let (Path::Circle(first), Path::Circle(second)) = (a, b) {
+        let centers = distance(first.center, second.center);
+        if (first.radius - second.radius).abs() > centers + margin
+            || centers > first.radius + second.radius + margin
         {
             return Ok(true);
         }
+        return circular_paths_apart([a, b], [ar, br], margin, dec);
     }
     for (line, range, circle) in [(a, ar, b), (b, br, a)] {
         if let (Path::Line { .. }, Path::Circle(circle)) = (line, circle) {
@@ -276,6 +278,55 @@ fn paths_apart(
         count *= 4;
     }
     Ok(false)
+}
+
+fn circular_paths_apart(
+    paths: [&Path; 2],
+    ranges: [[f64; 2]; 2],
+    margin: f64,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let mut pending = vec![(ranges, 0)];
+    while let Some((ranges, depth)) = pending.pop() {
+        dec.charge_work(1)?;
+        let endpoints = std::array::from_fn::<_, 2, _>(|i| ranges[i].map(|t| paths[i].point(t)));
+        let errors = std::array::from_fn::<_, 2, _>(|i| {
+            let span = ranges[i][1] - ranges[i][0];
+            paths[i].speed() * span * span / 8.0
+        });
+        let directions = endpoints.map(|[p, q]| sub(q, p));
+        let chords = std::array::from_fn::<_, 2, _>(|i| Path::Line {
+            origin: endpoints[i][0],
+            direction: directions[i],
+        });
+        if directions.iter().all(|&d| dot(d, d) > 0.0)
+            && paths_apart(
+                (&chords[0], [0.0, 1.0]),
+                (&chords[1], [0.0, 1.0]),
+                margin + errors[0] + errors[1],
+                dec,
+            )?
+        {
+            continue;
+        }
+        if depth == 32
+            || (0..2).any(|i| {
+                endpoints[i]
+                    .iter()
+                    .any(|&point| paths[1 - i].nearest(point, ranges[1 - i]).0 <= margin)
+            })
+        {
+            return Ok(false);
+        }
+        let split = usize::from(errors[1] > errors[0]);
+        let [lo, hi] = ranges[split];
+        let mid = 0.5 * (lo + hi);
+        let (mut left, mut right) = (ranges, ranges);
+        left[split] = [lo, mid];
+        right[split] = [mid, hi];
+        pending.extend([(right, depth + 1), (left, depth + 1)]);
+    }
+    Ok(true)
 }
 
 /// The faces of the tool that lie in a face of the target.

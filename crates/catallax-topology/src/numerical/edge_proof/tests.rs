@@ -403,6 +403,7 @@ fn published_bound_covers_the_bow_on_the_second_face() {
         std::slice::from_ref(&copy),
         &selected,
         &sample_cap,
+        true,
         &mut dec,
     )
     .unwrap_err();
@@ -415,6 +416,7 @@ fn published_bound_covers_the_bow_on_the_second_face() {
         std::slice::from_ref(&copy),
         &selected,
         &tight_cap,
+        true,
         &mut dec,
     )
     .unwrap();
@@ -428,6 +430,7 @@ fn published_bound_covers_the_bow_on_the_second_face() {
             &[copy],
             &selected,
             &body.options().tolerance_mm,
+            true,
             &mut dec,
         )
     });

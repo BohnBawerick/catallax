@@ -326,7 +326,7 @@ fn a_certified_refit_accepts_and_reports_its_admitted_bound() {
     let body = source
         .rebuild_with_certified_edges(definition, Vec::new(), &bounds, &mut dec)
         .unwrap();
-    let (_, rows) = body.refit_face_copies(&q("0.00075"), &mut dec).unwrap();
+    let (_, rows) = body.refit_face_copies(&q("0.00059"), &mut dec).unwrap();
     assert!(rows.is_empty(), "{rows:?}");
 
     let definition = gapped("1.0006");
@@ -342,7 +342,8 @@ fn a_certified_refit_accepts_and_reports_its_admitted_bound() {
     let body = source
         .rebuild_with_certified_edges(definition, vec![copy], &bounds, &mut dec)
         .unwrap();
-    let (refitted, rows) = body.refit_face_copies(&q("0.001"), &mut dec).unwrap();
+    let target = q("0.00075");
+    let (refitted, rows) = body.refit_face_copies(&target, &mut dec).unwrap();
     assert!(!rows.is_empty());
     let proofs = tolerance::proved_uses(&refitted.definition, &refitted.evidence);
     for row in rows {
@@ -357,7 +358,7 @@ fn a_certified_refit_accepts_and_reports_its_admitted_bound() {
             row.after_mm,
             proofs[&edge][&(face, row.boundary, row.use_index)]
         );
-        assert!(row.after_mm <= q("0.001"));
+        assert!(q("0.0006") <= row.after_mm && row.after_mm <= target);
     }
 }
 

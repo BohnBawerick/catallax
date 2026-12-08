@@ -1053,6 +1053,26 @@ fn a_circular_rim_just_clear_of_the_top_cuts() {
 }
 
 #[test]
+fn a_small_closed_circular_section_cuts() {
+    let tool = json!({
+        "id": "drill", "op": "cylinder", "radius": "0.0001", "height": "2",
+        "pose": {"rotation": ["1","0","0","0"], "translation": ["-9","-65","58.01"]},
+    });
+    let (outcome, _) = build(&rounded_pocket(vec![
+        tool,
+        boolean("cut", "subtract", "drill"),
+    ]));
+    let EvaluationOutcome::Numerical(cut) = outcome.unwrap() else {
+        panic!("the cut stays numerical");
+    };
+    assert_eq!(
+        cut.body().counts().faces,
+        rounded().0.body().counts().faces + 3
+    );
+    step("small-closed-circular-section", cut.body());
+}
+
+#[test]
 fn a_cut_along_a_cylinder_chart_ruling_builds() {
     let boss = json!({
         "id": "boss-tool", "op": "cylinder", "radius": "3", "height": "5",

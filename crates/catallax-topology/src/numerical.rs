@@ -555,6 +555,7 @@ impl NumericalBody {
         let mut rows = Vec::new();
         let proved = tolerance::proved_uses(&self.definition, &self.evidence);
         let target_mm = target.to_f64_nearest();
+        let proof_limit = target.min(&self.options.tolerance_mm);
         for &(address @ (face_index, boundary, use_index), ref before) in chosen {
             let face = &self.definition.faces[face_index];
             let trim = &face.loops[boundary][use_index];
@@ -573,14 +574,14 @@ impl NumericalBody {
                     face,
                     trim,
                     &found.curve,
-                    &self.options.tolerance_mm,
+                    proof_limit,
                     &mut account,
                     dec,
                 )?
                 else {
                     continue;
                 };
-                if &after >= before || &after > target {
+                if &after >= before {
                     continue;
                 }
                 accounts

@@ -127,6 +127,8 @@ CASES = [
          block((19, -52, 59), (2, 4, 5)), source='cut'),
     case('a-flush-tool-clears-a-near-parallel-boundary', 'subtract',
          block((-14.9999, -70, 54), (6, 10, 6))),
+    case('small-closed-circular-section', 'subtract', cylinder(0.0001, 2, (-9, -65, 58.01)),
+         points=(((-9, -65, 59), False), ((-8.9998, -65, 59), True))),
     case('a-circular-rim-just-clear-of-the-top-cuts', 'subtract',
          cylinder(3, 2, (-9, -65, 58.00000011))),
     case('a-cut-along-a-cylinder-chart-ruling-builds', 'subtract',

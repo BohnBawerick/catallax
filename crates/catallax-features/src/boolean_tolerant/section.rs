@@ -993,6 +993,7 @@ fn walk(
     dec: &mut Decider,
 ) -> Result<Walk, Refusal> {
     let reach = settings.size;
+    let crossing_reach = if closed { 0.0 } else { settings.reach };
     let lost = |why: &str| refuse("boolean.tolerant-section", why.to_owned());
     let mut p = onto(first, second, ends[start].point)
         .ok_or_else(|| lost("a crossing is not on the curve its two faces share"))?;
@@ -1082,7 +1083,7 @@ fn walk(
             // The foot of the end on the curve lies between the two points
             // along the chord, and no farther off it than the curve bends.
             let off = distance(foot, lerp(p, next, ahead));
-            if off > 0.25 * length + settings.reach {
+            if off > 0.25 * length + crossing_reach {
                 continue;
             }
             if distance(foot, end.point) > settings.reach {

@@ -1,0 +1,689 @@
+{
+  "cases": [
+    {
+      "name": "unequal-pair-mitre",
+      "volume": "5633/6",
+      "outside": [
+        "1/4",
+        "1/4",
+        "1/4"
+      ],
+      "inside": [
+        "2",
+        "2",
+        "2"
+      ],
+      "recipe": {
+        "format": "catallax-recipe/4",
+        "name": "unequal pair mitre",
+        "result": "bevel",
+        "steps": [
+          {
+            "id": "base",
+            "op": "block",
+            "size": [
+              "10",
+              "12",
+              "8"
+            ],
+            "pose": {
+              "rotation": [
+                "1",
+                "0",
+                "0",
+                "0"
+              ],
+              "translation": [
+                "0",
+                "0",
+                "0"
+              ]
+            }
+          },
+          {
+            "id": "bevel",
+            "op": "chamfer",
+            "body": "base",
+            "distance": "2",
+            "other_distance": "1",
+            "edges": [
+              {
+                "between": [
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "x_min"
+                      }
+                    }
+                  },
+                  {
+                    "step": "base",
+                    "role": "start"
+                  }
+                ]
+              },
+              {
+                "between": [
+                  {
+                    "step": "base",
+                    "role": "start"
+                  },
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "y_min"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "mixed-triple-mitre",
+      "volume": "29989/12",
+      "outside": [
+        "1/4",
+        "10",
+        "49/10"
+      ],
+      "inside": [
+        "10",
+        "51/10",
+        "51/10"
+      ],
+      "recipe": {
+        "format": "catallax-recipe/4",
+        "name": "mixed triple mitre",
+        "result": "bevel",
+        "steps": [
+          {
+            "id": "base",
+            "op": "block",
+            "size": [
+              "20",
+              "20",
+              "5"
+            ],
+            "pose": {
+              "rotation": [
+                "1",
+                "0",
+                "0",
+                "0"
+              ],
+              "translation": [
+                "0",
+                "0",
+                "0"
+              ]
+            }
+          },
+          {
+            "id": "wall",
+            "op": "block",
+            "size": [
+              "20",
+              "5",
+              "10"
+            ],
+            "pose": {
+              "rotation": [
+                "1",
+                "0",
+                "0",
+                "0"
+              ],
+              "translation": [
+                "0",
+                "0",
+                "0"
+              ]
+            }
+          },
+          {
+            "id": "j",
+            "op": "boolean",
+            "kind": "union",
+            "target": "base",
+            "tool": "wall"
+          },
+          {
+            "id": "bevel",
+            "op": "chamfer",
+            "body": "j",
+            "distance": "1",
+            "edges": [
+              {
+                "between": [
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "x_min"
+                      }
+                    }
+                  },
+                  {
+                    "step": "base",
+                    "role": "end"
+                  }
+                ]
+              },
+              {
+                "between": [
+                  {
+                    "step": "wall",
+                    "role": {
+                      "side": {
+                        "segment": "x_min"
+                      }
+                    }
+                  },
+                  {
+                    "step": "wall",
+                    "role": {
+                      "side": {
+                        "segment": "y_max"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "between": [
+                  {
+                    "step": "base",
+                    "role": "end"
+                  },
+                  {
+                    "step": "wall",
+                    "role": {
+                      "side": {
+                        "segment": "y_max"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "four-chamfer-facet",
+      "volume": null,
+      "outside": [
+        "0",
+        "0",
+        "99/10"
+      ],
+      "inside": [
+        "0",
+        "0",
+        "5"
+      ],
+      "recipe": {
+        "format": "catallax-recipe/4",
+        "name": "four chamfer facet",
+        "result": "bevel",
+        "steps": [
+          {
+            "id": "as",
+            "op": "sketch",
+            "plane": {
+              "rotation": [
+                "1",
+                "1",
+                "0",
+                "0"
+              ],
+              "translation": [
+                "0",
+                "10",
+                "0"
+              ]
+            },
+            "loops": [
+              [
+                {
+                  "kind": "line",
+                  "id": "left",
+                  "to": [
+                    "-10",
+                    "0"
+                  ]
+                },
+                {
+                  "kind": "line",
+                  "id": "base",
+                  "to": [
+                    "10",
+                    "0"
+                  ]
+                },
+                {
+                  "kind": "line",
+                  "id": "right",
+                  "to": [
+                    "0",
+                    "10"
+                  ]
+                }
+              ]
+            ]
+          },
+          {
+            "id": "a",
+            "op": "extrude",
+            "profile": "as",
+            "distance": "20"
+          },
+          {
+            "id": "bs",
+            "op": "sketch",
+            "plane": {
+              "rotation": [
+                "1",
+                "1",
+                "1",
+                "1"
+              ],
+              "translation": [
+                "-10",
+                "0",
+                "0"
+              ]
+            },
+            "loops": [
+              [
+                {
+                  "kind": "line",
+                  "id": "left",
+                  "to": [
+                    "-10",
+                    "0"
+                  ]
+                },
+                {
+                  "kind": "line",
+                  "id": "base",
+                  "to": [
+                    "10",
+                    "0"
+                  ]
+                },
+                {
+                  "kind": "line",
+                  "id": "right",
+                  "to": [
+                    "0",
+                    "10"
+                  ]
+                }
+              ]
+            ]
+          },
+          {
+            "id": "b",
+            "op": "extrude",
+            "profile": "bs",
+            "distance": "20"
+          },
+          {
+            "id": "j",
+            "op": "boolean",
+            "kind": "intersect",
+            "target": "a",
+            "tool": "b"
+          },
+          {
+            "id": "bevel",
+            "op": "chamfer",
+            "body": "j",
+            "distance": "1",
+            "edges": [
+              {
+                "between": [
+                  {
+                    "step": "a",
+                    "role": {
+                      "side": {
+                        "segment": "right"
+                      }
+                    }
+                  },
+                  {
+                    "step": "b",
+                    "role": {
+                      "side": {
+                        "segment": "right"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "between": [
+                  {
+                    "step": "a",
+                    "role": {
+                      "side": {
+                        "segment": "left"
+                      }
+                    }
+                  },
+                  {
+                    "step": "b",
+                    "role": {
+                      "side": {
+                        "segment": "right"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "between": [
+                  {
+                    "step": "a",
+                    "role": {
+                      "side": {
+                        "segment": "right"
+                      }
+                    }
+                  },
+                  {
+                    "step": "b",
+                    "role": {
+                      "side": {
+                        "segment": "left"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "between": [
+                  {
+                    "step": "a",
+                    "role": {
+                      "side": {
+                        "segment": "left"
+                      }
+                    }
+                  },
+                  {
+                    "step": "b",
+                    "role": {
+                      "side": {
+                        "segment": "left"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "crossing-ends",
+      "volume": "22145/24",
+      "outside": [
+        "6/5",
+        "6/5",
+        "159/20"
+      ],
+      "inside": [
+        "3",
+        "3",
+        "5"
+      ],
+      "recipe": {
+        "format": "catallax-recipe/4",
+        "name": "crossing chamfer ends",
+        "result": "top",
+        "steps": [
+          {
+            "id": "base",
+            "op": "block",
+            "size": [
+              "10",
+              "12",
+              "8"
+            ],
+            "pose": {
+              "rotation": [
+                "1",
+                "0",
+                "0",
+                "0"
+              ],
+              "translation": [
+                "0",
+                "0",
+                "0"
+              ]
+            }
+          },
+          {
+            "id": "upright",
+            "op": "chamfer",
+            "body": "base",
+            "distance": "2",
+            "edges": [
+              {
+                "between": [
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "x_min"
+                      }
+                    }
+                  },
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "y_min"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "top",
+            "op": "chamfer",
+            "body": "upright",
+            "distance": "3/2",
+            "edges": [
+              {
+                "between": [
+                  {
+                    "step": "base",
+                    "role": "end"
+                  },
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "x_min"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "between": [
+                  {
+                    "step": "base",
+                    "role": "end"
+                  },
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "y_min"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "concave-crossing-ends",
+      "volume": "169855/24",
+      "outside": [
+        "3",
+        "3",
+        "5"
+      ],
+      "inside": [
+        "6/5",
+        "6/5",
+        "159/20"
+      ],
+      "recipe": {
+        "format": "catallax-recipe/4",
+        "name": "crossing chamfer ends in a cavity",
+        "result": "top",
+        "steps": [
+          {
+            "id": "base",
+            "op": "block",
+            "size": [
+              "10",
+              "12",
+              "8"
+            ],
+            "pose": {
+              "rotation": [
+                "1",
+                "0",
+                "0",
+                "0"
+              ],
+              "translation": [
+                "0",
+                "0",
+                "0"
+              ]
+            }
+          },
+          {
+            "id": "upright",
+            "op": "chamfer",
+            "body": "base",
+            "distance": "2",
+            "edges": [
+              {
+                "between": [
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "x_min"
+                      }
+                    }
+                  },
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "y_min"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "outer",
+            "op": "block",
+            "size": [
+              "20",
+              "20",
+              "20"
+            ],
+            "pose": {
+              "rotation": [
+                "1",
+                "0",
+                "0",
+                "0"
+              ],
+              "translation": [
+                "-4",
+                "-4",
+                "-4"
+              ]
+            }
+          },
+          {
+            "id": "cavity",
+            "op": "boolean",
+            "kind": "subtract",
+            "target": "outer",
+            "tool": "upright"
+          },
+          {
+            "id": "top",
+            "op": "chamfer",
+            "body": "cavity",
+            "distance": "3/2",
+            "edges": [
+              {
+                "between": [
+                  {
+                    "step": "base",
+                    "role": "end"
+                  },
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "x_min"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "between": [
+                  {
+                    "step": "base",
+                    "role": "end"
+                  },
+                  {
+                    "step": "base",
+                    "role": {
+                      "side": {
+                        "segment": "y_min"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

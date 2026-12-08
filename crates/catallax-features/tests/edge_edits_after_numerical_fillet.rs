@@ -484,6 +484,58 @@ fn a_chamfer_builds() {
 }
 
 #[test]
+fn a_chamfer_reaches_an_oblique_end_plane() {
+    let bevel = edited(
+        "oblique-bevel-end",
+        vec![
+            json!({"id": "clip-profile", "op": "sketch",
+            "plane": {"rotation": ["1", "1", "1", "1"], "translation": ["-50", "0", "0"]},
+            "loops": [[
+                {"kind": "line", "id": "lower", "to": ["-120", "-5"]},
+                {"kind": "line", "id": "base", "to": ["17.4", "-5"]},
+                {"kind": "line", "id": "wall", "to": ["-107.4", "5"]},
+                {"kind": "line", "id": "upper", "to": ["-120", "5"]}
+            ]]}),
+            json!({"id": "clip-tool", "op": "extrude", "profile": "clip-profile",
+                "distance": "100"}),
+            json!({"id": "clip", "op": "boolean", "kind": "subtract",
+                "target": "round", "tool": "clip-tool"}),
+            chamfer("bevel", "clip", &["2"], vec![outer_edge()]),
+        ],
+        1,
+    );
+    let [(key, _)] = made(&bevel, "bevel")[..] else {
+        panic!("expected one bevel face");
+    };
+    let definition = bevel.body().definition();
+    let face = definition
+        .faces
+        .iter()
+        .find(|face| face.key == key)
+        .unwrap();
+    let expected = [[38.0, -45.0, 0.0], [40.0, -69.96, 2.0]];
+    let closure = face
+        .loops
+        .iter()
+        .flatten()
+        .map(|trim| &definition.edges[trim.edge])
+        .find(|edge| {
+            let mut ends = edge.vertices.map(|id| {
+                definition.vertices[id]
+                    .position
+                    .each_ref()
+                    .map(Rational::to_f64_nearest)
+            });
+            ends.sort_by(|a, b| a[2].total_cmp(&b[2]));
+            ends.into_iter()
+                .zip(expected)
+                .all(|(a, b)| a.into_iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6))
+        })
+        .expect("the closure joins the two rail intersections with y = -45 - (312/25)z");
+    assert!(matches!(closure.curve, catallax_shapes::Curve::Line(_)));
+}
+
+#[test]
 fn a_fillet_rounds_the_end_of_a_bevel() {
     let rounded_end = edited(
         "rounded-bevel-end",

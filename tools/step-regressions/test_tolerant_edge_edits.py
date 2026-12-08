@@ -3,10 +3,9 @@
 The Rust integration test builds each case as the application does: the owner's pocket with
 its rim rolled at 1 mm, then the edit. It writes the body as numerical STEP,
 and OpenCASCADE reads the file without TransferRoots, ShapeFix, sewing or
-SameParameter. Each body has to be one valid solid. Its volume has to be its
-source's with the volume of each strip's part added or taken away, which has a
-closed form: a strip along a straight edge is a prism, and one round a circle
-is a section turned about the circle's axis.
+SameParameter. Each body has to be one valid solid. Volume checks use the
+source volume adjusted by the edits. A strip along a straight edge is a
+prism, and one round a circle is a section turned about the circle's axis.
 
 The cases are those that build in
 crates/catallax-features/tests/edge_edits_after_numerical_fillet.rs.
@@ -82,12 +81,13 @@ class TolerantEdgeEditTests(unittest.TestCase):
     def check_solids(self, directory):
         source = raw_solid(directory / 'rounded.step')
         self.assertTrue(BRepCheck_Analyzer(source).IsValid())
-        for name, change in CASES.items():
+        for name in (*CASES, 'oblique-bevel-end', 'rounded-bevel-end'):
             with self.subTest(case=name):
                 solid = raw_solid(directory / f'{name}.step')
                 self.assertTrue(BRepCheck_Analyzer(solid).IsValid())
-                self.assertAlmostEqual(volume(solid), volume(source) + change(source),
-                                       delta=VOLUME_MM3)
+                if name in CASES:
+                    self.assertAlmostEqual(volume(solid), volume(source) + CASES[name](source),
+                                           delta=VOLUME_MM3)
 
 
 if __name__ == '__main__':

@@ -244,10 +244,10 @@ fn paths_apart(
         {
             return Ok(true);
         }
-        return circular_paths_apart([a, b], [ar, br], margin, dec);
+        return chord_paths_apart([a, b], [ar, br], margin, dec);
     }
-    for (line, range, circle) in [(a, ar, b), (b, br, a)] {
-        if let (Path::Line { .. }, Path::Circle(circle)) = (line, circle) {
+    for (line, range, arc) in [(a, ar, b), (b, br, a)] {
+        if let (Path::Line { .. }, Path::Circle(circle)) = (line, arc) {
             let axis = cross(circle.x, circle.y);
             if spans_apart(
                 projection(line, range, circle.center, axis),
@@ -258,6 +258,7 @@ fn paths_apart(
             {
                 return Ok(true);
             }
+            return chord_paths_apart([a, b], [ar, br], margin, dec);
         }
     }
     let mut count = 16usize;
@@ -280,7 +281,7 @@ fn paths_apart(
     Ok(false)
 }
 
-fn circular_paths_apart(
+fn chord_paths_apart(
     paths: [&Path; 2],
     ranges: [[f64; 2]; 2],
     margin: f64,
@@ -290,9 +291,12 @@ fn circular_paths_apart(
     while let Some((ranges, depth)) = pending.pop() {
         dec.charge_work(1)?;
         let endpoints = std::array::from_fn::<_, 2, _>(|i| ranges[i].map(|t| paths[i].point(t)));
-        let errors = std::array::from_fn::<_, 2, _>(|i| {
-            let span = ranges[i][1] - ranges[i][0];
-            paths[i].speed() * span * span / 8.0
+        let errors = std::array::from_fn::<_, 2, _>(|i| match paths[i] {
+            Path::Circle(circle) => {
+                let span = ranges[i][1] - ranges[i][0];
+                circle.radius * span * span / 8.0
+            }
+            _ => 0.0,
         });
         let directions = endpoints.map(|[p, q]| sub(q, p));
         let chords = std::array::from_fn::<_, 2, _>(|i| Path::Line {

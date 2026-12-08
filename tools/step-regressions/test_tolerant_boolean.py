@@ -137,6 +137,7 @@ CASES = [
     case('cutter-crosses-the-boss-rim-at-a-chart-vertex', 'subtract',
          block((-13, -65, 64), (2, 1, 2)), source='round-boss'),
     case('cutter-clears-finite-boss-rim', 'subtract', source='cutter-crosses-the-boss-rim-at-a-chart-vertex'),
+    case('block-clears-finite-boss-rim', 'subtract', source='cutter-crosses-the-boss-rim-at-a-chart-vertex'),
     case('radial-notches-cross-fixed-cylinder-charts', 'subtract',
          *circular(block((-11.05, -62.951923789, 62), (1.1, 1.1, 1)),
                    (-9, -65, 60), (0, 0, 1), 30, 5), source='round-boss'),

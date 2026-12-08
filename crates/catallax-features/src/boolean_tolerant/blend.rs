@@ -44,11 +44,11 @@
 //!
 //! The body is read back as a model: every chart face on its surface, every
 //! edge on its curve, every vertex at its position. Selection groups charts
-//! of a full cylinder and the co-circular pieces of each rim. It skips the
-//! rulings between charts. The strips are those of the rolling ball on
-//! an exact body ([`crate::fillet::numerical::native`]), built on that
-//! model with its vertices taken as proposals. A bevel is the same strip
-//! with a straight cross-section between its two setback contacts.
+//! on coincident periodic surfaces and the co-circular pieces of a rim.
+//! It skips joins within a chart group. The strips use the [native rolling
+//! ball](crate::fillet::numerical::native) with the model vertices as
+//! proposals. A bevel uses a straight cross-section between its setback
+//! contacts.
 //!
 //! # What is built, and what refuses
 //!

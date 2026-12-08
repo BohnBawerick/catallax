@@ -1,11 +1,12 @@
 //! Numerical embedding of retained exact topology and carriers.
 //!
 //! Planes and native spline carriers are kept. Each traced patch-section or
-//! patch-pair edge becomes a fitted cubic, and every spline-face edge use gets
-//! a fitted native UV curve at that edge's parameter. Binary64 arithmetic only
-//! proposes fits. Numerical admission must recheck every edge, trim and loop
-//! at 128 bits under the declared tolerance. This returns no admitted body,
-//! exact answer, complete body bound, or STEP authority.
+//! patch-pair edge becomes a fitted cubic. New edge uses on spline faces get
+//! fitted native UV curves at the edge's parameter. Edits can supply retained
+//! uses through [`Handover`]. Binary64 arithmetic only proposes fits.
+//! Numerical admission must recheck every edge, trim and loop at 128 bits
+//! under the declared tolerance. This returns no admitted body, exact answer,
+//! complete body bound, or STEP authority.
 //!
 //! Sines, cosines, arctangents and hypotenuses in binary64 go through the
 //! `libm` crate (the musl library's routines in Rust), not the methods of

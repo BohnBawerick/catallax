@@ -483,18 +483,7 @@ pub(super) fn contacts(
     Ok(found)
 }
 
-/// Every point at which an edge of one body goes through a face of the
-/// other, each with a new vertex.
-///
-/// An edge that comes within the margin of a face without going through it,
-/// that goes through at too flat an angle, or that goes through within the
-/// margin of the face's boundary, refuses: where the two bodies touch
-/// without crossing, this construction cannot say what the result is.
-///
-/// Where a face of the tool lies in a face of the target (`contacts`), the
-/// edges of each of the two faces are not read against the other face: they
-/// lie in it. An edge of the tool that ends at a vertex of such a face
-/// leaves the target's face there, which is not a crossing either.
+/// One physical edge, possibly split into pieces at chart joins.
 pub(super) struct PhysicalRun {
     pub(super) parts: Vec<(usize, f64)>,
     range: [f64; 2],
@@ -678,6 +667,18 @@ fn separated(
         )
 }
 
+/// Every point at which an edge of one body goes through a face of the
+/// other, each with a new vertex.
+///
+/// An edge that comes within the margin of a face without going through it,
+/// that goes through at too flat an angle, or that goes through within the
+/// margin of the face's boundary, refuses: where the two bodies touch
+/// without crossing, this construction cannot say what the result is.
+///
+/// Where a face of the tool lies in a face of the target (`contacts`), the
+/// edges of each of the two faces are not read against the other face: they
+/// lie in it. An edge of the tool that ends at a vertex of such a face
+/// leaves the target's face there, which is not a crossing either.
 pub(super) fn crossings(
     operands: [&Operand; 2],
     contacts: &[Contact],

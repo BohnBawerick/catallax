@@ -1,5 +1,6 @@
 P3 slice 2: a second fillet and a chamfer after a numerical fillet
-Recorded 8 December 2026 with the retained-copy rule in place, on Linux x86-64, release profile.
+Recorded 8 December 2026 for the retained-copy implementation in e80d3731,
+on Linux x86-64, release profile.
 
 Source: the owner's pocket (crates/catallax-features/tests/fixtures/owner-curved-pocket.json)
 with the six edges of its rim rounded at 1 mm by the rolling ball. Every edit below is a later
@@ -28,9 +29,9 @@ After the change
   fillet-chamfer-cut   fillet, then chamfer, then a slot cut             37,948,369     26     144,469
   boss-foot-fillet     round boss, then fillet r1 at its foot            21,545,531     24     121,202
 
-  Each single edit also holds the retained-copy rule: every face whose boundary the edit
-  leaves alone has the same uses of the same edges as in the source, with the same u/v ends
-  and the same retained u/v curves.
+  The current Rust regression selects the expected untouched faces by edit location.
+  It compares their surfaces, face senses, ordered loops and edge uses, including edge
+  keys, 3D curves, parameter ranges, endpoint records, u/v ends and retained u/v curves.
 
   Work used counts the whole recipe, the source's 2,611,523 included. A cut, a boss or a flush
   cut of the same source by slice 1's Boolean uses 19.2 to 26.1 million, so the two edits cost

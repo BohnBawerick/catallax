@@ -709,8 +709,8 @@ impl Operand {
 
     /// Cuts a full cylinder in two along a second ruling, opposite the seam
     /// or close to that where the opposite ruling meets a
-    /// vertex. No part of such a face then uses an edge twice, which the
-    /// embedding of the result does not take.
+    /// vertex. The Boolean uses this split so that each output chart uses an
+    /// edge at most once.
     ///
     /// The tolerant hole does the same with its four quarter cylinders
     /// (`hole::through_tolerant`).

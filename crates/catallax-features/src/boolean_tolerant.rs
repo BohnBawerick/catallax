@@ -3,8 +3,7 @@
 //! Checkpoint 2 decisions, section 4.5: "Tolerant entities never reach the
 //! exact intersector" and "Any decision with a tolerant participant is
 //! 'distance against the sum of tolerances'". See RECIPE.md section 4.4
-//! for the supported recipe inputs. Long sections of very low curvature can
-//! exceed the walk or closed section search limit and return a typed refusal.
+//! for supported recipe inputs and tracing limits.
 //!
 //! # The rule
 //!
@@ -95,7 +94,7 @@
 //!
 //! | Case | Refusal |
 //! |---|---|
-//! | an edge within tolerance of a face of the other body without a clean crossing, two faces that touch, or two faces in one plane whose boundaries cross | `boolean.tolerant-contact` |
+//! | an edge within tolerance of a face of the other body without a clean crossing, two faces that touch, two faces in one plane whose boundaries cross, or an unresolved shallow plane-cylinder pair | `boolean.tolerant-contact` |
 //! | a tool that reaches a face on a fitted spline carrier | `boolean.tolerant-fitted-face` |
 //! | crossings that do not pair into shared curves, or a cut face that does not close | `boolean.tolerant-section` |
 //! | a shared curve with no fit within its bound | `boolean.tolerant-fit` |

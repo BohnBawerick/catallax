@@ -348,10 +348,15 @@ impl Path {
 /// What a curve does at a surface.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Meeting {
-    Through { at: f64 },
+    Through {
+        at: f64,
+    },
     /// It stays within the margin over this stretch without going through,
     /// or goes through at too flat an angle to say where.
-    Along { from: f64, to: f64 },
+    Along {
+        from: f64,
+        to: f64,
+    },
 }
 
 /// The sine of the flattest angle a curve may go through a surface at and

@@ -17,6 +17,12 @@ pub const WHOLE_RANGE_USE: &str = "trim.edge-surface-use-whole-range-bound";
 pub const WHOLE_RANGE_DERIVED_USE: &str = "trim.edge-surface-use-whole-range-derived-bound";
 
 /// A check performed by a numerical producer. Unperformed checks have no entry.
+///
+/// Handover stores a proved range in the existing sample record layout. Its
+/// reserved name identifies a single record whose two parameters are the range
+/// endpoints and whose distance is the bound. The reader decodes that record as
+/// [`Self::ProvedRange`] and rejects other record shapes under either reserved
+/// name with `numbers.invalid-numerical-evidence`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NumericalCheck {
     /// A discrete check, such as closed edge uses or a simple parameter polygon.
@@ -70,10 +76,6 @@ impl NumericalCheck {
     }
 }
 
-// A proved range is written as the record it was before it had a variant of
-// its own: a sampled record under a whole-range name, with one sample whose
-// two parameters are the ends of the range. The handover layout is the one
-// its readers know, and such a record read back is a proved range again.
 impl crate::transfer::Codec for NumericalCheck {
     fn write(&self, writer: &mut crate::transfer::Writer) -> Result<(), Refusal> {
         use crate::transfer::Codec;

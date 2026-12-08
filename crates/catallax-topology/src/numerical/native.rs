@@ -523,6 +523,7 @@ impl NumericalBody {
     /// body's edges. An edge the edit leaves as it is, range and face copies
     /// alike, carries its proved bound into the result. An unchanged exact
     /// edge stays exact when its proved gap is within rule T1's floor.
+    /// Admission requires a whole-range proof for every face use.
     pub fn rebuild_with_certified_edges(
         &self,
         definition: NumericalDefinition,

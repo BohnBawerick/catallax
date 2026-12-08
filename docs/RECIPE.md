@@ -584,7 +584,7 @@ Standard 118-degree blind drill points and 82- and 100-degree countersinks build
 
 **B-rep continuation after a numerical fillet.** Use `subtract` or `union` with an exact solid tool. The target can be the numerical fillet or a chain of supported holes and Booleans on it. A union takes a single-lump tool. For a linear or circular pattern of a cut, use the patterned exact tool as described in [section 4.13](#413-pattern). The evaluator returns `features.tolerant-input` for an intersection, an empty or numerical tool, a union with a multi-lump tool or a numerical target made by bend or twist.
 
-This construction cuts planes, cylinders and tori. It accepts clean crossings and supported planar contact where the tool stands on or starts flush with a target face. A disjoint subtraction keeps the target geometry and can update its edge tolerances. A union or subtraction must leave one closed shell. The [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant.rs) cover unsupported cases such as a cut reaching a fitted spline face or an exact tool edge that would need fitting.
+This construction cuts planes, cylinders and tori. It accepts clean crossings and supported planar contact where the tool stands on or starts flush with a target face. A disjoint subtraction keeps the target geometry and face names and can update its edge tolerances. A union or subtraction must leave one closed shell. Long sections with very low curvature can exceed the tracing or closed-section search limits and refuse. See the [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant.rs).
 
 ### 4.5 Fillet
 

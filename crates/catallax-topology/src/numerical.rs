@@ -454,12 +454,12 @@ impl NumericalBody {
             }
         }
     }
-    /// Refits the face copy of every measured edge use whose stored
-    /// tolerance is over `above_mm`, aiming under it (rule T8: "refit edges
-    /// above the receiver tolerance"). A refit is kept only where the checker
-    /// reads a stored tolerance under `above_mm`; the body is then admitted
-    /// again as a continuation of this one. Returns the body and one row per
-    /// kept refit. A body with nothing to lower is returned as it is.
+    /// Tries to refit face copies whose stored tolerance exceeds `above_mm`
+    /// under rule T8. A kept refit must lower the stored edge-use value to at most
+    /// `above_mm`. For a certified use, acceptance and the reported gap use
+    /// a whole-range proof under the smaller of that target and the body cap.
+    /// The body is admitted again as a continuation and returned with one row
+    /// per kept refit. If no refit is kept, returns the original body.
     pub fn refit_face_copies(
         &self,
         above_mm: &Rational,
@@ -527,13 +527,12 @@ impl NumericalBody {
         })
     }
 
-    /// Refits the chosen uses and returns the native curves with every refit
-    /// that brings its use's stored tolerance under `target_mm`, or `None`
-    /// when none does.
+    /// Returns the native curves and rows for the chosen uses that meet the
+    /// acceptance rule in [`Self::refit_face_copies`], or `None` if none do.
     ///
     /// Each refit draws on what its use's edge has left of its one work
-    /// allowance in `accounts`, and the checker's reading of a refit that
-    /// is kept replaces the old copy's reading there.
+    /// allowance in `accounts`, which retains the accepted reading or proof
+    /// for admission of the refitted copy.
     #[allow(clippy::type_complexity)]
     fn refit_uses(
         &self,

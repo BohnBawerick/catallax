@@ -255,26 +255,229 @@ fn outer_edge() -> Value {
     between(side("blank", "bottom"), side("blank", "right"))
 }
 
-#[test]
-fn a_second_fillet_builds() {
-    // The first step the application's user takes after rounding the rim:
-    // another round, on an edge of the same body.
-    let second = edited(
-        "second-fillet",
-        vec![json!({"id": "second", "op": "fillet", "body": "round", "radius": "2",
-            "edges": [floor_edge()]})],
-        1,
-    );
-    let [(key, Role::Blend { .. })] = made(&second, "second")[..] else {
-        panic!("one blend face: {:?}", made(&second, "second"));
+fn fillet(id: &str, body: &str, radius: &str, edges: Vec<Value>) -> Value {
+    json!({"id": id, "op": "fillet", "body": body, "radius": radius, "edges": edges})
+}
+
+fn chamfer(id: &str, body: &str, distances: &[&str], edges: Vec<Value>) -> Value {
+    let mut step = json!({"id": id, "op": "chamfer", "body": body, "distance": distances[0],
+        "edges": edges});
+    if let Some(other) = distances.get(1) {
+        step["other_distance"] = json!(other);
+    }
+    step
+}
+
+/// The surface of the one face `step` made, and the corners of that face.
+fn one_made<'a>(
+    edited: &'a NumericalFilletEvaluation,
+    step: &str,
+) -> (&'a Role, &'a catallax_shapes::Surface, Vec<[f64; 3]>) {
+    let [(key, role)] = made(edited, step)[..] else {
+        panic!("one face of {step}: {:?}", made(edited, step));
     };
-    let face = second
-        .body()
-        .definition()
+    let definition = edited.body().definition();
+    let face = definition
         .faces
         .iter()
         .find(|face| face.key == key)
         .unwrap();
-    // Two planes: the ball's face is a cylinder, its own definition.
-    assert!(matches!(face.surface, catallax_shapes::Surface::Cylinder(_)));
+    let corners = face
+        .loops
+        .iter()
+        .flatten()
+        .flat_map(|trim| definition.edges[trim.edge].vertices)
+        .map(|vertex| {
+            definition.vertices[vertex]
+                .position
+                .each_ref()
+                .map(|value| value.to_f64_nearest())
+        })
+        .collect();
+    (role, &face.surface, corners)
+}
+
+/// Whether one of `corners` is at `y` and `z`, whatever its `x`.
+fn has_corner(corners: &[[f64; 3]], y: f64, z: f64) -> bool {
+    corners
+        .iter()
+        .any(|at| (at[1] - y).abs() < 1e-6 && (at[2] - z).abs() < 1e-6)
+}
+
+#[test]
+fn a_second_fillet_builds() {
+    // The first step the application's user takes after rounding the rim:
+    // another round, on an edge of the same body. This edge is concave, and
+    // its wall is a face the rim's round bounds.
+    let second = edited(
+        "second-fillet",
+        vec![fillet("second", "round", "2", vec![floor_edge()])],
+        1,
+    );
+    let (role, surface, corners) = one_made(&second, "second");
+    assert!(matches!(role, Role::Blend { .. }), "{role:?}");
+    // Two planes: the ball's face is a cylinder, its own definition. Its
+    // rails are 2 mm from the edge, on the floor and up the wall.
+    assert!(matches!(surface, catallax_shapes::Surface::Cylinder(_)));
+    assert!(has_corner(&corners, -47.335, 25.0), "{corners:?}");
+    assert!(has_corner(&corners, -49.335, 27.0), "{corners:?}");
+    // A convex edge far from the round, and both edges in one step.
+    edited(
+        "outer-fillet",
+        vec![fillet("second", "round", "3", vec![outer_edge()])],
+        1,
+    );
+    edited(
+        "two-fillets",
+        vec![fillet(
+            "second",
+            "round",
+            "2",
+            vec![floor_edge(), outer_edge()],
+        )],
+        2,
+    );
+}
+
+#[test]
+fn a_chamfer_builds() {
+    let bevel = edited(
+        "chamfer",
+        vec![chamfer("bevel", "round", &["2"], vec![outer_edge()])],
+        1,
+    );
+    let (role, surface, _) = one_made(&bevel, "bevel");
+    assert!(matches!(role, Role::Bevel { .. }), "{role:?}");
+    assert!(matches!(surface, catallax_shapes::Surface::Plane(_)));
+    // Two setbacks: the first is on the face the reference names first, the
+    // floor, and the second up the wall.
+    let uneven = edited(
+        "uneven-chamfer",
+        vec![chamfer(
+            "bevel",
+            "round",
+            &["1.5", "2.5"],
+            vec![floor_edge()],
+        )],
+        1,
+    );
+    let (_, surface, corners) = one_made(&uneven, "bevel");
+    assert!(matches!(surface, catallax_shapes::Surface::Plane(_)));
+    assert!(has_corner(&corners, -47.835, 25.0), "{corners:?}");
+    assert!(has_corner(&corners, -49.335, 27.5), "{corners:?}");
+}
+
+/// A round boss 3 mm in radius and 5 mm high, standing on the flat top.
+fn boss() -> Vec<Value> {
+    vec![
+        json!({"id": "boss-tool", "op": "cylinder", "radius": "3", "height": "5",
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-9", "-65", "60"]}}),
+        json!({"id": "boss", "op": "boolean", "kind": "union", "target": "round",
+            "tool": "boss-tool"}),
+    ]
+}
+
+#[test]
+fn edits_follow_one_another_and_run_round_a_circle() {
+    // A round, a bevel and a cut, each on the body the one before left.
+    let mut steps = vec![
+        fillet("second", "round", "2", vec![floor_edge()]),
+        chamfer("bevel", "second", &["2"], vec![outer_edge()]),
+        json!({"id": "slot-tool", "op": "block", "size": ["6", "7", "30"],
+            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["20", "-53", "40"]}}),
+        json!({"id": "slot", "op": "boolean", "kind": "subtract", "target": "bevel",
+            "tool": "slot-tool"}),
+    ];
+    // The cut's faces are the tool's, and the slot's four are kept.
+    let chain = edited("fillet-chamfer-cut", steps, 0);
+    assert_eq!(made(&chain, "slot-tool").len(), 4);
+    assert_eq!(made(&chain, "second").len(), 1);
+    assert_eq!(made(&chain, "bevel").len(), 1);
+    // The boss's wall goes all the way round, in two charts, so each of its
+    // circles is two edges that meet at the charts' rulings. A round at its
+    // foot is two halves of a torus, and a bevel of its rim two of a cone.
+    steps = boss();
+    steps.push(fillet(
+        "foot",
+        "boss",
+        "1",
+        vec![between(side("blank", "top"), side("boss-tool", "wall"))],
+    ));
+    let foot = edited("boss-foot-fillet", steps, 2);
+    for (key, role) in made(&foot, "foot") {
+        assert!(matches!(role, Role::Blend { .. }), "{key}: {role:?}");
+        let face = foot
+            .body()
+            .definition()
+            .faces
+            .iter()
+            .find(|face| face.key == key)
+            .unwrap();
+        assert!(matches!(face.surface, catallax_shapes::Surface::Torus(_)));
+    }
+    steps = boss();
+    steps.push(chamfer(
+        "rim",
+        "boss",
+        &["0.5"],
+        vec![between(end("boss-tool"), side("boss-tool", "wall"))],
+    ));
+    let rim = edited("boss-rim-chamfer", steps, 2);
+    for (key, role) in made(&rim, "rim") {
+        assert!(matches!(role, Role::Bevel { .. }), "{key}: {role:?}");
+        let face = rim
+            .body()
+            .definition()
+            .faces
+            .iter()
+            .find(|face| face.key == key)
+            .unwrap();
+        assert!(matches!(face.surface, catallax_shapes::Surface::Cone(_)));
+    }
+}
+
+#[test]
+fn an_edge_with_no_construction_refuses_by_name() {
+    let refused = |name: &str, steps: Vec<Value>| {
+        let (outcome, work) = build(&rounded_pocket(steps));
+        assert!(!work.exhausted, "{name}: {work:?}");
+        match outcome {
+            Err(BuildError::Geometry { refusal, .. }) => refusal,
+            other => panic!("{name}: {other:?}"),
+        }
+    };
+    // The pocket's upright corner ends where two strips of the rim's round
+    // meet: a vertex of four edges, one of them fitted.
+    let corner = between(side("pocket-tool", "near"), side("pocket-tool", "left"));
+    let end = refused(
+        "corner",
+        vec![fillet("second", "round", "1", vec![corner.clone()])],
+    );
+    assert_eq!(end.code, "fillet.tolerant-end", "{}", end.detail);
+    let end = refused(
+        "corner",
+        vec![chamfer("bevel", "round", &["1"], vec![corner])],
+    );
+    assert_eq!(end.code, "chamfer.tolerant-end", "{}", end.detail);
+    // A ball at the boss's foot wide enough to reach the line where the flat
+    // top runs on into the rounded corner: it would roll on over that line,
+    // and no strip here does.
+    let mut steps = boss();
+    steps.push(fillet(
+        "foot",
+        "boss",
+        "4",
+        vec![between(side("blank", "top"), side("boss-tool", "wall"))],
+    ));
+    let wide = refused("wide", steps);
+    assert_eq!(wide.code, "fillet.tolerant-clearance", "{}", wide.detail);
+    // Every edge takes in the fitted edges where the rim's strips meet.
+    let all = refused(
+        "all",
+        vec![
+            json!({"id": "second", "op": "fillet", "body": "round", "radius": "1",
+            "edges": "all"}),
+        ],
+    );
+    assert_eq!(all.code, "fillet.tolerant-support", "{}", all.detail);
 }

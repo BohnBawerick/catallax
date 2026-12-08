@@ -129,6 +129,7 @@ impl Context {
                 Operation::Hole { target, .. } | Operation::Boolean { target, .. } => {
                     ancestor = target
                 }
+                Operation::Chamfer { body, .. } => ancestor = body,
                 _ => return false,
             }
         }
@@ -247,6 +248,42 @@ impl Context {
             &shells,
             kind,
             step.as_str(),
+            &|face| source.origins.get(face).cloned().unwrap_or_default(),
+            dec,
+        )?;
+        self.bodies.insert(
+            step.clone(),
+            Arc::new(NumericalFilletEvaluation {
+                recipe: Arc::new(recipe.clone()),
+                body: built.body,
+                origins: built.origins,
+            }),
+        );
+        Ok(())
+    }
+
+    /// Rounds or bevels edges of a body with tolerant entities (Checkpoint 2
+    /// decisions, section 4.5: tolerant entities never reach the exact
+    /// intersector).
+    ///
+    /// The construction is [`crate::boolean_tolerant::blend`]. It rolls the
+    /// ball over nothing and closes no corner, so explicit neighbour limits
+    /// and a smooth corner refuse as they do on an exact body.
+    pub(super) fn blend(
+        &mut self,
+        target: &StepId,
+        selection: &EdgeSelection,
+        edit: &crate::boolean_tolerant::blend::Edit<'_>,
+        step: &StepId,
+        recipe: &Recipe,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let source = Arc::clone(&self.bodies[target]);
+        let built = crate::boolean_tolerant::blend::blend(
+            &source.body,
+            edit,
+            selection,
+            step,
             &|face| source.origins.get(face).cloned().unwrap_or_default(),
             dec,
         )?;
@@ -644,7 +681,7 @@ fn spline_faces(model: &Model, body: BodyId, edge: catallax_topology::EdgeId) ->
 /// exact builders do when the options are left out, so naming either changes
 /// nothing. Explicit station limits on the neighbours and a smooth corner are
 /// constructions it does not have.
-fn rolls(overflow: Option<&FilletOverflow>, corner: Option<FilletCorner>) -> bool {
+pub(super) fn rolls(overflow: Option<&FilletOverflow>, corner: Option<FilletCorner>) -> bool {
     !matches!(overflow, Some(FilletOverflow::KeepNeighbours(_)))
         && !matches!(corner, Some(FilletCorner::Smooth))
 }

@@ -126,6 +126,7 @@ use catallax_topology::{
     numerical::{NumericalBody, NumericalDefinition, NumericalNativeTrim, tolerance},
 };
 
+pub(crate) mod blend;
 mod geometry;
 mod operand;
 mod regions;

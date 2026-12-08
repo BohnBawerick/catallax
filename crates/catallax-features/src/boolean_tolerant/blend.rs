@@ -799,8 +799,7 @@ fn clearance(
                 let cuts = along(&own.path, at, centre).is_some_and(|at| {
                     (0..2).any(|end| {
                         at_vertex[own.ends[end]].contains(&group)
-                            && at >= band.ends[end][0] - pad
-                            && at <= band.ends[end][1] + pad
+                            && (band.ends[end][0] - pad..=band.ends[end][1] + pad).contains(&at)
                     })
                 });
                 if !cuts {

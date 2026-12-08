@@ -19,14 +19,16 @@
 //!    line or circle a strip meets a face along. A strip's end is the curve
 //!    its surface shares with the surface of the face that cuts it, walked
 //!    on the two surfaces and fitted once. A ball's face between planes and
-//!    cylinders is a cylinder or a torus, and a bevel's is a plane or a
-//!    cone, so each new surface is its own definition.
-//! 3. A strip takes the part of the body within its width of its edge, and
-//!    the construction is local to that edge. So everything else has to be
-//!    clear of that part, by whole-range bounds on the body's edges and
-//!    faces as they are, with a margin of the gaps proved for the body's
-//!    edges and rule T1's floor. An edge or a face that comes within the
-//!    margin of a strip's width refuses by name. The ball does not roll on
+//!    cylinders is a cylinder or a torus, and a bevel's along a straight
+//!    edge is a plane, so each new surface is its own definition.
+//! 3. A strip takes a part of the body, which RECIPE.md section 4.5 calls
+//!    the blend region: within the strip's width of its edge, between the
+//!    edge's two faces and on the edge's side of the strip. The construction
+//!    is local to that edge, so everything else has to be clear of that
+//!    part. Each edge of the body is read over its whole range and each
+//!    face over the whole of the part, with a margin of the gaps proved for
+//!    the body's edges and rule T1's floor. An edge or a face in the part or
+//!    within the margin of it refuses by name. The ball does not roll on
 //!    over a neighbour here.
 //! 4. Admission measures the result under the source body's cap (rules T4
 //!    and T7). It certifies new and changed edge copies over their full
@@ -46,19 +48,20 @@
 //! # What is built, and what refuses
 //!
 //! An edge between two planes, or between a plane and a cylinder square to
-//! it or parallel to it, is rounded or bevelled. Each end of its strip is at
-//! a vertex of three edges and is cut by the plane or cylinder there, or
-//! runs on tangentially into the next strip of a round. The codes below are
-//! a fillet's. A chamfer's start with `chamfer.` in place of `fillet.`.
+//! it or parallel to it, is rounded. A straight one of these is bevelled.
+//! Each end of a strip is at a vertex of three edges and is cut by the plane
+//! or cylinder there, or runs on tangentially into the next strip of a
+//! round. The codes below are a fillet's. A chamfer's start with `chamfer.`
+//! in place of `fillet.`.
 //!
 //! | Case | Refusal |
 //! |---|---|
 //! | a selection with no edge, or `"all"` on a body with a face that has no closed form | `fillet.tolerant-selection` |
 //! | a body the edit cannot read: a face with no boundary or normal, an edge curve other than a line, circle or spline | `fillet.tolerant-source` |
-//! | an edge whose faces are not such a pair: a face on a torus, a cone, a sphere or a fitted spline carrier, a smooth edge, or a closed edge with no vertex | `fillet.tolerant-support` |
+//! | an edge whose faces are not such a pair: a face on a torus, a cone, a sphere or a fitted spline carrier, a smooth edge, a closed edge with no vertex, or for a bevel a circle, whose strip would be a cone | `fillet.tolerant-support` |
 //! | a strip end that no face cuts cleanly: a vertex of more than three edges, a face tangent to the strip there, a cutting face that is no plane or cylinder, two strips with no junction, or two bevels that meet | `fillet.tolerant-end` |
 //! | a strip that ends on a fitted edge | `fillet.tolerant-border` |
-//! | an edge or a face within a strip's width of its edge | `fillet.tolerant-clearance` |
+//! | an edge or a face in the part of the body a strip takes, or two strips that take the same part | `fillet.tolerant-clearance` |
 //! | a ball wider than an edge its strip ends on | `fillet.radius-too-large`, or `chamfer.tolerant-clearance` |
 //!
 //! Embedding and numerical admission can also return their own refusals.

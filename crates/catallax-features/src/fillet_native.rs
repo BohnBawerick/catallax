@@ -23,7 +23,7 @@
 
 use super::*;
 use catallax_recipe::{EdgeName, Origin, Role, StepId};
-use catallax_shapes::{Circle, Cone, Cylinder, Line, Plane, PointDef, Torus, Vector3};
+use catallax_shapes::{Circle, Cylinder, Line, Plane, PointDef, Torus, Vector3};
 use catallax_topology::{
     BodyId, Coedge, Edge, EdgeId, Face, FaceId, Loop, Lump, Model, Shell, Vertex, VertexId,
     numerical::NumericalOptions,
@@ -779,13 +779,13 @@ fn strip(
     Ok(Some(strip))
 }
 
-/// A bevelled edge (RECIPE.md section 4.6): the edge as the path, and on each
-/// support the contact at its setback from the edge, in the edge's normal
-/// plane. `setbacks` are in the order of the edge's faces.
+/// A bevelled straight edge (RECIPE.md section 4.6): the edge as the path, and
+/// on each support the contact at its setback from the edge, in the edge's
+/// normal plane. `setbacks` are in the order of the edge's faces.
 ///
 /// Two planes give a flat strip in a plane, and so does a plane with a
-/// cylinder it meets along a ruling. A plane square to a cylinder gives a
-/// strip of a cone.
+/// cylinder it meets along a ruling. A plane square to a cylinder would give
+/// a strip of a cone, which has no strip here.
 fn bevel(
     model: &Model,
     body: BodyId,
@@ -805,6 +805,9 @@ fn bevel(
         return Ok(None);
     };
     let supports = [a, b];
+    if !straight(&supports) {
+        return Ok(None);
+    }
     let definition = model.edge(edge);
     let (Some(start), Some(end)) = (definition.start, definition.end) else {
         return Ok(None);
@@ -819,99 +822,30 @@ fn bevel(
     let Some(convex) = convexity([n0, n1], along, *first_use) else {
         return Ok(None);
     };
-    let middle = mul(add(ends[0], ends[1]), 0.5);
-    let spine = match supports {
-        [Support::Plane { .. }, Support::Plane { .. }] => {
-            let (Some(dir), Some(origin)) = (unit(cross(n0, n1)), on_both(&supports, middle))
-            else {
-                return Ok(None);
-            };
-            Spine::Line { origin, dir }
-        }
-        [
-            Support::Plane { point, normal },
-            Support::Cylinder {
-                point: on_axis,
-                axis,
-                radius,
-                ..
-            },
-        ]
-        | [
-            Support::Cylinder {
-                point: on_axis,
-                axis,
-                radius,
-                ..
-            },
-            Support::Plane { point, normal },
-        ] => {
-            let lean = dot(normal, axis);
-            // How far the axis point stands out of the plane.
-            let height = dot(sub(on_axis, point), normal);
-            if lean.abs() > 1.0 - 1e-12 {
-                let centre = sub(on_axis, mul(axis, height / lean));
-                let Some(x) = unit(sub(
-                    sub(ends[0], centre),
-                    mul(axis, dot(sub(ends[0], centre), axis)),
-                )) else {
-                    return Ok(None);
-                };
-                Spine::Circle {
-                    centre,
-                    axis,
-                    radius,
-                    x,
-                    y: cross(axis, x),
-                }
-            } else if lean.abs() < 1e-12 {
-                let reach = radius * radius - height * height;
-                if reach <= 0.0 {
-                    return Ok(None);
-                }
-                let side = cross(axis, normal);
-                let foot = sub(on_axis, mul(normal, height));
-                let candidates = [1.0, -1.0].map(|sign| add(foot, mul(side, sign * reach.sqrt())));
-                let gap = |origin: V| Spine::Line { origin, dir: axis }.distance(middle);
-                let origin = if gap(candidates[0]) <= gap(candidates[1]) {
-                    candidates[0]
-                } else {
-                    candidates[1]
-                };
-                Spine::Line { origin, dir: axis }
-            } else {
-                return Ok(None);
-            }
-        }
-        _ => return Ok(None),
+    // The line the two supports share, and not the chord of two vertices
+    // that are only near it.
+    let Some(origin) = on_both(&supports, mul(add(ends[0], ends[1]), 0.5)) else {
+        return Ok(None);
     };
-    let first_parameter = spine.parameter(ends[0], 0.0);
-    let range = match spine {
-        Spine::Line { .. } => [first_parameter, spine.parameter(ends[1], 0.0)],
-        Spine::Circle { axis, .. } => {
-            // The edge's own circle says which way round it runs.
-            let Curve::Circle(circle) = model.geom().curve(definition.curve) else {
-                return Ok(None);
-            };
-            let Some(normal) = unit(vector64(&circle.normal, dec)?) else {
-                return Ok(None);
-            };
-            let turn = dot(normal, axis).signum()
-                * if definition.sense == Sense::Same {
-                    1.0
-                } else {
-                    -1.0
-                };
-            let raw = spine.parameter(ends[1], first_parameter) - first_parameter;
-            let swept = if turn > 0.0 {
-                raw.rem_euclid(std::f64::consts::TAU)
-            } else {
-                -(-raw).rem_euclid(std::f64::consts::TAU)
-            };
-            [first_parameter, first_parameter + swept]
-        }
+    let dir = match supports {
+        [Support::Plane { .. }, Support::Plane { .. }] => unit(cross(n0, n1)),
+        [Support::Plane { .. }, Support::Cylinder { axis, .. }]
+        | [Support::Cylinder { axis, .. }, Support::Plane { .. }] => Some(axis),
+        _ => None,
     };
-    if (range[1] - range[0]).abs() * spine.speed() < 1e-6 {
+    let Some(dir) = dir else {
+        return Ok(None);
+    };
+    let spine = Spine::Line {
+        origin,
+        dir: if dot(dir, along) < 0.0 {
+            mul(dir, -1.0)
+        } else {
+            dir
+        },
+    };
+    let range = [spine.parameter(ends[0], 0.0), spine.parameter(ends[1], 0.0)];
+    if (range[1] - range[0]).abs() < 1e-6 {
         return Ok(None);
     }
     // Each face runs from the edge square to it, away from the other face's
@@ -939,26 +873,21 @@ fn bevel(
                 radius,
                 ..
             } => {
-                let lengthwise = dot(into, axis);
-                if lengthwise.abs() > 1.0 - 1e-9 {
-                    // Along a ruling, which stays on the cylinder.
-                    add(at, mul(axis, lengthwise.signum() * setback))
-                } else if lengthwise.abs() < 1e-9 && setback < 2.0 * radius {
-                    // Round the cylinder to the chord of this length.
-                    let offset = sub(at, point);
-                    let on_axis = add(point, mul(axis, dot(offset, axis)));
-                    let radial = sub(at, on_axis);
-                    let turn = 2.0 * libm::asin(0.5 * setback / radius);
-                    add(
-                        on_axis,
-                        add(
-                            mul(radial, libm::cos(turn)),
-                            mul(into, radius * libm::sin(turn)),
-                        ),
-                    )
-                } else {
+                if setback.partial_cmp(&(2.0 * radius)) != Some(std::cmp::Ordering::Less) {
                     return Ok(None);
                 }
+                // Round the cylinder to the chord of this length.
+                let offset = sub(at, point);
+                let on_axis = add(point, mul(axis, dot(offset, axis)));
+                let radial = sub(at, on_axis);
+                let turn = 2.0 * libm::asin(0.5 * setback / radius);
+                add(
+                    on_axis,
+                    add(
+                        mul(radial, libm::cos(turn)),
+                        mul(into, radius * libm::sin(turn)),
+                    ),
+                )
             }
         };
     }
@@ -1222,8 +1151,6 @@ pub(crate) fn quintic(
 enum Shared {
     /// A cross-section of the ball: its centre, the unit normal of its plane.
     Section { centre: V, normal: V },
-    /// A cross-section of a bevel: the straight line between its ends.
-    Chord,
     /// A sampled curve over 0..1.
     Fitted(Samples),
 }
@@ -1273,11 +1200,10 @@ fn junction(
         return Ok(None);
     }
     let [a, b] = ends.map(|(strip, _)| &strips[strip]);
-    let flat = match (a.profile, b.profile) {
-        (Profile::Round, Profile::Round) => false,
-        (Profile::Flat { .. }, Profile::Flat { .. }) => true,
-        _ => return Ok(None),
-    };
+    // Where two bevels meet is a corner, which has its own construction.
+    if !matches!((a.profile, b.profile), (Profile::Round, Profile::Round)) {
+        return Ok(None);
+    }
     let Some(common) = a.faces.into_iter().find(|face| b.faces.contains(face)) else {
         return Ok(None);
     };
@@ -1335,21 +1261,12 @@ fn junction(
             third,
             common: on_common,
             on_third,
-            shared: if flat {
-                Shared::Chord
-            } else {
-                Shared::Section {
-                    centre,
-                    normal: a.spine.tangent(parameters[0]),
-                }
+            shared: Shared::Section {
+                centre,
+                normal: a.spine.tangent(parameters[0]),
             },
             step: None,
         }));
-    }
-    // Where two bevels meet at a sharp edge is a corner, which has its own
-    // construction.
-    if flat {
-        return Ok(None);
     }
     // A sharp third edge. Two convex strips run on past the vertex only where
     // that edge is concave, and meet in the curve their surfaces share.
@@ -1748,14 +1665,6 @@ impl Scratch<'_> {
                     ends,
                 )
             }
-            Shared::Chord => Ok(self.edge(
-                Curve::Line(Line {
-                    origin: exact_point(from)?,
-                    dir: real_vector(exact_vector(sub(to, from))?),
-                }),
-                Sense::Same,
-                ends,
-            )),
             Shared::Fitted(samples) => {
                 let mut samples = samples.clone();
                 samples.0[0] = from;
@@ -1997,9 +1906,14 @@ pub(crate) fn construct(
         let Some(strip) = made else {
             return miss(
                 Part::Support,
-                format!(
-                    "edge {edge:?} is not between a plane and a plane, or a plane and a cylinder square or parallel to it"
-                ),
+                match blend {
+                    Blend::Round(_) => format!(
+                        "edge {edge:?} is not between a plane and a plane, or a plane and a cylinder square or parallel to it"
+                    ),
+                    Blend::Flat(_) => format!(
+                        "edge {edge:?} is not a straight edge between two planes, or a plane and a cylinder: a bevel round a circle is a cone, which has no strip on a body with tolerant entities"
+                    ),
+                },
             );
         };
         strips.push(strip);
@@ -2220,13 +2134,10 @@ pub(crate) fn construct(
                 (surface, sense)
             }
             (_, Profile::Flat { .. }) => {
-                let Some(flat) = flat_carrier(strip, middle)? else {
-                    return miss(
-                        Part::Support,
-                        "a bevel has no plane or cone through its contacts",
-                    );
+                let Some(plane) = flat_carrier(strip, middle)? else {
+                    return miss(Part::Support, "a bevel has no plane through its contacts");
                 };
-                flat
+                (plane, Sense::Same)
             }
             (Blend::Flat(_), Profile::Round) => {
                 return Err(bad("a bevel was asked for and a round strip made"));
@@ -2517,11 +2428,12 @@ pub(crate) fn construct(
     }))
 }
 
-/// The surface of a bevel's strip and the strip's sense on it: the plane
-/// through its two straight rails, or the cone through its two circular
-/// ones. The face's normal points out of the material, as the normals of its
-/// two supports do.
-fn flat_carrier(strip: &Strip, middle: f64) -> Result<Option<(Surface, Sense)>, Refusal> {
+/// The plane of a bevel's strip, through its two straight rails. Its normal
+/// points out of the material, as the normals of its two supports do.
+fn flat_carrier(strip: &Strip, middle: f64) -> Result<Option<Surface>, Refusal> {
+    let Spine::Line { dir, .. } = strip.spine else {
+        return Ok(None);
+    };
     let (Some(first), Some(second)) = (strip.contact(0, middle), strip.contact(1, middle)) else {
         return Ok(None);
     };
@@ -2531,65 +2443,19 @@ fn flat_carrier(strip: &Strip, middle: f64) -> Result<Option<(Surface, Sense)>, 
     ) else {
         return Ok(None);
     };
-    let out = add(n0, n1);
-    match strip.spine {
-        Spine::Line { dir, .. } => {
-            let Some(mut normal) = unit(cross(dir, sub(second, first))) else {
-                return Ok(None);
-            };
-            if dot(normal, out) < 0.0 {
-                normal = mul(normal, -1.0);
-            }
-            let normal = exact_vector(normal)?;
-            Ok(Some((
-                Surface::Plane(Plane {
-                    origin: exact_point(first)?,
-                    ref_dir: perpendicular(&normal, dir)?,
-                    normal: real_vector(normal),
-                }),
-                Sense::Same,
-            )))
-        }
-        Spine::Circle {
-            centre: hub, axis, ..
-        } => {
-            // Each contact by its height along the axis and its reach from it.
-            let placed = [first, second].map(|p| {
-                let offset = sub(p, hub);
-                let height = dot(offset, axis);
-                (height, norm(sub(offset, mul(axis, height))))
-            });
-            let [(h0, r0), (h1, r1)] = placed;
-            let (rise, gain) = (h1 - h0, r1 - r0);
-            if rise.abs() < SAME || gain.abs() < SAME {
-                return Ok(None);
-            }
-            // Reach gained per unit of height, and the height where it is none.
-            let slope = gain / rise;
-            let apex = h0 - r0 / slope;
-            let nappe = if slope > 0.0 { axis } else { mul(axis, -1.0) };
-            let exact_axis = exact_vector(nappe)?;
-            let Some(radial) = unit(sub(sub(first, hub), mul(axis, h0))) else {
-                return Ok(None);
-            };
-            Ok(Some((
-                Surface::Cone(Cone {
-                    apex: exact_point(add(hub, mul(axis, apex)))?,
-                    ref_dir: perpendicular(&exact_axis, mul(radial, -1.0))?,
-                    axis: real_vector(exact_axis),
-                    slope: Real::from_rational(rational(slope.abs())?),
-                }),
-                // A cone is oriented away from its axis.
-                if dot(out, radial) > 0.0 {
-                    Sense::Same
-                } else {
-                    Sense::Reversed
-                },
-            )))
-        }
+    let Some(mut normal) = unit(cross(dir, sub(second, first))) else {
+        return Ok(None);
+    };
+    if dot(normal, add(n0, n1)) < 0.0 {
+        normal = mul(normal, -1.0);
     }
+    let normal = exact_vector(normal)?;
+    Ok(Some(Surface::Plane(Plane {
+        origin: exact_point(first)?,
+        ref_dir: perpendicular(&normal, dir)?,
+        normal: real_vector(normal),
+    })))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

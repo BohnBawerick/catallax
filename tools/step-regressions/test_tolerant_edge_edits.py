@@ -56,8 +56,7 @@ def slot(source):
 
 # Each case's volume, less the rounded pocket's. The floor edge is concave, so
 # its strip adds material. The outer edge is convex. The boss stands on the
-# flat top. The round at its foot is outside its wall, and the bevel of its
-# rim inside it.
+# flat top, and the round at its foot is outside its wall.
 CASES = {
     'second-fillet': lambda source: round_along(2, FLOOR_EDGE),
     'outer-fillet': lambda source: -round_along(3, OUTER_EDGE),
@@ -67,7 +66,6 @@ CASES = {
     'fillet-chamfer-cut': lambda source: (round_along(2, FLOOR_EDGE) - 0.5 * 2 * 2 * OUTER_EDGE
                                           - slot(source)),
     'boss-foot-fillet': lambda source: BOSS + ROUND_AREA * math.tau * (BOSS_RADIUS + ROUND_CENTROID),
-    'boss-rim-chamfer': lambda source: BOSS - 0.5 * 0.5 ** 2 * math.tau * (BOSS_RADIUS - 0.5 / 3),
 }
 
 

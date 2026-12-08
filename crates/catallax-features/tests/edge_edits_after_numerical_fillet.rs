@@ -395,7 +395,7 @@ fn edits_follow_one_another_and_run_round_a_circle() {
     assert_eq!(made(&chain, "bevel").len(), 1);
     // The boss's wall goes all the way round, in two charts, so each of its
     // circles is two edges that meet at the charts' rulings. A round at its
-    // foot is two halves of a torus, and a bevel of its rim two of a cone.
+    // foot is two halves of a torus.
     steps = boss();
     steps.push(fillet(
         "foot",
@@ -414,25 +414,6 @@ fn edits_follow_one_another_and_run_round_a_circle() {
             .find(|face| face.key == key)
             .unwrap();
         assert!(matches!(face.surface, catallax_shapes::Surface::Torus(_)));
-    }
-    steps = boss();
-    steps.push(chamfer(
-        "rim",
-        "boss",
-        &["0.5"],
-        vec![between(end("boss-tool"), side("boss-tool", "wall"))],
-    ));
-    let rim = edited("boss-rim-chamfer", steps, 2);
-    for (key, role) in made(&rim, "rim") {
-        assert!(matches!(role, Role::Bevel { .. }), "{key}: {role:?}");
-        let face = rim
-            .body()
-            .definition()
-            .faces
-            .iter()
-            .find(|face| face.key == key)
-            .unwrap();
-        assert!(matches!(face.surface, catallax_shapes::Surface::Cone(_)));
     }
 }
 
@@ -471,6 +452,17 @@ fn an_edge_with_no_construction_refuses_by_name() {
     ));
     let wide = refused("wide", steps);
     assert_eq!(wide.code, "fillet.tolerant-clearance", "{}", wide.detail);
+    // A bevel round a circle is a cone, which no later edit of a body with
+    // tolerant entities, and no numerical STEP file of one, holds yet.
+    let mut steps = boss();
+    steps.push(chamfer(
+        "rim",
+        "boss",
+        &["0.5"],
+        vec![between(end("boss-tool"), side("boss-tool", "wall"))],
+    ));
+    let cone = refused("rim", steps);
+    assert_eq!(cone.code, "chamfer.tolerant-support", "{}", cone.detail);
     // Every edge takes in the fitted edges where the rim's strips meet.
     let all = refused(
         "all",

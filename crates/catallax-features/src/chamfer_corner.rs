@@ -1,14 +1,4 @@
-//! Corners where straight bevels between planes meet at a vertex.
-//!
-//! Three convex strips at a three-plane vertex close with the planar triangle
-//! through their rails' crossings, and four or more convex strips at a vertex
-//! of as many planes close with the one planar polygon through theirs. Two
-//! strips whose ends reach the third edge at different points meet in a mitre,
-//! and so do three strips of both convexities: the strip planes run on to
-//! where they meet. Two strips that end on one face from the two ends of an
-//! unchosen edge, and reach past each other across it, meet along their
-//! planes' common line down to that face. Every point is an exact solve of
-//! planes, and every check is a sign test on a linear form.
+//! Straight planar bevel joints and setback checks for recipe section 4.6.
 use super::*;
 use crate::refusal_limit::{bound, unknown};
 use catallax_shapes::{Plane, Vector3};

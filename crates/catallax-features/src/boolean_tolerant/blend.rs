@@ -70,7 +70,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Ball, Decider, Rational, Refusal, Sign};
 use catallax_recipe::{EdgeSelection, Origin, StepId};
-use catallax_shapes::{BSplineCurve, Curve, Point3, PointDef, Surface};
+use catallax_shapes::{Curve, Point3, PointDef, Surface};
 use catallax_topology::{
     Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, FaceId, Loop, Lump, Model, Sense, Shell,
     Vertex, VertexId,
@@ -82,7 +82,7 @@ use super::operand::{Operand, Place};
 use super::section::{boxes_apart, physical_runs};
 use super::{Built, refuse};
 use crate::fillet::numerical::native::{Blend, Network, Part, construct};
-use crate::numerical_embedding::RetainedEnds;
+use crate::numerical_embedding::{RetainedTrim, RetainedTrims};
 
 /// The edit of the selected edges.
 pub(crate) enum Edit<'a> {
@@ -144,16 +144,12 @@ struct Source {
     faces: Vec<FaceId>,
     /// The parameters of every edge at its two ends.
     known: BTreeMap<EdgeId, [Rational; 2]>,
-    /// The u/v curve the body retained for an edge on a face that uses it
-    /// once.
-    retained: BTreeMap<(FaceId, EdgeId), BSplineCurve>,
-    trim_ends: RetainedEnds,
+    retained: RetainedTrims,
 }
 
 impl Source {
     fn read(
         source: &NumericalBody,
-        edit: &Edit<'_>,
         origins: &dyn Fn(&str) -> Vec<Origin>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
@@ -240,52 +236,34 @@ impl Source {
             wires: Vec::new(),
             marks: Default::default(),
         });
-        let face_of: BTreeMap<&str, FaceId> = definition
-            .faces
+        let native: BTreeMap<_, _> = source
+            .native_trims()
             .iter()
-            .zip(&faces)
-            .map(|(face, id)| (face.key.as_str(), *id))
-            .collect();
-        let edge_of: BTreeMap<&str, EdgeId> = definition
-            .edges
-            .iter()
-            .zip(&edges)
-            .map(|(edge, id)| (edge.key.as_str(), *id))
+            .map(|trim| {
+                (
+                    (trim.face.as_str(), trim.boundary, trim.use_index),
+                    &trim.curve,
+                )
+            })
             .collect();
         let mut retained = BTreeMap::new();
-        for native in source.native_trims() {
-            let (face, edge) = (face_of[native.face.as_str()], edge_of[native.edge.as_str()]);
-            if retained
-                .insert((face, edge), native.curve.clone())
-                .is_some()
-            {
-                return Err(refuse(
-                    edit.code(Cause::Border),
-                    format!(
-                        "edge {} has multiple retained curves on face {}",
-                        native.edge, native.face
-                    ),
-                ));
-            }
-        }
-        let mut trim_ends = BTreeMap::new();
         for (face, &id) in definition.faces.iter().zip(&faces) {
-            for trim in face.loops.iter().flatten() {
-                let mut uv = trim.uv.clone();
-                if trim.sense == Sense::Reversed {
-                    uv.reverse();
-                }
-                if trim_ends
-                    .insert((id, edges[trim.edge]), uv.map(Some))
-                    .is_some()
-                {
-                    return Err(refuse(
-                        edit.code(Cause::Border),
-                        format!(
-                            "edge {} has multiple uses on face {}",
-                            definition.edges[trim.edge].key, face.key
-                        ),
-                    ));
+            for (boundary, row) in face.loops.iter().enumerate() {
+                for (slot, trim) in row.iter().enumerate() {
+                    let mut uv = trim.uv.clone();
+                    if trim.sense == Sense::Reversed {
+                        uv.reverse();
+                    }
+                    let curve = native
+                        .get(&(face.key.as_str(), boundary, slot))
+                        .map(|curve| (*curve).clone());
+                    retained.insert(
+                        (id, edges[trim.edge], trim.sense),
+                        RetainedTrim {
+                            ends: uv.map(Some),
+                            curve,
+                        },
+                    );
                 }
             }
         }
@@ -297,7 +275,6 @@ impl Source {
             faces,
             known,
             retained,
-            trim_ends,
         })
     }
 }
@@ -961,8 +938,24 @@ pub(crate) fn blend(
             staged("reading", refusal)
         }
     })?;
-    let read = Source::read(source, edit, origins, dec)?;
+    let read = Source::read(source, origins, dec)?;
     let (selected, setbacks) = select(&read, &operand, selection, edit, dec)?;
+    let seam_vertices: BTreeSet<_> = operand
+        .edges
+        .iter()
+        .filter(|edge| matches!(edge.uses[..], [(a, ..), (b, ..)] if a == b))
+        .flat_map(|edge| edge.ends)
+        .collect();
+    if operand.edges.iter().zip(&read.edges).any(|(edge, id)| {
+        selected.binary_search(id).is_ok()
+            && edge.ends.iter().any(|end| seam_vertices.contains(end))
+    }) {
+        return Err(refuse(
+            edit.code(Cause::End),
+            "a selected strip needs to cross a periodic seam",
+        ));
+    }
+
     let blend = match edit {
         Edit::Fillet(radius) => Blend::Round(radius),
         Edit::Chamfer { .. } => Blend::Flat(&setbacks),
@@ -1067,29 +1060,24 @@ pub(crate) fn blend(
     // left as it was, and the u/v curves the source retained for those
     // edges on the faces that were kept.
     let face_now: BTreeMap<FaceId, FaceId> = network.kept.iter().copied().collect();
-    let mut kept_curves = BTreeMap::new();
-    let mut kept_ends = BTreeMap::new();
-    for ((face, edge), mut ends) in read.trim_ends {
+    let mut kept = BTreeMap::new();
+    for ((face, edge, sense), mut trim) in read.retained {
         let Some(new_face) = face_now.get(&face) else {
             continue;
         };
         let new_edge = network.replaced.get(&edge).copied().unwrap_or(edge);
-        let spline = read.retained.get(&(face, edge));
-        if let Some(spline) = spline {
-            kept_curves.insert((*new_face, new_edge), spline.clone());
-        }
         if let Some(range) = shortened.get(&edge) {
             let old = &read.known[&edge];
             let surface = read.model.geom().surface(read.model.face(face).surface);
             let curve = read.model.geom().curve(read.model.edge(edge).curve);
             let projected = matches!(surface, Surface::Plane(_))
                 && matches!(curve, Curve::Circle(_) | Curve::BSpline(_));
-            let original = ends.clone();
+            let original = trim.ends.clone();
             for (end, t) in range.iter().enumerate() {
                 if t == &old[end] {
                     continue;
                 }
-                ends[end] = if let Some(spline) = spline {
+                trim.ends[end] = if let Some(spline) = &trim.curve {
                     let [lo, hi] = spline.domain();
                     if t < lo || t > hi {
                         return Err(refuse(
@@ -1111,7 +1099,7 @@ pub(crate) fn blend(
                 };
             }
         }
-        kept_ends.insert((*new_face, new_edge), ends);
+        kept.insert((*new_face, new_edge, sense), trim);
     }
     let mut known = read.known;
     known.extend(
@@ -1126,8 +1114,8 @@ pub(crate) fn blend(
             definition.name.clone(),
             &fit,
             &known,
-            &kept_curves,
-            Some(&kept_ends),
+            &BTreeMap::new(),
+            Some(&kept),
             dec,
         )
     })

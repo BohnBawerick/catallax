@@ -119,12 +119,16 @@ pub(crate) fn surface_parameters(
 /// Native carriers and explicit line/circle/spline edges are retained; other
 /// curves require a retained trace. This does not qualify charts or admission.
 pub fn embeds(model: &Model, body: BodyId) -> bool {
+    embeds_with(model, body, None)
+}
+
+fn embeds_with(model: &Model, body: BodyId, retained: Option<&RetainedTrims>) -> bool {
     let counts = model.counts(body);
     if counts.lumps != 1 || counts.shells != 1 {
         return false;
     }
-    for face in model.faces_of_body(body) {
-        let face = model.face(face);
+    for id in model.faces_of_body(body) {
+        let face = model.face(id);
         if face.loops.is_empty() {
             return false;
         }
@@ -134,7 +138,14 @@ pub fn embeds(model: &Model, body: BodyId) -> bool {
                 return false;
             };
             for coedge in uses {
-                if !seen.insert(model.coedge(*coedge).edge) {
+                let use_ = model.coedge(*coedge);
+                if !seen.insert(use_.edge)
+                    && !retained.is_some_and(|uses| {
+                        [Sense::Same, Sense::Reversed]
+                            .into_iter()
+                            .all(|sense| uses.contains_key(&(id, use_.edge, sense)))
+                    })
+                {
                     return false;
                 }
             }
@@ -952,7 +963,15 @@ pub fn definition_from_exact_model(
     )
 }
 
-pub(crate) type RetainedEnds = BTreeMap<(FaceId, EdgeId), [Option<[Rational; 2]>; 2]>;
+type TrimUse = (FaceId, EdgeId, Sense);
+type CornerUvs = BTreeMap<TrimUse, [Option<Uv>; 2]>;
+
+pub(crate) struct RetainedTrim {
+    pub ends: [Option<[Rational; 2]>; 2],
+    pub curve: Option<BSplineCurve>,
+}
+
+pub(crate) type RetainedTrims = BTreeMap<TrimUse, RetainedTrim>;
 
 /// [`definition_from_exact_model`] with what is already known of some edges.
 ///
@@ -976,10 +995,10 @@ pub(crate) fn definition_from_exact_model_with(
     tolerance_mm: &Rational,
     known: &BTreeMap<EdgeId, [Rational; 2]>,
     kept: &BTreeMap<(catallax_topology::FaceId, EdgeId), BSplineCurve>,
-    retained_ends: Option<&RetainedEnds>,
+    retained: Option<&RetainedTrims>,
     dec: &mut Decider,
 ) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
-    if !embeds(model, body) {
+    if !embeds_with(model, body, retained) {
         return Err(unsupported(
             "numerical embedding needs one closed shell of supported carriers",
         ));
@@ -1023,23 +1042,70 @@ pub(crate) fn definition_from_exact_model_with(
         .collect();
     let face_ids = model.faces_of_body(body);
     let mut carriers = Vec::with_capacity(face_ids.len());
-    let mut edge_faces: BTreeMap<EdgeId, Vec<usize>> = BTreeMap::new();
+    let mut edge_faces: BTreeMap<EdgeId, Vec<(usize, Sense)>> = BTreeMap::new();
+    let mut corners = CornerUvs::new();
     let mut uvs: BTreeMap<(usize, usize), Uv> = BTreeMap::new();
     for (index, id) in face_ids.iter().enumerate() {
         dec.charge_work(1)?;
         let face = model.face(*id);
         let surface = model.geom().surface(face.surface);
         carriers.push(carrier(surface, dec)?);
+        if let Some(retained) = retained {
+            for lp in &face.loops {
+                let Loop::Coedges(uses) = model.loop_(*lp) else {
+                    unreachable!("checked by embeds")
+                };
+                for (position, handle) in uses.iter().enumerate() {
+                    let current = model.coedge(*handle);
+                    let next = model.coedge(uses[(position + 1) % uses.len()]);
+                    let current_key = (*id, current.edge, current.sense);
+                    let next_key = (*id, next.edge, next.sense);
+                    let end = usize::from(current.sense == Sense::Same);
+                    let start = usize::from(next.sense == Sense::Reversed);
+                    let a = retained
+                        .get(&current_key)
+                        .and_then(|trim| trim.ends[end].as_ref());
+                    let b = retained
+                        .get(&next_key)
+                        .and_then(|trim| trim.ends[start].as_ref());
+                    if let (Some(a), Some(b)) = (a, b)
+                        && a != b
+                    {
+                        return Err(Refusal::new(
+                            "features.retained-trim",
+                            format!("face {id:?} has incompatible retained UVs at a corner"),
+                        ));
+                    }
+                    if let Some(exact) = a.or(b) {
+                        let uv = Uv {
+                            approx: exact.each_ref().map(Rational::to_f64_nearest),
+                            exact: exact.clone(),
+                        };
+                        corners.entry(current_key).or_default()[end] = Some(uv.clone());
+                        corners.entry(next_key).or_default()[start] = Some(uv.clone());
+                        let vertex = edge_ends[&current.edge][end];
+                        uvs.entry((index, vertex)).or_insert(uv);
+                    }
+                }
+            }
+        }
         let mut previous_native_uv = None;
         for lp in &face.loops {
             let Loop::Coedges(uses) = model.loop_(*lp) else {
                 unreachable!("checked by embeds")
             };
             for coedge in uses {
-                let edge = model.coedge(*coedge).edge;
-                edge_faces.entry(edge).or_default().push(index);
+                let use_ = model.coedge(*coedge);
+                let edge = use_.edge;
+                edge_faces
+                    .entry(edge)
+                    .or_default()
+                    .push((index, use_.sense));
                 for vertex in edge_ends[&edge] {
-                    if uvs.contains_key(&(index, vertex)) {
+                    if let Some(uv) = uvs.get(&(index, vertex)) {
+                        if retained.is_some() {
+                            previous_native_uv = Some(uv.approx);
+                        }
                         continue;
                     }
                     let uv = match &carriers[index] {
@@ -1101,7 +1167,7 @@ pub(crate) fn definition_from_exact_model_with(
         &carriers,
         &edge_ends,
         known,
-        retained_ends,
+        &corners,
         &approx,
         &mut uvs,
         &mut endpoint_uvs,
@@ -1115,7 +1181,7 @@ pub(crate) fn definition_from_exact_model_with(
         .map(|(i, id)| (*id, i))
         .collect();
     let mut edges = Vec::with_capacity(edge_ids.len());
-    let mut uv_curves: BTreeMap<(usize, usize), BSplineCurve> = BTreeMap::new();
+    let mut uv_curves: BTreeMap<(usize, usize, Sense), BSplineCurve> = BTreeMap::new();
     for (index, id) in edge_ids.iter().enumerate() {
         dec.charge_work(1)?;
         let edge = model.edge(*id);
@@ -1193,25 +1259,25 @@ pub(crate) fn definition_from_exact_model_with(
                 } else {
                     [&parameters[1], &parameters[0]]
                 };
-                for face in &faces {
-                    let use_key = (face_ids[*face], *id);
-                    if retained_ends.is_some_and(|uses| uses.contains_key(&use_key)) {
-                        if let Some(curve) = kept.get(&use_key) {
+                for &(face, sense) in &faces {
+                    let use_key = (face_ids[face], *id, sense);
+                    if let Some(trim) = retained.and_then(|uses| uses.get(&use_key)) {
+                        if let Some(curve) = &trim.curve {
                             let [lo, hi] = curve.domain();
                             if interval[0] < lo || interval[1] > hi {
                                 return Err(Refusal::new(
                                     "features.retained-trim",
                                     format!(
                                         "edge {id:?} has no retained UV range on {:?}",
-                                        face_ids[*face]
+                                        face_ids[face]
                                     ),
                                 ));
                             }
-                            uv_curves.insert((*face, index), curve.clone());
+                            uv_curves.insert((face, index, sense), curve.clone());
                         }
                         continue;
                     }
-                    let Some(parametric) = carriers[*face].parametric() else {
+                    let Some(parametric) = carriers[face].parametric() else {
                         continue;
                     };
                     if ends[0] == ends[1]
@@ -1220,13 +1286,16 @@ pub(crate) fn definition_from_exact_model_with(
                     {
                         continue;
                     }
-                    let [a, b] = ends.map(|vertex| {
-                        endpoint_uvs
-                            .get(&(*face, *id, vertex))
-                            .unwrap_or(&uvs[&(*face, vertex)])
+                    let [a, b] = [0, 1].map(|end| {
+                        let vertex = ends[end];
+                        corners
+                            .get(&use_key)
+                            .and_then(|row| row[end].as_ref())
+                            .or_else(|| endpoint_uvs.get(&(face, *id, vertex)))
+                            .unwrap_or(&uvs[&(face, vertex)])
                     });
                     let ends = if ascending { [a, b] } else { [b, a] };
-                    if let Some(curve) = kept.get(&use_key) {
+                    if let Some(curve) = kept.get(&(face_ids[face], *id)) {
                         // The kept curve is taken where it ends, to a
                         // thousandth of a parameter unit, at the u/v ends
                         // found here, or at them one or more whole turns of
@@ -1285,17 +1354,17 @@ pub(crate) fn definition_from_exact_model_with(
                                     dec,
                                 )?
                             };
-                            uv_curves.insert((*face, index), curve);
+                            uv_curves.insert((face, index, sense), curve);
                             continue;
                         }
                     }
                     uv_curves.insert(
-                        (*face, index),
+                        (face, index, sense),
                         native_uv(parametric, &native, interval, ends, &tolerances, dec).map_err(
                             |mut refusal| {
                                 refusal.detail = format!(
                                     "native trim of {id:?} on {:?}, parameter range {:?}, UV ends {:?}: {}",
-                                    face_ids[*face],
+                                    face_ids[face],
                                     interval.map(Rational::to_f64_nearest),
                                     ends.map(|uv| uv.approx),
                                     refusal.detail
@@ -1316,16 +1385,19 @@ pub(crate) fn definition_from_exact_model_with(
                 let mut uses = Vec::new();
                 let mut parametric_faces = Vec::new();
                 let mut planes = Vec::new();
-                for face in &faces {
-                    match &carriers[*face] {
+                for &(face, sense) in &faces {
+                    match &carriers[face] {
                         Carrier::Spline(_) | Carrier::Native(_) => {
-                            parametric_faces.push(*face);
+                            parametric_faces.push((face, sense));
                             uses.push(FittedUse {
-                                face: carriers[*face].parametric().expect("parametric carrier"),
-                                ends: ends.map(|vertex| {
-                                    endpoint_uvs
-                                        .get(&(*face, *id, vertex))
-                                        .unwrap_or(&uvs[&(*face, vertex)])
+                                face: carriers[face].parametric().expect("parametric carrier"),
+                                ends: [0, 1].map(|end| {
+                                    let vertex = ends[end];
+                                    corners
+                                        .get(&(face_ids[face], *id, sense))
+                                        .and_then(|row| row[end].as_ref())
+                                        .or_else(|| endpoint_uvs.get(&(face, *id, vertex)))
+                                        .unwrap_or(&uvs[&(face, vertex)])
                                 }),
                             });
                         }
@@ -1341,8 +1413,8 @@ pub(crate) fn definition_from_exact_model_with(
                     &tolerances,
                     dec,
                 )?;
-                for (face, uv) in parametric_faces.into_iter().zip(fitted_uvs) {
-                    uv_curves.insert((face, index), uv);
+                for ((face, sense), uv) in parametric_faces.into_iter().zip(fitted_uvs) {
+                    uv_curves.insert((face, index, sense), uv);
                 }
                 edges.push(NumericalEdge {
                     key: format!("{id:?}"),
@@ -1368,16 +1440,15 @@ pub(crate) fn definition_from_exact_model_with(
             for coedge in coedges {
                 let coedge = model.coedge(*coedge);
                 let edge = edge_index[&coedge.edge];
-                let stored = retained_ends.and_then(|uses| uses.get(&(*id, coedge.edge)));
+                let corner = corners.get(&(*id, coedge.edge, coedge.sense));
                 let mut uv = [0, 1].map(|end| {
                     let vertex = edges[edge].vertices[end];
-                    stored.and_then(|row| row[end].clone()).unwrap_or_else(|| {
-                        endpoint_uvs
-                            .get(&(index, coedge.edge, vertex))
-                            .unwrap_or(&uvs[&(index, vertex)])
-                            .exact
-                            .clone()
-                    })
+                    corner
+                        .and_then(|row| row[end].as_ref())
+                        .or_else(|| endpoint_uvs.get(&(index, coedge.edge, vertex)))
+                        .unwrap_or(&uvs[&(index, vertex)])
+                        .exact
+                        .clone()
                 });
                 if coedge.sense == Sense::Reversed {
                     uv.reverse();
@@ -1402,12 +1473,12 @@ pub(crate) fn definition_from_exact_model_with(
             &mut numerical_face,
             &vertices,
             &mut edges,
-            retained_ends.is_some_and(|uses| uses.keys().any(|(face, _)| face == id)),
+            retained.is_some_and(|uses| uses.keys().any(|(face, ..)| face == id)),
             dec,
         )?;
         for (boundary, uses) in numerical_face.loops.iter().enumerate() {
             for (use_index, trim) in uses.iter().enumerate() {
-                if let Some(curve) = uv_curves.get(&(index, trim.edge)) {
+                if let Some(curve) = uv_curves.get(&(index, trim.edge, trim.sense)) {
                     native_trims.push(NumericalNativeTrim {
                         tag: catallax_topology::numerical::CopyTag::Independent,
                         face: numerical_face.key.clone(),

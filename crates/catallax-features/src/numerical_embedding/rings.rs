@@ -197,6 +197,15 @@ pub(super) fn close_band(
         return Ok(());
     }
     if preserve_trims {
+        let mut edges = BTreeSet::new();
+        if face
+            .loops
+            .iter()
+            .flatten()
+            .any(|trim| !edges.insert(trim.edge))
+        {
+            return Ok(());
+        }
         return Err(Refusal::new(
             "features.retained-trim",
             format!(

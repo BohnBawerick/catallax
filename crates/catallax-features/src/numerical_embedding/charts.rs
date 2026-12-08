@@ -9,7 +9,7 @@ pub(super) fn lift(
     carriers: &[Carrier<'_>],
     edge_ends: &BTreeMap<EdgeId, [usize; 2]>,
     known: &BTreeMap<EdgeId, [Rational; 2]>,
-    retained_ends: Option<&RetainedEnds>,
+    corners: &CornerUvs,
     points: &[[f64; 3]],
     uvs: &mut BTreeMap<(usize, usize), Uv>,
     endpoints: &mut BTreeMap<(usize, EdgeId, usize), Uv>,
@@ -35,12 +35,13 @@ pub(super) fn lift(
             if uses.is_empty() {
                 continue;
             }
-            let start = retained_ends.and_then(|retained| {
-                uses.iter().enumerate().find_map(|(index, handle)| {
-                    let use_ = model.coedge(*handle);
-                    let end = usize::from(use_.sense == Sense::Reversed);
-                    Some((index, retained.get(&(*id, use_.edge))?[end].as_ref()?))
-                })
+            let start = uses.iter().enumerate().find_map(|(index, handle)| {
+                let use_ = model.coedge(*handle);
+                let end = usize::from(use_.sense == Sense::Reversed);
+                Some((
+                    index,
+                    corners.get(&(*id, use_.edge, use_.sense))?[end].as_ref()?,
+                ))
             });
             let first_index = start.map_or(0, |(index, _)| index);
             let first = model.coedge(uses[first_index]);
@@ -52,25 +53,36 @@ pub(super) fn lift(
                 continue;
             }
             let first_vertex = edge_ends[&edge][usize::from(first.sense == Sense::Reversed)];
-            let initial = match (start, anchor) {
-                (Some((_, uv)), _) => uv.each_ref().map(Rational::to_f64_nearest),
+            let start_uv = match (start, anchor) {
+                (Some((_, uv)), _) => uv.clone(),
                 (None, Some(seed)) => {
-                    face.invert(points[first_vertex], Some(seed), tolerances, dec)?
+                    let approx = face.invert(points[first_vertex], Some(seed), tolerances, dec)?;
+                    Uv {
+                        exact: [exact(approx[0])?, exact(approx[1])?],
+                        approx,
+                    }
                 }
-                (None, None) => uvs[&(index, first_vertex)].approx,
+                (None, None) => uvs[&(index, first_vertex)].clone(),
             };
-            uvs.insert(
-                (index, first_vertex),
-                Uv {
-                    exact: [exact(initial[0])?, exact(initial[1])?],
-                    approx: initial,
-                },
-            );
+            let initial = start_uv.approx;
+            uvs.insert((index, first_vertex), start_uv);
             let mut previous = initial;
             let mut bounds = initial.map(|value| [value, value]);
             for coedge in uses[first_index..].iter().chain(&uses[..first_index]) {
                 let coedge = model.coedge(*coedge);
                 let edge = model.edge(coedge.edge);
+                let end_slot = usize::from(coedge.sense == Sense::Same);
+                let retained_end = corners
+                    .get(&(*id, coedge.edge, coedge.sense))
+                    .and_then(|ends| ends[end_slot].as_ref());
+                if let Some(uv) = retained_end {
+                    previous = uv.approx;
+                    for axis in 0..2 {
+                        bounds[axis][0] = bounds[axis][0].min(previous[axis]);
+                        bounds[axis][1] = bounds[axis][1].max(previous[axis]);
+                    }
+                    continue;
+                }
                 let natural_reverse = edge.sense == Sense::Reversed;
                 let reversed = natural_reverse ^ (coedge.sense == Sense::Reversed);
                 let mut ends = [edge.start, edge.end].map(|v| v.map(|v| model.vertex(v).point));

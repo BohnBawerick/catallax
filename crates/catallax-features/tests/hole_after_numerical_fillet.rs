@@ -199,6 +199,57 @@ fn near_selects_one_complete_bore_rim() {
 }
 
 #[test]
+fn a_remote_chamfer_preserves_both_bore_seam_uses() {
+    let mut drill = lengthwise(json!("through"));
+    drill["target"] = json!("pocket");
+    let bevel = json!({"id": "bevel", "op": "chamfer", "body": "round", "distance": "2",
+        "edges": [{"between": [side("blank", "bottom"), side("blank", "right")]}]});
+    let recipe = |steps| {
+        let mut page = serde_json::to_value(rounded_pocket(steps)).unwrap();
+        let steps = page["steps"].as_array_mut().unwrap();
+        let round = steps.iter().position(|step| step["id"] == "round").unwrap();
+        steps[round]["body"] = json!("drilled");
+        steps.insert(round, drill.clone());
+        Recipe::parse(&page.to_string()).unwrap()
+    };
+    let (source, _) = build(&recipe(Vec::new()));
+    let EvaluationOutcome::Numerical(source) = source.unwrap() else {
+        panic!("the pocket round should build on the drilled part");
+    };
+    let (edited, work) = build(&recipe(vec![bevel]));
+    assert!(!work.exhausted, "{work:?}");
+    let EvaluationOutcome::Numerical(edited) = edited.unwrap() else {
+        panic!("the remote chamfer should preserve the drilled part");
+    };
+    let source = source.body().definition();
+    let edited = edited.body().definition();
+    let seams = |definition: &catallax_topology::numerical::NumericalDefinition| {
+        let mut seams = std::collections::BTreeMap::new();
+        for face in &definition.faces {
+            let uses: Vec<_> = face.loops.iter().flatten().collect();
+            for trim in &uses {
+                let copies: Vec<_> = uses
+                    .iter()
+                    .filter(|other| other.edge == trim.edge)
+                    .map(|other| (other.sense, other.uv.clone()))
+                    .collect();
+                if copies.len() == 2 {
+                    let edge = &definition.edges[trim.edge];
+                    seams.insert((face.key.clone(), edge.key.clone()), copies);
+                }
+            }
+        }
+        seams
+    };
+    let before = seams(source);
+    assert!(
+        !before.is_empty(),
+        "the fixture should exercise a periodic seam"
+    );
+    assert_eq!(seams(edited), before);
+}
+
+#[test]
 fn what_has_no_construction_on_a_tolerant_body_refuses_by_its_own_name() {
     let refusal = |steps: Vec<Value>| {
         let (outcome, work) = build(&rounded_pocket(steps));

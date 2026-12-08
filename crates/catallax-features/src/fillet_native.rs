@@ -2391,16 +2391,8 @@ pub(crate) fn construct(
         let convex = strips.iter().map(|strip| strip.convex).collect();
         let mut closing_points = vec![[Vec::new(), Vec::new()]; strips.len()];
         for found in &junctions {
-            let mut points = vec![found.common, found.on_third];
-            for shared in
-                std::iter::once(&found.shared).chain(found.step.iter().map(|step| &step.2))
-            {
-                if let Shared::Fitted(samples) = shared {
-                    points.extend(&samples.0);
-                }
-            }
             for (strip, end) in found.ends {
-                closing_points[strip][end].extend(&points);
+                closing_points[strip][end].extend([found.common, found.on_third]);
             }
         }
         for found in &open_ends {

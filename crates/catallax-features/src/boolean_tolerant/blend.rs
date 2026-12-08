@@ -1118,7 +1118,17 @@ pub(crate) fn blend(
             .into_iter()
             .map(|(old, range)| (network.replaced[&old], range)),
     );
-    let handover = Handover { parameters, uses };
+    let positions = read
+        .vertices
+        .iter()
+        .zip(&definition.vertices)
+        .map(|(&id, vertex)| (id, vertex.position.clone()))
+        .collect();
+    let handover = Handover {
+        positions,
+        parameters,
+        uses,
+    };
     let (mut built, mut native_trims) = Ball::with_series_reciprocals(|| {
         definition_from_handover(
             &network.model,

@@ -1001,6 +1001,7 @@ pub(crate) struct CarriedUse {
 /// use in `uses` meets has that use's value, and every made use there starts
 /// and ends at its corners' values.
 pub(crate) struct Handover {
+    pub positions: BTreeMap<VertexId, [Rational; 3]>,
     /// The parameters of an edge at its two ends, in the edge's own
     /// direction, for every edge that is carried or shortened.
     pub parameters: BTreeMap<EdgeId, [Rational; 2]>,
@@ -1115,8 +1116,12 @@ fn embed(
     let mut vertices = Vec::with_capacity(vertex_ids.len());
     for id in &vertex_ids {
         dec.charge_work(1)?;
-        let p = model.geom().position(model.vertex(*id).point);
-        let position = [scalar(&p.x, dec)?, scalar(&p.y, dec)?, scalar(&p.z, dec)?];
+        let position = if let Some(position) = handover.and_then(|input| input.positions.get(id)) {
+            position.clone()
+        } else {
+            let p = model.geom().position(model.vertex(*id).point);
+            [scalar(&p.x, dec)?, scalar(&p.y, dec)?, scalar(&p.z, dec)?]
+        };
         vertices.push(NumericalVertex {
             key: format!("{id:?}"),
             position,
@@ -1499,16 +1504,6 @@ fn embed(
                 });
             }
             _ => {
-                // A curve that is fitted here has no copy to carry.
-                if faces
-                    .iter()
-                    .any(|(face, _)| whole.contains(&face_ids[*face]))
-                {
-                    return Err(Refusal::new(
-                        "features.retained-trim",
-                        format!("edge {id:?} of a face that is copied whole has no retained curve"),
-                    ));
-                }
                 let mut uses = Vec::new();
                 let mut parametric_faces = Vec::new();
                 let mut planes = Vec::new();

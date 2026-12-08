@@ -144,7 +144,8 @@ fn a_hole_after_a_numerical_fillet_builds() {
 
 #[test]
 fn near_selects_one_complete_bore_rim() {
-    let drill = lengthwise(json!("through"));
+    let mut drill = lengthwise(json!("through"));
+    drill["diameter"] = json!("6.2");
     let (before, _) = build(&rounded_pocket(vec![drill.clone()]));
     let EvaluationOutcome::Numerical(drilled) = before.unwrap() else {
         panic!("the through hole should build");
@@ -184,7 +185,14 @@ fn near_selects_one_complete_bore_rim() {
                                 && native.boundary == boundary
                                 && native.use_index == slot
                         }));
-                        copies.insert((face.key.clone(), edge.key.clone()), trim.uv.clone());
+                        let endpoints = edge.vertices.map(|index| {
+                            let vertex = &definition.vertices[index];
+                            (vertex.key.clone(), vertex.position.clone())
+                        });
+                        copies.insert(
+                            (face.key.clone(), edge.key.clone()),
+                            (trim.uv.clone(), endpoints),
+                        );
                     }
                 }
             }

@@ -2080,7 +2080,10 @@ pub(crate) fn construct(
             Blend::Flat(_) => {
                 let (
                     Spine::Line { dir, .. },
-                    Profile::Flat { at, feet },
+                    Profile::Flat {
+                        feet: [first, second],
+                        ..
+                    },
                     [
                         Support::Plane { normal: n0, .. },
                         Support::Plane { normal: n1, .. },
@@ -2089,7 +2092,6 @@ pub(crate) fn construct(
                 else {
                     unreachable!("a bevel has a flat profile on two planes and a line spine");
                 };
-                let [first, second] = feet.map(|foot| add(foot, mul(dir, middle - at)));
                 let Some(mut normal) = unit(cross(dir, sub(second, first))) else {
                     return miss(Part::Support, "a bevel has no plane through its contacts");
                 };

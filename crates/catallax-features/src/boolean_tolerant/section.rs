@@ -496,7 +496,7 @@ pub(super) fn contacts(
 /// lie in it. An edge of the tool that ends at a vertex of such a face
 /// leaves the target's face there, which is not a crossing either.
 pub(super) struct PhysicalRun {
-    pub(super) parts: Vec<(usize, f64, f64)>,
+    pub(super) parts: Vec<(usize, f64)>,
     range: [f64; 2],
     closed: bool,
 }
@@ -505,7 +505,7 @@ impl PhysicalRun {
     fn slack(&self, operand: &Operand) -> f64 {
         self.parts
             .iter()
-            .map(|&(edge, ..)| operand.edges[edge].tolerance)
+            .map(|&(edge, _)| operand.edges[edge].tolerance)
             .fold(0.0, f64::max)
     }
 }
@@ -620,7 +620,10 @@ pub(super) fn physical_runs(
         let closed =
             period != 0.0 && (range[1] - range[0] - period).abs() * edge.path.speed() <= CHART_JOIN;
         runs.push(PhysicalRun {
-            parts,
+            parts: parts
+                .into_iter()
+                .map(|(edge, _, offset)| (edge, offset))
+                .collect(),
             range,
             closed,
         });
@@ -715,7 +718,7 @@ pub(super) fn crossings(
                 if run
                     .parts
                     .iter()
-                    .all(|&(idx, ..)| lying.contains(&(side, idx, face)))
+                    .all(|&(idx, _)| lying.contains(&(side, idx, face)))
                     || boxes_apart(&bounds, &other.physical_bounds(face))
                 {
                     continue;
@@ -746,12 +749,11 @@ pub(super) fn crossings(
                                 Place::Inside => {
                                     // The part whose range holds the
                                     // parameter, or comes nearest to.
-                                    let inside = |&(idx, direction, offset): &(usize, f64, f64)| {
+                                    let inside = |&(idx, offset): &(usize, f64)| {
                                         let [a, b] = own.edges[idx].range;
-                                        let local = direction * (at - offset);
-                                        (local - a.min(b)).min(a.max(b) - local)
+                                        (at - a.min(b) - offset).min(a.max(b) + offset - at)
                                     };
-                                    let &(index, direction, offset) = run
+                                    let &(index, offset) = run
                                         .parts
                                         .iter()
                                         .max_by(|a, b| inside(a).total_cmp(&inside(b)))
@@ -761,7 +763,7 @@ pub(super) fn crossings(
                                         side,
                                         edge: index,
                                         origin: own.edges[index].origin.clone(),
-                                        at: direction * (at - offset),
+                                        at: at - offset,
                                         face,
                                         point: crossing_point(
                                             own,
@@ -790,11 +792,11 @@ pub(super) fn crossings(
                                 continue;
                             }
                             let length = edge.path.speed() * (to - from);
-                            let end = run.parts.iter().any(|&(idx, direction, offset)| {
+                            let end = run.parts.iter().any(|&(idx, offset)| {
                                 let piece = &own.edges[idx];
                                 piece.ends.into_iter().zip(piece.range).any(|(vertex, t)| {
-                                    let at = direction * t + offset;
-                                    (at <= from + CHART_JOIN || at >= to - CHART_JOIN)
+                                    (t + offset <= from + CHART_JOIN
+                                        || t + offset >= to - CHART_JOIN)
                                         && standing.contains(&(vertex, face))
                                 })
                             });

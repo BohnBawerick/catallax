@@ -1837,21 +1837,15 @@ pub(crate) fn construct(
         dec.charge_work(64)?;
         let made = match blend {
             Blend::Round(radius) => strip(model, body, &fan, *edge, radius.to_f64_nearest(), dec)?,
-            Blend::Flat(setbacks) => match setbacks.get(edge) {
-                Some((first, [one, other])) => {
-                    let leads = fan
-                        .faces
-                        .get(edge)
-                        .is_some_and(|faces| faces.first().is_some_and(|(face, _)| face == first));
-                    let ordered = if leads {
-                        [*one, *other]
-                    } else {
-                        [*other, *one]
-                    };
-                    bevel(model, body, &fan, *edge, ordered, dec)?
-                }
-                None => None,
-            },
+            Blend::Flat(setbacks) => {
+                let (first, [one, other]) = setbacks[edge];
+                let leads = fan
+                    .faces
+                    .get(edge)
+                    .is_some_and(|faces| faces.first().is_some_and(|(face, _)| *face == first));
+                let ordered = if leads { [one, other] } else { [other, one] };
+                bevel(model, body, &fan, *edge, ordered, dec)?
+            }
         };
         let Some(strip) = made else {
             return miss(

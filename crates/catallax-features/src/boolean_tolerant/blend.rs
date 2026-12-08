@@ -73,7 +73,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{Ball, Decider, Rational, Refusal, Sign};
+use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
 use catallax_recipe::{EdgeSelection, Origin, StepId};
 use catallax_shapes::{Curve, Point3, PointDef, Surface};
 use catallax_topology::{
@@ -266,10 +266,7 @@ impl Source {
                         .map(|curve| (*curve).clone());
                     copies.insert(
                         (id, edges[trim.edge], trim.sense),
-                        CarriedUse {
-                            ends: uv.map(Some),
-                            curve,
-                        },
+                        CarriedUse { ends: uv, curve },
                     );
                 }
             }
@@ -1079,37 +1076,44 @@ pub(crate) fn blend(
             let old = &read.known[&edge];
             let surface = read.model.geom().surface(read.model.face(face).surface);
             let curve = read.model.geom().curve(read.model.edge(edge).curve);
-            // On a plane the copy of a circle or a spline is its projection,
-            // so a moved end is the projection of the new vertex.
-            let projected = matches!(surface, Surface::Plane(_))
-                && matches!(curve, Curve::Circle(_) | Curve::BSpline(_));
             let original = copy.ends.clone();
             for (end, t) in range.iter().enumerate() {
                 if t == &old[end] {
                     continue;
                 }
+                let border = || {
+                    refuse(
+                        edit.code(Cause::Border),
+                        "the moved end has no exact rational point on the retained UV copy",
+                    )
+                };
                 copy.ends[end] = if let Some(spline) = &copy.curve {
-                    // The retained u/v curve at the new parameter.
                     let [lo, hi] = spline.domain();
                     if t < lo || t > hi {
-                        return Err(refuse(
-                            edit.code(Cause::Border),
-                            "the moved end leaves the retained UV range",
-                        ));
+                        return Err(border());
                     }
-                    let [u, v, _] = spline.evaluate_box([t, t], 128, dec)?;
-                    Some([u.mid(), v.mid()])
-                } else if projected {
-                    None
+                    let at = spline.point_at(&Real::from_rational(t.clone()), dec)?;
+                    [
+                        dec.rational_value(&at.x)?.ok_or_else(border)?,
+                        dec.rational_value(&at.y)?.ok_or_else(border)?,
+                    ]
+                } else if let (Surface::Plane(plane), Curve::Circle(_)) = (surface, curve) {
+                    if !t.is_zero() {
+                        return Err(border());
+                    }
+                    let offset = curve
+                        .parameter_origin(read.model.geom())
+                        .minus(&plane.origin);
+                    let axes = [&plane.ref_dir, &plane.normal.cross(&plane.ref_dir)];
+                    let mut project = |axis: &catallax_shapes::Vector3| {
+                        dec.rational_value(&(&offset.dot(axis) / &axis.norm_squared().sqrt()))?
+                            .ok_or_else(border)
+                    };
+                    [project(axes[0])?, project(axes[1])?]
                 } else {
-                    // The point of the old straight copy at the new
-                    // parameter.
                     let share = (t - &old[0]) / (&old[1] - &old[0]);
-                    let a = original[0].as_ref().expect("source trim start");
-                    let b = original[1].as_ref().expect("source trim end");
-                    Some(std::array::from_fn(|axis| {
-                        &a[axis] + &(&share * &(&b[axis] - &a[axis]))
-                    }))
+                    let [a, b] = &original;
+                    std::array::from_fn(|axis| &a[axis] + &(&share * &(&b[axis] - &a[axis])))
                 };
             }
         }

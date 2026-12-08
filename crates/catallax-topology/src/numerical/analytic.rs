@@ -350,47 +350,6 @@ fn segment_distance_squared(
     Ok(residual[0].square() + residual[1].square())
 }
 
-fn clears_circular_hole(
-    face: &NumericalFace,
-    hole: &ProjectedCircle,
-    edge: &NumericalEdge,
-    tolerance: &Rational,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    // The hole already includes its own tolerance. Allow for the other trim's gap too.
-    let radius = &hole.enclosing_radius + tolerance;
-    let limit = &radius * &radius;
-    let [a, b] = edge.parameters.each_ref();
-    let start = a.min(b);
-    let width = &(a.max(b) - start) / &Rational::from_i64(SUBDIVISIONS);
-    let mut lo = start.clone();
-    // Use the same intervals as the loop's chords. Each box contains both
-    // the curve span and its chord, so the containment witness still applies.
-    for _ in 0..SUBDIVISIONS {
-        dec.charge_work(1)?;
-        let hi = &lo + &width;
-        let point = match &edge.curve {
-            Curve::BSpline(spline) => spline.evaluate_box([&lo, &hi], BITS, dec)?,
-            curve => curve
-                .evaluate(
-                    &Ball::from_rational(&lo, BITS).hull(&Ball::from_rational(&hi, BITS)),
-                    dec,
-                )?
-                .ok_or_else(|| bad("unsupported", "edge has no parameter evaluator"))?,
-        };
-        let uv = face
-            .surface
-            .parameters_of(&point, dec)?
-            .ok_or_else(|| bad("trim", "edge has no finite planar projection"))?;
-        let distance = (&uv[0] - &hole.center[0]).square() + (&uv[1] - &hole.center[1]).square();
-        if distance.lo() <= limit {
-            return Ok(false);
-        }
-        lo = hi;
-    }
-    Ok(true)
-}
-
 fn circle_clearance(
     face: &NumericalFace,
     edges: &[NumericalEdge],
@@ -464,17 +423,8 @@ fn circle_clearance(
                                 &distance.hi() + &circle.enclosing_radius < *radius
                             })
                     };
-                    if !clear
-                        && (circle.interior_radius.is_some()
-                            || !clears_circular_hole(face, circle, edge, tolerance, dec)?)
-                    {
+                    if !clear {
                         return Err(bad("trim", "circular arc lacks continuous rim clearance"));
-                    }
-                    continue;
-                }
-                if matches!(edge.curve, Curve::BSpline(_)) && circle.interior_radius.is_none() {
-                    if !clears_circular_hole(face, circle, edge, tolerance, dec)? {
-                        return Err(bad("trim", "spline edge lacks continuous rim clearance"));
                     }
                     continue;
                 }

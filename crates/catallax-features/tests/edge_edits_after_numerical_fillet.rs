@@ -174,7 +174,6 @@ fn rounded_bounds() -> &'static BTreeMap<String, Rational> {
 /// a proof behind every tolerance an edge stores, and valid STEP seam syntax.
 fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEvaluation> {
     let last = steps.last().unwrap()["id"].as_str().unwrap().to_owned();
-    let single = steps.len() == 1;
     let (rounded, fillet_work) = rounded();
     let (outcome, work) = build(&rounded_pocket(steps));
     let outcome = outcome.unwrap_or_else(|error| panic!("{name}: {error:?}, {work:?}"));
@@ -197,26 +196,6 @@ fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEval
         .filter(|origins| origins.iter().any(|origin| origin.step.as_str() == last))
         .count();
     assert_eq!(named, made, "{name}: faces of {last}");
-    // One fillet or chamfer copies whole every face whose boundary it leaves
-    // alone: the same uses of the same edges, with the u/v ends and the u/v
-    // curves the source holds for them.
-    if single {
-        let (before, after) = (face_copies(rounded.body()), face_copies(body));
-        let mut copied = 0;
-        for (key, uses) in &before {
-            let now = &after[key];
-            let untouched = uses.len() == now.len()
-                && uses
-                    .iter()
-                    .zip(now)
-                    .all(|(a, b)| (&a.0, a.1) == (&b.0, b.1));
-            if untouched {
-                assert_eq!(uses, now, "{name}: {key} was not copied whole");
-                copied += 1;
-            }
-        }
-        assert!(copied > 0, "{name}: no face was left alone");
-    }
     assert_eq!(body.counts().faces, edited.face_origins().len(), "{name}");
     let cap = rounded.body().options().tolerance_mm.clone();
     for edge in &body.definition().edges {
@@ -282,14 +261,15 @@ type FaceCopy = (
 
 /// Every face of a body by its key, with the copies of its edge uses in
 /// boundary order.
-fn face_copies(body: &NumericalBody) -> BTreeMap<String, Vec<FaceCopy>> {
+fn face_copies(body: &NumericalBody) -> BTreeMap<String, Vec<Vec<FaceCopy>>> {
     let definition = body.definition();
     definition
         .faces
         .iter()
         .map(|face| {
-            let mut uses = Vec::new();
+            let mut loops = Vec::new();
             for (boundary, row) in face.loops.iter().enumerate() {
+                let mut uses = Vec::new();
                 for (slot, trim) in row.iter().enumerate() {
                     let curve = body
                         .native_trims()
@@ -307,10 +287,50 @@ fn face_copies(body: &NumericalBody) -> BTreeMap<String, Vec<FaceCopy>> {
                         curve,
                     ));
                 }
+                loops.push(uses);
             }
-            (face.key.clone(), uses)
+            (face.key.clone(), loops)
         })
         .collect()
+}
+
+#[derive(PartialEq)]
+enum EditSite {
+    Floor,
+    Outer,
+}
+
+fn assert_untouched_faces(edited: &NumericalFilletEvaluation, sites: &[EditSite]) {
+    let source = &rounded().0;
+    let before = face_copies(source.body());
+    let after = face_copies(edited.body());
+    let mut checked = 0;
+    for (key, origins) in source.face_origins() {
+        let changed = origins
+            .iter()
+            .any(|origin| match (origin.step.as_str(), &origin.role) {
+                ("pocket-tool", Role::End) => sites.contains(&EditSite::Floor),
+                ("pocket-tool", Role::Side { segment, .. }) => {
+                    sites.contains(&EditSite::Floor)
+                        && matches!(segment.as_str(), "near" | "left" | "right")
+                }
+                ("blank", Role::Start | Role::End) => sites.contains(&EditSite::Outer),
+                ("blank", Role::Side { segment, .. }) => {
+                    sites.contains(&EditSite::Outer)
+                        && matches!(segment.as_str(), "bottom" | "right")
+                }
+                _ => false,
+            });
+        if !changed {
+            assert_eq!(
+                after.get(key),
+                Some(&before[key]),
+                "{key} was not copied whole"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
 }
 
 /// The faces of `edited` that `step` made, with the role each has.
@@ -399,6 +419,7 @@ fn a_second_fillet_builds() {
         vec![fillet("second", "round", "2", vec![floor_edge()])],
         1,
     );
+    assert_untouched_faces(&second, &[EditSite::Floor]);
     assert_new_edge_gap_is_covered(second.body(), "second");
     let (role, surface, corners) = one_made(&second, "second");
     assert!(matches!(role, Role::Blend { .. }), "{role:?}");
@@ -408,12 +429,13 @@ fn a_second_fillet_builds() {
     assert!(has_corner(&corners, -47.335, 25.0), "{corners:?}");
     assert!(has_corner(&corners, -49.335, 27.0), "{corners:?}");
     // A convex edge far from the round, and both edges in one step.
-    edited(
+    let outer = edited(
         "outer-fillet",
         vec![fillet("second", "round", "3", vec![outer_edge()])],
         1,
     );
-    edited(
+    assert_untouched_faces(&outer, &[EditSite::Outer]);
+    let both = edited(
         "two-fillets",
         vec![fillet(
             "second",
@@ -423,6 +445,7 @@ fn a_second_fillet_builds() {
         )],
         2,
     );
+    assert_untouched_faces(&both, &[EditSite::Floor, EditSite::Outer]);
 }
 
 #[test]
@@ -439,6 +462,7 @@ fn a_chamfer_builds() {
         )],
         1,
     );
+    assert_untouched_faces(&bevel, &[EditSite::Outer]);
     let (role, surface, _) = one_made(&bevel, "bevel");
     assert!(matches!(role, Role::Bevel { .. }), "{role:?}");
     assert!(matches!(surface, catallax_shapes::Surface::Plane(_)));
@@ -454,6 +478,7 @@ fn a_chamfer_builds() {
         )],
         1,
     );
+    assert_untouched_faces(&uneven, &[EditSite::Floor]);
     let (_, surface, corners) = one_made(&uneven, "bevel");
     assert!(matches!(surface, catallax_shapes::Surface::Plane(_)));
     assert!(has_corner(&corners, -47.835, 25.0), "{corners:?}");
@@ -550,6 +575,21 @@ fn an_edge_with_no_construction_refuses_by_name() {
     ));
     let wide = refused("wide", steps);
     assert_eq!(wide.code, "fillet.tolerant-clearance", "{}", wide.detail);
+    let mut steps = boss();
+    steps.push(fillet(
+        "foot",
+        "boss",
+        "1",
+        vec![between(side("blank", "top"), side("boss-tool", "wall"))],
+    ));
+    steps.push(fillet(
+        "seam",
+        "foot",
+        "0.25",
+        vec![between(json!({"step": "foot"}), json!({"step": "foot"}))],
+    ));
+    let seam = refused("torus chart join", steps);
+    assert_eq!(seam.code, "fillet.lost-edge", "{}", seam.detail);
     // A bevel round a circle is a cone, which no later edit of a body with
     // tolerant entities, and no numerical STEP file of one, holds yet.
     let mut steps = boss();

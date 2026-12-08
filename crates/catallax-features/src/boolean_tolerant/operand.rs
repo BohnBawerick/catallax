@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Rational, Refusal};
-use catallax_shapes::{Curve, ParamKind, Point3, Surface};
+use catallax_shapes::{Curve, GeomStore, ParamKind, Point3, Surface};
 use catallax_topology::{
     Sense,
     numerical::{NumericalDefinition, NumericalNativeTrim},
@@ -749,22 +749,18 @@ impl Operand {
                 continue;
             };
             let (a, b) = (&self.faces[*a], &self.faces[*b]);
-            edge.chart_only = matches!(edge.path, Path::Line { .. })
-                && matches!(a.implicit, Some(Implicit::Cylinder { .. }))
-                && a.sense == b.sense
-                && (a.surface.same_definition(&b.surface)
-                    || match (&a.surface, &b.surface) {
-                        (Surface::Cylinder(a), Surface::Cylinder(b)) => {
-                            dec.sign(&(&a.radius_sq - &b.radius_sq)).is_coincident()
-                                && dec
-                                    .sign(&a.axis.cross(&b.axis).norm_squared())
-                                    .is_coincident()
-                                && dec
-                                    .sign(&b.origin.minus(&a.origin).cross(&a.axis).norm_squared())
-                                    .is_coincident()
-                        }
-                        _ => false,
-                    });
+            edge.chart_only = a.sense == b.sense
+                && a.surface.kind() == b.surface.kind()
+                && a.surface
+                    .domain()
+                    .into_iter()
+                    .any(|kind| matches!(kind, ParamKind::Periodic | ParamKind::PeriodicFinite))
+                && (a.surface.same_definition(&b.surface) || {
+                    let mut geometry = GeomStore::default();
+                    let first = geometry.add_surface(a.surface.clone());
+                    let second = geometry.add_surface(b.surface.clone());
+                    geometry.same_surface(first, second, dec).is_coincident()
+                });
         }
         fn root(groups: &mut [usize], mut face: usize) -> usize {
             while groups[face] != face {

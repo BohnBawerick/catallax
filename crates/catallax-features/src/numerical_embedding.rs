@@ -967,10 +967,8 @@ type CornerUvs = BTreeMap<TrimUse, [Option<Uv>; 2]>;
 /// The face copy of one use of an edge, taken over from the body an edit
 /// changes.
 pub(crate) struct CarriedUse {
-    /// The u/v ends in the edge's own direction. `None` for an end the edit
-    /// moved on a face whose copy is the projection of the edge: that end is
-    /// made here from the new vertex.
-    pub ends: [Option<[Rational; 2]>; 2],
+    /// The u/v ends in the edge's own direction.
+    pub ends: [[Rational; 2]; 2],
     /// The u/v curve the body retained for the use, over the edge's own
     /// parameter.
     pub curve: Option<BSplineCurve>,
@@ -991,7 +989,7 @@ pub(crate) struct CarriedUse {
 /// - **Made.** Anything else. The use is not in `uses`, and the embedding
 ///   inverts and fits it as it does for an exact body.
 ///
-/// A face whose every use is in `uses` with both ends is copied whole: its
+/// A face whose every use is in `uses` is copied whole: its
 /// records are written as they are given, and nothing of it is inverted,
 /// lifted, reordered or closed here. On any other face a loop corner that a
 /// use in `uses` meets has that use's value, and every made use there starts
@@ -1013,9 +1011,7 @@ impl Handover {
                 model.face(*id).loops.iter().all(|lp| {
                     matches!(model.loop_(*lp), Loop::Coedges(uses) if uses.iter().all(|coedge| {
                         let coedge = model.coedge(*coedge);
-                        self.uses
-                            .get(&(*id, coedge.edge, coedge.sense))
-                            .is_some_and(|carried| carried.ends.iter().all(Option::is_some))
+                        self.uses.contains_key(&(*id, coedge.edge, coedge.sense))
                     }))
                 })
             })
@@ -1173,12 +1169,8 @@ fn embed(
                     let next_key = (*id, next.edge, next.sense);
                     let end = usize::from(current.sense == Sense::Same);
                     let start = usize::from(next.sense == Sense::Reversed);
-                    let a = retained
-                        .get(&current_key)
-                        .and_then(|trim| trim.ends[end].as_ref());
-                    let b = retained
-                        .get(&next_key)
-                        .and_then(|trim| trim.ends[start].as_ref());
+                    let a = retained.get(&current_key).map(|trim| &trim.ends[end]);
+                    let b = retained.get(&next_key).map(|trim| &trim.ends[start]);
                     if let (Some(a), Some(b)) = (a, b)
                         && a != b
                     {
@@ -1568,10 +1560,7 @@ fn embed(
                     let carried = retained
                         .and_then(|uses| uses.get(&(*id, coedge.edge, coedge.sense)))
                         .expect("a face copied whole has every use");
-                    let mut uv = carried
-                        .ends
-                        .clone()
-                        .map(|end| end.expect("a face copied whole has both ends of every use"));
+                    let mut uv = carried.ends.clone();
                     if coedge.sense == Sense::Reversed {
                         uv.reverse();
                     }

@@ -42,8 +42,8 @@ After the change
 
 OpenCASCADE 8.0.1 (cadquery-ocp 8.0.1.1.0), raw read with no healing
   tools/step-regressions/test_tolerant_edge_edits.py, check_solids on the files above.
-  Every body is one valid solid. Volume less the source's 318,189.5719547681 mm3, against the
-  closed form of the strips:
+  Every body is one valid solid. Residuals below are measured volume minus predicted volume.
+  The prediction starts with the source's 318,189.5719547681 mm3 and applies the expected edit.
 
   second-fillet        -1.4e-8 mm3
   outer-fillet         -5.3e-8 mm3

@@ -506,25 +506,28 @@ impl Fan {
 }
 
 /// The point next to `p` on both supports: `p` moved along their two
-/// normals until it is on each.
-fn on_both(supports: &[Support; 2], mut p: V) -> Option<V> {
-    for _ in 0..4 {
-        let (n0, n1) = (supports[0].normal(p)?, supports[1].normal(p)?);
-        let (s0, s1) = (supports[0].signed(p), supports[1].signed(p));
-        let cosine = dot(n0, n1);
-        let determinant = 1.0 - cosine * cosine;
-        if determinant.partial_cmp(&1e-12) != Some(std::cmp::Ordering::Greater) {
-            return None;
-        }
-        p = add(
-            p,
-            add(
-                mul(n0, (cosine * s1 - s0) / determinant),
-                mul(n1, (cosine * s0 - s1) / determinant),
-            ),
-        );
+/// plane normals.
+fn on_both(supports: &[Support; 2], p: V) -> Option<V> {
+    let [
+        Support::Plane { normal: n0, .. },
+        Support::Plane { normal: n1, .. },
+    ] = *supports
+    else {
+        return None;
+    };
+    let (s0, s1) = (supports[0].signed(p), supports[1].signed(p));
+    let cosine = dot(n0, n1);
+    let determinant = 1.0 - cosine * cosine;
+    if determinant.partial_cmp(&1e-12) != Some(std::cmp::Ordering::Greater) {
+        return None;
     }
-    Some(p)
+    Some(add(
+        p,
+        add(
+            mul(n0, (cosine * s1 - s0) / determinant),
+            mul(n1, (cosine * s0 - s1) / determinant),
+        ),
+    ))
 }
 
 /// Whether the two supports meet in a straight edge.

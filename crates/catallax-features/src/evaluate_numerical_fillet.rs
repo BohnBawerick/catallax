@@ -266,9 +266,7 @@ impl Context {
     /// decisions, section 4.5: tolerant entities never reach the exact
     /// intersector).
     ///
-    /// The construction is [`crate::boolean_tolerant::blend`]. It rolls the
-    /// ball over nothing and closes no corner, so explicit neighbour limits
-    /// and a smooth corner refuse as they do on an exact body.
+    /// See [`crate::boolean_tolerant::blend`] for the supported edges and ends.
     pub(super) fn blend(
         &mut self,
         target: &StepId,

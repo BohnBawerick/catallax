@@ -38,9 +38,9 @@
 //! # How it is built
 //!
 //! The body is read back as a model: every chart face on its surface, every
-//! edge on its curve, every vertex at its position. A face that goes all the
-//! way round a cylinder is two chart faces there, and its ruling is a smooth
-//! edge that no selection names. The strips are those of the rolling ball on
+//! edge on its curve, every vertex at its position. Selection groups charts
+//! of a full cylinder and the co-circular pieces of each rim. It skips the
+//! rulings between charts. The strips are those of the rolling ball on
 //! an exact body ([`crate::fillet::numerical::native`]), built on that
 //! model with its vertices taken as proposals. A bevel is the same strip
 //! with a straight cross-section between its two setback contacts.
@@ -59,7 +59,7 @@
 //! | a selection with no edge, or `"all"` on a body with a face that has no closed form | `fillet.tolerant-selection` |
 //! | a body the edit cannot read: a face with no boundary or normal, an edge curve other than a line, circle or spline | `fillet.tolerant-source` |
 //! | an edge whose faces are not such a pair: a face on a torus, a cone, a sphere or a fitted spline carrier, a smooth edge, a closed edge with no vertex, or for a bevel a circle, whose strip would be a cone | `fillet.tolerant-support` |
-//! | a strip end that no face cuts cleanly: a vertex of more than three edges, a face tangent to the strip there, a cutting face that is no plane or cylinder, two strips with no junction, or two bevels that meet | `fillet.tolerant-end` |
+//! | a strip end that no face cuts cleanly: a vertex of more than three edges, a face tangent to the strip there, a cutting face that is no plane or cylinder, two strips with no junction, two bevels that meet, or an edit that needs to cross a seam used twice by one face | `fillet.tolerant-end` |
 //! | a strip that ends on a fitted edge | `fillet.tolerant-border` |
 //! | an edge or a face in the part of the body a strip takes, or two strips that take the same part | `fillet.tolerant-clearance` |
 //! | a ball wider than an edge its strip ends on | `fillet.radius-too-large`, or `chamfer.tolerant-clearance` |

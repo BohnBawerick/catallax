@@ -624,7 +624,11 @@ One singular continuation is built. Take a shell of two faces of revolution abou
 
 - **The rolling-ball definition, as the PRD states it.** It is a pure function of the two surfaces and `r`, and the field kernel can evaluate it exactly because the recipe names both faces. The alternative is the morphological opening `(S ⊖ B_r) ⊕ B_r`. It is fully defined at every corner, but it rounds unselected convex edges too and can remove thin material.
 
-**B-rep continuation after a numerical fillet.** A fillet of a body with tolerant entities, which a rolling-ball fillet or a supported hole, Boolean, fillet or chamfer after one leaves, rounds a named edge between two planes, or between a plane and a cylinder square or parallel to it. The round is a cylinder or a torus. Each end of the edge is a vertex of three edges. There a plane or a cylinder cuts the round, or the round runs on tangentially into the round of the next named edge, as where a circle crosses the two charts of a face that goes all the way round. The ball rolls over no neighbour and closes no corner: `keep_neighbours` and `smooth` refuse `features.numerical-fillet-closure`, and an edge or a face in the part of the body the round takes, the blend region above, refuses `fillet.tolerant-clearance`. `"all"` names every sharp edge, so it refuses on a body with a fitted edge. The evaluator returns `features.tolerant-input` for a body made by bend or twist. See the [construction rule and refusal codes](../crates/catallax-features/src/boolean_tolerant/blend.rs).
+**B-rep continuation after a numerical fillet.** A rolling-ball fillet can round an edge between two planes or between a plane and a cylinder whose axis is parallel or normal to the plane. The source can be a numerical fillet or a chain of supported holes, Booleans, fillets and chamfers on it. A body made by bend or twist still refuses with `features.tolerant-input`.
+
+Select edges by their physical faces. A circular rim split across charts counts as one edge when matching references and ranking candidates by `near`. At an open end, a plane or cylinder must cut the round at a vertex where three edges meet. A round can also continue tangentially across chart boundaries at a rim. An edit that needs to cross a seam used twice by the same face refuses with `fillet.tolerant-end`. Seams away from the edit can be kept.
+
+The round stays within the selected blend region and requires clearance from other geometry. Use the default `roll_over` and `cliff` options. This construction stops at its end faces and supports no sharp-corner junctions. `keep_neighbours` and `smooth` refuse with `features.numerical-fillet-closure`. Prefer named edges when `"all"` would select unsupported geometry. See the [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant/blend.rs).
 
 #### 4.5.1 Ends, corners and overflow
 
@@ -798,7 +802,6 @@ Between two planes the arc tangents meet at the edge station `p`. Both feet are 
 | `edges` | edge selection |
 | `distance` | `d1`, on the face matching the first pattern of each edge reference |
 | `other_distance` | optional `d2`, on the other face; `d1` when absent |
-| `overflow` | optional `"roll_over"`, the default, or `{"keep_neighbours": limits}` |
 
 **Definition.** Take one chosen edge `e` between `A` and `B`. The **contact curve** on `A` is the curve of `S_A` at distance `d1` from the curve of `e`, its intersection with the tube of radius `d1` about `e`, in the component next to `e`. The contact curve on `B` is the same with `d2`. The chamfer face is the ruled surface joining the point of each contact curve that lies in the normal plane of `e` at each point of `e`. `W_e` is the region between the ruled face and `e`. The result combines the `W_e` exactly as for a fillet, and ends meet a third face in the same way.
 
@@ -806,15 +809,15 @@ Exactness: two planes give a plane. A plane and a cylinder meeting at a circle g
 
 **Names.** `{"bevel": {"edge": <edge name>}}` and `{"corner": {"vertex": <vertex name>}}`. A two-distance chamfer must list its edges, because `"all"` gives no first face. The structural check rejects that combination, and a rebuild fails an edge that matches both patterns both ways round.
 
-**Impossible.** `d1 <= 0`, `d2 <= 0`, section 1.5, or incompatible explicit keep-neighbours constraints. Leaving a trimmed face triggers continuation onto the neighbouring face.
+**Impossible.** `d1 <= 0`, `d2 <= 0`, or section 1.5.
 
 - **Setback measured in space from the edge.** It is the distance a user measures on the part, and on planes it equals the usual setback. The alternative is distance measured along each surface. That is the same on planes, but on a curved face it needs geodesics, which neither kernel computes exactly.
 
 Use the continuation and regularised region rules of section 4.5.1 with distances `λ d1, λ d2` in place of radius. Each contact remains on its tube about the original selected edge and in that edge's normal section, continuing across a neighbour when it reaches a trim. At a vertex, close the active bevels by the planar facets of the convex hull of their endpoint contact positions within each local material sector. For a nonconvex fan, form these hulls separately in its incident convex sectors and combine their oriented affected regions with the same convex-removal/concave-addition rule. The sectors are the cells cut out by the input face tangent planes at that vertex, with the input material classification; keep all incident active sectors. A collapsed facet makes no face. This defines a faceted corner rather than an unspecified smooth interpolant. Tangent-plane limits are taken on the incident smooth face branches at a singular vertex.
 
-`bevel.edge` continues to name an edge run across neighbours. `corner.vertex` names the junction facets and setback closures. Report consumed input faces exactly as for fillet. The explicit keep-neighbours mode has the same station planes and preservation constraint. For unequal distances, overlapping references must agree on which input face receives each distance; conflicting assignments are a recipe error, never resolved by list order. Missing contact, hull, continuation or trimming proofs remain implementation gaps.
+`bevel.edge` continues to name an edge run across neighbours. `corner.vertex` names the junction facets and setback closures. Report consumed input faces exactly as for fillet. For unequal distances, overlapping references must agree on which input face receives each distance. Conflicting assignments refuse. Missing contact, hull, continuation or trimming proofs remain implementation gaps.
 
-**B-rep continuation after a numerical fillet.** A chamfer of a body with tolerant entities bevels the straight edges that [a fillet rounds there](#45-fillet): between two planes, or a plane and a cylinder along one of its rulings. The bevel is a plane, and a plane or a cylinder cuts each of its ends. A circle refuses `chamfer.tolerant-support`, because its bevel is a cone, and neither the Boolean after a numerical fillet nor the numerical STEP writer for such a body has a cone yet. Two bevels that meet refuse `chamfer.tolerant-end`. The other refusal codes are the fillet's with `chamfer.` in place of `fillet.`.
+**B-rep continuation after a numerical fillet.** The [same source and physical-edge selection rules](#45-fillet) apply. A chamfer bevels straight edges between two planes or between a plane and a cylinder along a ruling. A plane or cylinder must cut each end of the planar bevel. A circular rim refuses with `chamfer.tolerant-support`. Bevels that meet refuse with `chamfer.tolerant-end`. See the [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant/blend.rs).
 
 ### 4.7 Shell
 

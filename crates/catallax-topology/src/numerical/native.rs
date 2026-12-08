@@ -32,6 +32,7 @@ pub struct NumericalNativeTrim {
 /// Continuous edge bounds tied to the body that supplied the face copies.
 pub struct BooleanEdgeBounds<'a> {
     source: &'a NumericalBody,
+    pub(super) mode: edge_proof::ProofMode,
     uses: EdgeUseBounds,
     bounds: BTreeMap<&'a str, Rational>,
 }
@@ -460,7 +461,14 @@ pub fn boolean_operand_bounds<'a>(
 ) -> Result<BTreeMap<&'a str, Rational>, Refusal> {
     dec.charge_work(definition.edges.len() as u64)?;
     let selected = (0..definition.edges.len()).collect();
-    let uses = edge_proof::certified_bounds(definition, native_trims, &selected, limit, true, dec)?;
+    let uses = edge_proof::certified_bounds(
+        definition,
+        native_trims,
+        &selected,
+        limit,
+        edge_proof::ProofMode::Boolean,
+        dec,
+    )?;
     Ok(by_edge_key(definition, &uses))
 }
 
@@ -519,7 +527,7 @@ impl NumericalBody {
     /// Rebuilds under this body's cap and certifies new or changed edge gaps
     /// before storing the new tolerances. The edit keeps its fitted curves.
     ///
-    /// `proved` is what [`NumericalBody::boolean_edge_bounds`] gave for this
+    /// `proved` contains continuous bounds for this
     /// body's edges. An edge the edit leaves as it is, range and face copies
     /// alike, carries its proved bound into the result. An unchanged exact
     /// edge stays exact when its proved gap is within rule T1's floor.
@@ -548,6 +556,19 @@ impl NumericalBody {
 
     /// Bounds the face copies of edges for a numerical Boolean's classification.
     pub fn boolean_edge_bounds(&self, dec: &mut Decider) -> Result<BooleanEdgeBounds<'_>, Refusal> {
+        self.certify_edge_bounds(edge_proof::ProofMode::Boolean, dec)
+    }
+
+    /// Bounds the face copies of edges for a fillet or chamfer.
+    pub fn edge_edit_bounds(&self, dec: &mut Decider) -> Result<BooleanEdgeBounds<'_>, Refusal> {
+        self.certify_edge_bounds(edge_proof::ProofMode::EdgeEdit, dec)
+    }
+
+    fn certify_edge_bounds(
+        &self,
+        mode: edge_proof::ProofMode,
+        dec: &mut Decider,
+    ) -> Result<BooleanEdgeBounds<'_>, Refusal> {
         let mut uses = self.proved_uses();
         let mut check = BTreeSet::new();
         for index in 0..self.definition.edges.len() {
@@ -561,11 +582,12 @@ impl NumericalBody {
             &self.native_trims,
             &check,
             &self.options.tolerance_mm,
-            true,
+            mode,
             dec,
         )?);
         Ok(BooleanEdgeBounds {
             source: self,
+            mode,
             bounds: by_edge_key(&self.definition, &uses),
             uses,
         })

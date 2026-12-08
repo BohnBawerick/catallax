@@ -1701,7 +1701,9 @@ fn build_inner_kind_on(
         &native_trims,
         &certificates.check,
         &options.tolerance_mm,
-        certified,
+        continuation
+            .and_then(|(_, proof)| proof)
+            .map_or(edge_proof::ProofMode::General, |proof| proof.mode),
         dec,
     )?);
     let bounds = certificates.keep;

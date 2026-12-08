@@ -403,7 +403,7 @@ fn published_bound_covers_the_bow_on_the_second_face() {
         std::slice::from_ref(&copy),
         &selected,
         &sample_cap,
-        true,
+        ProofMode::Boolean,
         &mut dec,
     )
     .unwrap_err();
@@ -416,7 +416,7 @@ fn published_bound_covers_the_bow_on_the_second_face() {
         std::slice::from_ref(&copy),
         &selected,
         &tight_cap,
-        true,
+        ProofMode::Boolean,
         &mut dec,
     )
     .unwrap();
@@ -430,7 +430,7 @@ fn published_bound_covers_the_bow_on_the_second_face() {
             &[copy],
             &selected,
             &body.options().tolerance_mm,
-            true,
+            ProofMode::Boolean,
             &mut dec,
         )
     });
@@ -458,4 +458,8 @@ fn public_circle_proof_keeps_its_interval_work_limit() {
         EdgeProofOutcome::CouldNotProve(EdgeProofFailure::WorkCap)
     );
     assert!(body.boolean_edge_bounds(&mut dec).unwrap().as_map()[key.as_str()] <= *limit.mm());
+    let bounds = body.edge_edit_bounds(&mut dec).unwrap();
+    let bound = &bounds.as_map()[key.as_str()];
+    assert!(*bound >= Rational::from_ratio(45, 10_000).unwrap());
+    assert!(bound <= limit.mm());
 }

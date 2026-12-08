@@ -947,6 +947,7 @@ pub fn definition_from_exact_model(
         tolerance_mm,
         &BTreeMap::new(),
         &BTreeMap::new(),
+        false,
         dec,
     )
 }
@@ -965,6 +966,7 @@ pub fn definition_from_exact_model(
 /// where its two ends are at the u/v ends found here, moved by whole turns
 /// of a periodic parameter where the two are in different turns; admission
 /// measures it like any other.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn definition_from_exact_model_with(
     model: &Model,
     body: BodyId,
@@ -972,6 +974,7 @@ pub(crate) fn definition_from_exact_model_with(
     tolerance_mm: &Rational,
     known: &BTreeMap<EdgeId, [Rational; 2]>,
     kept: &BTreeMap<(catallax_topology::FaceId, EdgeId), BSplineCurve>,
+    require_kept: bool,
     dec: &mut Decider,
 ) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
     if !embeds(model, body) {
@@ -1264,6 +1267,15 @@ pub(crate) fn definition_from_exact_model_with(
                             };
                             uv_curves.insert((*face, index), curve);
                             continue;
+                        }
+                        if require_kept {
+                            return Err(Refusal::new(
+                                "features.retained-trim",
+                                format!(
+                                    "edge {id:?} has no retained UV range on {:?}",
+                                    face_ids[*face]
+                                ),
+                            ));
                         }
                     }
                     uv_curves.insert(

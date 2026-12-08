@@ -323,24 +323,6 @@ impl Spine {
         }
     }
 
-    /// Where a point carried rigidly along the path from parameter `from`
-    /// is at parameter `to`.
-    fn moved(&self, p: V, from: f64, to: f64) -> V {
-        match *self {
-            Self::Line { dir, .. } => add(p, mul(dir, to - from)),
-            Self::Circle { centre, axis, .. } => {
-                let offset = sub(p, centre);
-                let along = mul(axis, dot(offset, axis));
-                let radial = sub(offset, along);
-                let (sine, cosine) = (libm::sin(to - from), libm::cos(to - from));
-                add(
-                    add(centre, along),
-                    add(mul(radial, cosine), mul(cross(axis, radial), sine)),
-                )
-            }
-        }
-    }
-
     fn distance(&self, p: V) -> f64 {
         match *self {
             Self::Line { origin, dir } => {
@@ -393,7 +375,9 @@ impl Strip {
     fn contact(&self, side: usize, t: f64) -> Option<V> {
         match self.profile {
             Profile::Round => self.supports[side].foot(self.spine.point(t)),
-            Profile::Flat { at, feet } => Some(self.spine.moved(feet[side], at, t)),
+            Profile::Flat { at, feet } => {
+                Some(add(feet[side], mul(self.spine.tangent(at), t - at)))
+            }
         }
     }
 
@@ -836,14 +820,12 @@ fn bevel(
     let Some(dir) = dir else {
         return Ok(None);
     };
-    let spine = Spine::Line {
-        origin,
-        dir: if dot(dir, along) < 0.0 {
-            mul(dir, -1.0)
-        } else {
-            dir
-        },
+    let dir = if dot(dir, along) < 0.0 {
+        mul(dir, -1.0)
+    } else {
+        dir
     };
+    let spine = Spine::Line { origin, dir };
     let range = [spine.parameter(ends[0], 0.0), spine.parameter(ends[1], 0.0)];
     if (range[1] - range[0]).abs() < 1e-6 {
         return Ok(None);
@@ -1267,6 +1249,9 @@ fn junction(
             },
             step: None,
         }));
+    }
+    if fan.proposed {
+        return Ok(None);
     }
     // A sharp third edge. Two convex strips run on past the vertex only where
     // that edge is concave, and meet in the curve their surfaces share.
@@ -2209,6 +2194,12 @@ pub(crate) fn construct(
             scratch.model.geom().curve(definition.curve),
             Curve::Line(_) | Curve::Circle(_)
         ) {
+            if proposed {
+                return miss(
+                    Part::Border,
+                    format!("edge {edge:?} cannot be shortened on its fitted curve"),
+                );
+            }
             let Some([(first, _), (second, _)]) = fan.faces.get(edge).map(Vec::as_slice) else {
                 return miss(
                     Part::Border,

@@ -79,7 +79,7 @@ use catallax_topology::{
 
 use super::geometry::{FLATTEST, Implicit, Path, V, cross, dot, mul, norm, point64, sub};
 use super::operand::{Operand, Place};
-use super::section::boxes_apart;
+use super::section::{boxes_apart, physical_runs};
 use super::{Built, refuse};
 use crate::fillet::numerical::native::{Blend, Network, Part, construct};
 
@@ -151,6 +151,7 @@ struct Source {
 impl Source {
     fn read(
         source: &NumericalBody,
+        edit: &Edit<'_>,
         origins: &dyn Fn(&str) -> Vec<Origin>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
@@ -249,18 +250,21 @@ impl Source {
             .zip(&edges)
             .map(|(edge, id)| (edge.key.as_str(), *id))
             .collect();
-        let mut retained: BTreeMap<(FaceId, EdgeId), Option<BSplineCurve>> = BTreeMap::new();
+        let mut retained = BTreeMap::new();
         for native in source.native_trims() {
-            let (Some(face), Some(edge)) = (
-                face_of.get(native.face.as_str()),
-                edge_of.get(native.edge.as_str()),
-            ) else {
-                continue;
-            };
-            retained
-                .entry((*face, *edge))
-                .and_modify(|curve| *curve = None)
-                .or_insert_with(|| Some(native.curve.clone()));
+            let (face, edge) = (face_of[native.face.as_str()], edge_of[native.edge.as_str()]);
+            if retained
+                .insert((face, edge), native.curve.clone())
+                .is_some()
+            {
+                return Err(refuse(
+                    edit.code(Cause::Border),
+                    format!(
+                        "edge {} has multiple retained curves on face {}",
+                        native.edge, native.face
+                    ),
+                ));
+            }
         }
         Ok(Self {
             model,
@@ -269,10 +273,7 @@ impl Source {
             edges,
             faces,
             known,
-            retained: retained
-                .into_iter()
-                .filter_map(|(at, curve)| Some((at, curve?)))
-                .collect(),
+            retained,
         })
     }
 }
@@ -288,134 +289,193 @@ fn select(
     edit: &Edit<'_>,
     dec: &mut Decider,
 ) -> Result<Selected, Refusal> {
-    // Every sharp edge: one whose two faces' normals differ at an end. A
-    // chart ruling is no edge of the body.
-    let sharp = || -> Result<Vec<usize>, Refusal> {
-        let mut found = Vec::new();
-        for (index, edge) in operand.edges.iter().enumerate() {
-            if edge.chart_only {
-                continue;
-            }
-            let [(a, ..), (b, ..)] = edge.uses[..] else {
-                continue;
+    dec.charge_work(operand.edges.len() as u64)?;
+    let mut at_vertex = vec![Vec::new(); operand.vertices.len()];
+    let groups: Vec<_> = physical_runs(operand)
+        .into_iter()
+        .filter_map(|run| {
+            let [(a, ..), (b, ..)] = operand.edges[run.parts[0].0].uses[..] else {
+                return None;
             };
-            let mut smooth = true;
-            for end in edge.ends {
-                let at = operand.vertices[end];
-                let (Some(first), Some(second)) = (operand.normal(a, at), operand.normal(b, at))
-                else {
-                    return Err(refuse(
-                        edit.code(Cause::Selection),
-                        format!(
-                            "every edge was asked for, and edge {} is on a face with no closed form, so nothing here tells whether it is sharp: name the edges",
-                            edge.key
-                        ),
-                    ));
-                };
-                if norm(cross(first, second)) > 1e-6 || dot(first, second) < 0.0 {
-                    smooth = false;
+            let faces = [operand.group_of[a], operand.group_of[b]];
+            if faces[0] == faces[1] {
+                return None;
+            }
+            let pieces: Vec<_> = run.parts.into_iter().map(|(piece, _)| piece).collect();
+            Some((faces, pieces))
+        })
+        .collect();
+    for (group, (_, pieces)) in groups.iter().enumerate() {
+        for &piece in pieces {
+            for end in operand.edges[piece].ends {
+                at_vertex[end].push(group);
+            }
+        }
+    }
+
+    let matching = |face: usize, pattern: &catallax_recipe::OriginPattern| {
+        operand.charts(face).iter().any(|&chart| {
+            read.model
+                .face_origins(read.faces[chart])
+                .iter()
+                .any(|origin| pattern.matches(origin))
+        })
+    };
+    let mut chosen = BTreeMap::new();
+    match selection {
+        EdgeSelection::All => {
+            for (group, (faces, pieces)) in groups.iter().enumerate() {
+                let edge = &operand.edges[pieces[0]];
+                let mut sharp = false;
+                for end in edge.ends {
+                    let at = operand.vertices[end];
+                    let [Some(first), Some(second)] = faces.map(|face| operand.normal(face, at))
+                    else {
+                        return Err(refuse(
+                            edit.code(Cause::Selection),
+                            format!(
+                                "edge {} has a face with no closed form: name the edges",
+                                edge.key
+                            ),
+                        ));
+                    };
+                    sharp |= norm(cross(first, second)) > 1e-6 || dot(first, second) < 0.0;
+                }
+                if sharp {
+                    chosen.insert(group, faces[0]);
                 }
             }
-            if !smooth {
-                found.push(index);
-            }
         }
-        Ok(found)
-    };
-    let mut setbacks = BTreeMap::new();
-    let selected = match (edit, selection) {
-        (Edit::Fillet(_), EdgeSelection::All) => sharp()?
-            .into_iter()
-            .map(|index| read.edges[index])
-            .collect(),
-        (Edit::Fillet(_), EdgeSelection::Refs(_)) => {
-            crate::fillet_build::select(&read.model, read.body, selection, false, &[], dec)?
-        }
-        (Edit::Chamfer { distances, ordered }, _) => {
-            let both = (*distances).map(Rational::to_f64_nearest);
-            match selection {
-                EdgeSelection::All => {
-                    if *ordered {
+        EdgeSelection::Refs(references) => {
+            for reference in references {
+                let mut found = Vec::new();
+                for (group, ([a, b], pieces)) in groups.iter().enumerate() {
+                    dec.charge_work(1)?;
+                    let forward =
+                        matching(*a, &reference.between[0]) && matching(*b, &reference.between[1]);
+                    let backward =
+                        matching(*b, &reference.between[0]) && matching(*a, &reference.between[1]);
+                    if !forward && !backward {
+                        continue;
+                    }
+                    if !reference.touching.iter().all(|pattern| {
+                        pieces
+                            .iter()
+                            .flat_map(|&piece| operand.edges[piece].ends)
+                            .any(|end| {
+                                at_vertex[end].iter().filter(|&&i| i == group).count() == 1
+                                    && at_vertex[end].iter().any(|&i| {
+                                        groups[i].0.iter().any(|&face| matching(face, pattern))
+                                    })
+                            })
+                    }) {
+                        continue;
+                    }
+                    found.push((group, if forward { *a } else { *b }, forward && backward));
+                }
+                if found.is_empty() {
+                    return Err(refuse(
+                        match edit {
+                            Edit::Fillet(_) => "fillet.lost-edge",
+                            Edit::Chamfer { .. } => "chamfer.lost-edge",
+                        },
+                        format!("no input edge resolves {reference:?}"),
+                    ));
+                }
+                if let Some(near) = &reference.near
+                    && found.len() > 1
+                {
+                    let point = near.0.each_ref().map(|axis| axis.value().to_f64_nearest());
+                    let mut ranked = Vec::with_capacity(found.len());
+                    for &(group, first, ambiguous) in &found {
+                        let mut lower = f64::INFINITY;
+                        let mut upper = f64::INFINITY;
+                        for &piece in &groups[group].1 {
+                            let edge = &operand.edges[piece];
+                            if matches!(edge.path, Path::Spline { .. }) {
+                                return Err(refuse(
+                                    edit.code(Cause::Selection),
+                                    "nearest-edge selection needs a distance bound for a fitted edge",
+                                ));
+                            }
+                            let gap = edge.path.nearest(point, edge.range).0;
+                            let slack = edge.tolerance
+                                + 64.0
+                                    * f64::EPSILON
+                                    * (1.0
+                                        + norm(point)
+                                        + norm(operand.vertices[edge.ends[0]])
+                                        + edge.path.speed());
+                            if !gap.is_finite() || !slack.is_finite() {
+                                return Err(refuse(
+                                    edit.code(Cause::Selection),
+                                    "nearest-edge distance is outside finite range",
+                                ));
+                            }
+                            lower = lower.min(gap - slack);
+                            upper = upper.min(gap + slack);
+                        }
+                        ranked.push((upper, lower, (group, first, ambiguous)));
+                    }
+                    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let (upper, _, nearest) = ranked[0];
+                    if !upper.is_finite() || ranked[1..].iter().any(|(_, lower, _)| *lower <= upper)
+                    {
                         return Err(refuse(
-                            "chamfer.ambiguous-order",
-                            "two setbacks require ordered edge references",
+                            "recipe.ambiguous-reference",
+                            "near point has no uniquely nearest physical edge",
                         ));
                     }
-                    for index in sharp()? {
-                        let face = read.faces[operand.edges[index].uses[0].0];
-                        setbacks.insert(read.edges[index], (face, both));
-                    }
+                    found.clear();
+                    found.push(nearest);
                 }
-                EdgeSelection::Refs(references) => {
-                    let matching = |face: usize, pattern: &catallax_recipe::OriginPattern| {
-                        read.model
-                            .face_origins(read.faces[face])
-                            .iter()
-                            .any(|origin| pattern.matches(origin))
-                    };
-                    for reference in references {
-                        if reference.near.is_some() {
+                for (group, first, ambiguous) in found {
+                    if let Edit::Chamfer {
+                        distances,
+                        ordered: true,
+                    } = edit
+                    {
+                        if ambiguous {
                             return Err(refuse(
-                                edit.code(Cause::Selection),
-                                "a nearest-edge reference has no reading on a body with tolerant entities",
+                                "chamfer.ambiguous-order",
+                                "an edge matches its two-distance reference both ways",
                             ));
                         }
-                        let mut found = false;
-                        for (index, edge) in operand.edges.iter().enumerate() {
-                            dec.charge_work(1)?;
-                            let [(a, ..), (b, ..)] = edge.uses[..] else {
-                                continue;
-                            };
-                            let forward = matching(a, &reference.between[0])
-                                && matching(b, &reference.between[1]);
-                            let backward = matching(b, &reference.between[0])
-                                && matching(a, &reference.between[1]);
-                            if !forward && !backward {
-                                continue;
-                            }
-                            let touches = reference.touching.iter().all(|pattern| {
-                                operand.edges.iter().any(|other| {
-                                    other.ends.iter().any(|end| edge.ends.contains(end))
-                                        && other
-                                            .uses
-                                            .iter()
-                                            .any(|(face, ..)| matching(*face, pattern))
-                                })
-                            });
-                            if !touches {
-                                continue;
-                            }
-                            if *ordered && forward && backward {
-                                return Err(refuse(
-                                    "chamfer.ambiguous-order",
-                                    "an edge matches its two-distance reference both ways",
-                                ));
-                            }
-                            let first = read.faces[if forward { a } else { b }];
-                            if let Some((earlier, _)) = setbacks.get(&read.edges[index])
-                                && *ordered
-                                && *earlier != first
-                            {
-                                return Err(refuse(
-                                    "chamfer.conflicting-distances",
-                                    "overlapping references assign different setbacks to an input face",
-                                ));
-                            }
-                            setbacks.insert(read.edges[index], (first, both));
-                            found = true;
-                        }
-                        if !found {
+                        if distances[0] != distances[1]
+                            && chosen.get(&group).is_some_and(|earlier| *earlier != first)
+                        {
                             return Err(refuse(
-                                "chamfer.lost-edge",
-                                format!("no input edge resolves {reference:?}"),
+                                "chamfer.conflicting-distances",
+                                "overlapping references assign different setbacks to an input face",
                             ));
                         }
                     }
+                    chosen.insert(group, first);
                 }
             }
-            setbacks.keys().copied().collect()
         }
-    };
+    }
+    let mut selected = Vec::new();
+    let mut setbacks = BTreeMap::new();
+    for (group, first) in chosen {
+        for &piece in &groups[group].1 {
+            let id = read.edges[piece];
+            selected.push(id);
+            if let Edit::Chamfer { distances, .. } = edit {
+                let face = operand.edges[piece]
+                    .uses
+                    .iter()
+                    .find(|(face, ..)| operand.group_of[*face] == first)
+                    .expect("the piece has both faces of its physical edge")
+                    .0;
+                setbacks.insert(
+                    id,
+                    (read.faces[face], (*distances).map(Rational::to_f64_nearest)),
+                );
+            }
+        }
+    }
+    selected.sort_unstable();
     if selected.is_empty() {
         return Err(refuse(
             edit.code(Cause::Selection),
@@ -562,6 +622,7 @@ fn clearance(
     operand: &Operand,
     selected: &[EdgeId],
     network: &Network,
+    shortened: &BTreeMap<EdgeId, [Rational; 2]>,
     edit: &Edit<'_>,
     margin: f64,
     fit: &Rational,
@@ -669,34 +730,6 @@ fn clearance(
             }
         }
     }
-    // The part of each edge a strip ends on that is kept, in the edge's own
-    // direction, and which of its ends moved.
-    let mut shortened: BTreeMap<usize, ([f64; 2], [bool; 2])> = BTreeMap::new();
-    for (old, new) in &network.replaced {
-        let index = edge_index[old];
-        let source = &operand.edges[index];
-        let (before, after) = (read.model.edge(*old), network.model.edge(*new));
-        let mut range = source.range;
-        let mut moved = [false; 2];
-        for (end, (was, is)) in [(before.start, after.start), (before.end, after.end)]
-            .into_iter()
-            .enumerate()
-        {
-            let Some(is) = is.filter(|is| Some(*is) != was) else {
-                continue;
-            };
-            let at = point64(
-                &network
-                    .model
-                    .geom()
-                    .position(network.model.vertex(is).point),
-                dec,
-            )?;
-            range[end] = source.path.nearest(at, source.range).1;
-            moved[end] = true;
-        }
-        shortened.insert(index, (range, moved));
-    }
     let chosen: BTreeSet<usize> = bands.iter().map(|band| band.edge).collect();
     for (strip, band) in bands.iter().enumerate() {
         let own = &operand.edges[band.edge];
@@ -723,16 +756,18 @@ fn clearance(
                 _ => band.width(),
             };
             let mut range = other.range;
-            if let Some((kept, moved)) = shortened.get(&index) {
+            if let Some(kept) = shortened.get(&read.edges[index]) {
+                let moved = [0, 1].map(|end| kept[end] != other.parameters[end]);
+                let kept = kept.each_ref().map(Rational::to_f64_nearest);
                 // The end a strip of this edge moved is on that strip's
                 // rail, at the edge of its part. The edge has to leave the
                 // part from there, within the length the margin allows a
                 // crossing at the flattest angle that places one.
-                range = *kept;
+                range = kept;
                 let leave = margin / FLATTEST / other.path.speed();
                 for end in 0..2 {
                     if moved[end] && own.ends.contains(&other.ends[end]) {
-                        range[end] += leave * (range[1 - end] - range[end]).signum();
+                        range[end] += leave * (kept[1 - end] - kept[end]).signum();
                     }
                 }
                 if (range[1] - range[0]) * (kept[1] - kept[0]) <= 0.0 {
@@ -888,7 +923,7 @@ pub(crate) fn blend(
         refusal
     };
     let definition = source.definition();
-    let bounds = Ball::with_series_reciprocals(|| source.boolean_edge_bounds(dec))?;
+    let bounds = Ball::with_series_reciprocals(|| source.edge_edit_bounds(dec))?;
     let operand = Operand::read(
         definition,
         source.native_trims(),
@@ -902,7 +937,7 @@ pub(crate) fn blend(
             staged("reading", refusal)
         }
     })?;
-    let read = Source::read(source, origins, dec)?;
+    let read = Source::read(source, edit, origins, dec)?;
     let (selected, setbacks) = select(&read, &operand, selection, edit, dec)?;
     let blend = match edit {
         Edit::Fillet(radius) => Blend::Round(radius),
@@ -933,6 +968,57 @@ pub(crate) fn blend(
             ));
         }
     };
+    let mut shortened = BTreeMap::new();
+    for (index, old) in read.edges.iter().enumerate() {
+        let Some(new) = network.replaced.get(old) else {
+            continue;
+        };
+        let edge = &operand.edges[index];
+        let before = read.model.edge(*old);
+        let after = network.model.edge(*new);
+        let border = || {
+            refuse(
+                edit.code(Cause::Border),
+                format!(
+                    "edge {} has no retained subrange for the moved ends",
+                    edge.key
+                ),
+            )
+        };
+        let mut parameters = edge.parameters.clone();
+        let [lo, hi] = if edge.parameters[0] < edge.parameters[1] {
+            [&edge.parameters[0], &edge.parameters[1]]
+        } else {
+            [&edge.parameters[1], &edge.parameters[0]]
+        };
+        for (end, (was, now)) in [(before.start, after.start), (before.end, after.end)]
+            .into_iter()
+            .enumerate()
+        {
+            if now == was {
+                continue;
+            }
+            let vertex = now.ok_or_else(border)?;
+            let at = point64(
+                &network
+                    .model
+                    .geom()
+                    .position(network.model.vertex(vertex).point),
+                dec,
+            )?;
+            let (_, t) = edge.path.nearest(at, edge.range);
+            let t = Rational::from_f64_exact(t).ok_or_else(border)?;
+            if &t <= lo || &t >= hi {
+                return Err(border());
+            }
+            parameters[end] = t;
+        }
+        if parameters[0].cmp(&parameters[1]) != edge.parameters[0].cmp(&edge.parameters[1]) {
+            return Err(border());
+        }
+        shortened.insert(*old, parameters);
+    }
+
     // The margin: four times the widest gap proved for an edge of the body
     // with rule T1's floor, as the Boolean's reach is taken.
     let floor = source.tolerances().floor_mm.to_f64_nearest();
@@ -946,6 +1032,7 @@ pub(crate) fn blend(
         &operand,
         &selected,
         &network,
+        &shortened,
         edit,
         4.0 * (widest + floor),
         &fit,
@@ -956,9 +1043,16 @@ pub(crate) fn blend(
     // left as it was, and the u/v curves the source retained for those
     // edges on the faces that were kept.
     let face_now: BTreeMap<FaceId, FaceId> = network.kept.iter().copied().collect();
+    let mut known = read.known;
+    known.extend(
+        shortened
+            .into_iter()
+            .map(|(old, range)| (network.replaced[&old], range)),
+    );
     let mut kept_curves = BTreeMap::new();
     for ((face, edge), curve) in &read.retained {
         if let Some(face) = face_now.get(face) {
+            let edge = network.replaced.get(edge).unwrap_or(edge);
             kept_curves.insert((*face, *edge), curve.clone());
         }
     }
@@ -968,12 +1062,19 @@ pub(crate) fn blend(
             network.body,
             definition.name.clone(),
             &fit,
-            &read.known,
+            &known,
             &kept_curves,
+            true,
             dec,
         )
     })
-    .map_err(|refusal| staged("embedding", refusal))?;
+    .map_err(|refusal| {
+        if refusal.code == "features.retained-trim" {
+            refuse(edit.code(Cause::Border), refusal.detail)
+        } else {
+            staged("embedding", refusal)
+        }
+    })?;
     // The source's keys for what was kept, and the step's for what is new.
     // An edge a strip ends on is a piece of the edge it was.
     let mut vertex_keys = BTreeMap::new();

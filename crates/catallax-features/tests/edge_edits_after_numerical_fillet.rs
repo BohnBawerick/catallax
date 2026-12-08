@@ -7,10 +7,9 @@
 //! `boolean_after_numerical_fillet.rs`. Each edit here rounds or bevels
 //! further edges of that body.
 //!
-//! Every body built here is written as STEP to a file, and the bytes read
-//! back are checked against the body. `tools/step-regressions/
-//! test_tolerant_edge_edits.py` runs this test with an export directory and
-//! reads each file with OpenCASCADE.
+//! The tests check the emitted STEP seam syntax. With an export directory
+//! they also check that the reread bytes match. The OpenCASCADE regression
+//! reads those files and checks their solids and volumes.
 use catallax_features::{
     BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
 };
@@ -72,45 +71,21 @@ fn has_edge_certificate(body: &NumericalBody, key: &str) -> bool {
     })
 }
 
-/// The body as STEP, written to a file and read back. The bytes read are
-/// checked against the body.
+/// Checks the emitted seam syntax and any exported file's byte identity.
 fn step(name: &str, body: &NumericalBody) -> usize {
-    let (written, export) = with_operation_budget(100_000_000, || {
+    let (written, work) = with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();
         let written = catallax_step::numerical::build(body, &Default::default(), &mut dec)?;
-        let export = std::env::var_os("CATALLAX_TOLERANT_EDGE_STEP_DIR");
-        let directory = export.as_ref().map_or_else(
-            || {
-                let nonce = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos();
-                let path = std::env::temp_dir().join(format!(
-                    "catallax-tolerant-edge-{}-{nonce}-{name}",
-                    std::process::id()
-                ));
-                let mut builder = std::fs::DirBuilder::new();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::DirBuilderExt;
-                    builder.mode(0o700);
-                }
-                builder.create(&path).unwrap();
-                path
-            },
-            std::path::PathBuf::from,
-        );
-        let file = directory.join(format!("{name}.step"));
-        std::fs::write(&file, written.bytes()).unwrap();
-        let read = std::fs::read(&file).unwrap();
-        if export.is_none() {
-            std::fs::remove_file(&file).unwrap();
-            std::fs::remove_dir(&directory).unwrap();
+        if let Some(directory) = std::env::var_os("CATALLAX_TOLERANT_EDGE_STEP_DIR") {
+            let file = std::path::PathBuf::from(directory).join(format!("{name}.step"));
+            std::fs::write(&file, written.bytes()).unwrap();
+            written.check_written(&std::fs::read(&file).unwrap(), &mut dec)?;
+        } else {
+            catallax_step::check_seams(written.bytes())?;
         }
-        written.check_written(&read, &mut dec)?;
-        Ok::<_, catallax_numbers::Refusal>(read.len())
+        Ok::<_, catallax_numbers::Refusal>(written.bytes().len())
     });
-    assert!(!export.exhausted, "{name}: {export:?}");
+    assert!(!work.exhausted, "{name}: {work:?}");
     written.unwrap()
 }
 
@@ -135,7 +110,7 @@ fn rounded_bounds() -> &'static BTreeMap<String, Rational> {
         rounded()
             .0
             .body()
-            .boolean_edge_bounds(&mut Decider::default())
+            .edge_edit_bounds(&mut Decider::default())
             .unwrap()
             .as_map()
             .iter()
@@ -148,8 +123,7 @@ fn rounded_bounds() -> &'static BTreeMap<String, Rational> {
 /// with tolerant entities has to: one checked body, every face of the source
 /// under its key with its origins, `made` new faces that the last step
 /// names, no tolerance over the source's cap or grown on an edge kept whole,
-/// a proof behind every tolerance an edge stores, and a STEP file that
-/// checks.
+/// a proof behind every tolerance an edge stores, and valid STEP seam syntax.
 fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEvaluation> {
     let last = steps.last().unwrap()["id"].as_str().unwrap().to_owned();
     let (rounded, fillet_work) = rounded();
@@ -341,9 +315,16 @@ fn a_second_fillet_builds() {
 
 #[test]
 fn a_chamfer_builds() {
+    let mut reversed = outer_edge();
+    reversed["between"].as_array_mut().unwrap().reverse();
     let bevel = edited(
         "chamfer",
-        vec![chamfer("bevel", "round", &["2"], vec![outer_edge()])],
+        vec![chamfer(
+            "bevel",
+            "round",
+            &["2", "2"],
+            vec![outer_edge(), reversed],
+        )],
         1,
     );
     let (role, surface, _) = one_made(&bevel, "bevel");
@@ -397,12 +378,9 @@ fn edits_follow_one_another_and_run_round_a_circle() {
     // circles is two edges that meet at the charts' rulings. A round at its
     // foot is two halves of a torus.
     steps = boss();
-    steps.push(fillet(
-        "foot",
-        "boss",
-        "1",
-        vec![between(side("blank", "top"), side("boss-tool", "wall"))],
-    ));
+    let mut foot = between(side("blank", "top"), side("boss-tool", "wall"));
+    foot["near"] = json!(["-9", "-62", "60"]);
+    steps.push(fillet("foot", "boss", "1", vec![foot]));
     let foot = edited("boss-foot-fillet", steps, 2);
     for (key, role) in made(&foot, "foot") {
         assert!(matches!(role, Role::Blend { .. }), "{key}: {role:?}");
@@ -471,6 +449,19 @@ fn an_edge_with_no_construction_refuses_by_name() {
     ));
     let cone = refused("rim", steps);
     assert_eq!(cone.code, "chamfer.tolerant-support", "{}", cone.detail);
+    let border = refused(
+        "fitted bevel border",
+        vec![
+            chamfer("bevel", "round", &["2"], vec![outer_edge()]),
+            fillet(
+                "rail",
+                "bevel",
+                "0.25",
+                vec![between(json!({"step": "bevel"}), side("blank", "right"))],
+            ),
+        ],
+    );
+    assert_eq!(border.code, "fillet.tolerant-border", "{}", border.detail);
     // Every edge takes in the fitted edges where the rim's strips meet.
     let all = refused(
         "all",

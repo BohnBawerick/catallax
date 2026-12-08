@@ -1,5 +1,5 @@
 P3 slice 2: a second fillet and a chamfer after a numerical fillet
-Recorded 8 December 2026 at the head of the change, on Linux x86-64, release profile.
+Recorded 8 December 2026 before the review fixes, on Linux x86-64, release profile.
 
 Source: the owner's pocket (crates/catallax-features/tests/fixtures/owner-curved-pocket.json)
 with the six edges of its rim rounded at 1 mm by the rolling ball. Every edit below is a later
@@ -15,7 +15,8 @@ After the change
   cargo test --release -p catallax-features --test edge_edits_after_numerical_fillet
   4 passed. Each body below has no topology fault, keeps every face of its source under its
   key with its origins, stores no tolerance over the source's cap and none without a
-  whole-range proof, and writes STEP that checks against the body.
+  whole-range proof. The Rust test checks STEP seam syntax and checks byte identity when
+  it rereads an exported file. The OpenCASCADE check below verifies the solids and volumes.
 
   case                 edit                                              work used   faces  STEP bytes
   rounded              the source                                         2,611,523     19      (source)

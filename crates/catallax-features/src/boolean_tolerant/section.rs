@@ -494,8 +494,8 @@ pub(super) fn contacts(
 /// edges of each of the two faces are not read against the other face: they
 /// lie in it. An edge of the tool that ends at a vertex of such a face
 /// leaves the target's face there, which is not a crossing either.
-struct PhysicalRun {
-    parts: Vec<(usize, f64)>,
+pub(super) struct PhysicalRun {
+    pub(super) parts: Vec<(usize, f64)>,
     range: [f64; 2],
     closed: bool,
 }
@@ -509,7 +509,7 @@ impl PhysicalRun {
     }
 }
 
-fn physical_runs(operand: &Operand) -> Vec<PhysicalRun> {
+pub(super) fn physical_runs(operand: &Operand) -> Vec<PhysicalRun> {
     let mut join = vec![false; operand.vertices.len()];
     let mut at_vertex = vec![Vec::new(); operand.vertices.len()];
     for (index, edge) in operand.edges.iter().enumerate() {

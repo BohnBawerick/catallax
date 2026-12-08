@@ -9,7 +9,7 @@ use catallax_shapes::{Circle, Curve, Line, Point3, Surface};
 
 use super::geometry::{
     FLATTEST, Implicit, Meeting, Path, V, add, cross, distance, dot, lerp, meetings, mul, norm,
-    sub, unit,
+    number, sub, unit,
 };
 use super::operand::{Operand, OperandEdge, Place};
 use super::{CHART_JOIN, Settings, Side, Vertices, refuse};
@@ -563,8 +563,8 @@ pub(super) fn physical_runs(operand: &Operand, dec: &mut Decider) -> Vec<Physica
                     let end = direction * t + offset;
                     let (direction, phase) = if edge.curve.same_definition(&candidate.curve) {
                         (1.0, 0.0)
-                    } else if let (Curve::Circle(a), Curve::Circle(b), Path::Circle(frame)) =
-                        (&edge.curve, &candidate.curve, &edge.path)
+                    } else if let (Curve::Circle(a), Curve::Circle(b)) =
+                        (&edge.curve, &candidate.curve)
                     {
                         if !dec.sign(&(&a.radius_sq - &b.radius_sq)).is_coincident()
                             || !dec
@@ -581,10 +581,14 @@ pub(super) fn physical_runs(operand: &Operand, dec: &mut Decider) -> Vec<Physica
                             Outcome::Proven(StrictSign::Negative) => -1.0,
                             _ => continue,
                         };
-                        (
-                            direction,
-                            frame.phase(candidate.path.point(at)) - direction * at,
-                        )
+                        let scale = (&a.ref_dir.norm_squared() * &b.ref_dir.norm_squared()).sqrt();
+                        let x = a.ref_dir.dot(&b.ref_dir) / &scale;
+                        let y = a.normal.cross(&a.ref_dir).dot(&b.ref_dir)
+                            / &(&scale * &a.normal.norm_squared().sqrt());
+                        let (Ok(x), Ok(y)) = (number(&x, dec), number(&y, dec)) else {
+                            continue;
+                        };
+                        (direction, libm::atan2(y, x))
                     } else {
                         continue;
                     };
@@ -2769,4 +2773,84 @@ fn chart_of(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hole::{HoleBand, HoleTool, through_tolerant::through};
+    use catallax_recipe::HolePart;
+    use catallax_shapes::{RPoint3, RVector3};
+    use catallax_topology::{Model, block_in_frame, numerical::build_with_native_trims};
+
+    #[test]
+    fn a_bore_far_from_origin_has_two_complete_physical_rims() {
+        let mut dec = Decider::default();
+        let mut model = Model::new();
+        let ratio = |a, b| Rational::from_ratio(a, b).unwrap();
+        let axis = RVector3::new(ratio(12, 25), ratio(-16, 25), ratio(15, 25));
+        let across = RVector3::new(ratio(4, 5), ratio(3, 5), 0.into());
+        let second = axis.cross(&across);
+        let center = RPoint3::new(100_000_000.into(), 100_000_000.into(), 100_000_000.into());
+        let corner = center
+            .plus(&across.scaled(&(-10).into()))
+            .plus(&second.scaled(&(-10).into()));
+        let block = block_in_frame(
+            &mut model,
+            &corner,
+            &[
+                across.scaled(&20.into()),
+                second.scaled(&20.into()),
+                axis.scaled(&10.into()),
+            ],
+        )
+        .unwrap();
+        let (definition, trims) = crate::numerical_embedding::definition_from_exact_model(
+            &model,
+            block,
+            "bore stock".into(),
+            &ratio(1, 10_000),
+            &mut dec,
+        )
+        .unwrap();
+        let source =
+            build_with_native_trims(definition, trims, Default::default(), &mut dec).unwrap();
+        let tool = HoleTool {
+            point: center.to_real(),
+            axis: axis.to_real(),
+            reference: across.to_real(),
+            bands: vec![HoleBand {
+                depth: [Real::from_i64(-1), Real::from_i64(11)],
+                radius: [Real::from_i64(3), Real::from_i64(3)],
+                part: HolePart::Wall,
+                end: Vec::new(),
+            }],
+        };
+        let drilled = through(&source, "drilled/a", &tool, &mut dec).unwrap();
+        let operand = Operand::read(
+            drilled.body.definition(),
+            drilled.body.native_trims(),
+            &|_| 0.0,
+            &mut dec,
+        )
+        .unwrap();
+
+        let runs = physical_runs(&operand, &mut dec);
+        for ring in 0..2 {
+            let prefix = format!("drilled/a/ring/{ring}/arc");
+            let matching: Vec<_> = runs
+                .iter()
+                .filter(|run| {
+                    run.parts
+                        .iter()
+                        .any(|&(edge, ..)| operand.edges[edge].key.starts_with(&prefix))
+                })
+                .collect();
+            let [rim] = matching.as_slice() else {
+                panic!("ring {ring} has {} physical runs", matching.len());
+            };
+            assert_eq!(rim.parts.len(), 4, "ring {ring}");
+            assert!(rim.closed, "ring {ring}");
+        }
+    }
 }

@@ -8,6 +8,6 @@ Why: [Roadmap addition P3, slice 2](../../ROADMAP.md#phase-6-additions-5-dec-202
 
 Migration: Handle the numerical outcome and propagate refusals from selection, construction or admission. Calls use the existing recipe schema and evaluation signature.
 
-Every face of the source keeps its key and its origins. A new face has the key `<step>/<n>` and the origin `blend.edge` or `bevel.edge` of the edge it replaces, named by the first origins of that edge's two faces. An edge a strip ends on keeps its curve to a new end, under the key `<edge key>/<step>/0`.
+Every face of the source keeps its key and its origins. A new face has the key `<step>/#<n>` and the origin `blend.edge` or `bevel.edge` of the edge it replaces, named by the first origins of that edge's two faces. An edge a strip ends on keeps its curve to a new end, under the key `<edge key>/<step>/0`.
 
 See the [evidence record](../evidence/p3b-tolerant-edge-edits.txt) for the STEP checks, measured work, volumes and refusals.

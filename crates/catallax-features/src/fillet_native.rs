@@ -2043,8 +2043,8 @@ pub(crate) fn construct(
             };
             rails.insert((index, side), edge);
         }
-        let (surface, sense) = match (blend, strip.profile) {
-            (Blend::Round(radius), Profile::Round) => {
+        let (surface, sense) = match blend {
+            Blend::Round(radius) => {
                 let Some((centre, first, across, angle)) = strip.section(middle) else {
                     return miss(Part::Support, "a strip has no cross-section at its middle");
                 };
@@ -2085,14 +2085,11 @@ pub(crate) fn construct(
                 };
                 (surface, sense)
             }
-            (_, Profile::Flat { .. }) => {
+            Blend::Flat(_) => {
                 let Some(plane) = flat_carrier(strip, middle)? else {
                     return miss(Part::Support, "a bevel has no plane through its contacts");
                 };
                 (plane, Sense::Same)
-            }
-            (Blend::Flat(_), Profile::Round) => {
-                return Err(bad("a bevel was asked for and a round strip made"));
             }
         };
         carriers.push((scratch.model.geom_mut().add_surface(surface), sense));

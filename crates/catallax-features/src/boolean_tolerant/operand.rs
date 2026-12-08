@@ -756,25 +756,26 @@ impl Operand {
                 continue;
             };
             let (a, b) = (&self.faces[*a], &self.faces[*b]);
-            let can_join =
-                match joins {
+            edge.chart_only = a.sense == b.sense
+                && match joins {
                     ChartJoins::CylinderRulings => {
                         matches!(edge.path, Path::Line { .. })
                             && matches!(a.implicit, Some(Implicit::Cylinder { .. }))
+                            && a.surface.same_definition(&b.surface)
                     }
-                    ChartJoins::Periodic => a.surface.domain().into_iter().any(|kind| {
-                        matches!(kind, ParamKind::Periodic | ParamKind::PeriodicFinite)
-                    }),
+                    ChartJoins::Periodic => {
+                        a.surface.kind() == b.surface.kind()
+                            && a.surface.domain().into_iter().any(|kind| {
+                                matches!(kind, ParamKind::Periodic | ParamKind::PeriodicFinite)
+                            })
+                            && (a.surface.same_definition(&b.surface) || {
+                                let mut geometry = GeomStore::default();
+                                let first = geometry.add_surface(a.surface.clone());
+                                let second = geometry.add_surface(b.surface.clone());
+                                geometry.same_surface(first, second, dec).is_coincident()
+                            })
+                    }
                 };
-            edge.chart_only = can_join
-                && a.sense == b.sense
-                && a.surface.kind() == b.surface.kind()
-                && (a.surface.same_definition(&b.surface) || {
-                    let mut geometry = GeomStore::default();
-                    let first = geometry.add_surface(a.surface.clone());
-                    let second = geometry.add_surface(b.surface.clone());
-                    geometry.same_surface(first, second, dec).is_coincident()
-                });
         }
         fn root(groups: &mut [usize], mut face: usize) -> usize {
             while groups[face] != face {

@@ -11,7 +11,7 @@ use super::geometry::{
     FLATTEST, Implicit, Meeting, Path, V, add, cross, distance, dot, lerp, meetings, mul, norm,
     number, sub, unit,
 };
-use super::operand::{Operand, OperandEdge, Place};
+use super::operand::{ChartJoins, Operand, OperandEdge, Place};
 use super::{CHART_JOIN, Settings, Side, Vertices, refuse};
 use crate::fillet::numerical::native::{
     Samples, exact_vector, perpendicular, quintic, real_vector,
@@ -347,7 +347,8 @@ pub(super) fn contacts(
 ) -> Result<Vec<Contact>, Refusal> {
     let [target, tool] = operands;
     let mut found = Vec::new();
-    let [target_runs, tool_runs] = operands.map(|operand| physical_runs(operand, dec));
+    let [target_runs, tool_runs] =
+        operands.map(|operand| physical_runs(operand, ChartJoins::CylinderRulings, dec));
     let by_face = |operand: &Operand, runs: &[PhysicalRun]| {
         let mut by_face = vec![Vec::new(); operand.faces.len()];
         for (index, run) in runs.iter().enumerate() {
@@ -509,7 +510,11 @@ impl PhysicalRun {
     }
 }
 
-pub(super) fn physical_runs(operand: &Operand, dec: &mut Decider) -> Vec<PhysicalRun> {
+pub(super) fn physical_runs(
+    operand: &Operand,
+    joins: ChartJoins,
+    dec: &mut Decider,
+) -> Vec<PhysicalRun> {
     let mut join = vec![false; operand.vertices.len()];
     let mut at_vertex = vec![Vec::new(); operand.vertices.len()];
     for (index, edge) in operand.edges.iter().enumerate() {
@@ -563,8 +568,9 @@ pub(super) fn physical_runs(operand: &Operand, dec: &mut Decider) -> Vec<Physica
                     let end = direction * t + offset;
                     let (direction, phase) = if edge.curve.same_definition(&candidate.curve) {
                         (1.0, 0.0)
-                    } else if let (Curve::Circle(a), Curve::Circle(b)) =
-                        (&edge.curve, &candidate.curve)
+                    } else if matches!(joins, ChartJoins::Periodic)
+                        && let (Curve::Circle(a), Curve::Circle(b)) =
+                            (&edge.curve, &candidate.curve)
                     {
                         if !dec.sign(&(&a.radius_sq - &b.radius_sq)).is_coincident()
                             || !dec
@@ -692,7 +698,7 @@ pub(super) fn crossings(
     let mut found = Vec::new();
     for side in [Side::Target, Side::Tool] {
         let (own, other) = (operands[side as usize], operands[side.other() as usize]);
-        for run in physical_runs(own, dec) {
+        for run in physical_runs(own, ChartJoins::CylinderRulings, dec) {
             let mut places = Vec::new();
             dec.charge_work(1)?;
             let edge = &own.edges[run.parts[0].0];
@@ -2827,31 +2833,35 @@ mod tests {
             }],
         };
         let drilled = through(&source, "drilled/a", &tool, &mut dec).unwrap();
-        let operand = Operand::read(
-            drilled.body.definition(),
-            drilled.body.native_trims(),
-            &|_| 0.0,
-            super::super::operand::ChartJoins::CylinderRulings,
-            &mut dec,
-        )
-        .unwrap();
-
-        let runs = physical_runs(&operand, &mut dec);
-        for ring in 0..2 {
-            let prefix = format!("drilled/a/ring/{ring}/arc");
-            let matching: Vec<_> = runs
-                .iter()
-                .filter(|run| {
-                    run.parts
-                        .iter()
-                        .any(|&(edge, ..)| operand.edges[edge].key.starts_with(&prefix))
-                })
-                .collect();
-            let [rim] = matching.as_slice() else {
-                panic!("ring {ring} has {} physical runs", matching.len());
-            };
-            assert_eq!(rim.parts.len(), 4, "ring {ring}");
-            assert!(rim.closed, "ring {ring}");
+        for (joins, run_count, part_count, closed) in [
+            (ChartJoins::Periodic, 1, 4, true),
+            (ChartJoins::CylinderRulings, 4, 1, false),
+        ] {
+            let operand = Operand::read(
+                drilled.body.definition(),
+                drilled.body.native_trims(),
+                &|_| 0.0,
+                joins,
+                &mut dec,
+            )
+            .unwrap();
+            let runs = physical_runs(&operand, joins, &mut dec);
+            for ring in 0..2 {
+                let prefix = format!("drilled/a/ring/{ring}/arc");
+                let matching: Vec<_> = runs
+                    .iter()
+                    .filter(|run| {
+                        run.parts
+                            .iter()
+                            .any(|&(edge, ..)| operand.edges[edge].key.starts_with(&prefix))
+                    })
+                    .collect();
+                assert_eq!(matching.len(), run_count, "ring {ring}");
+                for run in matching {
+                    assert_eq!(run.parts.len(), part_count, "ring {ring}");
+                    assert_eq!(run.closed, closed, "ring {ring}");
+                }
+            }
         }
     }
 }

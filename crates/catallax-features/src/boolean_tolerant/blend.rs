@@ -296,7 +296,7 @@ fn select(
 ) -> Result<Selected, Refusal> {
     dec.charge_work(operand.edges.len() as u64)?;
     let mut at_vertex = vec![Vec::new(); operand.vertices.len()];
-    let groups: Vec<_> = physical_runs(operand, dec)
+    let groups: Vec<_> = physical_runs(operand, ChartJoins::Periodic, dec)
         .into_iter()
         .filter_map(|run| {
             let [(a, ..), (b, ..)] = operand.edges[run.parts[0].0].uses[..] else {
@@ -1101,19 +1101,8 @@ pub(crate) fn blend(
                         dec.rational_value(&at.x)?.ok_or_else(border)?,
                         dec.rational_value(&at.y)?.ok_or_else(border)?,
                     ]
-                } else if let (Surface::Plane(plane), Curve::Circle(_)) = (surface, curve) {
-                    if !t.is_zero() {
-                        return Err(border());
-                    }
-                    let offset = curve
-                        .parameter_origin(read.model.geom())
-                        .minus(&plane.origin);
-                    let axes = [&plane.ref_dir, &plane.normal.cross(&plane.ref_dir)];
-                    let mut project = |axis: &catallax_shapes::Vector3| {
-                        dec.rational_value(&(&offset.dot(axis) / &axis.norm_squared().sqrt()))?
-                            .ok_or_else(border)
-                    };
-                    [project(axes[0])?, project(axes[1])?]
+                } else if matches!((surface, curve), (Surface::Plane(_), Curve::Circle(_))) {
+                    return Err(border());
                 } else {
                     let share = (t - &old[0]) / (&old[1] - &old[0]);
                     let [a, b] = &original;

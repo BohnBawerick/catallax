@@ -789,18 +789,19 @@ fn bevel(
         return Ok(None);
     };
     let supports = [a, b];
-    if !matches!(supports, [Support::Plane { .. }, Support::Plane { .. }]) {
+    let [
+        Support::Plane { normal: n0, .. },
+        Support::Plane { normal: n1, .. },
+    ] = supports
+    else {
         return Ok(None);
-    }
+    };
     let definition = model.edge(edge);
     let (Some(start), Some(end)) = (definition.start, definition.end) else {
         return Ok(None);
     };
     let ends = [fan.positions[&start], fan.positions[&end]];
     let Some(along) = travel(model, fan, edge, &supports, false, dec)? else {
-        return Ok(None);
-    };
-    let (Some(n0), Some(n1)) = (supports[0].normal(ends[0]), supports[1].normal(ends[0])) else {
         return Ok(None);
     };
     let Some(convex) = convexity([n0, n1], along, *first_use) else {
@@ -827,17 +828,14 @@ fn bevel(
     // Each face runs from the edge square to it, away from the other face's
     // material side at a convex edge and toward it at a concave one.
     let at = spine.point(range[0]);
-    let (Some(m0), Some(m1)) = (supports[0].normal(at), supports[1].normal(at)) else {
-        return Ok(None);
-    };
-    let cosine = dot(m0, m1);
+    let cosine = dot(n0, n1);
     let sine = (1.0 - cosine * cosine).sqrt();
     if sine.partial_cmp(&1e-9) != Some(std::cmp::Ordering::Greater) {
         return Ok(None);
     }
     let away = if convex { -1.0 } else { 1.0 } / sine;
     let feet = [0, 1].map(|side| {
-        let (own, other) = ([m0, m1][side], [m1, m0][side]);
+        let (own, other) = ([n0, n1][side], [n1, n0][side]);
         add(at, mul(sub(other, mul(own, cosine)), away * setbacks[side]))
     });
     if distance(feet[0], feet[1]).partial_cmp(&SAME) != Some(std::cmp::Ordering::Greater) {
@@ -2086,9 +2084,30 @@ pub(crate) fn construct(
                 (surface, sense)
             }
             Blend::Flat(_) => {
-                let Some(plane) = flat_carrier(strip, middle)? else {
+                let (
+                    Spine::Line { dir, .. },
+                    Profile::Flat { at, feet },
+                    [
+                        Support::Plane { normal: n0, .. },
+                        Support::Plane { normal: n1, .. },
+                    ],
+                ) = (strip.spine, strip.profile, strip.supports)
+                else {
+                    unreachable!("a bevel has a flat profile on two planes and a line spine");
+                };
+                let [first, second] = feet.map(|foot| add(foot, mul(dir, middle - at)));
+                let Some(mut normal) = unit(cross(dir, sub(second, first))) else {
                     return miss(Part::Support, "a bevel has no plane through its contacts");
                 };
+                if dot(normal, add(n0, n1)) < 0.0 {
+                    normal = mul(normal, -1.0);
+                }
+                let normal = exact_vector(normal)?;
+                let plane = Surface::Plane(Plane {
+                    origin: exact_point(first)?,
+                    ref_dir: perpendicular(&normal, dir)?,
+                    normal: real_vector(normal),
+                });
                 (plane, Sense::Same)
             }
         };
@@ -2382,34 +2401,6 @@ pub(crate) fn construct(
     }))
 }
 
-/// The plane of a bevel's strip, through its two straight rails. Its normal
-/// points out of the material, as the normals of its two supports do.
-fn flat_carrier(strip: &Strip, middle: f64) -> Result<Option<Surface>, Refusal> {
-    let Spine::Line { dir, .. } = strip.spine else {
-        return Ok(None);
-    };
-    let (Some(first), Some(second)) = (strip.contact(0, middle), strip.contact(1, middle)) else {
-        return Ok(None);
-    };
-    let (Some(n0), Some(n1)) = (
-        strip.supports[0].normal(first),
-        strip.supports[1].normal(second),
-    ) else {
-        return Ok(None);
-    };
-    let Some(mut normal) = unit(cross(dir, sub(second, first))) else {
-        return Ok(None);
-    };
-    if dot(normal, add(n0, n1)) < 0.0 {
-        normal = mul(normal, -1.0);
-    }
-    let normal = exact_vector(normal)?;
-    Ok(Some(Surface::Plane(Plane {
-        origin: exact_point(first)?,
-        ref_dir: perpendicular(&normal, dir)?,
-        normal: real_vector(normal),
-    })))
-}
 #[cfg(test)]
 mod tests {
     use super::*;

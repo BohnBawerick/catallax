@@ -183,7 +183,6 @@ pub(super) fn close_band(
     face: &mut NumericalFace,
     vertices: &[NumericalVertex],
     edges: &mut Vec<NumericalEdge>,
-    preserve_trims: bool,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     if matches!(face.surface, Surface::Plane(_) | Surface::BSpline(_)) {
@@ -195,24 +194,6 @@ pub(super) fn close_band(
     };
     if !face.loops.iter().flatten().any(closed) {
         return Ok(());
-    }
-    if preserve_trims {
-        let mut edges = BTreeSet::new();
-        if face
-            .loops
-            .iter()
-            .flatten()
-            .any(|trim| !edges.insert(trim.edge))
-        {
-            return Ok(());
-        }
-        return Err(Refusal::new(
-            "features.retained-trim",
-            format!(
-                "face {} needs a new seam to embed its retained boundary",
-                face.key
-            ),
-        ));
     }
     let [first, second] = face.loops.as_slice() else {
         return Err(unsupported(

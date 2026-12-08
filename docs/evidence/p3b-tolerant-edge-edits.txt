@@ -1,5 +1,5 @@
 P3 slice 2: a second fillet and a chamfer after a numerical fillet
-Recorded 8 December 2026 before the review fixes, on Linux x86-64, release profile.
+Recorded 8 December 2026 with the retained-copy rule in place, on Linux x86-64, release profile.
 
 Source: the owner's pocket (crates/catallax-features/tests/fixtures/owner-curved-pocket.json)
 with the six edges of its rim rounded at 1 mm by the rolling ball. Every edit below is a later
@@ -20,13 +20,17 @@ After the change
 
   case                 edit                                              work used   faces  STEP bytes
   rounded              the source                                         2,611,523     19      (source)
-  second-fillet        fillet r2, pocket floor under its near wall       22,771,848     20     111,424
-  outer-fillet         fillet r3, blank bottom against its right side    22,447,012     20     111,190
-  two-fillets          fillet r2, both edges in one step                 26,027,962     21     124,593
-  chamfer              chamfer 2, the outer edge                         19,204,811     20     101,908
-  uneven-chamfer       chamfer 1.5 by 2.5, the floor edge                19,311,685     20     102,068
-  fillet-chamfer-cut   fillet, then chamfer, then a slot cut             35,078,749     26     144,469
-  boss-foot-fillet     round boss, then fillet r1 at its foot            21,631,128     24     117,033
+  second-fillet        fillet r2, pocket floor under its near wall       22,623,830     20     111,424
+  outer-fillet         fillet r3, blank bottom against its right side    22,297,634     20     111,190
+  two-fillets          fillet r2, both edges in one step                 25,906,986     21     124,593
+  chamfer              chamfer 2, the outer edge                         19,077,396     20     101,908
+  uneven-chamfer       chamfer 1.5 by 2.5, the floor edge                19,183,977     20     102,068
+  fillet-chamfer-cut   fillet, then chamfer, then a slot cut             37,948,369     26     144,469
+  boss-foot-fillet     round boss, then fillet r1 at its foot            21,545,531     24     121,202
+
+  Each single edit also holds the retained-copy rule: every face whose boundary the edit
+  leaves alone has the same uses of the same edges as in the source, with the same u/v ends
+  and the same retained u/v curves.
 
   Work used counts the whole recipe, the source's 2,611,523 included. A cut, a boss or a flush
   cut of the same source by slice 1's Boolean uses 19.2 to 26.1 million, so the two edits cost
@@ -53,7 +57,9 @@ Untouched cases
   The first numerical fillet uses 2,611,523 before and after. These pass unchanged:
   boolean_after_numerical_fillet (31), m11_spline_fillet (20), numerical_fillet_admission (5),
   numerical_edits (5), numerical_owner_source (1), predictor (3), fillet_over_fillet (15),
-  chamfer_after_fillet (2), and the lib tests under native, numerical_fillet and boolean_tolerant (9).
-  hole_after_numerical_fillet (2) passes with one assertion moved: it showed
-  features.tolerant-input on a fillet, and now shows it on a pattern.
+  chamfer_after_fillet (2), and the 92 lib tests of catallax-features.
+  hole_after_numerical_fillet (3) passes with one assertion moved, which showed
+  features.tolerant-input on a fillet and now shows it on a pattern, and one test added:
+  a fillet of one rim of a drilled bore, named by a near point, rounds that whole rim in its
+  four charts and leaves the copies of the other rim as they were.
   cargo clippy --workspace --all-targets -- -D warnings is clean.

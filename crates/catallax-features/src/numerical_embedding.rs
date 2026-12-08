@@ -119,10 +119,13 @@ pub(crate) fn surface_parameters(
 /// Native carriers and explicit line/circle/spline edges are retained; other
 /// curves require a retained trace. This does not qualify charts or admission.
 pub fn embeds(model: &Model, body: BodyId) -> bool {
-    embeds_with(model, body, None)
+    embeds_with(model, body, &BTreeSet::new())
 }
 
-fn embeds_with(model: &Model, body: BodyId, retained: Option<&RetainedTrims>) -> bool {
+/// [`embeds`], with the faces that are copied whole from an edited body
+/// left out of the check that no face uses an edge twice: such a face keeps
+/// the seam it has.
+fn embeds_with(model: &Model, body: BodyId, whole: &BTreeSet<FaceId>) -> bool {
     let counts = model.counts(body);
     if counts.lumps != 1 || counts.shells != 1 {
         return false;
@@ -138,14 +141,7 @@ fn embeds_with(model: &Model, body: BodyId, retained: Option<&RetainedTrims>) ->
                 return false;
             };
             for coedge in uses {
-                let use_ = model.coedge(*coedge);
-                if !seen.insert(use_.edge)
-                    && !retained.is_some_and(|uses| {
-                        [Sense::Same, Sense::Reversed]
-                            .into_iter()
-                            .all(|sense| uses.contains_key(&(id, use_.edge, sense)))
-                    })
-                {
+                if !seen.insert(model.coedge(*coedge).edge) && !whole.contains(&id) {
                     return false;
                 }
             }
@@ -951,7 +947,7 @@ pub fn definition_from_exact_model(
     tolerance_mm: &Rational,
     dec: &mut Decider,
 ) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
-    definition_from_exact_model_with(
+    embed(
         model,
         body,
         name,
@@ -963,15 +959,96 @@ pub fn definition_from_exact_model(
     )
 }
 
-type TrimUse = (FaceId, EdgeId, Sense);
+/// One use of an edge on a face: the face, the edge and the sense the
+/// face's boundary takes it in.
+pub(crate) type TrimUse = (FaceId, EdgeId, Sense);
 type CornerUvs = BTreeMap<TrimUse, [Option<Uv>; 2]>;
 
-pub(crate) struct RetainedTrim {
+/// The face copy of one use of an edge, taken over from the body an edit
+/// changes.
+pub(crate) struct CarriedUse {
+    /// The u/v ends in the edge's own direction. `None` for an end the edit
+    /// moved on a face whose copy is the projection of the edge: that end is
+    /// made here from the new vertex.
     pub ends: [Option<[Rational; 2]>; 2],
+    /// The u/v curve the body retained for the use, over the edge's own
+    /// parameter.
     pub curve: Option<BSplineCurve>,
 }
 
-pub(crate) type RetainedTrims = BTreeMap<TrimUse, RetainedTrim>;
+/// What an edit of a numerical body takes over from that body, in place of
+/// what the embedding would make.
+///
+/// The edit decides each use of an edge on a face once, before any geometry
+/// is made here:
+///
+/// - **Carried.** The face is a face of the body and the edge is an edge of
+///   it with the same curve over the same range. The use is in `uses` with
+///   the two u/v ends and the u/v curve the body holds for it.
+/// - **Shortened.** The same, over a part of the range. The use is in `uses`
+///   in the representation the body holds: the same u/v curve, and u/v ends
+///   that are points of the old copy at the new parameters.
+/// - **Made.** Anything else. The use is not in `uses`, and the embedding
+///   inverts and fits it as it does for an exact body.
+///
+/// A face whose every use is in `uses` with both ends is copied whole: its
+/// records are written as they are given, and nothing of it is inverted,
+/// lifted, reordered or closed here. On any other face a loop corner that a
+/// use in `uses` meets has that use's value, and every made use there starts
+/// and ends at its corners' values.
+pub(crate) struct Handover {
+    /// The parameters of an edge at its two ends, in the edge's own
+    /// direction, for every edge that is carried or shortened.
+    pub parameters: BTreeMap<EdgeId, [Rational; 2]>,
+    pub uses: BTreeMap<TrimUse, CarriedUse>,
+}
+
+impl Handover {
+    /// The faces that are copied whole.
+    fn whole(&self, model: &Model, body: BodyId) -> BTreeSet<FaceId> {
+        model
+            .faces_of_body(body)
+            .into_iter()
+            .filter(|id| {
+                model.face(*id).loops.iter().all(|lp| {
+                    matches!(model.loop_(*lp), Loop::Coedges(uses) if uses.iter().all(|coedge| {
+                        let coedge = model.coedge(*coedge);
+                        self.uses
+                            .get(&(*id, coedge.edge, coedge.sense))
+                            .is_some_and(|carried| carried.ends.iter().all(Option::is_some))
+                    }))
+                })
+            })
+            .collect()
+    }
+}
+
+/// [`definition_from_exact_model`] for the result of an edit of a numerical
+/// body, with what the edit takes over from that body ([`Handover`]).
+///
+/// It refuses `features.retained-trim` where a use that is taken over cannot
+/// be kept: two of them disagree at a loop corner, a retained u/v curve does
+/// not cover its range, or a face that is not copied whole uses an edge
+/// twice.
+pub(crate) fn definition_from_handover(
+    model: &Model,
+    body: BodyId,
+    name: String,
+    tolerance_mm: &Rational,
+    handover: &Handover,
+    dec: &mut Decider,
+) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
+    embed(
+        model,
+        body,
+        name,
+        tolerance_mm,
+        &handover.parameters,
+        &BTreeMap::new(),
+        Some(handover),
+        dec,
+    )
+}
 
 /// [`definition_from_exact_model`] with what is already known of some edges.
 ///
@@ -987,7 +1064,6 @@ pub(crate) type RetainedTrims = BTreeMap<TrimUse, RetainedTrim>;
 /// where its two ends are at the u/v ends found here, moved by whole turns
 /// of a periodic parameter where the two are in different turns; admission
 /// measures it like any other.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn definition_from_exact_model_with(
     model: &Model,
     body: BodyId,
@@ -995,13 +1071,32 @@ pub(crate) fn definition_from_exact_model_with(
     tolerance_mm: &Rational,
     known: &BTreeMap<EdgeId, [Rational; 2]>,
     kept: &BTreeMap<(catallax_topology::FaceId, EdgeId), BSplineCurve>,
-    retained: Option<&RetainedTrims>,
     dec: &mut Decider,
 ) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
-    if !embeds_with(model, body, retained) {
-        return Err(unsupported(
-            "numerical embedding needs one closed shell of supported carriers",
-        ));
+    embed(model, body, name, tolerance_mm, known, kept, None, dec)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn embed(
+    model: &Model,
+    body: BodyId,
+    name: String,
+    tolerance_mm: &Rational,
+    known: &BTreeMap<EdgeId, [Rational; 2]>,
+    kept: &BTreeMap<(catallax_topology::FaceId, EdgeId), BSplineCurve>,
+    handover: Option<&Handover>,
+    dec: &mut Decider,
+) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
+    let whole = handover.map_or_else(BTreeSet::new, |handover| handover.whole(model, body));
+    let retained = handover.map(|handover| &handover.uses);
+    if !embeds_with(model, body, &whole) {
+        return Err(match handover {
+            Some(_) => Refusal::new(
+                "features.retained-trim",
+                "the edit changes a face that uses an edge twice, or leaves no single closed shell",
+            ),
+            None => unsupported("numerical embedding needs one closed shell of supported carriers"),
+        });
     }
     let tolerance = tolerance_mm.to_f64_nearest();
     let tolerances = Tolerances {
@@ -1050,6 +1145,22 @@ pub(crate) fn definition_from_exact_model_with(
         let face = model.face(*id);
         let surface = model.geom().surface(face.surface);
         carriers.push(carrier(surface, dec)?);
+        if whole.contains(id) {
+            // Copied whole: its uses are registered and nothing is inverted.
+            for lp in &face.loops {
+                let Loop::Coedges(uses) = model.loop_(*lp) else {
+                    unreachable!("checked by embeds")
+                };
+                for coedge in uses {
+                    let use_ = model.coedge(*coedge);
+                    edge_faces
+                        .entry(use_.edge)
+                        .or_default()
+                        .push((index, use_.sense));
+                }
+            }
+            continue;
+        }
         if let Some(retained) = retained {
             for lp in &face.loops {
                 let Loop::Coedges(uses) = model.loop_(*lp) else {
@@ -1168,6 +1279,7 @@ pub(crate) fn definition_from_exact_model_with(
         &edge_ends,
         known,
         &corners,
+        &whole,
         &approx,
         &mut uvs,
         &mut endpoint_uvs,
@@ -1382,6 +1494,16 @@ pub(crate) fn definition_from_exact_model_with(
                 });
             }
             _ => {
+                // A curve that is fitted here has no copy to carry.
+                if faces
+                    .iter()
+                    .any(|(face, _)| whole.contains(&face_ids[*face]))
+                {
+                    return Err(Refusal::new(
+                        "features.retained-trim",
+                        format!("edge {id:?} of a face that is copied whole has no retained curve"),
+                    ));
+                }
                 let mut uses = Vec::new();
                 let mut parametric_faces = Vec::new();
                 let mut planes = Vec::new();
@@ -1431,6 +1553,7 @@ pub(crate) fn definition_from_exact_model_with(
         dec.charge_work(1)?;
         let face = model.face(*id);
         let key = format!("{id:?}");
+        let copied = whole.contains(id);
         let mut loops = Vec::with_capacity(face.loops.len());
         for lp in &face.loops {
             let Loop::Coedges(coedges) = model.loop_(*lp) else {
@@ -1440,6 +1563,26 @@ pub(crate) fn definition_from_exact_model_with(
             for coedge in coedges {
                 let coedge = model.coedge(*coedge);
                 let edge = edge_index[&coedge.edge];
+                if copied {
+                    // The record the body held, as it was handed over.
+                    let carried = retained
+                        .and_then(|uses| uses.get(&(*id, coedge.edge, coedge.sense)))
+                        .expect("a face copied whole has every use");
+                    let mut uv = carried
+                        .ends
+                        .clone()
+                        .map(|end| end.expect("a face copied whole has both ends of every use"));
+                    if coedge.sense == Sense::Reversed {
+                        uv.reverse();
+                    }
+                    trims.push(NumericalTrim {
+                        tag: catallax_topology::numerical::CopyTag::Independent,
+                        edge,
+                        sense: coedge.sense,
+                        uv,
+                    });
+                    continue;
+                }
                 let corner = corners.get(&(*id, coedge.edge, coedge.sense));
                 let mut uv = [0, 1].map(|end| {
                     let vertex = edges[edge].vertices[end];
@@ -1468,14 +1611,12 @@ pub(crate) fn definition_from_exact_model_with(
             sense: face.sense,
             loops,
         };
-        planar::outer_first(&mut numerical_face, &edges, dec)?;
-        rings::close_band(
-            &mut numerical_face,
-            &vertices,
-            &mut edges,
-            retained.is_some_and(|uses| uses.keys().any(|(face, ..)| face == id)),
-            dec,
-        )?;
+        // A face copied whole keeps the order of its loops and the seam it
+        // has.
+        if !copied {
+            planar::outer_first(&mut numerical_face, &edges, dec)?;
+            rings::close_band(&mut numerical_face, &vertices, &mut edges, dec)?;
+        }
         for (boundary, uses) in numerical_face.loops.iter().enumerate() {
             for (use_index, trim) in uses.iter().enumerate() {
                 if let Some(curve) = uv_curves.get(&(index, trim.edge, trim.sense)) {

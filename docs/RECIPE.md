@@ -817,7 +817,7 @@ Use the continuation and regularised region rules of section 4.5.1 with distance
 
 `bevel.edge` continues to name an edge run across neighbours. `corner.vertex` names the junction facets and setback closures. Report consumed input faces exactly as for fillet. For unequal distances, overlapping references must agree on which input face receives each distance. Conflicting assignments refuse. Missing contact, hull, continuation or trimming proofs remain implementation gaps.
 
-**B-rep continuation after a numerical fillet.** The [same source and physical-edge selection rules](#45-fillet) apply. A chamfer bevels straight edges between two planes or between a plane and a cylinder along a ruling. A plane or cylinder must cut each end of the planar bevel. A circular rim refuses with `chamfer.tolerant-support`. Bevels that meet refuse with `chamfer.tolerant-end`. See the [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant/blend.rs).
+**B-rep continuation after a numerical fillet.** The [same source and physical-edge selection rules](#45-fillet) apply. A chamfer bevels edges between two planes. A plane or cylinder must cut each end of the planar bevel. An edge against a cylinder refuses with `chamfer.tolerant-support`. Bevels that meet refuse with `chamfer.tolerant-end`. See the [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant/blend.rs).
 
 ### 4.7 Shell
 

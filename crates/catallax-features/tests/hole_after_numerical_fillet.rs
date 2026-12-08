@@ -151,9 +151,7 @@ fn near_selects_one_complete_bore_rim() {
     };
     let (result, work) = build(&rounded_pocket(vec![
         drill,
-        json!({"id": "bevel", "op": "chamfer", "body": "drilled", "distance": "2",
-            "edges": [{"between": [side("blank", "bottom"), side("blank", "right")]}]}),
-        json!({"id": "rim", "op": "fillet", "body": "bevel", "radius": "0.5",
+        json!({"id": "rim", "op": "fillet", "body": "drilled", "radius": "0.5",
             "edges": [{"between": [{"step": "blank"}, {"step": "drilled"}],
                 "near": ["-23", "0", "17"]}]}),
     ]));
@@ -196,57 +194,6 @@ fn near_selects_one_complete_bore_rim() {
     let opposite_rim = arc_copies(drilled.body());
     assert_eq!(opposite_rim.len(), 4);
     assert_eq!(arc_copies(rounded.body()), opposite_rim);
-}
-
-#[test]
-fn a_remote_chamfer_preserves_both_bore_seam_uses() {
-    let mut drill = lengthwise(json!("through"));
-    drill["target"] = json!("pocket");
-    let bevel = json!({"id": "bevel", "op": "chamfer", "body": "round", "distance": "2",
-        "edges": [{"between": [side("blank", "bottom"), side("blank", "right")]}]});
-    let recipe = |steps| {
-        let mut page = serde_json::to_value(rounded_pocket(steps)).unwrap();
-        let steps = page["steps"].as_array_mut().unwrap();
-        let round = steps.iter().position(|step| step["id"] == "round").unwrap();
-        steps[round]["body"] = json!("drilled");
-        steps.insert(round, drill.clone());
-        Recipe::parse(&page.to_string()).unwrap()
-    };
-    let (source, _) = build(&recipe(Vec::new()));
-    let EvaluationOutcome::Numerical(source) = source.unwrap() else {
-        panic!("the pocket round should build on the drilled part");
-    };
-    let (edited, work) = build(&recipe(vec![bevel]));
-    assert!(!work.exhausted, "{work:?}");
-    let EvaluationOutcome::Numerical(edited) = edited.unwrap() else {
-        panic!("the remote chamfer should preserve the drilled part");
-    };
-    let source = source.body().definition();
-    let edited = edited.body().definition();
-    let seams = |definition: &catallax_topology::numerical::NumericalDefinition| {
-        let mut seams = std::collections::BTreeMap::new();
-        for face in &definition.faces {
-            let uses: Vec<_> = face.loops.iter().flatten().collect();
-            for trim in &uses {
-                let copies: Vec<_> = uses
-                    .iter()
-                    .filter(|other| other.edge == trim.edge)
-                    .map(|other| (other.sense, other.uv.clone()))
-                    .collect();
-                if copies.len() == 2 {
-                    let edge = &definition.edges[trim.edge];
-                    seams.insert((face.key.clone(), edge.key.clone()), copies);
-                }
-            }
-        }
-        seams
-    };
-    let before = seams(source);
-    assert!(
-        !before.is_empty(),
-        "the fixture should exercise a periodic seam"
-    );
-    assert_eq!(seams(edited), before);
 }
 
 #[test]

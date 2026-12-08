@@ -174,6 +174,7 @@ fn rounded_bounds() -> &'static BTreeMap<String, Rational> {
 /// a proof behind every tolerance an edge stores, and valid STEP seam syntax.
 fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEvaluation> {
     let last = steps.last().unwrap()["id"].as_str().unwrap().to_owned();
+    let single = steps.len() == 1;
     let (rounded, fillet_work) = rounded();
     let (outcome, work) = build(&rounded_pocket(steps));
     let outcome = outcome.unwrap_or_else(|error| panic!("{name}: {error:?}, {work:?}"));
@@ -196,6 +197,26 @@ fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEval
         .filter(|origins| origins.iter().any(|origin| origin.step.as_str() == last))
         .count();
     assert_eq!(named, made, "{name}: faces of {last}");
+    // One fillet or chamfer copies whole every face whose boundary it leaves
+    // alone: the same uses of the same edges, with the u/v ends and the u/v
+    // curves the source holds for them.
+    if single {
+        let (before, after) = (face_copies(rounded.body()), face_copies(body));
+        let mut copied = 0;
+        for (key, uses) in &before {
+            let now = &after[key];
+            let untouched = uses.len() == now.len()
+                && uses
+                    .iter()
+                    .zip(now)
+                    .all(|(a, b)| (&a.0, a.1) == (&b.0, b.1));
+            if untouched {
+                assert_eq!(uses, now, "{name}: {key} was not copied whole");
+                copied += 1;
+            }
+        }
+        assert!(copied > 0, "{name}: no face was left alone");
+    }
     assert_eq!(body.counts().faces, edited.face_origins().len(), "{name}");
     let cap = rounded.body().options().tolerance_mm.clone();
     for edge in &body.definition().edges {
@@ -248,6 +269,48 @@ fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEval
         body.counts(),
     );
     edited
+}
+
+/// One use of an edge on a face: the edge's key, the sense, the u/v ends and
+/// the retained u/v curve as text.
+type FaceCopy = (
+    String,
+    catallax_topology::Sense,
+    [[Rational; 2]; 2],
+    Option<String>,
+);
+
+/// Every face of a body by its key, with the copies of its edge uses in
+/// boundary order.
+fn face_copies(body: &NumericalBody) -> BTreeMap<String, Vec<FaceCopy>> {
+    let definition = body.definition();
+    definition
+        .faces
+        .iter()
+        .map(|face| {
+            let mut uses = Vec::new();
+            for (boundary, row) in face.loops.iter().enumerate() {
+                for (slot, trim) in row.iter().enumerate() {
+                    let curve = body
+                        .native_trims()
+                        .iter()
+                        .find(|native| {
+                            native.face == face.key
+                                && native.boundary == boundary
+                                && native.use_index == slot
+                        })
+                        .map(|native| format!("{:?}", native.curve));
+                    uses.push((
+                        definition.edges[trim.edge].key.clone(),
+                        trim.sense,
+                        trim.uv.clone(),
+                        curve,
+                    ));
+                }
+            }
+            (face.key.clone(), uses)
+        })
+        .collect()
 }
 
 /// The faces of `edited` that `step` made, with the role each has.

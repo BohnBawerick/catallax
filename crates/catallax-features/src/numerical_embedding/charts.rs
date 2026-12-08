@@ -10,6 +10,7 @@ pub(super) fn lift(
     edge_ends: &BTreeMap<EdgeId, [usize; 2]>,
     known: &BTreeMap<EdgeId, [Rational; 2]>,
     corners: &CornerUvs,
+    whole: &BTreeSet<FaceId>,
     points: &[[f64; 3]],
     uvs: &mut BTreeMap<(usize, usize), Uv>,
     endpoints: &mut BTreeMap<(usize, EdgeId, usize), Uv>,
@@ -17,6 +18,10 @@ pub(super) fn lift(
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     for (index, id) in model.faces_of_body(body).iter().enumerate() {
+        // A face copied whole keeps the turns its copies are in.
+        if whole.contains(id) {
+            continue;
+        }
         let Carrier::Native(surface) = &carriers[index] else {
             continue;
         };

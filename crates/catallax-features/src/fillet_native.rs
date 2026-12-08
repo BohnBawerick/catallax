@@ -763,13 +763,10 @@ fn strip(
     Ok(Some(strip))
 }
 
-/// A bevelled straight edge (RECIPE.md section 4.6): the edge as the path, and
-/// on each support the contact at its setback from the edge, in the edge's
-/// normal plane. `setbacks` are in the order of the edge's faces.
-///
-/// Two planes give a flat strip in a plane, and so does a plane with a
-/// cylinder it meets along a ruling. A plane square to a cylinder would give
-/// a strip of a cone, which has no strip here.
+/// A bevelled edge between two planes (RECIPE.md section 4.6): the edge as
+/// the path, and on each plane the contact at its setback from the edge, in
+/// the edge's normal plane. `setbacks` are in the order of the edge's faces.
+/// The strip is flat, in a plane.
 fn bevel(
     model: &Model,
     body: BodyId,
@@ -789,7 +786,7 @@ fn bevel(
         return Ok(None);
     };
     let supports = [a, b];
-    if !straight(&supports) {
+    if !matches!(supports, [Support::Plane { .. }, Support::Plane { .. }]) {
         return Ok(None);
     }
     let definition = model.edge(edge);
@@ -806,18 +803,12 @@ fn bevel(
     let Some(convex) = convexity([n0, n1], along, *first_use) else {
         return Ok(None);
     };
-    // The line the two supports share, and not the chord of two vertices
+    // The line the two planes share, and not the chord of two vertices
     // that are only near it.
-    let Some(origin) = on_both(&supports, mul(add(ends[0], ends[1]), 0.5)) else {
-        return Ok(None);
-    };
-    let dir = match supports {
-        [Support::Plane { .. }, Support::Plane { .. }] => unit(cross(n0, n1)),
-        [Support::Plane { .. }, Support::Cylinder { axis, .. }]
-        | [Support::Cylinder { axis, .. }, Support::Plane { .. }] => Some(axis),
-        _ => None,
-    };
-    let Some(dir) = dir else {
+    let (Some(origin), Some(dir)) = (
+        on_both(&supports, mul(add(ends[0], ends[1]), 0.5)),
+        unit(cross(n0, n1)),
+    ) else {
         return Ok(None);
     };
     let dir = if dot(dir, along) < 0.0 {
@@ -842,37 +833,10 @@ fn bevel(
         return Ok(None);
     }
     let away = if convex { -1.0 } else { 1.0 } / sine;
-    let mut feet = [at; 2];
-    for side in 0..2 {
+    let feet = [0, 1].map(|side| {
         let (own, other) = ([m0, m1][side], [m1, m0][side]);
-        let into = mul(sub(other, mul(own, cosine)), away);
-        let setback = setbacks[side];
-        feet[side] = match supports[side] {
-            Support::Plane { .. } => add(at, mul(into, setback)),
-            Support::Cylinder {
-                point,
-                axis,
-                radius,
-                ..
-            } => {
-                if setback.partial_cmp(&(2.0 * radius)) != Some(std::cmp::Ordering::Less) {
-                    return Ok(None);
-                }
-                // Round the cylinder to the chord of this length.
-                let offset = sub(at, point);
-                let on_axis = add(point, mul(axis, dot(offset, axis)));
-                let radial = sub(at, on_axis);
-                let turn = 2.0 * libm::asin(0.5 * setback / radius);
-                add(
-                    on_axis,
-                    add(
-                        mul(radial, libm::cos(turn)),
-                        mul(into, radius * libm::sin(turn)),
-                    ),
-                )
-            }
-        };
-    }
+        add(at, mul(sub(other, mul(own, cosine)), away * setbacks[side]))
+    });
     if distance(feet[0], feet[1]).partial_cmp(&SAME) != Some(std::cmp::Ordering::Greater) {
         return Ok(None);
     }
@@ -1896,7 +1860,7 @@ pub(crate) fn construct(
                         "edge {edge:?} is not between a plane and a plane, or a plane and a cylinder square or parallel to it"
                     ),
                     Blend::Flat(_) => format!(
-                        "edge {edge:?} is not a straight edge between two planes, or a plane and a cylinder: a bevel round a circle is a cone, which has no strip on a body with tolerant entities"
+                        "edge {edge:?} is not between two planes: a bevel against a cylinder has no strip on a body with tolerant entities"
                     ),
                 },
             );

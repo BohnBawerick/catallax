@@ -9,10 +9,15 @@
 //!
 //! It is the Boolean's rule ([the parent module](super)), applied to an edge.
 //!
-//! 1. Nothing fitted is fitted again. A face that is kept keeps its surface.
-//!    An edge that is kept keeps its curve, its parameters and the u/v curve
-//!    the source retained for it on each face. An edge a strip ends on keeps
-//!    its curve, up to a new end.
+//! 1. Nothing fitted is fitted again. A face that is kept keeps its surface,
+//!    and each use of an edge on it is decided once, before anything is
+//!    made. A use of an edge the strips leave as it is is carried: its
+//!    curve, its parameters and the copy the source holds for it on the
+//!    face, u/v ends and u/v curve alike. A use of an edge a strip ends on
+//!    is shortened: the same curve and the same copy over the kept range,
+//!    with the new end a point of the old copy in exact rationals. Every
+//!    other use is new. A face whose uses are all carried is copied whole
+//!    ([`Handover`]).
 //! 2. What is new is solved on the definitions. The path of a strip is
 //!    placed on the surfaces of the edge's two faces, and not at the edge's
 //!    vertices or on its curve, which are only near them. A rail is the
@@ -48,7 +53,7 @@
 //! # What is built, and what refuses
 //!
 //! An edge between two planes, or between a plane and a cylinder square to
-//! it or parallel to it, is rounded. A straight one of these is bevelled.
+//! it or parallel to it, is rounded. An edge between two planes is bevelled.
 //! Each end of a strip is at a vertex of three edges and is cut by the plane
 //! or cylinder there, or runs on tangentially into the next strip of a
 //! round. The codes below are a fillet's. A chamfer's start with `chamfer.`
@@ -58,9 +63,9 @@
 //! |---|---|
 //! | a selection with no edge, or `"all"` on a body with a face that has no closed form | `fillet.tolerant-selection` |
 //! | a body the edit cannot read: a face with no boundary or normal, an edge curve other than a line, circle or spline | `fillet.tolerant-source` |
-//! | an edge whose faces are not such a pair: a face on a torus, a cone, a sphere or a fitted spline carrier, a smooth edge, a closed edge with no vertex, or for a bevel a circle, whose strip would be a cone | `fillet.tolerant-support` |
+//! | an edge whose faces are not such a pair: a face on a torus, a cone, a sphere or a fitted spline carrier, a smooth edge, a closed edge with no vertex, or for a bevel a cylinder | `fillet.tolerant-support` |
 //! | a strip end that no face cuts cleanly: a vertex of more than three edges, a face tangent to the strip there, a cutting face that is no plane or cylinder, two strips with no junction, two bevels that meet, or an edit that needs to cross a seam used twice by one face | `fillet.tolerant-end` |
-//! | a strip that ends on a fitted edge | `fillet.tolerant-border` |
+//! | a strip that ends on a fitted edge, or a copy the source holds that cannot be kept over the range the edit leaves | `fillet.tolerant-border` |
 //! | an edge or a face in the part of the body a strip takes, or two strips that take the same part | `fillet.tolerant-clearance` |
 //! | a ball wider than an edge its strip ends on | `fillet.radius-too-large`, or `chamfer.tolerant-clearance` |
 //!
@@ -82,7 +87,7 @@ use super::operand::{Operand, Place};
 use super::section::{boxes_apart, physical_runs};
 use super::{Built, refuse};
 use crate::fillet::numerical::native::{Blend, Network, Part, construct};
-use crate::numerical_embedding::{RetainedTrim, RetainedTrims};
+use crate::numerical_embedding::{CarriedUse, Handover, TrimUse, definition_from_handover};
 
 /// The edit of the selected edges.
 pub(crate) enum Edit<'a> {
@@ -144,7 +149,9 @@ struct Source {
     faces: Vec<FaceId>,
     /// The parameters of every edge at its two ends.
     known: BTreeMap<EdgeId, [Rational; 2]>,
-    retained: RetainedTrims,
+    /// The face copy the body holds for every use of an edge: its u/v ends
+    /// in the edge's own direction, and its u/v curve where it has one.
+    copies: BTreeMap<TrimUse, CarriedUse>,
 }
 
 impl Source {
@@ -246,7 +253,7 @@ impl Source {
                 )
             })
             .collect();
-        let mut retained = BTreeMap::new();
+        let mut copies = BTreeMap::new();
         for (face, &id) in definition.faces.iter().zip(&faces) {
             for (boundary, row) in face.loops.iter().enumerate() {
                 for (slot, trim) in row.iter().enumerate() {
@@ -257,9 +264,9 @@ impl Source {
                     let curve = native
                         .get(&(face.key.as_str(), boundary, slot))
                         .map(|curve| (*curve).clone());
-                    retained.insert(
+                    copies.insert(
                         (id, edges[trim.edge], trim.sense),
-                        RetainedTrim {
+                        CarriedUse {
                             ends: uv.map(Some),
                             curve,
                         },
@@ -274,7 +281,7 @@ impl Source {
             edges,
             faces,
             known,
-            retained,
+            copies,
         })
     }
 }
@@ -1056,12 +1063,14 @@ pub(crate) fn blend(
         dec,
     )?;
 
-    // What the embedding keeps: the parameters of every edge the strips
-    // left as it was, and the u/v curves the source retained for those
-    // edges on the faces that were kept.
+    // Rule 1, decided once for each use of an edge on a kept face. A use of
+    // an edge the strips left as it was is carried: the copy the source
+    // holds. A use of an edge a strip ends on is shortened: the same copy
+    // over the kept range. Every other use is new, and the embedding makes
+    // it.
     let face_now: BTreeMap<FaceId, FaceId> = network.kept.iter().copied().collect();
-    let mut kept = BTreeMap::new();
-    for ((face, edge, sense), mut trim) in read.retained {
+    let mut uses = BTreeMap::new();
+    for ((face, edge, sense), mut copy) in read.copies {
         let Some(new_face) = face_now.get(&face) else {
             continue;
         };
@@ -1070,14 +1079,17 @@ pub(crate) fn blend(
             let old = &read.known[&edge];
             let surface = read.model.geom().surface(read.model.face(face).surface);
             let curve = read.model.geom().curve(read.model.edge(edge).curve);
+            // On a plane the copy of a circle or a spline is its projection,
+            // so a moved end is the projection of the new vertex.
             let projected = matches!(surface, Surface::Plane(_))
                 && matches!(curve, Curve::Circle(_) | Curve::BSpline(_));
-            let original = trim.ends.clone();
+            let original = copy.ends.clone();
             for (end, t) in range.iter().enumerate() {
                 if t == &old[end] {
                     continue;
                 }
-                trim.ends[end] = if let Some(spline) = &trim.curve {
+                copy.ends[end] = if let Some(spline) = &copy.curve {
+                    // The retained u/v curve at the new parameter.
                     let [lo, hi] = spline.domain();
                     if t < lo || t > hi {
                         return Err(refuse(
@@ -1090,6 +1102,8 @@ pub(crate) fn blend(
                 } else if projected {
                     None
                 } else {
+                    // The point of the old straight copy at the new
+                    // parameter.
                     let share = (t - &old[0]) / (&old[1] - &old[0]);
                     let a = original[0].as_ref().expect("source trim start");
                     let b = original[1].as_ref().expect("source trim end");
@@ -1099,23 +1113,22 @@ pub(crate) fn blend(
                 };
             }
         }
-        kept.insert((*new_face, new_edge, sense), trim);
+        uses.insert((*new_face, new_edge, sense), copy);
     }
-    let mut known = read.known;
-    known.extend(
+    let mut parameters = read.known;
+    parameters.extend(
         shortened
             .into_iter()
             .map(|(old, range)| (network.replaced[&old], range)),
     );
+    let handover = Handover { parameters, uses };
     let (mut built, mut native_trims) = Ball::with_series_reciprocals(|| {
-        crate::numerical_embedding::definition_from_exact_model_with(
+        definition_from_handover(
             &network.model,
             network.body,
             definition.name.clone(),
             &fit,
-            &known,
-            &BTreeMap::new(),
-            Some(&kept),
+            &handover,
             dec,
         )
     })

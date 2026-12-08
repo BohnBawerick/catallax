@@ -1201,3 +1201,101 @@ pub(crate) fn blend(
         origins: face_origins,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catallax_shapes::BSplineCurve;
+    use catallax_topology::numerical::{NumericalOptions, build_with_native_trims};
+
+    #[test]
+    fn edits_refuse_to_shorten_a_spline_border() {
+        let recipe = catallax_recipe::Recipe::parse(
+            r#"{"format":"catallax-recipe/5","name":"Spline border",
+                "steps":[{"id":"box","op":"block","size":["10","10","10"],
+                    "pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}}],
+                "result":"box"}"#,
+        )
+        .unwrap();
+        let mut dec = Decider::default();
+        let exact = crate::evaluate(&recipe, &mut dec).unwrap();
+        let options = NumericalOptions::default();
+        let (mut definition, trims) = crate::numerical_embedding::definition_from_exact_model(
+            &exact.model,
+            exact.result,
+            "Spline border".into(),
+            &options.tolerance_mm,
+            &mut dec,
+        )
+        .unwrap();
+        let border = definition
+            .edges
+            .iter_mut()
+            .find(|edge| {
+                edge.vertices.iter().all(|&id| {
+                    let [_, y, z] = &definition.vertices[id].position;
+                    y == &Rational::zero() && z == &Rational::zero()
+                })
+            })
+            .unwrap();
+        let controls = border
+            .vertices
+            .map(|id| {
+                let [x, y, z] = definition.vertices[id].position.clone();
+                Point3::new(x.into(), y.into(), z.into())
+            })
+            .to_vec();
+        let [zero, one] = [Rational::zero(), Rational::one()];
+        border.curve = Curve::BSpline(
+            BSplineCurve::new(
+                1,
+                vec![zero.clone(), zero.clone(), one.clone(), one.clone()],
+                controls,
+                vec![Real::one(); 2],
+                &mut dec,
+            )
+            .unwrap(),
+        );
+        border.parameters = [zero, one];
+        let body = build_with_native_trims(definition, trims, options, &mut dec).unwrap();
+        let origins: BTreeMap<_, _> = exact
+            .model
+            .faces_of_body(exact.result)
+            .into_iter()
+            .map(|face| (format!("{face:?}"), exact.model.face_origins(face).to_vec()))
+            .collect();
+        let selection = serde_json::from_value(serde_json::json!([{"between": [
+            {"step": "box", "role": {"side": {"segment": "x_min"}}},
+            {"step": "box", "role": {"side": {"segment": "y_min"}}}
+        ]}]))
+        .unwrap();
+        let reach = Rational::one();
+        for (edit, code) in [
+            (Edit::Fillet(&reach), "fillet.tolerant-border"),
+            (
+                Edit::Chamfer {
+                    distances: [&reach; 2],
+                    ordered: false,
+                },
+                "chamfer.tolerant-border",
+            ),
+        ] {
+            let refusal = blend(
+                &body,
+                &edit,
+                &selection,
+                &StepId::new("edit").unwrap(),
+                &|face| origins[face].clone(),
+                &mut dec,
+            )
+            .err()
+            .expect("the strip would shorten the spline border");
+            assert_eq!(refusal.code, code, "{}", refusal.detail);
+            assert!(
+                refusal
+                    .detail
+                    .contains("cannot be shortened on its fitted curve")
+            );
+        }
+    }
+}

@@ -1456,7 +1456,21 @@ struct OpenEnd {
     /// The face both borders bound, which cuts the strip.
     face: FaceId,
     /// The cut across the strip, from its first rail to its second.
-    cut: Samples,
+    cut: EndCut,
+}
+
+enum EndCut {
+    Line([V; 2]),
+    Fitted(Samples),
+}
+
+impl EndCut {
+    fn points(&self) -> &[V] {
+        match self {
+            Self::Line(ends) => ends,
+            Self::Fitted(samples) => &samples.0,
+        }
+    }
 }
 
 fn open_end(
@@ -1502,29 +1516,47 @@ fn open_end(
         return Ok(None);
     };
     let at = strip.range[end.1];
-    let Some(across) = strip.span(at) else {
-        return Ok(None);
-    };
-    let width = strip.radius / strip.spine.speed() / 16.0;
-    let cut = |s: f64| -> Option<(V, V)> {
-        let angle = s * across;
-        let t = root_near(|t| Some(wall.signed(strip.point(t, angle)?)), at, width)?;
-        let point = strip.point(t, angle)?;
-        let slope = strip.sliding(t, angle, wall.normal(point)?)?;
-        Some((point, mul(slope, across)))
-    };
-    // The section angle is the cut's natural parameter and usually its
-    // smoothest. Close to the largest radius that fits, the cut runs almost
-    // along the strip and passes through most of its length in a sliver of
-    // that angle; there it is smoother by arc length. The fit takes whichever
-    // needs fewer spans, and the angle when they need the same.
-    let by_angle = sampled(cut);
-    let by_arc = by_length(cut).and_then(sampled);
-    let cut = match (by_angle, by_arc) {
-        (Some(angle), Some(arc)) if arc.0.len() < angle.0.len() => arc,
-        (Some(angle), _) => angle,
-        (None, Some(arc)) => arc,
-        (None, None) => return Ok(None),
+    let cut = if let (Profile::Flat { at: start, feet }, Support::Plane { normal, .. }) =
+        (strip.profile, wall)
+    {
+        let along = strip.spine.tangent(at);
+        let rate = dot(normal, along);
+        if rate == 0.0 {
+            return Ok(None);
+        }
+        let ends = feet.map(|foot| {
+            let rail = add(foot, mul(along, at - start));
+            add(rail, mul(along, -wall.signed(rail) / rate))
+        });
+        if !ends.iter().flatten().all(|value| value.is_finite()) {
+            return Ok(None);
+        }
+        EndCut::Line(ends)
+    } else {
+        let Some(across) = strip.span(at) else {
+            return Ok(None);
+        };
+        let width = strip.radius / strip.spine.speed() / 16.0;
+        let cut = |s: f64| -> Option<(V, V)> {
+            let angle = s * across;
+            let t = root_near(|t| Some(wall.signed(strip.point(t, angle)?)), at, width)?;
+            let point = strip.point(t, angle)?;
+            let slope = strip.sliding(t, angle, wall.normal(point)?)?;
+            Some((point, mul(slope, across)))
+        };
+        // The section angle is the cut's natural parameter and usually its
+        // smoothest. Close to the largest radius that fits, the cut runs almost
+        // along the strip and passes through most of its length in a sliver of
+        // that angle; there it is smoother by arc length. The fit takes whichever
+        // needs fewer spans, and the angle when they need the same.
+        let by_angle = sampled(cut);
+        let by_arc = by_length(cut).and_then(sampled);
+        EndCut::Fitted(match (by_angle, by_arc) {
+            (Some(angle), Some(arc)) if arc.0.len() < angle.0.len() => arc,
+            (Some(angle), _) => angle,
+            (None, Some(arc)) => arc,
+            (None, None) => return Ok(None),
+        })
     };
     Ok(Some(OpenEnd {
         vertex,
@@ -1979,17 +2011,20 @@ pub(crate) fn construct(
         }
     }
     for found in &open_ends {
-        let from = found.cut.0[0];
-        let to = *found.cut.0.last().expect("sampled cut");
+        let points = found.cut.points();
+        let from = points[0];
+        let to = *points.last().expect("cut has two ends");
         let ends = [scratch.vertex(from)?, scratch.vertex(to)?];
         let (strip, end) = found.end;
-        let end_surface = model.geom().surface(model.face(found.face).surface);
-        let cut = if matches!(blend, Blend::Flat(_)) && matches!(end_surface, Surface::Plane(_)) {
-            let origin = exact_point(from)?;
-            let dir = exact_point(to)?.minus(&origin);
-            scratch.edge(Curve::Line(Line { origin, dir }), Sense::Same, ends)
-        } else {
-            scratch.shared(&Shared::Fitted(found.cut.clone()), from, to, ends, dec)?
+        let cut = match &found.cut {
+            EndCut::Line(_) => {
+                let origin = exact_point(from)?;
+                let dir = exact_point(to)?.minus(&origin);
+                scratch.edge(Curve::Line(Line { origin, dir }), Sense::Same, ends)
+            }
+            EndCut::Fitted(samples) => {
+                scratch.shared(&Shared::Fitted(samples.clone()), from, to, ends, dec)?
+            }
         };
         for side in 0..2 {
             let at = [from, to][side];
@@ -2382,7 +2417,7 @@ pub(crate) fn construct(
             }
         }
         for found in &open_ends {
-            closing_points[found.end.0][found.end.1].extend(&found.cut.0);
+            closing_points[found.end.0][found.end.1].extend(found.cut.points());
         }
         let rails = (0..strips.len())
             .map(|index| [0, 1].map(|side| [0, 1].map(|end| rail_ends[&(index, side, end)].1)))

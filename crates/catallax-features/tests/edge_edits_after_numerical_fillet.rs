@@ -656,19 +656,6 @@ fn an_edge_with_no_construction_refuses_by_name() {
     ));
     let cone = refused("rim", steps);
     assert_eq!(cone.code, "chamfer.tolerant-support", "{}", cone.detail);
-    let border = refused(
-        "fitted bevel border",
-        vec![
-            chamfer("bevel", "round", &["2"], vec![outer_edge()]),
-            fillet(
-                "rail",
-                "bevel",
-                "0.25",
-                vec![between(json!({"step": "bevel"}), side("blank", "right"))],
-            ),
-        ],
-    );
-    assert_eq!(border.code, "fillet.tolerant-border", "{}", border.detail);
     // Every edge takes in the fitted edges where the rim's strips meet.
     let all = refused(
         "all",

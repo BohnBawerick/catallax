@@ -1,0 +1,280 @@
+//! A second fillet and a chamfer after a numerical fillet, through the build
+//! the application calls (Checkpoint 2 decisions, section 4.5: "Tolerant
+//! entities never reach the exact intersector").
+//!
+//! The part is the owner's pocket in a rounded profile, with the six edges
+//! of the pocket's rim rounded at 1 mm by the rolling ball, as in
+//! `boolean_after_numerical_fillet.rs`. Each edit here rounds or bevels
+//! further edges of that body.
+//!
+//! Every body built here is written as STEP to a file, and the bytes read
+//! back are checked against the body. `tools/step-regressions/
+//! test_tolerant_edge_edits.py` runs this test with an export directory and
+//! reads each file with OpenCASCADE.
+use catallax_features::{
+    BuildError, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
+};
+use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
+use catallax_recipe::{Recipe, Role};
+use catallax_topology::numerical::{NumericalBody, tolerance::EntityKind};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+
+fn side(step: &str, segment: &str) -> Value {
+    json!({"step": step, "role": {"side": {"segment": segment}}})
+}
+
+fn end(step: &str) -> Value {
+    json!({"step": step, "role": "end"})
+}
+
+fn between(a: Value, b: Value) -> Value {
+    json!({"between": [a, b]})
+}
+
+/// The pocket with its rim rounded, then `steps`.
+fn rounded_pocket(steps: Vec<Value>) -> Recipe {
+    let mut recipe: Value =
+        serde_json::from_str(include_str!("fixtures/owner-curved-pocket.json")).unwrap();
+    let rim: Vec<Value> = [
+        ("top", "near"),
+        ("top", "left"),
+        ("top", "far"),
+        ("right-round", "near"),
+        ("right-round", "right"),
+        ("right-round", "far"),
+    ]
+    .into_iter()
+    .map(|(blank, tool)| between(side("blank", blank), side("pocket-tool", tool)))
+    .collect();
+    let all = recipe["steps"].as_array_mut().unwrap();
+    all.push(json!({"id": "round", "op": "fillet", "body": "pocket", "radius": "1", "edges": rim}));
+    let result = steps
+        .last()
+        .map_or(json!("round"), |step| step["id"].clone());
+    all.extend(steps);
+    recipe["result"] = result;
+    Recipe::parse(&recipe.to_string()).unwrap()
+}
+
+/// The application's 100M allowance, as the ordinary no-display build gives.
+fn build(recipe: &Recipe) -> (Result<EvaluationOutcome, BuildError>, OperationWork) {
+    with_operation_budget(100_000_000, || {
+        evaluate_incremental_outcome(recipe, None, &Default::default(), &mut Decider::default())
+    })
+}
+
+fn has_edge_certificate(body: &NumericalBody, key: &str) -> bool {
+    body.evidence().checks().iter().any(|check| {
+        matches!(check, catallax_numbers::NumericalCheck::Passed { name, scope }
+            if name == "edge.whole-range-gap" && scope == key)
+    })
+}
+
+/// The body as STEP, written to a file and read back. The bytes read are
+/// checked against the body.
+fn step(name: &str, body: &NumericalBody) -> usize {
+    let (written, export) = with_operation_budget(100_000_000, || {
+        let mut dec = Decider::default();
+        let written = catallax_step::numerical::build(body, &Default::default(), &mut dec)?;
+        let export = std::env::var_os("CATALLAX_TOLERANT_EDGE_STEP_DIR");
+        let directory = export.as_ref().map_or_else(
+            || {
+                let nonce = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos();
+                let path = std::env::temp_dir().join(format!(
+                    "catallax-tolerant-edge-{}-{nonce}-{name}",
+                    std::process::id()
+                ));
+                let mut builder = std::fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                builder.create(&path).unwrap();
+                path
+            },
+            std::path::PathBuf::from,
+        );
+        let file = directory.join(format!("{name}.step"));
+        std::fs::write(&file, written.bytes()).unwrap();
+        let read = std::fs::read(&file).unwrap();
+        if export.is_none() {
+            std::fs::remove_file(&file).unwrap();
+            std::fs::remove_dir(&directory).unwrap();
+        }
+        written.check_written(&read, &mut dec)?;
+        Ok::<_, catallax_numbers::Refusal>(read.len())
+    });
+    assert!(!export.exhausted, "{name}: {export:?}");
+    written.unwrap()
+}
+
+/// The rounded pocket, built once for every test, and the work it used.
+fn rounded() -> &'static (Arc<NumericalFilletEvaluation>, u64) {
+    static ROUNDED: OnceLock<(Arc<NumericalFilletEvaluation>, u64)> = OnceLock::new();
+    ROUNDED.get_or_init(|| {
+        let (fillet, work) = build(&rounded_pocket(Vec::new()));
+        let EvaluationOutcome::Numerical(rounded) = fillet.unwrap() else {
+            panic!("the rim fillet is built by the rolling ball");
+        };
+        step("rounded", rounded.body());
+        (rounded, work.used)
+    })
+}
+
+/// The gap proved for each edge of the rounded pocket, as an edit reads
+/// them.
+fn rounded_bounds() -> &'static BTreeMap<String, Rational> {
+    static BOUNDS: OnceLock<BTreeMap<String, Rational>> = OnceLock::new();
+    BOUNDS.get_or_init(|| {
+        rounded()
+            .0
+            .body()
+            .boolean_edge_bounds(&mut Decider::default())
+            .unwrap()
+            .as_map()
+            .iter()
+            .map(|(key, bound)| ((*key).to_owned(), bound.clone()))
+            .collect()
+    })
+}
+
+/// Builds `steps` on the rounded pocket and holds what every edit of a body
+/// with tolerant entities has to: one checked body, every face of the source
+/// under its key with its origins, `made` new faces that the last step
+/// names, no tolerance over the source's cap or grown on an edge kept whole,
+/// a proof behind every tolerance an edge stores, and a STEP file that
+/// checks.
+fn edited(name: &str, steps: Vec<Value>, made: usize) -> Arc<NumericalFilletEvaluation> {
+    let last = steps.last().unwrap()["id"].as_str().unwrap().to_owned();
+    let (rounded, fillet_work) = rounded();
+    let (outcome, work) = build(&rounded_pocket(steps));
+    let outcome = outcome.unwrap_or_else(|error| panic!("{name}: {error:?}, {work:?}"));
+    assert!(!work.exhausted, "{name}: {work:?}");
+    let EvaluationOutcome::Numerical(edited) = outcome else {
+        panic!("{name}: an edit of a body with tolerant entities stays one");
+    };
+    let body = edited.body();
+    assert_eq!(body.topology_faults(), Vec::new(), "{name}");
+    for (key, origins) in rounded.face_origins() {
+        assert_eq!(
+            edited.face_origins().get(key),
+            Some(origins),
+            "{name}: {key}"
+        );
+    }
+    let named = edited
+        .face_origins()
+        .values()
+        .filter(|origins| origins.iter().any(|origin| origin.step.as_str() == last))
+        .count();
+    assert_eq!(named, made, "{name}: faces of {last}");
+    assert_eq!(body.counts().faces, edited.face_origins().len(), "{name}");
+    let cap = rounded.body().options().tolerance_mm.clone();
+    for edge in &body.definition().edges {
+        let stored = body.stored_tolerance(EntityKind::Edge, &edge.key);
+        if let Some(stored) = stored {
+            assert!(
+                stored.mm() <= &cap,
+                "{name}: {} stores {}",
+                edge.key,
+                stored.mm()
+            );
+            assert!(
+                has_edge_certificate(body, &edge.key),
+                "{name}: {} stores a tolerance with no proof",
+                edge.key
+            );
+        }
+        if let Some(old) = rounded.body().stored_tolerance(EntityKind::Edge, &edge.key) {
+            assert!(
+                stored.is_some_and(|stored| stored.mm() <= old.mm()),
+                "{name}: {} grew",
+                edge.key
+            );
+            // An edge the edit kept whole, with a proved gap over the
+            // floor: the result holds the proof and stores no less.
+            let proved = &rounded_bounds()[&edge.key];
+            if proved > &rounded.body().tolerances().floor_mm {
+                assert!(
+                    stored.is_some_and(|stored| stored.mm() >= proved),
+                    "{name}: {} stores less than was proved",
+                    edge.key
+                );
+            }
+        }
+    }
+    for vertex in &body.definition().vertices {
+        if let Some(stored) = body.stored_tolerance(EntityKind::Vertex, &vertex.key) {
+            assert!(
+                stored.mm() <= &cap,
+                "{name}: {} stores {}",
+                vertex.key,
+                stored.mm()
+            );
+        }
+    }
+    let bytes = step(name, body);
+    println!(
+        "{name}: the fillet {fillet_work} used, with the edit {} used; {:?}; {bytes} bytes of STEP",
+        work.used,
+        body.counts(),
+    );
+    edited
+}
+
+/// The faces of `edited` that `step` made, with the role each has.
+fn made<'a>(edited: &'a NumericalFilletEvaluation, step: &str) -> Vec<(&'a str, &'a Role)> {
+    edited
+        .face_origins()
+        .iter()
+        .flat_map(|(key, origins)| {
+            origins
+                .iter()
+                .filter(|origin| origin.step.as_str() == step)
+                .map(move |origin| (key.as_str(), &origin.role))
+        })
+        .collect()
+}
+
+/// The pocket's floor edge under its near wall: concave, 34 mm long, and
+/// both of its faces are faces the rim's round already bounds or shares an
+/// edge with.
+fn floor_edge() -> Value {
+    between(end("pocket-tool"), side("pocket-tool", "near"))
+}
+
+/// The blank's long edge between its bottom and its right side: convex,
+/// 76 mm long, ending on the two caps.
+fn outer_edge() -> Value {
+    between(side("blank", "bottom"), side("blank", "right"))
+}
+
+#[test]
+fn a_second_fillet_builds() {
+    // The first step the application's user takes after rounding the rim:
+    // another round, on an edge of the same body.
+    let second = edited(
+        "second-fillet",
+        vec![json!({"id": "second", "op": "fillet", "body": "round", "radius": "2",
+            "edges": [floor_edge()]})],
+        1,
+    );
+    let [(key, Role::Blend { .. })] = made(&second, "second")[..] else {
+        panic!("one blend face: {:?}", made(&second, "second"));
+    };
+    let face = second
+        .body()
+        .definition()
+        .faces
+        .iter()
+        .find(|face| face.key == key)
+        .unwrap();
+    // Two planes: the ball's face is a cylinder, its own definition.
+    assert!(matches!(face.surface, catallax_shapes::Surface::Cylinder(_)));
+}

@@ -430,16 +430,24 @@ fn an_edge_with_no_construction_refuses_by_name() {
     // The pocket's upright corner ends where two strips of the rim's round
     // meet: a vertex of four edges, one of them fitted.
     let corner = between(side("pocket-tool", "near"), side("pocket-tool", "left"));
-    let end = refused(
+    let corner_end = refused(
         "corner",
         vec![fillet("second", "round", "1", vec![corner.clone()])],
     );
-    assert_eq!(end.code, "fillet.tolerant-end", "{}", end.detail);
-    let end = refused(
+    assert_eq!(
+        corner_end.code, "fillet.tolerant-end",
+        "{}",
+        corner_end.detail
+    );
+    let corner_end = refused(
         "corner",
         vec![chamfer("bevel", "round", &["1"], vec![corner])],
     );
-    assert_eq!(end.code, "chamfer.tolerant-end", "{}", end.detail);
+    assert_eq!(
+        corner_end.code, "chamfer.tolerant-end",
+        "{}",
+        corner_end.detail
+    );
     // A ball at the boss's foot wide enough to reach the line where the flat
     // top runs on into the rounded corner: it would roll on over that line,
     // and no strip here does.

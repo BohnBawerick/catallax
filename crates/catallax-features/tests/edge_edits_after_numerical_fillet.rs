@@ -483,6 +483,26 @@ fn a_chamfer_builds() {
     assert!(has_corner(&corners, -49.335, 27.5), "{corners:?}");
 }
 
+#[test]
+fn a_fillet_rounds_the_end_of_a_bevel() {
+    let rounded_end = edited(
+        "rounded-bevel-end",
+        vec![
+            chamfer("bevel", "round", &["2"], vec![outer_edge()]),
+            fillet(
+                "round-end",
+                "bevel",
+                "0.25",
+                vec![between(json!({"step": "bevel"}), end("blank"))],
+            ),
+        ],
+        1,
+    );
+    let (role, surface, _) = one_made(&rounded_end, "round-end");
+    assert!(matches!(role, Role::Blend { .. }), "{role:?}");
+    assert!(matches!(surface, catallax_shapes::Surface::Cylinder(_)));
+}
+
 /// A round boss 3 mm in radius and 5 mm high, standing on the flat top.
 fn boss() -> Vec<Value> {
     vec![

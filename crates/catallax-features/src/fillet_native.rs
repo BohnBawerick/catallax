@@ -1982,8 +1982,15 @@ pub(crate) fn construct(
         let from = found.cut.0[0];
         let to = *found.cut.0.last().expect("sampled cut");
         let ends = [scratch.vertex(from)?, scratch.vertex(to)?];
-        let cut = scratch.shared(&Shared::Fitted(found.cut.clone()), from, to, ends, dec)?;
         let (strip, end) = found.end;
+        let end_surface = model.geom().surface(model.face(found.face).surface);
+        let cut = if matches!(blend, Blend::Flat(_)) && matches!(end_surface, Surface::Plane(_)) {
+            let origin = exact_point(from)?;
+            let dir = exact_point(to)?.minus(&origin);
+            scratch.edge(Curve::Line(Line { origin, dir }), Sense::Same, ends)
+        } else {
+            scratch.shared(&Shared::Fitted(found.cut.clone()), from, to, ends, dec)?
+        };
         for side in 0..2 {
             let at = [from, to][side];
             rail_ends.insert((strip, side, end), (ends[side], at));

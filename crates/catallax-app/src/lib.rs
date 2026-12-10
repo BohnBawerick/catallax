@@ -501,9 +501,9 @@ pub fn build_incremental_without_display(
 
 /// The ordinary no-display build, with immutable STEP, IGES and mesh sources.
 ///
-/// A fillet the exact builders finish stays exact. A fillet only the
-/// rolling-ball construction builds returns numerical geometry with its own
-/// tolerance, origins and history, never an exact continuation checkpoint.
+/// See [`catallax_features::evaluate_incremental_outcome`] for when the build
+/// continues on numerical geometry. Numerical results carry their own
+/// tolerance, origins and history.
 /// The unchanged exact steps are reused, but their source bytes are still verified.
 /// Build and separately requested display honor the active caller allowance.
 pub fn build_incremental_with_files_without_display(

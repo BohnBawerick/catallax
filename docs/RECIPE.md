@@ -276,7 +276,7 @@ Resolution has three steps:
 A reference without `near` deliberately chooses every piece. "Fillet the edge between the top and the side" still means every piece of that edge after an upstream cut divides it.
 
 - **Topology first, a point last.** `touching` survives dimension changes, which move every point. `near` breaks ties that topology cannot, such as two circles where a sphere meets a coaxial cylinder. The alternative is a point only, as SolidDraft's positional selectors use. It needs no names at all, but any edit that moves the part changes what it chooses.
-- **An exact tie under `near` fails.** A rebuild must give the same answer on every machine, and both kernels decide distances exactly. The alternative is a tie-breaking rule, such as the lower name. Rebuilds would always succeed, but a near-symmetric part would choose a side the user never saw.
+- **An exact tie under `near` fails.** A rebuild must give the same answer on every machine, and both kernels decide distances exactly. The alternative is a tie-breaking rule, such as the lower name. Rebuilds would always succeed, but a near-symmetric part would choose a side the user never saw. After a numerical fillet, fillets and chamfers compare distance bounds instead, and the choice also fails when the bounds cannot single out one nearest edge. See [physical-edge selection](#45-fillet).
 
 #### 3.4.1 Stored near points
 
@@ -582,7 +582,7 @@ Standard 118-degree blind drill points and 82- and 100-degree countersinks build
 
 - **One tool per step.** Each step is then exactly one set operation. The alternative is a list of tools. That is shorter for many unions, but the step's naming would need a rule for the order of its tools.
 
-**B-rep continuation after a numerical fillet.** Use `subtract` or `union` with an exact solid tool. The target can be the numerical fillet or a chain of supported holes and Booleans on it. A union takes a single-lump tool. For a linear or circular pattern of a cut, use the patterned exact tool as described in [section 4.13](#413-pattern). The evaluator returns `features.tolerant-input` for an intersection, an empty or numerical tool, a union with a multi-lump tool or a numerical target made by bend or twist.
+**B-rep continuation after a numerical fillet.** Use `subtract` or `union` with an exact solid tool. The [same numerical source rules as for fillet](#45-fillet) apply to the target. A union takes a single-lump tool. For a linear or circular pattern of a cut, use the patterned exact tool as described in [section 4.13](#413-pattern). The evaluator returns `features.tolerant-input` for an intersection, an empty or numerical tool, or a union with a multi-lump tool.
 
 This construction cuts planes, cylinders and tori. It accepts clean crossings and supported planar contact where the tool stands on or starts flush with a target face. A disjoint subtraction keeps the target geometry and face names and can update its edge tolerances. A union or subtraction must leave one closed shell. Long sections with very low curvature can exceed the tracing or closed-section search limits and refuse. See the [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant.rs).
 
@@ -623,6 +623,14 @@ These refusals state the contact upper bound exactly when it is rational, or as 
 One singular continuation is built. Take a shell of two faces of revolution about one axis that meet only along two circles, both selected and convex, in version 4 or 5. If the radius equals the inscribed radius of their meridian section exactly, the two supports' offsets touch at one centre circle. Both rings' balls reach it with contacts at opposite ends of a diameter. Each ring keeps the half tube on its own side, the one-sided limit of its homotopy. The two halves form one whole ring torus, which replaces the shell. They share both contact circles. Both input faces are consumed by both blends. A convex shell must be the only shell of its lump, and a concave shell must be a void of the body's only lump, so nothing else lies in the rounded region; otherwise the B-rep refuses `fillet.unsupported-overflow`. Other configurations at that radius keep the radius refusal.
 
 - **The rolling-ball definition, as the PRD states it.** It is a pure function of the two surfaces and `r`, and the field kernel can evaluate it exactly because the recipe names both faces. The alternative is the morphological opening `(S ⊖ B_r) ⊕ B_r`. It is fully defined at every corner, but it rounds unselected convex edges too and can remove thin material.
+
+**B-rep continuation after a numerical fillet.** A rolling-ball fillet can round an edge between two planes or between a plane and a cylinder whose axis is parallel or normal to the plane. The source can be a numerical fillet or a chain of supported holes, Booleans, fillets and chamfers on it. A body made by bend or twist still refuses with `features.tolerant-input`.
+
+Select edges by their physical faces. A circular rim split across charts counts as one edge when matching references and ranking candidates by `near`. Chart joins within a periodic face are skipped, and artificial rim endpoints do not count for `touching`. When `near` ranks multiple candidates, the chosen edge's upper distance bound must be below every other candidate's lower bound. Overlapping bounds that prevent this choice cause `recipe.ambiguous-reference`.
+
+At an open end, a plane or cylinder must cut the round at a vertex where three edges meet. A round can also continue tangentially across chart boundaries at a rim. An edit that needs to cross a seam used twice by the same face refuses with `fillet.tolerant-end`. Untouched faces keep both uses of their seams.
+
+The round stays within the selected blend region and requires clearance from other geometry. Use the default `roll_over` and `cliff` options. This construction stops at its end faces and supports no sharp-corner junctions. `keep_neighbours` and `smooth` refuse with `features.numerical-fillet-closure`. Prefer named edges when `"all"` would select unsupported geometry. See the [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant/blend.rs).
 
 #### 4.5.1 Ends, corners and overflow
 
@@ -812,7 +820,7 @@ Use the continuation and regularised region rules of section 4.5.1 with distance
 
 At a vertex, close the active bevels by the planar facets of the convex hull of their endpoint contacts within each local material sector. Except for the three-plane mixed mitre below, form hulls separately in the incident convex sectors of a nonconvex fan and combine their oriented regions by convex removal and concave addition. The input face tangent planes cut out the sectors at the vertex, and the input material classifies them. Keep all incident active sectors. Take tangent-plane limits on the incident smooth face branches at a singular vertex. A collapsed facet makes no face.
 
-The B-rep supports the following cases for straight bevels between planes.
+On an exact source, the B-rep supports the following cases for straight bevels between planes.
 
 - Two bevels of the same convexity at a three-plane vertex meet in a mitre when their contacts reach different points on the third edge. The bevel that reaches farther along that edge continues over the other bevel's face. The two faces meet along the line through their rails' crossing on the shared input face.
 - Three bevels of mixed convexity at a three-plane vertex meet in a mitre with no corner face. This occurs at the inner corner of an L-block when the two top edges and the inner edge are selected. Each pair meets along the line from its rails' crossing to the point all three bevel planes share. The two bevels of the same convexity continue over the third bevel's wedge. The common point must lie beyond both input faces of the third bevel and on the pair's side of their shared input face. The crossing of each pair's rails must lie on the vertex's side of the remaining bevel plane.
@@ -822,6 +830,10 @@ The B-rep supports the following cases for straight bevels between planes.
 **Corner refusals.** A zero limit means the corner fails at every positive common scale of the current setback pair, as when the mixed mitre fails a side test or the crossings for a single facet are noncoplanar. When a refusal establishes a positive limit, it gives an excluded setback pair at the current ratio, using exact values or certified enclosures. A pair can bound a local check, such as the feet meeting across an unchosen edge, without establishing the largest setback that fits the whole step. The B-rep can report such a pair alongside `maximum unknown`. A coverage refusal means the current construction has no route for that corner at any size. Support limits are computed only against planes. A smaller setback may build when a curved support causes the refusal.
 
 `bevel.edge` continues to name an edge run across neighbours. `corner.vertex` names the junction facets and setback closures. Report consumed input faces exactly as for fillet. The explicit keep-neighbours mode has the same station planes and preservation constraint. For unequal distances, overlapping references must agree on which input face receives each distance; conflicting assignments are a recipe error, never resolved by list order. Missing contact, hull, continuation or trimming proofs remain implementation gaps.
+
+The current recipe reader rejects the `overflow` field on chamfer steps for both exact and numerical sources.
+
+**B-rep continuation after a numerical fillet.** The [same source and physical-edge selection rules](#45-fillet) apply. A chamfer bevels edges between two planes. Each end closes against a plane or cylinder at a vertex with three incident edges. Against a plane, the closing edge is straight, including where the end plane is oblique. An edge against a cylinder refuses with `chamfer.tolerant-support`. Bevels that meet refuse with `chamfer.tolerant-end`. See the [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant/blend.rs).
 
 ### 4.7 Shell
 
@@ -1589,7 +1601,7 @@ The application's recipe is an ordered list of these calls, each with an id. Cal
 | Inner wall offset from a face | `{"inner": {"of": ...}}` |
 | "Other" | No counterpart. Every Catallax face has a defined role, and booleans make none. |
 | Created, modified, split, deleted | Made (rule 1); kept or replaced (rules 2, 5); pieces keep the set (rule 3); gone (rule 7). The slot has no merge record. An adapter that reports a merge as one face modified and one deleted loses an origin, so it must keep the union instead (rule 4). |
-| Seam edges, reported as a face listed twice | No counterpart. Catallax topology has no seam edges, so there is nothing to name. |
+| Seam edges, reported as a face listed twice | No selectable counterpart. See [physical-edge selection on numerical bodies](#45-fillet). |
 | Every entity | `"all"` |
 | The entities a step generated | A face reference `{"face": {"step": "<step>"}}`. For the edges a boolean generated, edge references between the operands' patterns, such as `{"between": [{"step": "base"}, {"step": "boss"}]}`, one per pair of steps whose faces meet. |
 | Nearest a point, inside a box, all of several | No direct counterpart, because these depend on where faces are, not what made them. A converter resolves them once against a built part and writes the names they chose, adding `near` with the old point only where names alone tie. |

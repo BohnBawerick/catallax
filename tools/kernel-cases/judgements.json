@@ -1,0 +1,887 @@
+{
+  "_about": "Hand judgements behind docs/evidence/p2-case-lists.json. lists.py applies its rules first; these entries settle what the rules cannot see. See README.md.",
+  "fillets": {
+    "1080-chamfer-beside-openings-fits": {
+      "volume_basis": "The 20 mm cube and cross-shaped cut are planar. The 4 mm setback removes a triangular prism along the intact edge."
+    },
+    "1080-chamfer-runs-into-openings-cut-by-them": {
+      "reasons": [
+        "continuation"
+      ]
+    },
+    "1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim": {
+      "reasons": [
+        "continuation"
+      ]
+    },
+    "1080-fillet-sloped-basin-1-mm-rim-r4": {
+      "reasons": [
+        "oblique-end-overflow"
+      ]
+    },
+    "1113-chamfer-arc-top-edge-full-wall-height": {
+      "reasons": [
+        "chamfer-end-trim",
+        "numerical-volume"
+      ]
+    },
+    "1191-fillet-both-rims-of-a-tube-top": {
+      "volume_basis": "The tube, cylinder or bored plate uses circular carriers. The same rolling-ball section sweeps around each selected rim."
+    },
+    "11991-round-cylinder-edge-ending-on-a-round-tangent-line": {
+      "reasons": [
+        "tangent-end"
+      ]
+    },
+    "12060-chamfer-circular-shoulder-between-tangent-walls": {
+      "reasons": [
+        "chamfer-end-trim"
+      ]
+    },
+    "12060-chamfer-closed-shoulder-at-tangent-seam": {
+      "reasons": [
+        "chamfer-end-trim"
+      ]
+    },
+    "1207-fillet-bar-top-edge-after-boss-arc-round": {
+      "analytic_faces": {
+        "b17": {
+          "2": "torus"
+        }
+      }
+    },
+    "1207-fillet-bar-top-edge-after-boss-arc-round-r0-5": {
+      "analytic_faces": {
+        "b17": {
+          "2": "torus"
+        }
+      }
+    },
+    "1207-fillet-box-end-edge-into-unblended-round-partial-chain": {
+      "reasons": [
+        "tangent-end"
+      ]
+    },
+    "1207-fillet-straight-edge-ending-on-boss": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "1213-round-end-circle-of-bent-tube": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "12342-round-wall-and-ledge-edges-r2-5": {
+      "volume_basis": "The input is dimensioned by planes. The round adds or removes a circular segment swept along each straight edge."
+    },
+    "12342-round-wall-and-ledge-edges-r5-refused": {
+      "reasons": [
+        "wall-overflow"
+      ]
+    },
+    "12342-round-wall-edge-r5-past-the-wall-refused": {
+      "reasons": [
+        "wall-overflow"
+      ]
+    },
+    "1390-chamfer-hole-rim-touching-bottom": {
+      "reasons": [
+        "chamfer-overflow"
+      ]
+    },
+    "14755-round-between-cone-and-plane-chamfers": {
+      "reasons": [
+        "numerical-volume"
+      ],
+      "analytic_faces": {
+        "b1": {
+          "1": "cone"
+        }
+      }
+    },
+    "15858-round-circle-loft-larger-end-rim": {
+      "analytic_faces": {
+        "b2": {
+          "0": "cone"
+        }
+      }
+    },
+    "16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125": {
+      "volume_basis": "The R125 cylinder is 12 mm high. The 1 mm radial and axial setbacks both fit and cut the same revolved triangle."
+    },
+    "16019-fillet-1-on-the-top-rim-of-a-cylinder-r50": {
+      "volume_basis": "The tube, cylinder or bored plate uses circular carriers. The same rolling-ball section sweeps around each selected rim."
+    },
+    "1668-fillet-both-sides-of-thin-wall-r7": {
+      "reasons": [
+        "overlap"
+      ]
+    },
+    "190-fillet-disc-rim-past-its-2mm-wall": {
+      "reasons": [
+        "circular-rim-overflow"
+      ]
+    },
+    "190-fillet-rim-as-tall-as-wall": {
+      "volume_basis": "The disc or cylinder has a 90 degree circular rim. The round reaches the boundary exactly at the stated radius and sweeps the same circular section."
+    },
+    "193-paste-copies-the-fillets": {
+      "scope": "The candidate covers rounds on two explicitly placed blocks, with paste behavior reserved for the later SolidDraft task."
+    },
+    "19684-fillet-spline-rim-notched-at-its-seam-r0-12": {
+      "contact_witnesses": {
+        "b15": [
+          "b5",
+          2
+        ]
+      }
+    },
+    "19691-chamfer-notch-beside-a-spline-s-seam-0-4-by-0-2": {
+      "contact_witnesses": {
+        "b8": [
+          "b4",
+          2
+        ]
+      }
+    },
+    "1986-chamfer-arc-edge-of-joined-sectors": {
+      "volume_basis": "The 120 degree outer sector has an R10 rim and 4 mm of top face. Both 3 mm setbacks fit and the radial end planes trim the swept triangle."
+    },
+    "20531-round-cone-end-meets-start-plane-of-10-degree-ring": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "20531-round-cone-end-meets-start-plane-of-30-degree-ring": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "22186-free-caps-on-a-through-opening": {
+      "reasons": [
+        "tangent-end"
+      ]
+    },
+    "22186-inside-edge-at-rounded-pocket-opening": {
+      "reasons": [
+        "tangent-end"
+      ]
+    },
+    "23831-round-fold-and-cove-chain-meet-where-the-cove-is-split": {
+      "analytic_faces": {
+        "b14": {
+          "13": "cylinder"
+        }
+      }
+    },
+    "24294-round-corners-of-closed-over-pocket": {
+      "volume_basis": "The input is dimensioned by planes. The round adds or removes a circular segment swept along each straight edge."
+    },
+    "24997-round-spline-rim-beside-a-boss-r0-69": {
+      "reasons": [
+        "numerical-volume"
+      ],
+      "contact_witnesses": {
+        "b8": [
+          "b3",
+          2
+        ]
+      }
+    },
+    "24997-round-spline-rim-beside-a-boss-r0-8": {
+      "contact_witnesses": {
+        "b8": [
+          "b3",
+          2
+        ]
+      }
+    },
+    "2752-fillet-rim-of-flat-cut-on-sphere": {
+      "volume_basis": "A radius-2 sphere cut by the plane z = 1 has one circular rim, where the R1 rolling-ball centers form the radius-1 circle at z = 0."
+    },
+    "2797-chamfer-two-distances-circular-rim": {
+      "volume_basis": "The R3 cylinder is 2 mm high. The 1 mm radial setback and 0.5 mm axial setback cut the same revolved triangle."
+    },
+    "2811-fillet-rib-roots": {
+      "volume_basis": "The input is dimensioned by planes. The round adds or removes a circular segment swept along each straight edge."
+    },
+    "2852-fillet-outer-round-concentric-with-inner": {
+      "volume_basis": "The input is dimensioned by planes. The round adds or removes a circular segment swept along each straight edge."
+    },
+    "2893-chamfer-two-distances-across-the-whole-top-is-a-cone": {
+      "volume_basis": "The radial setback reaches the R10 cylinder axis and the axial setback is 3 mm. The same section removes the top except for the cone tip."
+    },
+    "2893-chamfer-two-distances-past-the-bottom": {
+      "reasons": [
+        "chamfer-overflow"
+      ]
+    },
+    "2893-chamfer-two-distances-past-the-top-refused": {
+      "reasons": [
+        "chamfer-overflow"
+      ]
+    },
+    "324-fillet-over-hole-cut-by-overlong-cylinder": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "324-fillet-over-hole-overlap": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "3276-chamfer-edge-of-1mm-protrusion-on-joined-l": {
+      "volume_basis": "The box, joined pads or inward-shelled box use the same planar dimensions. The bevels add or remove straight triangular prisms."
+    },
+    "3369-fillet-edge-ends-on-tangent-seam": {
+      "reasons": [
+        "tangent-end"
+      ]
+    },
+    "3868-chamfer-concave-edge-adds-material": {
+      "volume_basis": "The box, joined pads or inward-shelled box use the same planar dimensions. The bevels add or remove straight triangular prisms."
+    },
+    "4782-fillet-bar-edge-wider-than-both-faces": {
+      "reasons": [
+        "event-radius"
+      ]
+    },
+    "4782-fillet-two-end-verticals-past-a-full-round-reduce-fit": {
+      "reasons": [
+        "meeting-rails"
+      ]
+    },
+    "5158-fillet-round-just-past-a-10mm-face": {
+      "reasons": [
+        "event-radius"
+      ]
+    },
+    "5181-two-distance-chamfer-runs-past-tapered-sides": {
+      "reasons": [
+        "continuation"
+      ]
+    },
+    "5236-fillet-cylinder-end-with-its-own-radius": {
+      "volume_basis": "The disc or cylinder has a 90 degree circular rim. The round reaches the boundary exactly at the stated radius and sweeps the same circular section."
+    },
+    "5300-fillet-tube-rim-as-wide-as-its-wall": {
+      "volume_basis": "The disc or cylinder has a 90 degree circular rim. The round reaches the boundary exactly at the stated radius and sweeps the same circular section."
+    },
+    "7770-hole-rim-chamfer-meets-disc-rim-chamfer": {
+      "reasons": [
+        "continuation",
+        "numerical-volume"
+      ]
+    },
+    "783-fillet-pick-far-from-any-edge-refused": {
+      "where": "SolidDraft"
+    },
+    "814-chamfer-hex-hole-corners": {
+      "volume_basis": "The six hole walls are planar and meet at 120 degrees. Each 2 mm setback adds a triangular prism along the 10 mm edge."
+    },
+    "851-chamfer-arc-and-top-front-2": {
+      "reasons": [
+        "chamfer-end-trim",
+        "overlap",
+        "numerical-volume"
+      ]
+    },
+    "851-chamfer-arc-top-edge-9-5": {
+      "reasons": [
+        "chamfer-end-trim"
+      ]
+    },
+    "851-fillet-arc-then-top-front": {
+      "analytic_faces": {
+        "b27": {
+          "6": "torus"
+        }
+      }
+    },
+    "851-fillet-knife-edge-tip-r2": {
+      "reasons": [
+        "tangent-end"
+      ]
+    },
+    "896-fillet-smooth-seam-refused": {
+      "reasons": [
+        "smooth-edge"
+      ]
+    },
+    "cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip": {
+      "reasons": [
+        "continuation"
+      ]
+    },
+    "cov-fillet-exact-cone-cylinder-sharing-a-ball-r1": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "cov-fillet-exact-cylinders-touching-at-a-point-r1": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "cov-fillet-section-chamfer-box-edge-3": {
+      "volume_basis": "The box, joined pads or inward-shelled box use the same planar dimensions. The bevels add or remove straight triangular prisms."
+    },
+    "cov-fillet-section-round-box-edge-r3": {
+      "volume_basis": "The input is dimensioned by planes. The round adds or removes a circular segment swept along each straight edge."
+    },
+    "cov-fillet-tee-pipe-r8-into-pipe-r20-r3": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "cov-junction-boss-tilt-40-root-round": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "cov-junction-wedge-030-chamfer": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-030-round": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-045-chamfer": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-045-round": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-060-chamfer": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-060-round": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-075-chamfer": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-075-round": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-090-chamfer": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-090-round": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-105-chamfer": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-105-round": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-120-chamfer": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-120-round": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-135-chamfer": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-135-round": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-150-chamfer": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "cov-junction-wedge-150-round": {
+      "volume_basis": "The input is a triangular prism and the apex edge has square end cuts. The round or bevel sweeps its cross-section along that edge."
+    },
+    "every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "every-block-cylinder-crease-concave-arc-r2": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "every-block-cylinder-crease-top-edge-after-arc-round-r1": {
+      "analytic_faces": {
+        "b17": {
+          "1": "torus"
+        }
+      }
+    },
+    "every-block-cylinder-tangent-concave-arc-r2-partial-chain": {
+      "reasons": [
+        "tangent-end"
+      ]
+    },
+    "every-boss-root-round-r10-as-tall-as-boss": {
+      "volume_basis": "The disc or cylinder has a 90 degree circular rim. The round reaches the boundary exactly at the stated radius and sweeps the same circular section."
+    },
+    "every-boss-root-round-r2": {
+      "volume_basis": "The tube, cylinder or bored plate uses circular carriers. The same rolling-ball section sweeps around each selected rim."
+    },
+    "every-boss-top-rim-r2": {
+      "volume_basis": "The tube, cylinder or bored plate uses circular carriers. The same rolling-ball section sweeps around each selected rim."
+    },
+    "every-chamfer-box-edge-2": {
+      "volume_basis": "The box, joined pads or inward-shelled box use the same planar dimensions. The bevels add or remove straight triangular prisms."
+    },
+    "every-chamfer-box-edge-two-distances-3-1": {
+      "volume_basis": "The box, joined pads or inward-shelled box use the same planar dimensions. The bevels add or remove straight triangular prisms."
+    },
+    "every-chamfer-box-edge-two-distances-3-1-flipped": {
+      "volume_basis": "The box, joined pads or inward-shelled box use the same planar dimensions. The bevels add or remove straight triangular prisms."
+    },
+    "every-hole-both-rims-chamfer-1": {
+      "volume_basis": "The two circular rims of the R5 bore bound a 10 mm wall. Each 1 mm setback cuts a revolved triangle and the cuts are disjoint."
+    },
+    "every-hole-both-rims-r1": {
+      "volume_basis": "The tube, cylinder or bored plate uses circular carriers. The same rolling-ball section sweeps around each selected rim."
+    },
+    "every-hole-top-rim-chamfer-10-full-depth": {
+      "volume_basis": "The 10 mm radial setback fits on the plate and the axial setback ends exactly at the bottom rim of the R5 bore."
+    },
+    "every-hole-top-rim-chamfer-9-9-fits": {
+      "volume_basis": "The 9.9 mm radial setback fits on the plate and the axial setback stops short of the bottom rim of the R5 bore."
+    },
+    "every-hole-top-rim-r1": {
+      "volume_basis": "The tube, cylinder or bored plate uses circular carriers. The same rolling-ball section sweeps around each selected rim."
+    },
+    "every-hole-top-rim-r10-as-deep-as-plate": {
+      "volume_basis": "The disc or cylinder has a 90 degree circular rim. The round reaches the boundary exactly at the stated radius and sweeps the same circular section."
+    },
+    "every-hole-top-rim-r12-past-plate-bottom": {
+      "reasons": [
+        "circular-rim-overflow"
+      ]
+    },
+    "every-l-bracket-both-bends-r3-r8-concentric": {
+      "volume_basis": "The input is dimensioned by planes. The round adds or removes a circular segment swept along each straight edge."
+    },
+    "every-l-bracket-inside-bend-r3": {
+      "volume_basis": "The input is dimensioned by planes. The round adds or removes a circular segment swept along each straight edge."
+    },
+    "every-l-bracket-outside-bend-r5": {
+      "volume_basis": "The input is dimensioned by planes. The round adds or removes a circular segment swept along each straight edge."
+    },
+    "report-fillet-bar-top-edge-running-tangent-into-cylinder": {
+      "reasons": [
+        "tangent-end"
+      ]
+    },
+    "report-fillet-concave-arc-bar-top-into-cylinder": {
+      "reasons": [
+        "tangent-end"
+      ]
+    },
+    "report-fillet-concave-arc-bar-top-into-cylinder-solver-residues": {
+      "reasons": [
+        "tangent-end"
+      ]
+    },
+    "report-peg-concave-chamfer-d2": {
+      "reasons": [
+        "chamfer-end-trim"
+      ]
+    },
+    "report-peg-concave-round-r3-then-front-round-r1-5": {
+      "analytic_faces": {
+        "b17": {
+          "0": "torus"
+        }
+      }
+    },
+    "report-peg-concave-round-then-front-round-r2": {
+      "analytic_faces": {
+        "b17": {
+          "0": "torus"
+        }
+      }
+    },
+    "report-peg-front-and-concave-chamfers-together-d2": {
+      "reasons": [
+        "chamfer-end-trim"
+      ]
+    },
+    "report-peg-front-chamfer-d1-then-concave-chamfer-d2": {
+      "reasons": [
+        "chamfer-end-trim"
+      ]
+    },
+    "report-peg-step-front-round-r2": {
+      "reasons": [
+        "tangent-end"
+      ]
+    },
+    "report-round-inside-corner-ending-on-coves": {
+      "reasons": [
+        "cliff"
+      ]
+    },
+    "report-round-wider-than-a-round-the-edge-ends-on": {
+      "reasons": [
+        "cliff"
+      ]
+    }
+  },
+  "shell": {
+    "11774-shell-cone-apex-open-base": {
+      "volume_basis": "The cone and its inward offset are coaxial cones cut off at the same open base plane."
+    },
+    "12-offset-one-split-face-piece": {
+      "where": "6.7"
+    },
+    "13704-shell-capsule-open-at-its-dome": {
+      "reasons": [
+        "open-rim"
+      ]
+    },
+    "14412-offset-face-adjacent-walls-out": {
+      "where": "6.7"
+    },
+    "14412-offset-face-cone-cap-grows": {
+      "where": "6.7"
+    },
+    "1494-shell-box-with-cylinder-on-edge-line": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "1525-shell-box-with-rounds-chamfer-and-fillet": {
+      "volume_basis": "The chamfer and round leave a convex body with an inward offset ending at the open top; the plane and circular sections give the volume."
+    },
+    "15513-thicken-three-span-loft-sheet-in-250": {
+      "reasons": [
+        "sharp-sheet"
+      ]
+    },
+    "15513-thicken-three-span-loft-sheet-out-250": {
+      "reasons": [
+        "sharp-sheet"
+      ]
+    },
+    "15513-thicken-two-span-loft-sheet-bent-seam-250": {
+      "reasons": [
+        "sharp-sheet"
+      ]
+    },
+    "16806-shell-loft-rectangle-to-circle-joined-cylinder-open-both-ends": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "16878-shell-rounded-box-at-1e-4-scale": {
+      "volume_basis": "The extruded rounded rectangle has an open orthogonal top. The inward offsets shrink its section and corner radii."
+    },
+    "18284-closed-shell-overlapping-bosses-wall-2": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "18284-closed-shell-overlapping-bosses-wall-4p9": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "18284-closed-shell-two-overlapping-bosses": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "18301-offset-face-cone-top-past-a-hole-at-its-rim": {
+      "where": "6.7"
+    },
+    "19692-shell-closed-cut-sphere-hole-by-rim": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "1972-shell-one-half-sphere-leaves-the-other": {
+      "volume_basis": "The selected hemisphere keeps its spherical face, so its cavity is the smaller concentric hemisphere."
+    },
+    "21299-shell-tapered-box-with-rounded-corners-and-loop": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "22783-shell-closed-oblong-pad-at-half-its-width": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "22783-shell-closed-square-pad-at-half-its-width": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "22784-shell-closed-square-pad-turned-45-off-centre": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "22784-shell-closed-square-pad-turned-a-quarter-turn": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "22791-shell-pad-corner-on-its-faces-edge": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "23077-thicken-sphere-patch-across-its-seam": {
+      "reasons": [
+        "rim-unverified"
+      ]
+    },
+    "23077-thicken-sphere-patch-across-its-seam-r50": {
+      "reasons": [
+        "rim-unverified"
+      ]
+    },
+    "24852-shell-round-ended-plate-open-past-its-arc": {
+      "reasons": [
+        "open-rim"
+      ]
+    },
+    "24992-offset-face-past-two-pins-overlapping-by-a-hair": {
+      "where": "6.7"
+    },
+    "25115-shell-half-torus-notched-at-its-seam": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "2531-shell-point-pick-after-parameter-edit": {
+      "volume_basis": "The final bar is rectangular. The cavity is a smaller box terminating at the selected open end.",
+      "scope": "The proposed volume assumes the right end face is already resolved, with saved-pick behavior reserved for the later SolidDraft task."
+    },
+    "25721-shell-d-plate-with-box-at-its-arc-tangent-side": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "25733-shell-pocket-rim-round-crossed-by-a-patterned-pocket": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "25734-shell-d-plate-with-a-round-along-its-arc-bottom-edge": {
+      "reasons": [
+        "open-rim"
+      ]
+    },
+    "26099-offset-face-wall-in-just-past-a-notch": {
+      "where": "6.7"
+    },
+    "26099-offset-face-wall-in-past-a-notch": {
+      "where": "6.7"
+    },
+    "26124-offset-face-boss-back-past-a-coplanar-corner": {
+      "where": "6.7"
+    },
+    "26124-offset-face-plate-back-past-a-coplanar-corner": {
+      "where": "6.7"
+    },
+    "26328-offset-face-boss-front-off-a-notch-corner": {
+      "where": "6.7"
+    },
+    "26328-offset-face-boss-side-off-a-notch-corner": {
+      "where": "6.7"
+    },
+    "2939-offset-face-sphere": {
+      "where": "6.7"
+    },
+    "3103-shell-tapered-cylinder": {
+      "reasons": [
+        "open-rim"
+      ]
+    },
+    "316-shell-open-beside-a-bottom-round-r2-4-larger-than-the-wall-steps": {
+      "reasons": [
+        "open-rim"
+      ]
+    },
+    "316-shell-open-beside-a-bottom-round-r2-as-large-as-the-wall-steps": {
+      "reasons": [
+        "open-rim"
+      ]
+    },
+    "316-shell-open-beside-a-bottom-round-smaller-than-the-wall": {
+      "reasons": [
+        "open-rim"
+      ]
+    },
+    "3283-offset-face-cylinder-wall": {
+      "where": "6.7"
+    },
+    "3468-offset-face-boss-wall-next-to-fillet": {
+      "where": "6.7"
+    },
+    "3506-split-body-then-shell-both-halves": {
+      "volume_basis": "Each convex rectangular half has the same planar cavity open at the cut face."
+    },
+    "3669-shell-lofted-square-frustum": {
+      "reasons": [
+        "open-rim"
+      ]
+    },
+    "391-deboss-text-on-flange-of-filleted-shelled-body": {
+      "where": "no-shell"
+    },
+    "4009-closed-shell-internal-void": {
+      "volume_basis": "The kept faces are the six outer planes. The cavity is the smaller box set back from each plane."
+    },
+    "4010-shell-open-at-through-hole-wall": {
+      "volume_basis": "The kept faces are the six outer planes. The cavity is the smaller box, clipped at the open cylinder."
+    },
+    "4377-shell-cone-frustum-open-both-ends": {
+      "reasons": [
+        "open-rim"
+      ]
+    },
+    "4492-offset-top-face-of-block-with-rounded-top-edges": {
+      "where": "6.7"
+    },
+    "4567-shell-spline-revolved-vase": {
+      "reasons": [
+        "spline-wall"
+      ]
+    },
+    "4711-shell-block-with-hole-clipped-by-notch": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "5182-delete-chamfered-hole-of-block": {
+      "where": "6.7"
+    },
+    "5326-thicken-l-sheet-into-its-inside-corner": {
+      "volume_basis": "The two planar sweeps overlap on the selected inside of the crease. The recipe takes their union."
+    },
+    "5368-delete-rounds-of-block-top-edges": {
+      "where": "6.7"
+    },
+    "545-shell-ring-cut-frame-open-at-an-outer-wall": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "566-shell-swept-bar-with-bend": {
+      "volume_basis": "The rectangle sweeps straight and circular paths. The narrower section gives the inward wall offset and the flat kept end clips the cavity."
+    },
+    "616-shell-open-a-rib-side-face-of-a-lid": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "745-offset-face-on-body-with-distant-freeform-boss": {
+      "where": "6.7"
+    },
+    "745-offset-face-then-cut-boss-away": {
+      "where": "6.7"
+    },
+    "cov-replace-face-step-onto-the-higher-face": {
+      "where": "6.7"
+    },
+    "cov-replace-face-top-onto-a-plane": {
+      "where": "6.7"
+    },
+    "cov-shell-again-open-at-an-inner-wall-of-a-shelled-box": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "cov-shell-plate-with-a-hole-through-its-arc-side": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "cov-shell-pocket-whose-floor-falls-to-a-drain": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "cov-shell-trough-whose-floor-falls-to-a-drain": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "cov-shell-up-down-joined-squares-open-at-a-side-wall": {
+      "reasons": [
+        "concave-kept"
+      ]
+    },
+    "report-shell-drafted-box-r36-corners-r10-loop-1mm": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "transform-face-tilt": {
+      "where": "6.7"
+    }
+  },
+  "extent_notes": {
+    "a_design_saved_before_exact_picks_marks_its_to2_extrude_too": "Consider dropping this test because it covers SolidDraft behavior.",
+    "a_design_without_extend_the_to_face_saves_no_key": "Consider dropping this test because it covers SolidDraft behavior.",
+    "a_join_to_a_curved_face_with_an_offset_stops_that_far_short": "Consider dropping this test because the recipe has no To offset.",
+    "a_new_body_to_a_curved_face_with_an_offset_stops_that_far_short": "Consider dropping this test because the recipe has no To offset.",
+    "a_new_body_to_a_round_from_the_far_side_is_one_body": "Consider dropping this test because the profile extends below the trimmed round.",
+    "a_pattern_count_can_be_edited_after_the_design_is_reopened": "Consider dropping this test because it covers SolidDraft behavior.",
+    "a_picked_face_moved_by_any_amount_is_followed": "Consider dropping this test because it covers SolidDraft behavior.",
+    "a_profile_the_offset_surface_misses_is_refused": "Consider dropping this test because the recipe has no To offset.",
+    "a_redefine_with_the_same_parameters_keeps_an_old_designs_pick": "Consider dropping this test because it covers SolidDraft behavior.",
+    "a_to_offset_2_past_the_inside_face_of_a_tube_cuts_through_its_wall": "Consider dropping this test because the recipe has no To offset.",
+    "a_to_offset_back_across_the_start_from_a_curved_face_ends_at_its_level": "Consider dropping this test because the recipe has no To offset.",
+    "a_to_offset_on_a_curved_face_ends_that_far_past_it": "Consider dropping this test because the recipe has no To offset.",
+    "a_to_vertex_saved_with_the_walls_name_still_ends_at_its_height": "Consider dropping this test because it covers SolidDraft behavior.",
+    "an_automatic_extrude_down_to_a_construction_plane_inside_a_block_cuts": "Consider dropping this test because it covers SolidDraft behavior.",
+    "an_edge_pick_reaches_the_bodys_own_tolerance_and_no_farther": "Consider dropping this test because it covers SolidDraft behavior.",
+    "an_edit_that_sends_the_stored_to_point_keeps_the_plane": "Consider dropping this test because it covers SolidDraft behavior.",
+    "an_edit_that_sets_another_to_point_or_clears_the_plane_ends_at_the_point": "Consider dropping this test because it covers SolidDraft behavior.",
+    "cut_to_a_round_from_the_far_side_ends_at_the_round": "Consider splitting this test because the profile that starts below the plate misses the trimmed round.",
+    "extend_the_to_face_ends_a_profile_over_a_bore_on_the_surface": "Consider dropping this test because the cap extends across the bore in the selected face.",
+    "extend_the_to_face_ends_a_profile_past_a_cones_end_on_its_surface": "Consider dropping this test because the profile extends past the trimmed cone.",
+    "extend_the_to_face_ends_a_profile_past_a_half_torus_on_the_whole_torus": "Consider dropping this test because the profile extends onto the missing half of the torus.",
+    "extend_the_to_face_ends_a_profile_wider_than_a_cylinder_on_its_surface": "Consider dropping this test because the profile extends beyond the cylinder ends.",
+    "extend_the_to_face_must_be_a_boolean": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extend_the_to_face_on_a_plane_face_is_what_the_plane_gave": "Consider dropping this test because the profile extends beyond the flat face on every side.",
+    "extend_the_to_face_on_a_slanted_plane_ends_the_whole_profile_on_it": "Consider dropping this test because the profile extends beyond the slanted face.",
+    "extend_the_to_face_survives_undo_redo_and_reload": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extend_the_to_face_with_a_second_side_adds_side_two": "Consider dropping this test because side one extends beyond the cylinder ends.",
+    "extend_to_face_on_a_ridge_edge_is_not_taken_for_either_slope": "Consider splitting this test because the ridge pick ends on a plane at the pick height instead of a selected face.",
+    "extend_to_face_on_a_thin_grooves_floor_edge_ends_on_the_floor": "Consider dropping this test because the profile is wider than the selected groove floor.",
+    "extend_to_face_on_an_edge_keeps_the_snapped_face_in_an_old_design": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extrude_from_a_construction_plane_to_another_runs_between_them": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extrude_from_a_face_a_letters_island_splits_starts_on_the_piece_under_its_point": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extrude_from_a_plane_to_a_plane_near_a_face_runs_between_the_planes": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extrude_from_a_slanted_construction_plane_starts_on_it": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extrude_from_a_split_face_whose_new_letter_covers_its_point_starts_at_the_same_level": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extrude_to_a_construction_plane_follows_it": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extrude_to_a_construction_point_follows_it": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extrude_to_a_numbered_piece_of_a_face_made_whole_again_ends_at_its_level": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extrude_to_a_planar_face_boundary_ends_at_its_plane": "Consider dropping this test because it caps the overhanging profile on the plane beyond the trimmed face.",
+    "extrude_to_a_planar_face_boundary_follows_it_after_reload": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extrude_to_a_plane_along_the_extrusion_is_refused": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extrude_to_a_renamed_construction_plane_still_follows_it": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extrude_to_a_slanted_construction_plane_cuts_the_end_along_it": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extrude_to_a_vertex_on_a_hole_in_a_wall_ends_at_its_height": "Consider dropping this test because it covers SolidDraft behavior.",
+    "far_end_through_all_join_beside_a_taller_body": "Consider dropping this test because it relies on SolidCraft's model-wide join extent.",
+    "far_end_through_all_join_keeps_the_old_reach_for_an_old_design": "Consider dropping this test because it checks how old SolidCraft designs recover their model-wide join extent.",
+    "far_end_through_all_join_of_a_box": "Consider dropping this test because it relies on SolidCraft's model-wide join extent.",
+    "far_end_through_all_join_of_the_reported_revolve": "Consider dropping this test because it relies on SolidCraft's model-wide join extent.",
+    "far_end_through_all_join_outward_from_the_far_face_builds": "Consider dropping this test because it relies on SolidCraft's model-wide join extent.",
+    "far_end_through_all_join_with_a_body_behind": "Consider dropping this test because it relies on SolidCraft's model-wide join extent.",
+    "join_to_a_round_the_profile_overhangs_ends_at_its_extended_surface": "Consider dropping this test because the join relies on continuing the round below the plate.",
+    "revolve_to_a_cylinder_follows_it": "Consider dropping this test because 6.9 covers extrusion.",
+    "shell_outside_and_both_on_a_cylinder": "Consider moving this outward shell test to 6.3.",
+    "the_faces_of_an_extrude_with_a_taper_of_zero_and_a_start_offset_take_a_sketch": "Consider dropping this test because it covers SolidDraft behavior.",
+    "to_on_a_wall_near_its_edge_ends_at_the_pick": "Consider dropping this test because it covers SolidDraft behavior.",
+    "two_sided_extrude_to_a_cone_survives_undo_redo_and_reload": "Consider dropping this test because it covers SolidDraft behavior.",
+    "two_sided_extrude_to_a_curved_face_with_a_second_distance_too_thin_is_refused_by_name": "Consider dropping this test because RECIPE 4.1 allows a positive second distance of 0.000001 mm.",
+    "two_sides_to_a_slanted_construction_plane_are_refused": "Consider dropping this test because it covers SolidDraft behavior."
+  }
+}

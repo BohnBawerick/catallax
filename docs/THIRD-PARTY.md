@@ -124,3 +124,20 @@ SolidCraft contributors' copyright notice.
 | Catallax file | Donor unit | Adaptation |
 | --- | --- | --- |
 | `crates/catallax-intersect/examples/ssi_case/patch.rs` | [SSI corpus `scoring/ssi_geom.py`](https://github.com/jyviko/ssi-corpus/blob/b04c8a6093a8b3505d865d1dd874ec3879ccb1f9/scoring/ssi_geom.py) | Finite patch conventions, angle wrapping, frame setup, analytic membership and control-net bounds for sampling and trimming. |
+
+## SolidCraft and solidcore case collections
+
+The P2 case lists give Catallax's closed-form volumes and applicable donor
+body counts. The adaptation covers case data and extent test names. It
+copies no test or kernel code, and the data stays outside the crates.
+solidcore's corpus is Apache-2.0
+([licence](../licenses/solidcore-APACHE-2.0.txt)). SolidCraft offers
+its tests under MIT OR Apache-2.0, and Catallax uses the MIT terms
+([licence](../licenses/solidcraft-MIT.txt)).
+
+| Catallax file | Donor unit | Adaptation |
+| --- | --- | --- |
+| `docs/evidence/p2-case-lists.json`, `docs/evidence/p2-case-lists.md` | [solidcore kernel case corpus](https://github.com/tangency-labs/solidcraft/tree/fa961941203541412a870b17e5c72b2e594794ad/solidcore/crates/solidcore/tests/kernel_cases) (`fillets/` and `shell/`); [SolidCraft `crates/engine/src/extent_tests.rs`](https://github.com/tangency-labs/solidcraft/blob/fa961941203541412a870b17e5c72b2e594794ad/crates/engine/src/extent_tests.rs) | Case and test names, closed-form volumes and body counts, sorted against Catallax's recipe definitions with Catallax's own reasons |
+| `tools/kernel-cases/lists.py` | The same solidcore case records | Closed-form volume calculations for comparable kernel cases |
+| `tools/kernel-cases/judgements.json` | The same case and test names | Catallax's volume, routing and extent drop judgements |
+| `tools/checks/p2-case-inputs.json` | [Pinned solidcore fillet case records](https://github.com/tangency-labs/solidcraft/tree/fa961941203541412a870b17e5c72b2e594794ad/solidcore/crates/solidcore/tests/kernel_cases/fillets) | Blend calls, expected volumes where available, and operand contact geometry for the circular loft, spline loft and split spherical rim checks |

@@ -1,0 +1,5683 @@
+{
+ "status": "agreed on 10 Dec 2026 by the owner",
+ "solidcraft": {
+  "url": "https://github.com/tangency-labs/solidcraft",
+  "commit": "fa961941203541412a870b17e5c72b2e594794ad"
+ },
+ "reasons": {
+  "corner": "Distinct selected edges meet without a proven smooth continuation. The junction needs checking under RECIPE 4.5.1 or 4.6.",
+  "chamfer-curved": "A curved contact lacks a proven match between the donor setback and the distance from the edge in RECIPE 4.6.",
+  "chamfer-end-trim": "A circular chamfer meets a tangent or oblique boundary. Its end trimming needs a Catallax derivation.",
+  "chamfer-overflow": "A requested setback runs past the face trim. The result depends on whether the contact can continue under RECIPE 4.6.",
+  "chamfer-angle": "A distance-angle chamfer. The recipe takes two distances, so the angle has to become a second distance first.",
+  "refused": "SolidCraft expects or permits a refusal.",
+  "smooth-edge": "The plane and cylinder meet tangentially along the entire edge. RECIPE 4.5 defines no blend there.",
+  "no-closed-form": "The case supplies no closed-form volume to carry over.",
+  "numerical-volume": "The donor volume comes from numerical evaluation and needs a Catallax value and error bound.",
+  "equivalence-unverified": "Equivalence of the input geometry and operation to Catallax's recipe still needs to be established.",
+  "missing-trace": "The case describes a kernel operation, but its blend call was not traced.",
+  "missing-contacts": "The saved operands do not establish all the selected edges' contact faces.",
+  "event-radius": "For a single straight convex plane/plane run with square end walls, the B-rep can stop at a proven convex boundary event and report the consumed face (RECIPE 4.5.1).",
+  "circular-rim-overflow": "The round on a circular rim runs past the wall. The straight-run event construction does not give its volume.",
+  "wall-overflow": "The donor clips the wall round after its rail passes the inner face. Catallax still needs a derivation of the overflow and the end trim where the wall meets the base.",
+  "oblique-end-overflow": "The round runs past the basin rim and has oblique end walls. Its end regions need their own derivation.",
+  "meeting-rails": "The two traced R7.5 rounds meet midway across the 15 mm face. Their joint result needs a derivation for both runs.",
+  "tangent-end": "The run ends where it meets a face or a round tangentially. Catallax takes one-sided limits there (RECIPE 4.5.1), so the end needs its own derivation.",
+  "cliff": "The run reaches an earlier round narrower than its ball, where Catallax's cliff rule applies (RECIPE 4.5.1).",
+  "continuation": "A chamfer contact leaves its face. RECIPE 4.6 traces the contact onto a neighbouring face of the body at that step.",
+  "overlap": "Regions from the same blend call overlap. Catallax's order-free set rule (RECIPE 4.5.1) decides which material stays.",
+  "concave-kept": "A kept face has a concave edge or vertex. Catallax's distance shell puts an inner round of radius t there (RECIPE 4.7). SolidCraft's mitred shell is thicker there.",
+  "open-rim": "A kept face meets an open face at more than 90 degrees inside the material, so the nearest kept point leaves the face. Catallax's cavity then has a pipe of radius t about that boundary edge (RECIPE 4.7).",
+  "spline-wall": "A spline wall. The value waits on P9's certified offsets.",
+  "rim-unverified": "The donor volume uses a nominal circular rim. The Catallax trim and its normal-sweep volume still need to be established under RECIPE 4.9.",
+  "sharp-sheet": "The thickened sheet has sharp seams. Catallax fills them with projection sectors (RECIPE 4.9)."
+ },
+ "elsewhere": {
+  "6.13-curvature": "Curvature-continuous blends (RECIPE 4.5.3), step 6.13.",
+  "6.13-variable": "Variable-radius fillets (RECIPE 4.5.2), step 6.13.",
+  "6.7": "Offset, replace, move or delete a face: a direct edit, step 6.7.",
+  "no-shell": "No shell, offset or thicken call: a later Boolean on an earlier shelled body.",
+  "SolidDraft": "Application behaviour (picks, saving, undo, construction geometry, design versions). It belongs to SolidDraft's half of P2."
+ },
+ "fillets": [
+  {
+   "id": "1008-fillet-tray-floor-and-three-of-four-corners",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1008-fillet-tray-floor-and-three-of-four-corners.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-chamfer-beside-openings-fits",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-chamfer-beside-openings-fits.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "3840.0",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-chamfer-equal-slope-basin-1-mm-rim-loop-2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-chamfer-equal-slope-basin-1-mm-rim-loop-2.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-chamfer-runs-into-openings-cut-by-them",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-chamfer-runs-into-openings-cut-by-them.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "continuation"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-chamfer-sloped-basin-1-mm-rim-2-past-the-rim.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "continuation"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-chamfer-sloped-basin-1-mm-rim-as-wide-as-the-rim",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-chamfer-sloped-basin-1-mm-rim-as-wide-as-the-rim.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-chamfer-sloped-basin-1-mm-rim-half-its-width",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-chamfer-sloped-basin-1-mm-rim-half-its-width.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-fillet-equal-slope-basin-1-mm-rim-loop-0-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-fillet-equal-slope-basin-1-mm-rim-loop-0-5.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-fillet-equal-slope-basin-1-mm-rim-loop-4",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-fillet-equal-slope-basin-1-mm-rim-loop-4.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-fillet-notched-block-top-outline-r7",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-fillet-notched-block-top-outline-r7.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-fillet-notched-block-top-outline-r8",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-fillet-notched-block-top-outline-r8.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-fillet-sloped-basin-1-mm-rim-r0-5-4-edges.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-fillet-sloped-basin-1-mm-rim-r0-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-fillet-sloped-basin-1-mm-rim-r0-5.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-fillet-sloped-basin-1-mm-rim-r4-2-edges",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-fillet-sloped-basin-1-mm-rim-r4-2-edges.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-fillet-sloped-basin-1-mm-rim-r4-4-edges",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-fillet-sloped-basin-1-mm-rim-r4-4-edges.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1080-fillet-sloped-basin-1-mm-rim-r4",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1080-fillet-sloped-basin-1-mm-rim-r4.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "oblique-end-overflow"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1113-chamfer-arc-top-edge-full-wall-height",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1113-chamfer-arc-top-edge-full-wall-height.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-end-trim",
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1191-fillet-both-rims-of-a-tube-top",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1191-fillet-both-rims-of-a-tube-top.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "21609.43111658108",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "11991-round-cylinder-edge-ending-on-a-round-tangent-line",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/11991-round-cylinder-edge-ending-on-a-round-tangent-line.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "tangent-end"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "12034-round-loft-square-to-circle-circular-rim",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/12034-round-loft-square-to-circle-circular-rim.json",
+   "operation": "round",
+   "list": "6.2",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "12060-chamfer-circular-shoulder-between-tangent-walls",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/12060-chamfer-circular-shoulder-between-tangent-walls.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-end-trim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "12060-chamfer-closed-shoulder-at-tangent-seam",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/12060-chamfer-closed-shoulder-at-tangent-seam.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-end-trim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "12060-round-circular-shoulder-between-tangent-walls",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/12060-round-circular-shoulder-between-tangent-walls.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "12060-round-closed-shoulder-at-tangent-seam",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/12060-round-closed-shoulder-at-tangent-seam.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1207-fillet-bar-top-edge-after-boss-arc-round-r0-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1207-fillet-bar-top-edge-after-boss-arc-round-r0-5.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1207-fillet-bar-top-edge-after-boss-arc-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1207-fillet-bar-top-edge-after-boss-arc-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1207-fillet-bar-top-edge-and-boss-arc-together",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1207-fillet-bar-top-edge-and-boss-arc-together.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1207-fillet-box-end-edge-into-unblended-round-partial-chain",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1207-fillet-box-end-edge-into-unblended-round-partial-chain.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "tangent-end"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1207-fillet-box-end-edge-into-unblended-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1207-fillet-box-end-edge-into-unblended-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1207-fillet-concave-arc-at-boss",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1207-fillet-concave-arc-at-boss.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1207-fillet-straight-edge-ending-on-boss",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1207-fillet-straight-edge-ending-on-boss.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1213-round-end-circle-of-bent-tube",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1213-round-end-circle-of-bent-tube.json",
+   "operation": "round",
+   "list": "6.2",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "12342-round-wall-and-ledge-edges-r2-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/12342-round-wall-and-ledge-edges-r2-5.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "9450.25440310417",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "12342-round-wall-and-ledge-edges-r5-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/12342-round-wall-and-ledge-edges-r5-refused.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "wall-overflow"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "12342-round-wall-edge-r5-past-the-wall-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/12342-round-wall-edge-r5-past-the-wall-refused.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "wall-overflow"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1262-fillet-boss-bottom-arc",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1262-fillet-boss-bottom-arc.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1390-chamfer-hole-rim-touching-bottom",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1390-chamfer-hole-rim-touching-bottom.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner",
+    "refused",
+    "chamfer-overflow"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "14283-chamfer-tangent-bore-edges",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/14283-chamfer-tangent-bore-edges.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner",
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "14755-round-between-cone-and-plane-chamfers",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/14755-round-between-cone-and-plane-chamfers.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1488-fillet-slab-end-after-nudged-loft-join",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1488-fillet-slab-end-after-nudged-loft-join.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "15437-fillet-round-ends-at-crease-beside-drafted-side",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/15437-fillet-round-ends-at-crease-beside-drafted-side.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "15505-chamfer-end-cap-between-two-faces-of-one-cylinder",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/15505-chamfer-end-cap-between-two-faces-of-one-cylinder.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "15505-chamfer-end-cap-on-one-cylinder-face",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/15505-chamfer-end-cap-on-one-cylinder-face.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1557-fillet-vertical-corners-after-bottom-rounds",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1557-fillet-vertical-corners-after-bottom-rounds.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "15768-fillet-ledge-concave-edge-beside-bore-r0-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/15768-fillet-ledge-concave-edge-beside-bore-r0-5.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "15858-chamfer-spline-loft-larger-end-rim",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/15858-chamfer-spline-loft-larger-end-rim.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "15858-round-circle-loft-larger-end-rim",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/15858-round-circle-loft-larger-end-rim.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11.json",
+   "operation": "round",
+   "list": "6.2",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9.json",
+   "operation": "round",
+   "list": "6.2",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "15858-round-spline-loft-equal-sections-rim",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/15858-round-spline-loft-equal-sections-rim.json",
+   "operation": "round",
+   "list": "6.2",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "15858-round-spline-loft-larger-end-rim",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/15858-round-spline-loft-larger-end-rim.json",
+   "operation": "round",
+   "list": "6.2",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "15934-round-cylinder-wall-edge-across-the-cylinders-split",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/15934-round-cylinder-wall-edge-across-the-cylinders-split.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "588656.9706639387",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "16019-fillet-1-on-the-top-rim-of-a-cylinder-r50",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/16019-fillet-1-on-the-top-rim-of-a-cylinder-r50.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "94180.6616379175",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "16654-fillet-drum-rim-under-a-box-standing-across-it-r4",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/16654-fillet-drum-rim-under-a-box-standing-across-it-r4.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "16654-fillet-drum-rim-under-a-tube-standing-across-it-r4",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/16654-fillet-drum-rim-under-a-tube-standing-across-it-r4.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "16654-fillet-equal-tube-tee-pinched-at-the-sides-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/16654-fillet-equal-tube-tee-pinched-at-the-sides-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "16654-fillet-tube-joint-across-a-chamfer-crease-r1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/16654-fillet-tube-joint-across-a-chamfer-crease-r1.json",
+   "operation": "round and chamfer",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "16654-fillet-tube-joint-through-its-cylinders-own-splits-r4",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/16654-fillet-tube-joint-through-its-cylinders-own-splits-r4.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1667-fillet-rim-line-beside-quarter-turns",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1667-fillet-rim-line-beside-quarter-turns.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1668-fillet-both-sides-of-thin-wall-r7",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1668-fillet-both-sides-of-thin-wall-r7.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "overlap"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1668-fillet-both-sides-of-thin-wall",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1668-fillet-both-sides-of-thin-wall.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1668-fillet-outer-top-edge-of-thin-wall-r7-past-inside-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1668-fillet-outer-top-edge-of-thin-wall-r7-past-inside-corner.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.3",
+   "reasons": [
+    "missing-trace",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "17346-convex-box-top-round-r5-over-r2-corners",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/17346-convex-box-top-round-r5-over-r2-corners.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "missing-contacts"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "17346-drafted-wall-near-miss-r5-over-r2-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/17346-drafted-wall-near-miss-r5-over-r2-refused.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "missing-contacts",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "17346-pocket-floor-round-r4-over-r2-corners",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/17346-pocket-floor-round-r4-over-r2-corners.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "missing-contacts"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "17346-pocket-floor-round-r5-over-r2-corners",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/17346-pocket-floor-round-r5-over-r2-corners.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "missing-contacts"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner-r0-3",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner-r0-3.json",
+   "operation": "round and chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner.json",
+   "operation": "round and chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18823-chamfer-slot-wall-edge-running-on-into-a-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/18823-chamfer-slot-wall-edge-running-on-into-a-round.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "190-fillet-disc-rim-past-its-2mm-wall",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/190-fillet-disc-rim-past-its-2mm-wall.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "circular-rim-overflow"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "190-fillet-rim-as-tall-as-wall",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/190-fillet-rim-as-tall-as-wall.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "994.1518798118414",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "193-paste-copies-the-fillets",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/193-paste-copies-the-fillets.json",
+   "operation": "round",
+   "list": "6.3",
+   "scope": "The candidate covers rounds on two explicitly placed blocks, with paste behavior reserved for the later SolidDraft task.",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "19679-fillet-sphere-rim-notched-at-its-seam-r0-22",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/19679-fillet-sphere-rim-notched-at-its-seam-r0-22.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "missing-contacts"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "19684-fillet-spline-rim-notched-at-its-seam-r0-12",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/19684-fillet-spline-rim-notched-at-its-seam-r0-12.json",
+   "operation": "round",
+   "list": "6.2",
+   "reasons": [
+    "missing-contacts"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "19691-chamfer-notch-beside-a-spline-s-seam-0-4-by-0-2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/19691-chamfer-notch-beside-a-spline-s-seam-0-4-by-0-2.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "missing-contacts",
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1986-chamfer-arc-edge-of-joined-sectors",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/1986-chamfer-arc-edge-of-joined-sectors.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "1764.527873766267",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "199-fillet-uses-up-end-face",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/199-fillet-uses-up-end-face.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "20450-two-chamfers-that-exactly-use-up-the-face-between-them",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/20450-two-chamfers-that-exactly-use-up-the-face-between-them.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "20531-round-cone-end-meets-start-plane-of-10-degree-ring",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/20531-round-cone-end-meets-start-plane-of-10-degree-ring.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "20531-round-cone-end-meets-start-plane-of-30-degree-ring",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/20531-round-cone-end-meets-start-plane-of-30-degree-ring.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "219-pattern-of-filleted-pockets",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/219-pattern-of-filleted-pockets.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "22151-fillet-wing-cusps-tangent-chain-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/22151-fillet-wing-cusps-tangent-chain-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "22186-free-caps-on-a-through-opening",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/22186-free-caps-on-a-through-opening.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "tangent-end"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "22186-inside-edge-at-rounded-pocket-opening",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/22186-inside-edge-at-rounded-pocket-opening.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "tangent-end"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "22186-inside-round-in-a-hexagonal-socket",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/22186-inside-round-in-a-hexagonal-socket.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "22186-seven-inside-edges-at-a-pocket-opening",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/22186-seven-inside-edges-at-a-pocket-opening.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "22797-chamfer-notched-top-loop-4-by-2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/22797-chamfer-notched-top-loop-4-by-2.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "missing-contacts"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "22797-chamfer-notched-top-loop-equal-4",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/22797-chamfer-notched-top-loop-equal-4.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "missing-contacts"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "22821-chamfer-concave-edge-ends-on-split-cove",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/22821-chamfer-concave-edge-ends-on-split-cove.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "22821-round-concave-edge-ends-on-split-cove",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/22821-round-concave-edge-ends-on-split-cove.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2341-pattern-of-chamfered-bosses",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2341-pattern-of-chamfered-bosses.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "23648-cone-rim-notched-beside-its-seam-r0-1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/23648-cone-rim-notched-beside-its-seam-r0-1.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "missing-contacts"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "237-fillet-concave-edge-between-two-cylinders",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/237-fillet-concave-edge-between-two-cylinders.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "23831-chamfer-chain-folds-onto-a-step-over-a-cove",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/23831-chamfer-chain-folds-onto-a-step-over-a-cove.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner",
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "23831-round-boss-meets-1-deg-drafted-pocket-wall",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/23831-round-boss-meets-1-deg-drafted-pocket-wall.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "23831-round-boss-meets-vertical-pocket-wall",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/23831-round-boss-meets-vertical-pocket-wall.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "23831-round-fold-and-cove-chain-meet-where-the-cove-is-split",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/23831-round-fold-and-cove-chain-meet-where-the-cove-is-split.json",
+   "operation": "round and chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "23835-boss-round-touches-floor-round-at-its-rail-middle",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/23835-boss-round-touches-floor-round-at-its-rail-middle.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "23835-cylinder-boss-round-touches-floor-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/23835-cylinder-boss-round-touches-floor-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "23835-two-boss-rounds-touch-at-a-seam",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/23835-two-boss-rounds-touch-at-a-seam.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "24060-chamfer-slot-rim-running-into-post-foot",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/24060-chamfer-slot-rim-running-into-post-foot.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "24294-round-corners-of-closed-over-pocket",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/24294-round-corners-of-closed-over-pocket.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "31714.33629385641",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "24691-chamfer-distance-angle-slot-rim-running-into-post-foot",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/24691-chamfer-distance-angle-slot-rim-running-into-post-foot.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-angle"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "24691-chamfer-two-distances-slot-rim-running-into-post-foot",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/24691-chamfer-two-distances-slot-rim-running-into-post-foot.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2498-fillet-tiny-end-edges-rounded-rectangle",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2498-fillet-tiny-end-edges-rounded-rectangle.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "24997-round-spline-rim-beside-a-boss-r0-69",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/24997-round-spline-rim-beside-a-boss-r0-69.json",
+   "operation": "round",
+   "list": "6.2",
+   "reasons": [
+    "missing-contacts",
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "24997-round-spline-rim-beside-a-boss-r0-8",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/24997-round-spline-rim-beside-a-boss-r0-8.json",
+   "operation": "round",
+   "list": "6.2",
+   "reasons": [
+    "missing-contacts",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "25210-chamfer-ceiling-rim-of-sealed-spline-cavity",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/25210-chamfer-ceiling-rim-of-sealed-spline-cavity.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2672-chamfer-one-pick-large-plate",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2672-chamfer-one-pick-large-plate.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2708-fillet-curvature-continuous-angled-ends",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2708-fillet-curvature-continuous-angled-ends.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "2719-chamfer-as-wide-as-corner-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2719-chamfer-as-wide-as-corner-round.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2752-fillet-rim-of-flat-cut-on-sphere",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2752-fillet-rim-of-flat-cut-on-sphere.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "26.92595077567323",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "2797-chamfer-two-distances-circular-rim",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2797-chamfer-two-distances-circular-rim.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "52.35987755982989",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "2811-fillet-rib-roots",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2811-fillet-rib-roots.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "29831.861990118454",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "2852-fillet-outer-round-concentric-with-inner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2852-fillet-outer-round-concentric-with-inner.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "455730.92632488743",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "2852-fillet-outer-round-r30-past-inner-round-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2852-fillet-outer-round-r30-past-inner-round-refused.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.3",
+   "reasons": [
+    "missing-trace",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2893-chamfer-distance-and-angle-past-the-wall-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2893-chamfer-distance-and-angle-past-the-wall-refused.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-angle",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2893-chamfer-two-distances-across-the-whole-top-is-a-cone",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2893-chamfer-two-distances-across-the-whole-top-is-a-cone.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "5654.8667764616275",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "2893-chamfer-two-distances-elliptical-rim",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2893-chamfer-two-distances-elliptical-rim.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2893-chamfer-two-distances-past-the-bottom",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2893-chamfer-two-distances-past-the-bottom.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-overflow"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2893-chamfer-two-distances-past-the-top-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2893-chamfer-two-distances-past-the-top-refused.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "refused",
+    "chamfer-overflow"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2903-edited-rim-chamfer",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2903-edited-rim-chamfer.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2903-edited-rim-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2903-edited-rim-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2903-original-rim-chamfer",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2903-original-rim-chamfer.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2903-original-rim-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2903-original-rim-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2907-chamfer-two-end-outlines-rounded-top",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/2907-chamfer-two-end-outlines-rounded-top.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "318-fillet-plate-top-outline-as-tall-as-wall",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/318-fillet-plate-top-outline-as-tall-as-wall.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "324-fillet-over-hole-cut-by-overlong-cylinder",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/324-fillet-over-hole-cut-by-overlong-cylinder.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "324-fillet-over-hole-overlap",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/324-fillet-over-hole-overlap.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "3276-chamfer-edge-of-1mm-protrusion-on-joined-l",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/3276-chamfer-edge-of-1mm-protrusion-on-joined-l.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "12197.5",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "334-fillet-top-outline-after-concave-rounds",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/334-fillet-top-outline-after-concave-rounds.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "3369-fillet-edge-ends-on-tangent-seam",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/3369-fillet-edge-ends-on-tangent-seam.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "tangent-end"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "3435-fillet-larger-than-top-ring",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/3435-fillet-larger-than-top-ring.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.3",
+   "reasons": [
+    "missing-trace",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "3655-chamfer-edge-order-box",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/3655-chamfer-edge-order-box.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "3753-circular-pattern-of-hole-and-its-rim-chamfer",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/3753-circular-pattern-of-hole-and-its-rim-chamfer.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "3779-chamfer-all-spline-spans",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/3779-chamfer-all-spline-spans.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner",
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "3779-fillet-all-spline-spans",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/3779-fillet-all-spline-spans.json",
+   "operation": "round",
+   "list": "6.2",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "3868-chamfer-concave-edge-adds-material",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/3868-chamfer-concave-edge-adds-material.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "3390.0",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "4055-chamfer-bar-edge-over-joined-pin",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4055-chamfer-bar-edge-over-joined-pin.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4101-chamfer-tapered-plug-corners",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4101-chamfer-tapered-plug-corners.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4141-fillet-corner-after-wedge-cut-beside-bspline",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4141-fillet-corner-after-wedge-cut-beside-bspline.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4143-fillet-notch-rim-on-bspline-ramp",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4143-fillet-notch-rim-on-bspline-ramp.json",
+   "operation": "round",
+   "list": "6.2",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4174-fillet-cylinder-base-arc-ending-at-block-edge",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4174-fillet-cylinder-base-arc-ending-at-block-edge.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4265-chamfers-meeting-on-a-face-as-tall-as-both",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4265-chamfers-meeting-on-a-face-as-tall-as-both.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4332-two-distance-chamfer-of-spline-rim",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4332-two-distance-chamfer-of-spline-rim.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner",
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4365-fillet-top-outline-chain-ending-at-boss",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4365-fillet-top-outline-chain-ending-at-boss.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4369-fillet-boss-base-arc-running-out-at-outer-wall",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4369-fillet-boss-base-arc-running-out-at-outer-wall.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4702-chamfer-slot-wall-edge-on-outer-cylinder",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4702-chamfer-slot-wall-edge-on-outer-cylinder.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "477-fillet-cube-corner-rounds-as-wide-as-faces-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/477-fillet-cube-corner-rounds-as-wide-as-faces-refused.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.3",
+   "reasons": [
+    "missing-trace",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4782-fillet-bar-edge-wider-than-both-faces",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4782-fillet-bar-edge-wider-than-both-faces.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "event-radius"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4782-fillet-end-top-edge-half-the-wall",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4782-fillet-end-top-edge-half-the-wall.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4782-fillet-full-round-two-end-verticals",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4782-fillet-full-round-two-end-verticals.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4782-fillet-two-end-verticals-past-a-full-round-reduce-fit",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4782-fillet-two-end-verticals-past-a-full-round-reduce-fit.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "meeting-rails"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4782-fillet-two-end-verticals-past-a-full-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4782-fillet-two-end-verticals-past-a-full-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "485-fillet-d-prism-top-outline-arc-and-flat",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/485-fillet-d-prism-top-outline-arc-and-flat.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4859-chamfer-inside-corner-of-thin-wall-ring",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4859-chamfer-inside-corner-of-thin-wall-ring.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4989-chamfer-top-edge-of-drafted-face",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/4989-chamfer-top-edge-of-drafted-face.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "5129-fillet-concave-edge-where-cylinder-meets-block",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/5129-fillet-concave-edge-where-cylinder-meets-block.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "5157-chamfer-bottom-loop-of-box-with-rounded-corners",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/5157-chamfer-bottom-loop-of-box-with-rounded-corners.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "5158-fillet-adjacent-plate-edges-as-thick-as-plate",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/5158-fillet-adjacent-plate-edges-as-thick-as-plate.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "5158-fillet-round-just-past-a-10mm-face",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/5158-fillet-round-just-past-a-10mm-face.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "event-radius"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "5181-two-distance-chamfer-runs-past-tapered-sides",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/5181-two-distance-chamfer-runs-past-tapered-sides.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "continuation"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "5236-fillet-cylinder-end-with-its-own-radius",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/5236-fillet-cylinder-end-with-its-own-radius.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "8377.580409572782",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "5300-fillet-tube-rim-as-wide-as-its-wall",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/5300-fillet-tube-rim-as-wide-as-its-wall.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "1180.6225628532106",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "556-fillet-edge-ending-on-curved-boss",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/556-fillet-edge-ending-on-curved-boss.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "5747-round-plate-top-and-cove-round-a-standing-cylinder",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/5747-round-plate-top-and-cove-round-a-standing-cylinder.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "5835-chamfer-sloped-basin-1-mm-rim-2-two-edges",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/5835-chamfer-sloped-basin-1-mm-rim-2-two-edges.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "5835-chamfer-sloped-basin-4-mm-rim-2-2-edges",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/5835-chamfer-sloped-basin-4-mm-rim-2-2-edges.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "7770-hole-rim-chamfer-meets-disc-rim-chamfer",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/7770-hole-rim-chamfer-meets-disc-rim-chamfer.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "continuation",
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "783-fillet-pick-far-from-any-edge-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/783-fillet-pick-far-from-any-edge-refused.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "none",
+   "tier": "not-proposed",
+   "where": "SolidDraft"
+  },
+  {
+   "id": "814-chamfer-hex-hole-corners",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/814-chamfer-hex-hole-corners.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "7624.2411702687195",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "851-chamfer-arc-and-top-front-2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-chamfer-arc-and-top-front-2.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner",
+    "chamfer-end-trim",
+    "overlap",
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-chamfer-arc-top-edge-9-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-chamfer-arc-top-edge-9-5.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-end-trim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-chamfer-knife-edge-tip-2-box-less-cylinder",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-chamfer-knife-edge-tip-2-box-less-cylinder.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-chamfer-knife-edge-tip-2-sketched",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-chamfer-knife-edge-tip-2-sketched.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-chamfer-knife-edge-tip-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-chamfer-knife-edge-tip-5.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-fillet-arc-and-upright",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-fillet-arc-and-upright.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-fillet-arc-then-top-front",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-fillet-arc-then-top-front.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-fillet-arc-top-edge-9-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-fillet-arc-top-edge-9-5.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-fillet-arc-top-edge-full-wall-height",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-fillet-arc-top-edge-full-wall-height.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-fillet-knife-edge-tip-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-fillet-knife-edge-tip-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "tangent-end"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-fillet-three-edges-at-knife-edge-arc-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-fillet-three-edges-at-knife-edge-arc-corner.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-fillet-top-front-and-arc",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-fillet-top-front-and-arc.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-fillet-top-front-and-front-left-upright",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-fillet-top-front-and-front-left-upright.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-fillet-top-front-and-upright",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-fillet-top-front-and-upright.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-fillet-top-front-then-front-left-upright",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-fillet-top-front-then-front-left-upright.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "851-fillet-top-front-then-upright",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/851-fillet-top-front-then-upright.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "854-fillet-revolved-disc-both-rims-full-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/854-fillet-revolved-disc-both-rims-full-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "862-fillet-curvature-continuous-box-edge",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/862-fillet-curvature-continuous-box-edge.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "896-fillet-smooth-seam-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/896-fillet-smooth-seam-refused.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.3",
+   "reasons": [
+    "missing-trace",
+    "refused",
+    "smooth-edge"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "9-fillet-corner-curvature-with-reduce-fit",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/9-fillet-corner-curvature-with-reduce-fit.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "9-fillet-corner-curvature-with-taper-fit",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/9-fillet-corner-curvature-with-taper-fit.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "9-fillet-corner-r5-curvature-default-setback",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/9-fillet-corner-r5-curvature-default-setback.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "9-fillet-corner-setback-1-5-not-past-r2-curvature",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/9-fillet-corner-setback-1-5-not-past-r2-curvature.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "9-fillet-corner-setback-1-5-not-past-r2-rolling",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/9-fillet-corner-setback-1-5-not-past-r2-rolling.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.3",
+   "reasons": [
+    "missing-trace",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "9-fillet-corner-setback-2-not-past-r2-curvature",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/9-fillet-corner-setback-2-not-past-r2-curvature.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "9-fillet-corner-setback-2-not-past-r2-rolling",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/9-fillet-corner-setback-2-not-past-r2-rolling.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.3",
+   "reasons": [
+    "missing-trace",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "926-chamfer-top-edge-ending-on-boss-wall-above-it",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/926-chamfer-top-edge-ending-on-boss-wall-above-it.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "926-fillet-top-edge-ending-on-boss-wall-above-it",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/926-fillet-top-edge-ending-on-boss-wall-above-it.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits.json",
+   "operation": "round and chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "chamfer-slot-back-wall-across-a-rounded-groove-0-4",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-4.json",
+   "operation": "round and chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-chamfer-concave-edge-through-up-down-joined-squares",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-chamfer-concave-edge-through-up-down-joined-squares.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "continuation"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-exact-coaxial-cones-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-exact-coaxial-cones-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-exact-cone-cylinder-sharing-a-ball-r1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-exact-cone-cylinder-sharing-a-ball-r1.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-exact-cylinders-touching-at-a-point-r1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-exact-cylinders-touching-at-a-point-r1.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-exact-oblique-plane-cone-rim-r1-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-exact-oblique-plane-cone-rim-r1-5.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-exact-oblique-plane-cylinder-rim-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-exact-oblique-plane-cylinder-rim-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-exact-sphere-coaxial-cone-r3",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-exact-sphere-coaxial-cone-r3.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-exact-sphere-plane-rim-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-exact-sphere-plane-rim-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-g2-corner-beside-a-cylinder",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-g2-corner-beside-a-cylinder.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "cov-fillet-g2-five-edge-apex-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-g2-five-edge-apex-corner.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "cov-fillet-g2-four-edge-apex-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-g2-four-edge-apex-corner.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "cov-fillet-g2-mixed-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-g2-mixed-corner.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "cov-fillet-g2-oblique-three-edge-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-g2-oblique-three-edge-corner.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "cov-fillet-g2-pocket-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-g2-pocket-corner.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "cov-fillet-pocket-floor-round-corners-r3-chain-r1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-pocket-floor-round-corners-r3-chain-r1.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-section-chamfer-box-edge-3",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-section-chamfer-box-edge-3.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "23820.0",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-fillet-section-chamfer-pipe-on-plate-2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-section-chamfer-pipe-on-plate-2.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-curved"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-section-curvature-boss-root-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-section-curvature-boss-root-r2.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "cov-fillet-section-curvature-box-edge-r3",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-section-curvature-box-edge-r3.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "cov-fillet-section-curvature-pipe-on-plate-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-section-curvature-pipe-on-plate-r2.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "cov-fillet-section-round-box-edge-r3",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-section-round-box-edge-r3.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "23922.743338823082",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-fillet-section-round-pipe-on-plate-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-section-round-pipe-on-plate-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-tee-pipe-r8-into-pipe-r20-r3",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-tee-pipe-r8-into-pipe-r20-r3.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-turn-mitre-boss-base-r1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-turn-mitre-boss-base-r1.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-turn-mitre-pocket-floor-corners-r1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-turn-mitre-pocket-floor-corners-r1.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-turn-swept-boss-base-r1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-turn-swept-boss-base-r1.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-turn-swept-pocket-sharp-corner-refused-r1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-turn-swept-pocket-sharp-corner-refused-r1.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-fillet-variable-box-edge-1-to-5-on-its-cone",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-fillet-variable-box-edge-1-to-5-on-its-cone.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-variable"
+  },
+  {
+   "id": "cov-junction-boss-tilt-00-root-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-boss-tilt-00-root-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-junction-boss-tilt-20-root-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-boss-tilt-20-root-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-junction-boss-tilt-40-root-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-boss-tilt-40-root-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-junction-tee-equal-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-tee-equal-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-junction-tee-oblique-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-tee-oblique-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-junction-tee-oblique-unequal-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-tee-oblique-unequal-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-junction-tee-offset-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-tee-offset-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-junction-tee-unequal-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-tee-unequal-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-junction-wedge-030-chamfer",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-030-chamfer.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "2969.9999999999995",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-030-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-030-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "2709.2335357712236",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-045-chamfer",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-045-chamfer.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "4200.214280248092",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-045-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-045-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "4094.3067290460535",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-060-chamfer",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-060-chamfer.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "5144.190898479565",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-060-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-060-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "5113.970031941958",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-075-chamfer",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-075-chamfer.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "5737.599408157065",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-075-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-075-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "5749.123655869108",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-090-chamfer",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-090-chamfer.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "5940.0",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-090-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-090-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "5974.247779607694",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-105-chamfer",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-105-chamfer.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "5737.599408157065",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-105-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-105-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "5782.015535516679",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-120-chamfer",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-120-chamfer.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "5144.1908984795655",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-120-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-120-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "5189.702243475674",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-135-chamfer",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-135-chamfer.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "4200.214280248093",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-135-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-135-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "4240.058949438361",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-150-chamfer",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-150-chamfer.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "2969.9999999999995",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-wedge-150-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-wedge-150-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "2999.262023444163",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "cov-junction-y-junction-120-round",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/cov-junction-y-junction-120-round.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-block-cylinder-crease-block-top-edge-r2-curvature",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-block-cylinder-crease-block-top-edge-r2-curvature.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-block-cylinder-crease-concave-arc-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-block-cylinder-crease-concave-arc-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-block-cylinder-crease-cylinder-top-rim-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-block-cylinder-crease-cylinder-top-rim-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-block-cylinder-crease-top-edge-after-arc-round-r1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-block-cylinder-crease-top-edge-after-arc-round-r1.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-block-cylinder-tangent-concave-arc-r2-partial-chain",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-block-cylinder-tangent-concave-arc-r2-partial-chain.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "tangent-end"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-boss-root-round-r10-as-tall-as-boss",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-boss-root-round-r10-as-tall-as-boss.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "27390.511339043704",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-boss-root-round-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-boss-root-round-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "26056.177042153293",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-boss-top-rim-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-boss-top-rim-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "25969.88052332866",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-box-all-twelve-edges-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-box-all-twelve-edges-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-box-corner-three-edges-chamfer-2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-box-corner-three-edges-chamfer-2.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-box-corner-three-edges-r3-curvature-setback-3-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-box-corner-three-edges-r3-curvature-setback-3-5.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "every-box-corner-three-edges-r3-curvature-setback-3-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-box-corner-three-edges-r3-curvature-setback-3-refused.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "every-box-corner-three-edges-r3-tangent",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-box-corner-three-edges-r3-tangent.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-chamfer-box-edge-2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-chamfer-box-edge-2.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "23920.0",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-chamfer-box-edge-two-distances-3-1-flipped",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-chamfer-box-edge-two-distances-3-1-flipped.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "23940.0",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-chamfer-box-edge-two-distances-3-1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-chamfer-box-edge-two-distances-3-1.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "23940.0",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-chamfer-pocket-rim-4-9-fits",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-chamfer-pocket-rim-4-9-fits.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-chamfer-pocket-rim-5-5-past-the-floor",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-chamfer-pocket-rim-5-5-past-the-floor.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-chamfer-pocket-rim-5-full-depth",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-chamfer-pocket-rim-5-full-depth.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-chamfer-pocket-rim-two-distances-2-1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-chamfer-pocket-rim-two-distances-2-1.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "every-fillet-after-fillet-curvature-front-then-side-r3",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-fillet-after-fillet-curvature-front-then-side-r3.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "every-fillet-after-fillet-front-r3-then-vertical-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-fillet-after-fillet-front-r3-then-vertical-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-fillet-after-fillet-front-then-vertical-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-fillet-after-fillet-front-then-vertical-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-fillet-after-fillet-vertical-then-front-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-fillet-after-fillet-vertical-then-front-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-hole-both-rims-chamfer-1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-hole-both-rims-chamfer-1.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "15181.09151496426",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-hole-both-rims-r1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-hole-both-rims-r1.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "15200.515634425325",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-hole-top-rim-chamfer-10-full-depth",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-hole-top-rim-chamfer-10-full-depth.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "12596.607958611057",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-hole-top-rim-chamfer-9-9-fits",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-hole-top-rim-chamfer-9-9-fits.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "12658.969619982365",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-hole-top-rim-r1-curvature",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-hole-top-rim-r1-curvature.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "every-hole-top-rim-r1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-hole-top-rim-r1.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "15207.558735513938",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-hole-top-rim-r10-as-deep-as-plate",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-hole-top-rim-r10-as-deep-as-plate.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "14239.224727846788",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-hole-top-rim-r12-past-plate-bottom",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-hole-top-rim-r12-past-plate-bottom.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "circular-rim-overflow"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-l-bracket-both-bends-r3-r8-concentric",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-l-bracket-both-bends-r3-r8-concentric.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "7263.937979737193",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-l-bracket-front-inner-outline-after-bend-round-r1",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-l-bracket-front-inner-outline-after-bend-round-r1.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-l-bracket-inside-bend-r3-curvature",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-l-bracket-inside-bend-r3-curvature.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "every-l-bracket-inside-bend-r3",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-l-bracket-inside-bend-r3.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "7538.628330588459",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-l-bracket-inside-bend-r35-uses-both-faces",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-l-bracket-inside-bend-r35-uses-both-faces.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-l-bracket-inside-bend-r36-refused",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-l-bracket-inside-bend-r36-refused.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.3",
+   "reasons": [
+    "missing-trace",
+    "refused"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-l-bracket-outside-bend-r5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-l-bracket-outside-bend-r5.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "7392.6990816987245",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "every-pocket-floor-and-rim-edges-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-pocket-floor-and-rim-edges-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-pocket-floor-edges-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-pocket-floor-edges-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-pocket-rim-edges-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-pocket-rim-edges-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "every-pocket-rim-edges-r5-as-deep-as-pocket",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/every-pocket-rim-edges-r5-as-deep-as-pocket.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-chamfer-inside-corner-ending-on-coves",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-chamfer-inside-corner-ending-on-coves.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-chamfer-slanted-side-front-upright-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-chamfer-slanted-side-front-upright-corner.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-chamfer-slanted-side-into-upright-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-chamfer-slanted-side-into-upright-corner.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-chamfer-wider-than-a-round-the-edge-ends-on",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-chamfer-wider-than-a-round-the-edge-ends-on.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-drafted-peg-front-and-concave-rounds-together-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-drafted-peg-front-and-concave-rounds-together-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-drafted-peg-front-round-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-drafted-peg-front-round-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-fillet-bar-top-edge-running-tangent-into-cylinder",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-fillet-bar-top-edge-running-tangent-into-cylinder.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "tangent-end"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-fillet-concave-arc-and-front-top-edge-together-solver-residues",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-fillet-concave-arc-and-front-top-edge-together-solver-residues.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-fillet-concave-arc-bar-top-into-cylinder-solver-residues",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-fillet-concave-arc-bar-top-into-cylinder-solver-residues.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "tangent-end"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-fillet-concave-arc-bar-top-into-cylinder",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-fillet-concave-arc-bar-top-into-cylinder.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "tangent-end"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-fillet-corner-after-round-running-into-cylinder-solver-residues",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-fillet-corner-after-round-running-into-cylinder-solver-residues.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-fillet-corner-after-round-running-into-cylinder",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-fillet-corner-after-round-running-into-cylinder.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "report-fillet-curvature-three-edges-at-bar-corner-solver-residues",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "report-fillet-curvature-three-edges-at-bar-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-fillet-curvature-three-edges-at-bar-corner.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "report-fillet-edge-tangent-at-one-end-into-cylinder",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-fillet-edge-tangent-at-one-end-into-cylinder.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "report-fillet-g2-corner-of-bar-running-into-cylinder",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-fillet-g2-corner-of-bar-running-into-cylinder.json",
+   "operation": "round",
+   "trace": "missing",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "report-peg-concave-chamfer-d2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-peg-concave-chamfer-d2.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-end-trim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-peg-concave-round-r3-then-front-round-r1-5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-peg-concave-round-r3-then-front-round-r1-5.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-peg-concave-round-then-front-round-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-peg-concave-round-then-front-round-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-peg-front-and-concave-chamfers-together-d2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-peg-front-and-concave-chamfers-together-d2.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-end-trim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-peg-front-and-concave-rounds-together-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-peg-front-and-concave-rounds-together-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-peg-front-and-concave-rounds-together-r5",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-peg-front-and-concave-rounds-together-r5.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-peg-front-chamfer-d1-then-concave-chamfer-d2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-peg-front-chamfer-d1-then-concave-chamfer-d2.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "chamfer-end-trim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-peg-front-chamfer-d2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-peg-front-chamfer-d2.json",
+   "operation": "chamfer",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-peg-front-curvature-round-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-peg-front-curvature-round-r2.json",
+   "operation": "round",
+   "list": "6.13",
+   "tier": "not-proposed",
+   "where": "6.13-curvature"
+  },
+  {
+   "id": "report-peg-front-round-r1-5-then-concave-round-r3",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-peg-front-round-r1-5-then-concave-round-r3.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-peg-front-round-then-concave-round-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-peg-front-round-then-concave-round-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-peg-step-front-and-concave-rounds-together-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-peg-step-front-and-concave-rounds-together-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "no-closed-form"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-peg-step-front-round-r2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-peg-step-front-round-r2.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "tangent-end"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-round-branch-tube-under-flange-ledge",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-round-branch-tube-under-flange-ledge.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-round-inside-corner-ending-on-coves",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-round-inside-corner-ending-on-coves.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "cliff"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-round-wider-than-a-round-the-edge-ends-on",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/report-round-wider-than-a-round-the-edge-ends-on.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "cliff"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "round-slot-back-wall-across-a-rounded-groove-r0-9",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/round-slot-back-wall-across-a-rounded-groove-r0-9.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "equivalence-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "s3267-round-notched-top-loop-auto-turn",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/s3267-round-notched-top-loop-auto-turn.json",
+   "operation": "round",
+   "list": "6.3",
+   "reasons": [
+    "corner"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  }
+ ],
+ "shell": [
+  {
+   "id": "11774-shell-cone-apex-open-base",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/11774-shell-cone-apex-open-base.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "3480.140832390029",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "12-offset-one-split-face-piece",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/12-offset-one-split-face-piece.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "13704-shell-capsule-open-at-its-dome",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/13704-shell-capsule-open-at-its-dome.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "open-rim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "14412-offset-face-adjacent-walls-out",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/14412-offset-face-adjacent-walls-out.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "14412-offset-face-cone-cap-grows",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/14412-offset-face-cone-cap-grows.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "1494-shell-box-with-cylinder-on-edge-line",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/1494-shell-box-with-cylinder-on-edge-line.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1525-shell-box-with-rounds-chamfer-and-fillet",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/1525-shell-box-with-rounds-chamfer-and-fillet.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "13701.734185297479",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "15513-thicken-three-span-loft-sheet-in-250",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/15513-thicken-three-span-loft-sheet-in-250.json",
+   "operation": "thicken",
+   "list": "6.3",
+   "reasons": [
+    "sharp-sheet"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "15513-thicken-three-span-loft-sheet-out-250",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/15513-thicken-three-span-loft-sheet-out-250.json",
+   "operation": "thicken",
+   "list": "6.3",
+   "reasons": [
+    "sharp-sheet"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "15513-thicken-two-span-loft-sheet-bent-seam-250",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/15513-thicken-two-span-loft-sheet-bent-seam-250.json",
+   "operation": "thicken",
+   "list": "6.3",
+   "reasons": [
+    "sharp-sheet"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "16806-shell-loft-rectangle-to-circle-joined-cylinder-open-both-ends",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/16806-shell-loft-rectangle-to-circle-joined-cylinder-open-both-ends.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "16878-shell-rounded-box-at-1e-4-scale",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/16878-shell-rounded-box-at-1e-4-scale.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "7.628383954574778e-09",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "18284-closed-shell-overlapping-bosses-wall-2",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/18284-closed-shell-overlapping-bosses-wall-2.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18284-closed-shell-overlapping-bosses-wall-4p9",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/18284-closed-shell-overlapping-bosses-wall-4p9.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18284-closed-shell-two-overlapping-bosses",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/18284-closed-shell-two-overlapping-bosses.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "18301-offset-face-cone-top-past-a-hole-at-its-rim",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/18301-offset-face-cone-top-past-a-hole-at-its-rim.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "19692-shell-closed-cut-sphere-hole-by-rim",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/19692-shell-closed-cut-sphere-hole-by-rim.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "1972-shell-one-half-sphere-leaves-the-other",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/1972-shell-one-half-sphere-leaves-the-other.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "3116.4599123610747",
+    "body_count": 2
+   }
+  },
+  {
+   "id": "21299-shell-tapered-box-with-rounded-corners-and-loop",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/21299-shell-tapered-box-with-rounded-corners-and-loop.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "22783-shell-closed-oblong-pad-at-half-its-width",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/22783-shell-closed-oblong-pad-at-half-its-width.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "22783-shell-closed-square-pad-at-half-its-width",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/22783-shell-closed-square-pad-at-half-its-width.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "22784-shell-closed-square-pad-turned-45-off-centre",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/22784-shell-closed-square-pad-turned-45-off-centre.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "22784-shell-closed-square-pad-turned-a-quarter-turn",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/22784-shell-closed-square-pad-turned-a-quarter-turn.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "22791-shell-pad-corner-on-its-faces-edge",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/22791-shell-pad-corner-on-its-faces-edge.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "23077-thicken-sphere-patch-across-its-seam-r50",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/23077-thicken-sphere-patch-across-its-seam-r50.json",
+   "operation": "thicken",
+   "list": "6.3",
+   "reasons": [
+    "rim-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "23077-thicken-sphere-patch-across-its-seam",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/23077-thicken-sphere-patch-across-its-seam.json",
+   "operation": "thicken",
+   "list": "6.3",
+   "reasons": [
+    "rim-unverified"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "24852-shell-round-ended-plate-open-past-its-arc",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/24852-shell-round-ended-plate-open-past-its-arc.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "open-rim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "24992-offset-face-past-two-pins-overlapping-by-a-hair",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/24992-offset-face-past-two-pins-overlapping-by-a-hair.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "25115-shell-half-torus-notched-at-its-seam",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/25115-shell-half-torus-notched-at-its-seam.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "2531-shell-point-pick-after-parameter-edit",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/2531-shell-point-pick-after-parameter-edit.json",
+   "operation": "shell",
+   "list": "6.3",
+   "scope": "The proposed volume assumes the right end face is already resolved, with saved-pick behavior reserved for the later SolidDraft task.",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "22112",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "25721-shell-d-plate-with-box-at-its-arc-tangent-side",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/25721-shell-d-plate-with-box-at-its-arc-tangent-side.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "25733-shell-pocket-rim-round-crossed-by-a-patterned-pocket",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/25733-shell-pocket-rim-round-crossed-by-a-patterned-pocket.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "25734-shell-d-plate-with-a-round-along-its-arc-bottom-edge",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/25734-shell-d-plate-with-a-round-along-its-arc-bottom-edge.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "open-rim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "26099-offset-face-wall-in-just-past-a-notch",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/26099-offset-face-wall-in-just-past-a-notch.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "26099-offset-face-wall-in-past-a-notch",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/26099-offset-face-wall-in-past-a-notch.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "26124-offset-face-boss-back-past-a-coplanar-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/26124-offset-face-boss-back-past-a-coplanar-corner.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "26124-offset-face-plate-back-past-a-coplanar-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/26124-offset-face-plate-back-past-a-coplanar-corner.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "26328-offset-face-boss-front-off-a-notch-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/26328-offset-face-boss-front-off-a-notch-corner.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "26328-offset-face-boss-side-off-a-notch-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/26328-offset-face-boss-side-off-a-notch-corner.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "2939-offset-face-sphere",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/2939-offset-face-sphere.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "3103-shell-tapered-cylinder",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/3103-shell-tapered-cylinder.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "open-rim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "316-shell-open-beside-a-bottom-round-r2-4-larger-than-the-wall-steps",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/316-shell-open-beside-a-bottom-round-r2-4-larger-than-the-wall-steps.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "open-rim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "316-shell-open-beside-a-bottom-round-r2-as-large-as-the-wall-steps",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/316-shell-open-beside-a-bottom-round-r2-as-large-as-the-wall-steps.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "open-rim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "316-shell-open-beside-a-bottom-round-smaller-than-the-wall",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/316-shell-open-beside-a-bottom-round-smaller-than-the-wall.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "open-rim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "3283-offset-face-cylinder-wall",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/3283-offset-face-cylinder-wall.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "3468-offset-face-boss-wall-next-to-fillet",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/3468-offset-face-boss-wall-next-to-fillet.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "3506-split-body-then-shell-both-halves",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/3506-split-body-then-shell-both-halves.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "9024",
+    "body_count": 2
+   }
+  },
+  {
+   "id": "3669-shell-lofted-square-frustum",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/3669-shell-lofted-square-frustum.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "open-rim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "391-deboss-text-on-flange-of-filleted-shelled-body",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/391-deboss-text-on-flange-of-filleted-shelled-body.json",
+   "operation": "other",
+   "list": "no-shell",
+   "tier": "not-proposed",
+   "where": "no-shell"
+  },
+  {
+   "id": "4009-closed-shell-internal-void",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/4009-closed-shell-internal-void.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "8437.5",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "4010-shell-open-at-through-hole-wall",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/4010-shell-open-at-through-hole-wall.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "8044.8009183012755",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "4377-shell-cone-frustum-open-both-ends",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/4377-shell-cone-frustum-open-both-ends.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "open-rim"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4492-offset-top-face-of-block-with-rounded-top-edges",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/4492-offset-top-face-of-block-with-rounded-top-edges.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "4567-shell-spline-revolved-vase",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/4567-shell-spline-revolved-vase.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "spline-wall"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "4711-shell-block-with-hole-clipped-by-notch",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/4711-shell-block-with-hole-clipped-by-notch.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "refused",
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "5182-delete-chamfered-hole-of-block",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/5182-delete-chamfered-hole-of-block.json",
+   "operation": "other",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "5326-thicken-l-sheet-into-its-inside-corner",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/5326-thicken-l-sheet-into-its-inside-corner.json",
+   "operation": "thicken",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "1920",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "5368-delete-rounds-of-block-top-edges",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/5368-delete-rounds-of-block-top-edges.json",
+   "operation": "other",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "545-shell-ring-cut-frame-open-at-an-outer-wall",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/545-shell-ring-cut-frame-open-at-an-outer-wall.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "566-shell-swept-bar-with-bend",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/566-shell-swept-bar-with-bend.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [],
+   "tier": "proposed",
+   "catallax": {
+    "outcome": "solid",
+    "volume_mm3": "1299.4866776461627",
+    "body_count": 1
+   }
+  },
+  {
+   "id": "616-shell-open-a-rib-side-face-of-a-lid",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/616-shell-open-a-rib-side-face-of-a-lid.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "745-offset-face-on-body-with-distant-freeform-boss",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/745-offset-face-on-body-with-distant-freeform-boss.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "745-offset-face-then-cut-boss-away",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/745-offset-face-then-cut-boss-away.json",
+   "operation": "other",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "cov-replace-face-step-onto-the-higher-face",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/cov-replace-face-step-onto-the-higher-face.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "cov-replace-face-top-onto-a-plane",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/cov-replace-face-top-onto-a-plane.json",
+   "operation": "offset face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  },
+  {
+   "id": "cov-shell-again-open-at-an-inner-wall-of-a-shelled-box",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/cov-shell-again-open-at-an-inner-wall-of-a-shelled-box.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-shell-plate-with-a-hole-through-its-arc-side",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/cov-shell-plate-with-a-hole-through-its-arc-side.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-shell-pocket-whose-floor-falls-to-a-drain",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/cov-shell-pocket-whose-floor-falls-to-a-drain.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-shell-trough-whose-floor-falls-to-a-drain",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/cov-shell-trough-whose-floor-falls-to-a-drain.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "cov-shell-up-down-joined-squares-open-at-a-side-wall",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/cov-shell-up-down-joined-squares-open-at-a-side-wall.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "concave-kept"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "report-shell-drafted-box-r36-corners-r10-loop-1mm",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/report-shell-drafted-box-r36-corners-r10-loop-1mm.json",
+   "operation": "shell",
+   "list": "6.3",
+   "reasons": [
+    "numerical-volume"
+   ],
+   "tier": "after-derivation",
+   "catallax": {
+    "outcome": "to derive"
+   }
+  },
+  {
+   "id": "transform-face-tilt",
+   "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/transform-face-tilt.json",
+   "operation": "move face",
+   "list": "6.7",
+   "tier": "not-proposed",
+   "where": "6.7"
+  }
+ ],
+ "extent": [
+  "extrude_to_a_planar_face_boundary_ends_at_its_plane",
+  "extrude_to_a_planar_face_boundary_follows_it_after_reload",
+  "extrude_to_a_cylinder_follows_it",
+  "extrude_to_a_sphere_follows_it",
+  "shell_outside_and_both_on_a_cylinder",
+  "revolve_to_a_cylinder_follows_it",
+  "extrude_to_a_cylinder_beside_another_body",
+  "cut_to_the_far_side_of_a_curved_wall",
+  "a_cut_to_a_tube_s_outside_behind_its_bore_ends_on_the_outside",
+  "a_cut_to_a_ball_s_outside_behind_its_bore_ends_on_the_outside",
+  "a_cut_to_a_frustum_s_outside_behind_its_bore_ends_on_the_outside",
+  "a_cut_to_a_face_its_profile_never_meets_is_refused",
+  "a_to_offset_on_a_curved_face_ends_that_far_past_it",
+  "a_to_offset_2_past_the_inside_face_of_a_tube_cuts_through_its_wall",
+  "a_profile_the_offset_surface_misses_is_refused",
+  "a_join_to_a_curved_face_with_an_offset_stops_that_far_short",
+  "a_new_body_to_a_curved_face_with_an_offset_stops_that_far_short",
+  "a_to_offset_back_across_the_start_from_a_curved_face_ends_at_its_level",
+  "cut_to_a_curved_face_from_inside_the_material_takes_the_material_between",
+  "join_up_to_a_curved_face_adds_the_material_between",
+  "join_up_to_a_cone_that_narrows_or_widens_adds_the_material_between",
+  "cut_to_a_curved_face_the_profile_partly_misses_is_refused",
+  "cut_to_a_round_from_the_far_side_ends_at_the_round",
+  "a_new_body_to_a_round_from_the_far_side_is_one_body",
+  "join_to_a_round_the_profile_overhangs_ends_at_its_extended_surface",
+  "extrude_to_a_round_along_a_curved_edge_ends_on_it_shelled_or_not",
+  "join_up_to_a_cylinder_from_a_face_it_cuts_adds_the_sliver_between",
+  "extrude_with_a_taper_of_zero_on_a_profile_with_a_hole_is_straight",
+  "through_all_cut_with_a_start_offset_goes_all_the_way",
+  "extrude_from_a_plane_to_a_plane_near_a_face_runs_between_the_planes",
+  "extrude_to_a_vertex_on_a_hole_in_a_wall_ends_at_its_height",
+  "a_to_vertex_saved_with_the_walls_name_still_ends_at_its_height",
+  "the_faces_of_an_extrude_with_a_taper_of_zero_and_a_start_offset_take_a_sketch",
+  "far_end_through_all_join_of_a_box",
+  "far_end_through_all_join_beside_a_taller_body",
+  "far_end_through_all_join_with_a_body_behind",
+  "far_end_through_all_join_of_the_reported_revolve",
+  "far_end_through_all_join_keeps_the_old_reach_for_an_old_design",
+  "far_end_through_all_join_outward_from_the_far_face_builds",
+  "far_end_through_all_cut_of_a_box",
+  "two_sided_extrude_to_a_curved_face_builds_side_two",
+  "two_sided_extrude_to_a_cone_survives_undo_redo_and_reload",
+  "two_sided_extrude_to_a_cone_the_profile_partly_misses_is_refused",
+  "two_sided_new_body_extrude_to_a_curved_face_is_one_body",
+  "two_sided_extrude_to_a_curved_face_with_a_second_distance_too_thin_is_refused_by_name",
+  "extrude_from_a_face_a_letters_island_splits_starts_on_the_piece_under_its_point",
+  "extrude_from_a_split_face_whose_new_letter_covers_its_point_starts_at_the_same_level",
+  "extrude_to_a_numbered_piece_of_a_face_made_whole_again_ends_at_its_level",
+  "extrude_to_a_construction_plane_follows_it",
+  "extrude_to_a_construction_point_follows_it",
+  "extrude_from_a_construction_plane_to_another_runs_between_them",
+  "extrude_to_a_slanted_construction_plane_cuts_the_end_along_it",
+  "extrude_to_a_plane_along_the_extrusion_is_refused",
+  "extrude_from_a_slanted_construction_plane_starts_on_it",
+  "extrude_to_a_renamed_construction_plane_still_follows_it",
+  "an_automatic_extrude_down_to_a_construction_plane_inside_a_block_cuts",
+  "an_edit_that_sends_the_stored_to_point_keeps_the_plane",
+  "an_edit_that_sets_another_to_point_or_clears_the_plane_ends_at_the_point",
+  "two_sides_to_a_slanted_construction_plane_are_refused",
+  "extend_the_to_face_ends_a_profile_wider_than_a_cylinder_on_its_surface",
+  "extend_the_to_face_survives_undo_redo_and_reload",
+  "a_design_without_extend_the_to_face_saves_no_key",
+  "extend_the_to_face_ends_a_profile_over_a_bore_on_the_surface",
+  "extend_the_to_face_with_a_second_side_adds_side_two",
+  "extend_the_to_face_ends_a_profile_past_a_cones_end_on_its_surface",
+  "extend_the_to_face_refuses_where_the_surface_never_meets_the_profile",
+  "extend_the_to_face_refuses_a_profile_wider_than_the_cylinder_across_it",
+  "extend_the_to_face_ends_a_profile_past_a_half_torus_on_the_whole_torus",
+  "extend_the_to_face_on_a_plane_face_is_what_the_plane_gave",
+  "extend_the_to_face_on_a_slanted_plane_ends_the_whole_profile_on_it",
+  "extend_the_to_face_must_be_a_boolean",
+  "a_cut_to_a_cylinder_on_both_sides_of_the_profile_ends_on_the_side_picked",
+  "a_pattern_of_a_cut_that_splits_its_to_face_ends_each_copy_on_it",
+  "extend_to_face_on_the_edge_of_a_wall_along_the_extrusion_takes_the_face_that_ends_the_cut",
+  "extend_to_face_on_a_rods_end_edge_ends_on_the_end_face",
+  "extend_to_face_on_a_thin_grooves_floor_edge_ends_on_the_floor",
+  "extend_to_face_on_a_ridge_edge_is_not_taken_for_either_slope",
+  "to_on_the_edge_of_a_wall_along_the_extrusion_ends_on_the_face_that_ends_the_cut",
+  "an_edge_pick_reaches_the_bodys_own_tolerance_and_no_farther",
+  "to_on_a_wall_near_its_edge_ends_at_the_pick",
+  "a_picked_face_moved_by_any_amount_is_followed",
+  "a_plain_to_on_an_edge_whose_face_the_profile_never_reaches_is_refused",
+  "a_design_saved_before_exact_picks_marks_its_to2_extrude_too",
+  "a_redefine_with_the_same_parameters_keeps_an_old_designs_pick",
+  "extend_to_face_on_an_edge_keeps_the_snapped_face_in_an_old_design",
+  "a_full_width_sector_cut_to_the_exit_cone_removes_the_wall",
+  "a_full_width_sector_cut_patterned_from_a_pick_inside_it_removes_four_walls",
+  "an_inset_sector_cut_to_the_exit_cone_removes_the_wall",
+  "an_inset_sector_cut_patterned_removes_four_walls",
+  "a_full_width_wedge_cut_to_the_exit_cone_removes_the_wall",
+  "a_full_width_wedge_cut_patterned_removes_four_walls",
+  "a_wedge_short_of_the_inner_rim_cut_removes_the_wall",
+  "a_wedge_short_of_the_inner_rim_cut_patterned_removes_four_walls",
+  "a_wedge_short_of_the_outer_rim_cut_removes_the_wall",
+  "a_wedge_short_of_the_outer_rim_cut_patterned_removes_four_walls",
+  "a_full_width_sector_cut_patterned_from_a_pick_at_300_degrees_removes_four_walls",
+  "a_full_width_sector_cut_patterned_from_a_pick_at_315_degrees_removes_four_walls",
+  "a_full_width_sector_cut_patterned_from_a_pick_at_0_degrees_removes_four_walls",
+  "a_pattern_builds_for_a_to_pick_anywhere_on_the_split_face",
+  "a_pattern_count_can_be_edited_after_the_design_is_reopened"
+ ]
+}

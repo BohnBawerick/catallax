@@ -82,3 +82,49 @@ Donor revision: b04c8a6093a8b3505d865d1dd874ec3879ccb1f9
 Donor repository: https://github.com/jyviko/ssi-corpus
 Copyright (c) 2026 SolidCraft contributors
 The adapted portions are MIT licensed. See licenses/ssi-corpus-MIT.txt.
+
+Catallax's P2 case-list evidence (docs/evidence/p2-case-lists.json and .md,
+tools/kernel-cases) names cases from solidcore's kernel case corpus and gives
+recomputed closed-form volumes and donor body counts where the derivation
+applies to Catallax.
+It also names SolidCraft's extent tests. Catallax sorts the cases against its
+own recipe definitions. The case-list tests use fields from three of the
+kernel case records. No test code or kernel code is copied.
+Donor revision: fa961941203541412a870b17e5c72b2e594794ad
+Donor repository: https://github.com/tangency-labs/solidcraft
+solidcore's corpus is Apache-2.0 licensed. See licenses/solidcore-APACHE-2.0.txt.
+SolidCraft's tests are used under MIT. See licenses/solidcraft-MIT.txt.
+Copyright (c) 2026 SolidCraft contributors
+
+Upstream solidcore NOTICE:
+
+solidcore
+Copyright (c) 2026 The solidcore contributors
+
+This product is a Rust port (a derivative work) of the SMLib and SM_API
+components of USD BRep, https://github.com/NVIDIA-Omniverse/usd-brep
+(v1.0.1, commit 3fd5b95), licensed under the Apache License, Version 2.0.
+See ATTRIBUTION.md for exactly which upstream material is used.
+
+The upstream work carries the following notice:
+
+  USD BRep is Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All
+  rights reserved. NVIDIA-authored portions of this product are licensed under
+  the Apache License, Version 2.0, except where otherwise noted.
+
+The upstream SMLib and SM_API source files carry the SPDX header:
+
+  SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+  SPDX-License-Identifier: Apache-2.0
+
+Upstream third-party notices (THIRD_PARTY_NOTICES.md at the pinned commit) cover
+OpenUSD, oneTBB, hwloc, MaterialX, OpenSubdiv, CPython, HACL*, pybind11, the
+UsdSolid proposals, usd-validation-nvidia, the repo bootstrap scripts and optional
+Python GUI tooling. None of those components is part of SMLib or SM_API, and none
+is used, ported or redistributed by solidcore, so no further third-party notices
+apply.
+
+Modifications: the C++ sources were translated to Rust and restructured (arena
+topology, typed ids, error values instead of status codes, explicit kernel
+state instead of a global context). Each ported Rust file names the upstream
+file(s) it derives from in its header.

@@ -788,6 +788,7 @@ fn checked_admit_under(
         }
         let outcome = &mut result.bodies[index];
         let named = strict_refusals[index].as_ref();
+        eprintln!("P4DBG pass source={} named={:?}", matches!(outcome.storage, Storage::Source), named);
         if !matches!(outcome.storage, Storage::Source) || named.and_then(named_entity).is_none() {
             continue;
         }
@@ -901,6 +902,7 @@ fn leave_out(
         Err(_) => return Ok(()),
     };
     let mut shells = definition.shells;
+    eprintln!("P4DBG decoded faces={:?} unread={}", shells.iter().flat_map(|s| s.faces.iter().map(|f| (f.name.clone(), matches!(f.surface, crate::Surface::Retained(_))))).collect::<Vec<_>>(), unread.len());
     let mut left: Vec<SourceRepair> = unread
         .into_iter()
         .map(|(face, error)| SourceRepair::LeftOutFace {
@@ -946,6 +948,7 @@ fn leave_out(
                 return Ok(());
             }
             Some(error) => {
+                eprintln!("P4DBG strict {error:?}");
                 let error = Error::from(error);
                 named = Some((
                     match named_entity(&error) {

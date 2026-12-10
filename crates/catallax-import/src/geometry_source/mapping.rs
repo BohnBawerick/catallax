@@ -155,7 +155,7 @@ impl ParsedStep {
             }
             _ => return Err(invalid("expected a spline curve or polyline")),
         };
-        let (knots, ids, weights) = without_dead_end_controls(degree, knots, ids, weights);
+        let (knots, ids, weights) = read_loose_knots(degree, knots, ids, weights);
         let controls = ids
             .into_iter()
             .map(|id| self.cartesian_point(id, scales, dec))
@@ -481,30 +481,65 @@ impl ParsedStep {
     }
 }
 
-/// The knots, control points and weights of a curve whose clamped end has
-/// more than `degree + 1` equal knots, less the ones that do nothing. Some
-/// exporters write an end knot twice, as `(0., 0.)` with multiplicities
-/// `(4, 3)`. The basis function of each extra control point then spans no
-/// knot interval and vanishes on the whole domain, so dropping it and one end
-/// knot leaves the same curve on the same domain. A curve whose knots are all
-/// equal has no domain and is left as it was written.
-fn without_dead_end_controls(
+/// The knots, control points and weights of a curve as its exporter meant
+/// them, where it wrote them loosely. Each reading applies only to knots the
+/// spline rules refuse, so a curve written correctly is read as written.
+///
+/// - A knot below the one before it by at most 2^-40 of the knot domain's
+///   width is rounding noise and is read as equal to it. Some exporters write
+///   a first knot as `(1.47E-17, 0.)` with multiplicities `(4, 3)`.
+/// - One span whose knots are all equal has no domain. Exporters write that
+///   for an edge a few nanometres long. Its control points still make one
+///   Bezier piece, which is read on a unit domain.
+/// - A clamped end with more than `degree + 1` equal knots, as an end knot
+///   written twice, `(0., 0.)` with multiplicities `(4, 3)`, gives the extra
+///   control points basis functions that span no knot interval and vanish on
+///   the whole domain. Dropping each with one end knot leaves the same curve on
+///   the same domain.
+///
+/// Any other curve whose knots are all equal is left as it was written.
+fn read_loose_knots(
     degree: usize,
     mut knots: Vec<Rational>,
     mut controls: Vec<EntityId>,
     mut weights: Option<Vec<Rational>>,
 ) -> (Vec<Rational>, Vec<EntityId>, Option<Vec<Rational>>) {
+    if knots.is_empty()
+        || controls.len() + degree + 1 != knots.len()
+        || weights.as_ref().is_some_and(|w| w.len() != controls.len())
+    {
+        return (knots, controls, weights);
+    }
+    let (low, high) = knots
+        .iter()
+        .fold((&knots[0], &knots[0]), |(low, high), knot| {
+            (low.min(knot), high.max(knot))
+        });
+    let width = high - low;
+    if width.is_zero() {
+        if controls.len() == degree + 1 {
+            let start = knots[0].clone();
+            let end = &start + &Rational::one();
+            knots = std::iter::repeat_n(start, degree + 1)
+                .chain(std::iter::repeat_n(end, degree + 1))
+                .collect();
+        }
+        return (knots, controls, weights);
+    }
+    for index in 1..knots.len() {
+        if knots[index] < knots[index - 1]
+            && (&knots[index - 1] - &knots[index]).mul_pow2(40) <= width
+        {
+            knots[index] = knots[index - 1].clone();
+        }
+    }
     let run = |knots: &mut dyn Iterator<Item = &Rational>| {
         let first = knots.next();
         1 + knots.take_while(|&knot| Some(knot) == first).count()
     };
     let start = run(&mut knots.iter());
     let end = run(&mut knots.iter().rev());
-    if knots.is_empty()
-        || controls.len() + degree + 1 != knots.len()
-        || weights.as_ref().is_some_and(|w| w.len() != controls.len())
-        || start == knots.len()
-    {
+    if start == knots.len() {
         return (knots, controls, weights);
     }
     let extra = [start, end].map(|run| run.saturating_sub(degree + 1));

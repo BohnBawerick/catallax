@@ -18,10 +18,10 @@ reading the data.
 The 370 fillet and chamfer cases and 72 shell, offset and thicken cases come
 from solidcore's `solidcore/crates/solidcore/tests/kernel_cases` corpus.
 
-Curvature-continuous blends and variable-radius fillets go to 6.13. For an
-untraced case, the described operation determines where it goes and the
-evidence says the trace is missing. A judgement can route an app-only pick
-test to SolidDraft.
+Curvature-continuous blends and traced variable-radius fillets go to 6.13.
+Without a blend trace, the script uses G2 or curvature wording to identify
+curvature-continuous cases. The evidence marks the missing trace.
+A judgement can route an app-only pick test to SolidDraft.
 
 For each traced blend, the script reads the selected edges and their incident
 faces from the saved operand. Copies and tagged bodies keep the source
@@ -47,11 +47,11 @@ The script counts each picked edge once. At shared vertices it checks for a
 continuation around a common face with matching tangent contacts before
 assigning a corner reason. It defers volumes for unresolved junctions,
 unverified curved setbacks, distance-angle chamfers, and donor refusals.
-`judgements.json` records other differences and the cases where the same
-construction and operation justify a closed-form volume. The generator
-evaluates those formulas from the case dimensions using double precision.
-The donor decimal does not enter that calculation.
-Cases with numerical volumes need their own value and error bound.
+`judgements.json` records other differences and why a closed-form volume
+applies to Catallax. A proposed volume requires that justification, a
+formula in `lists.py`, and no deferral reason. The generator evaluates the
+formula from the case dimensions using double precision. Cases deferred
+for a numerical volume need a Catallax value and error bound.
 
 Shell judgements account for the inner rounds at concave kept edges and the
 rims at open faces under RECIPE 4.7. Thicken judgements account for how the
@@ -69,12 +69,12 @@ to drop or split a test beside its name for the owner to consider.
 Update `SOLIDCRAFT_COMMIT`, review the input changes, and update the
 judgements and counts as needed before running the generator. A judgement
 must name a case at the pin, and each shell case needs a judgement.
-`tools/checks/test_p2_case_lists.py` checks the proposal sizes, worked blends and the generated output. Its
-pinned inputs cover a cone from a degree-one loft of two coaxial circles,
-a loft of two fit-point spline profiles, and a split sphere-plane rim.
+`tools/checks/test_p2_case_lists.py` checks proposal sizes, worked blends
+and the rendering of the committed data. Its pinned inputs cover a cone
+from a degree-one loft of two coaxial circles, a loft of two fit-point
+spline profiles, and a split sphere-plane rim.
 
 ## Licences
 
-solidcore's corpus is Apache-2.0. SolidCraft offers its tests under MIT OR
-Apache-2.0, and Catallax uses the MIT terms. See
-[third-party attribution](../../docs/THIRD-PARTY.md).
+See the [third-party attribution](../../docs/THIRD-PARTY.md#solidcraft-and-solidcore-case-collections)
+for donor sources and licence terms.

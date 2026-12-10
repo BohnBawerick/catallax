@@ -98,11 +98,11 @@ SolidCraft contributors' copyright notice.
 
 ## SolidCraft and solidcore case collections
 
-The P2 case lists name SolidCraft's fillet, chamfer, shell and extent cases and
-give recomputed closed-form volumes and donor body counts where the
-solidcore derivation applies to Catallax. No test code or kernel code is copied, and no crate
-includes this data, so no crate manifest changes. solidcore's corpus is
-Apache-2.0 ([licence](../licenses/solidcore-APACHE-2.0.txt)). SolidCraft offers
+The P2 case lists give Catallax's closed-form volumes and applicable donor
+body counts. The adaptation covers case data and extent test names. It
+copies no test or kernel code, and the data stays outside the crates.
+solidcore's corpus is Apache-2.0
+([licence](../licenses/solidcore-APACHE-2.0.txt)). SolidCraft offers
 its tests under MIT OR Apache-2.0, and Catallax uses the MIT terms
 ([licence](../licenses/solidcraft-MIT.txt)).
 

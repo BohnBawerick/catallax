@@ -1,15 +1,7 @@
 #!/usr/bin/env python3
 """Write the proposed P2 case lists for phase 6 steps 6.3, 6.2 and 6.9.
 
-Reads SolidCraft's fillet, chamfer and shell cases (solidcore's kernel case
-corpus) and its extent tests at a pinned commit. Sorts each case by whether
-Catallax's recipe definitions give the case's closed-form value, and writes
-docs/evidence/p2-case-lists.json and docs/evidence/p2-case-lists.md.
-
-    python3 -B tools/kernel-cases/lists.py
-
-Every list is a proposal for the owner to agree. Nothing here marks a list
-agreed. See README.md in this folder.
+See tools/kernel-cases/README.md for usage and classification rules.
 """
 import argparse
 import gzip

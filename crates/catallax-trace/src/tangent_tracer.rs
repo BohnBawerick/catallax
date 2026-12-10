@@ -357,6 +357,29 @@ impl<'a> TangentTracer<'a> {
         }))
     }
 
+    /// solidcore's (#18930): whether surface `s`'s parametrization is regular at
+    /// `(u, v)`, its first partials as evaluated spanning the tangent plane by the test
+    /// [`Self::eval`] makes. `false` where the surface cannot be evaluated.
+    fn regular_at(&self, s: usize, u: f64, v: f64) -> Result<bool> {
+        let srf = *self.surfaces.get(s).ok_or_else(oob)?;
+        let Ok(d) = evaluate(
+            srf,
+            Point2::new(u, v),
+            1,
+            1,
+            [true, true],
+            true,
+            false,
+            false,
+        ) else {
+            return Ok(false);
+        };
+        // Cell `i * 2 + j` holds `S^(i,j)`.
+        let (su, sv) = (at(&d, 2)?, at(&d, 1)?);
+        let d_len = len(su.cross(sv));
+        Ok(d_len > 1e-12 * (su.dot(su) + sv.dot(sv)) && d_len > 1e-300)
+    }
+
     /// `Clamp`: both parameter pairs clamped to their domains.
     fn clamp(&self, x: &mut [f64; 4]) {
         for (s, dom) in self.domains.iter().enumerate() {
@@ -927,8 +950,7 @@ impl<'a> TangentTracer<'a> {
                     let cc = nxt.ang;
                     if b < a && b <= cc && b < deg2rad(3.0) {
                         if let Some(m) = self.solve_node(&cur)? {
-                            // a node is where the surfaces meet (#18930)
-                            if len(m.p - cur.p) < 2.0 * d_len && self.meets(&m.x)? != Some(false) {
+                            if len(m.p - cur.p) < 2.0 * d_len {
                                 if (m.p - cur.p).dot(t) > 0.0 {
                                     pts.push(m);
                                 } else if let Some(last) = pts.last_mut() {
@@ -1088,11 +1110,6 @@ impl<'a> TangentTracer<'a> {
             };
             let off = len(q.p - q_pt);
             if off > 0.35 * r {
-                continue;
-            }
-            // a point where the surfaces are only within tolerance of each other is on no
-            // crossing to continue along (#18930)
-            if !self.tangent && self.meets(&q.x)? == Some(false) {
                 continue;
             }
             let h = q.p - p.p;

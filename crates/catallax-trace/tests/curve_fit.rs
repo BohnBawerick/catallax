@@ -271,7 +271,8 @@ fn sampled(source: Source, count: usize) -> Vec<Vector3> {
 /// Asserts that `curve` passes within `tolerance` of every point, without
 /// the fit's own bound: a curve point found by sampling is an upper bound on
 /// the closest distance. A coarse grid picks each point's nearest span and a
-/// fine grid over it finds the curve point; the slack is the fine step.
+/// fine grid, narrowed until its step is a tenth of the tolerance, finds
+/// the curve point; the slack is that step.
 fn assert_passes_within(curve: &BSplineCurve, points: &[Vector3], tolerance: f64, case: &str) {
     let knots = curve.knots();
     let (low, high) = (knots[0], knots[knots.len() - 1]);
@@ -284,26 +285,41 @@ fn assert_passes_within(curve: &BSplineCurve, points: &[Vector3], tolerance: f64
         let nearest = (0..=coarse)
             .min_by(|&a, &b| grid[a].distance(point).total_cmp(&grid[b].distance(point)))
             .unwrap();
-        let (start, end) = (
+        let (mut start, mut end) = (
             at(nearest.saturating_sub(1), coarse),
             at((nearest + 1).min(coarse), coarse),
         );
         let fine = 200;
-        let samples: Vec<_> = (0..=fine)
-            .map(|i| {
-                curve
-                    .evaluate_point(start + (end - start) * i as f64 / fine as f64)
-                    .unwrap()
-            })
-            .collect();
-        let step = samples
-            .windows(2)
-            .map(|w| w[0].distance(w[1]))
-            .fold(0.0, f64::max);
-        let closest = samples
-            .iter()
-            .map(|s| s.distance(point))
-            .fold(f64::INFINITY, f64::min);
+        let (mut closest, mut step) = (f64::INFINITY, f64::INFINITY);
+        for _ in 0..10 {
+            let parameter = |i: usize| start + (end - start) * i as f64 / fine as f64;
+            let samples: Vec<_> = (0..=fine)
+                .map(|i| curve.evaluate_point(parameter(i)).unwrap())
+                .collect();
+            step = samples
+                .windows(2)
+                .map(|w| w[0].distance(w[1]))
+                .fold(0.0, f64::max);
+            let best = (0..=fine)
+                .min_by(|&a, &b| {
+                    samples[a]
+                        .distance(point)
+                        .total_cmp(&samples[b].distance(point))
+                })
+                .unwrap();
+            closest = samples[best].distance(point);
+            if step <= tolerance / 10.0 {
+                break;
+            }
+            (start, end) = (
+                parameter(best.saturating_sub(1)),
+                parameter((best + 1).min(fine)),
+            );
+        }
+        assert!(
+            step <= tolerance / 10.0,
+            "{case}: point {index} step {step}"
+        );
         assert!(
             closest <= tolerance + step + 1e-12 * (1.0 + point.length()),
             "{case}: point {index} is {closest} from the curve"

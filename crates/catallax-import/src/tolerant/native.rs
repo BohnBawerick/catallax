@@ -227,6 +227,46 @@ impl Carrier {
                 [parameter; 2]
             };
         }
+        if let Some(sample) = self.cover_sample(&ranges, periods, dec)? {
+            return Ok(sample);
+        }
+        // A parameter interpolated between finite ends in binary64 can round
+        // past the end of the cover. Read it at that end, within the same
+        // relative width a periodic reduction is resolved to.
+        let mut widened = false;
+        for axis in 0..self.dimension {
+            if periods[axis].is_some() {
+                continue;
+            }
+            let parameter = location.parameters[axis];
+            let magnitude = self
+                .charts
+                .iter()
+                .flat_map(|chart| chart.domain()[axis].iter().flatten())
+                .map(|limit| limit.to_f64_nearest().abs())
+                .fold(0.0, f64::max);
+            let radius = 16.0 * f64::EPSILON * (parameter.abs() + magnitude);
+            if radius.is_finite() && radius > 0.0 {
+                ranges[axis] = [parameter - radius, parameter + radius];
+                widened = true;
+            }
+        }
+        if widened && let Some(sample) = self.cover_sample(&ranges, periods, dec)? {
+            return Ok(sample);
+        }
+        Err(broken(
+            "periodic parameters are outside the source chart cover",
+        ))
+    }
+
+    /// The union of the cover's samples over these parameter ranges, each
+    /// periodic axis also tried one period either side; `None` outside it.
+    fn cover_sample(
+        &self,
+        ranges: &[[f64; 2]; 2],
+        periods: [Option<f64>; 2],
+        dec: &mut Decider,
+    ) -> Result<Option<NativeSample>, Error> {
         let mut result: Option<NativeSample> = None;
         for (index, chart) in self.charts.iter().enumerate() {
             for x in -1..=1 {
@@ -274,7 +314,7 @@ impl Carrier {
                 }
             }
         }
-        result.ok_or_else(|| broken("periodic parameters are outside the source chart cover"))
+        Ok(result)
     }
 
     fn sample(&self, location: NativeLocation, dec: &mut Decider) -> Result<NativeSample, Error> {

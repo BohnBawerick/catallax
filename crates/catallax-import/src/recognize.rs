@@ -75,6 +75,10 @@ pub enum Surface {
     Sphere(Placement, Rational),
     /// `TOROIDAL_SURFACE` with major and minor radius.
     Torus(Placement, Rational, Rational),
+    /// `SURFACE_OF_LINEAR_EXTRUSION` of an `ELLIPSE` along its own axis: the
+    /// ellipse placement and its two distinct semi-axes, along the reference
+    /// direction and then along the second direction.
+    EllipticCylinder(Placement, Rational, Rational),
     /// Exact finite B-spline source data, without a solid certificate.
     BSpline(StepSplineSurface),
 }
@@ -475,15 +479,22 @@ impl<'a> Reader<'a> {
             });
         }
         let surface_id = reference(a, 2)?;
+        let mut same_sense = boolean(a, 3)?;
         let surface = if self.entity(surface_id)?.type_name() == "SURFACE_OF_LINEAR_EXTRUSION" {
-            self.linear_extrusion(surface_id, &loops)?
+            match self.analytic_extrusion(surface_id)? {
+                Some((surface, reversed)) => {
+                    same_sense ^= reversed;
+                    surface
+                }
+                None => self.linear_extrusion(surface_id, &loops)?,
+            }
         } else {
             self.surface(surface_id)?
         };
         Ok(Face {
             name: format!("#{id}"),
             surface,
-            same_sense: boolean(a, 3)?,
+            same_sense,
             loops,
         })
     }
@@ -581,6 +592,7 @@ impl<'a> Reader<'a> {
         Ok(match ty.as_str() {
             "PLANE" => Surface::Plane(pl()?),
             "SURFACE_OF_REVOLUTION" => self.revolution(id)?,
+            "OFFSET_SURFACE" => self.analytic_offset(id, a)?,
             "CYLINDRICAL_SURFACE" => Surface::Cylinder(pl()?, self.positive(a, 2)?),
             "SPHERICAL_SURFACE" => Surface::Sphere(pl()?, self.positive(a, 2)?),
             "TOROIDAL_SURFACE" => {

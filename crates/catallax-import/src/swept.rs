@@ -158,6 +158,130 @@ impl Reader<'_> {
         )?))
     }
 
+    /// The analytic surface a line, or a circle or ellipse swept along its own
+    /// axis, sweeps out, and whether the swept normal `C'(u) x V` opposes
+    /// that surface's normal. `None` leaves the extrusion to the spline
+    /// reader. Every carrier is the swept surface itself, so no bound is
+    /// needed; the face's trims keep their own finite extent.
+    pub(super) fn analytic_extrusion(
+        &self,
+        id: u64,
+    ) -> Result<Option<(Surface, bool)>, ImportRefusal> {
+        let args = self.args(id, "SURFACE_OF_LINEAR_EXTRUSION")?;
+        let profile = self.curve(reference(args, 1)?)?;
+        if !matches!(
+            profile,
+            Curve::Line(..) | Curve::Circle(..) | Curve::Ellipse(..)
+        ) {
+            return Ok(None);
+        }
+        let axis = self.args(reference(args, 2)?, "VECTOR")?;
+        let mut sweep = self.direction(reference(axis, 1)?)?;
+        match self.length(axis, 2)?.sign() {
+            catallax_numbers::Sign::Zero => {
+                return Err(malformed("extrusion vector must not be zero"));
+            }
+            catallax_numbers::Sign::Negative => sweep = sweep.map(|v| -v),
+            catallax_numbers::Sign::Positive => {}
+        }
+        let zero = |v: &Vec3| v.iter().all(Rational::is_zero);
+        Ok(match profile {
+            Curve::Line(origin, direction) => {
+                // The plane through the line and the sweep, with normal d x V.
+                let normal = cross(&direction, &sweep);
+                if zero(&normal) {
+                    return Err(malformed(format!(
+                        "extrusion #{id} sweeps a line along itself"
+                    )));
+                }
+                Some((
+                    Surface::Plane(Placement {
+                        origin,
+                        axis: normal,
+                        ref_dir: direction,
+                    }),
+                    false,
+                ))
+            }
+            Curve::Circle(placement, _) | Curve::Ellipse(placement, ..)
+                if !zero(&cross(&placement.axis, &sweep)) =>
+            {
+                // An oblique sweep of a conic is not a circular or elliptic
+                // cylinder about the conic's own axis.
+                None
+            }
+            Curve::Circle(placement, radius) => {
+                // Along +axis the swept normal points away from the axis.
+                let reversed = dot(&placement.axis, &sweep).sign() == catallax_numbers::Sign::Negative;
+                Some((Surface::Cylinder(placement, radius), reversed))
+            }
+            Curve::Ellipse(placement, a, b) => {
+                let reversed = dot(&placement.axis, &sweep).sign() == catallax_numbers::Sign::Negative;
+                Some((
+                    if a == b {
+                        Surface::Cylinder(placement, a)
+                    } else {
+                        Surface::EllipticCylinder(placement, a, b)
+                    },
+                    reversed,
+                ))
+            }
+            _ => unreachable!("selected analytic profiles"),
+        })
+    }
+
+    /// An `OFFSET_SURFACE` of a plane, cylinder, sphere or ring torus, which
+    /// is again such a surface with the same normal. Any other basis, a
+    /// plane normal of irrational length, or a distance that collapses or
+    /// turns the surface inside out stays a typed refusal.
+    pub(super) fn analytic_offset(&self, id: u64, a: &[Param]) -> Result<Surface, ImportRefusal> {
+        if a.len() != 4 {
+            return Err(malformed("OFFSET_SURFACE requires four fields"));
+        }
+        let refuse = || -> Result<Surface, ImportRefusal> { Err(unsupported(id, self.entity(id)?)) };
+        let basis = reference(a, 1)?;
+        if !matches!(
+            self.entity(basis)?.type_name(),
+            "PLANE" | "CYLINDRICAL_SURFACE" | "SPHERICAL_SURFACE" | "TOROIDAL_SURFACE"
+        ) {
+            return refuse();
+        }
+        let distance = self.length(a, 2)?;
+        let positive = |r: &Rational| r.sign() == catallax_numbers::Sign::Positive;
+        Ok(match self.surface(basis)? {
+            Surface::Plane(mut placement) => {
+                let Some(normal) = crate::exact::unit(&placement.axis) else {
+                    return refuse();
+                };
+                placement.origin =
+                    std::array::from_fn(|i| &placement.origin[i] + &(&normal[i] * &distance));
+                Surface::Plane(placement)
+            }
+            Surface::Cylinder(placement, radius) => {
+                let radius = &radius + &distance;
+                if !positive(&radius) {
+                    return refuse();
+                }
+                Surface::Cylinder(placement, radius)
+            }
+            Surface::Sphere(placement, radius) => {
+                let radius = &radius + &distance;
+                if !positive(&radius) {
+                    return refuse();
+                }
+                Surface::Sphere(placement, radius)
+            }
+            Surface::Torus(placement, major, minor) => {
+                let minor = &minor + &distance;
+                if !positive(&minor) || minor >= major {
+                    return refuse();
+                }
+                Surface::Torus(placement, major, minor)
+            }
+            _ => return refuse(),
+        })
+    }
+
     pub(super) fn linear_extrusion(
         &self,
         id: u64,

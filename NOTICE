@@ -46,7 +46,8 @@ Catallax's P2 case-list evidence (docs/evidence/p2-case-lists.json and .md,
 tools/kernel-cases) names cases from solidcore's kernel case corpus and quotes
 closed-form volumes and body counts where the derivation applies to Catallax.
 It also names SolidCraft's extent tests. Catallax sorts the cases against its
-own recipe definitions. No case record, test code or kernel code is copied.
+own recipe definitions. The case-list tests use fields from three of the
+kernel case records. No test code or kernel code is copied.
 Donor revision: fa961941203541412a870b17e5c72b2e594794ad
 Donor repository: https://github.com/tangency-labs/solidcraft
 solidcore's corpus is Apache-2.0 licensed. See licenses/solidcore-APACHE-2.0.txt.

@@ -43,7 +43,7 @@ The following tiers apply to the kernel cases.
 
 | List | Proposed | After derivation |
 | --- | --- | --- |
-| 6.3 fillet and chamfer | 52 | 276 |
+| 6.3 fillet and chamfer | 53 | 275 |
 | 6.2 fillets on spline faces | 0 | 11 |
 | 6.3 shell, offset and thicken | 10 | 39 |
 
@@ -58,7 +58,7 @@ Not proposed for these lists:
 
 | Code | Meaning |
 | --- | --- |
-| `corner` | Selected edges meet at a vertex. Catallax's corner rules (RECIPE 4.5.1 and 4.6: a cliff closure by default, concave blends first at a mixed vertex, chamfer hull facets) can give a different solid from SolidCraft's Mitre, Swept, Roll-over or Setback corner. A tangent join gives the same solid in both, but still needs checking. |
+| `corner` | Distinct selected edges meet without a proven smooth continuation. The junction needs checking under RECIPE 4.5.1 or 4.6. |
 | `radii` | One call uses more than one size. A Catallax fillet or chamfer step takes one size (RECIPE 4.5.1), so the case becomes ordered steps, and the corners where different sizes meet can change. |
 | `chamfer-curved` | A curved contact lacks a proven match between the donor setback and the distance from the edge in RECIPE 4.6. |
 | `chamfer-end-trim` | A circular chamfer meets a tangent or oblique boundary. Its end trimming needs a Catallax derivation. |
@@ -77,8 +77,8 @@ Not proposed for these lists:
 | `meeting-rails` | The two traced R7.5 rounds meet midway across the 15 mm face. Their joint result needs a derivation for both runs. |
 | `tangent-end` | The run ends where it meets a face or a round tangentially. Catallax takes one-sided limits there (RECIPE 4.5.1), so the end needs its own derivation. |
 | `cliff` | The run reaches an earlier round narrower than its ball, where Catallax's cliff rule applies (RECIPE 4.5.1). |
-| `continuation` | A chamfer contact leaves its face. Catallax continues it on the tube about the edge onto the neighbouring face (RECIPE 4.6). |
-| `overlap` | Blend regions overlap. Catallax's order-free set rule (RECIPE 4.5.1) decides which material stays. |
+| `continuation` | A chamfer contact leaves its face. RECIPE 4.6 traces the contact onto a neighbouring face of the body at that step. |
+| `overlap` | Regions from the same blend call overlap. Catallax's order-free set rule (RECIPE 4.5.1) decides which material stays. |
 | `concave-kept` | A kept face has a concave edge or vertex. Catallax's distance shell puts an inner round of radius t there (RECIPE 4.7). SolidCraft's mitred shell is thicker there. |
 | `open-rim` | A kept face meets an open face at more than 90 degrees inside the material, so the nearest kept point leaves the face. Catallax's cavity then has a pipe of radius t about that boundary edge (RECIPE 4.7). |
 | `spline-wall` | A spline wall. The value waits on P9's certified offsets. |
@@ -97,7 +97,7 @@ Not proposed for these lists:
 
 ## 6.3 fillet and chamfer
 
-### Proposed (52)
+### Proposed (53)
 
 | Case | Operation | Catallax volume (mm³) | Bodies |
 | --- | --- | --- | --- |
@@ -109,6 +109,7 @@ Not proposed for these lists:
 | `190-fillet-rim-as-tall-as-wall` | round | 994.1518798118414 | 1 |
 | `1986-chamfer-arc-edge-of-joined-sectors` | chamfer | 1764.5278737662668 | 1 |
 | `24294-round-corners-of-closed-over-pocket` | round | 31714.3363 | 1 |
+| `2752-fillet-rim-of-flat-cut-on-sphere` | round | 26.92595077567323 | 1 |
 | `2797-chamfer-two-distances-circular-rim` | chamfer | 52.35987755982988 | 1 |
 | `2811-fillet-rib-roots` | round | 29831.861990118454 | 1 |
 | `2852-fillet-outer-round-concentric-with-inner` | round | 455730.92632488743 | 1 |
@@ -154,7 +155,7 @@ Not proposed for these lists:
 | `every-l-bracket-inside-bend-r3` | round | 7538.628330588459 | 1 |
 | `every-l-bracket-outside-bend-r5` | round | 7392.6990816987245 | 1 |
 
-### After derivation (276)
+### After derivation (275)
 
 | Case | Operation | Reasons |
 | --- | --- | --- |
@@ -178,21 +179,21 @@ Not proposed for these lists:
 | `1113-chamfer-arc-top-edge-full-wall-height` | chamfer | `chamfer-end-trim`, `numerical-volume` |
 | `11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line` | chamfer | `chamfer-curved` |
 | `11991-round-cylinder-edge-ending-on-a-round-tangent-line` | round | `tangent-end` |
-| `12060-chamfer-circular-shoulder-between-tangent-walls` | chamfer | `corner`, `chamfer-end-trim` |
+| `12060-chamfer-circular-shoulder-between-tangent-walls` | chamfer | `chamfer-end-trim` |
 | `12060-chamfer-closed-shoulder-at-tangent-seam` | chamfer | `chamfer-end-trim` |
-| `12060-round-circular-shoulder-between-tangent-walls` | round | `corner` |
+| `12060-round-circular-shoulder-between-tangent-walls` | round | `equivalence-unverified` |
 | `12060-round-closed-shoulder-at-tangent-seam` | round | `equivalence-unverified` |
 | `1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain` | round | `refused` |
 | `1207-fillet-bar-top-edge-after-boss-arc-round-r0-5` | round | `corner` |
 | `1207-fillet-bar-top-edge-after-boss-arc-round` | round | `corner` |
 | `1207-fillet-bar-top-edge-and-boss-arc-together` | round | `corner` |
 | `1207-fillet-box-end-edge-into-unblended-round-partial-chain` | round | `tangent-end` |
-| `1207-fillet-box-end-edge-into-unblended-round` | round | `corner` |
-| `1207-fillet-concave-arc-at-boss` | round | `corner` |
+| `1207-fillet-box-end-edge-into-unblended-round` | round | `equivalence-unverified` |
+| `1207-fillet-concave-arc-at-boss` | round | `equivalence-unverified` |
 | `1207-fillet-straight-edge-ending-on-boss` | round | `numerical-volume` |
 | `12342-round-wall-and-ledge-edges-r5-refused` | round | `no-closed-form` |
 | `12342-round-wall-edge-r5-past-the-wall-refused` | round | `no-closed-form` |
-| `1262-fillet-boss-bottom-arc` | round | `corner` |
+| `1262-fillet-boss-bottom-arc` | round | `equivalence-unverified` |
 | `1390-chamfer-hole-rim-touching-bottom` | chamfer | `corner`, `refused`, `chamfer-overflow` |
 | `14283-chamfer-tangent-bore-edges` | chamfer | `corner`, `chamfer-curved` |
 | `14755-round-between-cone-and-plane-chamfers` | round | `numerical-volume` |
@@ -206,61 +207,61 @@ Not proposed for these lists:
 | `15858-chamfer-spline-loft-larger-end-rim` | chamfer | `chamfer-curved` |
 | `15858-round-circle-loft-larger-end-rim` | round | `no-closed-form` |
 | `15934-round-cylinder-wall-edge-across-the-cylinders-split` | round | `equivalence-unverified` |
-| `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5` | round | `corner` |
-| `16654-fillet-drum-rim-under-a-box-standing-across-it-r4` | round | `corner` |
-| `16654-fillet-drum-rim-under-a-tube-standing-across-it-r4` | round | `corner` |
+| `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5` | round | `no-closed-form` |
+| `16654-fillet-drum-rim-under-a-box-standing-across-it-r4` | round | `no-closed-form` |
+| `16654-fillet-drum-rim-under-a-tube-standing-across-it-r4` | round | `no-closed-form` |
 | `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2` | round | `corner` |
 | `16654-fillet-tube-joint-across-a-chamfer-crease-r1` | round and chamfer | `no-closed-form` |
-| `16654-fillet-tube-joint-through-its-cylinders-own-splits-r4` | round | `corner` |
-| `1667-fillet-rim-line-beside-quarter-turns` | round | `corner` |
+| `16654-fillet-tube-joint-through-its-cylinders-own-splits-r4` | round | `no-closed-form` |
+| `1667-fillet-rim-line-beside-quarter-turns` | round | `equivalence-unverified` |
 | `1668-fillet-both-sides-of-thin-wall-r7` | round | `overlap` |
 | `1668-fillet-both-sides-of-thin-wall` | round | `equivalence-unverified` |
 | `1668-fillet-outer-top-edge-of-thin-wall-r7-past-inside-corner` | round | `missing-trace`, `refused` |
-| `17346-convex-box-top-round-r5-over-r2-corners` | round | `missing-contacts`, `corner` |
-| `17346-drafted-wall-near-miss-r5-over-r2-refused` | round | `missing-contacts`, `corner`, `refused` |
-| `17346-pocket-floor-round-r4-over-r2-corners` | round | `missing-contacts`, `corner` |
-| `17346-pocket-floor-round-r5-over-r2-corners` | round | `missing-contacts`, `corner` |
+| `17346-convex-box-top-round-r5-over-r2-corners` | round | `missing-contacts` |
+| `17346-drafted-wall-near-miss-r5-over-r2-refused` | round | `missing-contacts`, `refused` |
+| `17346-pocket-floor-round-r4-over-r2-corners` | round | `missing-contacts` |
+| `17346-pocket-floor-round-r5-over-r2-corners` | round | `missing-contacts` |
 | `17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner-r0-3` | round and chamfer | `corner` |
 | `17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner` | round and chamfer | `corner` |
-| `18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart` | chamfer | `corner`, `chamfer-curved` |
-| `18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart` | chamfer | `corner`, `chamfer-curved` |
-| `18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart` | chamfer | `corner`, `chamfer-curved` |
-| `18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart` | chamfer | `corner`, `chamfer-curved` |
-| `18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused` | chamfer | `corner`, `chamfer-curved`, `refused` |
-| `18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart` | chamfer | `corner`, `chamfer-curved` |
-| `18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart` | chamfer | `corner`, `chamfer-curved` |
-| `18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart` | chamfer | `corner`, `chamfer-curved` |
-| `18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused` | chamfer | `corner`, `chamfer-curved`, `refused` |
-| `18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart` | chamfer | `corner`, `chamfer-curved` |
-| `18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart` | chamfer | `corner`, `chamfer-curved` |
-| `18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart` | chamfer | `corner`, `chamfer-curved` |
-| `18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused` | chamfer | `corner`, `chamfer-curved`, `refused` |
-| `18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused` | chamfer | `corner`, `chamfer-curved`, `refused` |
-| `18823-chamfer-slot-wall-edge-running-on-into-a-round` | chamfer | `corner`, `chamfer-curved` |
+| `18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart` | chamfer | `chamfer-curved` |
+| `18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart` | chamfer | `chamfer-curved` |
+| `18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart` | chamfer | `chamfer-curved` |
+| `18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart` | chamfer | `chamfer-curved` |
+| `18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused` | chamfer | `chamfer-curved`, `refused` |
+| `18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart` | chamfer | `chamfer-curved` |
+| `18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart` | chamfer | `chamfer-curved` |
+| `18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart` | chamfer | `chamfer-curved` |
+| `18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused` | chamfer | `chamfer-curved`, `refused` |
+| `18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart` | chamfer | `chamfer-curved` |
+| `18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart` | chamfer | `chamfer-curved` |
+| `18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart` | chamfer | `chamfer-curved` |
+| `18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused` | chamfer | `chamfer-curved`, `refused` |
+| `18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused` | chamfer | `chamfer-curved`, `refused` |
+| `18823-chamfer-slot-wall-edge-running-on-into-a-round` | chamfer | `chamfer-curved` |
 | `190-fillet-disc-rim-past-its-2mm-wall` | round | `circular-rim-overflow` |
 | `193-paste-copies-the-fillets` | round | `equivalence-unverified` |
-| `19679-fillet-sphere-rim-notched-at-its-seam-r0-22` | round | `missing-contacts`, `corner` |
-| `19691-chamfer-notch-beside-a-spline-s-seam-0-4-by-0-2` | chamfer | `missing-contacts`, `corner`, `chamfer-curved` |
+| `19679-fillet-sphere-rim-notched-at-its-seam-r0-22` | round | `missing-contacts` |
+| `19691-chamfer-notch-beside-a-spline-s-seam-0-4-by-0-2` | chamfer | `missing-contacts`, `chamfer-curved` |
 | `199-fillet-uses-up-end-face` | round | `equivalence-unverified` |
-| `20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane` | round | `corner` |
+| `20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane` | round | `equivalence-unverified` |
 | `20450-two-chamfers-that-exactly-use-up-the-face-between-them` | chamfer | `equivalence-unverified` |
 | `20531-round-cone-end-meets-start-plane-of-10-degree-ring` | round | `numerical-volume` |
 | `20531-round-cone-end-meets-start-plane-of-30-degree-ring` | round | `numerical-volume` |
 | `219-pattern-of-filleted-pockets` | round | `equivalence-unverified` |
 | `21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076` | chamfer | `refused` |
 | `21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4` | chamfer | `refused` |
-| `21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2` | chamfer | `corner`, `chamfer-curved`, `refused` |
-| `22151-fillet-wing-cusps-tangent-chain-r2` | round | `corner` |
+| `21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2` | chamfer | `chamfer-curved`, `refused` |
+| `22151-fillet-wing-cusps-tangent-chain-r2` | round | `no-closed-form` |
 | `22186-free-caps-on-a-through-opening` | round | `tangent-end` |
 | `22186-inside-edge-at-rounded-pocket-opening` | round | `tangent-end` |
 | `22186-inside-round-in-a-hexagonal-socket` | round | `equivalence-unverified` |
 | `22186-seven-inside-edges-at-a-pocket-opening` | round | `corner` |
-| `22797-chamfer-notched-top-loop-4-by-2` | chamfer | `missing-contacts`, `corner` |
-| `22797-chamfer-notched-top-loop-equal-4` | chamfer | `missing-contacts`, `corner` |
+| `22797-chamfer-notched-top-loop-4-by-2` | chamfer | `missing-contacts` |
+| `22797-chamfer-notched-top-loop-equal-4` | chamfer | `missing-contacts` |
 | `22821-chamfer-concave-edge-ends-on-split-cove` | chamfer | `equivalence-unverified` |
 | `22821-round-concave-edge-ends-on-split-cove` | round | `equivalence-unverified` |
-| `2341-pattern-of-chamfered-bosses` | chamfer | `corner` |
-| `23648-cone-rim-notched-beside-its-seam-r0-1` | round | `missing-contacts`, `corner` |
+| `2341-pattern-of-chamfered-bosses` | chamfer | `equivalence-unverified` |
+| `23648-cone-rim-notched-beside-its-seam-r0-1` | round | `missing-contacts` |
 | `237-fillet-concave-edge-between-two-cylinders` | round | `equivalence-unverified` |
 | `23831-chamfer-chain-folds-onto-a-step-over-a-cove` | chamfer | `corner`, `chamfer-curved` |
 | `23831-round-boss-meets-1-deg-drafted-pocket-wall` | round | `equivalence-unverified` |
@@ -268,29 +269,28 @@ Not proposed for these lists:
 | `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split` | round and chamfer | `corner` |
 | `23835-boss-round-touches-floor-round-at-its-rail-middle` | round | `corner` |
 | `23835-cylinder-boss-round-touches-floor-round` | round | `corner` |
-| `23835-two-boss-rounds-touch-at-a-seam` | round | `corner` |
-| `24060-chamfer-slot-rim-running-into-post-foot` | chamfer | `corner` |
-| `24691-chamfer-distance-angle-slot-rim-running-into-post-foot` | chamfer | `corner`, `chamfer-angle` |
-| `24691-chamfer-two-distances-slot-rim-running-into-post-foot` | chamfer | `corner` |
-| `2498-fillet-tiny-end-edges-rounded-rectangle` | round | `corner` |
+| `23835-two-boss-rounds-touch-at-a-seam` | round | `equivalence-unverified` |
+| `24060-chamfer-slot-rim-running-into-post-foot` | chamfer | `equivalence-unverified` |
+| `24691-chamfer-distance-angle-slot-rim-running-into-post-foot` | chamfer | `chamfer-angle` |
+| `24691-chamfer-two-distances-slot-rim-running-into-post-foot` | chamfer | `equivalence-unverified` |
+| `2498-fillet-tiny-end-edges-rounded-rectangle` | round | `equivalence-unverified` |
 | `25210-chamfer-ceiling-rim-of-sealed-spline-cavity` | chamfer | `chamfer-curved` |
-| `2672-chamfer-one-pick-large-plate` | chamfer | `corner` |
-| `2719-chamfer-as-wide-as-corner-round` | chamfer | `corner` |
-| `2752-fillet-rim-of-flat-cut-on-sphere` | round | `corner` |
+| `2672-chamfer-one-pick-large-plate` | chamfer | `equivalence-unverified` |
+| `2719-chamfer-as-wide-as-corner-round` | chamfer | `equivalence-unverified` |
 | `2852-fillet-outer-round-r30-past-inner-round-refused` | round | `missing-trace`, `refused` |
 | `2893-chamfer-distance-and-angle-past-the-wall-refused` | chamfer | `chamfer-angle`, `refused` |
-| `2893-chamfer-two-distances-elliptical-rim` | chamfer | `corner`, `chamfer-curved` |
+| `2893-chamfer-two-distances-elliptical-rim` | chamfer | `chamfer-curved` |
 | `2893-chamfer-two-distances-past-the-bottom` | chamfer | `chamfer-overflow` |
 | `2893-chamfer-two-distances-past-the-top-refused` | chamfer | `refused`, `chamfer-overflow` |
-| `2903-edited-rim-chamfer` | chamfer | `corner` |
-| `2903-edited-rim-round` | round | `corner` |
-| `2903-original-rim-chamfer` | chamfer | `corner` |
-| `2903-original-rim-round` | round | `corner` |
-| `2907-chamfer-two-end-outlines-rounded-top` | chamfer | `corner` |
+| `2903-edited-rim-chamfer` | chamfer | `equivalence-unverified` |
+| `2903-edited-rim-round` | round | `equivalence-unverified` |
+| `2903-original-rim-chamfer` | chamfer | `equivalence-unverified` |
+| `2903-original-rim-round` | round | `equivalence-unverified` |
+| `2907-chamfer-two-end-outlines-rounded-top` | chamfer | `equivalence-unverified` |
 | `318-fillet-plate-top-outline-as-tall-as-wall` | round | `corner` |
 | `324-fillet-over-hole-cut-by-overlong-cylinder` | round | `numerical-volume` |
 | `324-fillet-over-hole-overlap` | round | `numerical-volume` |
-| `334-fillet-top-outline-after-concave-rounds` | round | `corner` |
+| `334-fillet-top-outline-after-concave-rounds` | round | `equivalence-unverified` |
 | `3369-fillet-edge-ends-on-tangent-seam` | round | `tangent-end` |
 | `3435-fillet-larger-than-top-ring` | round | `missing-trace`, `refused` |
 | `3655-chamfer-edge-order-box` | chamfer | `corner` |
@@ -299,11 +299,11 @@ Not proposed for these lists:
 | `4055-chamfer-bar-edge-over-joined-pin` | chamfer | `equivalence-unverified` |
 | `4101-chamfer-tapered-plug-corners` | chamfer | `corner` |
 | `4141-fillet-corner-after-wedge-cut-beside-bspline` | round | `no-closed-form` |
-| `4174-fillet-cylinder-base-arc-ending-at-block-edge` | round | `corner` |
+| `4174-fillet-cylinder-base-arc-ending-at-block-edge` | round | `equivalence-unverified` |
 | `4265-chamfers-meeting-on-a-face-as-tall-as-both` | chamfer | `equivalence-unverified` |
 | `4332-two-distance-chamfer-of-spline-rim` | chamfer | `corner`, `chamfer-curved` |
-| `4365-fillet-top-outline-chain-ending-at-boss` | round | `corner` |
-| `4369-fillet-boss-base-arc-running-out-at-outer-wall` | round | `corner` |
+| `4365-fillet-top-outline-chain-ending-at-boss` | round | `no-closed-form` |
+| `4369-fillet-boss-base-arc-running-out-at-outer-wall` | round | `no-closed-form` |
 | `4702-chamfer-slot-wall-edge-on-outer-cylinder` | chamfer | `chamfer-curved` |
 | `477-fillet-cube-corner-rounds-as-wide-as-faces-reduce-fit` | round | `corner` |
 | `477-fillet-cube-corner-rounds-as-wide-as-faces-refused` | round | `missing-trace`, `refused` |
@@ -316,7 +316,7 @@ Not proposed for these lists:
 | `4859-chamfer-inside-corner-of-thin-wall-ring` | chamfer | `equivalence-unverified` |
 | `4989-chamfer-top-edge-of-drafted-face` | chamfer | `equivalence-unverified` |
 | `5129-fillet-concave-edge-where-cylinder-meets-block` | round | `equivalence-unverified` |
-| `5157-chamfer-bottom-loop-of-box-with-rounded-corners` | chamfer | `corner` |
+| `5157-chamfer-bottom-loop-of-box-with-rounded-corners` | chamfer | `equivalence-unverified` |
 | `5158-fillet-adjacent-plate-edges-as-thick-as-plate` | round | `corner` |
 | `5158-fillet-round-just-past-a-10mm-face` | round | `event-radius` |
 | `5181-two-distance-chamfer-runs-past-tapered-sides` | chamfer | `continuation` |
@@ -325,7 +325,7 @@ Not proposed for these lists:
 | `5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges` | chamfer | `corner` |
 | `5835-chamfer-sloped-basin-1-mm-rim-2-two-edges` | chamfer | `corner` |
 | `5835-chamfer-sloped-basin-4-mm-rim-2-2-edges` | chamfer | `corner` |
-| `7770-hole-rim-chamfer-meets-disc-rim-chamfer` | chamfer | `overlap`, `numerical-volume` |
+| `7770-hole-rim-chamfer-meets-disc-rim-chamfer` | chamfer | `continuation`, `numerical-volume` |
 | `851-chamfer-arc-and-top-front-2` | chamfer | `corner`, `chamfer-end-trim`, `overlap`, `numerical-volume` |
 | `851-chamfer-arc-top-edge-9-5` | chamfer | `chamfer-end-trim` |
 | `851-chamfer-knife-edge-tip-2-box-less-cylinder` | chamfer | `chamfer-curved` |
@@ -340,27 +340,27 @@ Not proposed for these lists:
 | `851-fillet-top-front-and-arc` | round | `corner` |
 | `851-fillet-top-front-and-front-left-upright` | round | `corner` |
 | `851-fillet-top-front-and-upright` | round | `corner` |
-| `851-fillet-top-front-then-front-left-upright` | round | `corner` |
-| `851-fillet-top-front-then-upright` | round | `corner` |
+| `851-fillet-top-front-then-front-left-upright` | round | `equivalence-unverified` |
+| `851-fillet-top-front-then-upright` | round | `no-closed-form` |
 | `854-fillet-revolved-disc-both-rims-full-round` | round | `equivalence-unverified` |
 | `896-fillet-smooth-seam-refused` | round | `missing-trace`, `refused`, `smooth-edge` |
 | `9-fillet-corner-setback-1-5-not-past-r2-rolling` | round | `missing-trace`, `refused` |
 | `9-fillet-corner-setback-2-not-past-r2-rolling` | round | `missing-trace`, `refused` |
 | `926-chamfer-top-edge-ending-on-boss-wall-above-it` | chamfer | `equivalence-unverified` |
 | `926-fillet-top-edge-ending-on-boss-wall-above-it` | round | `equivalence-unverified` |
-| `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits` | round and chamfer | `corner`, `chamfer-curved` |
-| `chamfer-slot-back-wall-across-a-rounded-groove-0-4` | round and chamfer | `corner`, `chamfer-curved` |
+| `chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits` | round and chamfer | `chamfer-curved` |
+| `chamfer-slot-back-wall-across-a-rounded-groove-0-4` | round and chamfer | `chamfer-curved` |
 | `cov-chamfer-concave-edge-through-up-down-joined-squares` | chamfer | `corner` |
 | `cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip` | chamfer | `continuation` |
 | `cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar` | round | `no-closed-form` |
 | `cov-fillet-exact-coaxial-cones-r2` | round | `equivalence-unverified` |
-| `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1` | round | `corner` |
-| `cov-fillet-exact-cylinders-touching-at-a-point-r1` | round | `corner` |
-| `cov-fillet-exact-oblique-plane-cone-rim-r1-5` | round | `corner` |
-| `cov-fillet-exact-oblique-plane-cylinder-rim-r2` | round | `corner` |
+| `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1` | round | `numerical-volume` |
+| `cov-fillet-exact-cylinders-touching-at-a-point-r1` | round | `numerical-volume` |
+| `cov-fillet-exact-oblique-plane-cone-rim-r1-5` | round | `equivalence-unverified` |
+| `cov-fillet-exact-oblique-plane-cylinder-rim-r2` | round | `equivalence-unverified` |
 | `cov-fillet-exact-sphere-coaxial-cone-r3` | round | `equivalence-unverified` |
-| `cov-fillet-exact-sphere-plane-rim-r2` | round | `corner` |
-| `cov-fillet-pocket-floor-round-corners-r3-chain-r1` | round | `corner` |
+| `cov-fillet-exact-sphere-plane-rim-r2` | round | `equivalence-unverified` |
+| `cov-fillet-pocket-floor-round-corners-r3-chain-r1` | round | `equivalence-unverified` |
 | `cov-fillet-section-chamfer-pipe-on-plate-2` | chamfer | `chamfer-curved` |
 | `cov-fillet-section-round-pipe-on-plate-r2` | round | `equivalence-unverified` |
 | `cov-fillet-tee-pipe-r8-into-pipe-r20-r3` | round | `numerical-volume` |
@@ -369,12 +369,12 @@ Not proposed for these lists:
 | `cov-fillet-turn-swept-boss-base-r1` | round | `corner` |
 | `cov-fillet-turn-swept-pocket-sharp-corner-refused-r1` | round | `corner`, `refused` |
 | `cov-junction-boss-tilt-00-root-round` | round | `no-closed-form` |
-| `cov-junction-boss-tilt-20-root-round` | round | `corner`, `refused` |
+| `cov-junction-boss-tilt-20-root-round` | round | `refused` |
 | `cov-junction-boss-tilt-40-root-round` | round | `numerical-volume` |
-| `cov-junction-tee-equal-round` | round | `corner` |
+| `cov-junction-tee-equal-round` | round | `no-closed-form` |
 | `cov-junction-tee-oblique-round` | round | `no-closed-form` |
 | `cov-junction-tee-oblique-unequal-round` | round | `no-closed-form` |
-| `cov-junction-tee-offset-round` | round | `corner` |
+| `cov-junction-tee-offset-round` | round | `no-closed-form` |
 | `cov-junction-tee-unequal-round` | round | `no-closed-form` |
 | `cov-junction-y-junction-120-round` | round | `corner` |
 | `every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain` | round | `numerical-volume` |
@@ -382,7 +382,7 @@ Not proposed for these lists:
 | `every-block-cylinder-crease-cylinder-top-rim-r2` | round | `equivalence-unverified` |
 | `every-block-cylinder-crease-top-edge-after-arc-round-r1` | round | `corner` |
 | `every-block-cylinder-tangent-block-top-edge-r2-no-tangent-chain` | round | `refused` |
-| `every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain` | round | `corner` |
+| `every-block-cylinder-tangent-concave-arc-r2-no-tangent-chain` | round | `equivalence-unverified` |
 | `every-block-cylinder-tangent-concave-arc-r2-partial-chain` | round | `tangent-end` |
 | `every-box-all-twelve-edges-r2` | round | `corner` |
 | `every-box-corner-three-edges-chamfer-2` | chamfer | `corner` |
@@ -391,11 +391,11 @@ Not proposed for these lists:
 | `every-chamfer-pocket-rim-5-5-past-the-floor` | chamfer | `corner` |
 | `every-chamfer-pocket-rim-5-full-depth` | chamfer | `corner` |
 | `every-chamfer-pocket-rim-two-distances-2-1` | chamfer | `corner` |
-| `every-fillet-after-fillet-front-r3-then-vertical-r2` | round | `corner` |
-| `every-fillet-after-fillet-front-then-vertical-r2` | round | `corner` |
-| `every-fillet-after-fillet-vertical-then-front-r2` | round | `corner` |
+| `every-fillet-after-fillet-front-r3-then-vertical-r2` | round | `equivalence-unverified` |
+| `every-fillet-after-fillet-front-then-vertical-r2` | round | `equivalence-unverified` |
+| `every-fillet-after-fillet-vertical-then-front-r2` | round | `equivalence-unverified` |
 | `every-hole-top-rim-r12-past-plate-bottom` | round | `circular-rim-overflow` |
-| `every-l-bracket-front-inner-outline-after-bend-round-r1` | round | `corner` |
+| `every-l-bracket-front-inner-outline-after-bend-round-r1` | round | `equivalence-unverified` |
 | `every-l-bracket-inside-bend-r35-uses-both-faces` | round | `equivalence-unverified` |
 | `every-l-bracket-inside-bend-r36-refused` | round | `missing-trace`, `refused` |
 | `every-pocket-floor-and-rim-edges-r2` | round | `corner` |
@@ -406,34 +406,36 @@ Not proposed for these lists:
 | `report-chamfer-slanted-side-front-upright-corner` | chamfer | `equivalence-unverified` |
 | `report-chamfer-slanted-side-into-upright-corner` | chamfer | `equivalence-unverified` |
 | `report-chamfer-wider-than-a-round-the-edge-ends-on` | chamfer | `equivalence-unverified` |
-| `report-drafted-peg-front-and-concave-rounds-together-r2` | round | `corner` |
+| `report-drafted-peg-front-and-concave-rounds-together-r2` | round | `no-closed-form` |
 | `report-drafted-peg-front-round-r2` | round | `no-closed-form` |
 | `report-fillet-bar-top-edge-running-tangent-into-cylinder` | round | `tangent-end` |
-| `report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues` | round | `corner` |
-| `report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues` | round | `corner` |
-| `report-fillet-concave-arc-and-front-top-edge-together-solver-residues` | round | `corner` |
+| `report-fillet-concave-arc-and-front-top-edge-together-r5-solver-residues` | round | `no-closed-form` |
+| `report-fillet-concave-arc-and-front-top-edge-together-r7-solver-residues` | round | `no-closed-form` |
+| `report-fillet-concave-arc-and-front-top-edge-together-solver-residues` | round | `no-closed-form` |
 | `report-fillet-concave-arc-bar-top-into-cylinder-solver-residues` | round | `tangent-end` |
 | `report-fillet-concave-arc-bar-top-into-cylinder` | round | `tangent-end` |
-| `report-fillet-corner-after-round-running-into-cylinder-solver-residues` | round | `corner` |
-| `report-fillet-corner-after-round-running-into-cylinder` | round | `corner` |
-| `report-fillet-edge-tangent-at-one-end-into-cylinder` | round | `corner` |
+| `report-fillet-corner-after-round-running-into-cylinder-solver-residues` | round | `equivalence-unverified` |
+| `report-fillet-corner-after-round-running-into-cylinder` | round | `equivalence-unverified` |
+| `report-fillet-edge-tangent-at-one-end-into-cylinder` | round | `no-closed-form` |
 | `report-peg-concave-chamfer-d2` | chamfer | `chamfer-end-trim` |
 | `report-peg-concave-round-r3-then-front-round-r1-5` | round | `corner` |
 | `report-peg-concave-round-then-front-round-r2` | round | `corner` |
-| `report-peg-front-and-concave-chamfers-together-d2` | chamfer | `corner`, `chamfer-end-trim` |
-| `report-peg-front-and-concave-rounds-together-r2` | round | `corner` |
-| `report-peg-front-and-concave-rounds-together-r5` | round | `corner` |
+| `report-peg-front-and-concave-chamfers-together-d2` | chamfer | `chamfer-end-trim` |
+| `report-peg-front-and-concave-rounds-together-r2` | round | `no-closed-form` |
+| `report-peg-front-and-concave-rounds-together-r5` | round | `no-closed-form` |
 | `report-peg-front-chamfer-d1-then-concave-chamfer-d2` | chamfer | `chamfer-end-trim` |
 | `report-peg-front-chamfer-d2` | chamfer | `equivalence-unverified` |
-| `report-peg-front-round-r1-5-then-concave-round-r3` | round | `corner` |
-| `report-peg-front-round-then-concave-round-r2` | round | `corner` |
-| `report-peg-step-front-and-concave-rounds-together-r2` | round | `corner` |
+| `report-peg-front-round-r1-5-then-concave-round-r3` | round | `no-closed-form` |
+| `report-peg-front-round-then-concave-round-r2` | round | `no-closed-form` |
+| `report-peg-step-front-and-concave-rounds-together-r2` | round | `no-closed-form` |
 | `report-peg-step-front-round-r2` | round | `tangent-end` |
-| `report-round-branch-tube-under-flange-ledge` | round | `corner` |
+| `report-round-branch-tube-under-flange-ledge` | round | `equivalence-unverified` |
 | `report-round-inside-corner-ending-on-coves` | round | `cliff` |
 | `report-round-wider-than-a-round-the-edge-ends-on` | round | `cliff` |
-| `round-slot-back-wall-across-a-rounded-groove-r0-9` | round | `corner` |
+| `round-slot-back-wall-across-a-rounded-groove-r0-9` | round | `equivalence-unverified` |
 | `s3267-round-notched-top-loop-auto-turn` | round | `corner` |
+
+- `193-paste-copies-the-fillets` The candidate covers rounds on two explicitly placed blocks, with paste behavior reserved for the later SolidDraft task.
 
 ## 6.2 fillets on spline faces
 
@@ -452,7 +454,7 @@ Not proposed for these lists:
 | `15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9` | round | `no-closed-form` |
 | `15858-round-spline-loft-equal-sections-rim` | round | `no-closed-form` |
 | `15858-round-spline-loft-larger-end-rim` | round | `no-closed-form` |
-| `19684-fillet-spline-rim-notched-at-its-seam-r0-12` | round | `missing-contacts`, `corner` |
+| `19684-fillet-spline-rim-notched-at-its-seam-r0-12` | round | `missing-contacts` |
 | `24997-round-spline-rim-beside-a-boss-r0-69` | round | `missing-contacts`, `numerical-volume` |
 | `24997-round-spline-rim-beside-a-boss-r0-8` | round | `missing-contacts`, `refused` |
 | `3779-fillet-all-spline-spans` | round | `corner` |
@@ -518,6 +520,8 @@ Not proposed for these lists:
 | `cov-shell-trough-whose-floor-falls-to-a-drain` | shell | `concave-kept` |
 | `cov-shell-up-down-joined-squares-open-at-a-side-wall` | shell | `concave-kept` |
 | `report-shell-drafted-box-r36-corners-r10-loop-1mm` | shell | `numerical-volume` |
+
+- `2531-shell-point-pick-after-parameter-edit` The proposed volume assumes the right end face is already resolved, with saved-pick behavior reserved for the later SolidDraft task.
 
 ## 6.9 extent (100 proposed tests)
 

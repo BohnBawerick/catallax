@@ -16,6 +16,7 @@ class CaseListTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.data = json.loads(lists.OUT_JSON.read_text())
+        cls.inputs = json.loads(Path(__file__).with_name("p2-case-inputs.json").read_text())
         cls.judged = json.loads((lists.HERE / "judgements.json").read_text())
 
     def test_page_is_rendered_from_the_data(self):
@@ -185,14 +186,28 @@ class CaseListTests(unittest.TestCase):
                 self.assertEqual(unknown["list"], "6.3")
                 self.assertEqual("chamfer-curved" in witnessed["reasons"], kind == "chamfer")
                 self.assertNotIn("chamfer-curved", unknown["reasons"])
-                if kind == "round":
-                    for carrier in ("cone", "torus", "cylinder"):
-                        judgement[case]["analytic_faces"] = {"base": {"1": carrier}}
-                        analytic = lists.fillet_entry(entry, operands, judgement)
-                        self.assertEqual(analytic["list"], "6.3", carrier)
                 for item in (witnessed, unknown):
                     self.assertIn("missing-contacts", item["reasons"])
                     self.assertEqual(item["catallax"], {"outcome": "to derive"})
+
+    def test_pinned_circle_loft_and_fit_point_loft_route_by_carrier(self):
+        for name, route in (
+            ("15858-round-circle-loft-larger-end-rim", "6.3"),
+            ("15858-round-spline-loft-larger-end-rim", "6.2"),
+        ):
+            with self.subTest(case=name):
+                case = self.inputs[name]
+                item = lists.fillet_entry(case["entry"], case["operands"], self.judged["fillets"])
+                self.assertEqual((item["list"], item["tier"]), (route, "after-derivation"))
+
+    def test_split_spherical_rim_is_one_round(self):
+        case = self.inputs["2752-fillet-rim-of-flat-cut-on-sphere"]
+        entry = json.loads(json.dumps(case["entry"]))
+        picked = entry["calls"][-1]["params"]["edges"]["picked"]
+        picked.append(picked[0])
+        item = lists.fillet_entry(entry, case["operands"], self.judged["fillets"])
+        self.assertEqual(item["tier"], "proposed")
+        self.assertAlmostEqual(float(item["catallax"]["volume_mm3"]), 7 * math.pi + math.pi**2 / 2)
 
     def test_nominal_and_numerical_shell_volumes_are_deferred(self):
         by_id = {i["id"]: i for i in self.data["shell"]}

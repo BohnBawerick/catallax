@@ -35,7 +35,7 @@ OUT_MD = ROOT / "docs/evidence/p2-case-lists.md"
 TIERS = ("proposed", "after-derivation", "not-proposed")
 
 REASONS = {
-    "corner": "Selected edges meet at a vertex. Catallax's corner rules (RECIPE 4.5.1 and 4.6: a cliff closure by default, concave blends first at a mixed vertex, chamfer hull facets) can give a different solid from SolidCraft's Mitre, Swept, Roll-over or Setback corner. A tangent join gives the same solid in both, but still needs checking.",
+    "corner": "Distinct selected edges meet without a proven smooth continuation. The junction needs checking under RECIPE 4.5.1 or 4.6.",
     "radii": "One call uses more than one size. A Catallax fillet or chamfer step takes one size (RECIPE 4.5.1), so the case becomes ordered steps, and the corners where different sizes meet can change.",
     "chamfer-curved": "A curved contact lacks a proven match between the donor setback and the distance from the edge in RECIPE 4.6.",
     "chamfer-end-trim": "A circular chamfer meets a tangent or oblique boundary. Its end trimming needs a Catallax derivation.",
@@ -54,8 +54,8 @@ REASONS = {
     "meeting-rails": "The two traced R7.5 rounds meet midway across the 15 mm face. Their joint result needs a derivation for both runs.",
     "tangent-end": "The run ends where it meets a face or a round tangentially. Catallax takes one-sided limits there (RECIPE 4.5.1), so the end needs its own derivation.",
     "cliff": "The run reaches an earlier round narrower than its ball, where Catallax's cliff rule applies (RECIPE 4.5.1).",
-    "continuation": "A chamfer contact leaves its face. Catallax continues it on the tube about the edge onto the neighbouring face (RECIPE 4.6).",
-    "overlap": "Blend regions overlap. Catallax's order-free set rule (RECIPE 4.5.1) decides which material stays.",
+    "continuation": "A chamfer contact leaves its face. RECIPE 4.6 traces the contact onto a neighbouring face of the body at that step.",
+    "overlap": "Regions from the same blend call overlap. Catallax's order-free set rule (RECIPE 4.5.1) decides which material stays.",
     "concave-kept": "A kept face has a concave edge or vertex. Catallax's distance shell puts an inner round of radius t there (RECIPE 4.7). SolidCraft's mitred shell is thicker there.",
     "open-rim": "A kept face meets an open face at more than 90 degrees inside the material, so the nearest kept point leaves the face. Catallax's cavity then has a pipe of radius t about that boundary edge (RECIPE 4.7).",
     "spline-wall": "A spline wall. The value waits on P9's certified offsets.",
@@ -123,22 +123,12 @@ def classify_volume(item, expected, judgement, reasons):
     reasons = list(dict.fromkeys([*reasons, *judgement.get("reasons", [])]))
     if not reasons:
         reasons = volume_reasons(expected, judgement)
+    if "scope" in judgement:
+        item["scope"] = judgement["scope"]
     item["reasons"] = reasons
     item["tier"] = "after-derivation" if reasons else "proposed"
     item["catallax"] = {"outcome": "to derive"} if reasons else expected_value(expected)
     return item
-
-
-def ends(edge):
-    return {tuple(round(c, 5) for c in p) for p in edge.get("at") or []}
-
-
-def has_corner(call):
-    seen = {}
-    for edge in (call.get("params") or {}).get("edges", {}).get("picked") or []:
-        for p in ends(edge):
-            seen[p] = seen.get(p, 0) + 1
-    return any(n >= 2 for n in seen.values())
 
 
 BLEND_OPS = ("blend_dropping", "chamfer_sides", "fillet_variable", "blend_setback_open")
@@ -149,6 +139,66 @@ SPLINE_SURFACES = {"spline", "rational_spline"}
 
 def cross(a, b):
     return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def surface_normal(surface, point):
+    kind = surface["kind"]
+    if kind == "plane":
+        return cross(surface["u_axis"], surface["v_axis"])
+    if kind not in {"sphere", "cylinder", "cone"}:
+        return None
+    frame = surface["frame"]
+    offset = [p - o for p, o in zip(point, frame["origin"])]
+    if kind == "sphere":
+        return offset
+    axis = cross(frame["x_axis"], frame["y_axis"])
+    height = sum(a * d for a, d in zip(axis, offset))
+    radial = [d - height * a for d, a in zip(offset, axis)]
+    if kind == "cylinder":
+        return radial
+    slope = math.tan(surface["half_angle"]) * math.hypot(*radial)
+    return [r - slope * a for r, a in zip(radial, axis)]
+
+
+def parallel(a, b):
+    scale = math.hypot(*a) * math.hypot(*b)
+    return scale > 0 and math.hypot(*cross(a, b)) <= 1e-9 * scale
+
+
+def continues_at(body, vertex, pair):
+    a, b = pair
+    uses_a, uses_b = a["uses"], b["uses"]
+    if len(uses_a) != 2 or len(uses_b) != 2:
+        return False
+    for i, u in enumerate(uses_a):
+        for j, v in enumerate(uses_b):
+            if (u["face"], u["loop"]) != (v["face"], v["loop"]):
+                continue
+            along_a = a["vertices"][0] == vertex
+            along_b = b["vertices"][0] == vertex
+            if (along_a != u["upper"]) == (along_b != v["upper"]):
+                continue
+            point = body["vertices"][vertex]["point"]
+            shared = surface_normal(body["faces"][u["face"]]["surface"], point)
+            side_a = surface_normal(body["faces"][uses_a[1 - i]["face"]]["surface"], point)
+            side_b = surface_normal(body["faces"][uses_b[1 - j]["face"]]["surface"], point)
+            if shared and side_a and side_b and math.hypot(*shared) and not parallel(shared, side_a) and parallel(side_a, side_b):
+                return True
+    return False
+
+
+def has_corner(body, indices):
+    at_vertex = {}
+    for index in indices:
+        edge = body["edges"][index]
+        for vertex in edge["vertices"]:
+            at_vertex.setdefault(vertex, []).append(edge)
+    for vertex, edges in at_vertex.items():
+        if len(edges) == 1 or all(edge is edges[0] for edge in edges):
+            continue
+        if len(edges) != 2 or not continues_at(body, vertex, edges):
+            return True
+    return False
 
 
 def surface_kind(surface):
@@ -199,23 +249,25 @@ def blend_contacts(entry, operands, judgement):
         source = bodies.get(operand)
         edges = params.get("edges", {}).get("picked") or []
         if source is not None and edges:
-            indices = [e["index"] for e in edges]
+            indices = list(dict.fromkeys(e["index"] for e in edges))
             complete = True
         elif edges and operand in witnesses:
             source, index = witnesses[operand]
             indices = [index]
             complete = False
         else:
-            yield call, kind, [], False
+            yield call, kind, [], False, False
             continue
-        yield call, kind, edge_contacts(operands[source], indices, analytic_faces.get(source, {})), complete
+        body = operands[source]
+        contacts = edge_contacts(body, indices, analytic_faces.get(source, {}))
+        yield call, kind, contacts, complete, complete and len(indices) > 1 and has_corner(body, indices)
 
 
 def fillet_entry(entry, operands, judged):
     case = entry["case"]
     judgement = judged.get(case, {})
     blends = list(blend_contacts(entry, operands, judgement))
-    kinds = {kind for _, kind, _, _ in blends}
+    kinds = {kind for _, kind, _, _, _ in blends}
     chamfer = bool(kinds & {"chamfer", "chamfer_sides"})
     item = {
         "id": case,
@@ -234,26 +286,26 @@ def fillet_entry(entry, operands, judged):
 
     spline_round = any(
         faces & SPLINE_SURFACES
-        for _, kind, contacts, _ in blends if kind == "round"
+        for _, kind, contacts, _, _ in blends if kind == "round"
         for _, faces in contacts
     )
     item["list"] = "6.2" if spline_round else "6.3"
     reasons = []
     if not blends:
         reasons.append("missing-trace")
-    if any(not complete or any(not faces for _, faces in contacts) for _, _, contacts, complete in blends):
+    if any(not complete or any(not faces for _, faces in contacts) for _, _, contacts, complete, _ in blends):
         reasons.append("missing-contacts")
-    if any(has_corner(call) for call, _, _, _ in blends):
+    if any(corner for _, _, _, _, corner in blends):
         reasons.append("corner")
-    if any(len(set((call.get("params") or {}).get("sizes") or [])) > 1 for call, _, _, _ in blends):
+    if any(len(set((call.get("params") or {}).get("sizes") or [])) > 1 for call, _, _, _, _ in blends):
         reasons.append("radii")
     if any(
         faces - {"plane"} and not (curve == "circle" and faces == {"plane", "cylinder"})
-        for _, kind, contacts, _ in blends if kind in {"chamfer", "chamfer_sides"}
+        for _, kind, contacts, _, _ in blends if kind in {"chamfer", "chamfer_sides"}
         for curve, faces in contacts
     ):
         reasons.append("chamfer-curved")
-    if any(kind == "chamfer_sides" and "angle" in (call["params"].get("second") or {}) for call, kind, _, _ in blends):
+    if any(kind == "chamfer_sides" and "angle" in (call["params"].get("second") or {}) for call, kind, _, _, _ in blends):
         reasons.append("chamfer-angle")
     return classify_volume(item, entry.get("expected") or {}, judgement, reasons)
 
@@ -410,6 +462,9 @@ def render(data, extent_notes):
         out += ["", f"### After derivation ({len(later)})", ""]
         out += table(["Case", "Operation", "Reasons"],
                      [[f"`{i['id']}`", i["operation"], codes(i)] for i in later])
+        scopes = [f"- `{i['id']}` {i['scope']}" for i in items if "scope" in i]
+        if scopes:
+            out += ["", *scopes]
     out += ["", f"## 6.9 extent ({len(data['extent'])} proposed tests)", ""]
     for name in data["extent"]:
         note = extent_notes.get(name)

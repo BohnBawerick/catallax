@@ -43,7 +43,9 @@ cross-hole and boss cases use the far side of the preserved top rim, away
 from the Boolean tool. That witness identifies a contact without establishing
 the final topology. Cases with incomplete contacts stay deferred.
 
-The script defers volumes for shared edge endpoints, multiple sizes in one
+The script counts each picked edge once. At shared vertices it checks for a
+continuation around a common face with matching tangent contacts before
+assigning a corner reason. It defers volumes for unresolved junctions, multiple sizes in one
 blend call, unverified curved setbacks, distance-angle chamfers, and donor
 refusals.
 `judgements.json` records other differences and the cases where the same
@@ -67,8 +69,9 @@ to drop or split a test beside its name for the owner to consider.
 Update `SOLIDCRAFT_COMMIT`, review the input changes, and update the
 judgements and counts as needed before running the generator. A judgement
 must name a case at the pin, and each shell case needs a judgement.
-`tools/checks/test_p2_case_lists.py` checks the proposal sizes, a worked
-chamfer, and the generated output.
+`tools/checks/test_p2_case_lists.py` checks the proposal sizes, worked blends and the generated output. Its
+pinned inputs cover a cone from a degree-one loft of two coaxial circles,
+a loft of two fit-point spline profiles, and a split sphere-plane rim.
 
 ## Licences
 

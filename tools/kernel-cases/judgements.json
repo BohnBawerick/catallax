@@ -116,6 +116,9 @@
     "190-fillet-rim-as-tall-as-wall": {
       "volume_basis": "The disc or cylinder has a 90 degree circular rim. The round reaches the boundary exactly at the stated radius and sweeps the same circular section."
     },
+    "193-paste-copies-the-fillets": {
+      "scope": "The candidate covers rounds on two explicitly placed blocks, with paste behavior reserved for the later SolidDraft task."
+    },
     "19684-fillet-spline-rim-notched-at-its-seam-r0-12": {
       "contact_witnesses": {
         "b15": [
@@ -183,6 +186,9 @@
           2
         ]
       }
+    },
+    "2752-fillet-rim-of-flat-cut-on-sphere": {
+      "volume_basis": "A radius-2 sphere cut by the plane z = 1 has one circular rim, where the R1 rolling-ball centers form the radius-1 circle at z = 0."
     },
     "2797-chamfer-two-distances-circular-rim": {
       "volume_basis": "The R3 cylinder is 2 mm high. The 1 mm radial setback and 0.5 mm axial setback cut the same revolved triangle."
@@ -255,7 +261,7 @@
     },
     "7770-hole-rim-chamfer-meets-disc-rim-chamfer": {
       "reasons": [
-        "overlap",
+        "continuation",
         "numerical-volume"
       ]
     },
@@ -297,6 +303,16 @@
     "cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip": {
       "reasons": [
         "continuation"
+      ]
+    },
+    "cov-fillet-exact-cone-cylinder-sharing-a-ball-r1": {
+      "reasons": [
+        "numerical-volume"
+      ]
+    },
+    "cov-fillet-exact-cylinders-touching-at-a-point-r1": {
+      "reasons": [
+        "numerical-volume"
       ]
     },
     "cov-fillet-section-chamfer-box-edge-3": {
@@ -630,7 +646,8 @@
       ]
     },
     "2531-shell-point-pick-after-parameter-edit": {
-      "volume_basis": "The final bar is rectangular. The cavity is a smaller box terminating at the selected open end."
+      "volume_basis": "The final bar is rectangular. The cavity is a smaller box terminating at the selected open end.",
+      "scope": "The proposed volume assumes the right end face is already resolved, with saved-pick behavior reserved for the later SolidDraft task."
     },
     "25721-shell-d-plate-with-box-at-its-arc-tangent-side": {
       "reasons": [

@@ -40,10 +40,12 @@ Moving a closed patch's seam remains open. `tube-seam-inside-a-face` is a rounde
 
 ## Census controls
 
-All 822 files that passed in the [P1 baseline](../step-census-phase-6/README.md) passed in the uncapped comparison of main (`67e579b`) with `7e19ea9d` under the P1 protocol. Later changes include the admission order, extension search and incidence proof for joined bounds. The comparison at the final candidate revision is pending. The observer used `u64::MAX` for its work allowance and 600 seconds per file.
+All 822 files that passed in the [P1 baseline](../step-census-phase-6/README.md) still pass at the merged revision. The comparison ran main (`67e579b`) against `b0a626d`, the final head of the change, under the P1 protocol. The observer used `u64::MAX` for its work allowance and 600 seconds per file.
 
 - No file lost or gained a pass, and no body changed tier or proof.
 - No file took a source repair.
-- Work rose by at most 0.08% (`00000826`, 53,463,738 to 53,504,390). No file rose over 10%.
+- Work rose by at most 0.65% (`00009779`, 20,289,466 to 20,421,491). No file rose over 10%.
+
+An earlier comparison at `7e19ea9d`, before review changed the admission order, the extension search and the incidence proof for joined bounds, gave the same passes with a largest rise of 0.08%.
 
 The D5 manifold-part split remains a separate open item. The roadmap lists 27 files for D5. The 20M comparison covered the 31 files the [opened census](../../archive/research/step-census-opened/README.md) marked `shell.open-or-nonmanifold`. Both revisions yielded 1,612 retained-surface bodies, 8 certified solids, 1 numerical solid and 4 sampled solids. Twenty files spent the 20M allowance. The shell refusals name no face for the leave-out repair to remove.

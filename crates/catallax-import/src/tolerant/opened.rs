@@ -655,6 +655,7 @@ fn checked_admit_under(
         return;
     }
     let mut strict_refusals: Vec<Option<Error>> = vec![None; result.bodies.len()];
+    let mut unmapped = vec![false; result.bodies.len()];
     for index in 0..result.bodies.len() {
         if current_operation_work().exhausted {
             break;
@@ -679,7 +680,12 @@ fn checked_admit_under(
             }
         };
         let definition = match single.definition(dec) {
-            Ok(definition) => definition,
+            Ok(definition) => {
+                unmapped[index] = definition
+                    .named_faces()
+                    .any(|(_, face)| matches!(face.surface, crate::Surface::Retained(_)));
+                definition
+            }
             Err(error) => {
                 strict_refusals[index] = Some(error.clone());
                 let stop = control_refusal(&error);
@@ -788,8 +794,9 @@ fn checked_admit_under(
         }
         let outcome = &mut result.bodies[index];
         let named = strict_refusals[index].as_ref();
-        eprintln!("P4DBG pass source={} named={:?}", matches!(outcome.storage, Storage::Source), named);
-        if !matches!(outcome.storage, Storage::Source) || named.and_then(named_entity).is_none() {
+        if !matches!(outcome.storage, Storage::Source)
+            || (named.and_then(named_entity).is_none() && !unmapped[index])
+        {
             continue;
         }
         if let Err(error) = leave_out(outcome, named, &result.source, index, step, dec) {
@@ -902,7 +909,6 @@ fn leave_out(
         Err(_) => return Ok(()),
     };
     let mut shells = definition.shells;
-    eprintln!("P4DBG decoded faces={:?} unread={}", shells.iter().flat_map(|s| s.faces.iter().map(|f| (f.name.clone(), matches!(f.surface, crate::Surface::Retained(_))))).collect::<Vec<_>>(), unread.len());
     let mut left: Vec<SourceRepair> = unread
         .into_iter()
         .map(|(face, error)| SourceRepair::LeftOutFace {
@@ -910,6 +916,21 @@ fn leave_out(
             refusal: describe(&error.into()),
         })
         .collect();
+    // A face on a carrier the checked reader has no mapping for cannot pass
+    // the strict build, which refuses it as import.geometry-mapping-required.
+    for shell in &mut shells {
+        dec.charge_work(shell.faces.len() as u64)?;
+        shell.faces.retain(|face| {
+            let unmapped = matches!(face.surface, crate::Surface::Retained(_));
+            if unmapped {
+                left.push(SourceRepair::LeftOutFace {
+                    face: face.name.clone(),
+                    refusal: "import.geometry-mapping-required: retained source carrier has no admitted native mapping".into(),
+                });
+            }
+            !unmapped
+        });
+    }
     let mut named = strict_refusal.and_then(|error| Some((named_entity(error)?, describe(error))));
     for _ in 0..MAX_LEFT_OUT_ROUNDS {
         if let Some((entity, refusal)) = named.take() {
@@ -948,7 +969,6 @@ fn leave_out(
                 return Ok(());
             }
             Some(error) => {
-                eprintln!("P4DBG strict {error:?}");
                 let error = Error::from(error);
                 named = Some((
                     match named_entity(&error) {

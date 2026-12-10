@@ -28,6 +28,8 @@ NOT_TRACED = "runner.analytic-pair"
 
 # Without the fork fixes the tracer gives the candidates of the pinned SMLib.
 FIXES = ("none", "all")
+# Each switched fix alone, for --each.
+EACH = ("wr74", "wr75", "wr76", "wr77", "wr79")
 
 
 def score(corpus, runner, namespace, fixes):
@@ -39,12 +41,12 @@ def score(corpus, runner, namespace, fixes):
     return json.loads((corpus / "results" / f"score_{run}.json").read_text())
 
 
-def report(out, head, namespace, scratch):
+def report(out, head, namespace, scratch, modes):
     corpus = scratch / "corpus"
     ssi.fetch(corpus)
     runner = ssi.build(scratch / "build", "ssi_candidates")
     cases = {}
-    for fixes in FIXES:
+    for fixes in modes:
         rows = score(corpus, runner, namespace, fixes)
         if len(rows) != ssi.CASE_COUNT:
             sys.exit(f"{fixes}: expected one score for each of the {ssi.CASE_COUNT} pinned corpus pairs")
@@ -66,7 +68,7 @@ def report(out, head, namespace, scratch):
     traced = [c for c in cases if c["traced"]]
     counts = {
         fixes: {v: sum(c["fixes"][fixes]["verdict"] == v for c in traced) for v in VERDICTS}
-        for fixes in FIXES
+        for fixes in modes
     }
     summary = {
         "corpus": {"url": ssi.CORPUS_URL, "commit": ssi.CORPUS_COMMIT, "mode": ssi.MODE, "approximation_tolerance": ssi.TOL},
@@ -87,7 +89,7 @@ def report(out, head, namespace, scratch):
     ]
     lines += [
         f"| {fixes} | " + " | ".join(str(counts[fixes][v]) for v in VERDICTS) + " |"
-        for fixes in FIXES
+        for fixes in modes
     ]
     print("\n".join(lines))
     lines += ["", "| Pair | Class | Without the fixes | With the fixes | First flag with the fixes |", "| --- | --- | --- | --- | --- |"]
@@ -105,6 +107,7 @@ def main():
         allow_abbrev=False,
     )
     p.add_argument("--out", required=True, type=pathlib.Path, help="new folder for the summary")
+    p.add_argument("--each", action="store_true", help="also score each fix alone")
     a = p.parse_args()
     if a.out.exists():
         sys.exit(f"{a.out} exists; give a new folder")
@@ -112,7 +115,7 @@ def main():
     namespace = uuid.uuid4().hex
     scratch = ssi.ROOT / "target" / "ssi-corpus" / namespace
     try:
-        report(a.out, head, namespace, scratch)
+        report(a.out, head, namespace, scratch, FIXES + EACH if a.each else FIXES)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 

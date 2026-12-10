@@ -10,7 +10,8 @@
 //! usage: `ssi_candidates <case.json> gsi <tolerance> <out.json>`
 //!
 //! `CATALLAX_SSI_FIXES` is `all` (the default) for every ported fork fix,
-//! or `none` for the candidates of the pinned SMLib.
+//! `none` for the candidates of the pinned SMLib, or one of `wr74`, `wr75`,
+//! `wr76`, `wr77` and `wr79` for that fix alone.
 
 use catallax_trace::{
     extent::Extent2,
@@ -238,11 +239,32 @@ fn main() -> ExitCode {
         eprintln!("usage: ssi_candidates <case.json> gsi <tolerance> <out.json>");
         return ExitCode::from(2);
     };
+    let none = TraceFixes::default();
     let fixes = match std::env::var("CATALLAX_SSI_FIXES").as_deref() {
         Ok("all") | Err(_) => TraceFixes::all(),
-        Ok("none") => TraceFixes::default(),
+        Ok("none") => none,
+        Ok("wr74") => TraceFixes {
+            contact_points: true,
+            ..none
+        },
+        Ok("wr75") => TraceFixes {
+            tangent_curves: true,
+            ..none
+        },
+        Ok("wr76") => TraceFixes {
+            tangent_curves_once: true,
+            ..none
+        },
+        Ok("wr77") => TraceFixes {
+            singular_splits: true,
+            ..none
+        },
+        Ok("wr79") => TraceFixes {
+            probation_loops: true,
+            ..none
+        },
         Ok(other) => {
-            eprintln!("unknown CATALLAX_SSI_FIXES {other}: use all or none");
+            eprintln!("unknown CATALLAX_SSI_FIXES {other}: use all, none or one of wr74 to wr79");
             return ExitCode::from(2);
         }
     };

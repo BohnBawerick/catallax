@@ -118,3 +118,26 @@ disjoint answer, run the example directly on a copy of the pinned case.
 ```sh
 ssi_case y23_t6_ex4_tangential_point.json gsi 1e-6 out.json
 ```
+
+## Tracer candidates
+
+`catallax-trace` is the ported SMLib tracer. Catallax uses its output only as
+unproved candidates, so the scores above say nothing about the tracer itself.
+A second runner grades those candidates the way the corpus grades SMLib.
+
+```sh
+python3 -B tools/ssi-corpus/candidates.py --out /tmp/ssi-candidates
+```
+
+`crates/catallax-intersect/examples/ssi_candidates.rs` reads a case's NURBS
+nets and planes as written decimals rounded to doubles, runs the tracer at the
+approximation tolerance 1e-6 and samples each returned curve at 2,001
+parameters. It passes no exact layer. A pair with an analytic cylinder, cone,
+sphere or torus is not traced: Catallax answers those in closed form before
+any trace.
+
+The script scores the traced pairs twice. `CATALLAX_SSI_FIXES=none` gives the
+candidates of the pinned SMLib. `CATALLAX_SSI_FIXES=all` turns on every fix
+ported from the SolidCraft fork (`TraceFixes::all()`). `--each` also scores
+each fix alone. `summary.md` lists the two main verdicts for each pair. The verdicts are the corpus scorer's: PASS, INACCURATE,
+WRONG TOPOLOGY, INCOMPLETE, ERROR and CRASH. ERROR means the trace failed.

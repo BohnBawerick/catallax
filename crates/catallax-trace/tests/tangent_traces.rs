@@ -230,3 +230,99 @@ fn a_small_loop_between_nearly_tangent_surfaces_is_traced() {
         assert!((radius - 1e-4).abs() < 1e-6, "off the loop: {p:?}");
     }
 }
+
+/// The saddle `z = x y` over `[-1, 1]^2`, a bilinear net.
+fn saddle() -> BSplineSurface {
+    let knots = vec![0.0, 0.0, 1.0, 1.0];
+    let points = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)]
+        .map(|(x, y)| ControlPoint {
+            coordinates: [x, y, x * y, NO_WEIGHT],
+        })
+        .to_vec();
+    BSplineSurface::new([1, 1], [knots.clone(), knots], [2, 2], points).expect("saddle")
+}
+
+/// How close an end of a traced curve comes to the origin.
+fn nearest_end(curves: &[IntersectionCurve]) -> f64 {
+    curves
+        .iter()
+        .filter(|curve| !curve.curve.is_degenerate(1e-9))
+        .flat_map(|curve| {
+            let points = samples(curve);
+            [points[0], points[points.len() - 1]]
+        })
+        .map(|p| (p.x * p.x + p.y * p.y + p.z * p.z).sqrt())
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A saddle meets its tangent plane in two lines that cross at the origin.
+/// SMLib's marcher steps straight through the crossing, so no curve ends
+/// there. The split ends the curves at the singular point (fix WR-77).
+#[test]
+fn a_curve_is_split_at_the_singular_point_it_passes() {
+    let (saddle, plane) = (saddle(), level(0.0));
+    let whole = trace(&saddle, &plane, TraceFixes::default());
+    assert!(
+        nearest_end(&whole) > 0.5,
+        "SMLib ends no curve at the crossing"
+    );
+    let split = trace(
+        &saddle,
+        &plane,
+        TraceFixes {
+            singular_splits: true,
+            ..TraceFixes::default()
+        },
+    );
+    assert!(split.len() > whole.len(), "the curves are split");
+    assert!(nearest_end(&split) < 1e-3, "a piece ends at the crossing");
+}
+
+/// `z = (x^2 + y^2 - 1)^2` over `[-2, 2]^2`, a degree (4, 4) Bezier net.
+fn quartic_ring() -> BSplineSurface {
+    // The Bezier coefficients of `x^2` and `x^4` on `[-2, 2]`.
+    let square = [4.0, 0.0, -4.0 / 3.0, 0.0, 4.0];
+    let fourth = [16.0, -16.0, 16.0, -16.0, 16.0];
+    let mut points = Vec::new();
+    for i in 0..5 {
+        for j in 0..5 {
+            let z = fourth[i] + fourth[j] + 2.0 * square[i] * square[j]
+                - 2.0 * square[i]
+                - 2.0 * square[j]
+                + 1.0;
+            points.push(ControlPoint {
+                coordinates: [
+                    f64::from(i as u8) - 2.0,
+                    f64::from(j as u8) - 2.0,
+                    z,
+                    NO_WEIGHT,
+                ],
+            });
+        }
+    }
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+    BSplineSurface::new([4, 4], [knots.clone(), knots], [5, 5], points).expect("quartic")
+}
+
+/// The quartic touches the plane `z = 0` along the unit circle and crosses
+/// it nowhere. The marcher's predictor steps along `n1 x n2`, which is
+/// zero on the circle, so SMLib returns nothing. The tangential curve pass
+/// solves the contact and marches along it (fix WR-75).
+#[test]
+fn a_closed_tangent_curve_is_traced() {
+    let (ring, plane) = (quartic_ring(), level(0.0));
+    assert!(trace(&ring, &plane, TraceFixes::default()).is_empty());
+    let curves = trace(
+        &ring,
+        &plane,
+        TraceFixes {
+            tangent_curves: true,
+            ..TraceFixes::default()
+        },
+    );
+    assert_eq!(curves.len(), 1, "one tangent circle");
+    assert_eq!(curves[0].kind, CurveKind::Tangent);
+    for p in samples(&curves[0]) {
+        assert!((p.x.hypot(p.y) - 1.0).abs() < 1e-5, "off the circle: {p:?}");
+    }
+}

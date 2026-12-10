@@ -100,6 +100,22 @@ int main() {
             oi(vectors.GetSize());
             for (ULONG i = 0; i < vectors.GetSize(); ++i) { od(vectors[i].x); od(vectors[i].y); od(vectors[i].z); }
         }
+    } else if (op == "approximate") {
+        long controls = ri(), par = ri(), dim = ri(), degree = ri();
+        long npoints = ri();
+        SmTArray<SmPoint3d> points;
+        for (long i = 0; i < npoints; ++i) points.Add(r3());
+        long nvectors = ri();
+        SmTArray<SmVector3d> vectors;
+        for (long i = 0; i < nvectors; ++i) vectors.Add(r3());
+        long has_more = ri(), nmore = ri();
+        SmTArray<SmVector3d> more;
+        for (long i = 0; i < nmore; ++i) more.Add(r3());
+        SmBSplineCurve *c = NULL;
+        if (status(SmBSplineCurve::CreateApproximatingCurve(context, controls, par, dim, degree, points, vectors,
+                                                            has_more ? &more : NULL, c))) {
+            raw_curve(*c);
+        }
     } else if (op == "fair") {
         SmTArray<SmPoint3d> points;
         SmTArray<SmVector3d> tangents, higher;

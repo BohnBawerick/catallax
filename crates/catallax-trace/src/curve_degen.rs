@@ -854,7 +854,7 @@ fn removal_error(
 }
 
 /// `N_BasisIEval` from `NL_LEFT`: the `i`th basis function at `u`.
-fn basis_value(knots: &[f64], i: i64, p: i64, u: f64) -> Result<f64, Fault> {
+pub(crate) fn basis_value(knots: &[f64], i: i64, p: i64, u: f64) -> Result<f64, Fault> {
     let m = knots.len() as i64 - 1;
     let n = m - p - 1;
     let k = |j: i64| knots[j as usize];

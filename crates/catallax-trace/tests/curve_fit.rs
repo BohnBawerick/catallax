@@ -28,6 +28,44 @@ fn run(op: &str, input: &mut Input, out: &mut Output) {
         }
         return;
     }
+    if op == "approximate" {
+        let controls = input.i() as usize;
+        let parameterization = match input.i() {
+            0 => Parameterization::Uniform,
+            1 => Parameterization::ChordLength,
+            _ => Parameterization::Centripetal,
+        };
+        let dimension = input.i() as usize;
+        let degree = input.i() as usize;
+        let points: Vec<_> = (0..input.i()).map(|_| input.v3()).collect();
+        let vectors: Vec<_> = (0..input.i()).map(|_| input.v3()).collect();
+        let has_more = input.i() != 0;
+        let more: Vec<_> = (0..input.i()).map(|_| input.v3()).collect();
+        let result = BSplineCurve::approximating_curve(
+            controls,
+            parameterization,
+            dimension,
+            degree,
+            &points,
+            &vectors,
+            has_more.then_some(&more[..]),
+        );
+        if let Some(curve) = out.status(result) {
+            out.i(curve.dimension() as i64);
+            out.i(curve.degree() as i64);
+            out.i(curve.control_points().len() as i64);
+            out.i(curve.knots().len() as i64);
+            for &knot in curve.knots() {
+                out.d(knot);
+            }
+            for point in curve.control_points() {
+                for value in point.coordinates {
+                    out.d(value);
+                }
+            }
+        }
+        return;
+    }
     assert!(matches!(op, "interpolate" | "interpolate-planar"));
     let parameterization = match input.i() {
         0 => Parameterization::Uniform,
@@ -94,7 +132,7 @@ fn curve_fit_matches_smlib() {
     // The fit is plain arithmetic and a banded solve: no budget.
     let report = run_gate(&lines(false), |_| 0, run);
     assert!(
-        report.cases >= 1200,
+        report.cases >= 1600,
         "the gate lost cases: {}",
         report.cases
     );

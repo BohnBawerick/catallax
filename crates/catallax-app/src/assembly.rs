@@ -11,8 +11,8 @@ pub use catallax_field::assembly::Mass;
 use catallax_field::{assembly::Relation, mass};
 use catallax_measure::{Accuracy, Enclosure};
 use catallax_numbers::{
-    Answer, Decider, OperationWork, Rational, Refusal, operation_budget_active,
-    with_operation_budget,
+    Answer, Decider, OperationWork, Rational, Refusal, current_operation_work,
+    operation_budget_active, with_operation_budget,
 };
 use catallax_topology::Model;
 
@@ -324,7 +324,7 @@ pub struct PairRelation {
     /// Clash, contact, a proven gap, or the typed cause the pair is
     /// unresolved.
     pub relation: Result<Answer<BodyRelation>, QueryRefusal>,
-    /// The work the pair spent of its own allowance.
+    /// The work the pair spent.
     pub work: OperationWork,
 }
 
@@ -354,7 +354,16 @@ pub fn interference(
                 )
             };
             let (relation, work) = if operation_budget_active() {
-                (run(), catallax_numbers::current_operation_work())
+                let before = current_operation_work();
+                let relation = run();
+                let after = current_operation_work();
+                let work = OperationWork {
+                    used: after.used.saturating_sub(before.used),
+                    exhausted: after.exhausted && !before.exhausted,
+                    refunded: after.refunded.saturating_sub(before.refunded),
+                    uncharged: after.uncharged.saturating_sub(before.uncharged),
+                };
+                (relation, work)
             } else {
                 with_operation_budget(pair_work, run)
             };

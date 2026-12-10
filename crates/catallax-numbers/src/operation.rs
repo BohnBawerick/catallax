@@ -258,21 +258,6 @@ pub(crate) fn angle_reductions() -> u32 {
     })
 }
 
-/// Units the active request may still charge, under the cap of any open
-/// [`capped_attempt`], or `None` outside a request allowance. Reading it
-/// charges nothing. A caller sizes a cap from it, as a share of what is left.
-pub fn remaining_operation_work() -> Option<u64> {
-    ACTIVE.with(|slot| {
-        slot.borrow().as_ref().map(|state| {
-            if state.aborted.load(AtomicOrdering::Acquire) {
-                0
-            } else {
-                state.limit.saturating_sub(state.used)
-            }
-        })
-    })
-}
-
 /// Observes request accounting without charging it.
 /// Outside a request budget every counter is zero/false.
 pub fn current_operation_work() -> OperationWork {

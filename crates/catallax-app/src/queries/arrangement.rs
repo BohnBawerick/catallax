@@ -14,12 +14,13 @@
 //! classified first, then one point strictly inside each face; a sample
 //! outside the other solid's proven box is outside without a ray. A
 //! boundary shell with one sample strictly inside the other solid and one
-//! strictly outside crosses its boundary. With no sample inside, the two
-//! solids' proven boxes are compared in the frames of their planar face
-//! normals ([`super::separation`]); boxes apart there set the solids apart,
-//! and the gap comes from [`catallax_measure::solid_gap`]. Otherwise every
-//! pair of faces
-//! whose boxes meet is proven apart by the certified interval search, and
+//! strictly outside crosses its boundary. In the staged search, which runs
+//! only where the search alone spends the request, the two solids' proven
+//! boxes are then compared in the frames of their planar face normals
+//! ([`super::separation`]) when no sample is inside; boxes apart there set
+//! the solids apart, and the gap comes from
+//! [`catallax_measure::solid_gap`]. Otherwise every pair of faces whose
+//! boxes meet is proven apart by the certified interval search, and
 //! the samples decide per shell, as SMLib decides per solid, since a solid
 //! may have voids: with every shell outside the other solid the pair is
 //! clear, and its gap comes from [`catallax_measure::solid_gap`], whose
@@ -69,12 +70,23 @@ const BITS: u32 = 128;
 /// of `catallax_measure::distance::PreparedFace` (`PLANAR_LEVELS`).
 const GRID_LEVELS: u32 = 3;
 
-/// One boundary or grid sample's classification may spend this share of
-/// what the request has left: an eighth. Source: one rounded-corner vertex
-/// of the P4 tray classified against a turned P3 reserved more than the 86M
-/// the 3.3 clash assembly had left, where the tray's other vertices cost at
-/// most 4M each and no sample of the relation tests spends more than 4.7M.
-const SAMPLE_SHARE: u64 = 8;
+/// In the staged search, the work a sample that spends the request may give
+/// back: `from` is what the request had refunded when the search started,
+/// and `left` the most this search gives back.
+#[derive(Clone, Copy)]
+struct Refunds {
+    from: u64,
+    left: u64,
+}
+
+impl Refunds {
+    fn open(self) -> bool {
+        catallax_numbers::current_operation_work()
+            .refunded
+            .saturating_sub(self.from)
+            < self.left
+    }
+}
 
 /// Exact lower and upper corners.
 type Corners = [[Rational; 2]; 3];
@@ -534,6 +546,7 @@ fn classify(
     scratch: &mut Model,
     side: &Side,
     point: &Point3,
+    refunds: Option<Refunds>,
     dec: &mut Decider,
 ) -> Result<Class, Refusal> {
     if let Some(c) = &side.corners
@@ -563,26 +576,32 @@ fn classify(
             Outcome::NotExact(_) | Outcome::Refused(_) => dec.check_deadline()?,
         }
     }
-    // One sample may spend a share of what is left: past it the sample is
-    // unknown and the search goes on with the others.
-    let cap = catallax_numbers::remaining_operation_work().map(|left| left / SAMPLE_SHARE);
-    let class = catallax_numbers::capped_attempt(|| {
-        if let Some(cap) = cap {
-            catallax_numbers::cap_attempt(cap);
-        }
-        Ok(match classify_point(scratch, side.body, point, dec) {
-            Outcome::Proven(Containment::Inside) => Class::Inside,
-            Outcome::Proven(Containment::Outside) => Class::Outside,
-            Outcome::ProvenCoincident(_) => Class::Boundary,
-            Outcome::NotExact(_) | Outcome::Refused(_) => Class::Unknown,
+    let mut proven = |dec: &mut Decider| match classify_point(scratch, side.body, point, dec) {
+        Outcome::Proven(Containment::Inside) => Some(Class::Inside),
+        Outcome::Proven(Containment::Outside) => Some(Class::Outside),
+        Outcome::ProvenCoincident(_) => Some(Class::Boundary),
+        Outcome::NotExact(_) | Outcome::Refused(_) => None,
+    };
+    // In the staged search a sample that spends the request is unknown, and
+    // its work goes back while the search may still give work back.
+    let class = match refunds {
+        Some(refunds) if refunds.open() => catallax_numbers::refund_on_refusal(|| {
+            let class = proven(dec);
+            if catallax_numbers::current_operation_work().exhausted {
+                Err(())
+            } else {
+                Ok(class)
+            }
         })
-    });
+        .unwrap_or(None),
+        _ => proven(dec),
+    };
     match class {
-        Ok(Class::Unknown) | Err(_) => {
+        Some(class) => Ok(class),
+        None => {
             dec.check_deadline()?;
             Ok(Class::Unknown)
         }
-        Ok(class) => Ok(class),
     }
 }
 
@@ -596,6 +615,8 @@ struct Arrangement<'m> {
     witnesses: Vec<(usize, Sample)>,
     /// Some boundary point lies on the other solid's boundary.
     contact: bool,
+    /// The staged search's refunds of samples that spend the request.
+    refunds: Option<Refunds>,
 }
 
 impl Arrangement<'_> {
@@ -608,7 +629,13 @@ impl Arrangement<'_> {
                 for (vertex, faces) in samples {
                     dec.check_deadline()?;
                     let point = self.model.geom().position(self.model.vertex(vertex).point);
-                    let class = classify(&mut self.scratch, &self.sides[1 - x], &point, dec)?;
+                    let class = classify(
+                        &mut self.scratch,
+                        &self.sides[1 - x],
+                        &point,
+                        self.refunds,
+                        dec,
+                    )?;
                     if self.record(x, s, class, Sample { point, faces }) {
                         return Ok(true);
                     }
@@ -629,7 +656,13 @@ impl Arrangement<'_> {
                         continue;
                     };
                     let point = point.value;
-                    let class = classify(&mut self.scratch, &self.sides[1 - x], &point, dec)?;
+                    let class = classify(
+                        &mut self.scratch,
+                        &self.sides[1 - x],
+                        &point,
+                        self.refunds,
+                        dec,
+                    )?;
                     let faces = vec![face];
                     if self.record(x, s, class, Sample { point, faces }) {
                         return Ok(true);
@@ -822,7 +855,8 @@ impl Arrangement<'_> {
             let q = sample
                 .point
                 .plus(&normal.scaled(&Real::from(-step.clone())));
-            if classify(&mut self.scratch, &self.sides[x], &q, dec)? != Class::Inside {
+            if classify(&mut self.scratch, &self.sides[x], &q, self.refunds, dec)? != Class::Inside
+            {
                 continue;
             }
             let rho = clearance(
@@ -870,8 +904,10 @@ impl Arrangement<'_> {
                     Real::from(&span[i][0] + &(&t * &(&span[i][1] - &span[i][0])))
                 });
                 let point = Point3::new(c[0].clone(), c[1].clone(), c[2].clone());
-                if classify(&mut self.scratch, &self.sides[0], &point, dec)? != Class::Inside
-                    || classify(&mut self.scratch, &self.sides[1], &point, dec)? != Class::Inside
+                if classify(&mut self.scratch, &self.sides[0], &point, self.refunds, dec)?
+                    != Class::Inside
+                    || classify(&mut self.scratch, &self.sides[1], &point, self.refunds, dec)?
+                        != Class::Inside
                 {
                     continue;
                 }
@@ -920,13 +956,15 @@ impl Arrangement<'_> {
 
 /// Clash or clear where the overlap Boolean refused with `refused`. Pairs
 /// that stay undecided keep that refusal, with what this search proved
-/// added to its detail.
+/// added to its detail. `staged` is `None` for the search alone, and for
+/// the staged search the most work its samples may give back.
 pub(super) fn relation(
     model: &Model,
     first: BodyId,
     second: BodyId,
     accuracy: &Accuracy,
     mut refused: Refusal,
+    staged: Option<u64>,
     dec: &mut Decider,
 ) -> Answered<BodyRelation> {
     // A Boolean that spent the whole allowance leaves nothing to search with.
@@ -943,6 +981,10 @@ pub(super) fn relation(
         faces: Faces::default(),
         witnesses: Vec::new(),
         contact: false,
+        refunds: staged.map(|left| Refunds {
+            from: catallax_numbers::current_operation_work().refunded,
+            left,
+        }),
     };
     // Boundary samples: vertices, as OpenCASCADE, then one point inside each
     // face, as SMLib.
@@ -950,7 +992,8 @@ pub(super) fn relation(
     // With no sample inside the other solid, proven boxes apart in the frame
     // of a planar face normal set the solids apart before any face pair is
     // searched: their boxes in the model axes already meet.
-    if !crossing
+    if staged.is_some()
+        && !crossing
         && search.witnesses.is_empty()
         && let Some(floor) = separation(model, &mut search.scratch, first, second, false, dec)?
     {

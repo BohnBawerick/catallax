@@ -452,15 +452,21 @@ pub fn overlap_volume(
 /// `measure.accuracy-not-reached` mark, the bounded answer kind. Zero
 /// overlap with a proven zero gap is [`BodyRelation::Contact`].
 ///
-/// The overlap Boolean may spend all but a tenth of what the request has
-/// left. Where it stops there, refuses or leaves the overlap unresolved, the pair is decided
-/// from boundary samples instead: solids whose proven boxes are apart in a
-/// frame of a planar face normal are clear, a boundary point strictly inside
-/// the other solid proves a clash, boundaries proven apart with every shell
-/// outside the other solid prove a clear pair, and one solid wholly inside
-/// the other overlaps by its own volume. A clash proven from a sample
+/// Where the overlap Boolean refuses or leaves the overlap unresolved, the
+/// pair is decided from boundary samples instead: a boundary point strictly
+/// inside the other solid proves a clash, boundaries proven apart with every
+/// shell outside the other solid prove a clear pair, and one solid wholly
+/// inside the other overlaps by its own volume. A clash proven from a sample
 /// encloses the overlap between an inscribed ball and the boxes' overlap,
 /// the bounded kind. A pair still undecided keeps the Boolean's refusal.
+///
+/// Only where that path spends the request, in the Boolean or in the
+/// samples, does its work go back to the allowance and a staged search run
+/// in its place: solids whose proven boxes are apart in a frame of a planar
+/// face normal are clear, and a sample whose classification spends the
+/// request is unknown, with its work given back, up to the work the first
+/// path spent. A pair the first path answers keeps its answer, marks and
+/// work at any allowance.
 ///
 /// A body whose construction carries a distance bound, such as a fitted
 /// rolling-ball fillet, answers for its definition, which lies within that
@@ -506,21 +512,32 @@ pub fn body_relation(
                 marks,
             )
         } else {
-            // Where the Boolean refuses or stops at its cap, the arrangement
-            // search answers. A Boolean that finishes under the cap keeps its
-            // answer and every charge.
-            let cap = catallax_numbers::remaining_operation_work()
-                .map(|left| left - left / ARRANGEMENT_SHARE);
-            let volume = catallax_numbers::capped_attempt(|| {
-                if let Some(cap) = cap {
-                    catallax_numbers::cap_attempt(cap);
-                }
+            // Where the Boolean refuses, the arrangement search answers. A
+            // Boolean that spends the request gives its work back to the
+            // staged search.
+            match unless_spent(|| {
                 overlap_volume(model, first, second, accuracy, dec).map_err(|e| e.refusal)
-            });
-            match volume {
-                Ok(overlap) => overlap,
-                Err(refused) => {
-                    return arrangement::relation(model, first, second, accuracy, refused, dec);
+            }) {
+                Ok(Ok(overlap)) => overlap,
+                Ok(Err(refused)) => {
+                    return arrangement_relation(model, first, second, accuracy, refused, dec);
+                }
+                Err((volume, left)) => {
+                    let refused = volume.err().unwrap_or_else(|| {
+                        Refusal::new(
+                            "numbers.operation-budget",
+                            "operation work allowance exhausted",
+                        )
+                    });
+                    return arrangement::relation(
+                        model,
+                        first,
+                        second,
+                        accuracy,
+                        refused,
+                        Some(left),
+                        dec,
+                    );
                 }
             }
         };
@@ -537,19 +554,52 @@ pub fn body_relation(
                 "app.relation-overlap",
                 format!("overlap volume is unresolved in {:?} mm^3", overlap.value),
             );
-            return arrangement::relation(model, first, second, accuracy, refused, dec);
+            return arrangement_relation(model, first, second, accuracy, refused, dec);
         }
         gap_relation(model, first, second, overlap.marks, None, accuracy, dec)
     })
 }
 
-/// The overlap Boolean of [`body_relation`] may spend all but this share of
-/// what the request has left: a tenth stays for the arrangement search.
-/// Source: in the 3.3 clash assembly, the collar against either turned P3
-/// spent the whole allowance in the Boolean, and the arrangement search then
-/// needs 2.3M and 1.0M of the 100M application allowance; the largest overlap
-/// Boolean that answers in the relation tests spends 2.5M.
-const ARRANGEMENT_SHARE: u64 = 10;
+/// Runs `run` with every charge kept, as if inline, unless it spends the
+/// request. Then its work goes back to the allowance, the exhaustion is
+/// cleared, and the result comes back as `Err` with the units it spent.
+fn unless_spent<T>(run: impl FnOnce() -> T) -> Result<T, (T, u64)> {
+    let before = catallax_numbers::current_operation_work().refunded;
+    catallax_numbers::refund_on_refusal(|| {
+        let result = run();
+        if catallax_numbers::current_operation_work().exhausted {
+            Err(result)
+        } else {
+            Ok(result)
+        }
+    })
+    .map_err(|result| {
+        let after = catallax_numbers::current_operation_work().refunded;
+        (result, after.saturating_sub(before))
+    })
+}
+
+/// The arrangement search where the overlap Boolean refused or left the
+/// overlap unresolved. The search without the staged steps runs first; only
+/// where it spends the request does the staged search run, with the work
+/// given back.
+fn arrangement_relation(
+    model: &Model,
+    first: BodyId,
+    second: BodyId,
+    accuracy: &Accuracy,
+    refused: Refusal,
+    dec: &mut Decider,
+) -> Answered<BodyRelation> {
+    match unless_spent(|| {
+        arrangement::relation(model, first, second, accuracy, refused.clone(), None, dec)
+    }) {
+        Ok(result) => result,
+        Err((_, left)) => {
+            arrangement::relation(model, first, second, accuracy, refused, Some(left), dec)
+        }
+    }
+}
 
 /// The two bodies' construction bounds together, when either has one: the
 /// sum of every distance bound their marks carry, other than the value

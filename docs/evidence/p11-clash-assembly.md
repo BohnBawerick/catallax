@@ -20,12 +20,13 @@ On main at `67e579b06`, 40 pairs answered and 38 were unresolved:
 - Contact is an answer, `BodyRelation::Contact`.
 - A part with field-only steps is held between its envelope and its solid core, the part's steps without the field-only ones. P6's core is its 1 mm shell less the bore. The part's gap lies between the envelope's gap and the core's, and its overlap between the core's overlap and the envelope's.
 - A body with a construction distance bound answers clear when its boxes and the other solid's are apart by more than the bounds. The gap runs from that separation less the bounds to the nearest pair of boundary samples plus the bounds. Where a fitted face has no proven box, an outer box comes from its edges and its surface, or from its control points.
-- The overlap Boolean keeps a tenth of the allowance for the arrangement search, and gives back its work when it refuses or stops. One sample's classification may spend an eighth of what is left. With no sample inside the other solid, the search compares the solids' boxes in the frame of each planar face normal, so a part turned by a rational rotation is boxed along its own sides. This idea follows solidcore's staged `interiors_disjoint` separations; no code is taken from it.
-- The roadmap line runs these proofs before the overlap Boolean. They run where the Boolean refuses or stops at its cap instead, so every pair the Boolean answers keeps its exact answer, marks and work. The cap keeps the Boolean from spending the allowance first, which was the reason to run them earlier.
+- The overlap Boolean and the arrangement search run first as on main. Only where that path spends the request does its work go back to the allowance, and a staged search runs in its place. With no sample inside the other solid, the staged search compares the solids' boxes in the frame of each planar face normal, so a part turned by a rational rotation is boxed along its own sides. A sample whose classification spends the request is unknown there, and its work goes back, up to the work the first path spent. This idea follows solidcore's staged `interiors_disjoint` separations; no code is taken from it.
+- A step that subtracts a field-only step's material refuses `app.relation-envelope`: its body holds less than the material, so it is no outer bound.
+- The roadmap line runs these proofs before the overlap Boolean. They run only where main's path exhausts the request instead. A pair that main answers, at any allowance, keeps its exact answer, marks and work; the tight-allowance regression in clash_assembly.rs holds this.
 
 ## After
 
-77 pairs answer. Every pair that answered on main gives the same exact enclosure and marks, compared as exact rationals. Its work is the same, except P3 against P3, which fell from 2,392,128 to 2,386,733 units because the refused Boolean's work is given back. The field yardstick agrees on 45 pairs and answers no pair the B-rep leaves unresolved.
+77 pairs answer. Every pair that answered on main gives the same exact enclosure, marks and work, compared as exact rationals. The field yardstick agrees on 45 pairs and answers no pair the B-rep leaves unresolved.
 
 | Pair | Before | After | Work |
 | --- | --- | --- | ---: |

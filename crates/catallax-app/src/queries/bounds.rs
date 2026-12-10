@@ -74,9 +74,11 @@ impl MaterialBounds {
 /// field-only step is exact. Otherwise its core is built into `built`'s model
 /// from the Boolean steps between the field-only steps and `step`, with each
 /// field-only step's material taken as empty: a union keeps the other
-/// operand's core, a subtraction removes the tool's whole envelope, and an
-/// intersection needs both cores. Any other step that reads a field-only
-/// step refuses `app.relation-envelope` with its name.
+/// operand's core, a subtraction removes its solid tool, and an
+/// intersection needs both cores. A subtraction whose tool reads a
+/// field-only step, and any other step that reads one, refuses
+/// `app.relation-envelope` with its name: the body of a step that subtracts
+/// field-only material holds less than the material.
 pub fn material_bounds(
     built: &mut Built,
     step: &StepId,
@@ -120,8 +122,16 @@ pub fn material_bounds(
                 ),
             ));
         };
+        if *kind == BooleanKind::Subtract && envelopes.contains_key(tool) {
+            return Err(Refusal::new(
+                "app.relation-envelope",
+                format!(
+                    "{} subtracts the field-only material of {}, so its body holds less than the material and is no outer bound",
+                    s.id, envelopes[tool]
+                ),
+            ));
+        }
         let (target_core, tool_core) = (core_of(target), core_of(tool));
-        let tool_envelope = built.bodies.get(tool).copied();
         let pair = match kind {
             BooleanKind::Union => match (target_core, tool_core) {
                 (Some(a), Some(b)) => Some((a, b, BoolOp::Unite)),
@@ -130,7 +140,7 @@ pub fn material_bounds(
                     None
                 }
             },
-            BooleanKind::Subtract => match (target_core, tool_envelope) {
+            BooleanKind::Subtract => match (target_core, tool_core) {
                 (Some(a), Some(b)) => Some((a, b, BoolOp::Subtract)),
                 (core, _) => {
                     cores.insert(s.id.clone(), core);

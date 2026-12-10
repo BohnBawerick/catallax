@@ -479,6 +479,172 @@ fn every_pair_gets_one_of_three_answers_at_every_thread_count() {
     assert_eq!(observed, expected, "observed:\n{table}");
 }
 
+/// The parts the B-rep holds exactly, without P5's fitted fillet: the
+/// instances main related at a tight allowance.
+const EXACT: [usize; 10] = [0, 1, 4, 5, 6, 7, 8, 9, 10, 12];
+
+/// Answers main gave at a tight allowance, with their work: (allowance,
+/// first, second, answer, work). Main refused the pairs not listed.
+#[rustfmt::skip]
+const MAIN_AT_TIGHT: [(u64, usize, usize, Expect, u64); 67] = [
+    (3_000_000, 0, 4, Exact("24"), 880_344),
+    (3_000_000, 0, 7, Exact("75"), 1_278_578),
+    (3_000_000, 0, 8, Exact("173/2"), 880_344),
+    (3_000_000, 0, 10, Exact("87"), 830_890),
+    (3_000_000, 0, 12, Exact("143/20"), 822_439),
+    (3_000_000, 1, 4, Exact("27"), 227_210),
+    (3_000_000, 1, 7, Exact("78"), 620_730),
+    (3_000_000, 1, 8, Exact("179/2"), 227_210),
+    (3_000_000, 1, 9, Near("105.1829144"), 999_649),
+    (3_000_000, 1, 10, Near("90.4890238"), 547_609),
+    (3_000_000, 1, 12, Near("15.36374277"), 180_821),
+    (3_000_000, 4, 6, Wide("38.9999"), 2_903_232),
+    (3_000_000, 4, 7, Exact("129"), 509_290),
+    (3_000_000, 4, 8, Exact("281/2"), 148_798),
+    (3_000_000, 4, 9, Near("155.7150114"), 221_889),
+    (3_000_000, 4, 10, Near("141.3374531"), 105_301),
+    (3_000_000, 4, 12, Near("45.72163382"), 60_196),
+    (3_000_000, 5, 6, Clash { marked: true }, 2_392_128),
+    (3_000_000, 5, 12, Wide("35.5964"), 1_500_785),
+    (3_000_000, 6, 12, Wide("15.1031"), 1_187_822),
+    (3_000_000, 7, 8, Exact("1/2"), 637_657),
+    (3_000_000, 7, 9, Clash { marked: false }, 285_034),
+    (3_000_000, 7, 12, Exact("1813/20"), 451_563),
+    (3_000_000, 8, 9, Near("17.85372088"), 183_296),
+    (3_000_000, 8, 10, Exact("13/2"), 61_814),
+    (3_000_000, 8, 12, Near("105.6045099"), 60_196),
+    (3_000_000, 9, 10, Near("28.54834939"), 145_189),
+    (3_000_000, 9, 12, Near("125.2050272"), 63_294),
+    (3_000_000, 10, 12, Near("103.1248758"), 7_454),
+    (10_000_000, 0, 1, Exact("1"), 3_538_876),
+    (10_000_000, 0, 4, Exact("24"), 880_344),
+    (10_000_000, 0, 7, Exact("75"), 1_278_578),
+    (10_000_000, 0, 8, Exact("173/2"), 880_344),
+    (10_000_000, 0, 9, Near("100.5319182"), 6_977_520),
+    (10_000_000, 0, 10, Exact("87"), 830_890),
+    (10_000_000, 0, 12, Exact("143/20"), 822_439),
+    (10_000_000, 1, 4, Exact("27"), 227_210),
+    (10_000_000, 1, 7, Exact("78"), 620_730),
+    (10_000_000, 1, 8, Exact("179/2"), 227_210),
+    (10_000_000, 1, 9, Near("105.1829144"), 999_649),
+    (10_000_000, 1, 10, Near("90.4890238"), 547_609),
+    (10_000_000, 1, 12, Near("15.36374277"), 180_821),
+    (10_000_000, 4, 5, Wide("48.9999"), 4_942_063),
+    (10_000_000, 4, 6, Wide("38.9999"), 2_903_232),
+    (10_000_000, 4, 7, Exact("129"), 509_290),
+    (10_000_000, 4, 8, Exact("281/2"), 148_798),
+    (10_000_000, 4, 9, Near("155.7150114"), 221_889),
+    (10_000_000, 4, 10, Near("141.3374531"), 105_301),
+    (10_000_000, 4, 12, Near("45.72163382"), 60_196),
+    (10_000_000, 5, 6, Clash { marked: true }, 2_392_128),
+    (10_000_000, 5, 7, Exact("30"), 5_717_346),
+    (10_000_000, 5, 8, Wide("41.5752"), 6_552_621),
+    (10_000_000, 5, 9, Wide("55.536"), 6_089_823),
+    (10_000_000, 5, 12, Wide("35.5964"), 1_500_785),
+    (10_000_000, 6, 7, Exact("40"), 4_715_675),
+    (10_000_000, 6, 8, Wide("51.9085"), 5_694_586),
+    (10_000_000, 6, 9, Wide("65.5305"), 6_083_854),
+    (10_000_000, 6, 12, Wide("15.1031"), 1_187_822),
+    (10_000_000, 7, 8, Exact("1/2"), 637_657),
+    (10_000_000, 7, 9, Clash { marked: false }, 285_034),
+    (10_000_000, 7, 12, Exact("1813/20"), 451_563),
+    (10_000_000, 8, 9, Near("17.85372088"), 183_296),
+    (10_000_000, 8, 10, Exact("13/2"), 61_814),
+    (10_000_000, 8, 12, Near("105.6045099"), 60_196),
+    (10_000_000, 9, 10, Near("28.54834939"), 145_189),
+    (10_000_000, 9, 12, Near("125.2050272"), 63_294),
+    (10_000_000, 10, 12, Near("103.1248758"), 7_454),
+];
+
+/// Answers main gave relating the exact parts one after another inside one
+/// allowance of 40M; the pair after these exhausted it.
+const MAIN_SHARED: [(usize, usize, Expect, u64); 2] =
+    [(0, 1, Exact("1"), 3_565_604), (0, 4, Exact("24"), 647_382)];
+
+#[test]
+fn pairs_main_answered_keep_their_answer_and_work_at_tight_allowances() {
+    let accuracy = Accuracy::default();
+    let found = |pair: &catallax_app::assembly::PairRelation| {
+        (
+            format!("{:?}", expect(&answered(&pair.relation))),
+            pair.work.used,
+        )
+    };
+    // Each allowance relates the exact parts' pairs in order, both on one
+    // model, as main did: the curves' equations the first allowance built
+    // stay for the second.
+    let tight = assembly();
+    for limit in [3_000_000, 10_000_000] {
+        for (i, j) in pairs(EXACT.len())
+            .into_iter()
+            .map(|(i, j)| (EXACT[i], EXACT[j]))
+        {
+            let parts = [tight.instances[i].bounds, tight.instances[j].bounds];
+            let (report, _) = with_operation_budget(limit, || {
+                interference(&tight.built.model, &parts, &accuracy, limit)
+            });
+            if let Some((.., answer, work)) = MAIN_AT_TIGHT
+                .iter()
+                .find(|row| (row.0, row.1, row.2) == (limit, i, j))
+            {
+                assert_eq!(
+                    found(&report[0]),
+                    (format!("{answer:?}"), *work),
+                    "({limit}, {i}, {j})"
+                );
+            }
+        }
+    }
+    let assembly = assembly();
+    let parts: Vec<MaterialBounds> = EXACT
+        .iter()
+        .map(|&k| assembly.instances[k].bounds)
+        .collect();
+    let (report, _) = with_operation_budget(40_000_000, || {
+        interference(&assembly.built.model, &parts, &accuracy, 40_000_000)
+    });
+    for (i, j, answer, work) in MAIN_SHARED {
+        let pair = report
+            .iter()
+            .find(|pair| (EXACT[pair.first], EXACT[pair.second]) == (i, j))
+            .unwrap();
+        assert_eq!(found(pair), (format!("{answer:?}"), work), "({i}, {j})");
+    }
+}
+
+#[test]
+fn a_part_that_subtracts_a_lattice_has_no_outer_bound() {
+    // The block less a lattice on its upper half keeps the struts there. Its
+    // B-rep body is the block less the lattice's region, which holds less
+    // than the material, so the cube over the region is no clear pair.
+    let identity = r#"{"rotation":["1","0","0","0"],"translation":["0","0","0"]}"#;
+    let text = format!(
+        r#"{{"format":"catallax-recipe/3","name":"cut","steps":[
+            {{"id":"block","op":"block","size":["10","10","10"],"pose":{identity}}},
+            {{"id":"region","op":"block","size":["10","10","5"],"pose":{{"rotation":["1","0","0","0"],"translation":["0","0","5"]}}}},
+            {{"id":"lattice","op":"lattice","region":"region","cell":"cubic","size":"2","frame":{identity},"radius":{{"constant":"0.3"}}}},
+            {{"id":"cut","op":"boolean","kind":"subtract","target":"block","tool":"lattice"}},
+            {{"id":"cube","op":"block","size":["2","2","2"],"pose":{{"rotation":["1","0","0","0"],"translation":["4","4","6"]}}}}
+        ],"result":"cut"}}"#
+    );
+    let recipe = Recipe::parse(&text).unwrap();
+    let mut built = evaluate(&recipe, &mut Decider::default()).unwrap();
+    let cut = StepId::new("cut").unwrap();
+    let refusal = material_bounds(&mut built, &cut, &mut Decider::default()).unwrap_err();
+    assert_eq!(refusal.code, "app.relation-envelope", "{refusal}");
+    let application = catallax_app::build(
+        &recipe,
+        &catallax_mesh::MeshOptions::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let cube = application.built.bodies[&StepId::new("cube").unwrap()];
+    let refusal = application
+        .body_relation(cube, &Accuracy::default(), &mut Decider::default())
+        .unwrap_err();
+    assert_eq!(refusal.refusal.code, "app.relation-envelope", "{refusal}");
+}
+
 /// Pairs where the field confirms the B-rep's clash or gap, of 78. The
 /// field answers no pair the B-rep leaves unresolved.
 const FIELD_AGREES: usize = 45;

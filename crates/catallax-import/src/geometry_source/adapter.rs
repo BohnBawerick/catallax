@@ -28,10 +28,9 @@ struct Adapter<'a> {
     leave_out: Option<LeaveOut>,
 }
 
-/// The faces a body is read without: those named beforehand, and those whose
-/// own reading refused as unsupported, with that refusal.
+/// The faces a body is read without: those whose own reading refused as
+/// unsupported, with that refusal.
 struct LeaveOut {
-    skip: BTreeSet<EntityId>,
     unread: Vec<(String, ImportRefusal)>,
 }
 fn invalid(id: EntityId, detail: &str) -> ImportRefusal {
@@ -119,15 +118,14 @@ impl ParsedStep {
         .model(entity, solid)
     }
 
-    /// [`Self::body_definition`] for checked admission, read without the
-    /// faces in `skip` and without any face whose own reading refuses as
-    /// unsupported. Those faces come back with their refusals.
+    /// [`Self::body_definition`] for checked admission, read without any
+    /// face whose own reading refuses as unsupported. Those faces come back
+    /// with their refusals.
     pub(crate) fn body_definition_leaving_out(
         &self,
         entity: EntityId,
         solid: bool,
         scale: &Rational,
-        skip: &BTreeSet<EntityId>,
         dec: &mut Decider,
     ) -> Result<(BodyDefinition, Vec<(String, ImportRefusal)>), ImportRefusal> {
         let mut adapter = Adapter {
@@ -137,10 +135,7 @@ impl ParsedStep {
             active: BTreeSet::new(),
             native: false,
             body: None,
-            leave_out: Some(LeaveOut {
-                skip: skip.clone(),
-                unread: Vec::new(),
-            }),
+            leave_out: Some(LeaveOut { unread: Vec::new() }),
         };
         let definition = adapter.model(entity, solid)?;
         let unread = adapter
@@ -304,11 +299,8 @@ impl Adapter<'_> {
     }
     /// The face, or `None` where the body is read without it.
     fn kept_face(&mut self, id: EntityId) -> Result<Option<Face>, ImportRefusal> {
-        let Some(leave_out) = &self.leave_out else {
+        if self.leave_out.is_none() {
             return self.face(id).map(Some);
-        };
-        if leave_out.skip.contains(&id) {
-            return Ok(None);
         }
         let active = self.active.clone();
         match self.face(id) {

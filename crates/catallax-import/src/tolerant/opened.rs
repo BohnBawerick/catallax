@@ -654,6 +654,7 @@ fn checked_admit_under(
     if result.first_refusal.as_ref().is_some_and(control_refusal) {
         return;
     }
+    let mut strict_refusals: Vec<Option<Error>> = vec![None; result.bodies.len()];
     for index in 0..result.bodies.len() {
         if current_operation_work().exhausted {
             break;
@@ -680,6 +681,7 @@ fn checked_admit_under(
         let definition = match single.definition(dec) {
             Ok(definition) => definition,
             Err(error) => {
+                strict_refusals[index] = Some(error.clone());
                 let stop = control_refusal(&error);
                 outcome.refusal = Some(error);
                 if stop {
@@ -705,6 +707,7 @@ fn checked_admit_under(
             }
         }
         outcome.refusal = Some(strict_refusal.clone().into());
+        strict_refusals[index] = outcome.refusal.clone();
         if current_operation_work().exhausted {
             break;
         }
@@ -784,16 +787,11 @@ fn checked_admit_under(
             break;
         }
         let outcome = &mut result.bodies[index];
-        eprintln!("P4DBG pass storage_source={} refusal={:?}", matches!(outcome.storage, Storage::Source), outcome.refusal);
-        if !matches!(outcome.storage, Storage::Source)
-            || !matches!(
-                outcome.refusal,
-                Some(Error::Source(ImportRefusal::Unsupported { .. }))
-            )
-        {
+        let named = strict_refusals[index].as_ref();
+        if !matches!(outcome.storage, Storage::Source) || named.and_then(named_entity).is_none() {
             continue;
         }
-        if let Err(error) = leave_out(outcome, &result.source, index, step, dec) {
+        if let Err(error) = leave_out(outcome, named, &result.source, index, step, dec) {
             retain_surface(outcome, error.into());
             break;
         }
@@ -831,8 +829,8 @@ fn repaired_retry(
 /// Reads of a refused body without faces, each leaving out a face a refusal names.
 const MAX_LEFT_OUT_ROUNDS: usize = 8;
 
-/// The face a refusal names, by source instance number.
-fn named_face(error: &Error) -> Option<crate::geometry_source::EntityId> {
+/// The entity an unsupported refusal names, by source instance number.
+fn named_entity(error: &Error) -> Option<crate::geometry_source::EntityId> {
     match error {
         Error::Source(ImportRefusal::Unsupported { entity, .. }) => {
             entity.strip_prefix('#')?.parse().ok()
@@ -848,72 +846,79 @@ fn describe(error: &Error) -> String {
     }
 }
 
-/// A body the checked paths refused, read again without each face a refusal
-/// names (up to [`MAX_LEFT_OUT_ROUNDS`] reads) and built as an open surface
-/// body of the rest. The body keeps the faces it left out, each with the
-/// refusal that named it, in [`BodyOutcome::source_repairs`]. A face is
-/// only left out where a refusal names it, so a refusal of the whole body
-/// leaves its retained source surfaces as they were.
+/// Takes out of `shells` the face that is the named entity or stands on it,
+/// and gives its name.
+fn take_face(
+    shells: &mut [crate::SurfaceShell],
+    entity: crate::geometry_source::EntityId,
+) -> Option<String> {
+    let name = format!("#{entity}");
+    for shell in shells {
+        let found = shell.faces.iter().position(|face| {
+            face.name == name
+                || matches!(&face.surface, crate::Surface::Retained(geometry) if geometry.entity() == entity)
+        });
+        if let Some(position) = found {
+            return Some(shell.faces.remove(position).name);
+        }
+    }
+    None
+}
+
+/// A body the checked paths refused, built as an open surface body of its
+/// other faces where its own reading or a strict refusal names a face. Each
+/// further strict refusal that names a face leaves that face out too, up to
+/// [`MAX_LEFT_OUT_ROUNDS`] builds. The body keeps the faces it left out, each
+/// with the refusal that named it, in [`BodyOutcome::source_repairs`]. A
+/// refusal that names no face leaves the retained source surfaces as they
+/// were.
 fn leave_out(
     outcome: &mut BodyOutcome,
+    strict_refusal: Option<&Error>,
     source: &TolerantFile,
     index: usize,
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<(), catallax_numbers::Refusal> {
     let body = &source.bodies[index];
-    eprintln!("P4DBG leave_out start deferred={} refusal={:?}", body.deferred_source.is_some(), outcome.refusal);
     let Some(retained) = &body.deferred_source else {
         return Ok(());
     };
-    let mut skip = std::collections::BTreeSet::new();
-    let mut left = Vec::new();
-    let mut named = outcome
-        .refusal
-        .as_ref()
-        .and_then(|error| named_face(error).map(|face| (face, describe(error))));
+    let (definition, unread) = match retained.source().body_definition_leaving_out(
+        retained.entity(),
+        body.declared_solid,
+        retained.length_mm(),
+        dec,
+    ) {
+        Ok(read) => read,
+        Err(ImportRefusal::ResourceLimit) => {
+            dec.check_deadline()?;
+            return Err(catallax_numbers::Refusal::new(
+                "numbers.operation-budget",
+                "operation work allowance exhausted",
+            ));
+        }
+        Err(_) => return Ok(()),
+    };
+    let mut shells = definition.shells;
+    let mut left: Vec<SourceRepair> = unread
+        .into_iter()
+        .map(|(face, error)| SourceRepair::LeftOutFace {
+            face,
+            refusal: describe(&error.into()),
+        })
+        .collect();
+    let mut named = strict_refusal.and_then(|error| Some((named_entity(error)?, describe(error))));
     for _ in 0..MAX_LEFT_OUT_ROUNDS {
-        if let Some((face, refusal)) = named.take() {
-            if !skip.insert(face) {
-                return Ok(());
+        if let Some((entity, refusal)) = named.take() {
+            dec.charge_work(shells.iter().map(|shell| shell.faces.len() as u64).sum())?;
+            match take_face(&mut shells, entity) {
+                Some(face) => left.push(SourceRepair::LeftOutFace { face, refusal }),
+                None if left.is_empty() => return Ok(()),
+                None => {}
             }
-            left.push(SourceRepair::LeftOutFace {
-                face: format!("#{face}"),
-                refusal,
-            });
         }
-        let (definition, unread) = match retained.source().body_definition_leaving_out(
-            retained.entity(),
-            body.declared_solid,
-            retained.length_mm(),
-            &skip,
-            dec,
-        ) {
-            Ok(read) => read,
-            Err(ImportRefusal::ResourceLimit) => {
-                dec.check_deadline()?;
-                return Err(catallax_numbers::Refusal::new(
-                    "numbers.operation-budget",
-                    "operation work allowance exhausted",
-                ));
-            }
-            Err(e) => { eprintln!("P4DBG decode err {e:?}"); return Ok(()) }
-        };
-        for (face, error) in unread {
-            if let Some(id) = face.strip_prefix('#').and_then(|id| id.parse().ok()) {
-                skip.insert(id);
-            }
-            left.push(SourceRepair::LeftOutFace {
-                face,
-                refusal: describe(&error.into()),
-            });
-        }
-        let faces: usize = definition
-            .shells
-            .iter()
-            .map(|shell| shell.faces.len())
-            .sum();
-        if left.is_empty() || faces == 0 {
+        if left.is_empty() || shells.iter().all(|shell| shell.faces.is_empty()) {
             return Ok(());
         }
         let file = crate::StepFile {
@@ -921,12 +926,12 @@ fn leave_out(
             solids: Vec::new(),
             surface_models: vec![crate::SurfaceModel {
                 name: body.name.clone(),
-                shells: definition
-                    .shells
-                    .into_iter()
+                shells: shells
+                    .iter()
+                    .filter(|shell| !shell.faces.is_empty())
                     .map(|shell| crate::SurfaceShell {
                         closed: false,
-                        ..shell
+                        ..shell.clone()
                     })
                     .collect(),
             }],
@@ -941,12 +946,14 @@ fn leave_out(
                 return Ok(());
             }
             Some(error) => {
-                eprintln!("P4DBG strict refused {error:?}");
                 let error = Error::from(error);
-                named = named_face(&error).map(|face| (face, describe(&error)));
-                if named.is_none() {
-                    return Ok(());
-                }
+                named = Some((
+                    match named_entity(&error) {
+                        Some(entity) => entity,
+                        None => return Ok(()),
+                    },
+                    describe(&error),
+                ));
             }
         }
     }

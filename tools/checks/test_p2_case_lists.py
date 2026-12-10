@@ -23,8 +23,8 @@ class CaseListTests(unittest.TestCase):
         self.assertEqual(lists.OUT_MD.read_text(), lists.render(self.data, self.judged["extent_notes"]))
         self.assertEqual(lists.OUT_JSON.read_text(), lists.dump(self.data))
 
-    def test_every_case_is_sorted_once_and_none_is_agreed(self):
-        self.assertEqual(self.data["status"], "proposed: the owner has not agreed these lists")
+    def test_every_case_is_sorted_once_and_the_lists_are_agreed(self):
+        self.assertEqual(self.data["status"], "agreed: the owner agreed these lists as proposed on 10 December 2026")
         for area, count in (("fillets", 370), ("shell", 72)):
             ids = [item["id"] for item in self.data[area]]
             self.assertEqual(len(ids), count, area)

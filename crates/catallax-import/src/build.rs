@@ -77,7 +77,7 @@ pub fn build_file(
     file: &StepFile,
     step: Option<&StepId>,
 ) -> Result<Vec<BodyId>, ImportRefusal> {
-    build_file_with_deadline(model, file, step, None)
+    build_file_with_joined_loops(model, file, step, None, &[])
         .map(|bodies| bodies.into_iter().map(|built| built.body).collect())
         .map_err(|failure| failure.error)
 }
@@ -96,17 +96,18 @@ impl From<BodyId> for BuiltBody {
     }
 }
 
-pub(crate) fn build_file_with_deadline(
+pub(crate) fn build_file_with_joined_loops(
     model: &mut Model,
     file: &StepFile,
     step: Option<&StepId>,
     deadline: Option<Instant>,
+    joined_faces: &[&str],
 ) -> Result<Vec<BuiltBody>, BuildRefusal> {
     let repair = file.solids.iter().any(has_spline);
     let mut bodies = file
         .solids
         .iter()
-        .map(|solid| build_solid_with_repair(model, solid, step, repair, deadline))
+        .map(|solid| build_solid_with_repair(model, solid, step, repair, deadline, joined_faces))
         .collect::<Result<Vec<_>, _>>()?;
     for surface in &file.surface_models {
         bodies.push(build_surface_model_with_deadline(model, surface, step, deadline)?.into());
@@ -178,7 +179,7 @@ pub fn build_solid(
     solid: &Solid,
     step: Option<&StepId>,
 ) -> Result<BodyId, ImportRefusal> {
-    build_solid_with_repair(model, solid, step, has_spline(solid), None)
+    build_solid_with_repair(model, solid, step, has_spline(solid), None, &[])
         .map(|built| built.body)
         .map_err(|failure| failure.error)
 }
@@ -189,6 +190,7 @@ fn build_solid_with_repair(
     step: Option<&StepId>,
     repair: bool,
     deadline: Option<Instant>,
+    joined_faces: &[&str],
 ) -> Result<BuiltBody, BuildRefusal> {
     if !repair {
         return build_solid_exact(model, solid, step, &MarkLog::new(), deadline)
@@ -219,17 +221,18 @@ fn build_solid_with_repair(
             next_refusal: None,
         }));
     }
-    let prepared = crate::incidence_repair::prepare(solid, &gap, deadline).map_err(|reason| {
-        if catallax_numbers::current_operation_work().exhausted {
-            ImportRefusal::ResourceLimit.into()
-        } else {
-            with_face(ImportRefusal::IncidenceGap {
-                gap: gap.clone(),
-                reason,
-                next_refusal: None,
-            })
-        }
-    })?;
+    let prepared =
+        crate::incidence_repair::prepare(solid, &gap, deadline, joined_faces).map_err(|reason| {
+            if catallax_numbers::current_operation_work().exhausted {
+                ImportRefusal::ResourceLimit.into()
+            } else {
+                with_face(ImportRefusal::IncidenceGap {
+                    gap: gap.clone(),
+                    reason,
+                    next_refusal: None,
+                })
+            }
+        })?;
     match build_solid_exact(model, &prepared.solid, step, &prepared.marks, deadline) {
         Ok(body) => Ok(BuiltBody {
             body,

@@ -320,6 +320,7 @@ pub(crate) fn prepare(
     source: &Solid,
     measured: &crate::IncidenceGap,
     deadline: Option<std::time::Instant>,
+    joined_faces: &[&str],
 ) -> Result<Prepared, String> {
     if source
         .faces
@@ -601,9 +602,28 @@ pub(crate) fn prepare(
         reduced.insert(edge.edge.clone(), edge.curve.clone());
     }
     let mut feature2: Option<Rational> = None;
-    for face in &cover.faces {
+    for (original, face) in source.faces.iter().zip(&cover.faces) {
         checkpoint(&mut dec)?;
-        let value = crate::incidence_features::feature_size2(face)?;
+        let mut stationary_join = joined_faces.contains(&face.name.as_str());
+        if stationary_join {
+            for edge in original.loops.iter().flat_map(|bound| &bound.edges) {
+                checkpoint(&mut dec)?;
+                if !matches!(edge.curve, Curve::Line(..))
+                    || !same(&edge.start.point, &moved[&edge.start.point], &mut dec)?
+                    || !same(&edge.end.point, &moved[&edge.end.point], &mut dec)?
+                {
+                    stationary_join = false;
+                    break;
+                }
+            }
+        }
+        // Proof on the original line segments also establishes that projection
+        // leaves the entire touching boundary in place.
+        let value = if stationary_join {
+            crate::incidence_features::feature_size2(original, true)?
+        } else {
+            crate::incidence_features::feature_size2(face, false)?
+        };
         feature2 = Some(if let Some(previous) = feature2 {
             minimum(previous, value, &mut dec)?
         } else {

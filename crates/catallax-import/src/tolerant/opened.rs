@@ -316,9 +316,24 @@ fn strict_retry(
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<Option<BuildRefusal>, catallax_numbers::Refusal> {
+    strict_retry_with_joined_loops(outcome, definition, step, dec, &[])
+}
+
+fn strict_retry_with_joined_loops(
+    outcome: &mut BodyOutcome,
+    definition: &crate::StepFile,
+    step: &StepId,
+    dec: &mut Decider,
+    joined_faces: &[&str],
+) -> Result<Option<BuildRefusal>, catallax_numbers::Refusal> {
     let mut model = Model::new();
-    let built =
-        crate::build::build_file_with_deadline(&mut model, definition, Some(step), dec.deadline());
+    let built = crate::build::build_file_with_joined_loops(
+        &mut model,
+        definition,
+        Some(step),
+        dec.deadline(),
+        joined_faces,
+    );
     dec.check_deadline()?;
     match built {
         Ok(mut bodies) if bodies.len() == 1 && !current_operation_work().exhausted => {
@@ -896,7 +911,14 @@ fn repaired_retry(
     let Some((repaired, repairs)) = repair::repaired(definition, dec)? else {
         return Ok(());
     };
-    if strict_retry(outcome, &repaired, step, dec)?.is_some() {
+    let joined_faces: Vec<_> = repairs
+        .iter()
+        .filter_map(|repair| match repair {
+            SourceRepair::JoinedTouchingLoops { face, .. } => Some(face.as_str()),
+            _ => None,
+        })
+        .collect();
+    if strict_retry_with_joined_loops(outcome, &repaired, step, dec, &joined_faces)?.is_some() {
         return Ok(());
     }
     if repairs

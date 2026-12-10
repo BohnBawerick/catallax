@@ -9,7 +9,7 @@ use catallax_import::{
     sha256_hex,
     tolerant::opened::{self, BodyView, PatchSide, SourceRepair, Tier},
 };
-use catallax_numbers::{Decider, with_operation_budget};
+use catallax_numbers::{Decider, Rational, with_operation_budget};
 use catallax_recipe::StepId;
 use catallax_topology::BodyKind;
 use std::sync::Arc;
@@ -107,6 +107,36 @@ fn assert_joined_pocket(file: opened::OpenedStep, vertices: &[&str]) {
     };
     assert_eq!(loop_count(direct.source_faces()), 2);
     assert_eq!(loop_count(direct.faces()), 1);
+}
+
+#[test]
+fn a_joined_pocket_keeps_its_projected_bottom_in_the_editor() {
+    let source = include_str!("fixtures/repairs/pocket-touching-top-rim.step")
+        .replace(
+            "#4=LINE('',#3,#2);",
+            "#4=B_SPLINE_CURVE_WITH_KNOTS('',1,(#5,#7),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);",
+        )
+        .replace(
+            "#29=CARTESIAN_POINT('',(0.,0.,0.));",
+            "#29=CARTESIAN_POINT('',(0.,0.,0.000001));",
+        );
+    let file = open_using(source.as_bytes(), opened::open_checked_step);
+    assert_eq!(checked_kind(&file), (BodyKind::Solid, 9));
+    assert!(matches!(
+        file.bodies()[0].source_repairs(),
+        [SourceRepair::JoinedTouchingLoops { face, .. }] if face == "#112"
+    ));
+    let mut dec = Decider::default();
+    let direct = DirectSolid::from_opened(Arc::new(file), 0, &mut dec).unwrap();
+    for (faces, z) in [(direct.source_faces(), "0"), (direct.faces(), "0.000001")] {
+        let bottom = faces.iter().find(|face| face.name == "#40").unwrap();
+        let expected = Rational::parse(z).unwrap();
+        assert_eq!(bottom.loops[0].edges.len(), 4);
+        for edge in &bottom.loops[0].edges {
+            assert_eq!(edge.start.point[2], expected);
+            assert_eq!(edge.end.point[2], expected);
+        }
+    }
 }
 
 #[test]

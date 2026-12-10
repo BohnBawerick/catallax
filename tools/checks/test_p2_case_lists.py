@@ -1,10 +1,12 @@
-"""Check the proposed P2 lists and their generated evidence."""
+"""Check the P2 lists and their generated evidence."""
 
 import importlib.util
 import json
 import math
 from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("p2_lists", ROOT / "tools/kernel-cases/lists.py")
@@ -20,39 +22,30 @@ class CaseListTests(unittest.TestCase):
         cls.judged = json.loads((lists.HERE / "judgements.json").read_text())
 
     def test_page_is_rendered_from_the_data(self):
+        self.assertEqual(self.data["status"], "agreed on 10 Dec 2026 by the owner")
         self.assertEqual(lists.OUT_MD.read_text(), lists.render(self.data, self.judged["extent_notes"]))
         self.assertEqual(lists.OUT_JSON.read_text(), lists.dump(self.data))
 
-    def test_only_the_reviewed_data_is_agreed(self):
-        reviewed = self.data.copy()
-        status = reviewed.pop("status")
-        self.assertEqual(lists.agreement_status(reviewed), status)
+    def test_generator_records_owner_agreement(self):
+        notes = {"extent_example": "Suggestion: split the test."}
+        with tempfile.TemporaryDirectory(dir=ROOT) as scratch:
+            src = Path(scratch)
+            extent = src / lists.EXTENT
+            extent.parent.mkdir(parents=True)
+            extent.write_text("#[test]\nfn extent_example() {}\n")
+            with patch.dict(lists.COUNTS, fillets=0, shell=0, extent=1):
+                data = lists.build(src, {"fillets": {}, "shell": {}, "extent_notes": notes})
 
-        fillets = reviewed["fillets"].copy()
-        fillets[0] = {**fillets[0], "tier": "not-proposed", "where": "SolidDraft"}
-        shells = reviewed["shell"].copy()
-        shells[0] = {**shells[0], "catallax": {**shells[0]["catallax"], "volume_mm3": "3481"}}
-        extents = reviewed["extent"].copy()
-        extents[extents.index("extrude_to_a_cylinder_follows_it")] = "replacement_extent_case"
+        status = "agreed on 10 Dec 2026 by the owner"
+        self.assertEqual(data["status"], status)
+        self.assertEqual(json.loads(lists.dump(data))["status"], status)
+        page = lists.render(data, notes)
+        self.assertEqual(page.splitlines()[0], "# P2: agreed case lists for 6.3, 6.2 and 6.9")
+        self.assertIn("The owner agreed these lists as proposed on 10 December 2026.", " ".join(page.split()))
+        self.assertIn("## 6.9 extent (1 agreed tests)", page.splitlines())
+        self.assertIn("- `extent_example` Suggestion: split the test.", page.splitlines())
 
-        for field, change in (
-            ("fillets", fillets),
-            ("shell", shells),
-            ("extent", extents),
-            ("solidcraft", {**reviewed["solidcraft"], "commit": "0" * 40}),
-        ):
-            with self.subTest(field=field):
-                data = {**reviewed, field: change}
-                data["status"] = lists.agreement_status(data)
-                self.assertEqual(json.loads(lists.dump(data))["status"],
-                                 "proposed: the owner has not agreed these lists")
-                page = lists.render(data, self.judged["extent_notes"])
-                self.assertEqual(page.splitlines()[0], "# P2: proposed case lists for 6.3, 6.2 and 6.9")
-                self.assertIn("**These lists await owner agreement.**", page)
-                self.assertIn("## 6.9 extent (100 proposed tests)", page.splitlines())
-
-    def test_every_case_is_sorted_once_and_the_lists_are_agreed(self):
-        self.assertEqual(self.data["status"], "agreed: the owner agreed these lists as proposed on 10 December 2026")
+    def test_every_case_is_sorted_once(self):
         for area, count in (("fillets", 370), ("shell", 72)):
             ids = [item["id"] for item in self.data[area]]
             self.assertEqual(len(ids), count, area)

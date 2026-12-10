@@ -69,8 +69,6 @@ to drop or split a test as a note beside its name.
 Update `SOLIDCRAFT_COMMIT`, review the input changes, and update the
 judgements and counts as needed before running the generator. A judgement
 must name a case at the pin, and each shell case needs a judgement.
-The generator marks both outputs as agreed only when the source revision and
-generated case data match the 10 December proposal.
 `tools/checks/test_p2_case_lists.py` checks proposal sizes, worked blends
 and the rendering of the committed data. Its pinned inputs cover a cone
 from a degree-one loft of two coaxial circles, a loft of two fit-point

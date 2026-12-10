@@ -155,6 +155,68 @@ for prevent in (0, 1):
     fair('near-singular', [0, 0, 0], [1e-9, 0, 0], [1, 1, 0], [1, 0, 1], [], prevent)
 
 
+# Least-squares approximation (CreateApproximatingCurve). Appended after every
+# other case so their seeded inputs stay as they were.
+def approx(kind, controls, par, dim, degree, points, vectors, more=None):
+    assert kind in ('regular', 'tangent', 'touching', 'singular', 'near-singular', 'boundary')
+    tokens = [controls, par, dim, degree, len(points)] + [v(*p) for p in points] + [len(vectors)] + [v(*x) for x in vectors] + [0 if more is None else 1, 0 if more is None else len(more)] + [v(*x) for x in (more or [])]
+    CASES.append(('approximate', kind, ' '.join(str(t) for t in tokens)))
+
+
+def wave(count, scale=1.0):
+    ts = [4.0 * i / (count - 1) for i in range(count)]
+    return [[scale * t, scale * (math.sin(3.0 * t) + rng.uniform(-.05, .05)), scale * math.cos(2.0 * t)] for t in ts]
+
+
+# No derivatives: every parameterisation, degrees 2 to 5, control counts from
+# the fewest to one per point (interpolation).
+for par in (0, 1, 2):
+    for degree in (2, 3, 4, 5):
+        for count in (6, 12, 30):
+            pts = wave(count)
+            for controls in sorted({degree + 1, degree + 2, (count + degree) // 2, count - 1, count}):
+                approx('regular', controls, par, 3, degree, pts, [])
+# End derivatives: one at the start, or one at each end, with second and
+# third derivatives, down to as many control points as end conditions.
+for degree in (2, 3, 4, 5):
+    for nvec in (1, 2):
+        for nmore in (None, 0, 1, 2, 3, 4):
+            pts = path(12)
+            more = None if nmore is None else [r3() for _ in range(nmore)]
+            for controls in sorted({degree + 1, 6, 9, 12}):
+                kind = 'boundary' if controls <= 2 * nvec + 2 else 'regular'
+                approx(kind, controls, 1, 3, degree, pts, [r3() for _ in range(nvec)], more)
+# Data scales, straight data and a long data set.
+for scale in (1e-6, 1e-3, 1e3, 1e8):
+    approx('regular', 7, 1, 3, 3, wave(20, scale), [])
+approx('tangent', 5, 1, 3, 3, [[float(i), 0.0, 0.0] for i in range(10)], [])
+approx('tangent', 4, 0, 3, 2, [[float(i), 2.0 * i, 0.0] for i in range(7)], [])
+approx('regular', 25, 2, 3, 3, wave(200), [])
+# Repeated and nearly repeated points, and all one point.
+base = path(8)
+for par in (0, 1, 2):
+    dup = base[:3] + [base[2]] + base[3:]
+    approx('touching', 5, par, 3, 3, dup, [])
+    approx('touching', len(dup), par, 3, 3, dup, [])
+    near = base[:3] + [[base[2][0] + 1e-13, base[2][1], base[2][2]]] + base[3:]
+    approx('near-singular', 5, par, 3, 3, near, [])
+    approx('near-singular', len(near), par, 3, 3, near, [])
+    approx('singular', 4, par, 3, 3, [base[1]] * 6, [])
+# Refusals: degrees, control counts against the points, too many vectors,
+# and too few points.
+for degree in (0, 1, 18):
+    approx('singular', 6, 1, 3, degree, path(10), [])
+    approx('singular', 6, 1, 3, degree, path(10), [r3(), r3()])
+for degree in (0, 1):
+    approx('singular', 6, 1, 3, degree, path(10), [r3()])
+for controls in (0, 1, 2, 3, 10, 11, 40):
+    approx('boundary', controls, 1, 3, 3, path(10), [])
+approx('singular', 6, 1, 3, 3, path(10), [r3(), r3(), r3()])
+approx('boundary', 4, 1, 3, 3, [], [])
+approx('boundary', 4, 1, 3, 3, [[1.0, 2.0, 3.0]], [])
+approx('boundary', 2, 1, 3, 2, path(2), [])
+
+
 def main():
     oracle = sys.argv[1]
     raw = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -172,8 +234,8 @@ def main():
             sys.exit(f'case {index} {op} {kind}: oracle exit {run.returncode}: {run.stderr.strip()}')
         response = run.stdout.split()
         assert response[0] == op, (index, response)
-        if op == 'fair':
-            lines.append(f'fair {kind} | {inputs} | {" ".join(response[1:])}')
+        if op in ('fair', 'approximate'):
+            lines.append(f'{op} {kind} | {inputs} | {" ".join(response[1:])}')
             continue
         tokens = inputs.split()
         dim, degree, count = int(tokens[1]), int(tokens[2]), int(tokens[3])

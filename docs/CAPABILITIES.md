@@ -27,7 +27,8 @@ Full solid admission is a separate count: 889 of 3,000. The older OpenCASCADE re
 
 | Request | Supported construction |
 | --- | --- |
-| `DeleteFace`, `DeleteFillet` | Remove a four-sided face or cylindrical blend between planar side supports and parallel end planes. |
+| `DeleteFace` | Remove a four-sided face between planar side supports and parallel end planes, or extend planar neighbours to meet: three at one corner, or four along one new edge. |
+| `DeleteFillet` | Remove a four-sided cylindrical blend between planar side supports and parallel end planes. |
 | `DeleteHole` | Remove connected inward coaxial cylindrical walls and blind or stepped caps, then remove complete mouth loops. |
 | `MoveFace`, `OffsetFace`, `ReplaceFace` | Rebuild a planar or cylindrical support and its shared boundaries. Cylinder caps must be perpendicular to the axis. |
 

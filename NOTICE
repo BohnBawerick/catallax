@@ -59,6 +59,15 @@ solidcore's corpus is Apache-2.0 licensed. See licenses/solidcore-APACHE-2.0.txt
 SolidCraft's tests are used under MIT. See licenses/solidcraft-MIT.txt.
 Copyright (c) 2026 SolidCraft contributors
 
+Catallax's least-squares curve fit (crates/catallax-trace/src/curve_fit.rs)
+adapts solidcore's Rust port of SMLib N_FitCrvApproxDerivs and
+N_FitCalcKnotsEndDerivs (solidcore-kernel/src/nurbs/crv_fit/p4.rs) and
+follows the search idea of its crv_fit/within.rs.
+Donor revision: fa961941203541412a870b17e5c72b2e594794ad
+Donor repository: https://github.com/tangency-labs/solidcraft
+Copyright (c) 2026 The solidcore contributors
+The adapted portions remain Apache-2.0 licensed. See licenses/solidcore-APACHE-2.0.txt.
+
 Upstream solidcore NOTICE:
 
 solidcore

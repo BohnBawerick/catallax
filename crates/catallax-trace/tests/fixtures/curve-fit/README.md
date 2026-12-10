@@ -5,7 +5,9 @@
 through points with a vector at each (`N_FitCrvFirstDeriv`, with the banded
 LU solve, the parameter values and the knots under it), with derivatives at the
 ends only, with second and third derivatives at the ends and with none
-(`N_FitCrvHighDerivs`), the two-point line shortcut, and `SmBSplineCurve::FairBlendCurveDerivatives`. The library build is
+(`N_FitCrvHighDerivs`), the two-point line shortcut, `SmBSplineCurve::FairBlendCurveDerivatives`, and
+`SmBSplineCurve::CreateApproximatingCurve` (`N_FitCrvApproxDerivs` with the
+knots of `N_FitCalcKnotsEndDerivs`). The library build is
 the one described in [`../foundation/README.md`](../foundation/README.md).
 Catallax never compiles or links this C++ code.
 
@@ -28,6 +30,15 @@ line shortcut. The fairing cases cover random end conditions with and without
 inflection prevention, parallel, opposite and chord-aligned tangents, S-shaped
 blends, coincident points, zero and tiny tangents, and two, four and odd counts
 of higher derivatives.
+
+The approximation cases (`approximate`) cover the three parameterisations,
+degrees 2 to 5, control counts from the fewest to one per point
+(interpolation), one start derivative or one at each end with up to two more
+at each, data scaled from 1e-6 to 1e8, straight data, 200 points, repeated and
+nearly repeated points, all one point, and SMLib's refusals: degrees, control
+counts against the points, three vectors and too few points. They come after
+every other case in `generate.py`, so the seeded inputs of the others are
+unchanged.
 
 The high-derivative cases take one start vector, two end vectors and none, with
 no extra derivatives, zero to five of them (SMLib uses the first one to four),

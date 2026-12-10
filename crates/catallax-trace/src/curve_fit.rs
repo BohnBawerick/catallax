@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
+// SPDX-FileCopyrightText: Copyright (c) 2026 The solidcore contributors
 // SPDX-License-Identifier: Apache-2.0
 // Modified for Catallax: NLib stacks and matrix descriptors become owned
 // vectors, statuses become `Fault`, and the vectors SMLib rewrites in place
@@ -9,8 +10,17 @@
 // (`N_RealMatrixLuDecompose`, `N_RealMatrixForBack`) and NL_Geom.cpp
 // (`N_DistPtPt`, `N_DistPolygon`). The matching rust-brep unit
 // (`curve/crv_fit_tangents_first_derivs.rs`) was read as a cross-check.
-//! Interpolating a curve through points with a first derivative at each.
+// The least-squares fit (`CreateApproximatingCurve`, `N_FitCrvApproxDerivs`,
+// `N_FitCalcKnotsEndDerivs`) is adapted from solidcore's Rust port of the
+// same SMLib routines, `solidcore-kernel/src/nurbs/crv_fit/p4.rs`
+// (`approx_end_derivs`, `knots_end_derivs`) at SolidCraft commit
+// fa961941203541412a870b17e5c72b2e594794ad, onto this file's basis, band and
+// parameter routines, and checked against the SMLib source. The search of
+// `approximate_within` follows the idea of solidcore's
+// `nurbs/crv_fit/within.rs` (`refit_within`) on point data.
+//! Interpolating and least-squares curves through points.
 //!
+//! The interpolation with a first derivative at each point:
 //! The curve is degree 2 or 3 with a knot at every data parameter and halfway
 //! (degree 2) or a third of the way (degree 3) between them. It solves a
 //! banded system whose storage SMLib addresses by raw offsets: an entry that
@@ -22,6 +32,12 @@
 //! `N_FitCrvHighDerivs`, which fits a curve of any degree with a knot at each
 //! data parameter and the ends' derivatives as extra conditions.
 //!
+//! `CreateApproximatingCurve` fits the points by least squares through the
+//! two end points, optionally with end derivatives, on knots that average
+//! clusters of the data parameters, and solves the banded normal equations.
+//! [`approximate_within`] searches its control-point count for a fit within
+//! a tolerance of the points.
+//!
 //! Every curve is an unproved candidate.
 
 // Indexed loops keep SMLib's index arithmetic.
@@ -31,6 +47,7 @@ use crate::{
     Fault,
     curve_build::constructed,
     curve_compat::division_is_bad,
+    curve_degen::basis_value,
     geometry::solve_quadratic,
     scalar::{EFF_ZERO, EFF_ZERO_SQ},
     spline::{BSplineCurve, ControlPoint, NO_WEIGHT, NO_Z, basis_derivatives},
@@ -445,6 +462,246 @@ fn fit_high_derivatives(
     Ok((knots, a.solve(&rhs)?))
 }
 
+/// An `N_AllocReal2dArray` block: `rows` rows of `columns` entries in one
+/// allocation, so a column past a row's end reads into the next row, as
+/// SMLib's pointer arithmetic does. An entry outside the whole block refuses.
+struct Block {
+    values: Vec<f64>,
+    columns: i64,
+}
+
+impl Block {
+    fn new(rows: usize, columns: usize) -> Self {
+        Self {
+            values: vec![0.0; rows * columns],
+            columns: columns as i64,
+        }
+    }
+
+    fn slot(&self, row: i64, column: i64) -> Result<usize, Fault> {
+        let flat = row * self.columns + column;
+        if flat < 0 || flat as usize >= self.values.len() {
+            return Err(Fault::Degenerate);
+        }
+        Ok(flat as usize)
+    }
+
+    fn get(&self, row: i64, column: i64) -> Result<f64, Fault> {
+        Ok(self.values[self.slot(row, column)?])
+    }
+
+    fn set(&mut self, row: i64, column: i64, value: f64) -> Result<(), Fault> {
+        let slot = self.slot(row, column)?;
+        self.values[slot] = value;
+        Ok(())
+    }
+}
+
+/// `N_FitCalcKnotsEndDerivs`: the `n + p + 2` knots of a least-squares fit
+/// of the parameters `u` by `n + 1` control points with `k` start and `l`
+/// end derivatives. Interior knots average `p` representatives of clusters
+/// of the parameters, so every span holds parameters.
+fn approximation_knots(u: &[f64], n: i64, p: i64, k: i64, l: i64) -> Result<Vec<f64>, Fault> {
+    let m = u.len() as i64 - 1;
+    if n > m || n <= k + l {
+        return Err(Fault::Degenerate);
+    }
+    let at = |index: i64| u.get(index as usize).copied().ok_or(Fault::Degenerate);
+    let nc = n - k - l;
+    let mut knots = vec![0.0; (n + p + 2) as usize];
+    for i in 0..=p {
+        knots[i as usize] = at(0)?;
+        knots[(n + i + 1) as usize] = at(m)?;
+    }
+    let mut representatives = vec![0.0; (nc + 1) as usize];
+    let d = (m as f64 + 1.0) / (nc as f64 + 1.0);
+    let mut low = 0;
+    let mut reach = -1.0;
+    for representative in &mut representatives {
+        reach += d;
+        // `ROUND(x)` is `(NL_INDEX)(x + 0.5)`.
+        let high = (reach + 0.5) as i64;
+        *representative = if low == high {
+            at(low)?
+        } else {
+            let mut sum = 0.0;
+            for j in low..=high {
+                sum += at(j)?;
+            }
+            sum / (high as f64 - low as f64 + 1.0)
+        };
+        low = high + 1;
+    }
+    let mut r = p;
+    for i in 1 - k..=nc - p + l {
+        let (first, last) = (i.max(0), nc.min(i + p - 1));
+        let mut sum = 0.0;
+        for j in first..=last {
+            sum += representatives[j as usize];
+        }
+        r += 1;
+        knots[r as usize] = sum / (last as f64 - first as f64 + 1.0);
+    }
+    Ok(knots)
+}
+
+/// `N_FitCrvApproxDerivs`: knots and control points of the least-squares
+/// curve of degree `p` with `n + 1` control points through the first and
+/// last point, leaving the first with the `start` derivatives and reaching
+/// the last with the `end` derivatives. The end control points come from the
+/// derivatives; the others solve the banded normal equations of the points
+/// between the ends.
+#[allow(clippy::too_many_lines)]
+fn approximate_derivatives(
+    points: &[Vector3],
+    start: &[Vector3],
+    end: &[Vector3],
+    n: i64,
+    p: usize,
+    parameterization: Parameterization,
+) -> Result<(Vec<f64>, Vec<Vector3>), Fault> {
+    // With no points SMLib's highest index is -1 and the count test fails.
+    let m = points.len() as i64 - 1;
+    let (k, l, pi) = (start.len() as i64, end.len() as i64, p as i64);
+    if pi > n || k >= pi || l >= pi || m < n || n <= k + l {
+        return Err(Fault::Degenerate);
+    }
+    // `N_CrvSizeArrays` holds no degree past NLib's limit.
+    if p > MAX_DEGREE {
+        return Err(Fault::Degenerate);
+    }
+    let zero = Vector3::new(0.0, 0.0, 0.0);
+    // `N_VectorBlendPt` and `N_VectorBlendCPt` on unweighted points.
+    let blend = |sum: Vector3, alpha: f64, point: Vector3| {
+        Vector3::new(
+            sum.x + alpha * point.x,
+            sum.y + alpha * point.y,
+            sum.z + alpha * point.z,
+        )
+    };
+    let difference = |a: Vector3, b: Vector3| Vector3::new(a.x - b.x, a.y - b.y, a.z - b.z);
+    let scaled = |alpha: f64, a: Vector3| Vector3::new(alpha * a.x, alpha * a.y, alpha * a.z);
+    let (mm, nn) = (m as usize, n as usize);
+    let u = parameter_values(points, parameterization)?;
+    let knots = approximation_knots(&u, n, pi, k, l)?;
+    let mut controls = vec![zero; nn + 1];
+    let (_, derivatives) = basis_derivatives(&knots, p, u[0], false, k as usize)?;
+    controls[0] = points[0];
+    for i in 1..=k as usize {
+        let mut sum = zero;
+        for j in 0..i {
+            sum = blend(sum, derivatives[i][j], controls[j]);
+        }
+        if division_is_bad(1.0, derivatives[i][i]) {
+            return Err(Fault::Degenerate);
+        }
+        let factor = 1.0 / derivatives[i][i];
+        controls[i] = scaled(factor, difference(start[i - 1], sum));
+    }
+    let (_, derivatives) = basis_derivatives(&knots, p, u[mm], false, l as usize)?;
+    controls[nn] = points[mm];
+    for i in 1..=l as usize {
+        let mut sum = zero;
+        for j in 0..i {
+            sum = blend(sum, derivatives[i][p - i + j + 1], controls[nn - i + j + 1]);
+        }
+        if division_is_bad(1.0, derivatives[i][p - i]) {
+            return Err(Fault::Degenerate);
+        }
+        let factor = 1.0 / derivatives[i][p - i];
+        controls[nn - i] = scaled(factor, difference(end[i - 1], sum));
+    }
+    if n == k + l + 1 {
+        return Ok((knots, controls));
+    }
+    // What each point between the ends leaves once the end control points
+    // are taken off.
+    let mut rest = vec![zero; mm - 1];
+    for i in 1..mm {
+        let mut near_start = zero;
+        for j in 0..=k {
+            let value = basis_value(&knots, j, pi, u[i])?;
+            near_start = blend(near_start, value, controls[j as usize]);
+        }
+        let mut near_end = zero;
+        for j in 0..=l {
+            let value = basis_value(&knots, n - j, pi, u[i])?;
+            near_end = blend(near_end, value, controls[(n - j) as usize]);
+        }
+        rest[i - 1] = difference(difference(points[i], near_start), near_end);
+    }
+    // The normal equations: SMLib's band of width `2p + 1`, the basis rows of
+    // the points in a block, and for each unknown the first and last point
+    // whose row reaches it.
+    let half = pi;
+    let mut rj = pi;
+    let mut sj = pi - k - 1;
+    let mut ej = -2 - k;
+    let nd = n - k - l - 2;
+    let mut a = Block::new(mm - 1, p + 1);
+    let mut index = vec![0i64; mm - 1];
+    let mut first = vec![0i64; nd as usize + 1];
+    let mut last = vec![m - 2; nd as usize + 1];
+    let mut normal = Band::new(nd as usize + 1, 2 * p + 1);
+    for i in 1..mm {
+        let (span, basis) = basis_eval(&knots, p, u[i])?;
+        let j = span as i64;
+        let low = 0.max(k + 1 - j + pi);
+        let count = pi.min(n - l - 1 - j + pi) - low;
+        for kk in 0..=count {
+            a.set(i as i64 - 1, kk, basis[(low + kk) as usize])?;
+        }
+        index[i - 1] = 0.max(j - pi - k - 1);
+        if j > rj {
+            for _ in 1..=j - rj {
+                sj += 1;
+                ej += 1;
+                if sj <= nd {
+                    first[sj as usize] = i as i64 - 1;
+                }
+                if ej >= 0 {
+                    *last.get_mut(ej as usize).ok_or(Fault::Degenerate)? = i as i64 - 2;
+                }
+            }
+            rj = j;
+        }
+    }
+    for i in 0..=nd {
+        for j in 0.max(i - pi)..=nd.min(i + pi) {
+            let (iu, ju) = (i as usize, j as usize);
+            for kk in first[iu].max(first[ju])..=last[iu].min(last[ju]) {
+                let ik = index[kk as usize];
+                let value = normal.at(iu, j - i + half) + a.get(kk, i - ik)? * a.get(kk, j - ik)?;
+                normal.set(iu, j - i + half, value)?;
+            }
+        }
+    }
+    let mut rhs = vec![zero; nd as usize + 1];
+    for (j, value) in rhs.iter_mut().enumerate() {
+        let mut sum = zero;
+        for kk in first[j]..=last[j] {
+            let ik = index[kk as usize];
+            sum = blend(sum, a.get(kk, j as i64 - ik)?, rest[kk as usize]);
+        }
+        *value = sum;
+    }
+    normal.decompose()?;
+    for (offset, point) in normal.solve(&rhs)?.into_iter().enumerate() {
+        controls[k as usize + 1 + offset] = point;
+    }
+    Ok((knots, controls))
+}
+
+/// The control points of a fit in `dimension` 2 or 3, unweighted.
+fn unweighted(controls: Vec<Vector3>, dimension: usize) -> Vec<ControlPoint> {
+    controls
+        .into_iter()
+        .map(|c| ControlPoint {
+            coordinates: [c.x, c.y, if dimension == 2 { NO_Z } else { c.z }, NO_WEIGHT],
+        })
+        .collect()
+}
+
 impl BSplineCurve {
     /// `SmBSplineCurve::CreateInterpolatingCurve`. `vectors` holds one vector
     /// per point (more than two points), a start and an end vector, one start
@@ -538,6 +795,219 @@ impl BSplineCurve {
         let curve = constructed(degree, knots, points)?;
         Ok(Interpolation { curve, vectors })
     }
+
+    /// `SmBSplineCurve::CreateApproximatingCurve`: the least-squares curve of
+    /// `degree` with `controls` control points through the first and last
+    /// point (`N_FitCrvApproxDerivs`). `vectors` holds a start and an end
+    /// derivative, one start derivative, or none; `more` holds second and
+    /// third derivatives for those ends, as in [`Self::interpolating_curve`].
+    /// The knots average clusters of the data parameters
+    /// (`N_FitCalcKnotsEndDerivs`). With as many control points as points
+    /// the curve interpolates them.
+    ///
+    /// SMLib refuses a degree below 2 or past 17 with none or two vectors.
+    /// A planar result has the planar marker, as an interpolating one has.
+    pub fn approximating_curve(
+        controls: usize,
+        parameterization: Parameterization,
+        dimension: usize,
+        degree: usize,
+        points: &[Vector3],
+        vectors: &[Vector3],
+        more: Option<&[Vector3]>,
+    ) -> Result<Self, Fault> {
+        if dimension != 2 && dimension != 3 {
+            return Err(Fault::Degenerate);
+        }
+        let more = more.unwrap_or(&[]);
+        let (start, end) = match vectors.len() {
+            2 => {
+                if !(2..=MAX_DEGREE).contains(&degree) {
+                    return Err(Fault::Degenerate);
+                }
+                let (mut start, mut end) = (vec![vectors[0]], vec![vectors[1]]);
+                if more.len() > 1 {
+                    start.push(more[0]);
+                    end.push(more[1]);
+                    if more.len() > 3 {
+                        start.push(more[2]);
+                        end.push(more[3]);
+                    }
+                }
+                (start, end)
+            }
+            1 => {
+                let mut start = vec![vectors[0]];
+                if !more.is_empty() {
+                    start.push(more[0]);
+                    if more.len() > 2 {
+                        start.push(more[2]);
+                    }
+                }
+                (start, Vec::new())
+            }
+            0 => {
+                if !(2..=MAX_DEGREE).contains(&degree) {
+                    return Err(Fault::Degenerate);
+                }
+                (Vec::new(), Vec::new())
+            }
+            _ => return Err(Fault::Degenerate),
+        };
+        // SMLib's `lNumPoints - 1` is -1 for no control points.
+        let n = controls as i64 - 1;
+        let (knots, controls) =
+            approximate_derivatives(points, &start, &end, n, degree, parameterization)
+                .map_err(|_| Fault::Degenerate)?;
+        constructed(degree, knots, unweighted(controls, dimension))
+    }
+}
+
+/// A least-squares curve within a tolerance of its points
+/// ([`approximate_within`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToleranceFit {
+    /// The curve.
+    pub curve: BSplineCurve,
+    /// The largest bound, over the points, of each point's distance from the
+    /// curve point at its data parameter, rounding included.
+    pub bound: f64,
+    /// How many least-squares fits the search made.
+    pub fits: usize,
+}
+
+/// Each point's distance from `curve` at its data parameter, plus the
+/// rounding of the evaluation and the distance: at most `5p + 2` roundings
+/// of the basis recursion and its sum, each relative to the largest control
+/// point, and a few in the difference, so `8 (p + 2) ε` of the largest
+/// control point and the point bounds them. The largest over the points.
+fn point_bound(curve: &BSplineCurve, parameters: &[f64], points: &[Vector3]) -> Result<f64, Fault> {
+    let largest = curve
+        .control_points()
+        .iter()
+        .map(|point| point.euclidean().length())
+        .fold(0.0, f64::max);
+    let rounding = 8.0 * (curve.degree() as f64 + 2.0) * f64::EPSILON;
+    let mut bound = 0.0f64;
+    for (&parameter, &point) in parameters.iter().zip(points) {
+        let distance = curve.evaluate_point(parameter)?.distance(point);
+        bound = bound.max(distance + rounding * (largest + point.length()));
+    }
+    if !bound.is_finite() {
+        return Err(Fault::Degenerate);
+    }
+    Ok(bound)
+}
+
+/// The least-squares curve of `degree` through the first and last of
+/// `points` ([`BSplineCurve::approximating_curve`] with no derivatives)
+/// with the fewest control points the search below finds whose every point
+/// is within `tolerance` of it, and at most `most` control points.
+///
+/// The idea is solidcore's `refit_within`: grow the fit until a bound meets
+/// the tolerance, then give back the smallest that met it. Here the bound is
+/// taken at the given points ([`ToleranceFit::bound`]) and the search runs
+/// over the count of control points: it doubles the count from `degree + 1`
+/// until a fit is within the tolerance, then halves the gap between the
+/// largest count that failed and the smallest that passed. The count it gives
+/// back passed. A smaller count can pass where the error does not fall with
+/// the count, and the search does not look for one.
+///
+/// As many control points as points interpolate them, so any tolerance above
+/// the rounding of the data is met when `most` allows that many: no point set
+/// that a curve can pass through is refused. Repeated neighbouring points are
+/// fitted once. The degree falls to the number of distinct points less one.
+/// When no fit within `most` meets the tolerance the one with the smallest
+/// bound comes back, for the caller to compare with its tolerance.
+///
+/// Refuses (`Fault::InvalidInput`) no points, a point or tolerance that is not
+/// finite, a tolerance that is not positive, a degree of 0 or past 17, and a
+/// `most` below the first fit's count; refuses (`Fault::Degenerate`) points
+/// that are all one point.
+pub fn approximate_within(
+    points: &[Vector3],
+    degree: usize,
+    parameterization: Parameterization,
+    tolerance: f64,
+    most: usize,
+) -> Result<ToleranceFit, Fault> {
+    if points.is_empty()
+        || !(tolerance.is_finite() && tolerance > 0.0)
+        || !(1..=MAX_DEGREE).contains(&degree)
+        || points
+            .iter()
+            .any(|point| !(point.x.is_finite() && point.y.is_finite() && point.z.is_finite()))
+    {
+        return Err(Fault::InvalidInput);
+    }
+    let mut data: Vec<Vector3> = Vec::with_capacity(points.len());
+    for &point in points {
+        if data.last() != Some(&point) {
+            data.push(point);
+        }
+    }
+    if data.len() < 2 {
+        return Err(Fault::Degenerate);
+    }
+    let p = degree.min(data.len() - 1);
+    if most < p + 1 {
+        return Err(Fault::InvalidInput);
+    }
+    let cap = most.min(data.len());
+    let parameters = parameter_values(&data, parameterization)?;
+    let mut fits = 0;
+    let mut fit = |count: usize| -> Option<ToleranceFit> {
+        fits += 1;
+        let (knots, controls) =
+            approximate_derivatives(&data, &[], &[], count as i64 - 1, p, parameterization).ok()?;
+        let curve = constructed(p, knots, unweighted(controls, 3)).ok()?;
+        let bound = point_bound(&curve, &parameters, &data).ok()?;
+        Some(ToleranceFit {
+            curve,
+            bound,
+            fits: 0,
+        })
+    };
+    let mut best: Option<ToleranceFit> = None;
+    let mut failed = p;
+    let mut count = p + 1;
+    let mut passed = None;
+    loop {
+        let candidate = fit(count);
+        if let Some(candidate) = &candidate
+            && best.as_ref().is_none_or(|old| candidate.bound < old.bound)
+        {
+            best = Some(candidate.clone());
+        }
+        match candidate {
+            Some(candidate) if candidate.bound <= tolerance => {
+                passed = Some((count, candidate));
+                break;
+            }
+            _ => failed = count,
+        }
+        if count == cap {
+            break;
+        }
+        count = (2 * count).min(cap);
+    }
+    let result = match passed {
+        Some((mut count, mut within)) => {
+            while count - failed > 1 {
+                let middle = failed + (count - failed) / 2;
+                match fit(middle) {
+                    Some(candidate) if candidate.bound <= tolerance => {
+                        count = middle;
+                        within = candidate;
+                    }
+                    _ => failed = middle,
+                }
+            }
+            within
+        }
+        None => best.ok_or(Fault::Degenerate)?,
+    };
+    Ok(ToleranceFit { fits, ..result })
 }
 
 /// The tangents and higher derivatives after [`fair_blend_curve_derivatives`].

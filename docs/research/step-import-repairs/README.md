@@ -28,4 +28,9 @@ Moving a closed patch's seam is not done. `tube-seam-inside-a-face` is a rounded
 
 ## Census controls
 
-CENSUS_PLACEHOLDER
+The controls cover the 822 files that passed in the [P1 baseline](../step-census-phase-6/README.md) and the 31 files of the D5 cohort. The D5 files are the ones the [opened census](../step-census-opened/README.md) found with `shell.open-or-nonmanifold`. Each file was opened at main (`67e579b`) and at this change with the observer above, under its 20M opening and export allowances. Every export then went through the raw check. The P1 baseline lifted the work limit, so at 20M both revisions pass 772 of the 822 files.
+
+- No file lost or gained a pass, and no body changed tier or proof.
+- No census file took a repair. The census holds none of these defects in a form the strict build reaches.
+- Work rose by at most 0.85% (`00008459`, 1,443,005 to 1,455,223). No file rose over 10%.
+- All 31 D5 files open as before: 1,612 retained-surface bodies, 8 certified, 1 numerical and 4 sampled solids. 20 of them spend the 20M allowance. Their bodies fail on non-manifold shells, and no refusal names one face for that, so the leave-out repair does not reach them. Keeping the manifold part as a checked solid needs a separate shell split.

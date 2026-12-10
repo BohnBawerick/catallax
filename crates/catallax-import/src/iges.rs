@@ -128,8 +128,8 @@ pub fn read_iges_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, I
 
 /// Names of the solids and surface models [`read_iges`] gives, keyed by
 /// their keys. A body takes the NAME property (type 406 form 15) of its
-/// entity (186, 514 or the first 143 or 144 of a sewn body), or else that of
-/// its group (402), or else its subfigure definition's (308) name.
+/// entity (186, 514 or the first 143 or 144 of a sewn body), or else the
+/// name of its nearest named group (402) or subfigure definition (308).
 pub fn read_iges_names(bytes: &[u8]) -> Result<BTreeMap<String, String>, ImportRefusal> {
     let (entries, scale, _) = parse(bytes)?;
     let dec = Decider::default();
@@ -148,11 +148,13 @@ pub fn read_iges_names(bytes: &[u8]) -> Result<BTreeMap<String, String>, ImportR
     let mut names = BTreeMap::new();
     for key in keys {
         let own = reader.name(entity(key)?)?;
-        let name = match (own, flat.scopes.get(key)) {
-            (Some(name), _) => Some(name),
-            (None, Some(&scope)) => reader.scope_name(scope)?,
-            (None, None) => None,
-        };
+        let mut name = own;
+        for &scope in flat.scopes.get(key).map_or(&[][..], Vec::as_slice) {
+            if name.is_some() {
+                break;
+            }
+            name = reader.scope_name(scope)?;
+        }
         if let Some(name) = name {
             names.insert(key.clone(), name);
         }
@@ -240,8 +242,8 @@ enum Draft {
 #[derive(Default)]
 struct Drafts {
     products: Vec<(String, Draft)>,
-    /// The product of each subfigure definition read so far.
-    definitions: BTreeMap<usize, usize>,
+    /// The product of each subfigure definition read so far, if it has one.
+    definitions: BTreeMap<usize, Option<usize>>,
 }
 
 /// Bodies read without a manifold solid, with the group or subfigure
@@ -249,7 +251,8 @@ struct Drafts {
 struct Flat {
     solids: Vec<Solid>,
     surface_models: Vec<SurfaceModel>,
-    scopes: BTreeMap<String, usize>,
+    /// The groups and definitions around each body, innermost first.
+    scopes: BTreeMap<String, Vec<usize>>,
 }
 
 /// Face colours and layers of an IGES file, keyed by the face keys
@@ -1004,7 +1007,7 @@ impl Reader<'_> {
         }
         // Without a solid, shells are surface models and trimmed or bounded
         // surfaces are sewn into solids and surface models.
-        self.flatten(&self.top_level()?, "", None, 0, &mut flat)?;
+        self.flatten(&self.top_level()?, "", &[], 0, &mut flat)?;
         if flat.solids.is_empty() && flat.surface_models.is_empty() {
             return Err(malformed(
                 "no MANIFOLD SOLID B-REP OBJECT (type 186), SHELL (type 514), \
@@ -1094,18 +1097,18 @@ impl Reader<'_> {
         &self,
         members: &[usize],
         suffix: &str,
-        scope: Option<usize>,
+        scopes: &[usize],
         depth: usize,
         flat: &mut Flat,
     ) -> Result<(), ImportRefusal> {
         let (solids, surface_models) = self.geometry(members, suffix)?;
-        if let Some(scope) = scope {
+        if !scopes.is_empty() {
             for name in solids
                 .iter()
                 .map(|s| &s.name)
                 .chain(surface_models.iter().map(|s| &s.name))
             {
-                flat.scopes.insert(name.clone(), scope);
+                flat.scopes.insert(name.clone(), scopes.to_vec());
             }
         }
         flat.solids.extend(solids);
@@ -1115,7 +1118,8 @@ impl Reader<'_> {
             if self.entry(sequence)?.kind == 402 {
                 self.untransformed(sequence)?;
                 let members = self.members(sequence)?;
-                self.flatten(&members, suffix, Some(sequence), depth + 1, flat)?;
+                let scopes = [&[sequence][..], scopes].concat();
+                self.flatten(&members, suffix, &scopes, depth + 1, flat)?;
                 continue;
             }
             let (definition, motion) = self.instance(sequence)?;
@@ -1130,7 +1134,8 @@ impl Reader<'_> {
             };
             let members = self.members(definition)?;
             let suffix = format!("/D{sequence}{suffix}");
-            inner.flatten(&members, &suffix, Some(definition), depth + 1, flat)?;
+            let scopes = [&[definition][..], scopes].concat();
+            inner.flatten(&members, &suffix, &scopes, depth + 1, flat)?;
         }
         Ok(())
     }
@@ -1180,6 +1185,8 @@ impl Reader<'_> {
 
     /// Drafts the product of `members` and returns its index. A product
     /// with groups or instances is an assembly, its own faces a part in it.
+    /// A group or definition with nothing to read, such as one of curves or
+    /// notes, is no product.
     fn product(
         &self,
         members: &[usize],
@@ -1187,7 +1194,7 @@ impl Reader<'_> {
         label: Option<usize>,
         depth: usize,
         drafts: &mut Drafts,
-    ) -> Result<usize, ImportRefusal> {
+    ) -> Result<Option<usize>, ImportRefusal> {
         let index = drafts.products.len();
         drafts
             .products
@@ -1203,7 +1210,7 @@ impl Reader<'_> {
             });
             if label.is_some() && nested.is_empty() {
                 drafts.products[index].1 = part;
-                return Ok(index);
+                return Ok(Some(index));
             }
             children.push((name.to_string(), drafts.products.len(), Motion::identity()));
             drafts.products.push((name.to_string(), part));
@@ -1216,9 +1223,11 @@ impl Reader<'_> {
             if self.entry(sequence)?.kind == 402 {
                 self.untransformed(sequence)?;
                 let members = self.members(sequence)?;
-                let child =
-                    self.product(&members, &occurrence, Some(sequence), depth + 1, drafts)?;
-                children.push((occurrence, child, Motion::identity()));
+                if let Some(child) =
+                    self.product(&members, &occurrence, Some(sequence), depth + 1, drafts)?
+                {
+                    children.push((occurrence, child, Motion::identity()));
+                }
                 continue;
             }
             let (definition, motion) = self.instance(sequence)?;
@@ -1241,22 +1250,23 @@ impl Reader<'_> {
                     child
                 }
             };
-            children.push((occurrence, child, motion));
+            if let Some(child) = child {
+                children.push((occurrence, child, motion));
+            }
         }
         if children.is_empty() {
-            return Err(match label {
-                Some(sequence) => malformed(format!(
-                    "D{sequence} has no shells, trimmed or bounded surfaces, groups or instances"
-                )),
-                None => malformed(
-                    "no MANIFOLD SOLID B-REP OBJECT (type 186), SHELL (type 514), \
-                     BOUNDED SURFACE (type 143), TRIMMED SURFACE (type 144) or \
-                     SINGULAR SUBFIGURE INSTANCE (type 408) in the file",
-                ),
-            });
+            if label.is_some() {
+                drafts.products.truncate(index);
+                return Ok(None);
+            }
+            return Err(malformed(
+                "no MANIFOLD SOLID B-REP OBJECT (type 186), SHELL (type 514), \
+                 BOUNDED SURFACE (type 143), TRIMMED SURFACE (type 144) or \
+                 SINGULAR SUBFIGURE INSTANCE (type 408) in the file",
+            ));
         }
         drafts.products[index].1 = Draft::Assembly(children);
-        Ok(index)
+        Ok(Some(index))
     }
 
     /// The name of a subfigure definition (308) or group (402): a 308's own

@@ -283,9 +283,11 @@ fn face_colours_and_levels_survive_iges_export() {
 #[test]
 fn body_names_survive_iges_export() {
     let (model, bodies) = import("3972-iges-two-separate-closed-boxes").unwrap();
+    // A name longer than a parameter record continues into the next one.
+    let long = "Right box ".repeat(10);
     let appearance = IgesAppearance {
         faces: BTreeMap::new(),
-        bodies: BTreeMap::from([(bodies[0], "Left box".into()), (bodies[1], "Right".into())]),
+        bodies: BTreeMap::from([(bodies[0], "Left box".into()), (bodies[1], long.clone())]),
     };
     let mut bytes = Vec::new();
     write_iges_styled(
@@ -305,7 +307,7 @@ fn body_names_survive_iges_export() {
         names,
         BTreeMap::from([
             (file.solids[0].name.clone(), "Left box".to_string()),
-            (file.solids[1].name.clone(), "Right".to_string()),
+            (file.solids[1].name.clone(), long),
         ])
     );
 }
@@ -519,5 +521,42 @@ fn groups_keep_touching_boxes_apart() {
     assert_eq!(
         read_iges_names(&bytes).unwrap(),
         BTreeMap::from([(file.solids[0].name.clone(), "Left".to_string())])
+    );
+
+    // A group with no faces, such as one of wireframe lines, adds nothing.
+    let mut f = Fixture::new();
+    f.box_faces([0, 0, 0], [10, 20, 30]);
+    let lines = [
+        f.add(110, 0, 0, "0.,0.,0.,5.,0.,0."),
+        f.add(110, 0, 0, "0.,0.,0.,0.,5.,0."),
+    ];
+    f.add(402, 7, 0, &list(&lines));
+    let bytes = f.bytes();
+    assert_eq!(read_iges(&bytes).unwrap().solids.len(), 1);
+    let assembly =
+        read_iges_assembly(&bytes, &mut Decider::default()).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(assembly.products.len(), 2);
+    let ProductContent::Assembly(children) = &assembly.products[assembly.root].content else {
+        panic!("the root is an assembly");
+    };
+    assert_eq!(children.len(), 1);
+    assert!(matches!(
+        &assembly.products[children[0].product].content,
+        ProductContent::Part(part) if part.geometry.solids.len() == 1
+    ));
+}
+
+#[test]
+fn a_body_takes_the_name_of_its_nearest_named_scope() {
+    // An unnamed group inside a subfigure definition named Box.
+    let mut f = Fixture::new();
+    let faces = f.box_faces([0, 0, 0], [10, 20, 30]);
+    let group = f.add(402, 7, 0, &list(&faces));
+    let definition = f.add(308, 0, 0, &format!("0,3HBox,{}", list(&[group])));
+    let instance = f.add(408, 0, 0, &format!("{definition},0.,0.,0.,1."));
+    let bytes = f.bytes();
+    assert_eq!(
+        read_iges_names(&bytes).unwrap(),
+        BTreeMap::from([(format!("D{}/D{instance}", faces[0]), "Box".to_string())])
     );
 }

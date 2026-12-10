@@ -1,7 +1,7 @@
 //! Native sewing uses measured finite samples, never an exact-image claim.
 use std::sync::Arc;
 
-use super::super::native::{NativeCurve, NativeSample, kept_between};
+use super::super::native::{NativeCurve, NativeSample};
 use super::{sewing, *};
 use crate::geometry_source::{AngleUnit, ParsedStep, Topology};
 
@@ -72,10 +72,7 @@ fn sample_edge(
             edge.vertices[0] == edge.vertices[1],
         )?;
         let evaluate = |station: usize, dec: &mut Decider| {
-            let parameter = kept_between(
-                range[0] + (range[1] - range[0]) * station as f64 / STATIONS as f64,
-                range,
-            );
+            let parameter = range[0] + (range[1] - range[0]) * station as f64 / STATIONS as f64;
             curve.sample(curve.location(parameter)?, dec)
         };
         let first = evaluate(0, dec)?;

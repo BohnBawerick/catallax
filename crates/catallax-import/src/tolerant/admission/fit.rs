@@ -9,7 +9,6 @@ use crate::{Curve, Placement, Surface};
 
 use super::super::native::{
     NativeCurve, NativeLocation, NativeProjection, NativeSample, NativeSurface, NativeUvCurve,
-    kept_between,
 };
 use super::{
     EntityTolerance, Error, NativeTrim, NativeWarning, SampledCheck, TolerantBody, TolerantCounts,
@@ -460,10 +459,7 @@ fn recorded_edge(
     let mut points = Vec::with_capacity(STATIONS + 1);
     for station in 0..=STATIONS {
         dec.charge_work(1)?;
-        let t = kept_between(
-            parameters[0] + (parameters[1] - parameters[0]) * station as f64 / STATIONS as f64,
-            parameters,
-        );
+        let t = parameters[0] + (parameters[1] - parameters[0]) * station as f64 / STATIONS as f64;
         let (location, sample) = carrier.sample_at(t, preferred, dec)?;
         preferred = location.chart;
         points.push((location, sample));
@@ -563,10 +559,7 @@ fn finite_edge(
     let mut preferred = endpoint_fits[0].location.chart;
     for station in 0..=STATIONS {
         dec.charge_work(1)?;
-        let t = kept_between(
-            parameters[0] + (parameters[1] - parameters[0]) * station as f64 / STATIONS as f64,
-            parameters,
-        );
+        let t = parameters[0] + (parameters[1] - parameters[0]) * station as f64 / STATIONS as f64;
         let (location, sample) = carrier.sample_at(t, preferred, dec)?;
         preferred = location.chart;
         edge_tolerance.measure(sample.uncertainty_mm)?;
@@ -709,12 +702,9 @@ fn closed_surface_samples(
             for side in 0..2 {
                 let mut parameters = [0.0; 2];
                 parameters[axis] = limits[axis][side];
-                parameters[1 - axis] = kept_between(
-                    limits[1 - axis][0]
-                        + (limits[1 - axis][1] - limits[1 - axis][0]) * station as f64
-                            / STATIONS as f64,
-                    limits[1 - axis],
-                );
+                parameters[1 - axis] = limits[1 - axis][0]
+                    + (limits[1 - axis][1] - limits[1 - axis][0]) * station as f64
+                        / STATIONS as f64;
                 let sample = surface.sample(surface.location(parameters)?, dec)?;
                 tolerance.measure(sample.uncertainty_mm)?;
                 rims[side].push(sample);

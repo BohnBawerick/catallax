@@ -108,23 +108,6 @@ fn projection_stopping(target: [f64; 3]) -> f64 {
     1e-7 + 32.0 * f64::EPSILON * target.iter().map(|x| x.abs()).fold(1.0, f64::max)
 }
 
-/// `parameter`, a step between the two `ends` of a sampled range, kept on
-/// the closed range between them. The step `a + (b - a) * s` need not round
-/// back to `b` at `s = 1`: it can land a rounding past the end of a knot
-/// domain, or lose a `b` tiny beside `a` altogether, and a parameter past
-/// the end of a curve's knots lies outside every chart of it. A step that
-/// rounds inside the range keeps its bits.
-pub(crate) fn kept_between(parameter: f64, ends: [f64; 2]) -> f64 {
-    let (low, high) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
-    if parameter < low {
-        low
-    } else if parameter > high {
-        high
-    } else {
-        parameter
-    }
-}
-
 impl Carrier {
     fn new(
         source: EntityId,

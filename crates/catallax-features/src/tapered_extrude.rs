@@ -74,7 +74,50 @@ pub(crate) fn with_radius(
             near: None,
         })
         .collect();
-    let (body, _, radius) =
-        crate::draft_build::build(model, body, &selected, &definition, None, step, dec)?;
-    Ok((body, radius))
+    match crate::draft_build::build(model, body, &selected, &definition, None, step, dec) {
+        Ok((body, _, radius)) => Ok((body, radius)),
+        Err(error) if error.code == "draft.unsupported-arrangement" => {
+            with_holes(model, profile, step, distance, angle_degrees, dec)?.ok_or(error)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Drafting every side narrows the material, so each hole widens by the same
+/// angle. Where the draft arrangement refuses a hole, the same set is the
+/// tapered outer loops less each hole region tapered the other way.
+fn with_holes(
+    model: &mut Model,
+    profile: &Profile,
+    step: &StepId,
+    distance: &Rational,
+    angle_degrees: &Rational,
+    dec: &mut Decider,
+) -> Result<Option<(BodyId, Rational)>, Refusal> {
+    if profile.loops.iter().any(|boundary| boundary.depth > 1)
+        || !profile.loops.iter().any(|boundary| boundary.depth == 1)
+    {
+        return Ok(None);
+    }
+    let (outer, radius) = with_radius(
+        model,
+        &profile.loops_at(0),
+        step,
+        distance,
+        angle_degrees,
+        dec,
+    )?;
+    let (holes, _) = with_radius(
+        model,
+        &profile.loops_at(1),
+        step,
+        distance,
+        &-angle_degrees,
+        dec,
+    )?;
+    let body =
+        catallax_boolean::boolean(model, outer, holes, catallax_boolean::BoolOp::Subtract, dec)
+            .map_err(|error| error.refusal)?
+            .body;
+    Ok(Some((body, radius)))
 }

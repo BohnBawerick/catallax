@@ -9,6 +9,7 @@ use catallax_recipe::Step;
 use catallax_shapes::{Curve, Isometry, Line, SplineSupport, Vector3};
 
 mod bezier;
+mod implicit;
 use catallax_topology::{
     Body, BodyKind, Edge, EdgeId, FaceId, Loop, Lump, Sense, Shell, VertexId, transformed_body,
 };
@@ -590,11 +591,16 @@ pub(crate) fn limit(
                 model, face, support, profile, &direction, step, dec,
             )?),
             Surface::Cylinder(_) => None,
-            _ => {
-                return Err(unsupported(
-                    "the evaluated limiting face has no supported first-hit proof",
-                ));
-            }
+            other => match implicit::Support::new(other) {
+                Some(support) => Some(implicit::build(
+                    model, face, &support, profile, &direction, &reach, step, dec,
+                )?),
+                None => {
+                    return Err(unsupported(
+                        "the evaluated limiting face has no supported first-hit proof",
+                    ));
+                }
+            },
         };
         if let Some(body) = body {
             return Ok((
@@ -603,32 +609,56 @@ pub(crate) fn limit(
             ));
         }
     }
-    let cylinder = match recipe.step(target_id).map(|step| &step.op) {
-        Some(op @ Operation::Cylinder { .. }) => op.clone(),
-        _ => circle_cylinder(recipe, target_id, dec)?.ok_or_else(|| {
-            unsupported("the evaluated limiting target has no supported first-hit proof")
-        })?,
+    let stock = 'stock: {
+        let cylinder = match recipe.step(target_id).map(|step| &step.op) {
+            Some(op @ Operation::Cylinder { .. }) => op.clone(),
+            _ => match circle_cylinder(recipe, target_id, dec)? {
+                Some(op) => op,
+                None => {
+                    break 'stock Err(unsupported(
+                        "the evaluated limiting target has no supported first-hit proof",
+                    ));
+                }
+            },
+        };
+        if selected.is_none()
+            && let Some((face, plane)) = axial_cap(model, target_body, profile, &direction)
+        {
+            let body = planar(model, face, &plane, profile, &direction, &reach, step, dec)?;
+            return Ok((
+                body,
+                bound.clone().max(crate::evaluate::profile_radius(profile)),
+            ));
+        }
+        let mut target_step = recipe.step(target_id).expect("checked target").clone();
+        target_step.op = cylinder;
+        quadric(
+            model,
+            recipe,
+            target_step,
+            (profile_id, profile),
+            authored,
+            step,
+            dec,
+        )
     };
-    if selected.is_none()
-        && let Some((face, plane)) = axial_cap(model, target_body, profile, &direction)
-    {
-        let body = planar(model, face, &plane, profile, &direction, &reach, step, dec)?;
-        return Ok((
-            body,
-            bound.clone().max(crate::evaluate::profile_radius(profile)),
-        ));
+    match (stock, selected) {
+        // A wall of any other evaluated body takes the general curved path.
+        (Err(error), Some(face)) if may_retry(&error) => {
+            let surface = model.geom().surface(model.face(face).surface).clone();
+            let Some(support) = implicit::Support::new(&surface) else {
+                return Err(error);
+            };
+            let body = implicit::build(
+                model, face, &support, profile, &direction, &reach, step, dec,
+            )?;
+            Ok((
+                body,
+                bound.clone().max(crate::evaluate::profile_radius(profile)),
+            ))
+        }
+        (result, _) => result,
     }
-    let mut target_step = recipe.step(target_id).expect("checked target").clone();
-    target_step.op = cylinder;
-    quadric(
-        model,
-        recipe,
-        target_step,
-        (profile_id, profile),
-        authored,
-        step,
-        dec,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]

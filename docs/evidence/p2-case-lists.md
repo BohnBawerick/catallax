@@ -43,9 +43,9 @@ The following tiers apply to the kernel cases.
 
 | List | Proposed | After derivation |
 | --- | --- | --- |
-| 6.3 fillet and chamfer | 45 | 277 |
-| 6.2 fillets on spline faces | 0 | 17 |
-| 6.3 shell, offset and thicken | 12 | 37 |
+| 6.3 fillet and chamfer | 45 | 274 |
+| 6.2 fillets on spline faces | 0 | 20 |
+| 6.3 shell, offset and thicken | 10 | 39 |
 
 Not proposed for these lists:
 
@@ -62,7 +62,8 @@ Not proposed for these lists:
 | `radii` | One call uses more than one size. A Catallax fillet or chamfer step takes one size (RECIPE 4.5.1), so the case becomes ordered steps, and the corners where different sizes meet can change. |
 | `chamfer-curved` | A chamfer meets a curved face. Catallax measures the setback in space from the edge (RECIPE 4.6). SolidCraft places it where a ball of that size touches, or at a fixed reference angle. |
 | `chamfer-angle` | A distance-angle chamfer. The recipe takes two distances, so the angle has to become a second distance first. |
-| `refused` | SolidCraft expects a refusal. Catallax's definition still defines a solid here (roll-over, the event radius or the regularised set), so the case needs Catallax's value or a named coverage refusal. |
+| `refused` | SolidCraft expects or permits a refusal. |
+| `smooth-edge` | The plane and cylinder meet tangentially along the entire edge. RECIPE 4.5 defines no blend there. |
 | `no-closed-form` | The case supplies no closed-form volume to carry over. |
 | `numerical-volume` | The donor volume comes from numerical evaluation and needs a Catallax value and error bound. |
 | `equivalence-unverified` | Equivalence of the input geometry and operation to Catallax's recipe still needs to be established. |
@@ -76,6 +77,7 @@ Not proposed for these lists:
 | `concave-kept` | A kept face has a concave edge or vertex. Catallax's distance shell puts an inner round of radius t there (RECIPE 4.7). SolidCraft's mitred shell is thicker there. |
 | `open-rim` | A kept face meets an open face at more than 90 degrees inside the material, so the nearest kept point leaves the face. Catallax's cavity then has a pipe of radius t about that boundary edge (RECIPE 4.7). |
 | `spline-wall` | A spline wall. The value waits on P9's certified offsets. |
+| `rim-unverified` | The donor volume uses a nominal circular rim. The Catallax trim and its normal-sweep volume still need to be established under RECIPE 4.9. |
 | `sharp-sheet` | The thickened sheet has sharp seams. Catallax fills them with projection sectors (RECIPE 4.9). |
 
 ## Where cases that are not proposed go
@@ -140,7 +142,7 @@ Not proposed for these lists:
 | `every-l-bracket-inside-bend-r3` | round | 7538.628330588459 | 1 |
 | `every-l-bracket-outside-bend-r5` | round | 7392.6990816987245 | 1 |
 
-### After derivation (277)
+### After derivation (274)
 
 | Case | Operation | Reasons |
 | --- | --- | --- |
@@ -223,8 +225,7 @@ Not proposed for these lists:
 | `190-fillet-disc-rim-past-its-2mm-wall` | round | `event-radius` |
 | `193-paste-copies-the-fillets` | round | `equivalence-unverified` |
 | `19679-fillet-sphere-rim-notched-at-its-seam-r0-22` | round | `missing-contacts`, `corner` |
-| `19684-fillet-spline-rim-notched-at-its-seam-r0-12` | round | `missing-contacts`, `corner` |
-| `19691-chamfer-notch-beside-a-spline-s-seam-0-4-by-0-2` | chamfer | `missing-contacts`, `corner` |
+| `19691-chamfer-notch-beside-a-spline-s-seam-0-4-by-0-2` | chamfer | `missing-contacts`, `corner`, `chamfer-curved` |
 | `1986-chamfer-arc-edge-of-joined-sectors` | chamfer | `chamfer-curved` |
 | `199-fillet-uses-up-end-face` | round | `equivalence-unverified` |
 | `20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane` | round | `corner` |
@@ -257,8 +258,6 @@ Not proposed for these lists:
 | `24691-chamfer-distance-angle-slot-rim-running-into-post-foot` | chamfer | `corner`, `chamfer-curved`, `chamfer-angle` |
 | `24691-chamfer-two-distances-slot-rim-running-into-post-foot` | chamfer | `corner`, `chamfer-curved` |
 | `2498-fillet-tiny-end-edges-rounded-rectangle` | round | `corner` |
-| `24997-round-spline-rim-beside-a-boss-r0-69` | round | `missing-contacts`, `numerical-volume` |
-| `24997-round-spline-rim-beside-a-boss-r0-8` | round | `missing-contacts`, `refused` |
 | `25210-chamfer-ceiling-rim-of-sealed-spline-cavity` | chamfer | `chamfer-curved` |
 | `2672-chamfer-one-pick-large-plate` | chamfer | `corner`, `chamfer-curved` |
 | `2719-chamfer-as-wide-as-corner-round` | chamfer | `corner`, `chamfer-curved` |
@@ -330,7 +329,7 @@ Not proposed for these lists:
 | `851-fillet-top-front-then-front-left-upright` | round | `corner` |
 | `851-fillet-top-front-then-upright` | round | `corner` |
 | `854-fillet-revolved-disc-both-rims-full-round` | round | `equivalence-unverified` |
-| `896-fillet-smooth-seam-refused` | round | `missing-trace`, `refused` |
+| `896-fillet-smooth-seam-refused` | round | `missing-trace`, `refused`, `smooth-edge` |
 | `9-fillet-corner-setback-1-5-not-past-r2-rolling` | round | `missing-trace`, `refused` |
 | `9-fillet-corner-setback-2-not-past-r2-rolling` | round | `missing-trace`, `refused` |
 | `926-chamfer-top-edge-ending-on-boss-wall-above-it` | chamfer | `equivalence-unverified` |
@@ -429,7 +428,7 @@ Not proposed for these lists:
 | Case | Operation | Catallax volume (mm³) | Bodies |
 | --- | --- | --- | --- |
 
-### After derivation (17)
+### After derivation (20)
 
 | Case | Operation | Reasons |
 | --- | --- | --- |
@@ -443,7 +442,10 @@ Not proposed for these lists:
 | `15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9` | round | `no-closed-form` |
 | `15858-round-spline-loft-equal-sections-rim` | round | `no-closed-form` |
 | `15858-round-spline-loft-larger-end-rim` | round | `no-closed-form` |
+| `19684-fillet-spline-rim-notched-at-its-seam-r0-12` | round | `missing-contacts`, `corner` |
 | `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split` | round and chamfer | `corner` |
+| `24997-round-spline-rim-beside-a-boss-r0-69` | round | `missing-contacts`, `numerical-volume` |
+| `24997-round-spline-rim-beside-a-boss-r0-8` | round | `missing-contacts`, `refused` |
 | `3779-fillet-all-spline-spans` | round | `corner` |
 | `4143-fillet-notch-rim-on-bspline-ramp` | round | `no-closed-form` |
 | `851-fillet-arc-then-top-front` | round | `corner` |
@@ -453,7 +455,7 @@ Not proposed for these lists:
 
 ## 6.3 shell, offset and thicken
 
-### Proposed (12)
+### Proposed (10)
 
 | Case | Operation | Catallax volume (mm³) | Bodies |
 | --- | --- | --- | --- |
@@ -461,8 +463,6 @@ Not proposed for these lists:
 | `1525-shell-box-with-rounds-chamfer-and-fillet` | shell | 13701.734185296977 | 1 |
 | `16878-shell-rounded-box-at-1e-4-scale` | shell | 7.628383954574768e-09 | 1 |
 | `1972-shell-one-half-sphere-leaves-the-other` | shell | 3116.4599123610747 | 2 |
-| `23077-thicken-sphere-patch-across-its-seam-r50` | thicken | 0.6652228956344831 | 1 |
-| `23077-thicken-sphere-patch-across-its-seam` | thicken | 0.6651602123422823 | 1 |
 | `2531-shell-point-pick-after-parameter-edit` | shell | 22112 | 1 |
 | `3506-split-body-then-shell-both-halves` | shell | 9024 | 2 |
 | `4009-closed-shell-internal-void` | shell | 8437.5 | 1 |
@@ -470,7 +470,7 @@ Not proposed for these lists:
 | `5326-thicken-l-sheet-into-its-inside-corner` | thicken | 1920.0 | 1 |
 | `566-shell-swept-bar-with-bend` | shell | 1299.4866776461627 | 1 |
 
-### After derivation (37)
+### After derivation (39)
 
 | Case | Operation | Reasons |
 | --- | --- | --- |
@@ -490,6 +490,8 @@ Not proposed for these lists:
 | `22784-shell-closed-square-pad-turned-45-off-centre` | shell | `concave-kept` |
 | `22784-shell-closed-square-pad-turned-a-quarter-turn` | shell | `concave-kept` |
 | `22791-shell-pad-corner-on-its-faces-edge` | shell | `concave-kept` |
+| `23077-thicken-sphere-patch-across-its-seam-r50` | thicken | `rim-unverified` |
+| `23077-thicken-sphere-patch-across-its-seam` | thicken | `rim-unverified` |
 | `24852-shell-round-ended-plate-open-past-its-arc` | shell | `open-rim` |
 | `25115-shell-half-torus-notched-at-its-seam` | shell | `concave-kept` |
 | `25721-shell-d-plate-with-box-at-its-arc-tangent-side` | shell | `concave-kept` |
@@ -514,7 +516,7 @@ Not proposed for these lists:
 
 ## 6.9 extent (100 proposed tests)
 
-- `extrude_to_a_planar_face_boundary_ends_at_its_plane`
+- `extrude_to_a_planar_face_boundary_ends_at_its_plane` Consider dropping this test because it caps the overhanging profile on the plane beyond the trimmed face.
 - `extrude_to_a_planar_face_boundary_follows_it_after_reload` Consider dropping this test because it covers SolidDraft behavior.
 - `extrude_to_a_cylinder_follows_it`
 - `extrude_to_a_sphere_follows_it`
@@ -536,9 +538,9 @@ Not proposed for these lists:
 - `join_up_to_a_curved_face_adds_the_material_between`
 - `join_up_to_a_cone_that_narrows_or_widens_adds_the_material_between`
 - `cut_to_a_curved_face_the_profile_partly_misses_is_refused`
-- `cut_to_a_round_from_the_far_side_ends_at_the_round`
-- `a_new_body_to_a_round_from_the_far_side_is_one_body`
-- `join_to_a_round_the_profile_overhangs_ends_at_its_extended_surface`
+- `cut_to_a_round_from_the_far_side_ends_at_the_round` Consider splitting this test because the profile that starts below the plate misses the trimmed round.
+- `a_new_body_to_a_round_from_the_far_side_is_one_body` Consider dropping this test because the profile extends below the trimmed round.
+- `join_to_a_round_the_profile_overhangs_ends_at_its_extended_surface` Consider dropping this test because the join relies on continuing the round below the plate.
 - `extrude_to_a_round_along_a_curved_edge_ends_on_it_shelled_or_not`
 - `join_up_to_a_cylinder_from_a_face_it_cuts_adds_the_sliver_between`
 - `extrude_with_a_taper_of_zero_on_a_profile_with_a_hole_is_straight`
@@ -573,24 +575,24 @@ Not proposed for these lists:
 - `an_edit_that_sends_the_stored_to_point_keeps_the_plane` Consider dropping this test because it covers SolidDraft behavior.
 - `an_edit_that_sets_another_to_point_or_clears_the_plane_ends_at_the_point` Consider dropping this test because it covers SolidDraft behavior.
 - `two_sides_to_a_slanted_construction_plane_are_refused` Consider dropping this test because it covers SolidDraft behavior.
-- `extend_the_to_face_ends_a_profile_wider_than_a_cylinder_on_its_surface`
+- `extend_the_to_face_ends_a_profile_wider_than_a_cylinder_on_its_surface` Consider dropping this test because the profile extends beyond the cylinder ends.
 - `extend_the_to_face_survives_undo_redo_and_reload` Consider dropping this test because it covers SolidDraft behavior.
 - `a_design_without_extend_the_to_face_saves_no_key` Consider dropping this test because it covers SolidDraft behavior.
-- `extend_the_to_face_ends_a_profile_over_a_bore_on_the_surface`
-- `extend_the_to_face_with_a_second_side_adds_side_two`
-- `extend_the_to_face_ends_a_profile_past_a_cones_end_on_its_surface`
+- `extend_the_to_face_ends_a_profile_over_a_bore_on_the_surface` Consider dropping this test because the cap extends across the bore in the selected face.
+- `extend_the_to_face_with_a_second_side_adds_side_two` Consider dropping this test because side one extends beyond the cylinder ends.
+- `extend_the_to_face_ends_a_profile_past_a_cones_end_on_its_surface` Consider dropping this test because the profile extends past the trimmed cone.
 - `extend_the_to_face_refuses_where_the_surface_never_meets_the_profile`
 - `extend_the_to_face_refuses_a_profile_wider_than_the_cylinder_across_it`
-- `extend_the_to_face_ends_a_profile_past_a_half_torus_on_the_whole_torus`
-- `extend_the_to_face_on_a_plane_face_is_what_the_plane_gave`
-- `extend_the_to_face_on_a_slanted_plane_ends_the_whole_profile_on_it`
+- `extend_the_to_face_ends_a_profile_past_a_half_torus_on_the_whole_torus` Consider dropping this test because the profile extends onto the missing half of the torus.
+- `extend_the_to_face_on_a_plane_face_is_what_the_plane_gave` Consider dropping this test because the profile extends beyond the flat face on every side.
+- `extend_the_to_face_on_a_slanted_plane_ends_the_whole_profile_on_it` Consider dropping this test because the profile extends beyond the slanted face.
 - `extend_the_to_face_must_be_a_boolean` Consider dropping this test because it covers SolidDraft behavior.
 - `a_cut_to_a_cylinder_on_both_sides_of_the_profile_ends_on_the_side_picked`
 - `a_pattern_of_a_cut_that_splits_its_to_face_ends_each_copy_on_it`
 - `extend_to_face_on_the_edge_of_a_wall_along_the_extrusion_takes_the_face_that_ends_the_cut`
 - `extend_to_face_on_a_rods_end_edge_ends_on_the_end_face`
-- `extend_to_face_on_a_thin_grooves_floor_edge_ends_on_the_floor`
-- `extend_to_face_on_a_ridge_edge_is_not_taken_for_either_slope`
+- `extend_to_face_on_a_thin_grooves_floor_edge_ends_on_the_floor` Consider dropping this test because the profile is wider than the selected groove floor.
+- `extend_to_face_on_a_ridge_edge_is_not_taken_for_either_slope` Consider splitting this test because the ridge pick ends on a plane at the pick height instead of a selected face.
 - `to_on_the_edge_of_a_wall_along_the_extrusion_ends_on_the_face_that_ends_the_cut`
 - `an_edge_pick_reaches_the_bodys_own_tolerance_and_no_farther` Consider dropping this test because it covers SolidDraft behavior.
 - `to_on_a_wall_near_its_edge_ends_at_the_pick` Consider dropping this test because it covers SolidDraft behavior.

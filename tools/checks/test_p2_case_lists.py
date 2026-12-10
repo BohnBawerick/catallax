@@ -18,7 +18,7 @@ class CaseListTests(unittest.TestCase):
         cls.judged = json.loads((lists.HERE / "judgements.json").read_text())
 
     def test_page_is_rendered_from_the_data(self):
-        self.assertEqual(lists.OUT_MD.read_text(), lists.render(self.data, self.judged["extent_drop_notes"]))
+        self.assertEqual(lists.OUT_MD.read_text(), lists.render(self.data, self.judged["extent_notes"]))
         self.assertEqual(lists.OUT_JSON.read_text(), lists.dump(self.data))
 
     def test_every_case_is_sorted_once_and_none_is_agreed(self):
@@ -92,8 +92,37 @@ class CaseListTests(unittest.TestCase):
         thin_wall = by_id["1668-fillet-outer-top-edge-of-thin-wall-r7-past-inside-corner"]
         self.assertEqual(thin_wall["list"], "6.3")
         self.assertIn("missing-trace", thin_wall["reasons"])
-        shell = next(i for i in self.data["shell"] if i["id"] == "21299-shell-tapered-box-with-rounded-corners-and-loop")
-        self.assertEqual(shell["catallax"], {"outcome": "to derive"})
+        smooth = by_id["896-fillet-smooth-seam-refused"]
+        self.assertIn("smooth-edge", smooth["reasons"])
+        self.assertEqual(float(by_id["1080-chamfer-beside-openings-fits"]["catallax"]["volume_mm3"]),
+                         4000 - 4 * 4 / 2 * 20)
+
+    def test_saved_edges_establish_contacts_after_booleans(self):
+        by_id = {i["id"]: i for i in self.data["fillets"]}
+        for name in (
+            "19684-fillet-spline-rim-notched-at-its-seam-r0-12",
+            "24997-round-spline-rim-beside-a-boss-r0-69",
+            "24997-round-spline-rim-beside-a-boss-r0-8",
+        ):
+            self.assertEqual(by_id[name]["list"], "6.2", name)
+            self.assertEqual(by_id[name]["catallax"], {"outcome": "to derive"}, name)
+        chamfer = by_id["19691-chamfer-notch-beside-a-spline-s-seam-0-4-by-0-2"]
+        self.assertEqual(chamfer["list"], "6.3")
+        self.assertIn("chamfer-curved", chamfer["reasons"])
+        unknown = by_id["22797-chamfer-notched-top-loop-equal-4"]
+        self.assertIn("missing-contacts", unknown["reasons"])
+        self.assertEqual(unknown["catallax"], {"outcome": "to derive"})
+
+    def test_nominal_and_numerical_shell_volumes_are_deferred(self):
+        by_id = {i["id"]: i for i in self.data["shell"]}
+        for name, reason in (
+            ("21299-shell-tapered-box-with-rounded-corners-and-loop", "numerical-volume"),
+            ("23077-thicken-sphere-patch-across-its-seam", "rim-unverified"),
+            ("23077-thicken-sphere-patch-across-its-seam-r50", "rim-unverified"),
+        ):
+            self.assertIn(reason, by_id[name]["reasons"], name)
+            self.assertEqual(by_id[name]["catallax"], {"outcome": "to derive"}, name)
+
 
 
 if __name__ == "__main__":

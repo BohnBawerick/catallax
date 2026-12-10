@@ -9,7 +9,8 @@
   "radii": "One call uses more than one size. A Catallax fillet or chamfer step takes one size (RECIPE 4.5.1), so the case becomes ordered steps, and the corners where different sizes meet can change.",
   "chamfer-curved": "A chamfer meets a curved face. Catallax measures the setback in space from the edge (RECIPE 4.6). SolidCraft places it where a ball of that size touches, or at a fixed reference angle.",
   "chamfer-angle": "A distance-angle chamfer. The recipe takes two distances, so the angle has to become a second distance first.",
-  "refused": "SolidCraft expects a refusal. Catallax's definition still defines a solid here (roll-over, the event radius or the regularised set), so the case needs Catallax's value or a named coverage refusal.",
+  "refused": "SolidCraft expects or permits a refusal.",
+  "smooth-edge": "The plane and cylinder meet tangentially along the entire edge. RECIPE 4.5 defines no blend there.",
   "no-closed-form": "The case supplies no closed-form volume to carry over.",
   "numerical-volume": "The donor volume comes from numerical evaluation and needs a Catallax value and error bound.",
   "equivalence-unverified": "Equivalence of the input geometry and operation to Catallax's recipe still needs to be established.",
@@ -23,6 +24,7 @@
   "concave-kept": "A kept face has a concave edge or vertex. Catallax's distance shell puts an inner round of radius t there (RECIPE 4.7). SolidCraft's mitred shell is thicker there.",
   "open-rim": "A kept face meets an open face at more than 90 degrees inside the material, so the nearest kept point leaves the face. Catallax's cavity then has a pipe of radius t about that boundary edge (RECIPE 4.7).",
   "spline-wall": "A spline wall. The value waits on P9's certified offsets.",
+  "rim-unverified": "The donor volume uses a nominal circular rim. The Catallax trim and its normal-sweep volume still need to be established under RECIPE 4.9.",
   "sharp-sheet": "The thickened sheet has sharp seams. Catallax fills them with projection sectors (RECIPE 4.9)."
  },
  "elsewhere": {
@@ -1292,7 +1294,7 @@
    "id": "19684-fillet-spline-rim-notched-at-its-seam-r0-12",
    "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/19684-fillet-spline-rim-notched-at-its-seam-r0-12.json",
    "operation": "round",
-   "list": "6.3",
+   "list": "6.2",
    "reasons": [
     "missing-contacts",
     "corner"
@@ -1309,7 +1311,8 @@
    "list": "6.3",
    "reasons": [
     "missing-contacts",
-    "corner"
+    "corner",
+    "chamfer-curved"
    ],
    "tier": "after-derivation",
    "catallax": {
@@ -1773,7 +1776,7 @@
    "id": "24997-round-spline-rim-beside-a-boss-r0-69",
    "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/24997-round-spline-rim-beside-a-boss-r0-69.json",
    "operation": "round",
-   "list": "6.3",
+   "list": "6.2",
    "reasons": [
     "missing-contacts",
     "numerical-volume"
@@ -1787,7 +1790,7 @@
    "id": "24997-round-spline-rim-beside-a-boss-r0-8",
    "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/24997-round-spline-rim-beside-a-boss-r0-8.json",
    "operation": "round",
-   "list": "6.3",
+   "list": "6.2",
    "reasons": [
     "missing-contacts",
     "refused"
@@ -2902,7 +2905,8 @@
    "list": "6.3",
    "reasons": [
     "missing-trace",
-    "refused"
+    "refused",
+    "smooth-edge"
    ],
    "tier": "after-derivation",
    "catallax": {
@@ -5083,12 +5087,12 @@
    "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/23077-thicken-sphere-patch-across-its-seam-r50.json",
    "operation": "thicken",
    "list": "6.3",
-   "reasons": [],
-   "tier": "proposed",
+   "reasons": [
+    "rim-unverified"
+   ],
+   "tier": "after-derivation",
    "catallax": {
-    "outcome": "solid",
-    "volume_mm3": "0.6652228956344831",
-    "body_count": 1
+    "outcome": "to derive"
    }
   },
   {
@@ -5096,12 +5100,12 @@
    "source": "solidcore/crates/solidcore/tests/kernel_cases/shell/23077-thicken-sphere-patch-across-its-seam.json",
    "operation": "thicken",
    "list": "6.3",
-   "reasons": [],
-   "tier": "proposed",
+   "reasons": [
+    "rim-unverified"
+   ],
+   "tier": "after-derivation",
    "catallax": {
-    "outcome": "solid",
-    "volume_mm3": "0.6651602123422823",
-    "body_count": 1
+    "outcome": "to derive"
    }
   },
   {

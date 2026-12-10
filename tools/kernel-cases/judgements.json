@@ -2,7 +2,7 @@
   "_about": "Hand judgements behind docs/evidence/p2-case-lists.json. lists.py applies its rules first; these entries settle what the rules cannot see. See README.md.",
   "fillets": {
     "1080-chamfer-beside-openings-fits": {
-      "volume_basis": "The 20 mm cube and cross-shaped cut are planar. The 2 mm setback removes a triangular prism along the intact edge."
+      "volume_basis": "The 20 mm cube and cross-shaped cut are planar. The 4 mm setback removes a triangular prism along the intact edge."
     },
     "1080-chamfer-runs-into-openings-cut-by-them": {
       "reasons": [
@@ -66,6 +66,22 @@
     "190-fillet-rim-as-tall-as-wall": {
       "volume_basis": "The disc or cylinder has a 90 degree circular rim. The round reaches the boundary exactly at the stated radius and sweeps the same circular section."
     },
+    "19684-fillet-spline-rim-notched-at-its-seam-r0-12": {
+      "contact_witnesses": {
+        "b15": [
+          "b5",
+          2
+        ]
+      }
+    },
+    "19691-chamfer-notch-beside-a-spline-s-seam-0-4-by-0-2": {
+      "contact_witnesses": {
+        "b8": [
+          "b4",
+          2
+        ]
+      }
+    },
     "20531-round-cone-end-meets-start-plane-of-10-degree-ring": {
       "reasons": [
         "numerical-volume"
@@ -92,7 +108,21 @@
     "24997-round-spline-rim-beside-a-boss-r0-69": {
       "reasons": [
         "numerical-volume"
-      ]
+      ],
+      "contact_witnesses": {
+        "b8": [
+          "b3",
+          2
+        ]
+      }
+    },
+    "24997-round-spline-rim-beside-a-boss-r0-8": {
+      "contact_witnesses": {
+        "b8": [
+          "b3",
+          2
+        ]
+      }
     },
     "2811-fillet-rib-roots": {
       "volume_basis": "The input is dimensioned by planes. The round adds or removes a circular segment swept along each straight edge."
@@ -156,6 +186,11 @@
     "851-fillet-knife-edge-tip-r2": {
       "reasons": [
         "tangent-end"
+      ]
+    },
+    "896-fillet-smooth-seam-refused": {
+      "reasons": [
+        "smooth-edge"
       ]
     },
     "cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip": {
@@ -426,10 +461,14 @@
       ]
     },
     "23077-thicken-sphere-patch-across-its-seam": {
-      "volume_basis": "The two faces share a spherical carrier and smooth seam. Their normal sweep is the radial slab in the derivation."
+      "reasons": [
+        "rim-unverified"
+      ]
     },
     "23077-thicken-sphere-patch-across-its-seam-r50": {
-      "volume_basis": "The two faces share a spherical carrier and smooth seam. Their normal sweep is the radial slab in the derivation."
+      "reasons": [
+        "rim-unverified"
+      ]
     },
     "24852-shell-round-ended-plate-open-past-its-arc": {
       "reasons": [
@@ -612,11 +651,12 @@
       "where": "6.7"
     }
   },
-  "extent_drop_notes": {
+  "extent_notes": {
     "a_design_saved_before_exact_picks_marks_its_to2_extrude_too": "Consider dropping this test because it covers SolidDraft behavior.",
     "a_design_without_extend_the_to_face_saves_no_key": "Consider dropping this test because it covers SolidDraft behavior.",
     "a_join_to_a_curved_face_with_an_offset_stops_that_far_short": "Consider dropping this test because the recipe has no To offset.",
     "a_new_body_to_a_curved_face_with_an_offset_stops_that_far_short": "Consider dropping this test because the recipe has no To offset.",
+    "a_new_body_to_a_round_from_the_far_side_is_one_body": "Consider dropping this test because the profile extends below the trimmed round.",
     "a_pattern_count_can_be_edited_after_the_design_is_reopened": "Consider dropping this test because it covers SolidDraft behavior.",
     "a_picked_face_moved_by_any_amount_is_followed": "Consider dropping this test because it covers SolidDraft behavior.",
     "a_profile_the_offset_surface_misses_is_refused": "Consider dropping this test because the recipe has no To offset.",
@@ -629,8 +669,18 @@
     "an_edge_pick_reaches_the_bodys_own_tolerance_and_no_farther": "Consider dropping this test because it covers SolidDraft behavior.",
     "an_edit_that_sends_the_stored_to_point_keeps_the_plane": "Consider dropping this test because it covers SolidDraft behavior.",
     "an_edit_that_sets_another_to_point_or_clears_the_plane_ends_at_the_point": "Consider dropping this test because it covers SolidDraft behavior.",
+    "cut_to_a_round_from_the_far_side_ends_at_the_round": "Consider splitting this test because the profile that starts below the plate misses the trimmed round.",
+    "extend_the_to_face_ends_a_profile_over_a_bore_on_the_surface": "Consider dropping this test because the cap extends across the bore in the selected face.",
+    "extend_the_to_face_ends_a_profile_past_a_cones_end_on_its_surface": "Consider dropping this test because the profile extends past the trimmed cone.",
+    "extend_the_to_face_ends_a_profile_past_a_half_torus_on_the_whole_torus": "Consider dropping this test because the profile extends onto the missing half of the torus.",
+    "extend_the_to_face_ends_a_profile_wider_than_a_cylinder_on_its_surface": "Consider dropping this test because the profile extends beyond the cylinder ends.",
     "extend_the_to_face_must_be_a_boolean": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extend_the_to_face_on_a_plane_face_is_what_the_plane_gave": "Consider dropping this test because the profile extends beyond the flat face on every side.",
+    "extend_the_to_face_on_a_slanted_plane_ends_the_whole_profile_on_it": "Consider dropping this test because the profile extends beyond the slanted face.",
     "extend_the_to_face_survives_undo_redo_and_reload": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extend_the_to_face_with_a_second_side_adds_side_two": "Consider dropping this test because side one extends beyond the cylinder ends.",
+    "extend_to_face_on_a_ridge_edge_is_not_taken_for_either_slope": "Consider splitting this test because the ridge pick ends on a plane at the pick height instead of a selected face.",
+    "extend_to_face_on_a_thin_grooves_floor_edge_ends_on_the_floor": "Consider dropping this test because the profile is wider than the selected groove floor.",
     "extend_to_face_on_an_edge_keeps_the_snapped_face_in_an_old_design": "Consider dropping this test because it covers SolidDraft behavior.",
     "extrude_from_a_construction_plane_to_another_runs_between_them": "Consider dropping this test because it covers SolidDraft behavior.",
     "extrude_from_a_face_a_letters_island_splits_starts_on_the_piece_under_its_point": "Consider dropping this test because it covers SolidDraft behavior.",
@@ -640,6 +690,7 @@
     "extrude_to_a_construction_plane_follows_it": "Consider dropping this test because it covers SolidDraft behavior.",
     "extrude_to_a_construction_point_follows_it": "Consider dropping this test because it covers SolidDraft behavior.",
     "extrude_to_a_numbered_piece_of_a_face_made_whole_again_ends_at_its_level": "Consider dropping this test because it covers SolidDraft behavior.",
+    "extrude_to_a_planar_face_boundary_ends_at_its_plane": "Consider dropping this test because it caps the overhanging profile on the plane beyond the trimmed face.",
     "extrude_to_a_planar_face_boundary_follows_it_after_reload": "Consider dropping this test because it covers SolidDraft behavior.",
     "extrude_to_a_plane_along_the_extrusion_is_refused": "Consider dropping this test because it covers SolidDraft behavior.",
     "extrude_to_a_renamed_construction_plane_still_follows_it": "Consider dropping this test because it covers SolidDraft behavior.",
@@ -651,6 +702,7 @@
     "far_end_through_all_join_of_the_reported_revolve": "Consider dropping this test because it covers SolidDraft behavior.",
     "far_end_through_all_join_outward_from_the_far_face_builds": "Consider dropping this test because it covers SolidDraft behavior.",
     "far_end_through_all_join_with_a_body_behind": "Consider dropping this test because it covers SolidDraft behavior.",
+    "join_to_a_round_the_profile_overhangs_ends_at_its_extended_surface": "Consider dropping this test because the join relies on continuing the round below the plate.",
     "revolve_to_a_cylinder_follows_it": "Consider dropping this test because 6.9 covers extrusion.",
     "shell_outside_and_both_on_a_cylinder": "Consider moving this outward shell test to 6.3.",
     "the_faces_of_an_extrude_with_a_taper_of_zero_and_a_start_offset_take_a_sketch": "Consider dropping this test because it covers SolidDraft behavior.",

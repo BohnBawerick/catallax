@@ -39,7 +39,8 @@ REASONS = {
     "radii": "One call uses more than one size. A Catallax fillet or chamfer step takes one size (RECIPE 4.5.1), so the case becomes ordered steps, and the corners where different sizes meet can change.",
     "chamfer-curved": "A chamfer meets a curved face. Catallax measures the setback in space from the edge (RECIPE 4.6). SolidCraft places it where a ball of that size touches, or at a fixed reference angle.",
     "chamfer-angle": "A distance-angle chamfer. The recipe takes two distances, so the angle has to become a second distance first.",
-    "refused": "SolidCraft expects a refusal. Catallax's definition still defines a solid here (roll-over, the event radius or the regularised set), so the case needs Catallax's value or a named coverage refusal.",
+    "refused": "SolidCraft expects or permits a refusal.",
+    "smooth-edge": "The plane and cylinder meet tangentially along the entire edge. RECIPE 4.5 defines no blend there.",
     "no-closed-form": "The case supplies no closed-form volume to carry over.",
     "numerical-volume": "The donor volume comes from numerical evaluation and needs a Catallax value and error bound.",
     "equivalence-unverified": "Equivalence of the input geometry and operation to Catallax's recipe still needs to be established.",
@@ -53,6 +54,7 @@ REASONS = {
     "concave-kept": "A kept face has a concave edge or vertex. Catallax's distance shell puts an inner round of radius t there (RECIPE 4.7). SolidCraft's mitred shell is thicker there.",
     "open-rim": "A kept face meets an open face at more than 90 degrees inside the material, so the nearest kept point leaves the face. Catallax's cavity then has a pipe of radius t about that boundary edge (RECIPE 4.7).",
     "spline-wall": "A spline wall. The value waits on P9's certified offsets.",
+    "rim-unverified": "The donor volume uses a nominal circular rim. The Catallax trim and its normal-sweep volume still need to be established under RECIPE 4.9.",
     "sharp-sheet": "The thickened sheet has sharp seams. Catallax fills them with projection sectors (RECIPE 4.9).",
 }
 
@@ -162,7 +164,16 @@ def surface_kind(surface):
     return kind
 
 
-def blend_contacts(entry, operands):
+def edge_contacts(body, indices):
+    faces = {
+        use["face"]
+        for index in indices
+        for use in body["edges"][index]["uses"]
+    }
+    return {surface_kind(body["faces"][i]["surface"]) for i in faces}
+
+
+def blend_contacts(entry, operands, witnesses):
     bodies = dict(operands)
     for call in entry.get("calls") or []:
         op = call["op"]
@@ -174,24 +185,23 @@ def blend_contacts(entry, operands):
             continue
         params = call.get("params") or {}
         kind = params.get("kind") or op
-        body = bodies.get(call["inputs"][0])
+        operand = call["inputs"][0]
+        body = bodies.get(operand)
         edges = params.get("edges", {}).get("picked") or []
-        if body is None or not edges:
-            yield call, kind, set()
-            continue
-        surfaces = {
-            use["face"]
-            for edge in edges
-            for use in body["edges"][edge["index"]]["uses"]
-        }
-        yield call, kind, {surface_kind(body["faces"][i]["surface"]) for i in surfaces}
+        if body is not None and edges:
+            yield call, kind, edge_contacts(body, (e["index"] for e in edges)), True
+        elif edges and operand in witnesses:
+            source, index = witnesses[operand]
+            yield call, kind, edge_contacts(operands[source], (index,)), False
+        else:
+            yield call, kind, set(), False
 
 
 def fillet_entry(entry, operands, judged):
     case = entry["case"]
     judgement = judged.get(case, {})
-    blends = list(blend_contacts(entry, operands))
-    kinds = {kind for _, kind, _ in blends}
+    blends = list(blend_contacts(entry, operands, judgement.get("contact_witnesses", {})))
+    kinds = {kind for _, kind, _, _ in blends}
     chamfer = bool(kinds & {"chamfer", "chamfer_sides"})
     item = {
         "id": case,
@@ -208,19 +218,19 @@ def fillet_entry(entry, operands, judged):
     if judgement.get("where") == "SolidDraft":
         return {**item, "list": "none", "tier": "not-proposed", "where": "SolidDraft"}
 
-    item["list"] = "6.2" if any(kind == "round" and faces & SPLINE_SURFACES for _, kind, faces in blends) else "6.3"
+    item["list"] = "6.2" if any(kind == "round" and faces & SPLINE_SURFACES for _, kind, faces, _ in blends) else "6.3"
     reasons = []
     if not blends:
         reasons.append("missing-trace")
-    if any(not faces for _, _, faces in blends):
+    if any(not complete or not faces for _, _, faces, complete in blends):
         reasons.append("missing-contacts")
-    if any(has_corner(call) for call, _, _ in blends):
+    if any(has_corner(call) for call, _, _, _ in blends):
         reasons.append("corner")
-    if any(len(set((call.get("params") or {}).get("sizes") or [])) > 1 for call, _, _ in blends):
+    if any(len(set((call.get("params") or {}).get("sizes") or [])) > 1 for call, _, _, _ in blends):
         reasons.append("radii")
-    if any(kind in {"chamfer", "chamfer_sides"} and faces - {"plane"} for _, kind, faces in blends):
+    if any(kind in {"chamfer", "chamfer_sides"} and faces - {"plane"} for _, kind, faces, _ in blends):
         reasons.append("chamfer-curved")
-    if any(kind == "chamfer_sides" and "angle" in (call["params"].get("second") or {}) for call, kind, _ in blends):
+    if any(kind == "chamfer_sides" and "angle" in (call["params"].get("second") or {}) for call, kind, _, _ in blends):
         reasons.append("chamfer-angle")
     return classify_volume(item, entry.get("expected") or {}, judgement, reasons)
 
@@ -272,7 +282,7 @@ def build(src, judged):
     for area, ids in (("fillets", [i["id"] for i in fillets]), ("shell", [i["id"] for i in shells]), ("extent", extents)):
         if len(ids) != COUNTS[area] or len(set(ids)) != len(ids):
             sys.exit(f"{area}: expected {COUNTS[area]} unique cases at the pin")
-        unused = set(judged["extent_drop_notes" if area == "extent" else area]) - set(ids)
+        unused = set(judged["extent_notes" if area == "extent" else area]) - set(ids)
         if unused:
             sys.exit(f"judgements for {area} name cases the pin does not have: {sorted(unused)}")
     return {
@@ -304,7 +314,7 @@ def codes(item):
     return ", ".join(f"`{c}`" for c in item["reasons"])
 
 
-def render(data, extent_drop_notes):
+def render(data, extent_notes):
     sc = data["solidcraft"]
     base = f"{sc['url']}/tree/{sc['commit']}"
     out = [
@@ -379,7 +389,7 @@ def render(data, extent_drop_notes):
                      [[f"`{i['id']}`", i["operation"], codes(i)] for i in later])
     out += ["", f"## 6.9 extent ({len(data['extent'])} proposed tests)", ""]
     for name in data["extent"]:
-        note = extent_drop_notes.get(name)
+        note = extent_notes.get(name)
         out.append(f"- `{name}`" + (f" {note}" if note else ""))
     for area, title in AREAS:
         rest = [i for i in data[area] if i["tier"] == "not-proposed"]
@@ -401,7 +411,7 @@ def main():
         fetch(src)
         data = build(src, judged)
     OUT_JSON.write_text(dump(data))
-    OUT_MD.write_text(render(data, judged["extent_drop_notes"]))
+    OUT_MD.write_text(render(data, judged["extent_notes"]))
     print(f"wrote {OUT_JSON.relative_to(ROOT)} and {OUT_MD.relative_to(ROOT)}")
 
 

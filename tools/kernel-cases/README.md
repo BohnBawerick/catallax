@@ -27,9 +27,11 @@ For each traced blend, the script reads the selected edges and their incident
 faces from the saved operand. Copies and tagged bodies keep the source
 topology. A round with a spline contact face goes to 6.2. A planar spline
 control net describes a plane. A curved contact in a chamfer call adds a
-reason to derive its value under RECIPE 4.6. Cases without saved contact
-geometry stay in the 6.3 candidates pending that evidence unless another
-traced round establishes 6.2 membership.
+reason to derive its value under RECIPE 4.6. When the final Boolean body is absent, a judgement can point to a saved
+operand edge whose contact survives at the selected location. The notch,
+cross-hole and boss cases use the far side of the preserved top rim, away
+from the Boolean tool. That witness identifies a contact without establishing
+the final topology. Cases with incomplete contacts stay deferred.
 
 The script defers volumes for shared edge endpoints, multiple sizes in one
 blend call, curved or distance-angle chamfers, and donor refusals.
@@ -47,7 +49,7 @@ Move Face and Delete Face belong to 6.7.
 
 The 6.9 proposal includes all 100 test names from
 `crates/engine/src/extent_tests.rs`. The evidence page puts any suggestion
-to drop a name beside that name for the owner to consider.
+to drop or split a test beside its name for the owner to consider.
 
 ## Moving the pin
 

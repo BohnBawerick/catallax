@@ -394,3 +394,214 @@ fn cylinder_resize_recomputes_noisy_radial_and_axial_endpoints() {
     });
     assert!(!work.exhausted);
 }
+
+/// A 40 x 30 x 10 box with a boss on its top. The boss's east wall leans, a
+/// three-sided facet cuts its south-west top corner and a chamfer runs along
+/// its north top edge. Every corner has three faces.
+fn box_with_boss() -> String {
+    let mut faces: Vec<Vec<common::Ring>> = common::box_rings(["0", "0", "0"], ["40", "30", "10"])
+        .into_iter()
+        .take(5)
+        .map(|ring| vec![ring])
+        .collect();
+    faces.push(vec![
+        vec![
+            ["0", "0", "10"],
+            ["40", "0", "10"],
+            ["40", "30", "10"],
+            ["0", "30", "10"],
+        ],
+        vec![
+            ["10", "10", "10"],
+            ["10", "20", "10"],
+            ["33", "20", "10"],
+            ["33", "10", "10"],
+        ],
+    ]);
+    for ring in [
+        // top, z = 16
+        vec![
+            ["12", "10", "16"],
+            ["30", "10", "16"],
+            ["30", "18", "16"],
+            ["10", "18", "16"],
+            ["10", "12", "16"],
+        ],
+        // corner facet, -x - y + z = -6
+        vec![["12", "10", "16"], ["10", "12", "16"], ["10", "10", "14"]],
+        // west wall, x = 10
+        vec![
+            ["10", "10", "10"],
+            ["10", "10", "14"],
+            ["10", "12", "16"],
+            ["10", "18", "16"],
+            ["10", "20", "14"],
+            ["10", "20", "10"],
+        ],
+        // south wall, y = 10
+        vec![
+            ["10", "10", "10"],
+            ["33", "10", "10"],
+            ["30", "10", "16"],
+            ["12", "10", "16"],
+            ["10", "10", "14"],
+        ],
+        // leaning east wall, 2x + z = 76
+        vec![
+            ["33", "10", "10"],
+            ["33", "20", "10"],
+            ["31", "20", "14"],
+            ["30", "18", "16"],
+            ["30", "10", "16"],
+        ],
+        // north wall, y = 20
+        vec![
+            ["10", "20", "10"],
+            ["10", "20", "14"],
+            ["31", "20", "14"],
+            ["33", "20", "10"],
+        ],
+        // chamfer, y + z = 34
+        vec![
+            ["10", "18", "16"],
+            ["30", "18", "16"],
+            ["31", "20", "14"],
+            ["10", "20", "14"],
+        ],
+    ] {
+        faces.push(vec![ring]);
+    }
+    common::polyhedra_with_holes_step(&[faces])
+}
+
+/// The key of the planar face with this outward normal through this point.
+fn planar_face(solid: &DirectSolid, normal: [&str; 3], point: [&str; 3]) -> String {
+    let (normal, point) = (normal.map(r), point.map(r));
+    let found: Vec<_> = solid
+        .faces()
+        .iter()
+        .filter(|face| {
+            let Surface::Plane(plane) = &face.surface else {
+                return false;
+            };
+            let axis: [_; 3] = std::array::from_fn(|i| {
+                if face.same_sense {
+                    plane.axis[i].clone()
+                } else {
+                    -&plane.axis[i]
+                }
+            });
+            let along = (0..3)
+                .map(|i| &axis[i] * &normal[i])
+                .fold(r("0"), |s, v| s + v);
+            let across = (0..3).all(|i| {
+                let j = (i + 1) % 3;
+                &axis[i] * &normal[j] == &axis[j] * &normal[i]
+            });
+            let off = (0..3)
+                .map(|i| &(&point[i] - &plane.origin[i]) * &plane.axis[i])
+                .fold(r("0"), |s, v| s + v);
+            across && along > r("0") && off.is_zero()
+        })
+        .map(|face| face.name.clone())
+        .collect();
+    assert_eq!(found.len(), 1, "{normal:?} through {point:?}");
+    found[0].clone()
+}
+
+fn corners(solid: &DirectSolid) -> std::collections::BTreeSet<[catallax_numbers::Rational; 3]> {
+    solid
+        .faces()
+        .iter()
+        .flat_map(|face| &face.loops)
+        .flat_map(|bound| &bound.edges)
+        .flat_map(|edge| [edge.start.point.clone(), edge.end.point.clone()])
+        .collect()
+}
+
+fn delete(solid: &DirectSolid, face: &str) -> DirectSolid {
+    let after = solid
+        .apply(
+            Edit::DeleteFace {
+                face: face.to_owned(),
+            },
+            Default::default(),
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+    let opened::BodyView::Numerical(body) = after.body() else {
+        panic!("numerical edit required")
+    };
+    let output =
+        catallax_step::numerical::build(body, &Default::default(), &mut Decider::default())
+            .unwrap();
+    output
+        .check_written(output.bytes(), &mut Decider::default())
+        .unwrap();
+    after
+}
+
+#[test]
+fn deleting_a_boss_face_extends_its_planar_neighbours_to_meet() {
+    use catallax_import::direct::Construction;
+    let ((), work) = with_operation_budget(100_000_000, || {
+        let before = imported(&box_with_boss());
+        let top = planar_face(&before, ["0", "0", "1"], ["20", "15", "16"]);
+        let facet = planar_face(&before, ["-1", "-1", "1"], ["10", "10", "14"]);
+        let west = planar_face(&before, ["-1", "0", "0"], ["10", "15", "12"]);
+        let south = planar_face(&before, ["0", "-1", "0"], ["20", "10", "12"]);
+        let east = planar_face(&before, ["2", "0", "1"], ["33", "15", "10"]);
+        let north = planar_face(&before, ["0", "1", "0"], ["20", "20", "12"]);
+        let chamfer = planar_face(&before, ["0", "1", "1"], ["20", "19", "15"]);
+        let point = |p: [&str; 3]| p.map(r);
+        let sorted = |mut keys: Vec<String>| {
+            keys.sort();
+            keys
+        };
+
+        // Three neighbours of the facet meet at the boss's sharp corner.
+        let cornered = delete(&before, &facet);
+        let record = &cornered.history()[0];
+        assert_eq!(record.construction, Construction::Rational);
+        assert_eq!(record.deleted_faces, [facet.clone()]);
+        assert_eq!(
+            sorted(record.modified_faces.clone()),
+            sorted(vec![top.clone(), west.clone(), south.clone()])
+        );
+        let points = corners(&cornered);
+        assert!(points.contains(&point(["10", "10", "16"])));
+        for gone in [["12", "10", "16"], ["10", "12", "16"], ["10", "10", "14"]] {
+            assert!(!points.contains(&point(gone)), "{gone:?}");
+        }
+        assert_eq!(cornered.faces().len() + 1, before.faces().len());
+
+        // The chamfer ends on the west wall and the leaning east wall, which are
+        // not parallel: the top and north wall still extend to one sharp edge.
+        for source in [&before, &cornered] {
+            let sharp = delete(source, &chamfer);
+            let record = sharp.history().last().unwrap();
+            assert_eq!(record.construction, Construction::Rational);
+            assert_eq!(record.deleted_faces, [chamfer.clone()]);
+            assert_eq!(
+                sorted(record.modified_faces.clone()),
+                sorted(vec![top.clone(), north.clone(), west.clone(), east.clone()])
+            );
+            let points = corners(&sharp);
+            assert!(points.contains(&point(["10", "20", "16"])));
+            assert!(points.contains(&point(["30", "20", "16"])));
+            for gone in [
+                ["10", "18", "16"],
+                ["30", "18", "16"],
+                ["31", "20", "14"],
+                ["10", "20", "14"],
+            ] {
+                assert!(!points.contains(&point(gone)), "{gone:?}");
+            }
+            assert_eq!(sharp.faces().len() + 1, source.faces().len());
+            assert_eq!(sharp.source_faces(), before.source_faces());
+        }
+        assert_eq!(before.faces(), before.source_faces());
+    });
+    assert!(!work.exhausted);
+}

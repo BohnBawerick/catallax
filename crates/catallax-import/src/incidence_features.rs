@@ -350,7 +350,8 @@ mod tests {
             "exact boundary predicates must charge their work"
         );
         assert!(!work.exhausted);
-        let (refused, limited) = with_operation_budget(work.used / 2, || feature_size2(face, false));
+        let (refused, limited) =
+            with_operation_budget(work.used / 2, || feature_size2(face, false));
         assert!(
             refused.is_err(),
             "the proof must stop before returning a bound"

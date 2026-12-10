@@ -14,6 +14,14 @@ use catallax_recipe::StepId;
 use catallax_topology::BodyKind;
 use std::sync::Arc;
 
+type StepOpener = fn(
+    &[u8],
+    &str,
+    &StepId,
+    catallax_import::tolerant::ToleranceOptions,
+    &mut Decider,
+) -> Result<opened::OpenedStep, catallax_import::tolerant::Error>;
+
 fn open(name: &str) -> opened::OpenedStep {
     let path = format!(
         "{}/tests/fixtures/repairs/{name}",
@@ -26,16 +34,7 @@ fn open_bytes(bytes: &[u8]) -> opened::OpenedStep {
     open_using(bytes, opened::open_step)
 }
 
-fn open_using(
-    bytes: &[u8],
-    opener: fn(
-        &[u8],
-        &str,
-        &StepId,
-        catallax_import::tolerant::ToleranceOptions,
-        &mut Decider,
-    ) -> Result<opened::OpenedStep, catallax_import::tolerant::Error>,
-) -> opened::OpenedStep {
+fn open_using(bytes: &[u8], opener: StepOpener) -> opened::OpenedStep {
     with_operation_budget(20_000_000, || {
         opener(
             bytes,

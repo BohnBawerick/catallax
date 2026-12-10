@@ -122,6 +122,7 @@ pub(super) fn parallel(
         points,
         curves,
         divider,
+        shared_sphere: false,
         frame: Some(Frame::CylinderTorus {
             origin,
             e1,

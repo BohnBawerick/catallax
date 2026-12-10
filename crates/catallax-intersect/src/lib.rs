@@ -10,7 +10,7 @@ use catallax_numbers::{
     Answered, Ball, Decider, Interval, Outcome, Rational, Refusal, StrictOrder, uncounted_memo,
 };
 use catallax_shapes::{
-    Apart, CurveId, GeomStore, Plane, Point3, PointId, SplineSupport, Surface, SurfaceId,
+    Apart, Curve, CurveId, GeomStore, Plane, Point3, PointId, SplineSupport, Surface, SurfaceId,
     SurfaceKind, Vector3,
 };
 use std::{
@@ -616,14 +616,31 @@ pub fn is_bezier_extrusion_section(
 }
 
 /// All finite meetings of a checked Bezier extrusion section with a whole line.
-/// Returns `None` outside this curve family. Collinear overlap is refused by name.
+/// Returns `None` for a ray or an unsupported section. Collinear overlap is refused by name.
 pub fn bezier_section_line_points(
     geom: &GeomStore,
     section: CurveId,
     line: CurveId,
     dec: &mut Decider,
 ) -> Result<Option<Vec<Point3>>, Refusal> {
+    if matches!(geom.curve(line), Curve::Ray(_)) {
+        return Ok(None);
+    }
     bezier_curve::line_points(geom, section, line, dec)
+}
+
+#[doc(hidden)]
+pub fn bezier_section_ray_points(
+    geom: &GeomStore,
+    a: CurveId,
+    b: CurveId,
+    dec: &mut Decider,
+) -> Result<Option<Vec<Point3>>, Refusal> {
+    match (geom.curve(a), geom.curve(b)) {
+        (Curve::BSpline(_), Curve::Ray(_)) => bezier_curve::line_points(geom, a, b, dec),
+        (Curve::Ray(_), Curve::BSpline(_)) => bezier_curve::line_points(geom, b, a, dec),
+        _ => Ok(None),
+    }
 }
 
 /// Complete meetings of two checked finite Bezier sections.
@@ -661,13 +678,15 @@ pub fn bezier_section_normal_acceleration(
 }
 
 /// The closed form of a curve's carrier.
+///
+/// A ray returns a line form with its apex and forward direction.
 pub fn curve_form(geom: &GeomStore, c: CurveId, dec: &mut Decider) -> Result<CurveForm, Refusal> {
     query::form(geom, c, dec)
 }
 
 /// Whether a curve closes on itself, rather than requiring ordered finite endpoints.
 ///
-/// Lines, parabolas and hyperbola branches are open. Circles, ellipses and
+/// Lines, rays, parabolas and hyperbola branches are open. Circles, ellipses and
 /// the supported cylinder/sphere, cylinder/cylinder and parallel-axis
 /// cylinder/torus and cone/torus branches are closed.
 /// Unsupported curve definitions return the same refusal as [`curve_form`].

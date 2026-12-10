@@ -282,6 +282,19 @@ impl<K: Copy + Ord> FactBook<K> {
         false
     }
 
+    /// Returns the current coincidence class identifier if the key has one.
+    pub fn coincidence_class(&self, key: K) -> Option<usize> {
+        self.note(|| FactRead::Class(FactKind::Coincident, key));
+        self.classes
+            .get(&(FactKind::Coincident, key))
+            .map(|&node| self.root(node))
+    }
+
+    /// Returns the current coincidence class identifier, creating a singleton if needed.
+    pub fn ensure_coincidence_class(&mut self, key: K) -> usize {
+        self.component(FactKind::Coincident, key)
+    }
+
     fn root(&self, mut node: usize) -> usize {
         #[cfg(feature = "work-span")]
         self.span_class(node);

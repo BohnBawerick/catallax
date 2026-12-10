@@ -1221,7 +1221,7 @@ fn a_handed_over_model_keeps_every_tolerance() {
     let body = block_with_a_tolerant_face(&mut m);
     let mut dec = catallax_numbers::Decider::default();
     let written = catallax_numbers::transfer::encode(&m, &mut dec).unwrap();
-    assert_eq!(&written[8..12], &3_u32.to_le_bytes());
+    assert_eq!(&written[8..12], &4_u32.to_le_bytes());
     let read: Model = catallax_numbers::transfer::decode(&written, &mut dec).unwrap();
     assert_eq!(tolerances(&read, body), tolerances(&m, body));
     assert_eq!(read.check(body), Vec::new());

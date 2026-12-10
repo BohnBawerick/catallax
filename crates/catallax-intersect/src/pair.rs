@@ -159,6 +159,7 @@ pub(super) struct Plan {
     pub curves: Vec<Spec>,
     pub divider: Option<Divider>,
     pub frame: Option<Frame>,
+    pub shared_sphere: bool,
 }
 impl Plan {
     fn empty() -> Self {
@@ -168,6 +169,7 @@ impl Plan {
             curves: vec![],
             divider: None,
             frame: None,
+            shared_sphere: false,
         }
     }
     fn disjoint() -> Self {
@@ -220,6 +222,7 @@ impl Plan {
                 .collect(),
             divider,
             frame: Some(frame),
+            shared_sphere: false,
         }
     }
 }
@@ -306,16 +309,7 @@ fn plane_cylinder(
             ));
         }
         return Ok(Plan::form(
-            CurveForm::Ellipse {
-                center,
-                normal,
-                major_dir: c
-                    .axis
-                    .minus(&p.normal.scaled(&(&dot / &p.normal.norm_squared()))),
-                major_sq: r2.clone() * p.normal.norm_squared() * c.axis.norm_squared()
-                    / dot.square(),
-                minor_sq: r2,
-            },
+            cylinder_ellipse(c, center, &p.normal, &dot, normal),
             Contact::Crossing,
         ));
     }
@@ -340,6 +334,25 @@ fn plane_cylinder(
         [c.axis.scaled(&(-&sigma)), c.axis.scaled(&sigma)],
         true,
     ))
+}
+
+fn cylinder_ellipse(
+    c: &Cylinder,
+    center: Point3,
+    plane_normal: &Vector3,
+    axial_dot: &Real,
+    normal: Vector3,
+) -> CurveForm {
+    let normal_sq = plane_normal.norm_squared();
+    CurveForm::Ellipse {
+        center,
+        normal,
+        major_dir: c
+            .axis
+            .minus(&plane_normal.scaled(&(axial_dot / &normal_sq))),
+        major_sq: (&c.radius_sq * &normal_sq) * c.axis.norm_squared() / axial_dot.square(),
+        minor_sq: c.radius_sq.clone(),
+    }
 }
 fn plane_sphere(
     p: &Plane,
@@ -448,12 +461,7 @@ fn parallel_cylinders(a: &Cylinder, b: &Cylinder, dec: &mut Decider) -> Result<P
         true,
     ))
 }
-fn cylinders(
-    a: &Cylinder,
-    b: &Cylinder,
-    rational: bool,
-    dec: &mut Decider,
-) -> Result<Plan, Refusal> {
+fn cylinders(a: &Cylinder, b: &Cylinder, dec: &mut Decider) -> Result<Plan, Refusal> {
     if vector_zero(&a.axis.cross(&b.axis), dec)? {
         return parallel_cylinders(a, b, dec);
     }
@@ -486,19 +494,7 @@ fn cylinders(
     }
     let zero_delta = is_zero(&delta2, dec)?;
     if zero_delta && is_zero(&diff, dec)? {
-        let norm_product = big.axis.norm_squared() * small.axis.norm_squared();
-        let k = if rational {
-            // Preserve the existing rational CC6 coverage boundary and answers.
-            rational_sqrt(
-                norm_product
-                    .rational_ref()
-                    .expect("rational cylinder frame"),
-            )
-            .ok_or_else(refused_pair)?
-            .into()
-        } else {
-            root_real(&norm_product)
-        };
+        let k = root_real(&(big.axis.norm_squared() * small.axis.norm_squared()));
         let nm = big
             .axis
             .scaled(&small.axis.norm_squared())
@@ -926,7 +922,7 @@ fn uncached_plan(
         (Surface::Plane(p), Surface::Sphere(c)) => plane_sphere(p, c, s(1), dec),
         (Surface::Sphere(c), Surface::Plane(p)) => plane_sphere(p, c, s(-1), dec),
         (Surface::Sphere(a), Surface::Sphere(b)) => spheres(a, b, dec),
-        (Surface::Cylinder(a), Surface::Cylinder(b)) => cylinders(a, b, rational, dec),
+        (Surface::Cylinder(a), Surface::Cylinder(b)) => cylinders(a, b, dec),
         (Surface::Cylinder(c), Surface::Sphere(sphere)) => cylinder_sphere(c, sphere, s(1), dec),
         (Surface::Sphere(sphere), Surface::Cylinder(c)) => cylinder_sphere(c, sphere, s(-1), dec),
         (Surface::Plane(p), Surface::EllipticCylinder(c)) => plane_elliptic(p, c, s(1), dec),
@@ -989,6 +985,12 @@ pub(super) fn construct(
         }
         return Ok(Answer::exact(answer.clone()));
     }
+    let ray = match plan.curves.first().map(|spec| &spec.form) {
+        Some(CurveForm::Line { origin, dir }) if plan.shared_sphere => {
+            Some(catallax_shapes::Ray::new(origin.clone(), dir.clone(), dec)?)
+        }
+        _ => None,
+    };
     let points: Vec<_> = plan
         .points
         .iter()
@@ -1036,10 +1038,13 @@ pub(super) fn construct(
                 })
             } else {
                 match &spec.form {
-                    CurveForm::Line { origin, dir } => Curve::Line(Line {
-                        origin: origin.clone(),
-                        dir: dir.clone(),
-                    }),
+                    CurveForm::Line { origin, dir } => match &ray {
+                        Some(ray) => Curve::Ray(ray.clone()),
+                        None => Curve::Line(Line {
+                            origin: origin.clone(),
+                            dir: dir.clone(),
+                        }),
+                    },
                     CurveForm::Circle {
                         center,
                         normal,
@@ -1086,6 +1091,9 @@ pub(super) fn construct(
                         None,
                     );
                 }
+            }
+            if plan.shared_sphere && matches!(spec.form, CurveForm::Ellipse { .. }) {
+                geom.mark_shared_sphere_ellipse(curve);
             }
             // A circular component remains a circular section when its exact
             // definition needs an intersection witness. GeomStore can infer

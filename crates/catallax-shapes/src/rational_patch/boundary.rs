@@ -234,7 +234,10 @@ impl crate::BSplineSurface {
                 None,
                 dec,
             ),
-            Curve::Intersection(_) | Curve::PatchSection(_) | Curve::PatchPair(_) => Err(unproven(
+            Curve::Ray(_)
+            | Curve::Intersection(_)
+            | Curve::PatchSection(_)
+            | Curve::PatchPair(_) => Err(unproven(
                 "an intersection-defined edge needs a finite boundary correspondence proof",
             )),
         }

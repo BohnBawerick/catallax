@@ -462,7 +462,7 @@ fn version_one_bodies_keep_geometry_history_and_empty_kind() {
     assert_eq!(step(&source), step(&imported));
     assert_eq!(
         &write_body(&imported, &mut Decider::default()).unwrap()[8..12],
-        &3_u32.to_le_bytes()
+        &4_u32.to_le_bytes()
     );
 
     let empty: catallax_topology::Body = catallax_numbers::transfer::decode(
@@ -553,7 +553,7 @@ fn version_one_bodies_keep_geometry_history_and_empty_kind() {
     );
     assert_eq!(
         &write_numerical(&imported, &mut Decider::default()).unwrap()[8..12],
-        &3_u32.to_le_bytes()
+        &4_u32.to_le_bytes()
     );
 }
 
@@ -590,9 +590,9 @@ fn version_two_bodies_are_exact_and_numerical_ones_get_their_tolerances_back() {
     assert!(model.check(imported.result).is_empty());
     assert_eq!(queries(&source), queries(&imported));
     assert_eq!(step(&source), step(&imported));
-    // Written again, it is a version-three record that reads back the same.
+    // Written again, it is a version-four record that reads back the same.
     let rewritten = write_body(&imported, &mut Decider::default()).unwrap();
-    assert_eq!(&rewritten[8..12], &3_u32.to_le_bytes());
+    assert_eq!(&rewritten[8..12], &4_u32.to_le_bytes());
     let again = read_body(&rewritten, &mut Decider::default()).unwrap();
     assert_eq!(queries(&again), queries(&imported));
 
@@ -634,10 +634,10 @@ fn version_two_bodies_are_exact_and_numerical_ones_get_their_tolerances_back() {
             .to_vec()
     };
     assert_eq!(export(&source), export(&imported));
-    // Written again, it is a version-three record, and that record's model
+    // Written again, it is a version-four record, and that record's model
     // holds the same tolerances without being built again.
     let rewritten = write_numerical(&imported, &mut Decider::default()).unwrap();
-    assert_eq!(&rewritten[8..12], &3_u32.to_le_bytes());
+    assert_eq!(&rewritten[8..12], &4_u32.to_le_bytes());
     let again = read_numerical(&rewritten, &mut Decider::default()).unwrap();
     for entity in &imported.tolerances().entities {
         assert_eq!(

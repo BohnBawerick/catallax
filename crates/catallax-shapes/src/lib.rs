@@ -47,7 +47,7 @@ pub use bezier_extrusion::BezierExtrusion;
 pub use bspline::{
     BSplineCurve, BSplineCurveJet, BSplineJet, BSplineSurface, SplineBoundary, SplineCurveParameter,
 };
-pub use curve::{Circle, Curve, CurveKind, Ellipse, IntersectionCurve, Line};
+pub use curve::{Circle, Curve, CurveKind, Ellipse, IntersectionCurve, Line, Ray};
 pub use isometry::Isometry;
 pub use linear_fillet::LinearFillet;
 pub use oblique_draft::ObliqueDraft;

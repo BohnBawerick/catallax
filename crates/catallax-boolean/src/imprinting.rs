@@ -2,16 +2,15 @@
 //! signatures, so holes, cylinder bands and noncontractible cuts use one rule.
 
 use crate::geometry::{
-    canonical_point, coincident, natural_ends, on_arc, oriented, refusal, reverse, sign,
+    canonical_point, curve_coincidence_origin, natural_ends, on_arc, oriented, refusal, reverse,
+    sign,
 };
 use crate::graph::sort_points;
 use crate::points::{curve_sample, left_probe};
 use crate::region::{Location, RegionCache, locate};
 use crate::stages::{Imprinted, IntersectionGraph};
 use catallax_intersect::{curve_is_closed, same_curve, tangent_at};
-use catallax_numbers::{
-    Answer, Answered, Decider, Fact, FactKind, FactOrigin, Refusal, Sign, ZeroProof,
-};
+use catallax_numbers::{Answer, Answered, Decider, Fact, FactKind, Refusal, Sign};
 use catallax_shapes::{Curve, CurveId, GeomKey, PointId, Surface};
 use catallax_topology::{
     Coedge, Edge, EdgeId, Face, FaceId, Loop, LoopId, Model, Sense, Vertex, VertexId,
@@ -42,12 +41,10 @@ fn reusable(
         return Ok(None);
     }
     let other = model.edge(edge).curve;
-    if !coincident(
-        same_curve(model.geom(), curve, other, dec),
-        "boolean.imprint-ambiguous",
-    )? {
+    let Some(origin) = curve_coincidence_origin(same_curve(model.geom(), curve, other, dec))?
+    else {
         return Ok(None);
-    }
+    };
     let sample = curve_sample(model, curve, a, b, dec)?;
     let ours = tangent_at(model.geom(), curve, sample, dec)?[1].clone();
     let theirs = tangent_at(model.geom(), other, sample, dec)?[1].clone();
@@ -67,7 +64,7 @@ fn reusable(
             a: GeomKey::Curve(curve),
             b: GeomKey::Curve(other),
             at: None,
-            origin: FactOrigin::Proof(ZeroProof::Algebraic),
+            origin,
         });
         return Ok(Some(if same { Sense::Same } else { Sense::Reversed }));
     }

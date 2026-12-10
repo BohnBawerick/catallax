@@ -319,7 +319,7 @@ proof rules and coarse interval selectors are unchanged.
 `FactBook<K>` stores facts about objects named by keys of type `K` (piece 2 uses its geometry ids). It is append-only and deterministic.
 
 - `FactKind`: `Coincident` (same point set), `Coaxial`, `Concentric`, `Parallel`, `Tangent`, `Incident` (the first object lies on the second).
-- `Fact<K>` holds the kind, the two subjects `a` and `b`, an optional third key `at` (for example the curve or point along which two surfaces are tangent), and `FactOrigin`: `Construction(name)` with a static name of the constructing routine, or `Proof(ZeroProof)`.
+- `Fact<K>` holds the kind, the two subjects `a` and `b`, an optional third key `at` (for example the curve or point along which two surfaces are tangent), and `FactOrigin`: `Construction(name)` with a static name of the constructing routine, or `Proof(ZeroProof)`. The proof variants are defined in [`outcome.rs`](../../crates/catallax-numbers/src/outcome.rs).
 - `record(fact)` returns `true` when the fact is new and `false` when an equal fact is already present (it keeps the first). Two facts are equal when they have the same kind, the same `at`, and the same subjects, where the subjects of the symmetric kinds (all but `Incident`) are compared as an unordered pair; the origin is ignored. A fact with `a == b` is not stored and `record` returns `false`.
 - `holds(kind, a, b)` answers:
   - for `Coincident`, `Coaxial`, `Concentric`, `Parallel`: true when `a` and `b` are linked by a chain of facts of that kind, in either direction (these kinds are equivalence relations; every key is related to itself);
@@ -630,8 +630,6 @@ pub enum StrictSign { Negative, Positive }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum StrictOrder { Less, Greater }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub enum ZeroProof { ExactArithmetic, Algebraic, SeparationBound, ConstructionFact }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Coincidence { pub proof: ZeroProof }
 

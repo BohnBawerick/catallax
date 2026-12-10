@@ -1,9 +1,13 @@
 //! Complete conic boolean paths: closed shells, exact-reference properties,
 //! rational-pose covariance, certified STEP or refusals, and volume conservation.
-use catallax_boolean::{BoolOp, boolean};
+use catallax_boolean::{BoolOp, Containment, boolean, classify_point};
+use catallax_intersect::{
+    CurveSurface, intersect_curve_surface, intersect_curve_surface_framed,
+    intersect_curve_surface_with_line_parameter,
+};
 use catallax_measure::{Accuracy, Enclosure, VolumeAreaCentroid, volume_area_centroid};
 use catallax_numbers::{Ball, Decider, Rational};
-use catallax_shapes::{Pose, RPoint3, RVector3, Rotation, Surface};
+use catallax_shapes::{Curve, Isometry, Pose, RPoint3, RVector3, Rotation, Surface};
 use catallax_step::{StepOptions, write_step};
 use catallax_topology::{self as topology, BodyId, Loop, Model, Sense};
 use std::collections::{BTreeMap, BTreeSet};
@@ -391,6 +395,212 @@ fn closed_form_conic_booleans_preserve_shells_and_pose_covariance() {
             }
         }
     }
+}
+
+#[test]
+fn tangent_countersink_and_bore_export_exact_intersection() {
+    for reversed in [false, true] {
+        let mut model = Model::new();
+        let head = topology::cone(
+            &mut model,
+            q("3/4"),
+            q("15/2"),
+            r(9),
+            &shifted(&Pose::identity(), [0, 0, 1]),
+        )
+        .unwrap();
+        let bore_pose = Pose::from_rational(
+            Rotation::from_quaternion(r(3), r(0), r(1), r(0)).unwrap(),
+            RVector3::new(r(-6), r(0), r(-3)),
+        );
+        let bore = topology::cylinder(&mut model, r(3), r(20), &bore_pose).unwrap();
+        let (a, b) = if reversed { (bore, head) } else { (head, bore) };
+        let mut dec = Decider::default();
+        let result = boolean(&mut model, a, b, BoolOp::Intersect, &mut dec).unwrap();
+        assert!(result.marks.is_empty(), "{:?}", result.marks);
+        assert!(!model.faces_of_body(result.body).is_empty());
+        for ([x, y, z], expected) in [
+            ([0, 0, 5], Containment::Inside),
+            ([-5, 0, 9], Containment::Outside),
+            ([3, 0, 11], Containment::Outside),
+        ] {
+            let point = RPoint3::new(r(x), r(y), r(z));
+            assert_eq!(
+                classify_point(&mut model, result.body, &point, &mut dec).proven(),
+                Some(&expected),
+                "query {point:?}"
+            );
+        }
+        exported(&model, result.body, &mut dec);
+    }
+}
+
+#[test]
+fn first_ellipse_coincidence_keeps_provenance_through_isometry() {
+    use catallax_intersect::{Component, SurfacePair, intersect_surfaces, same_curve};
+    use catallax_numbers::{Fact, FactKind, FactOrigin, Outcome};
+    use catallax_shapes::{
+        Cone, Cylinder, GeomKey, IntersectionCurve, Meet, MeetOf, PointDef, Position,
+    };
+
+    let mut model = Model::new();
+    let geom = model.geom_mut();
+    let vector = |x, y, z| RVector3::new(r(x), r(y), r(z)).to_real();
+    let point = |x, y, z| RPoint3::new(r(x), r(y), r(z)).to_real();
+    let cone = Cone {
+        apex: point(0, 0, 0),
+        axis: vector(0, 0, 1),
+        slope: q("3/4").into(),
+        ref_dir: vector(1, 0, 0),
+    };
+    let a = geom.add_surface(Surface::Cone(cone.clone()));
+    let b = geom.add_surface(Surface::Cylinder(Cylinder {
+        origin: point(0, 0, 5),
+        axis: vector(5, 0, 12),
+        radius_sq: r(9).into(),
+        ref_dir: vector(0, 1, 0),
+    }));
+    let mut dec = Decider::default();
+    let SurfacePair::Meets(parts) = intersect_surfaces(geom, a, b, &mut dec).unwrap().value else {
+        panic!("expected the shared-sphere ellipse");
+    };
+    let [Component::Curve { curve, .. }] = parts.as_slice() else {
+        panic!("expected one ellipse");
+    };
+    let alias = geom.add_curve(geom.curve(*curve).clone());
+    let witness = geom.add_point(PointDef::Meet(Meet {
+        of: MeetOf::Surfaces(vec![a, b]),
+        position: Position::Closed(RPoint3::new(q("21/8"), r(0), q("7/2")).into()),
+    }));
+    let raw = geom.add_curve(Curve::Intersection(IntersectionCurve {
+        surfaces: [a, b],
+        witness,
+    }));
+    let Outcome::ProvenCoincident(proof) = same_curve(geom, raw, alias, &mut dec) else {
+        panic!("expected coincident ellipse definitions");
+    };
+    geom.record_fact(Fact {
+        kind: FactKind::Coincident,
+        a: GeomKey::Curve(alias),
+        b: GeomKey::Curve(raw),
+        at: None,
+        origin: FactOrigin::Proof(proof.proof),
+    });
+    let opposite = Surface::Cone(Cone {
+        axis: vector(0, 0, -1),
+        ..cone
+    });
+    let target = geom.add_surface(opposite.clone());
+    let vertex = model.add_vertex(topology::Vertex {
+        point: witness,
+        tolerance: None,
+    });
+    let edge = model.add_edge(topology::Edge {
+        curve: alias,
+        sense: Sense::Same,
+        start: Some(vertex),
+        end: Some(vertex),
+        tolerance: None,
+    });
+    let coedge = model.add_coedge(topology::Coedge {
+        edge,
+        sense: Sense::Same,
+    });
+    let body = model.add_body(topology::Body {
+        kind: topology::BodyKind::Wire,
+        lumps: vec![],
+        wires: vec![topology::Wire {
+            coedges: vec![coedge],
+        }],
+        marks: Default::default(),
+    });
+    let map = Isometry::from(&shifted(&Pose::identity(), [2, -3, 7]));
+    let moved = topology::transformed_body(&mut model, body, &map, Clone::clone);
+    let moved_curve = model.edge(model.edges_of_body(moved)[0]).curve;
+    let moved_target = model.geom_mut().add_surface(map.surface(&opposite));
+    for (curve, target) in [(alias, target), (moved_curve, moved_target)] {
+        for hit in [
+            intersect_curve_surface,
+            intersect_curve_surface_framed,
+            intersect_curve_surface_with_line_parameter,
+        ] {
+            let result = hit(model.geom_mut(), curve, target, &mut dec).unwrap();
+            assert!(result.marks.is_empty());
+            assert_eq!(result.value, CurveSurface::Disjoint);
+        }
+    }
+}
+
+#[test]
+fn angled_countersink_and_bore_export_exact_intersection() {
+    let mut model = Model::new();
+    let head = topology::cone(
+        &mut model,
+        q("3/4"),
+        q("15/2"),
+        r(9),
+        &shifted(&Pose::identity(), [0, 0, 1]),
+    )
+    .unwrap();
+    let bore_pose = Pose::from_rational(
+        Rotation::from_quaternion(r(1), r(0), r(1), r(0)).unwrap(),
+        RVector3::new(r(-8), r(0), r(5)),
+    );
+    let bore = topology::cylinder(&mut model, r(3), r(16), &bore_pose).unwrap();
+    let mut dec = Decider::default();
+    let result = boolean(&mut model, head, bore, BoolOp::Intersect, &mut dec).unwrap();
+    assert!(result.marks.is_empty(), "{:?}", result.marks);
+    check_shells(&model, result.body, &[2]);
+    for ([x, y, z], expected) in [
+        ([0, 0, 5], Containment::Inside),
+        ([0, 0, 9], Containment::Outside),
+        ([7, 0, 5], Containment::Outside),
+    ] {
+        let point = RPoint3::new(r(x), r(y), r(z));
+        assert_eq!(
+            classify_point(&mut model, result.body, &point, &mut dec).proven(),
+            Some(&expected),
+            "query {point:?}"
+        );
+    }
+    exported(&model, result.body, &mut dec);
+
+    let moved = topology::transformed_body(
+        &mut model,
+        result.body,
+        &Isometry::from(&shifted(&Pose::identity(), [2, -3, 7])),
+        Clone::clone,
+    );
+    let mut opposite = model
+        .faces_of_body(moved)
+        .into_iter()
+        .find_map(
+            |face| match model.geom().surface(model.face(face).surface) {
+                Surface::Cone(cone) => Some(cone.clone()),
+                _ => None,
+            },
+        )
+        .expect("transformed countersink face");
+    opposite.axis = opposite.axis.scaled(&(-r(1)).into());
+    let target = model.geom_mut().add_surface(Surface::Cone(opposite));
+    let mut checked = 0;
+    for edge in model.edges_of_body(moved) {
+        let curve = model.edge(edge).curve;
+        if !matches!(model.geom().curve(curve), Curve::Ellipse(_)) {
+            continue;
+        }
+        for hits in [
+            intersect_curve_surface(model.geom_mut(), curve, target, &mut dec),
+            intersect_curve_surface_framed(model.geom_mut(), curve, target, &mut dec),
+            intersect_curve_surface_with_line_parameter(model.geom_mut(), curve, target, &mut dec),
+        ] {
+            let answer = hits.unwrap();
+            assert!(answer.marks.is_empty());
+            assert!(matches!(answer.value, CurveSurface::Disjoint));
+        }
+        checked += 1;
+    }
+    assert!(checked > 0, "expected transformed cone–cylinder ellipses");
 }
 
 #[test]

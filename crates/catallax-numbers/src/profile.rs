@@ -107,7 +107,7 @@ impl Span {
             Outcome::Proven(_) => "sign.exact-nonzero",
             Outcome::ProvenCoincident(Coincidence { proof }) => match proof {
                 ZeroProof::ExactArithmetic => "sign.zero.rational",
-                ZeroProof::Algebraic => "sign.zero.algebraic",
+                ZeroProof::Algebraic | ZeroProof::SharedSphereEllipse => "sign.zero.algebraic",
                 ZeroProof::SeparationBound => "sign.zero.separation",
                 ZeroProof::ConstructionFact => "sign.zero.fact",
             },

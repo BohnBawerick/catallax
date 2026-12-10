@@ -21,6 +21,8 @@ pub enum CurveKind {
     PatchSection,
     /// Exact meeting selected by a complete two-source parameter cover.
     PatchPair,
+    /// Half-line including its apex.
+    Ray,
 }
 
 /// A line `origin + t dir`.
@@ -30,6 +32,27 @@ pub struct Line {
     pub origin: Point3,
     /// Nonzero natural direction.
     pub dir: Vector3,
+}
+
+/// A half-line with a checked nonzero forward direction.
+#[derive(Clone, Debug, catallax_numbers::Transfer)]
+pub struct Ray(pub(crate) Line);
+
+impl Ray {
+    /// Checks the apex and forward direction before constructing a ray.
+    pub fn new(apex: Point3, forward: Vector3, dec: &mut Decider) -> Result<Self, Refusal> {
+        Line::new(apex, forward, dec).map(Self)
+    }
+
+    /// The whole line through the apex with the ray's forward direction.
+    pub fn carrier(&self) -> &Line {
+        &self.0
+    }
+
+    /// Checks the forward half-space. Callers must establish carrier membership separately.
+    pub fn retains(&self, point: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
+        Ok(math::sign(&point.minus(&self.0.origin).dot(&self.0.dir), dec)? != Sign::Negative)
+    }
 }
 
 /// A circle, counter-clockwise when viewed from its normal tip.
@@ -159,6 +182,8 @@ pub enum Curve {
     PatchSection(crate::PatchSectionBranch),
     /// Exact regular component of two finite rational source covers.
     PatchPair(crate::PatchPairCurve),
+    /// Half-line with a forward domain on its carrier.
+    Ray(Ray),
 }
 
 impl Curve {
@@ -166,6 +191,7 @@ impl Curve {
     pub fn kind(&self) -> CurveKind {
         match self {
             Self::Line(_) => CurveKind::Line,
+            Self::Ray(_) => CurveKind::Ray,
             Self::Circle(_) => CurveKind::Circle,
             Self::Ellipse(_) => CurveKind::Ellipse,
             Self::Intersection(_) => CurveKind::Intersection,
@@ -177,7 +203,7 @@ impl Curve {
 
     fn definition_fields(&self) -> Option<[Option<&Real>; 11]> {
         let (origin, axis, reference, major, minor) = match self {
-            Self::Line(c) => (&c.origin, &c.dir, None, None, None),
+            Self::Line(c) | Self::Ray(Ray(c)) => (&c.origin, &c.dir, None, None, None),
             Self::Circle(c) => (
                 &c.center,
                 &c.normal,
@@ -258,13 +284,15 @@ impl Curve {
 
     /// Global defining equations in their documented order, when available.
     /// A multi-span B-spline has no single global equation set. Intersection
-    /// equations still require the retained component selector.
+    /// and ray equations still require the retained domain selector.
     pub fn equations(&self, store: &GeomStore) -> Option<Vec<RealPoly>> {
         Some(match self {
-            Self::Line(c) => math::cross(&math::displacement(&c.origin), &c.dir)
-                .into_iter()
-                .filter(|p| !p.rational().is_some_and(|r| r.is_zero()))
-                .collect(),
+            Self::Line(c) | Self::Ray(Ray(c)) => {
+                math::cross(&math::displacement(&c.origin), &c.dir)
+                    .into_iter()
+                    .filter(|p| !p.rational().is_some_and(|r| r.is_zero()))
+                    .collect()
+            }
             Self::Circle(c) => {
                 let d = math::displacement(&c.center);
                 vec![
@@ -296,7 +324,7 @@ impl Curve {
     /// Cheap closure query; component closure requires an intersection proof.
     pub fn is_closed(&self) -> Option<bool> {
         match self {
-            Self::Line(_) => Some(false),
+            Self::Line(_) | Self::Ray(_) => Some(false),
             Self::Circle(_) | Self::Ellipse(_) => Some(true),
             Self::Intersection(_) => None,
             Self::BSpline(curve) => curve.is_closed(),
@@ -312,6 +340,10 @@ impl Curve {
                 origin: pose.apply_point(&c.origin),
                 dir: pose.apply_vector(&c.dir),
             }),
+            Self::Ray(Ray(c)) => Self::Ray(Ray(Line {
+                origin: pose.apply_point(&c.origin),
+                dir: pose.apply_vector(&c.dir),
+            })),
             Self::Circle(c) => Self::Circle(Circle {
                 center: pose.apply_point(&c.center),
                 normal: pose.apply_vector(&c.normal),
@@ -330,7 +362,7 @@ impl Curve {
         })
     }
 
-    /// Certified chart enclosure; `None` for intersection components.
+    /// Certified chart enclosure. Rays and intersection definitions have no chart here.
     pub fn evaluate(&self, t: &Ball, dec: &Decider) -> Result<Option<[Ball; 3]>, Refusal> {
         let precision = t.precision();
         let (center, normal, reference, major, minor) = match self {
@@ -345,7 +377,9 @@ impl Curve {
             }
             Self::Circle(c) => (&c.center, &c.normal, &c.ref_dir, &c.radius_sq, &c.radius_sq),
             Self::Ellipse(c) => (&c.center, &c.normal, &c.major_dir, &c.major_sq, &c.minor_sq),
-            Self::Intersection(_) | Self::PatchSection(_) | Self::PatchPair(_) => return Ok(None),
+            Self::Ray(_) | Self::Intersection(_) | Self::PatchSection(_) | Self::PatchPair(_) => {
+                return Ok(None);
+            }
             Self::BSpline(curve) => return curve.evaluate(t, dec).map(Some),
         };
         let [e1, e2, _] = math::frame(normal, reference, precision, dec)?;
@@ -370,7 +404,7 @@ impl Curve {
     /// Exact parameter-origin point, retaining expressions and meeting definitions.
     pub fn parameter_origin(&self, store: &GeomStore) -> Point3 {
         match self {
-            Self::Line(c) => c.origin.clone(),
+            Self::Line(c) | Self::Ray(Ray(c)) => c.origin.clone(),
             Self::Circle(c) => c.center.plus(
                 &c.ref_dir
                     .scaled(&(&c.radius_sq / &c.ref_dir.norm_squared()).sqrt()),

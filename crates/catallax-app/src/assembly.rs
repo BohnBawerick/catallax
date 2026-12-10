@@ -16,7 +16,9 @@ use catallax_numbers::{
 };
 use catallax_topology::Model;
 
-use crate::queries::{BodyRelation, MaterialBounds, QueryRefusal, query, relation_within_bounds};
+use crate::queries::{
+    BodyRelation, MaterialBounds, QueryRefusal, query, query_refusal, relation_within_bounds,
+};
 
 /// Which proven queries supplied the reported mass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,6 +368,14 @@ pub fn interference(
                 (relation, work)
             } else {
                 with_operation_budget(pair_work, run)
+            };
+            let relation = match relation {
+                Ok(_) if work.exhausted => Err(query_refusal(
+                    model,
+                    &[parts[first].envelope, parts[second].envelope],
+                    Refusal::new("application.work-limit", "aggregate query work exhausted"),
+                )),
+                relation => relation,
             };
             report.push(PairRelation {
                 first,

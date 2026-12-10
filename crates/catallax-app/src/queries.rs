@@ -211,7 +211,12 @@ fn query_with_allowance<T>(
             result
         }
     };
-    result.map_err(|refusal| QueryRefusal {
+    result.map_err(|refusal| query_refusal(model, bodies, refusal))
+}
+
+/// `refusal` with the sizes of the query's operands, in argument order.
+pub(crate) fn query_refusal(model: &Model, bodies: &[BodyId], refusal: Refusal) -> QueryRefusal {
+    QueryRefusal {
         refusal,
         operands: bodies
             .iter()
@@ -234,7 +239,7 @@ fn query_with_allowance<T>(
                 }
             })
             .collect(),
-    })
+    }
 }
 
 pub(crate) fn sign(value: &Real, dec: &mut Decider) -> Result<i8, Refusal> {

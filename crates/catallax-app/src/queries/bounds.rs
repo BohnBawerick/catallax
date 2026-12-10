@@ -94,6 +94,12 @@ pub fn material_bounds(
     if !envelopes.contains_key(step) {
         return Ok(MaterialBounds::exact(body));
     }
+    if built.stand_ins.iter().any(|s| s.step == *step) {
+        return Ok(MaterialBounds {
+            envelope: body,
+            core: None,
+        });
+    }
     // Every step's core: `None` is no material.
     let mut cores: BTreeMap<StepId, Option<BodyId>> = built
         .stand_ins

@@ -372,6 +372,22 @@ pub(crate) fn placement(plane: &catallax_recipe::Pose, dec: &mut Decider) -> Res
 }
 
 impl Profile {
+    /// The loops at one nesting depth, each the counterclockwise outer loop
+    /// of a region of its own.
+    pub(crate) fn loops_at(&self, depth: usize) -> Self {
+        let mut part = self.clone();
+        part.loops.retain(|boundary| boundary.depth == depth);
+        for boundary in &mut part.loops {
+            if boundary.depth % 2 == 1 {
+                boundary.segments.reverse();
+                boundary.segments.iter_mut().for_each(Arc::reversed);
+            }
+            boundary.depth = 0;
+            boundary.parent = None;
+        }
+        part
+    }
+
     /// Validates a solved sketch. Crossing, tangency and nesting decisions are exact.
     pub fn new(
         plane: &catallax_recipe::Pose,

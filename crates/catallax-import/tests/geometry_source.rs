@@ -579,3 +579,45 @@ fn unicode_whitespace_in_named_data_never_splits_a_character() {
         );
     }
 }
+
+/// Census files write knots loosely: a cubic's first knot twice, as
+/// `(0., 0., h)` with multiplicities `(4, 3, 4)`; the same with rounding noise,
+/// `(1.47E-17, 0., h)`; and a one-span edge a few nanometres long with every
+/// knot `0.`. The first two read as the curve without the three control points
+/// that span no knot interval, the last as its Bezier piece on a unit domain.
+#[test]
+fn loosely_written_knots_read_as_the_curve_they_mean() {
+    let s = read(
+        "
+#1=CARTESIAN_POINT('',(9.,9.,9.));
+#2=CARTESIAN_POINT('',(8.,8.,8.));
+#3=CARTESIAN_POINT('',(7.,7.,7.));
+#4=CARTESIAN_POINT('',(0.,0.,0.));
+#5=CARTESIAN_POINT('',(1.,1.,0.));
+#6=CARTESIAN_POINT('',(2.,1.,0.));
+#7=CARTESIAN_POINT('',(3.,0.,0.));
+#8=B_SPLINE_CURVE_WITH_KNOTS('',3,(#1,#2,#3,#4,#5,#6,#7),.UNSPECIFIED.,.F.,.F.,(4,3,4),(0.,0.,1.95669080165029E-06),.UNSPECIFIED.);
+#9=B_SPLINE_CURVE_WITH_KNOTS('',3,(#4,#5,#6,#7),.UNSPECIFIED.,.F.,.F.,(4,4),(0.,1.95669080165029E-06),.UNSPECIFIED.);
+#10=B_SPLINE_CURVE_WITH_KNOTS('',3,(#1,#2,#3,#4,#5,#6,#7),.UNSPECIFIED.,.F.,.F.,(4,3,4),(1.4719619443377E-17,0.,3.90837037634066E-04),.UNSPECIFIED.);
+#11=B_SPLINE_CURVE_WITH_KNOTS('',3,(#4,#5,#6,#7),.UNSPECIFIED.,.F.,.F.,(4,4),(0.,0.),.UNSPECIFIED.);
+#12=B_SPLINE_CURVE_WITH_KNOTS('',3,(#4,#5,#6,#7),.UNSPECIFIED.,.F.,.F.,(4,4),(0.,1.),.UNSPECIFIED.);
+",
+    );
+    let mut dec = Decider::default();
+    let one = [q("1"), q("1"), q("1")];
+    let mut curve = |id| s.spline_curve(id, &one, &mut dec).unwrap();
+    let (twice, clean) = (curve(8), curve(9));
+    assert_eq!(twice.knots(), clean.knots());
+    assert_eq!(twice.controls(), clean.controls());
+    assert_eq!(twice.weights(), clean.weights());
+    let noisy = curve(10);
+    assert_eq!(noisy.controls(), clean.controls());
+    let first = q("1.4719619443377E-17");
+    assert_eq!(
+        &noisy.knots()[..4],
+        &[first.clone(), first.clone(), first.clone(), first]
+    );
+    let (no_domain, unit) = (curve(11), curve(12));
+    assert_eq!(no_domain.knots(), unit.knots());
+    assert_eq!(no_domain.controls(), unit.controls());
+}

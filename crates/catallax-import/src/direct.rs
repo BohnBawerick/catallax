@@ -26,7 +26,8 @@ mod tests;
 /// One requested material change, in millimetres and original entity keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
-    /// Remove a four-sided face and extend its two side supports to meet.
+    /// Remove a face and extend its planar neighbours to meet. Three
+    /// neighbours meet at one corner; four close the gap along one new edge.
     DeleteFace {
         /// Current source-scoped face key.
         face: String,
@@ -231,14 +232,15 @@ impl DirectSolid {
         }
         let solid = source_solid(opened.source().body_definition(index, dec)?, dec)?;
         let faces: Arc<[Face]> = solid.faces.into();
-        let current_faces = if let Some((import, body)) =
-            opened.tolerant_admission().and_then(|import| {
-                import
-                    .bodies()
-                    .binary_search_by_key(&index, |body| body.source_index())
-                    .ok()
-                    .map(|body| (import, body))
-            }) {
+        let current_faces = if let Some(repaired) = opened.bodies()[index].repaired_faces() {
+            Arc::clone(repaired)
+        } else if let Some((import, body)) = opened.tolerant_admission().and_then(|import| {
+            import
+                .bodies()
+                .binary_search_by_key(&index, |body| body.source_index())
+                .ok()
+                .map(|body| (import, body))
+        }) {
             Arc::<[Face]>::from(source_solid(import.body_definition(body, dec)?, dec)?.faces)
         } else if let Some(healed) = opened.bodies()[index].healing() {
             let mut definition = healed.definition(dec)?;
@@ -286,6 +288,8 @@ impl DirectSolid {
         &self.source.faces
     }
     /// Complete current derivative definitions.
+    /// A certified body from a source repair retry uses the faces that passed
+    /// the build, including any bounded incidence projection.
     pub fn faces(&self) -> &[Face] {
         &self.faces
     }
@@ -476,6 +480,16 @@ fn parallel(a0: &Vec3, b: &Vec3, dec: &mut Decider) -> Result<bool, ImportError>
 }
 
 fn triple(p: [&Placement; 3], dec: &mut Decider) -> Result<Vec3, ImportError> {
+    meet(p, dec)?.ok_or_else(|| {
+        bad(
+            "direct.intersection",
+            "three supports do not have a unique finite intersection",
+        )
+    })
+}
+
+/// The one point where three planes meet, or none when their normals are dependent.
+fn meet(p: [&Placement; 3], dec: &mut Decider) -> Result<Option<Vec3>, ImportError> {
     let cross = [
         a::cross(&p[1].axis, &p[2].axis, dec)?,
         a::cross(&p[2].axis, &p[0].axis, dec)?,
@@ -483,17 +497,14 @@ fn triple(p: [&Placement; 3], dec: &mut Decider) -> Result<Vec3, ImportError> {
     ];
     let det = a::dot(&p[0].axis, &cross[0], dec)?;
     if det.is_zero() {
-        return Err(bad(
-            "direct.intersection",
-            "three supports do not have a unique finite intersection",
-        ));
+        return Ok(None);
     }
     let mut result = [Rational::zero(), Rational::zero(), Rational::zero()];
     for i in 0..3 {
         let scale = a::arithmetic(&a::dot(&p[i].axis, &p[i].origin, dec)?, &det, '/', dec)?;
         result = a::offset(&result, &cross[i], &scale, '+', dec)?;
     }
-    Ok(result)
+    Ok(Some(result))
 }
 
 fn owners(

@@ -91,10 +91,12 @@ These items add to the steps above. None replaces a step or its done-when line. 
 - **P1 Census baseline for 6.1.** Run Catallax main and OpenCASCADE 8.0.1 under the [STEP census protocol](#limits-and-measurement). Group refusals by first blocker. Use this run as the 6.1 baseline and apply the rule in D1 to calculate the checked-solid count. P1 is done when the census results are recorded and the owner confirms that count as the 6.1 target.
   The [published baseline](docs/research/step-census-phase-6/README.md) includes per-file results. The proposed D1 target is checked solid exports on at least 2,030 of the 2,706 files OpenCASCADE healed to valid (75%, rounded up), while preserving all 822 baseline passes. The target count still needs owner confirmation.
 - **P4 STEP import quick fixes.** Leave out the named face and read again, join loops that touch at one vertex, extend a spline patch up to 5% past its knots, move a closed patch's seam, and fix orientation by shared-edge parity. SolidDraft shows left-out faces in the import panel. Done when: each fix has a small STEP fixture that refused before and now opens as a checked solid, or for the leave-out fix as a surface body naming each left-out face. Every file in D5's census cohort must meet its import requirements. The census controls lose nothing, and work on untouched cases does not rise over 10%.
+  The census controls keep all 822 P1 passes at `b0a626d`, and work rises by at most 0.65%. See the [fixture results, census comparison and open criteria](docs/research/step-import-repairs/README.md).
 - **P8 Swept and offset STEP surfaces.** Bound swept surfaces by their face, read axial circle extrusions as cylinders and revolved circles as ring tori, build exact offsets of analytic bases, and rebuild missing walls of shallow steps. Done when: census files whose first blocker is an unsupported swept or offset surface open as checked solids, with the count reported against the P1 census baseline.
   [P8 evidence](docs/evidence/p8-swept-offset-census.md): 0 of the 35 files gain against P1. Their offsets are all spline offsets, and every solid with a refused extrusion also has spline faces, which no tier that exports checked solids admits yet. P22 comes first.
 - **P22 Numerical spline face family.** Added from the P8 evidence; it adds to P8 and replaces nothing. Admit spline faces and B-spline edges with fitted UV trims through numerical admission, and export them through the numerical STEP writer with pcurves. Then read `OFFSET_SURFACE` of a spline as the certified offset net from P9's work, with its error bound recorded as the face's deviation, and axial `ELLIPSE` extrusions as elliptic cylinders. Done when: the P8 census files without surface models are measured again against P1, the census controls lose nothing, and no file newly reaches the census deadline.
 - P12 under 6.10 also serves 6.1.
+- **Fair sharing of the native admission allowance between bodies.** Added from the [P12 evidence](docs/evidence/p12-curve-fit.md); it adds to 6.1 and replaces nothing. Native admission runs a file's bodies one after another on one shared work allowance, so a body that stops refusing early can starve the bodies after it. Share the allowance so one body cannot use what a later body needs. The first user is P12's edge-sample fix, kept on the `fm/p6-p12-edge-sample-clamp` branch: without a work cap it took files with a curve-fit blocker from 250 to 24, but at the default 20M allowance it refused 7 bodies in 4 files that built before, and it moved files past the 600 s census deadline. Done when: that fix ships with no body that built before refused under either allowance, and the census controls lose nothing.
 
 **6.2 Freeform cuts, joins and fillets**
 
@@ -136,6 +138,7 @@ These items add to the steps above. None replaces a step or its done-when line. 
 **6.10 Surface tools**
 
 - **P12 Least-squares curve fitting and refit to a tolerance.** Adapt solidcore's curve fitting. Also serves 6.1. Done when: a generated set of point sets fits within the stated tolerance without refusing possible geometry, and curve-fit census blockers drop.
+  [P12 evidence](docs/evidence/p12-curve-fit.md): the SMLib least-squares fit is ported and fits a generated set within each tolerance. Loosely written knots now read as their curves, admitting 8 bodies the curve fit refused without a work cap. The larger edge-sample fix waits for fair sharing of the native allowance (6.1).
 - **P19 Split and imprint as user operations, and exact surface extension.** Done when: each tool builds and edits the agreed surface examples. First batch: [imprint and split recipe steps](docs/RECIPE.md#423-imprint) and an [exact sheet extension](docs/SURFACE-BODIES.md#public-operations).
 
 **6.11 More exchange formats**
@@ -145,6 +148,7 @@ These items add to the steps above. None replaces a step or its done-when line. 
 **6.12 Drawings of any part**
 
 - **P14 Drawings that always come out.** Use three-valued visibility and a per-body fallback. Done when: the agreed analytic and freeform parts produce drawings, exact where proved and marked approximate elsewhere, with no whole-view refusal.
+- **P14 follow-up: crossing pipes views.** The P0 crossing pipes' top and right views still refuse on the work limit. Add a cheaper piece classifier, or a budgeted fallback that marks the remaining pieces uncertain instead of refusing.
 
 **6.13 Rare tools**
 

@@ -32,7 +32,8 @@
 //! `app.contour-surface`, rather than return a partial outline.
 //!
 //! [`hidden_line_view`](crate::views::hidden_line_view) cuts the edges and generators where visibility can
-//! change and marks each piece visible or hidden (`hidden.rs`).
+//! change and marks each piece visible, hidden or uncertain (`hidden.rs`). A
+//! face whose generators refuse is listed there instead of refusing the view.
 //!
 //! [`drawing_curve`](crate::views::drawing_curve) and its companions turn edges, face loops, hidden-line
 //! strokes and section pieces into the binary64 lines, arcs, circles and
@@ -72,7 +73,7 @@ pub use drawing::{
 };
 pub use hidden::{
     HiddenLineView, StrokeSource, VIEW_RAY_MARK, VIEW_SHORT_PIECE_MARK, VIEW_SPLIT_MARK,
-    ViewStroke, hidden_line_view,
+    VIEW_UNCERTAIN_MARK, ViewStroke, Visibility, hidden_line_view,
 };
 
 /// Code of the mark a [`Contours`] answer carries when any arc is fitted. Its
@@ -961,81 +962,145 @@ pub fn contour_generators(
                 "view direction is zero",
             ));
         }
-        let d = direction.to_real();
-        let faces = model.faces_of_body(body);
-        let mut jobs = Vec::new();
-        for &face in &faces {
-            dec.check_deadline()?;
-            match sections(model.geom().surface(model.face(face).surface), &d, dec)? {
-                Generators::Sections(sections) => {
-                    jobs.extend(sections.into_iter().map(|s| (face, Job::Section(s))));
-                }
-                Generators::ObliqueTorus => jobs.push((face, Job::ObliqueTorus)),
-                Generators::Spline => jobs.push((face, Job::Spline)),
+        let answer = generators(model, body, &direction.to_real(), false, dec)?;
+        Ok(Answer::with_marks(answer.value.0, answer.marks))
+    })
+}
+
+/// A curved face whose contour generators a hidden-line view could not
+/// find, and the refusal that stopped them. The view still draws the face's
+/// edges, and every piece the face may cover is [`Visibility::Uncertain`].
+#[derive(Clone, Debug)]
+pub struct UnsupportedFace {
+    /// The face, a face of the queried body.
+    pub face: FaceId,
+    /// Why its generators were not found.
+    pub refusal: Refusal,
+}
+
+/// Whether a refusal met inside a view stops the whole view: the operation's
+/// deadline or work allowance ran out. Any other refusal is about one face,
+/// curve or piece, which the view can mark and go past.
+pub(crate) fn stops_the_view(refusal: &Refusal) -> bool {
+    matches!(
+        refusal.code,
+        "numbers.deadline"
+            | "numbers.operation-budget"
+            | "numbers.operation-context"
+            | "application.work-limit"
+    )
+}
+
+/// The generators of [`contour_generators`] for the direction `d`. With
+/// `partial`, a face whose generators refuse for a reason of its own is
+/// listed with that refusal instead of refusing the whole answer, its arcs
+/// and marks are dropped, and the other faces go on.
+pub(crate) fn generators(
+    model: &Model,
+    body: BodyId,
+    d: &Vector3,
+    partial: bool,
+    dec: &mut Decider,
+) -> Result<Answer<(Contours, Vec<UnsupportedFace>)>, Refusal> {
+    let faces = model.faces_of_body(body);
+    let mut unsupported = Vec::new();
+    let mut jobs: Vec<(FaceId, Vec<Job>)> = Vec::new();
+    for &face in &faces {
+        dec.check_deadline()?;
+        match sections(model.geom().surface(model.face(face).surface), d, dec) {
+            Ok(Generators::Sections(sections)) => {
+                jobs.push((face, sections.into_iter().map(Job::Section).collect()));
             }
-        }
-        let mut scratch = model.clone();
-        let mut marks = model.body(body).marks.clone();
-        let mut arcs = Vec::new();
-        for (face, job) in jobs {
-            match job {
-                Job::Section(section) => face_generators(
-                    &mut scratch,
-                    &faces,
-                    face,
-                    section,
-                    &mut arcs,
-                    &mut marks,
-                    dec,
-                )?,
-                Job::Spline => {
-                    spline::generators(&mut scratch, &faces, face, &d, &mut arcs, dec)?;
-                }
-                Job::ObliqueTorus => {
-                    let Surface::Torus(t) = scratch.geom().surface(scratch.face(face).surface)
-                    else {
-                        unreachable!("only a ring torus is fitted");
-                    };
-                    let t = t.clone();
-                    torus::oblique_generators(
-                        &mut scratch,
-                        face,
-                        &t,
-                        &d,
-                        &mut arcs,
-                        &mut marks,
-                        dec,
-                    )?;
-                }
+            Ok(Generators::ObliqueTorus) => jobs.push((face, vec![Job::ObliqueTorus])),
+            Ok(Generators::Spline) => jobs.push((face, vec![Job::Spline])),
+            Err(refusal) if partial && !stops_the_view(&refusal) => {
+                unsupported.push(UnsupportedFace { face, refusal });
             }
+            Err(refusal) => return Err(refusal),
         }
-        let worst = arcs
-            .iter()
-            .filter_map(|arc| arc.fit.as_ref().map(|f| f.tolerance_mm))
-            .reduce(f64::max);
-        if let Some(worst) = worst {
-            let bound = Rational::from_f64_exact(worst).ok_or_else(|| {
-                Refusal::new(
-                    "app.contour-fit",
-                    "a fitted contour generator has a nonfinite tolerance",
-                )
-            })?;
-            marks.push(Mark::new(
-                CONTOUR_FIT_MARK,
-                BoundKind::Distance,
-                bound,
-                "fitted contour generators: rule T4 tolerance of the largest measured \
-                 deviation, not a proof",
-            ));
+    }
+    let mut scratch = model.clone();
+    let mut marks = model.body(body).marks.clone();
+    let mut arcs = Vec::new();
+    for (face, face_jobs) in jobs {
+        let before = partial.then(|| (arcs.len(), marks.clone()));
+        let done = face_jobs.into_iter().try_for_each(|job| {
+            run_job(
+                &mut scratch,
+                &faces,
+                face,
+                job,
+                d,
+                &mut arcs,
+                &mut marks,
+                dec,
+            )
+        });
+        match (done, before) {
+            (Ok(()), _) => {}
+            (Err(refusal), Some((count, kept))) if !stops_the_view(&refusal) => {
+                arcs.truncate(count);
+                marks = kept;
+                unsupported.push(UnsupportedFace { face, refusal });
+            }
+            (Err(refusal), _) => return Err(refusal),
         }
-        Ok(Answer::with_marks(
+    }
+    unsupported.sort_by_key(|u: &UnsupportedFace| faces.iter().position(|f| *f == u.face));
+    let worst = arcs
+        .iter()
+        .filter_map(|arc| arc.fit.as_ref().map(|f| f.tolerance_mm))
+        .reduce(f64::max);
+    if let Some(worst) = worst {
+        let bound = Rational::from_f64_exact(worst).ok_or_else(|| {
+            Refusal::new(
+                "app.contour-fit",
+                "a fitted contour generator has a nonfinite tolerance",
+            )
+        })?;
+        marks.push(Mark::new(
+            CONTOUR_FIT_MARK,
+            BoundKind::Distance,
+            bound,
+            "fitted contour generators: rule T4 tolerance of the largest measured \
+             deviation, not a proof",
+        ));
+    }
+    Ok(Answer::with_marks(
+        (
             Contours {
                 model: scratch,
                 arcs,
             },
-            marks,
-        ))
-    })
+            unsupported,
+        ),
+        marks,
+    ))
+}
+
+/// One job of one face's generators.
+#[allow(clippy::too_many_arguments)]
+fn run_job(
+    scratch: &mut Model,
+    faces: &[FaceId],
+    face: FaceId,
+    job: Job,
+    d: &Vector3,
+    arcs: &mut Vec<ContourArc>,
+    marks: &mut MarkLog,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    match job {
+        Job::Section(section) => face_generators(scratch, faces, face, section, arcs, marks, dec),
+        Job::Spline => spline::generators(scratch, faces, face, d, arcs, dec),
+        Job::ObliqueTorus => {
+            let Surface::Torus(t) = scratch.geom().surface(scratch.face(face).surface) else {
+                unreachable!("only a ring torus is fitted");
+            };
+            let t = t.clone();
+            torus::oblique_generators(scratch, face, &t, d, arcs, marks, dec)
+        }
+    }
 }
 
 impl ApplicationBody {

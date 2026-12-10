@@ -101,10 +101,39 @@ struct Segment {
     index: usize,
 }
 
-/// Proves simple, consistently oriented boundaries with one outer region and
-/// disjoint holes. Distances use finite segments, so extensions cannot introduce
-/// a fictitious narrow feature outside the repaired face.
-pub(crate) fn feature_size2(face: &Face) -> Result<Rational, String> {
+fn split_at_contact(
+    points: &mut Vec<Vec3>,
+    dec: &mut Decider,
+) -> Result<Option<(Vec3, Vec<Vec3>)>, String> {
+    let mut contact = None;
+    for (second, point) in points.iter().enumerate() {
+        checkpoint(dec)?;
+        for (first, earlier) in points[..second].iter().enumerate() {
+            if same(point, earlier, dec)? && contact.replace((first, second)).is_some() {
+                return Err("a joined boundary has more than one contact".into());
+            }
+        }
+    }
+    let Some((first, second)) = contact else {
+        return Ok(None);
+    };
+    let split_len = second - first;
+    let remaining_len = points.len() - split_len;
+    if split_len < 3 || remaining_len < 3 {
+        return Err("a joined boundary has a degenerate ring".into());
+    }
+    let shared = points[first].clone();
+    let mut split: Vec<_> = points.drain(first..second).collect();
+    // Use a vertex away from the contact for each containment test.
+    split.rotate_left(1);
+    points.rotate_left((first + 1) % remaining_len);
+    Ok(Some((shared, split)))
+}
+
+/// Proves consistently oriented boundaries with one outer region. A stationary
+/// joined boundary may have one shared endpoint. Every other nonadjacent pair
+/// must remain separated by a positive distance between finite segments.
+pub(crate) fn feature_size2(face: &Face, stationary_join: bool) -> Result<Rational, String> {
     let mut dec = Decider::default();
     checkpoint(&mut dec)?;
     let Surface::Plane(plane) = &face.surface else {
@@ -114,6 +143,7 @@ pub(crate) fn feature_size2(face: &Face) -> Result<Rational, String> {
         return Err("the boundary feature proof needs a nonzero normal".into());
     }
     let mut rings = Vec::new();
+    let mut contact = None;
     for bound in &face.loops {
         checkpoint(&mut dec)?;
         if bound.vertex.is_some() {
@@ -151,6 +181,14 @@ pub(crate) fn feature_size2(face: &Face) -> Result<Rational, String> {
                 }
                 points.push(a.clone());
             }
+            if stationary_join
+                && let Some((shared, split)) = split_at_contact(&mut points, &mut dec)?
+            {
+                if contact.replace((rings.len(), shared)).is_some() {
+                    return Err("a joined face has more than one contact".into());
+                }
+                rings.push(split);
+            }
             rings.push(points);
         }
     }
@@ -183,14 +221,25 @@ pub(crate) fn feature_size2(face: &Face) -> Result<Rational, String> {
             let n = rings[a.ring].len();
             let adjacent =
                 a.ring == b.ring && ((a.index + 1) % n == b.index || (b.index + 1) % n == a.index);
-            if adjacent {
-                let shared = if same(&a.a, &b.a, &mut dec)? || same(&a.a, &b.b, &mut dec)? {
-                    &a.a
+            let shared = if adjacent {
+                if same(&a.a, &b.a, &mut dec)? || same(&a.a, &b.b, &mut dec)? {
+                    Some(&a.a)
                 } else if same(&a.b, &b.a, &mut dec)? || same(&a.b, &b.b, &mut dec)? {
-                    &a.b
+                    Some(&a.b)
                 } else {
                     return Err("adjacent repaired boundary edges do not meet".into());
-                };
+                }
+            } else if let Some((ring, shared)) = &contact
+                && a.ring == *ring
+                && b.ring == *ring + 1
+                && (same(&a.a, shared, &mut dec)? || same(&a.b, shared, &mut dec)?)
+                && (same(&b.a, shared, &mut dec)? || same(&b.b, shared, &mut dec)?)
+            {
+                Some(shared)
+            } else {
+                None
+            };
+            if let Some(shared) = shared {
                 let u = sub(
                     if same(&a.a, shared, &mut dec)? {
                         &a.b
@@ -294,14 +343,15 @@ mod tests {
         let text = common::box_step(common::BoxFixture::new(["2", "3", "4"]));
         let file = crate::read_step(text.as_bytes()).unwrap();
         let face = &file.solids[0].faces[0];
-        let (result, work) = with_operation_budget(20_000_000, || feature_size2(face));
+        let (result, work) = with_operation_budget(20_000_000, || feature_size2(face, false));
         assert!(result.is_ok(), "{result:?}");
         assert!(
             work.used > 0,
             "exact boundary predicates must charge their work"
         );
         assert!(!work.exhausted);
-        let (refused, limited) = with_operation_budget(work.used / 2, || feature_size2(face));
+        let (refused, limited) =
+            with_operation_budget(work.used / 2, || feature_size2(face, false));
         assert!(
             refused.is_err(),
             "the proof must stop before returning a bound"
@@ -327,8 +377,8 @@ mod tests {
         let offset = Rational::parse(&format!("0.{}1", "0".repeat(300))).unwrap();
         fixture.origin = [offset.clone(), offset.clone(), offset];
         let large = make_face(fixture);
-        let (a, small_work) = with_operation_budget(20_000_000, || feature_size2(&small));
-        let (b, large_work) = with_operation_budget(20_000_000, || feature_size2(&large));
+        let (a, small_work) = with_operation_budget(20_000_000, || feature_size2(&small, false));
+        let (b, large_work) = with_operation_budget(20_000_000, || feature_size2(&large, false));
         assert_eq!(
             a.unwrap(),
             b.unwrap(),
@@ -339,7 +389,8 @@ mod tests {
             large_work.used > small_work.used,
             "larger exact operands must cost more"
         );
-        let (refused, limited) = with_operation_budget(small_work.used, || feature_size2(&large));
+        let (refused, limited) =
+            with_operation_budget(small_work.used, || feature_size2(&large, false));
         assert!(refused.is_err());
         assert!(limited.exhausted);
     }

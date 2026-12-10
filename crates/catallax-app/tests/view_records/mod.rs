@@ -16,7 +16,7 @@ pub fn emit(answer: &Answer<HiddenLineView>, direction: &RVector3) {
         .map(|stroke| {
             (
                 stroke.source,
-                stroke.visible,
+                stroke.visibility,
                 stroke.smooth,
                 stroke.seam,
                 stroke_drawing(&answer.value, stroke, &mut dec),

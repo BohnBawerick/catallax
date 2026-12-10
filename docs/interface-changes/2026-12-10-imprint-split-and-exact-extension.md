@@ -2,7 +2,7 @@
 
 Pieces: 3 (topology), 5 (boolean); the recipe and feature crates
 
-Change: Recipe format 6 adds the `imprint` and `split` operations and the `cut` role ([RECIPE.md sections 4.23 and 4.24](../RECIPE.md#423-imprint)). `catallax-boolean` adds `imprint_body`, `split_body`, `split_by_plane`, `half_space` and `SplitAnswer`, with the refusal codes listed in [piece 5](../pieces/05-boolean-engine.md#imprint-and-split-as-user-operations). `SplineSurfaceBody::extend` now builds its strip in exact rational arithmetic and keeps the old patch exactly. The `surface.extension-retained-source-samples` check now appears only on sheets from the fallback: when a new weight of the exact strip is not positive, the earlier binary64 candidate and its sample check are used.
+Change: Recipe format 6 adds the `imprint` and `split` operations and the `cut` role ([RECIPE.md sections 4.23 and 4.24](../RECIPE.md#423-imprint)). `catallax-boolean` adds `imprint_body`, `split_body`, `split_by_plane`, `half_space` and `SplitAnswer`, with the refusal codes listed in [piece 5](../pieces/05-boolean-engine.md#imprint-and-split-as-user-operations). `SplineSurfaceBody::extend` now builds its strip in exact rational arithmetic and keeps the old patch exactly. The `surface.extension-retained-source-samples` check now appears only on sheets from the fallback: when the exact strip or its sheet refuses, for example on a weight that is not positive, the earlier binary64 candidate and its sample check are used.
 
 Why: Roadmap item P19 makes imprint and split user operations and replaces the sampled check of the sheet extension with an exact construction.
 

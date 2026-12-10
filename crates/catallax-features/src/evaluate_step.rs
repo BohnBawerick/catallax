@@ -952,7 +952,7 @@ fn build(
                 catallax_recipe::SplitSide::Above => BoolOp::Intersect,
                 catallax_recipe::SplitSide::Below => BoolOp::Subtract,
             };
-            let body = boolean(model, a.body, tool, op, dec)
+            let body = catallax_boolean::boolean_merging_gaps(model, a.body, tool, op, dec)
                 .map_err(|e| e.refusal)?
                 .body;
             BodyValue {

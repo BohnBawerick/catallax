@@ -98,3 +98,29 @@ fn imprint_and_split_need_format_six() {
     let error = Recipe::parse(&doc.to_string()).unwrap_err();
     assert!(error.to_string().contains("catallax-recipe/6"), "{error}");
 }
+
+fn counts(steps: Value) -> (usize, usize, usize) {
+    let doc = json!({"format": "catallax-recipe/6", "name": "gap", "result": "r",
+        "steps": steps});
+    let checkpoint = build(&Recipe::parse(&doc.to_string()).unwrap(), None);
+    let built = checkpoint.built();
+    assert!(built.model.check(built.result).is_empty());
+    (
+        built.model.faces_of_body(built.result).len(),
+        built.model.edges_of_body(built.result).len(),
+        built.model.vertices_of_body(built.result).len(),
+    )
+}
+
+#[test]
+fn a_split_plane_in_a_sub_tolerance_gap_builds_like_the_boolean() {
+    let block = json!({"id": "b", "op": "block", "size": ["20", "20", "10"], "pose": pose("0")});
+    let split = counts(json!([block,
+        {"id": "r", "op": "split", "target": "b",
+         "plane": pose("100000000001/10000000000"), "keep": "below"}]));
+    let intersect = counts(json!([block,
+        {"id": "t", "op": "block", "size": ["40", "40", "200000000001/10000000000"],
+         "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-10", "-10", "-10"]}},
+        {"id": "r", "op": "boolean", "kind": "intersect", "target": "b", "tool": "t"}]));
+    assert_eq!(split, intersect);
+}

@@ -1467,9 +1467,9 @@ Version 6 adds `split`: the part of a body on one side of a plane.
 **Impossible.** Only what a boolean finds impossible. A plane that misses `A` keeps all of `A` on one side and nothing on the other.
 
 - **One side per step.** Two steps give both parts. The alternative is one step that returns both parts. A step makes one body, and the two parts in one body would touch along the cut.
-- **A plane, not any tool.** A split by a solid tool is a boolean: `intersect` keeps the inside and `subtract` the outside. The kernel call `catallax_boolean::split_body` returns both parts from one pass.
+- **A plane, not any tool.** A split by a solid tool is a boolean: `intersect` keeps the inside and `subtract` the outside. The kernel call `catallax_boolean::split_body` returns both parts, from one boolean each.
 
-The B-rep half builds `H` as a block that holds the target's certified bounding sphere on the kept side, so no face of the block but the cut meets the target. The field kernel refuses `imprint` and `split` with `field.unsupported-operation`.
+The B-rep half builds `H` as a block that holds the target's certified bounding sphere on the kept side, so no face of the block but the cut meets the target. It builds `split` with the same sub-tolerance gap merge as the `boolean` step. The field kernel refuses `imprint` and `split` with `field.unsupported-operation`.
 
 ## 5. On-disk form
 

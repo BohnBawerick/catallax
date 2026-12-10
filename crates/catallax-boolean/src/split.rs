@@ -12,7 +12,7 @@ use catallax_topology::{Body, BodyId, BodyKind, FaceId, Loop, Lump, Model, Shell
 use crate::geometry::{natural_ends, refusal};
 use crate::{
     BoolOp, BooleanAnswer, BooleanRefusal, Stage, StageRecord, StageReport, TOLERANT_PARTICIPANT,
-    boolean, classify, fit_marked, intersect, keep, statistics_delta,
+    boolean, fit_marked, intersect, statistics_delta,
 };
 
 /// The two parts of a split target.
@@ -22,9 +22,9 @@ pub struct SplitAnswer {
     pub inside: BodyId,
     /// The target's material outside the tool: the target minus the tool.
     pub outside: BodyId,
-    /// Marks of this operation followed by those of both operands.
+    /// Marks of the intersection followed by those of the difference.
     pub marks: MarkLog,
-    /// Per-stage record of the shared stages and both sews.
+    /// Stage records of the intersection followed by those of the difference.
     pub report: StageReport,
 }
 
@@ -251,8 +251,7 @@ fn slit_free(model: &Model, pieces: &[FaceId]) -> Result<(), BooleanRefusal> {
 
 /// Adds the parts of the target inside and outside a tool solid. The parts
 /// are the bodies [`boolean`] gives for the intersection and the
-/// difference; one pass of intersect, imprint and classify serves both.
-/// Either part may be empty.
+/// difference. Either part may be empty.
 pub fn split_body(
     model: &mut Model,
     target: BodyId,
@@ -268,72 +267,17 @@ pub fn split_body(
         return Err(refused("boolean.split-tool", "a body cannot split itself"));
     }
     exact_operands(model, [target, tool])?;
-    // Appending is all a split does, so this snapshot shares the history.
-    let snapshot = model.clone();
-    match one_pass(model, target, tool, dec) {
-        Ok(answer) => Ok(answer),
-        Err(refusal) => {
-            // The two booleans keep their own fallbacks, such as bodies
-            // proved apart around a fitted face.
-            *model = snapshot;
-            let inside = boolean(model, target, tool, BoolOp::Intersect, dec)
-                .map_err(|_| refusal.clone())?;
-            let outside =
-                boolean(model, target, tool, BoolOp::Subtract, dec).map_err(|_| refusal)?;
-            let mut marks = inside.marks.clone();
-            marks.extend(&outside.marks);
-            let mut report = inside.report;
-            report.stages.extend(outside.report.stages);
-            Ok(SplitAnswer {
-                inside: inside.body,
-                outside: outside.body,
-                marks,
-                report,
-            })
-        }
-    }
-}
-
-fn one_pass(
-    model: &mut Model,
-    target: BodyId,
-    tool: BodyId,
-    dec: &mut Decider,
-) -> Result<SplitAnswer, BooleanRefusal> {
-    let mut operand_marks = model.body(target).marks.clone();
-    operand_marks.extend(&model.body(tool).marks);
-    let mut stages = Stages {
-        dec,
-        report: StageReport::default(),
-        marks: MarkLog::new(),
-    };
-    let graph = stages.run(Stage::Intersect, |dec| intersect(model, target, tool, dec))?;
-    let imprinted = stages.run(Stage::Imprint, |dec| {
-        crate::stages::imprint_for_boolean(model, &graph, dec, &mut None, None)
-    })?;
-    let classes = stages.run(Stage::Classify, |dec| classify(model, &imprinted, dec))?;
-    let shared = std::mem::replace(&mut stages.marks, MarkLog::new());
-    let mut marks = shared.clone();
-    let mut part = |op: BoolOp| -> Result<BodyId, BooleanRefusal> {
-        let selection = keep(&classes, &imprinted, op);
-        let body = stages.run(Stage::Sew, |dec| {
-            crate::sewing::sew(model, &imprinted, &selection, dec, None)
-        })?;
-        let sewn = std::mem::replace(&mut stages.marks, MarkLog::new());
-        marks.extend(&sewn);
-        let mut own = shared.clone();
-        own.extend(&sewn);
-        own.extend(&operand_marks);
-        Ok(fit_marked(model, body, own).0)
-    };
-    let inside = part(BoolOp::Intersect)?;
-    let outside = part(BoolOp::Subtract)?;
-    marks.extend(&operand_marks);
+    let inside = boolean(model, target, tool, BoolOp::Intersect, dec)?;
+    let outside = boolean(model, target, tool, BoolOp::Subtract, dec)?;
+    let mut marks = inside.marks;
+    marks.extend(&outside.marks);
+    let mut report = inside.report;
+    report.stages.extend(outside.report.stages);
     Ok(SplitAnswer {
-        inside,
-        outside,
+        inside: inside.body,
+        outside: outside.body,
         marks,
-        report: stages.report,
+        report,
     })
 }
 

@@ -2,6 +2,9 @@ use super::*;
 
 /// The four-sided SMLib construction: two side supports and two end supports.
 /// Unlike a low-level face deletion, this reconstructs every shared edge use.
+/// Without a fillet, a three-sided face gives way to the corner where its three
+/// planar neighbours meet, and four planar neighbours with no parallel ends may
+/// still close the gap along one new edge.
 pub(super) fn face(
     faces: &mut Vec<Face>,
     key: &str,
@@ -11,30 +14,36 @@ pub(super) fn face(
 ) -> Result<Construction, ImportError> {
     let selected = index(faces, key)?;
     let removed = &faces[selected];
+    let three = !fillet && removed.loops.first().is_some_and(|b| b.edges.len() == 3);
     if removed.loops.len() != 1
         || !removed.loops[0].outer
         || removed.loops[0].vertex.is_some()
-        || removed.loops[0].edges.len() != 4
+        || (removed.loops[0].edges.len() != 4 && !three)
     {
         return Err(bad(
             "direct.four-sided",
-            "face removal requires one four-sided outer boundary",
+            if fillet {
+                "face removal requires one four-sided outer boundary"
+            } else {
+                "face removal requires one three- or four-sided outer boundary"
+            },
         ));
     }
     let boundary = &removed.loops[0].edges;
+    let count = boundary.len();
     let edge_keys: BTreeSet<_> = boundary.iter().map(|e| e.edge.as_str()).collect();
     let corner_keys: BTreeSet<_> = boundary
         .iter()
         .flat_map(|e| [&e.start.name, &e.end.name])
         .collect();
-    if edge_keys.len() != 4 || corner_keys.len() != 4 {
+    if edge_keys.len() != count || corner_keys.len() != count {
         return Err(bad(
             "direct.four-sided",
             "periodic seams or repeated corners do not define a removable four-sided feature",
         ));
     }
     let ownership = owners(faces, dec)?;
-    let mut adjacent = Vec::with_capacity(4);
+    let mut adjacent = Vec::with_capacity(count);
     for edge in boundary {
         let owners = &ownership[&edge.edge];
         if owners.len() != 2 {
@@ -45,10 +54,14 @@ pub(super) fn face(
         }
         adjacent.push(*owners.iter().find(|i| **i != selected).expect("two owners"));
     }
-    if adjacent.iter().copied().collect::<BTreeSet<_>>().len() != 4 {
+    if adjacent.iter().copied().collect::<BTreeSet<_>>().len() != count {
         return Err(bad(
             "direct.neighbourhood",
-            "four distinct side and end faces are required",
+            if three {
+                "three distinct neighbouring faces are required"
+            } else {
+                "four distinct side and end faces are required"
+            },
         ));
     }
     let incidence = vertex_owners(faces, dec)?;
@@ -57,6 +70,9 @@ pub(super) fn face(
             "direct.neighbourhood",
             "high-valence corner removal is not uniquely defined",
         ));
+    }
+    if three {
+        return corner(faces, selected, &adjacent, dec);
     }
     let mut partition = None;
     for start in 0..2 {
@@ -76,10 +92,19 @@ pub(super) fn face(
             partition = Some((ends, sides));
         }
     }
+    let partition = match partition {
+        Some(partition) => Some(partition),
+        None if !fillet => extension(faces, boundary, &adjacent, dec)?,
+        None => None,
+    };
     let (ends, sides) = partition.ok_or_else(|| {
         bad(
             "direct.neighbourhood",
-            "removal needs parallel end planes and intersecting side planes",
+            if fillet {
+                "removal needs parallel end planes and intersecting side planes"
+            } else {
+                "the neighbouring planes do not close the gap along one new edge"
+            },
         )
     })?;
     let side_planes = [
@@ -211,6 +236,152 @@ pub(super) fn face(
     }
     update_vertices(faces, &vertices, &BTreeMap::new(), dec)?;
     Ok(Construction::Rational)
+}
+
+/// Three planar neighbours meet at one point, which replaces all three corners.
+fn corner(
+    faces: &mut Vec<Face>,
+    selected: usize,
+    adjacent: &[usize],
+    dec: &mut Decider,
+) -> Result<Construction, ImportError> {
+    let boundary = &faces[selected].loops[0].edges;
+    let point = triple(
+        [
+            plane(&faces[adjacent[0]].surface)?,
+            plane(&faces[adjacent[1]].surface)?,
+            plane(&faces[adjacent[2]].surface)?,
+        ],
+        dec,
+    )?;
+    let mut targets = BTreeMap::new();
+    for vertex in boundary.iter().flat_map(|e| [&e.start, &e.end]) {
+        targets.insert(vertex.name.clone(), (vertex.point.clone(), point.clone()));
+    }
+    if !slides_forward(faces, boundary, &targets, dec)? {
+        return Err(bad(
+            "direct.topology-change",
+            "the neighbouring planes meet beyond the far end of a remaining edge",
+        ));
+    }
+    let vertex = Vertex {
+        name: boundary[0].start.name.clone(),
+        point,
+    };
+    let vertices: BTreeMap<_, _> = targets
+        .into_keys()
+        .map(|name| (name, vertex.clone()))
+        .collect();
+    let collapsed: Vec<_> = boundary.iter().map(|e| e.edge.clone()).collect();
+    faces.remove(selected);
+    for face in faces.iter_mut() {
+        for boundary in &mut face.loops {
+            boundary.edges.retain(|e| !collapsed.contains(&e.edge));
+        }
+    }
+    update_vertices(faces, &vertices, &BTreeMap::new(), dec)?;
+    Ok(Construction::Rational)
+}
+
+/// The side and end assignment of a four-sided face whose side planes close the
+/// gap along one new edge, when the parallel-end rule finds no assignment. The new
+/// edge must run the same way as both side edges it replaces, and every corner
+/// must slide forward along its remaining edge. Both assignments passing is
+/// ambiguous and refused.
+fn extension(
+    faces: &[Face],
+    boundary: &[crate::OrientedEdge],
+    adjacent: &[usize],
+    dec: &mut Decider,
+) -> Result<Option<([usize; 2], [usize; 2])>, ImportError> {
+    let mut found = None;
+    'assignments: for start in 0..2 {
+        let ends = [start, start + 2];
+        let sides = [(start + 1) % 4, (start + 3) % 4];
+        let side_planes = [
+            plane(&faces[adjacent[sides[0]]].surface)?,
+            plane(&faces[adjacent[sides[1]]].surface)?,
+        ];
+        let mut points = Vec::with_capacity(2);
+        for end in ends {
+            let end_plane = plane(&faces[adjacent[end]].surface)?;
+            match meet([side_planes[0], side_planes[1], end_plane], dec)? {
+                Some(point) => points.push(point),
+                None => continue 'assignments,
+            }
+        }
+        let rail = a::sub(&points[1], &points[0], dec)?;
+        let first = &boundary[ends[0]];
+        for side in sides {
+            let edge = &boundary[side];
+            let (from, to) =
+                if edge.start.name == first.start.name || edge.start.name == first.end.name {
+                    (&edge.start, &edge.end)
+                } else {
+                    (&edge.end, &edge.start)
+                };
+            let along = a::dot(&rail, &a::sub(&to.point, &from.point, dec)?, dec)?;
+            if along.sign() != catallax_numbers::Sign::Positive {
+                continue 'assignments;
+            }
+        }
+        let mut targets = BTreeMap::new();
+        for (end, point) in ends.iter().zip(&points) {
+            for vertex in [&boundary[*end].start, &boundary[*end].end] {
+                targets.insert(vertex.name.clone(), (vertex.point.clone(), point.clone()));
+            }
+        }
+        if !slides_forward(faces, boundary, &targets, dec)? {
+            continue;
+        }
+        if found.is_some() {
+            return Err(bad(
+                "direct.neighbourhood",
+                "the side/end support assignment is ambiguous",
+            ));
+        }
+        found = Some((ends, sides));
+    }
+    Ok(found)
+}
+
+/// Each corner of a removed face keeps one edge outside the face. Moving the
+/// corner from its position to its target must keep that edge pointing the same
+/// way from its far end: no collapse and no reversal.
+fn slides_forward(
+    faces: &[Face],
+    boundary: &[crate::OrientedEdge],
+    targets: &BTreeMap<String, (Vec3, Vec3)>,
+    dec: &mut Decider,
+) -> Result<bool, ImportError> {
+    let removed: BTreeSet<_> = boundary.iter().map(|e| e.edge.as_str()).collect();
+    for (name, (from, to)) in targets {
+        let mut remaining = BTreeMap::new();
+        for edge in faces.iter().flat_map(|f| &f.loops).flat_map(|b| &b.edges) {
+            dec.charge_work(1)?;
+            if removed.contains(edge.edge.as_str()) {
+                continue;
+            }
+            if &edge.start.name == name {
+                remaining.insert(edge.edge.as_str(), &edge.end.point);
+            } else if &edge.end.name == name {
+                remaining.insert(edge.edge.as_str(), &edge.start.point);
+            }
+        }
+        if remaining.len() != 1 {
+            return Err(bad(
+                "direct.neighbourhood",
+                "each removed corner needs exactly one remaining edge",
+            ));
+        }
+        let far = remaining.into_values().next().expect("one remaining edge");
+        let before = a::sub(from, far, dec)?;
+        let after = a::sub(to, far, dec)?;
+        if a::dot(&before, &after, dec)?.sign() != catallax_numbers::Sign::Positive {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn coaxial(a0: &Placement, b: &Placement, dec: &mut Decider) -> Result<bool, ImportError> {

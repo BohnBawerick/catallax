@@ -12,15 +12,22 @@
 //! B-spline curves; 116 points, 123 directions and 124 orthonormal transforms.
 //! Parameter-space curves of loops are not read: the model-space curve decides,
 //! as it does for STEP.
+//!
+//! A file with no 186 is read from its standalone shells (514 forms 1 and 2)
+//! as surface models, and from its trimmed (144) and bounded (143 with 141)
+//! surfaces, whose 142 and 141 boundaries give 110, 100, 126 and 102 curves.
+//! Those faces are sewn into solids and surface models by `iges_sew`.
 
 use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Integer, Rational};
 use catallax_shapes::spline_tools::{RationalSplineCurve, RationalSplineSurface};
+use catallax_topology::FaceStyle;
 
+use crate::iges_sew::{Patch, Piece};
 use crate::{
     Curve, Face, FaceLoop, ImportRefusal, OrientedEdge, Placement, SemiAngle, Solid, StepFile,
-    StepSplineCurve, StepSplineSurface, Surface, Vec3, Vertex,
+    StepSplineCurve, StepSplineSurface, Surface, SurfaceModel, SurfaceShell, Vec3, Vertex,
 };
 
 /// One parameter of an entity or of the global section.
@@ -36,6 +43,11 @@ struct Entry {
     form: u32,
     transform: usize,
     params: Vec<Token>,
+    /// Directory level: a level number, or a negated pointer to a list of them.
+    level: i64,
+    /// Directory colour: a standard colour number, or a negated pointer to a
+    /// colour definition (type 314).
+    colour: i64,
 }
 
 /// The exchange format of an imported source file.
@@ -95,6 +107,47 @@ pub fn read_iges(bytes: &[u8]) -> Result<StepFile, ImportRefusal> {
 /// Reads exact IGES source geometry using caller-owned cancellation and work
 /// policy. Spline data do not acquire incidence or solid proofs through reading.
 pub fn read_iges_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, ImportRefusal> {
+    let (entries, scale) = parse(bytes)?;
+    Reader {
+        entries: &entries,
+        scale,
+        dec,
+    }
+    .file()
+}
+
+/// Face colours and layers of an IGES file, keyed by the face keys
+/// [`read_iges`] gives. A face takes its own directory colour and level, or
+/// else those of its surface. Standard colour numbers 1 to 8 and colour
+/// definitions (type 314, in percent) are read exactly; a level is named by
+/// its number, the first of a level list (type 406 form 1).
+pub fn read_iges_styles(bytes: &[u8]) -> Result<BTreeMap<String, FaceStyle>, ImportRefusal> {
+    let (entries, scale) = parse(bytes)?;
+    let dec = Decider::default();
+    let reader = Reader {
+        entries: &entries,
+        scale,
+        dec: &dec,
+    };
+    let file = reader.file()?;
+    let mut styles = BTreeMap::new();
+    for (_, face) in file.named_faces() {
+        let sequence = face
+            .name
+            .strip_prefix('D')
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(|| malformed(format!("face key {} is not an entity", face.name)))?;
+        let style = reader.style(sequence)?;
+        if style != FaceStyle::default() {
+            styles.insert(face.name.clone(), style);
+        }
+    }
+    Ok(styles)
+}
+
+/// The entries of an IGES file by directory sequence number, and its
+/// millimetres per unit.
+fn parse(bytes: &[u8]) -> Result<(BTreeMap<usize, Entry>, Rational), ImportRefusal> {
     // Columns are bytes: a multibyte character would shift every field.
     if !bytes.is_ascii() {
         return Err(malformed("IGES text is not ASCII"));
@@ -151,6 +204,9 @@ pub fn read_iges_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, I
         let transform = int(pair[0], 6)?;
         let lines = int(pair[1], 3)?;
         let form = int(pair[1], 4)?;
+        // Level and colour may be negated pointers; an unreadable one is none.
+        let signed = |line: &str, i: usize| field(line, i).parse::<i64>().unwrap_or(0);
+        let (level, colour) = (signed(pair[0], 4), signed(pair[1], 2));
         if start == 0 || start + lines - 1 > parameters.len() || lines == 0 {
             return Err(malformed(format!(
                 "D{sequence} points outside the parameter section"
@@ -174,15 +230,12 @@ pub fn read_iges_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, I
                 form: u32::try_from(form).map_err(|_| malformed("IGES form out of range"))?,
                 transform,
                 params,
+                level,
+                colour,
             },
         );
     }
-    Reader {
-        entries: &entries,
-        scale,
-        dec,
-    }
-    .file()
+    Ok((entries, scale))
 }
 
 fn malformed(detail: impl Into<String>) -> ImportRefusal {
@@ -673,6 +726,77 @@ impl Reader<'_> {
         }
     }
 
+    /// A face entity's colour and level, or else its surface's.
+    fn style(&self, sequence: usize) -> Result<FaceStyle, ImportRefusal> {
+        let e = self.entry(sequence)?;
+        let support = match e.kind {
+            510 | 144 => self.int(&e.params, 0)?,
+            143 => self.int(&e.params, 1)?,
+            _ => 0,
+        };
+        let surface = self.entries.get(&support);
+        let mut colour = self.colour(e.colour)?;
+        if colour.is_none()
+            && let Some(s) = surface
+        {
+            colour = self.colour(s.colour)?;
+        }
+        let mut layer = self.level(e.level)?;
+        if layer.is_none()
+            && let Some(s) = surface
+        {
+            layer = self.level(s.level)?;
+        }
+        Ok(FaceStyle { colour, layer })
+    }
+
+    fn colour(&self, value: i64) -> Result<Option<[Rational; 3]>, ImportRefusal> {
+        let (zero, one) = (Rational::zero(), Rational::one());
+        let standard = |r: bool, g: bool, b: bool| {
+            Some([r, g, b].map(|on| if on { one.clone() } else { zero.clone() }))
+        };
+        Ok(match value {
+            1 => standard(false, false, false),
+            2 => standard(true, false, false),
+            3 => standard(false, true, false),
+            4 => standard(false, false, true),
+            5 => standard(true, true, false),
+            6 => standard(true, false, true),
+            7 => standard(false, true, true),
+            8 => standard(true, true, true),
+            pointer if pointer < 0 => {
+                let sequence = usize::try_from(pointer.unsigned_abs())
+                    .map_err(|_| malformed("IGES colour pointer out of range"))?;
+                let p = self.params(sequence, &[314])?;
+                let hundred = Rational::from_i64(100);
+                Some([
+                    &self.real(p, 0)? / &hundred,
+                    &self.real(p, 1)? / &hundred,
+                    &self.real(p, 2)? / &hundred,
+                ])
+            }
+            _ => None,
+        })
+    }
+
+    fn level(&self, value: i64) -> Result<Option<String>, ImportRefusal> {
+        if value > 0 {
+            return Ok(Some(value.to_string()));
+        }
+        if value == 0 {
+            return Ok(None);
+        }
+        let sequence = usize::try_from(value.unsigned_abs())
+            .map_err(|_| malformed("IGES level pointer out of range"))?;
+        let p = self.params(sequence, &[406])?;
+        let count = self.int(p, 0)?;
+        span(p, 1, count, 1)?;
+        Ok((count > 0)
+            .then(|| self.int(p, 1))
+            .transpose()?
+            .map(|l| l.to_string()))
+    }
+
     fn file(&self) -> Result<StepFile, ImportRefusal> {
         let mut solids = Vec::new();
         for (&sequence, e) in self.entries {
@@ -680,23 +804,36 @@ impl Reader<'_> {
                 solids.push(self.solid(sequence)?);
             }
         }
-        if solids.is_empty() {
-            // A surface model is not a solid; name its first bounded surface.
-            if let Some((&sequence, e)) = self
-                .entries
-                .iter()
-                .find(|(_, e)| matches!(e.kind, 143 | 144 | 514))
-            {
-                return Err(unsupported(sequence, kind_text(e.kind, e.form)));
+        if !solids.is_empty() {
+            return Ok(StepFile {
+                mm_per_unit: self.scale.clone(),
+                solids,
+                surface_models: Vec::new(),
+            });
+        }
+        // Without a solid, shells are surface models and trimmed or bounded
+        // surfaces are sewn into solids and surface models.
+        let mut surface_models = Vec::new();
+        let mut patches = Vec::new();
+        for (&sequence, e) in self.entries {
+            match e.kind {
+                514 => surface_models.push(self.surface_shell(sequence)?),
+                143 | 144 => patches.push(self.patch(sequence)?),
+                _ => {}
             }
+        }
+        if surface_models.is_empty() && patches.is_empty() {
             return Err(malformed(
-                "no MANIFOLD SOLID B-REP OBJECT (type 186) in the file",
+                "no MANIFOLD SOLID B-REP OBJECT (type 186), SHELL (type 514), \
+                 BOUNDED SURFACE (type 143) or TRIMMED SURFACE (type 144) in the file",
             ));
         }
+        let (solids, sewn) = crate::iges_sew::sew(patches)?;
+        surface_models.extend(sewn);
         Ok(StepFile {
             mm_per_unit: self.scale.clone(),
             solids,
-            surface_models: Vec::new(),
+            surface_models,
         })
     }
 
@@ -716,7 +853,14 @@ impl Reader<'_> {
         if e.kind != 514 || e.form != 1 {
             return Err(unsupported(shell, kind_text(e.kind, e.form)));
         }
-        let s = &e.params;
+        Ok(Solid {
+            name: format!("D{sequence}"),
+            faces: self.shell_faces(shell, agrees)?,
+        })
+    }
+
+    fn shell_faces(&self, shell: usize, agrees: bool) -> Result<Vec<Face>, ImportRefusal> {
+        let s = &self.entry(shell)?.params;
         let count = self.int(s, 0)?;
         span(s, 1, count, 2)?;
         let mut faces = Vec::with_capacity(count);
@@ -725,10 +869,336 @@ impl Reader<'_> {
             let same = (self.int(s, 2 + 2 * i)? == 1) == agrees;
             faces.push(self.face(face, same)?);
         }
-        Ok(Solid {
-            name: format!("D{sequence}"),
-            faces,
+        Ok(faces)
+    }
+
+    /// A shell outside any solid: form 1 is closed and form 2 open. Neither
+    /// claims material, as for a STEP shell-based surface model.
+    fn surface_shell(&self, sequence: usize) -> Result<SurfaceModel, ImportRefusal> {
+        self.untransformed(sequence)?;
+        let e = self.entry(sequence)?;
+        if !matches!(e.form, 1 | 2) {
+            return Err(unsupported(sequence, kind_text(e.kind, e.form)));
+        }
+        let name = format!("D{sequence}");
+        Ok(SurfaceModel {
+            name: name.clone(),
+            shells: vec![SurfaceShell {
+                name,
+                closed: e.form == 1,
+                faces: self.shell_faces(sequence, true)?,
+            }],
         })
+    }
+
+    /// A trimmed (144) or bounded (143) surface with its boundary loops, outer
+    /// first, read from their model-space curves.
+    fn patch(&self, sequence: usize) -> Result<Patch, ImportRefusal> {
+        self.untransformed(sequence)?;
+        let e = self.entry(sequence)?;
+        let p = &e.params;
+        let name = format!("D{sequence}");
+        let (support, bounds, outer_given) = if e.kind == 144 {
+            // PTS, N1, N2, PTO, PTI1..PTIN2.
+            let inner = self.int(p, 2)?;
+            span(p, 4, inner, 1)?;
+            let outer = self.int(p, 3)?;
+            let given = self.int(p, 1)? == 1 && outer != 0;
+            let mut bounds = Vec::with_capacity(inner + 1);
+            if given {
+                bounds.push(outer);
+            }
+            for i in 0..inner {
+                bounds.push(self.int(p, 4 + i)?);
+            }
+            (self.int(p, 0)?, bounds, given)
+        } else {
+            // TYPE, SPTR, N, BDPT1..BDPTN; the first boundary is the outer one.
+            let count = self.int(p, 2)?;
+            span(p, 3, count, 1)?;
+            let bounds = (0..count)
+                .map(|i| self.int(p, 3 + i))
+                .collect::<Result<Vec<_>, _>>()?;
+            (self.int(p, 1)?, bounds, count > 0)
+        };
+        let surface = self.surface(support)?;
+        let mut loops = Vec::with_capacity(bounds.len() + 1);
+        if !outer_given {
+            loops.push(self.domain_boundary(&name, e.kind, support, &surface)?);
+        }
+        for bound in bounds {
+            loops.push(self.boundary(&name, bound)?);
+        }
+        Ok(Patch {
+            name,
+            surface,
+            loops,
+        })
+    }
+
+    /// One boundary: a 142 curve on the surface or a 141 boundary, read from
+    /// its model-space curves and chained.
+    fn boundary(&self, face: &str, sequence: usize) -> Result<Vec<(Piece, bool)>, ImportRefusal> {
+        self.untransformed(sequence)?;
+        let e = self.entry(sequence)?;
+        let p = &e.params;
+        let mut pieces = Vec::new();
+        match e.kind {
+            // CRTN, SPTR, BPTR, CPTR, PREF.
+            142 => {
+                let model = self.int(p, 3)?;
+                if model == 0 {
+                    return Err(unsupported(
+                        sequence,
+                        "IGES 142 (CURVE ON A PARAMETRIC SURFACE with only a parameter-space curve)",
+                    ));
+                }
+                self.pieces(model, 0, &mut pieces)?;
+            }
+            // TYPE, PREF, SPTR, N, then per curve CRVPT, SENSE, K, PSCPT1..PSCPTK.
+            141 => {
+                let count = self.int(p, 3)?;
+                span(p, 4, count, 3)?;
+                let mut at = 4;
+                for _ in 0..count {
+                    let curve = self.int(p, at)?;
+                    let k = self.int(p, at + 2)?;
+                    at = span(p, at + 3, k, 1)?;
+                    self.pieces(curve, 0, &mut pieces)?;
+                }
+            }
+            kind => return Err(unsupported(sequence, kind_text(kind, e.form))),
+        }
+        crate::iges_sew::chain(face, pieces)
+    }
+
+    /// The four boundary rows of a rational B-spline surface's whole domain,
+    /// for a trimmed surface that names no outer boundary curve.
+    fn domain_boundary(
+        &self,
+        face: &str,
+        kind: u32,
+        support: usize,
+        surface: &Surface,
+    ) -> Result<Vec<(Piece, bool)>, ImportRefusal> {
+        let Surface::BSpline(spline) = surface else {
+            return Err(unsupported(
+                support,
+                format!("IGES {kind} with no outer boundary curve on a surface other than a 128"),
+            ));
+        };
+        let g = &spline.geometry;
+        let [[u0, u1], [v0, v1]] = g.domain();
+        let whole = [u0, u1, v0, v1].map(Clone::clone);
+        if self
+            .surface_range(support)?
+            .is_some_and(|range| range != whole)
+        {
+            return Err(unsupported(
+                support,
+                "IGES 128 (RATIONAL B-SPLINE SURFACE with a restricted parameter range and no boundary curve)",
+            ));
+        }
+        let [nu, nv] = g.control_count();
+        let [du, dv] = g.degrees();
+        let [ku, kv] = g.knots();
+        let row = |tag: &str, indices: Vec<usize>, degree: usize, knots: &[Rational]| {
+            let controls: Vec<Vec3> = indices.iter().map(|i| g.controls()[*i].clone()).collect();
+            let weights: Vec<Rational> = indices.iter().map(|i| g.weights()[*i].clone()).collect();
+            let (start, end) = (controls[0].clone(), controls[controls.len() - 1].clone());
+            let curve = if degree == 1 && controls.len() == 2 && weights[0] == weights[1] {
+                Curve::Line(start.clone(), crate::exact::sub(&end, &start))
+            } else {
+                Curve::BSpline(StepSplineCurve {
+                    geometry: RationalSplineCurve::new(
+                        degree,
+                        knots.to_vec(),
+                        controls,
+                        weights,
+                        self.dec,
+                    )
+                    .map_err(source_error)?,
+                    closed: Some(false),
+                    self_intersect: None,
+                })
+            };
+            Ok::<_, ImportRefusal>(Piece {
+                name: format!("{face}:{tag}"),
+                curve,
+                start,
+                end,
+            })
+        };
+        let pieces = vec![
+            row("v0", (0..nu).map(|u| u * nv).collect(), du, ku)?,
+            row("u1", (0..nv).map(|v| (nu - 1) * nv + v).collect(), dv, kv)?,
+            row("v1", (0..nu).map(|u| u * nv + nv - 1).collect(), du, ku)?,
+            row("u0", (0..nv).collect(), dv, kv)?,
+        ];
+        crate::iges_sew::chain(face, pieces)
+    }
+
+    /// A 128's written parameter range U(0), U(1), V(0), V(1), when present.
+    fn surface_range(&self, sequence: usize) -> Result<Option<[Rational; 4]>, ImportRefusal> {
+        let p = &self.entry(sequence)?.params;
+        let too_large = || malformed(format!("D{sequence} spline sizes overflow"));
+        let sizes = |d: usize| -> Result<(usize, usize), ImportRefusal> {
+            let count = self.int(p, d)?.checked_add(1).ok_or_else(too_large)?;
+            let knots = count
+                .checked_add(self.int(p, d + 2)?)
+                .and_then(|n| n.checked_add(1))
+                .ok_or_else(too_large)?;
+            Ok((count, knots))
+        };
+        let ((nu, lu), (nv, lv)) = (sizes(0)?, sizes(1)?);
+        let total = nu.checked_mul(nv).ok_or_else(too_large)?;
+        let at = span(p, span(p, span(p, 9, lu, 1)?, lv, 1)?, total, 4)?;
+        if span(p, at, 4, 1).is_err() {
+            return Ok(None);
+        }
+        Ok(Some([
+            self.real(p, at)?,
+            self.real(p, at + 1)?,
+            self.real(p, at + 2)?,
+            self.real(p, at + 3)?,
+        ]))
+    }
+
+    /// The model-space curves of a boundary, flattening composite curves.
+    fn pieces(
+        &self,
+        sequence: usize,
+        depth: usize,
+        out: &mut Vec<Piece>,
+    ) -> Result<(), ImportRefusal> {
+        let e = self.entry(sequence)?;
+        if e.kind != 102 {
+            if let Some(piece) = self.piece(sequence)? {
+                out.push(piece);
+            }
+            return Ok(());
+        }
+        if depth >= MAX_TRANSFORM_DEPTH {
+            return Err(unsupported(
+                sequence,
+                "IGES 102 (COMPOSITE CURVE nested deeper than eight)",
+            ));
+        }
+        // A composite's own matrix would move its pieces; none is read.
+        self.untransformed(sequence)?;
+        let p = &e.params;
+        let count = self.int(p, 0)?;
+        span(p, 1, count, 1)?;
+        for i in 0..count {
+            self.pieces(self.int(p, 1 + i)?, depth + 1, out)?;
+        }
+        Ok(())
+    }
+
+    /// One model-space curve with its ends. A line of zero length bounds
+    /// nothing and is left out.
+    fn piece(&self, sequence: usize) -> Result<Option<Piece>, ImportRefusal> {
+        let e = self.entry(sequence)?;
+        let motion = self.motion(sequence)?;
+        let p = &e.params;
+        let name = format!("D{sequence}");
+        let segment = |start: Vec3, end: Vec3| {
+            (start != end).then(|| Piece {
+                name: name.clone(),
+                curve: Curve::Line(start.clone(), crate::exact::sub(&end, &start)),
+                start,
+                end,
+            })
+        };
+        match e.kind {
+            110 => {
+                let a = motion.point(&[self.length(p, 0)?, self.length(p, 1)?, self.length(p, 2)?]);
+                let b = motion.point(&[self.length(p, 3)?, self.length(p, 4)?, self.length(p, 5)?]);
+                Ok(segment(a, b))
+            }
+            100 => {
+                let z = self.length(p, 0)?;
+                let centre = [self.length(p, 1)?, self.length(p, 2)?, z.clone()];
+                let start = [self.length(p, 3)?, self.length(p, 4)?, z.clone()];
+                let end = [self.length(p, 5)?, self.length(p, 6)?, z];
+                let squared = |q: &Vec3| {
+                    let (dx, dy) = (&q[0] - &centre[0], &q[1] - &centre[1]);
+                    &dx * &dx + &dy * &dy
+                };
+                let radius = exact_sqrt(&squared(&start)).ok_or_else(|| {
+                    unsupported(
+                        sequence,
+                        "IGES 100 (CIRCULAR ARC whose radius is not rational)",
+                    )
+                })?;
+                if radius.is_zero() {
+                    return Err(malformed(format!("D{sequence} is an arc of zero radius")));
+                }
+                if squared(&end) != squared(&start) {
+                    return Err(unsupported(
+                        sequence,
+                        "IGES 100 (CIRCULAR ARC whose end is not on its circle)",
+                    ));
+                }
+                let x = motion.rotate(&[Rational::one(), Rational::zero(), Rational::zero()]);
+                let y = motion.rotate(&[Rational::zero(), Rational::one(), Rational::zero()]);
+                let place = placement(motion.point(&centre), cross(&x, &y), Some(x))?;
+                Ok(Some(Piece {
+                    name,
+                    curve: Curve::Circle(place, radius),
+                    start: motion.point(&start),
+                    end: motion.point(&end),
+                }))
+            }
+            126 => {
+                let mut spline = self.spline_curve(sequence, &motion)?;
+                if let Some(range) = self.curve_range(sequence)? {
+                    let [lo, hi] = spline.geometry.domain();
+                    if range != [lo.clone(), hi.clone()] {
+                        if !(lo <= &range[0] && range[0] < range[1] && &range[1] <= hi) {
+                            return Err(malformed(format!(
+                                "D{sequence} has a parameter range outside its knots"
+                            )));
+                        }
+                        spline.geometry = spline
+                            .geometry
+                            .extracted([&range[0], &range[1]], self.dec)
+                            .map_err(source_error)?;
+                    }
+                }
+                let g = &spline.geometry;
+                let (a, b) = (
+                    g.controls()[0].clone(),
+                    g.controls()[g.controls().len() - 1].clone(),
+                );
+                if g.degree() == 1 && g.controls().len() == 2 && g.weights()[0] == g.weights()[1] {
+                    return Ok(segment(a, b));
+                }
+                Ok(Some(Piece {
+                    name,
+                    curve: Curve::BSpline(spline),
+                    start: a,
+                    end: b,
+                }))
+            }
+            kind => Err(unsupported(sequence, kind_text(kind, e.form))),
+        }
+    }
+
+    /// A 126's written parameter range V(0), V(1), when present.
+    fn curve_range(&self, sequence: usize) -> Result<Option<[Rational; 2]>, ImportRefusal> {
+        let p = &self.entry(sequence)?.params;
+        let too_large = || malformed(format!("D{sequence} spline sizes overflow"));
+        let count = self.int(p, 0)?.checked_add(1).ok_or_else(too_large)?;
+        let knots = count
+            .checked_add(self.int(p, 1)?)
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(too_large)?;
+        let at = span(p, span(p, 6, knots, 1)?, count, 4)?;
+        if span(p, at, 2, 1).is_err() {
+            return Ok(None);
+        }
+        Ok(Some([self.real(p, at)?, self.real(p, at + 1)?]))
     }
 
     fn face(&self, sequence: usize, same_sense: bool) -> Result<Face, ImportRefusal> {

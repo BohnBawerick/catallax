@@ -141,7 +141,7 @@ These items add to the steps above. None replaces a step or its done-when line. 
 
 **6.11 More exchange formats**
 
-- **P18 IGES spline faces and open shells, face colours and layers.** Done when: the exchange cases keep the intended structure, colours and geometry.
+- **P18 IGES spline faces and open shells, face colours and layers.** Done when: the exchange cases keep the intended structure, colours and geometry. [P18 evidence](docs/evidence/p18-iges-exchange.md): the exchange cases are the seven IGES import cases from SolidCraft's kernel case collection. Five build exactly and keep their structure and geometry through IGES export; two keep named refusals. Face colours and layers round-trip in IGES and STEP.
 
 **6.12 Drawings of any part**
 

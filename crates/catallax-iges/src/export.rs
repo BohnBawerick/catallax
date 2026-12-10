@@ -3,8 +3,10 @@ use crate::{
     format::{Graph, Value, lengths, text},
 };
 use catallax_numbers::{Decider, Outcome, Rational, Real, sin_cos_degrees};
-use catallax_shapes::{Circle, Curve, Point3, Surface, SurfaceId, Vector3};
-use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, Loop, Model, Sense, ShellId, VertexId};
+use catallax_shapes::{Circle, Curve, Point3, SplineSupport, Surface, SurfaceId, Vector3};
+use catallax_topology::{
+    BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Loop, Model, Sense, ShellId, VertexId,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "round.rs"]
@@ -27,12 +29,15 @@ struct Exporter<'a> {
     added: usize,
     seams: usize,
     faces: usize,
+    styles: &'a BTreeMap<FaceId, FaceStyle>,
+    colours: BTreeMap<[Rational; 3], usize>,
 }
 
 pub(crate) fn prepare(
     model: &Model,
     bodies: &[BodyId],
     options: &IgesOptions,
+    styles: &BTreeMap<FaceId, FaceStyle>,
     dec: &mut Decider,
 ) -> Result<(String, IgesReport), IgesError> {
     let mut seen = BTreeSet::new();
@@ -57,13 +62,14 @@ pub(crate) fn prepare(
                     | Surface::Cone(_)
                     | Surface::Sphere(_)
                     | Surface::Torus(_)
+                    | Surface::BSpline(SplineSupport::RationalPatch(_))
             ) {
                 return Err(IgesError::UnsupportedSurface(surface.kind()));
             }
         }
         for e in model.edges_of_body(*body) {
             let curve = model.geom().curve(model.edge(e).curve);
-            if !matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
+            if !matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::BSpline(_)) {
                 return Err(IgesError::UnsupportedCurve(curve.kind()));
             }
         }
@@ -88,12 +94,27 @@ pub(crate) fn prepare(
         added: 0,
         seams: 0,
         faces: 0,
+        styles,
+        colours: BTreeMap::new(),
     };
     let mut solids = 0;
+    let mut surface_shells = 0;
     for body in bodies {
         match model.body(*body).kind {
             BodyKind::Empty => continue,
             BodyKind::Solid => {}
+            BodyKind::Surface => {
+                // A sheet is a shell outside any solid: form 2 when it has a
+                // boundary, form 1 when every edge is used twice.
+                for lump in &model.body(*body).lumps {
+                    for shell in &model.lump(*lump).shells {
+                        let id = e.shell(*shell)?;
+                        e.graph.entities[(id - 1) / 2].root = true;
+                        surface_shells += 1;
+                    }
+                }
+                continue;
+            }
             _ => return Err(IgesError::InvalidTopology("not a solid".into())),
         }
         for lump in &model.body(*body).lumps {
@@ -138,6 +159,7 @@ pub(crate) fn prepare(
         coordinate_bound: e.bound,
         units: options.units,
         solids,
+        surface_shells,
         faces: e.faces,
         edges: edge_count,
         added_edges: e.seams,
@@ -294,6 +316,56 @@ impl Exporter<'_> {
                     ],
                 )
             }
+            Surface::BSpline(SplineSupport::RationalPatch(patch)) => {
+                let g = patch.carrier();
+                let [[u0, u1], [v0, v1]] = g.domain();
+                let [[d0, d1], [e0, e1]] = patch.domain();
+                if [u0, u1, v0, v1] != [d0, d1, e0, e1] {
+                    return Err(IgesError::UnrepresentableDefinition(
+                        "a rational patch narrower than its carrier",
+                    ));
+                }
+                let [nu, nv] = g.control_count();
+                let [du, dv] = g.degrees();
+                let weights = g
+                    .weights()
+                    .iter()
+                    .map(|w| ex::rational(w, self.dec))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let polynomial = weights.iter().all(|w| *w == weights[0]);
+                let mut values = vec![
+                    text(nu - 1),
+                    text(nv - 1),
+                    text(du),
+                    text(dv),
+                    text(0),
+                    text(0),
+                    text(usize::from(polynomial)),
+                    text(0),
+                    text(0),
+                ];
+                for knot in g.knots().into_iter().flatten() {
+                    values.push(text(ex::decimal(knot)?));
+                }
+                // IGES lists weights and controls with the first index fastest.
+                for v in 0..nv {
+                    for u in 0..nu {
+                        values.push(text(ex::decimal(&weights[u * nv + v])?));
+                    }
+                }
+                for v in 0..nv {
+                    for u in 0..nu {
+                        // Positive weights keep the patch in its control hull.
+                        let p = ex::point(&g.controls()[u * nv + v], self.dec)?;
+                        self.include(&p);
+                        values.extend(lengths(p));
+                    }
+                }
+                for end in [u0, u1, v0, v1] {
+                    values.push(text(ex::decimal(end)?));
+                }
+                self.graph.add(128, 0, values)
+            }
             s => return Err(IgesError::UnsupportedSurface(s.kind())),
         };
         self.surfaces.insert(id, entity);
@@ -334,6 +406,38 @@ impl Exporter<'_> {
                 self.circle(&c, a, b, edge.sense == Sense::Same)?,
                 edge.sense == Sense::Same,
             ),
+            Curve::BSpline(c) => {
+                let weights = c
+                    .weights()
+                    .map(|w| ex::rational(w, self.dec))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let polynomial = weights.iter().all(|w| *w == weights[0]);
+                let mut values = vec![
+                    text(c.control_count() - 1),
+                    text(c.degree()),
+                    text(0),
+                    text(0),
+                    text(usize::from(polynomial)),
+                    text(0),
+                ];
+                for knot in c.knots() {
+                    values.push(text(ex::decimal(knot)?));
+                }
+                for w in &weights {
+                    values.push(text(ex::decimal(w)?));
+                }
+                for control in c.controls() {
+                    // Positive weights keep the curve in its control hull.
+                    let p = ex::point(control, self.dec)?;
+                    self.include(&p);
+                    values.extend(lengths(p));
+                }
+                for end in c.domain() {
+                    values.push(text(ex::decimal(end)?));
+                }
+                values.extend([text(0), text(0), text(0)]);
+                (self.graph.add(126, 0, values), edge.sense == Sense::Same)
+            }
             c => return Err(IgesError::UnsupportedCurve(c.kind())),
         };
         // IGES EdgeList follows the geometric curve, not the Catallax edge sense.
@@ -911,10 +1015,89 @@ impl Exporter<'_> {
     fn shell(&mut self, id: ShellId) -> Result<usize, IgesError> {
         let faces = self.model.shell(id).faces.clone();
         let mut values = vec![faces.len().into()];
+        let mut uses: BTreeMap<EdgeId, usize> = BTreeMap::new();
         for f in faces {
-            values.push(self.face(f)?.into());
+            for lp in &self.model.face(f).loops {
+                if let Loop::Coedges(cs) = self.model.loop_(*lp) {
+                    for c in cs {
+                        *uses.entry(self.model.coedge(*c).edge).or_default() += 1;
+                    }
+                }
+            }
+            let entity = self.face(f)?;
+            self.style(f, entity)?;
+            values.push(entity.into());
             values.push(usize::from(self.model.face(f).sense == Sense::Same).into());
         }
-        Ok(self.graph.add(514, 1, values))
+        let form = if uses.values().all(|n| *n == 2) { 1 } else { 2 };
+        Ok(self.graph.add(514, form, values))
     }
+    /// Writes a face's level and colour into its directory entry.
+    fn style(&mut self, face: FaceId, entity: usize) -> Result<(), IgesError> {
+        let Some(style) = self.styles.get(&face) else {
+            return Ok(());
+        };
+        let index = (entity - 1) / 2;
+        if let Some(layer) = &style.layer {
+            let level = layer.parse::<usize>().ok().filter(|l| *l > 0).ok_or(
+                IgesError::UnrepresentableDefinition(
+                    "an IGES level is a positive number and the layer name is not one",
+                ),
+            )?;
+            self.graph.entities[index].level = level;
+        }
+        if let Some(colour) = &style.colour {
+            let value = match standard_colour(colour) {
+                Some(number) => number,
+                None => -i64::try_from(self.colour(colour)?).expect("directory pointer fits"),
+            };
+            self.graph.entities[index].colour = value;
+        }
+        Ok(())
+    }
+    /// One colour definition (type 314) per distinct colour, in percent.
+    fn colour(&mut self, colour: &[Rational; 3]) -> Result<usize, IgesError> {
+        if let Some(id) = self.colours.get(colour) {
+            return Ok(*id);
+        }
+        let hundred = Rational::from_i64(100);
+        let mut values = Vec::with_capacity(3);
+        for part in colour {
+            if *part < Rational::zero() || *part > Rational::one() {
+                return Err(IgesError::UnrepresentableDefinition(
+                    "a colour component outside 0 to 1",
+                ));
+            }
+            values.push(text(ex::decimal(&(part * &hundred))?));
+        }
+        let id = self.graph.add(314, 0, values);
+        self.colours.insert(colour.clone(), id);
+        Ok(id)
+    }
+}
+
+/// The IGES standard colour number of a colour, 1 (black) to 8 (white).
+fn standard_colour(colour: &[Rational; 3]) -> Option<i64> {
+    let bits = colour
+        .iter()
+        .map(|c| {
+            if c.is_zero() {
+                Some(0)
+            } else if *c == Rational::one() {
+                Some(1)
+            } else {
+                None
+            }
+        })
+        .collect::<Option<Vec<u8>>>()?;
+    Some(match bits.as_slice() {
+        [0, 0, 0] => 1,
+        [1, 0, 0] => 2,
+        [0, 1, 0] => 3,
+        [0, 0, 1] => 4,
+        [1, 1, 0] => 5,
+        [1, 0, 1] => 6,
+        [0, 1, 1] => 7,
+        _ => 8,
+    })
 }

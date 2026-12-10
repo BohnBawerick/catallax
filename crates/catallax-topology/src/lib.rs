@@ -26,6 +26,7 @@ mod rational_patch;
 mod rolling_junction;
 mod rolling_mitre;
 mod spline_prism;
+mod style;
 mod transform;
 mod wire;
 
@@ -47,5 +48,6 @@ pub use rolling_junction::{
 };
 pub use rolling_mitre::RollingMitreBand;
 pub use spline_prism::SplinePrism;
+pub use style::FaceStyle;
 pub use transform::{substituted_body, transformed_body};
 pub use wire::spline_wire;

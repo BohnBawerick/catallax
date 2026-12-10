@@ -28,6 +28,22 @@ impl Prepared {
         }
     }
 
+    /// Face styles moved onto the faces of this copy.
+    pub(crate) fn styles(
+        &self,
+        styles: &BTreeMap<FaceId, catallax_topology::FaceStyle>,
+    ) -> BTreeMap<FaceId, catallax_topology::FaceStyle> {
+        styles
+            .iter()
+            .map(|(face, style)| {
+                (
+                    self.face_map.get(face).copied().unwrap_or(*face),
+                    style.clone(),
+                )
+            })
+            .collect()
+    }
+
     /// The source face of each face this copy replaced.
     pub(crate) fn source_faces(&self) -> BTreeMap<FaceId, FaceId> {
         self.face_map

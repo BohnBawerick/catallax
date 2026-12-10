@@ -1,12 +1,12 @@
-//! Deterministic IGES 5.3 manifold-solid B-rep export.
+//! Deterministic IGES 5.3 B-rep export of solids and surface bodies.
 //!
 //! See the crate README for supported definitions and the whole-domain similarity
 //! certificate. A geometric refusal never calls the supplied writer.
 
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::{CurveKind, SurfaceKind};
-use catallax_topology::{BodyId, Model};
-use std::{fmt, io::Write};
+use catallax_topology::{BodyId, FaceId, FaceStyle, Model};
+use std::{collections::BTreeMap, fmt, io::Write};
 
 mod exact;
 mod export;
@@ -65,6 +65,8 @@ pub struct IgesReport {
     pub units: Units,
     /// Number of manifold solids (one per lump).
     pub solids: usize,
+    /// Shells of surface bodies, written outside any solid (type 514).
+    pub surface_shells: usize,
     /// Faces, preserving the input face count.
     pub faces: usize,
     /// Shared topological edges, including ring edges.
@@ -119,14 +121,29 @@ impl From<Refusal> for IgesError {
 
 /// Prepare and certify an entire IGES file, then write it to `out`.
 ///
-/// The caller supplies valid closed, finite exact bodies. Empty bodies are
-/// accepted. Unsupported definitions, work exhaustion and tighter requests leave
+/// The caller supplies valid, finite exact solids and surface bodies. Empty
+/// bodies are accepted. Unsupported definitions, work exhaustion and tighter requests leave
 /// `out` untouched. I/O errors follow `Write::write_all` semantics.
 /// No importer, healing, STEP export or kernel construction runs here.
 pub fn write_iges<W: Write>(
     model: &Model,
     bodies: &[BodyId],
     options: &IgesOptions,
+    dec: &mut Decider,
+    out: &mut W,
+) -> Result<IgesReport, IgesError> {
+    write_iges_styled(model, bodies, options, &BTreeMap::new(), dec, out)
+}
+
+/// [`write_iges`] with face colours and layers. A colour is a standard IGES
+/// colour number when it is one of the eight, and a colour definition (type
+/// 314) otherwise. A layer is written as its IGES level, so its name must be a
+/// positive whole number.
+pub fn write_iges_styled<W: Write>(
+    model: &Model,
+    bodies: &[BodyId],
+    options: &IgesOptions,
+    styles: &BTreeMap<FaceId, FaceStyle>,
     dec: &mut Decider,
     out: &mut W,
 ) -> Result<IgesReport, IgesError> {
@@ -139,7 +156,7 @@ pub fn write_iges<W: Write>(
             "no allowance for export proof",
         )));
     }
-    let (file, report) = export::prepare(model, bodies, options, dec)?;
+    let (file, report) = export::prepare(model, bodies, options, styles, dec)?;
     out.write_all(file.as_bytes()).map_err(IgesError::Io)?;
     Ok(report)
 }

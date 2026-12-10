@@ -17,6 +17,11 @@ pub(crate) struct Entity {
     pub transform: usize,
     pub root: bool,
     pub values: Vec<Value>,
+    /// Directory level number; zero for none.
+    pub level: usize,
+    /// Directory colour: a standard colour number, or the negated pointer to
+    /// a colour definition (type 314); zero for none.
+    pub colour: i64,
 }
 #[derive(Default)]
 pub(crate) struct Graph {
@@ -31,6 +36,8 @@ impl Graph {
             transform: 0,
             root: false,
             values,
+            level: 0,
+            colour: 0,
         });
         id
     }
@@ -76,13 +83,13 @@ impl Graph {
             let status = if e.root { "00000000" } else { "00010000" };
             let d1 = format!(
                 "{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{status}",
-                e.kind, pline, 0, 0, 0, 0, e.transform, 0
+                e.kind, pline, 0, 0, e.level, 0, e.transform, 0
             );
             let d2 = format!(
                 "{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}",
                 e.kind,
                 0,
-                0,
+                e.colour,
                 lines.len(),
                 e.form,
                 "",

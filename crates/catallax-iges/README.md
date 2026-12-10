@@ -1,8 +1,8 @@
 # Exact-surface IGES writer
 
 `write_iges(&Model, &[BodyId], &IgesOptions, &mut Decider, &mut Write)`
-prepares a deterministic IGES 5.3 manifold-solid B-rep, proves its output bound,
-and only then writes it. Kernel coordinates, file units and report distances are
+prepares a deterministic IGES 5.3 B-rep of solids and surface bodies, proves its
+output bound, and only then writes it. Kernel coordinates, file units and report distances are
 millimetres. This crate has no importer or application command and does not change STEP;
 `catallax_import::read_iges` reads IGES solids back.
 
@@ -18,6 +18,9 @@ agrees with this separation. No existing crate API needed modification.
 | Input | Result |
 | --- | --- |
 | Valid, finite, unmarked closed bodies; multiple lumps and shells | Manifold solids, one per lump |
+| Surface bodies | One shell (type 514) per shell outside any solid: form 2 with a boundary, form 1 without |
+| Whole rational patch faces with B-spline or straight boundary rows | Exact type 128 supports and type 126 edges, with the patch's knots, weights and controls |
+| Face colours and layers (`write_iges_styled`) | Directory colour (standard 1 to 8, or a type 314 definition in percent) and level; a layer name must be a positive whole number |
 | Planar faces with finite line/circular-arc wires, including holes | Exact type 190 supports and shared trims |
 | Cylindrical/conical bands between two full vertexless circular edges | Exact type 192/194 supports, one added seam per band |
 | Finite axial cylinder/cone sectors with two circular arcs and two generators | One unwrapped four-edge wire; cardinal endpoints in the retained surface frame, including 90/180/270-degree spans and seam crossings |
@@ -86,6 +89,10 @@ The coordinate bound `B` is an L1 bound on the **whole** finite boundary:
 - A sphere has Euclidean radius `r`, and a ring torus is within `R + r` of
   its centre. Three times these distances bound the L1 displacement from the
   centre, as in the circle bound.
+- A rational B-spline patch or curve with positive weights lies in the convex
+  hull of its controls, so its controls bound it. Its knots and weights are
+  written exactly and do not scale; scaling every control by `s` scales the
+  patch or curve by `s`.
 
 Consequently `|s*x - x|_2 <= |s-1|*B` everywhere, in both directions under the
 same correspondence. This is not a sampled residual test.

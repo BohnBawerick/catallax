@@ -51,6 +51,8 @@ own recipe definitions. Its 6.9 extrusion tests
 (crates/catallax-features/tests/extrusion_options.rs) rebuild the scene
 dimensions of named extent tests as Catallax recipes. The case-list tests use fields from three of the
 kernel case records. No test code or kernel code is copied.
+Its IGES exchange tests (crates/catallax-import/tests/fixtures/iges/exchange)
+read seven input files copied unchanged from SolidCraft's import kernel cases.
 Donor revision: fa961941203541412a870b17e5c72b2e594794ad
 Donor repository: https://github.com/tangency-labs/solidcraft
 solidcore's corpus is Apache-2.0 licensed. See licenses/solidcore-APACHE-2.0.txt.

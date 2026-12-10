@@ -1,10 +1,12 @@
-"""Check the proposed P2 lists and their generated evidence."""
+"""Check the P2 lists and their generated evidence."""
 
 import importlib.util
 import json
 import math
 from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("p2_lists", ROOT / "tools/kernel-cases/lists.py")
@@ -20,11 +22,30 @@ class CaseListTests(unittest.TestCase):
         cls.judged = json.loads((lists.HERE / "judgements.json").read_text())
 
     def test_page_is_rendered_from_the_data(self):
+        self.assertEqual(self.data["status"], "agreed on 10 Dec 2026 by the owner")
         self.assertEqual(lists.OUT_MD.read_text(), lists.render(self.data, self.judged["extent_notes"]))
         self.assertEqual(lists.OUT_JSON.read_text(), lists.dump(self.data))
 
-    def test_every_case_is_sorted_once_and_none_is_agreed(self):
-        self.assertEqual(self.data["status"], "proposed: the owner has not agreed these lists")
+    def test_generator_records_owner_agreement(self):
+        notes = {"extent_example": "Suggestion: split the test."}
+        with tempfile.TemporaryDirectory(dir=ROOT) as scratch:
+            src = Path(scratch)
+            extent = src / lists.EXTENT
+            extent.parent.mkdir(parents=True)
+            extent.write_text("#[test]\nfn extent_example() {}\n")
+            with patch.dict(lists.COUNTS, fillets=0, shell=0, extent=1):
+                data = lists.build(src, {"fillets": {}, "shell": {}, "extent_notes": notes})
+
+        status = "agreed on 10 Dec 2026 by the owner"
+        self.assertEqual(data["status"], status)
+        self.assertEqual(json.loads(lists.dump(data))["status"], status)
+        page = lists.render(data, notes)
+        self.assertEqual(page.splitlines()[0], "# P2: agreed case lists for 6.3, 6.2 and 6.9")
+        self.assertIn("The owner agreed these lists as proposed on 10 December 2026.", " ".join(page.split()))
+        self.assertIn("## 6.9 extent (1 agreed tests)", page.splitlines())
+        self.assertIn("- `extent_example` Suggestion: split the test.", page.splitlines())
+
+    def test_every_case_is_sorted_once(self):
         for area, count in (("fillets", 370), ("shell", 72)):
             ids = [item["id"] for item in self.data[area]]
             self.assertEqual(len(ids), count, area)

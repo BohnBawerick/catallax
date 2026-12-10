@@ -1,8 +1,9 @@
-# P2: proposed case lists for 6.3, 6.2 and 6.9
+# P2: agreed case lists for 6.3, 6.2 and 6.9
 
-Phase 6 addition P2, second part. **These lists are proposals. The owner has
-not agreed any of them**, and no lane may treat a case here as agreed until the
-owner does.
+Phase 6 addition P2, second part. **The owner agreed these lists as proposed
+on 10 December 2026.** The tier names below are those of the proposal. A note
+beside an extent test that suggests dropping or splitting it stays a note: the
+agreed 6.9 list keeps all 100 tests.
 
 Source: SolidCraft at [fa9619412035](https://github.com/tangency-labs/solidcraft/tree/fa961941203541412a870b17e5c72b2e594794ad). The fillet, chamfer and shell
 cases are solidcore's operation-level corpus (Apache-2.0), in
@@ -524,7 +525,7 @@ Not proposed for these lists:
 
 - `2531-shell-point-pick-after-parameter-edit` The proposed volume assumes the right end face is already resolved, with saved-pick behavior reserved for the later SolidDraft task.
 
-## 6.9 extent (100 proposed tests)
+## 6.9 extent (100 agreed tests)
 
 - `extrude_to_a_planar_face_boundary_ends_at_its_plane` Consider dropping this test because it caps the overhanging profile on the plane beyond the trimmed face.
 - `extrude_to_a_planar_face_boundary_follows_it_after_reload` Consider dropping this test because it covers SolidDraft behavior.

@@ -1,9 +1,8 @@
 # Kernel case lists from SolidCraft
 
-`lists.py` writes the proposed P2 case lists for phase 6 steps 6.3, 6.2 and
-6.9. See the [evidence page](../../docs/evidence/p2-case-lists.md) and
-[its data](../../docs/evidence/p2-case-lists.json). The owner decides which
-cases to agree.
+`lists.py` writes the P2 case lists for phase 6 steps 6.3, 6.2 and 6.9. See
+the [evidence page](../../docs/evidence/p2-case-lists.md) and
+[its data](../../docs/evidence/p2-case-lists.json).
 
 ```sh
 python3 -B tools/kernel-cases/lists.py
@@ -57,12 +56,6 @@ Shell judgements account for the inner rounds at concave kept edges and the
 rims at open faces under RECIPE 4.7. Thicken judgements account for how the
 face-normal sweeps meet at seams under RECIPE 4.9. Offset Face, Replace Face,
 Move Face and Delete Face belong to 6.7.
-
-## Extent tests
-
-The 6.9 proposal includes all 100 test names from
-`crates/engine/src/extent_tests.rs`. The evidence page puts any suggestion
-to drop or split a test beside its name for the owner to consider.
 
 ## Moving the pin
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the proposed P2 case lists for phase 6 steps 6.3, 6.2 and 6.9.
+"""Write the P2 case lists for phase 6 steps 6.3, 6.2 and 6.9.
 
 See tools/kernel-cases/README.md for usage and classification rules.
 """
@@ -435,7 +435,7 @@ def build(src, judged):
         if unused:
             sys.exit(f"judgements for {area} name cases the pin does not have: {sorted(unused)}")
     return {
-        "status": "proposed: the owner has not agreed these lists",
+        "status": "agreed on 10 Dec 2026 by the owner",
         "solidcraft": {"url": SOLIDCRAFT_URL.removesuffix(".git"), "commit": SOLIDCRAFT_COMMIT},
         "reasons": REASONS,
         "elsewhere": ELSEWHERE,
@@ -466,16 +466,18 @@ def codes(item):
 def render(data, extent_notes):
     sc = data["solidcraft"]
     base = f"{sc['url']}/tree/{sc['commit']}"
+    extent_count = len(data["extent"])
     out = [
-        "# P2: proposed case lists for 6.3, 6.2 and 6.9",
+        "# P2: agreed case lists for 6.3, 6.2 and 6.9",
         "",
-        "Phase 6 addition P2, second part. **These lists are proposals. The owner has",
-        "not agreed any of them**, and no lane may treat a case here as agreed until the",
-        "owner does.",
+        "Phase 6 addition P2, second part. **The owner agreed these lists as proposed",
+        "on 10 December 2026.** The tier names below are those of the proposal. A note",
+        "beside an extent test that suggests dropping or splitting it stays a note: the",
+        f"agreed 6.9 list keeps all {extent_count} tests.",
         "",
         f"Source: SolidCraft at [{sc['commit'][:12]}]({base}). The fillet, chamfer and shell",
         "cases are solidcore's operation-level corpus (Apache-2.0), in",
-        f"`{CASES}/fillets` and `/shell`. The extent cases are the 100 tests in",
+        f"`{CASES}/fillets` and `/shell`. The extent cases are the {extent_count} tests in",
         f"`{EXTENT}` (MIT OR Apache-2.0). The full data is in",
         "[p2-case-lists.json](p2-case-lists.json).",
         "",
@@ -540,7 +542,7 @@ def render(data, extent_notes):
         scopes = [f"- `{i['id']}` {i['scope']}" for i in items if "scope" in i]
         if scopes:
             out += ["", *scopes]
-    out += ["", f"## 6.9 extent ({len(data['extent'])} proposed tests)", ""]
+    out += ["", f"## 6.9 extent ({extent_count} agreed tests)", ""]
     for name in data["extent"]:
         note = extent_notes.get(name)
         out.append(f"- `{name}`" + (f" {note}" if note else ""))

@@ -26,9 +26,13 @@ test to SolidDraft.
 For each traced blend, the script reads the selected edges and their incident
 faces from the saved operand. Copies and tagged bodies keep the source
 topology. A round with a spline contact face goes to 6.2. A planar spline
-control net describes a plane. A curved contact in a chamfer call adds a
-reason to derive its value under RECIPE 4.6. When the final Boolean body is absent, a judgement can point to a saved
-operand edge whose contact survives at the selected location. The notch,
+control net describes a plane. The analytic-face judgement for
+`15858-round-circle-loft-larger-end-rim` identifies saved face 0 of operand
+`b2` as a cone. Its traced degree-one loft joins coaxial circles of radii 15
+and 20 mm, 60 mm apart, and the selected edge meets the planar end cap. A
+curved contact in a chamfer call adds a reason to derive its value under
+RECIPE 4.6. When the final Boolean body is absent, a judgement can point to
+a saved operand edge whose contact survives at the selected location. The notch,
 cross-hole and boss cases use the far side of the preserved top rim, away
 from the Boolean tool. That witness identifies a contact without establishing
 the final topology. Cases with incomplete contacts stay deferred.

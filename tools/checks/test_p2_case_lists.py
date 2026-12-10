@@ -84,6 +84,9 @@ class CaseListTests(unittest.TestCase):
         self.assertEqual(by_id["814-chamfer-hex-hole-corners"]["tier"], "proposed")
         self.assertEqual(by_id["1488-fillet-slab-end-after-nudged-loft-join"]["list"], "6.3")
         self.assertEqual(by_id["4141-fillet-corner-after-wedge-cut-beside-bspline"]["list"], "6.3")
+        cone = by_id["15858-round-circle-loft-larger-end-rim"]
+        self.assertEqual((cone["list"], cone["catallax"]), ("6.3", {"outcome": "to derive"}))
+        self.assertEqual(by_id["15858-round-spline-loft-larger-end-rim"]["list"], "6.2")
         bent = by_id["1213-round-end-circle-of-bent-tube"]
         self.assertEqual(bent["list"], "6.2")
         self.assertEqual(bent["catallax"], {"outcome": "to derive"})
@@ -97,7 +100,7 @@ class CaseListTests(unittest.TestCase):
         self.assertEqual(float(by_id["1080-chamfer-beside-openings-fits"]["catallax"]["volume_mm3"]),
                          4000 - 4 * 4 / 2 * 20)
 
-    def test_saved_edges_establish_contacts_after_booleans(self):
+    def test_pinned_post_boolean_entries(self):
         by_id = {i["id"]: i for i in self.data["fillets"]}
         for name in (
             "19684-fillet-spline-rim-notched-at-its-seam-r0-12",
@@ -113,6 +116,40 @@ class CaseListTests(unittest.TestCase):
         self.assertIn("missing-contacts", unknown["reasons"])
         self.assertEqual(unknown["catallax"], {"outcome": "to derive"})
 
+    def test_contact_witness_routes_missing_boolean_operand(self):
+        case = "post-boolean-blend"
+        body = {
+            "edges": [{"uses": [{"face": 0}, {"face": 1}]}],
+            "faces": [
+                {"surface": {"kind": "plane"}},
+                {"surface": {"kind": "spline", "points": [
+                    [[0, 0, 0], [0, 1, 0]],
+                    [[1, 0, 0], [1, 1, 1]],
+                ]}},
+            ],
+        }
+        for kind, expected_list in (("round", "6.2"), ("chamfer", "6.3")):
+            with self.subTest(kind=kind):
+                entry = {"case": case, "calls": [
+                    {"op": "boolean_tagged", "inputs": ["base", "tool"], "outputs": ["cut"]},
+                    {"op": "copy", "inputs": ["cut"], "outputs": ["copy"]},
+                    {"op": "tagged", "inputs": ["copy"], "outputs": ["tagged"]},
+                    {"op": "blend_dropping", "inputs": ["tagged"], "params": {
+                        "kind": kind, "edges": {"picked": [{"index": 2}]},
+                    }},
+                ]}
+                operands = {"base": body}
+                judgement = {case: {"contact_witnesses": {"tagged": ["base", 0]}}}
+                witnessed = lists.fillet_entry(entry, operands, judgement)
+                unknown = lists.fillet_entry(entry, operands, {})
+                self.assertEqual(witnessed["list"], expected_list)
+                self.assertEqual(unknown["list"], "6.3")
+                self.assertEqual("chamfer-curved" in witnessed["reasons"], kind == "chamfer")
+                self.assertNotIn("chamfer-curved", unknown["reasons"])
+                for item in (witnessed, unknown):
+                    self.assertIn("missing-contacts", item["reasons"])
+                    self.assertEqual(item["catallax"], {"outcome": "to derive"})
+
     def test_nominal_and_numerical_shell_volumes_are_deferred(self):
         by_id = {i["id"]: i for i in self.data["shell"]}
         for name, reason in (
@@ -122,7 +159,6 @@ class CaseListTests(unittest.TestCase):
         ):
             self.assertIn(reason, by_id[name]["reasons"], name)
             self.assertEqual(by_id[name]["catallax"], {"outcome": "to derive"}, name)
-
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@
     },
     "1080-fillet-sloped-basin-1-mm-rim-r4": {
       "reasons": [
-        "event-radius"
+        "oblique-end-overflow"
       ]
     },
     "1191-fillet-both-rims-of-a-tube-top": {
@@ -50,6 +50,13 @@
         "numerical-volume"
       ]
     },
+    "15858-round-circle-loft-larger-end-rim": {
+      "analytic_faces": {
+        "b2": {
+          "0": "cone"
+        }
+      }
+    },
     "16019-fillet-1-on-the-top-rim-of-a-cylinder-r50": {
       "volume_basis": "The tube, cylinder or bored plate uses circular carriers. The same rolling-ball section sweeps around each selected rim."
     },
@@ -60,7 +67,7 @@
     },
     "190-fillet-disc-rim-past-its-2mm-wall": {
       "reasons": [
-        "event-radius"
+        "circular-rim-overflow"
       ]
     },
     "190-fillet-rim-as-tall-as-wall": {
@@ -158,7 +165,7 @@
     },
     "4782-fillet-two-end-verticals-past-a-full-round-reduce-fit": {
       "reasons": [
-        "event-radius"
+        "meeting-rails"
       ]
     },
     "5158-fillet-round-just-past-a-10mm-face": {
@@ -312,7 +319,7 @@
     },
     "every-hole-top-rim-r12-past-plate-bottom": {
       "reasons": [
-        "event-radius"
+        "circular-rim-overflow"
       ]
     },
     "every-l-bracket-both-bends-r3-r8-concentric": {
@@ -696,19 +703,19 @@
     "extrude_to_a_renamed_construction_plane_still_follows_it": "Consider dropping this test because it covers SolidDraft behavior.",
     "extrude_to_a_slanted_construction_plane_cuts_the_end_along_it": "Consider dropping this test because it covers SolidDraft behavior.",
     "extrude_to_a_vertex_on_a_hole_in_a_wall_ends_at_its_height": "Consider dropping this test because it covers SolidDraft behavior.",
-    "far_end_through_all_join_beside_a_taller_body": "Consider dropping this test because it covers SolidDraft behavior.",
-    "far_end_through_all_join_keeps_the_old_reach_for_an_old_design": "Consider dropping this test because it covers SolidDraft behavior.",
-    "far_end_through_all_join_of_a_box": "Consider dropping this test because it covers SolidDraft behavior.",
-    "far_end_through_all_join_of_the_reported_revolve": "Consider dropping this test because it covers SolidDraft behavior.",
-    "far_end_through_all_join_outward_from_the_far_face_builds": "Consider dropping this test because it covers SolidDraft behavior.",
-    "far_end_through_all_join_with_a_body_behind": "Consider dropping this test because it covers SolidDraft behavior.",
+    "far_end_through_all_join_beside_a_taller_body": "Consider dropping this test because it relies on SolidCraft's model-wide join extent.",
+    "far_end_through_all_join_keeps_the_old_reach_for_an_old_design": "Consider dropping this test because it checks how old SolidCraft designs recover their model-wide join extent.",
+    "far_end_through_all_join_of_a_box": "Consider dropping this test because it relies on SolidCraft's model-wide join extent.",
+    "far_end_through_all_join_of_the_reported_revolve": "Consider dropping this test because it relies on SolidCraft's model-wide join extent.",
+    "far_end_through_all_join_outward_from_the_far_face_builds": "Consider dropping this test because it relies on SolidCraft's model-wide join extent.",
+    "far_end_through_all_join_with_a_body_behind": "Consider dropping this test because it relies on SolidCraft's model-wide join extent.",
     "join_to_a_round_the_profile_overhangs_ends_at_its_extended_surface": "Consider dropping this test because the join relies on continuing the round below the plate.",
     "revolve_to_a_cylinder_follows_it": "Consider dropping this test because 6.9 covers extrusion.",
     "shell_outside_and_both_on_a_cylinder": "Consider moving this outward shell test to 6.3.",
     "the_faces_of_an_extrude_with_a_taper_of_zero_and_a_start_offset_take_a_sketch": "Consider dropping this test because it covers SolidDraft behavior.",
-    "through_all_cut_with_a_start_offset_goes_all_the_way": "Consider dropping this test because it covers SolidDraft behavior.",
     "to_on_a_wall_near_its_edge_ends_at_the_pick": "Consider dropping this test because it covers SolidDraft behavior.",
     "two_sided_extrude_to_a_cone_survives_undo_redo_and_reload": "Consider dropping this test because it covers SolidDraft behavior.",
+    "two_sided_extrude_to_a_curved_face_with_a_second_distance_too_thin_is_refused_by_name": "Consider dropping this test because RECIPE 4.1 allows a positive second distance of 0.000001 mm.",
     "two_sides_to_a_slanted_construction_plane_are_refused": "Consider dropping this test because it covers SolidDraft behavior."
   }
 }

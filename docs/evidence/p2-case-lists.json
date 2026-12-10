@@ -16,7 +16,10 @@
   "equivalence-unverified": "Equivalence of the input geometry and operation to Catallax's recipe still needs to be established.",
   "missing-trace": "The case describes a kernel operation, but its blend call was not traced.",
   "missing-contacts": "The saved operands do not establish all the selected edges' contact faces.",
-  "event-radius": "A contact reaches a convex boundary edge before the requested size. Catallax then builds the region at that event radius and reports the consumed face (RECIPE 4.5.1). SolidCraft builds as if the face went on.",
+  "event-radius": "For a single straight convex plane/plane run with square end walls, the B-rep can stop at a proven convex boundary event and report the consumed face (RECIPE 4.5.1).",
+  "circular-rim-overflow": "The round on a circular rim runs past the wall. The straight-run event construction does not give its volume.",
+  "oblique-end-overflow": "The round runs past the basin rim and has oblique end walls. Its end regions need their own derivation.",
+  "meeting-rails": "The two traced R7.5 rounds meet midway across the 15 mm face. Their joint result needs a derivation for both runs.",
   "tangent-end": "The run ends where it meets a face or a round tangentially. Catallax takes one-sided limits there (RECIPE 4.5.1), so the end needs its own derivation.",
   "cliff": "The run reaches an earlier round narrower than its ball, where Catallax's cliff rule applies (RECIPE 4.5.1).",
   "continuation": "A chamfer contact leaves its face. Catallax continues it on the tube about the edge onto the neighbouring face (RECIPE 4.6).",
@@ -249,7 +252,7 @@
    "operation": "round",
    "list": "6.3",
    "reasons": [
-    "event-radius"
+    "oblique-end-overflow"
    ],
    "tier": "after-derivation",
    "catallax": {
@@ -706,7 +709,7 @@
    "id": "15858-round-circle-loft-larger-end-rim",
    "source": "solidcore/crates/solidcore/tests/kernel_cases/fillets/15858-round-circle-loft-larger-end-rim.json",
    "operation": "round",
-   "list": "6.2",
+   "list": "6.3",
    "reasons": [
     "no-closed-form"
    ],
@@ -1243,7 +1246,7 @@
    "operation": "round",
    "list": "6.3",
    "reasons": [
-    "event-radius"
+    "circular-rim-overflow"
    ],
    "tier": "after-derivation",
    "catallax": {
@@ -2416,7 +2419,7 @@
    "operation": "round",
    "list": "6.3",
    "reasons": [
-    "event-radius"
+    "meeting-rails"
    ],
    "tier": "after-derivation",
    "catallax": {
@@ -4171,7 +4174,7 @@
    "operation": "round",
    "list": "6.3",
    "reasons": [
-    "event-radius"
+    "circular-rim-overflow"
    ],
    "tier": "after-derivation",
    "catallax": {

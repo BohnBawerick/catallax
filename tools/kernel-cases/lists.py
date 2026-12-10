@@ -46,7 +46,10 @@ REASONS = {
     "equivalence-unverified": "Equivalence of the input geometry and operation to Catallax's recipe still needs to be established.",
     "missing-trace": "The case describes a kernel operation, but its blend call was not traced.",
     "missing-contacts": "The saved operands do not establish all the selected edges' contact faces.",
-    "event-radius": "A contact reaches a convex boundary edge before the requested size. Catallax then builds the region at that event radius and reports the consumed face (RECIPE 4.5.1). SolidCraft builds as if the face went on.",
+    "event-radius": "For a single straight convex plane/plane run with square end walls, the B-rep can stop at a proven convex boundary event and report the consumed face (RECIPE 4.5.1).",
+    "circular-rim-overflow": "The round on a circular rim runs past the wall. The straight-run event construction does not give its volume.",
+    "oblique-end-overflow": "The round runs past the basin rim and has oblique end walls. Its end regions need their own derivation.",
+    "meeting-rails": "The two traced R7.5 rounds meet midway across the 15 mm face. Their joint result needs a derivation for both runs.",
     "tangent-end": "The run ends where it meets a face or a round tangentially. Catallax takes one-sided limits there (RECIPE 4.5.1), so the end needs its own derivation.",
     "cliff": "The run reaches an earlier round narrower than its ball, where Catallax's cliff rule applies (RECIPE 4.5.1).",
     "continuation": "A chamfer contact leaves its face. Catallax continues it on the tube about the edge onto the neighbouring face (RECIPE 4.6).",
@@ -164,17 +167,22 @@ def surface_kind(surface):
     return kind
 
 
-def edge_contacts(body, indices):
+def edge_contacts(body, indices, analytic_faces):
     faces = {
         use["face"]
         for index in indices
         for use in body["edges"][index]["uses"]
     }
-    return {surface_kind(body["faces"][i]["surface"]) for i in faces}
+    return {
+        analytic_faces.get(str(i)) or surface_kind(body["faces"][i]["surface"])
+        for i in faces
+    }
 
 
-def blend_contacts(entry, operands, witnesses):
-    bodies = dict(operands)
+def blend_contacts(entry, operands, judgement):
+    bodies = {name: name for name in operands}
+    witnesses = judgement.get("contact_witnesses", {})
+    analytic_faces = judgement.get("analytic_faces", {})
     for call in entry.get("calls") or []:
         op = call["op"]
         if op in ("copy", "tagged"):
@@ -186,21 +194,25 @@ def blend_contacts(entry, operands, witnesses):
         params = call.get("params") or {}
         kind = params.get("kind") or op
         operand = call["inputs"][0]
-        body = bodies.get(operand)
+        source = bodies.get(operand)
         edges = params.get("edges", {}).get("picked") or []
-        if body is not None and edges:
-            yield call, kind, edge_contacts(body, (e["index"] for e in edges)), True
+        if source is not None and edges:
+            indices = [e["index"] for e in edges]
+            complete = True
         elif edges and operand in witnesses:
             source, index = witnesses[operand]
-            yield call, kind, edge_contacts(operands[source], (index,)), False
+            indices = [index]
+            complete = False
         else:
             yield call, kind, set(), False
+            continue
+        yield call, kind, edge_contacts(operands[source], indices, analytic_faces.get(source, {})), complete
 
 
 def fillet_entry(entry, operands, judged):
     case = entry["case"]
     judgement = judged.get(case, {})
-    blends = list(blend_contacts(entry, operands, judgement.get("contact_witnesses", {})))
+    blends = list(blend_contacts(entry, operands, judgement))
     kinds = {kind for _, kind, _, _ in blends}
     chamfer = bool(kinds & {"chamfer", "chamfer_sides"})
     item = {

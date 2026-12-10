@@ -43,8 +43,8 @@ The following tiers apply to the kernel cases.
 
 | List | Proposed | After derivation |
 | --- | --- | --- |
-| 6.3 fillet and chamfer | 45 | 274 |
-| 6.2 fillets on spline faces | 0 | 20 |
+| 6.3 fillet and chamfer | 45 | 275 |
+| 6.2 fillets on spline faces | 0 | 19 |
 | 6.3 shell, offset and thicken | 10 | 39 |
 
 Not proposed for these lists:
@@ -69,7 +69,10 @@ Not proposed for these lists:
 | `equivalence-unverified` | Equivalence of the input geometry and operation to Catallax's recipe still needs to be established. |
 | `missing-trace` | The case describes a kernel operation, but its blend call was not traced. |
 | `missing-contacts` | The saved operands do not establish all the selected edges' contact faces. |
-| `event-radius` | A contact reaches a convex boundary edge before the requested size. Catallax then builds the region at that event radius and reports the consumed face (RECIPE 4.5.1). SolidCraft builds as if the face went on. |
+| `event-radius` | For a single straight convex plane/plane run with square end walls, the B-rep can stop at a proven convex boundary event and report the consumed face (RECIPE 4.5.1). |
+| `circular-rim-overflow` | The round on a circular rim runs past the wall. The straight-run event construction does not give its volume. |
+| `oblique-end-overflow` | The round runs past the basin rim and has oblique end walls. Its end regions need their own derivation. |
+| `meeting-rails` | The two traced R7.5 rounds meet midway across the 15 mm face. Their joint result needs a derivation for both runs. |
 | `tangent-end` | The run ends where it meets a face or a round tangentially. Catallax takes one-sided limits there (RECIPE 4.5.1), so the end needs its own derivation. |
 | `cliff` | The run reaches an earlier round narrower than its ball, where Catallax's cliff rule applies (RECIPE 4.5.1). |
 | `continuation` | A chamfer contact leaves its face. Catallax continues it on the tube about the edge onto the neighbouring face (RECIPE 4.6). |
@@ -142,7 +145,7 @@ Not proposed for these lists:
 | `every-l-bracket-inside-bend-r3` | round | 7538.628330588459 | 1 |
 | `every-l-bracket-outside-bend-r5` | round | 7392.6990816987245 | 1 |
 
-### After derivation (274)
+### After derivation (275)
 
 | Case | Operation | Reasons |
 | --- | --- | --- |
@@ -161,7 +164,7 @@ Not proposed for these lists:
 | `1080-fillet-sloped-basin-1-mm-rim-r0-5` | round | `equivalence-unverified` |
 | `1080-fillet-sloped-basin-1-mm-rim-r4-2-edges` | round | `corner` |
 | `1080-fillet-sloped-basin-1-mm-rim-r4-4-edges` | round | `corner` |
-| `1080-fillet-sloped-basin-1-mm-rim-r4` | round | `event-radius` |
+| `1080-fillet-sloped-basin-1-mm-rim-r4` | round | `oblique-end-overflow` |
 | `10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5` | round | `corner` |
 | `1113-chamfer-arc-top-edge-full-wall-height` | chamfer | `chamfer-curved` |
 | `11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line` | chamfer | `chamfer-curved` |
@@ -189,6 +192,7 @@ Not proposed for these lists:
 | `15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5` | round | `equivalence-unverified` |
 | `15768-fillet-ledge-concave-edge-beside-bore-r0-5` | round | `equivalence-unverified` |
 | `15858-chamfer-spline-loft-larger-end-rim` | chamfer | `chamfer-curved` |
+| `15858-round-circle-loft-larger-end-rim` | round | `no-closed-form` |
 | `15934-round-cylinder-wall-edge-across-the-cylinders-split` | round | `equivalence-unverified` |
 | `16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125` | chamfer | `chamfer-curved` |
 | `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5` | round | `corner` |
@@ -222,7 +226,7 @@ Not proposed for these lists:
 | `18823-chain-and-wall-window-s1p9-top4p98-d0p4-bands-overlap-refused` | chamfer | `corner`, `chamfer-curved`, `refused` |
 | `18823-chain-and-wall-window-s1p95-top4p95-d0p4-bands-overlap-refused` | chamfer | `corner`, `chamfer-curved`, `refused` |
 | `18823-chamfer-slot-wall-edge-running-on-into-a-round` | chamfer | `corner`, `chamfer-curved` |
-| `190-fillet-disc-rim-past-its-2mm-wall` | round | `event-radius` |
+| `190-fillet-disc-rim-past-its-2mm-wall` | round | `circular-rim-overflow` |
 | `193-paste-copies-the-fillets` | round | `equivalence-unverified` |
 | `19679-fillet-sphere-rim-notched-at-its-seam-r0-22` | round | `missing-contacts`, `corner` |
 | `19691-chamfer-notch-beside-a-spline-s-seam-0-4-by-0-2` | chamfer | `missing-contacts`, `corner`, `chamfer-curved` |
@@ -297,7 +301,7 @@ Not proposed for these lists:
 | `4782-fillet-bar-edge-wider-than-both-faces` | round | `event-radius` |
 | `4782-fillet-end-top-edge-half-the-wall` | round | `equivalence-unverified` |
 | `4782-fillet-full-round-two-end-verticals` | round | `equivalence-unverified` |
-| `4782-fillet-two-end-verticals-past-a-full-round-reduce-fit` | round | `event-radius` |
+| `4782-fillet-two-end-verticals-past-a-full-round-reduce-fit` | round | `meeting-rails` |
 | `4782-fillet-two-end-verticals-past-a-full-round` | round | `refused` |
 | `485-fillet-d-prism-top-outline-arc-and-flat` | round | `corner` |
 | `4859-chamfer-inside-corner-of-thin-wall-ring` | chamfer | `equivalence-unverified` |
@@ -382,7 +386,7 @@ Not proposed for these lists:
 | `every-hole-both-rims-chamfer-1` | chamfer | `chamfer-curved` |
 | `every-hole-top-rim-chamfer-10-full-depth` | chamfer | `chamfer-curved` |
 | `every-hole-top-rim-chamfer-9-9-fits` | chamfer | `chamfer-curved` |
-| `every-hole-top-rim-r12-past-plate-bottom` | round | `event-radius` |
+| `every-hole-top-rim-r12-past-plate-bottom` | round | `circular-rim-overflow` |
 | `every-l-bracket-front-inner-outline-after-bend-round-r1` | round | `corner` |
 | `every-l-bracket-inside-bend-r35-uses-both-faces` | round | `equivalence-unverified` |
 | `every-l-bracket-inside-bend-r36-refused` | round | `missing-trace`, `refused` |
@@ -428,7 +432,7 @@ Not proposed for these lists:
 | Case | Operation | Catallax volume (mm³) | Bodies |
 | --- | --- | --- | --- |
 
-### After derivation (20)
+### After derivation (19)
 
 | Case | Operation | Reasons |
 | --- | --- | --- |
@@ -437,7 +441,6 @@ Not proposed for these lists:
 | `1207-fillet-bar-top-edge-after-boss-arc-round` | round | `corner` |
 | `1213-round-end-circle-of-bent-tube` | round | `numerical-volume` |
 | `14755-round-between-cone-and-plane-chamfers` | round | `numerical-volume` |
-| `15858-round-circle-loft-larger-end-rim` | round | `no-closed-form` |
 | `15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11` | round | `no-closed-form` |
 | `15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9` | round | `no-closed-form` |
 | `15858-round-spline-loft-equal-sections-rim` | round | `no-closed-form` |
@@ -544,23 +547,23 @@ Not proposed for these lists:
 - `extrude_to_a_round_along_a_curved_edge_ends_on_it_shelled_or_not`
 - `join_up_to_a_cylinder_from_a_face_it_cuts_adds_the_sliver_between`
 - `extrude_with_a_taper_of_zero_on_a_profile_with_a_hole_is_straight`
-- `through_all_cut_with_a_start_offset_goes_all_the_way` Consider dropping this test because it covers SolidDraft behavior.
+- `through_all_cut_with_a_start_offset_goes_all_the_way`
 - `extrude_from_a_plane_to_a_plane_near_a_face_runs_between_the_planes` Consider dropping this test because it covers SolidDraft behavior.
 - `extrude_to_a_vertex_on_a_hole_in_a_wall_ends_at_its_height` Consider dropping this test because it covers SolidDraft behavior.
 - `a_to_vertex_saved_with_the_walls_name_still_ends_at_its_height` Consider dropping this test because it covers SolidDraft behavior.
 - `the_faces_of_an_extrude_with_a_taper_of_zero_and_a_start_offset_take_a_sketch` Consider dropping this test because it covers SolidDraft behavior.
-- `far_end_through_all_join_of_a_box` Consider dropping this test because it covers SolidDraft behavior.
-- `far_end_through_all_join_beside_a_taller_body` Consider dropping this test because it covers SolidDraft behavior.
-- `far_end_through_all_join_with_a_body_behind` Consider dropping this test because it covers SolidDraft behavior.
-- `far_end_through_all_join_of_the_reported_revolve` Consider dropping this test because it covers SolidDraft behavior.
-- `far_end_through_all_join_keeps_the_old_reach_for_an_old_design` Consider dropping this test because it covers SolidDraft behavior.
-- `far_end_through_all_join_outward_from_the_far_face_builds` Consider dropping this test because it covers SolidDraft behavior.
+- `far_end_through_all_join_of_a_box` Consider dropping this test because it relies on SolidCraft's model-wide join extent.
+- `far_end_through_all_join_beside_a_taller_body` Consider dropping this test because it relies on SolidCraft's model-wide join extent.
+- `far_end_through_all_join_with_a_body_behind` Consider dropping this test because it relies on SolidCraft's model-wide join extent.
+- `far_end_through_all_join_of_the_reported_revolve` Consider dropping this test because it relies on SolidCraft's model-wide join extent.
+- `far_end_through_all_join_keeps_the_old_reach_for_an_old_design` Consider dropping this test because it checks how old SolidCraft designs recover their model-wide join extent.
+- `far_end_through_all_join_outward_from_the_far_face_builds` Consider dropping this test because it relies on SolidCraft's model-wide join extent.
 - `far_end_through_all_cut_of_a_box`
 - `two_sided_extrude_to_a_curved_face_builds_side_two`
 - `two_sided_extrude_to_a_cone_survives_undo_redo_and_reload` Consider dropping this test because it covers SolidDraft behavior.
 - `two_sided_extrude_to_a_cone_the_profile_partly_misses_is_refused`
 - `two_sided_new_body_extrude_to_a_curved_face_is_one_body`
-- `two_sided_extrude_to_a_curved_face_with_a_second_distance_too_thin_is_refused_by_name`
+- `two_sided_extrude_to_a_curved_face_with_a_second_distance_too_thin_is_refused_by_name` Consider dropping this test because RECIPE 4.1 allows a positive second distance of 0.000001 mm.
 - `extrude_from_a_face_a_letters_island_splits_starts_on_the_piece_under_its_point` Consider dropping this test because it covers SolidDraft behavior.
 - `extrude_from_a_split_face_whose_new_letter_covers_its_point_starts_at_the_same_level` Consider dropping this test because it covers SolidDraft behavior.
 - `extrude_to_a_numbered_piece_of_a_face_made_whole_again_ends_at_its_level` Consider dropping this test because it covers SolidDraft behavior.

@@ -509,11 +509,11 @@ impl NumericalBody {
     /// Rechecks an edited definition and explicitly replaced native trim bindings.
     ///
     /// A derived copy tag of the edit is kept only where this body shows both
-    /// copies unchanged; every other one is reset and its use measured. The
-    /// fillets, which make new blend faces and state their tags as their
-    /// constructor, publish through
-    /// [`NumericalBody::rebuild_with_sampled_carriers`] after resetting every
-    /// use they take over.
+    /// copies unchanged; every other one is reset and its use measured.
+    /// The fitted fillet builder on the exact-source path resets the uses
+    /// it takes over and calls [`NumericalBody::rebuild_with_sampled_carriers`].
+    /// Fillets and chamfers of numerical sources use
+    /// [`NumericalBody::rebuild_with_certified_edges`].
     pub fn rebuild_with_native_trims(
         &self,
         definition: NumericalDefinition,

@@ -817,7 +817,7 @@ Use the continuation and regularised region rules of section 4.5.1 with distance
 
 At a vertex, close the active bevels by the planar facets of the convex hull of their endpoint contacts within each local material sector. Except for the three-plane mixed mitre below, form hulls separately in the incident convex sectors of a nonconvex fan and combine their oriented regions by convex removal and concave addition. The input face tangent planes cut out the sectors at the vertex, and the input material classifies them. Keep all incident active sectors. Take tangent-plane limits on the incident smooth face branches at a singular vertex. A collapsed facet makes no face.
 
-The B-rep supports the following cases for straight bevels between planes.
+On an exact source, the B-rep supports the following cases for straight bevels between planes.
 
 - Two bevels of the same convexity at a three-plane vertex meet in a mitre when their contacts reach different points on the third edge. The bevel that reaches farther along that edge continues over the other bevel's face. The two faces meet along the line through their rails' crossing on the shared input face.
 - Three bevels of mixed convexity at a three-plane vertex meet in a mitre with no corner face. This occurs at the inner corner of an L-block when the two top edges and the inner edge are selected. Each pair meets along the line from its rails' crossing to the point all three bevel planes share. The two bevels of the same convexity continue over the third bevel's wedge. The common point must lie beyond both input faces of the third bevel and on the pair's side of their shared input face. The crossing of each pair's rails must lie on the vertex's side of the remaining bevel plane.
@@ -828,7 +828,7 @@ The B-rep supports the following cases for straight bevels between planes.
 
 `bevel.edge` continues to name an edge run across neighbours. `corner.vertex` names the junction facets and setback closures. Report consumed input faces exactly as for fillet. For unequal distances, overlapping references must agree on which input face receives each distance. Conflicting assignments refuse. Missing contact, hull, continuation or trimming proofs remain implementation gaps.
 
-**B-rep continuation after a numerical fillet.** The [same source and physical-edge selection rules](#45-fillet) apply. A chamfer bevels edges between two planes. Each end closes against a plane or cylinder at a vertex with three incident edges. An edge against a cylinder refuses with `chamfer.tolerant-support`. Bevels that meet refuse with `chamfer.tolerant-end`. See the [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant/blend.rs).
+**B-rep continuation after a numerical fillet.** The [same source and physical-edge selection rules](#45-fillet) apply. A chamfer bevels edges between two planes. Each end closes against a plane or cylinder at a vertex with three incident edges. Against a plane, the closing edge is straight, including where the end plane is oblique. An edge against a cylinder refuses with `chamfer.tolerant-support`. Bevels that meet refuse with `chamfer.tolerant-end`. See the [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant/blend.rs).
 
 ### 4.7 Shell
 
@@ -1815,7 +1815,7 @@ Settled in section 2.1.1. The application saves solved algebraic roots with exac
 
 ### 7.2 Fillet and chamfer ends, corners and overflow
 
-Settled for the constant-radius/distance operations in sections 4.5.1 and 4.6. Roll-over consumes neighbours by default and records consumed origins. Explicit setback limits provide keep-neighbours mode. Continuation, spherical fillet junctions and faceted chamfer junctions define ends and corners; hidden sheets trim by regularised material sets. Different radii use ordered steps. A variable-radius operation needs an explicit law and compatible junction schema, rather than changing this operation silently. General canal/corner carriers need certified derived surfaces.
+See [fillet ends, corners and overflow](#451-ends-corners-and-overflow) and [chamfer](#46-chamfer) for the constant-radius and constant-distance rules. Different radii use ordered steps. A variable-radius operation needs an explicit law and compatible junction schema, rather than changing this operation silently. General canal/corner carriers need certified derived surfaces.
 
 ### 7.3 Shell after booleans, and outward shells
 

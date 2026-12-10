@@ -56,12 +56,14 @@
 //! it or parallel to it, is rounded. An edge between two planes is bevelled.
 //! Each end of a strip is at a vertex of three edges and is cut by the plane
 //! or cylinder there, or runs on tangentially into the next strip of a
-//! round. The codes below are a fillet's. A chamfer's start with `chamfer.`
-//! in place of `fillet.`.
+//! round. For a chamfer, replace the `fillet.` prefix in the codes below
+//! with `chamfer.` where the table gives no separate code.
 //!
 //! | Case | Refusal |
 //! |---|---|
-//! | a selection with no edge, or `"all"` on a body with a face that has no closed form | `fillet.tolerant-selection` |
+//! | a named reference resolves to no physical edge | `fillet.lost-edge` |
+//! | an empty selection, a `near` candidate without a finite distance bound, or `"all"` on an edge with a face that has no closed form | `fillet.tolerant-selection` |
+//! | no uniquely nearest physical edge for `near` | `recipe.ambiguous-reference` |
 //! | a body the edit cannot read: a face with no boundary or normal, an edge curve other than a line, circle or spline | `fillet.tolerant-source` |
 //! | an edge whose faces are not such a pair: a face on a torus, a cone, a sphere or a fitted spline carrier, a smooth edge, a closed edge with no vertex, or for a bevel a cylinder | `fillet.tolerant-support` |
 //! | a strip end that no face cuts cleanly: a vertex of more than three edges, a face tangent to the strip there, a cutting face that is no plane or cylinder, two strips with no junction, two bevels that meet, or an edit that needs to cross a seam used twice by one face | `fillet.tolerant-end` |

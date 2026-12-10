@@ -40,8 +40,10 @@ impl CertifiedApplicationBody {
         dec: &mut Decider,
     ) -> Answered<catallax_measure::MassProperties> {
         if self.built.junction().is_some() {
-            let built = self.built.built();
-            return catallax_measure::mass_properties(&built.model, built.result, accuracy, dec);
+            return Err(Refusal::new(
+                "measure.unsupported-surface",
+                "second moments of a rolling-envelope blend are not covered",
+            ));
         }
         let target = self.built.result_certificate().target();
         if target.is_empty() {

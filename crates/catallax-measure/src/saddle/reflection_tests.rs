@@ -1,6 +1,6 @@
 use super::*;
 use catallax_numbers::Real;
-use catallax_shapes::{Point3, Vector3};
+use catallax_shapes::{Point3, RVector3};
 
 fn law(cosine: &str, branch: i64, positive: bool) -> SaddleLaw {
     let real = |s: &str| Real::from(Rational::parse(s).unwrap());
@@ -66,5 +66,41 @@ fn reflected_crossing_keys_map_the_exact_centre_ellipse() {
         different = source.clone();
         different.ring = SaddleRing::Through;
         assert!(crossing_reflection(&source, &different).is_none());
+    }
+}
+
+#[test]
+fn through_saddle_moments_move_with_the_anchor() {
+    let mut through = law("0", 1, true);
+    through.ring = SaddleRing::Through;
+    through.wide = Real::from_i64(10);
+    through.narrow = Real::from_i64(4);
+    through.radius = Real::one();
+    through.gap = Real::one();
+    let anchor = RPoint3::new(
+        Rational::from_i64(2),
+        Rational::from_i64(3),
+        Rational::from_i64(4),
+    );
+    let target = Rational::from_ratio(1, 1_000).unwrap();
+    let dec = Decider::new(catallax_numbers::BudgetPolicy {
+        max_precision_bits: 64,
+        ..Default::default()
+    });
+    let measure = |law: &SaddleLaw, point: &RPoint3| {
+        second_moments(law, &target, point, dec.policy().max_work, &dec).unwrap()
+    };
+    let original = measure(&through, &anchor);
+    let shift = RVector3::new(
+        Rational::from_i64(1_000_000_000),
+        Rational::from_i64(-2_000_000_000),
+        Rational::from_i64(3_000_000_000),
+    );
+    through.foot = through.foot.plus(&shift.clone().into());
+    let translated = measure(&through, &anchor.plus(&shift));
+    for (a, b) in original.iter().zip(&translated) {
+        assert_eq!(a.precision(), 64);
+        assert_eq!(a.lo(), b.lo());
+        assert_eq!(a.hi(), b.hi());
     }
 }

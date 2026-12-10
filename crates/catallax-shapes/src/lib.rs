@@ -71,8 +71,9 @@ pub use rational_patch::{
     SectionTracePiece,
 };
 pub use rolling_envelope::{
-    BoundaryRow, ContactMoments, EnvelopeGrid, JunctionSection, ParameterTable,
-    ROLLING_ENVELOPE_TARGET_NM, RollingEnvelope, RollingEnvelopeDefinition,
+    BoundaryRow, ContactBandMoments, ContactMoments, EnvelopeGrid, JunctionSection, ParameterTable,
+    ROLLING_ENVELOPE_TARGET_NM, RollingEnvelope, RollingEnvelopeDefinition, SectionSecondMoments,
+    SectorSecondMoments,
 };
 pub use rolling_mitre::RollingMitre;
 pub use rolling_pipe::{PipeLaw, RollingPipe};

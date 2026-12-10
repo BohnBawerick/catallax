@@ -2,31 +2,39 @@
 
 Three exact source repairs now run after the strict build refuses a body. The [import contract](../../pieces/08-step-import-repair.md#exact-source-repairs-after-a-strict-refusal) describes them. Every fixture below comes from [`step_repair_fixtures.py`](../../../tools/research/step_repair_fixtures.py). The tests open the three fixtures in `crates/catallax-import/tests/fixtures/repairs`. Run the script into an empty folder to get the rest.
 
-The initial fixture comparison used the census observer (`opened_import`, 20M work allowance) at main and at this change. Its export then went through the census tool's raw OpenCASCADE 8.0.1 check (`opened_import_census.py raw`).
+The historical comparison below is recorded in `d7eac730`. Both the main baseline and that P4 revision used the default opener through the census observer (`opened_import`, 20M work allowance). The work figures and raw OpenCASCADE 8.0.1 checks (`opened_import_census.py raw`) refer to that run.
 
-## Fixtures that change
+## Historical fixture comparison
 
-| Fixture | Defect | Main | This change |
+| Fixture | Defect | Main baseline | P4 at `d7eac730` |
 | --- | --- | --- | --- |
 | `pocket-touching-top-rim` | A pocket's rim touches the top face's outer edge at one vertex, written as two bounds | Strict build refuses (`topology.euler`). Sampled tolerant solid, 879,326 work | Certified repaired solid, one loop through the vertex twice, 26,062 work. Raw check valid |
-| `twisted-roof-short-of-its-trims` | A bilinear roof patch written 1/64 short of its edges at both ends of u | Strict build refuses (a physical edge does not cover a patch row). Sampled tolerant solid, raw check invalid, 6,256,620 work | Certified repaired solid with the patch continued at both ends. Initial observation: 55,319 work, raw check valid. Each end moves by 1/62 of the original span |
+| `twisted-roof-short-of-its-trims` | A bilinear roof patch written 1/64 short of its edges at both ends of u | Strict build refuses (a physical edge does not cover a patch row). Sampled tolerant solid, raw check invalid, 6,256,620 work | Certified repaired solid with the patch continued at both ends. 55,319 work. Raw check valid |
 | `box-face-on-unread-surface` | One box face on a `SURFACE_REPLICA` | Retained source surfaces, no B-rep, nothing exported. Native admission spends the 20M allowance | Checked surface body of the other five faces, naming `#152` as left out. Raw check valid as a surface. In the initial run, native admission spent the allowance |
 
-The repair now runs after native admission. The checked-only opener rebuilds the original replica fixture as a five-face surface body. The default opener can run leave-out when native admission leaves work available, as tested with a zero-scale variant of the same replica.
+## Current fixture outcomes
+
+The pocket and short roof tests use the default opener and produce checked solids. The roof grows by 1/62 of the original span at each end.
+
+| Opener | Replica fixture | Outcome |
+| --- | --- | --- |
+| `open_checked_step` | Original | Checked five-face surface body with `#152` left out |
+| `open_step` | Original | Native admission spends the 20M allowance. The body retains its source surfaces |
+| `open_step` | Zero-scale variant | Native admission refuses with work remaining. Leave-out produces a checked five-face surface body with `#152` left out |
 
 ## Fixtures that do not change
 
-Orientation by shared-edge parity already works on main, so there is no refusal-to-checked orientation fixture. These fixtures open the same way at main and at this change, and their exports pass the raw check:
+Orientation by shared-edge parity already works on main, so there is no refusal-to-checked orientation fixture. These fixtures opened the same way in the historical comparison. Their exports passed the raw check:
 
-| Fixture | Main and this change |
+| Fixture | Main baseline and P4 at `d7eac730` |
 | --- | --- |
 | `box-one-face-inside-out`, `cylinder-top-inside-out`, `cylinder-side-inside-out`, `cylinder-bottom-inside-out` | Repaired numerical solid. Healing reverses the face whose edge uses agree with a neighbour's |
 | `twisted-roof-bottom-inside-out` | Repaired certified solid |
 | `box-all-inside-out`, `cylinder-all-inside-out`, `twisted-roof-all-inside-out` | Valid certified solid. The strict build accepts a consistently reversed shell |
 
-Moving a closed patch's seam remains open. `tube-seam-inside-a-face` is a rounded-square tube on a spline patch that closes in u, with its seam inside one lateral face. It opens as a sampled tolerant solid at main and at this change, and its export fails the raw check. The control `control-tube`, with its seam on an edge between two faces, fails the same way. The strict build refuses every closed patch (`shapes.rational-patch-unproven`, no whole-domain projected Jacobian bound). The sampled export places the trims of a face that reaches the seam on the wrong period. A fix needs per-face seam handling in the native export.
+Moving a closed patch's seam remains open. `tube-seam-inside-a-face` is a rounded-square tube on a spline patch that closes in u, with its seam inside one lateral face. It opens as a sampled tolerant solid in both historical runs, and its export failed the raw check. The control `control-tube`, with its seam on an edge between two faces, fails the same way. The strict build refuses every closed patch (`shapes.rational-patch-unproven`, no whole-domain projected Jacobian bound). The sampled export places the trims of a face that reaches the seam on the wrong period. A fix needs per-face seam handling in the native export.
 
-`control-roof` and `roof-patch-short-of-its-trims` put the patch on a parabolic roof with spline edges. Both stay sampled tolerant solids: the full-size roof already refuses the strict build, which cannot prove its spline-plane contacts at knots. The short roof's export fails the raw check at main and at this change.
+`control-roof` and `roof-patch-short-of-its-trims` put the patch on a parabolic roof with spline edges. Both stay sampled tolerant solids: the full-size roof already refuses the strict build, which cannot prove its spline-plane contacts at knots. The short roof's export failed the raw check in both historical runs.
 
 ## Census controls
 

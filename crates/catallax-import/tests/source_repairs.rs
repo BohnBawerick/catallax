@@ -67,12 +67,20 @@ fn a_hole_touching_the_outer_rim_becomes_one_loop_through_the_vertex_twice() {
         "EDGE_LOOP('',(#100,#101,#102,#103,#104))",
         "EDGE_LOOP('',(#101,#102,#103,#104,#100))",
     );
-    for source in [source, rotated.as_str()] {
-        assert_joined_pocket(open_bytes(source.as_bytes()));
-    }
+    let aliased = rotated
+        .replace("#82=EDGE_CURVE('',#48", "#82=EDGE_CURVE('',#300")
+        .replace("#94=EDGE_CURVE('',#88,#48", "#94=EDGE_CURVE('',#88,#300")
+        .replace("#188=EDGE_CURVE('',#48", "#188=EDGE_CURVE('',#300")
+        .replace(
+            "#48=VERTEX_POINT('',#47);",
+            "#48=VERTEX_POINT('',#47);\n#300=VERTEX_POINT('',#47);",
+        );
+    assert_joined_pocket(open_bytes(source.as_bytes()), &["#48"]);
+    assert_joined_pocket(open_bytes(rotated.as_bytes()), &["#48"]);
+    assert_joined_pocket(open_bytes(aliased.as_bytes()), &["#300", "#48"]);
 }
 
-fn assert_joined_pocket(file: opened::OpenedStep) {
+fn assert_joined_pocket(file: opened::OpenedStep, vertices: &[&str]) {
     assert!(
         file.first_refusal().is_some(),
         "the bounds as written refuse"
@@ -85,7 +93,7 @@ fn assert_joined_pocket(file: opened::OpenedStep) {
         body.source_repairs(),
         [SourceRepair::JoinedTouchingLoops {
             face: "#112".into(),
-            vertices: vec!["#48".into()],
+            vertices: vertices.iter().map(ToString::to_string).collect(),
         }]
     );
     let direct = DirectSolid::from_opened(Arc::new(file), 0, &mut Decider::default()).unwrap();
@@ -166,6 +174,30 @@ fn a_linear_patch_reaches_a_trim_less_than_a_nanometre_past_its_knot() {
 }
 
 #[test]
+fn a_nonlinear_patch_reaches_a_trim_at_a_small_exact_overrun() {
+    let source = include_str!("fixtures/repairs/twisted-roof-short-of-its-trims.step")
+        .replace("0.15625,0.,10.", "0.0000000009,0.,10.")
+        .replace("0.15625,10.,10.03125", "0.0000000009,10.,10.00000000018")
+        .replace("9.84375,0.,10.", "10.,0.,10.")
+        .replace("9.84375,10.,11.96875", "10.,10.,12.")
+        .replace(
+            "#5=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#1,#2),(#3,#4))",
+            "#201=CARTESIAN_POINT('',(4.5000000005,0.,10.));\n#202=CARTESIAN_POINT('',(4.5000000005,10.,10.9000000001));\n#5=B_SPLINE_SURFACE_WITH_KNOTS('',2,1,((#1,#2),(#201,#202),(#3,#4))",
+        )
+        .replace(".F.,(2,2),(2,2),(0.,1.)", ".F.,(3,3),(2,2),(0.,1.)");
+    let file = open_using(source.as_bytes(), opened::open_checked_step);
+    assert_eq!(checked_kind(&file), (BodyKind::Solid, 6));
+    assert_eq!(
+        file.bodies()[0].source_repairs(),
+        [SourceRepair::ExtendedPatch {
+            face: "#148".into(),
+            side: PatchSide::UMin,
+            share_of_end_span: "1/9999999999".into(),
+        }]
+    );
+}
+
+#[test]
 fn a_degree_one_patch_cannot_use_the_opposite_extension_to_raise_its_cap() {
     let source = include_str!("fixtures/repairs/twisted-roof-short-of-its-trims.step")
         .replace("9.84375,0.,10.", "9.525,0.,10.")
@@ -196,6 +228,8 @@ fn a_face_on_an_unread_surface_is_left_out_of_a_named_surface_body() {
     for file in [checked, default] {
         let body = &file.bodies()[0];
         assert_eq!(body.tier(), Tier::SurfaceBody);
+        assert!(body.refusal().is_none());
+        assert!(body.checked_refusal().is_some());
         assert_eq!(checked_kind(&file), (BodyKind::Surface, 5));
         let [SourceRepair::LeftOutFace { face, refusal }] = body.source_repairs() else {
             panic!("one left-out face is required: {:?}", body.source_repairs());

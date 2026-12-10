@@ -90,7 +90,7 @@ impl BodyOutcome {
     pub fn refusal(&self) -> Option<&Error> {
         self.refusal.as_ref()
     }
-    /// Earlier checked-tier refusal retained after successful native fallback.
+    /// Earlier checked-tier refusal retained after successful fallback.
     pub fn checked_refusal(&self) -> Option<&Error> {
         self.checked_refusal.as_ref()
     }
@@ -1015,6 +1015,12 @@ fn leave_out(
                 outcome.storage = candidate.storage;
                 outcome.tier = Tier::SurfaceBody;
                 outcome.approximate = true;
+                let previous = outcome.refusal.take();
+                outcome.checked_refusal = if outcome.first_blocker.is_some() {
+                    Some(strict_refusal.clone().into())
+                } else {
+                    previous
+                };
                 outcome.source_repairs = left;
                 return Ok(());
             }

@@ -9,11 +9,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{Decider, Rational, Refusal, Sign};
+use catallax_numbers::{Decider, Outcome, Rational, Refusal, Sign, UPoly};
 use catallax_shapes::spline_tools::RationalSplineSurface;
 use serde::Serialize;
 
-use crate::{Face, FaceLoop, OrientedEdge, StepFile, Surface};
+use crate::{Face, FaceLoop, OrientedEdge, StepFile, Surface, Vertex};
 
 /// One exact change to a body's retained source definition.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -102,12 +102,8 @@ pub(super) fn repaired(
     Ok((!repairs.is_empty()).then_some((file, repairs)))
 }
 
-fn start(edge: &OrientedEdge) -> &str {
-    if edge.forward {
-        &edge.start.name
-    } else {
-        &edge.end.name
-    }
+fn start(edge: &OrientedEdge) -> &Vertex {
+    if edge.forward { &edge.start } else { &edge.end }
 }
 
 /// The loop's uses in travel order, with the bound's orientation folded in.
@@ -154,16 +150,16 @@ fn join_touching_loops(
     }
     let walks: Vec<Vec<OrientedEdge>> = bounds.iter().map(|&i| walk(&face.loops[i])).collect();
     dec.charge_work(walks.iter().map(Vec::len).sum::<usize>() as u64)?;
-    let mut passes: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut passes: BTreeMap<&[Rational; 3], Vec<(usize, usize)>> = BTreeMap::new();
     for (w, uses) in walks.iter().enumerate() {
         for (k, edge) in uses.iter().enumerate() {
-            passes.entry(start(edge)).or_default().push((w, k));
+            passes.entry(&start(edge).point).or_default().push((w, k));
         }
     }
     let mut parent: Vec<usize> = (0..walks.len()).collect();
     let mut partner = BTreeMap::new();
-    let mut touched = Vec::new();
-    for (vertex, at) in &passes {
+    let mut touched = BTreeSet::new();
+    for at in passes.values() {
         if at.iter().all(|pass| pass.0 == at[0].0) {
             // A bound through one of its own vertices twice touches no other.
             continue;
@@ -178,7 +174,9 @@ fn join_touching_loops(
         parent[rb] = ra;
         partner.insert(a, b);
         partner.insert(b, a);
-        touched.push((*vertex).to_string());
+        for (w, k) in [a, b] {
+            touched.insert(start(&walks[w][k]).name.clone());
+        }
     }
     if touched.is_empty() {
         return Ok(None);
@@ -219,7 +217,10 @@ fn join_touching_loops(
             }
         }
         dec.charge_work(uses.len() as u64)?;
-        let Some(first) = uses.iter().position(|edge| passes[start(edge)].len() == 1) else {
+        let Some(first) = uses
+            .iter()
+            .position(|edge| passes[&start(edge).point].len() == 1)
+        else {
             return Ok(None);
         };
         uses.rotate_left(first);
@@ -244,7 +245,7 @@ fn join_touching_loops(
         .collect();
     Ok(Some(SourceRepair::JoinedTouchingLoops {
         face: face.name.clone(),
-        vertices: touched,
+        vertices: touched.into_iter().collect(),
     }))
 }
 
@@ -334,84 +335,57 @@ fn continued(line: &[Homogeneous], s: &Rational, high: bool) -> Vec<Homogeneous>
     out
 }
 
-fn evaluate(line: &[[f64; 4]], s: f64) -> [f64; 3] {
-    let mut level = line.to_vec();
-    while level.len() > 1 {
-        level = level
-            .windows(2)
-            .map(|p| std::array::from_fn(|k| p[0][k] + s * (p[1][k] - p[0][k])))
-            .collect();
-    }
-    let h = level[0];
-    [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
-}
-
-/// The simplest fraction within `eps` of `x`, from its continued fraction.
-fn simplest_near(x: f64, eps: f64) -> Option<Rational> {
-    let (mut h0, mut h1, mut k0, mut k1) = (0i128, 1i128, 1i128, 0i128);
-    let mut r = x;
-    for _ in 0..40 {
-        let a = r.floor();
-        if !a.is_finite() || a.abs() > 1e15 {
-            return None;
-        }
-        let a = a as i128;
-        (h0, h1) = (h1, a.checked_mul(h1)?.checked_add(h0)?);
-        (k0, k1) = (k1, a.checked_mul(k1)?.checked_add(k0)?);
-        if ((h1 as f64) / (k1 as f64) - x).abs() <= eps {
-            return Rational::from_ratio(i64::try_from(h1).ok()?, i64::try_from(k1).ok()?);
-        }
-        let f = r - a as f64;
-        if f == 0.0 {
-            return None;
-        }
-        r = 1.0 / f;
-    }
-    None
-}
-
-fn search_parameter(
-    line: &[[f64; 4]],
-    target: &[Rational; 3],
-    high: bool,
-    limit: &Rational,
+fn power_coefficients(
+    line: &[Homogeneous],
     dec: &mut Decider,
-) -> Result<Option<Rational>, Refusal> {
-    let share = limit.to_f64_nearest();
-    let (lo, hi) = if high {
-        (1.0, 1.0 + share)
-    } else {
-        (-share, 0.0)
-    };
-    let p = target.each_ref().map(Rational::to_f64_nearest);
-    let work = (line.len() * line.len()) as u64;
-    let mut distance = |s: f64| {
-        dec.charge_work(work)?;
-        let q = evaluate(line, s);
-        Ok::<_, Refusal>((0..3).map(|k| (q[k] - p[k]).powi(2)).sum::<f64>())
-    };
-    let samples = 64;
-    let step = (hi - lo) / samples as f64;
-    let mut best = lo;
-    let mut closest = distance(best)?;
-    for i in 1..=samples {
-        let point = lo + step * i as f64;
-        let candidate = distance(point)?;
-        if candidate.total_cmp(&closest).is_lt() {
-            best = point;
-            closest = candidate;
+) -> Result<Vec<Homogeneous>, Refusal> {
+    dec.charge_work(line.len() as u64)?;
+    let mut differences = line.to_vec();
+    let degree = line.len() - 1;
+    let mut binomial = Rational::one();
+    let mut coefficients = Vec::with_capacity(line.len());
+    for order in 0..=degree {
+        let mut coefficient = differences[0].clone();
+        for term in &mut coefficient {
+            *term = dec.exact_mul(term, &binomial)?;
+        }
+        coefficients.push(coefficient);
+        if order == degree {
+            break;
+        }
+        for i in 0..degree - order {
+            for k in 0..4 {
+                differences[i][k] = dec.exact_sub(&differences[i + 1][k], &differences[i][k])?;
+            }
+        }
+        let numerator = dec.exact_mul(&binomial, &Rational::from((degree - order) as i64))?;
+        binomial = dec.exact_div(&numerator, &Rational::from((order + 1) as i64))?;
+    }
+    Ok(coefficients)
+}
+
+fn corner_equation(
+    coefficients: &[Homogeneous],
+    target: &[Rational; 3],
+    dec: &mut Decider,
+) -> Result<Option<UPoly>, Refusal> {
+    let mut equation = None;
+    for (k, coordinate) in target.iter().enumerate() {
+        let mut terms = Vec::with_capacity(coefficients.len());
+        for term in coefficients {
+            let weighted = dec.exact_mul(coordinate, &term[3])?;
+            terms.push(dec.exact_sub(&term[k], &weighted)?);
+        }
+        let candidate = UPoly::new(terms);
+        if !candidate.is_zero()
+            && equation
+                .as_ref()
+                .is_none_or(|p: &UPoly| candidate.degree() < p.degree())
+        {
+            equation = Some(candidate);
         }
     }
-    let (mut a, mut b) = ((best - step).max(lo), (best + step).min(hi));
-    for _ in 0..200 {
-        let (m1, m2) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
-        if distance(m1)? < distance(m2)? {
-            b = m2;
-        } else {
-            a = m1;
-        }
-    }
-    Ok(simplest_near((a + b) / 2.0, 1e-9))
+    Ok(equation)
 }
 
 /// The local parameter past the line's end at which it passes exactly
@@ -423,51 +397,41 @@ fn reach(
     limit: &Rational,
     dec: &mut Decider,
 ) -> Result<Option<Rational>, Refusal> {
-    let [a, rest @ .., b] = line else {
+    if line.len() < 2 {
         return Ok(None);
-    };
-    dec.charge_work(line.len() as u64)?;
-    let linear = rest.iter().enumerate().all(|(i, control)| {
-        let t =
-            Rational::from_ratio((i + 1) as i64, (line.len() - 1) as i64).expect("nonzero degree");
-        lerp(a, b, &t) == *control
-    });
-    let approx = if !linear {
-        dec.charge_work(line.len() as u64)?;
-        line.iter()
-            .map(|h| h.each_ref().map(Rational::to_f64_nearest))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    }
+    let coefficients = power_coefficients(line, dec)?;
     for target in targets {
-        let parameter = if linear {
-            dec.charge_work(3)?;
-            let weight_delta = &b[3] - &a[3];
-            (0..3).find_map(|k| {
-                let offset = &(&target[k] * &a[3]) - &a[k];
-                let slope = &(&b[k] - &a[k]) - &(&target[k] * &weight_delta);
-                offset.checked_div(&slope)
-            })
-        } else {
-            search_parameter(&approx, target, high, limit, dec)?
-        };
-        let Some(s) = parameter else {
+        let Some(equation) = corner_equation(&coefficients, target, dec)? else {
             continue;
         };
-        let past = if high { &s - &Rational::one() } else { -&s };
-        if past.sign() != Sign::Positive || &past > limit {
-            continue;
+        let mut roots = match dec.real_roots(&equation) {
+            Outcome::Proven(roots) => roots,
+            Outcome::Refused(refusal) => return Err(refusal),
+            Outcome::NotExact(error) => return Err(error.into()),
+            Outcome::ProvenCoincident(_) => continue,
+        };
+        if !high {
+            roots.reverse();
         }
-        dec.charge_work((line.len() * line.len()) as u64)?;
-        let grown = continued(line, &s, high);
-        let end = if high {
-            &grown[grown.len() - 1]
-        } else {
-            &grown[0]
-        };
-        if end[3].sign() == Sign::Positive && (0..3).all(|k| end[k] == &target[k] * &end[3]) {
-            return Ok(Some(s));
+        for root in roots {
+            let Some(s) = root.value.as_rational() else {
+                continue;
+            };
+            let past = if high { s - &Rational::one() } else { -s };
+            if past.sign() != Sign::Positive || &past > limit {
+                continue;
+            }
+            dec.charge_work((line.len() * line.len()) as u64)?;
+            let grown = continued(line, s, high);
+            let end = if high {
+                &grown[grown.len() - 1]
+            } else {
+                &grown[0]
+            };
+            if end[3].sign() == Sign::Positive && (0..3).all(|k| end[k] == &target[k] * &end[3]) {
+                return Ok(Some(s.clone()));
+            }
         }
     }
     Ok(None)

@@ -268,6 +268,49 @@ fn sampled(source: Source, count: usize) -> Vec<Vector3> {
         .collect()
 }
 
+/// Asserts that `curve` passes within `tolerance` of every point, without
+/// the fit's own bound: a curve point found by sampling is an upper bound on
+/// the closest distance. A coarse grid picks each point's nearest span and a
+/// fine grid over it finds the curve point; the slack is the fine step.
+fn assert_passes_within(curve: &BSplineCurve, points: &[Vector3], tolerance: f64, case: &str) {
+    let knots = curve.knots();
+    let (low, high) = (knots[0], knots[knots.len() - 1]);
+    let at = |i: usize, n: usize| low + (high - low) * i as f64 / n as f64;
+    let coarse = 2000;
+    let grid: Vec<_> = (0..=coarse)
+        .map(|i| curve.evaluate_point(at(i, coarse)).unwrap())
+        .collect();
+    for (index, &point) in points.iter().enumerate() {
+        let nearest = (0..=coarse)
+            .min_by(|&a, &b| grid[a].distance(point).total_cmp(&grid[b].distance(point)))
+            .unwrap();
+        let (start, end) = (
+            at(nearest.saturating_sub(1), coarse),
+            at((nearest + 1).min(coarse), coarse),
+        );
+        let fine = 200;
+        let samples: Vec<_> = (0..=fine)
+            .map(|i| {
+                curve
+                    .evaluate_point(start + (end - start) * i as f64 / fine as f64)
+                    .unwrap()
+            })
+            .collect();
+        let step = samples
+            .windows(2)
+            .map(|w| w[0].distance(w[1]))
+            .fold(0.0, f64::max);
+        let closest = samples
+            .iter()
+            .map(|s| s.distance(point))
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            closest <= tolerance + step + 1e-12 * (1.0 + point.length()),
+            "{case}: point {index} is {closest} from the curve"
+        );
+    }
+}
+
 /// Point sets sampled from closed-form curves, and one with a corner, fit
 /// within every tolerance of a ladder at degrees 2, 3 and 5, through their
 /// first and last points. None is refused: the search ends on a fit whose
@@ -309,6 +352,9 @@ fn generated_point_sets_fit_within_each_tolerance() {
                         approximate_within(&points, degree, parameterization, tolerance, count)
                             .unwrap_or_else(|fault| panic!("{case}: {fault:?}"));
                     assert!(fit.bound <= tolerance, "{case}: bound {}", fit.bound);
+                    if tolerance >= 1e-3 {
+                        assert_passes_within(&fit.curve, &points, tolerance, &case);
+                    }
                     let controls = fit.curve.control_points();
                     assert_eq!(controls[0].euclidean(), points[0], "{case}");
                     assert_eq!(
@@ -370,6 +416,7 @@ fn hostile_point_sets_are_refused_or_fitted() {
     let fit = approximate_within(&two, 3, chord, 1e-12, 2).unwrap();
     assert_eq!(fit.curve.degree(), 1);
     assert!(fit.bound <= 1e-12);
+    assert_passes_within(&fit.curve, &two, 1e-12, "two");
 
     let mut repeated = helix.clone();
     repeated.insert(40, helix[40]);
@@ -381,6 +428,7 @@ fn hostile_point_sets_are_refused_or_fitted() {
             let fit = approximate_within(points, 3, chord, tolerance, points.len())
                 .unwrap_or_else(|fault| panic!("{name} {tolerance}: {fault:?}"));
             assert!(fit.bound <= tolerance, "{name} {tolerance}: {}", fit.bound);
+            assert_passes_within(&fit.curve, points, tolerance, name);
         }
     }
 
@@ -394,4 +442,5 @@ fn hostile_point_sets_are_refused_or_fitted() {
         .collect();
     let fit = approximate_within(&far, 3, Parameterization::Uniform, 1e2, far.len()).unwrap();
     assert!(fit.bound <= 1e2);
+    assert_passes_within(&fit.curve, &far, 1e2, "far");
 }

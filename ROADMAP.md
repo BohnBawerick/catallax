@@ -138,7 +138,7 @@ These items add to the steps above. None replaces a step or its done-when line. 
 **6.10 Surface tools**
 
 - **P12 Least-squares curve fitting and refit to a tolerance.** Adapt solidcore's curve fitting. Also serves 6.1. Done when: a generated set of point sets fits within the stated tolerance without refusing possible geometry, and curve-fit census blockers drop.
-  [P12 evidence](docs/evidence/p12-curve-fit.md): the SMLib least-squares fit is ported and fits a generated set within each tolerance. Loosely written knots now read as their curves, admitting 8 bodies the curve fit refused. The larger edge-sample fix waits for fair sharing of the native allowance (6.1).
+  [P12 evidence](docs/evidence/p12-curve-fit.md): the SMLib least-squares fit is ported and fits a generated set within each tolerance. Loosely written knots now read as their curves, admitting 8 bodies the curve fit refused without a work cap. The larger edge-sample fix waits for fair sharing of the native allowance (6.1).
 - **P19 Split and imprint as user operations, and exact surface extension.** Done when: each tool builds and edits the agreed surface examples.
 
 **6.11 More exchange formats**

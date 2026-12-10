@@ -28,7 +28,7 @@ Moving a closed patch's seam is not done. `tube-seam-inside-a-face` is a rounded
 
 ## Census controls
 
-The controls cover the 822 files that passed in the [P1 baseline](../step-census-phase-6/README.md) and the 31 files of the D5 cohort. The D5 files are the ones the [opened census](../step-census-opened/README.md) found with `shell.open-or-nonmanifold`. Each file was opened at main (`67e579b`) and at this change with the observer above, under its 20M opening and export allowances. Every export then went through the raw check. The P1 baseline lifted the work limit, so at 20M both revisions pass 772 of the 822 files.
+The controls cover the 822 files that passed in the [P1 baseline](../step-census-phase-6/README.md) and the 31 files of the D5 cohort. The D5 files are the ones the [opened census](../../archive/research/step-census-opened/README.md) found with `shell.open-or-nonmanifold`. Each file was opened at main (`67e579b`) and at this change with the observer above, under its 20M opening and export allowances. Every export then went through the raw check. The P1 baseline lifted the work limit, so at 20M both revisions pass 772 of the 822 files.
 
 - No file lost or gained a pass, and no body changed tier or proof.
 - No census file took a repair. The census holds none of these defects in a form the strict build reaches.

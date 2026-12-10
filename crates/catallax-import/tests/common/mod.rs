@@ -300,6 +300,16 @@ fn write_box(w: &mut Writer, b: &BoxFixture) -> u64 {
 pub type Ring = Vec<[&'static str; 3]>;
 
 pub fn polyhedra_step(solids: &[Vec<Ring>]) -> String {
+    let solids: Vec<Vec<Vec<Ring>>> = solids
+        .iter()
+        .map(|faces| faces.iter().map(|ring| vec![ring.clone()]).collect())
+        .collect();
+    polyhedra_with_holes_step(&solids)
+}
+
+/// Planar faces, each an outer ring followed by hole rings. A hole ring runs
+/// clockwise seen from outside, so the face lies on its left.
+pub fn polyhedra_with_holes_step(solids: &[Vec<Vec<Ring>>]) -> String {
     let mut w = Writer { lines: Vec::new() };
     let mut names = Vec::new();
     for faces in solids {
@@ -307,52 +317,61 @@ pub fn polyhedra_step(solids: &[Vec<Ring>]) -> String {
         let mut edge: std::collections::BTreeMap<([Rational; 3], [Rational; 3]), u64> =
             Default::default();
         let mut face_ids = Vec::new();
-        for ring in faces {
-            let pts: Vec<[Rational; 3]> = ring.iter().map(|p| p.map(r)).collect();
-            let mut oriented = Vec::new();
-            for k in 0..pts.len() {
-                let (from, to) = (&pts[k], &pts[(k + 1) % pts.len()]);
-                let forward = from < to;
-                let (lo, hi) = if forward { (from, to) } else { (to, from) };
-                let key = (lo.clone(), hi.clone());
-                if !edge.contains_key(&key) {
-                    let mut ids = [0u64; 2];
-                    for (slot, p) in [lo, hi].into_iter().enumerate() {
-                        ids[slot] = *vertex.entry(p.clone()).or_insert_with(|| {
-                            let pt = w.point(p);
-                            w.add(format!("VERTEX_POINT('',#{pt})"))
-                        });
+        for rings in faces {
+            let mut bounds = Vec::new();
+            for (index, ring) in rings.iter().enumerate() {
+                let pts: Vec<[Rational; 3]> = ring.iter().map(|p| p.map(r)).collect();
+                let mut oriented = Vec::new();
+                for k in 0..pts.len() {
+                    let (from, to) = (&pts[k], &pts[(k + 1) % pts.len()]);
+                    let forward = from < to;
+                    let (lo, hi) = if forward { (from, to) } else { (to, from) };
+                    let key = (lo.clone(), hi.clone());
+                    if !edge.contains_key(&key) {
+                        let mut ids = [0u64; 2];
+                        for (slot, p) in [lo, hi].into_iter().enumerate() {
+                            ids[slot] = *vertex.entry(p.clone()).or_insert_with(|| {
+                                let pt = w.point(p);
+                                w.add(format!("VERTEX_POINT('',#{pt})"))
+                            });
+                        }
+                        let d: [Rational; 3] = std::array::from_fn(|i| &hi[i] - &lo[i]);
+                        let origin = w.point(lo);
+                        let dir = w.add(format!(
+                            "DIRECTION('',({},{},{}))",
+                            dec(&d[0]),
+                            dec(&d[1]),
+                            dec(&d[2])
+                        ));
+                        let vec = w.add(format!("VECTOR('',#{dir},1.0)"));
+                        let line = w.add(format!("LINE('',#{origin},#{vec})"));
+                        let e = w.add(format!(
+                            "EDGE_CURVE('',#{},#{},#{line},.T.)",
+                            ids[0], ids[1]
+                        ));
+                        edge.insert(key.clone(), e);
                     }
-                    let d: [Rational; 3] = std::array::from_fn(|i| &hi[i] - &lo[i]);
-                    let origin = w.point(lo);
-                    let dir = w.add(format!(
-                        "DIRECTION('',({},{},{}))",
-                        dec(&d[0]),
-                        dec(&d[1]),
-                        dec(&d[2])
-                    ));
-                    let vec = w.add(format!("VECTOR('',#{dir},1.0)"));
-                    let line = w.add(format!("LINE('',#{origin},#{vec})"));
-                    let e = w.add(format!(
-                        "EDGE_CURVE('',#{},#{},#{line},.T.)",
-                        ids[0], ids[1]
-                    ));
-                    edge.insert(key.clone(), e);
+                    oriented.push(w.add(format!(
+                        "ORIENTED_EDGE('',*,*,#{},.{}.)",
+                        edge[&key],
+                        if forward { "T" } else { "F" }
+                    )));
                 }
-                oriented.push(w.add(format!(
-                    "ORIENTED_EDGE('',*,*,#{},.{}.)",
-                    edge[&key],
-                    if forward { "T" } else { "F" }
-                )));
+                let list = oriented
+                    .iter()
+                    .map(|o| format!("#{o}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let lp = w.add(format!("EDGE_LOOP('',({list}))"));
+                let kind = if index == 0 {
+                    "FACE_OUTER_BOUND"
+                } else {
+                    "FACE_BOUND"
+                };
+                bounds.push(w.add(format!("{kind}('',#{lp},.T.)")));
             }
-            let list = oriented
-                .iter()
-                .map(|o| format!("#{o}"))
-                .collect::<Vec<_>>()
-                .join(",");
-            let lp = w.add(format!("EDGE_LOOP('',({list}))"));
-            let bound = w.add(format!("FACE_OUTER_BOUND('',#{lp},.T.)"));
-            // Newell normal of the ring, scaled to integers is not needed: any exact normal.
+            let pts: Vec<[Rational; 3]> = rings[0].iter().map(|p| p.map(r)).collect();
+            // Newell normal of the outer ring, scaled to integers is not needed: any exact normal.
             let n = {
                 let mut n = [r("0"), r("0"), r("0")];
                 for k in 0..pts.len() {
@@ -381,7 +400,12 @@ pub fn polyhedra_step(solids: &[Vec<Ring>]) -> String {
             };
             let pl = w.add(format!("AXIS2_PLACEMENT_3D('',#{origin},#{axis},#{e0})"));
             let plane = w.add(format!("PLANE('',#{pl})"));
-            face_ids.push(w.add(format!("ADVANCED_FACE('',(#{bound}),#{plane},.T.)")));
+            let list = bounds
+                .iter()
+                .map(|b| format!("#{b}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            face_ids.push(w.add(format!("ADVANCED_FACE('',({list}),#{plane},.T.)")));
         }
         let list = face_ids
             .iter()

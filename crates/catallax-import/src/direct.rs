@@ -26,7 +26,8 @@ mod tests;
 /// One requested material change, in millimetres and original entity keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
-    /// Remove a four-sided face and extend its two side supports to meet.
+    /// Remove a face and extend its planar neighbours to meet. Three
+    /// neighbours meet at one corner; four close the gap along one new edge.
     DeleteFace {
         /// Current source-scoped face key.
         face: String,
@@ -479,6 +480,16 @@ fn parallel(a0: &Vec3, b: &Vec3, dec: &mut Decider) -> Result<bool, ImportError>
 }
 
 fn triple(p: [&Placement; 3], dec: &mut Decider) -> Result<Vec3, ImportError> {
+    meet(p, dec)?.ok_or_else(|| {
+        bad(
+            "direct.intersection",
+            "three supports do not have a unique finite intersection",
+        )
+    })
+}
+
+/// The one point where three planes meet, or none when their normals are dependent.
+fn meet(p: [&Placement; 3], dec: &mut Decider) -> Result<Option<Vec3>, ImportError> {
     let cross = [
         a::cross(&p[1].axis, &p[2].axis, dec)?,
         a::cross(&p[2].axis, &p[0].axis, dec)?,
@@ -486,17 +497,14 @@ fn triple(p: [&Placement; 3], dec: &mut Decider) -> Result<Vec3, ImportError> {
     ];
     let det = a::dot(&p[0].axis, &cross[0], dec)?;
     if det.is_zero() {
-        return Err(bad(
-            "direct.intersection",
-            "three supports do not have a unique finite intersection",
-        ));
+        return Ok(None);
     }
     let mut result = [Rational::zero(), Rational::zero(), Rational::zero()];
     for i in 0..3 {
         let scale = a::arithmetic(&a::dot(&p[i].axis, &p[i].origin, dec)?, &det, '/', dec)?;
         result = a::offset(&result, &cross[i], &scale, '+', dec)?;
     }
-    Ok(result)
+    Ok(Some(result))
 }
 
 fn owners(

@@ -87,9 +87,9 @@ data and never builds or links SMLib.
 
 ## solidcore tracer fixes
 
-solidcore is Apache-2.0 licensed. Its licence text is the one in
-[licenses/rust-brep-APACHE-2.0.txt](../licenses/rust-brep-APACHE-2.0.txt), byte
-for byte, and the repository [NOTICE](../NOTICE) carries its notice. The
+solidcore is Apache-2.0 licensed. Its licence text is in
+[licenses/solidcore-APACHE-2.0.txt](../licenses/solidcore-APACHE-2.0.txt) and the
+repository [NOTICE](../NOTICE) carries its notice. The
 donor is the `solidcore/` directory of
 [SolidCraft](https://github.com/tangency-labs/solidcraft) at commit
 `5c447c9e92b9d217998f01f8001d4bdfdc79b4e9`. These files port changes of the

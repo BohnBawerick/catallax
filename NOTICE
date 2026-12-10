@@ -18,39 +18,13 @@ SMLib, as vendored in SolidCraft's solidcore/ directory.
 Donor revision: 5c447c9e92b9d217998f01f8001d4bdfdc79b4e9
 Donor repository: https://github.com/tangency-labs/solidcraft
 Copyright (c) 2026 The solidcore contributors
-The adapted portions remain Apache-2.0 licensed, under the same licence text
-as licenses/rust-brep-APACHE-2.0.txt. They port changes that the SolidCraft
-fork of SMLib (https://github.com/tangency-labs/smlib, Apache-2.0) made to
+The adapted portions remain Apache-2.0 licensed. See
+licenses/solidcore-APACHE-2.0.txt. They port changes that the SolidCraft fork
+of SMLib (https://github.com/tangency-labs/smlib, Apache-2.0) made to
 SmSurfaceIntersector.cpp, SmAdvSurfaceIntersector.cpp and its new
 SmTangentCurveTracer.cpp. Each adapted source file identifies its solidcore
 path, the fork commits and the modification. docs/THIRD-PARTY.md lists them.
-
-Upstream solidcore NOTICE:
-
-solidcore
-Copyright (c) 2026 The solidcore contributors
-
-This product is a Rust port (a derivative work) of the SMLib and SM_API
-components of USD BRep, https://github.com/NVIDIA-Omniverse/usd-brep
-(v1.0.1, commit 3fd5b95), licensed under the Apache License, Version 2.0.
-See ATTRIBUTION.md for exactly which upstream material is used.
-
-The upstream work carries the following notice:
-
-  USD BRep is Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All
-  rights reserved. NVIDIA-authored portions of this product are licensed under
-  the Apache License, Version 2.0, except where otherwise noted.
-
-The upstream SMLib and SM_API source files carry the SPDX header:
-
-  SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-  SPDX-License-Identifier: Apache-2.0
-
-Modifications: the C++ sources were translated to Rust and restructured (arena
-topology, typed ids, error values instead of status codes, explicit kernel
-state instead of a global context). Each ported Rust file names the upstream
-file(s) it derives from in its header.
-
+The upstream solidcore NOTICE is reproduced at the end of this file.
 Catallax does not include solidcore's kernel state, topology, error types,
 interval certificates or profiling.
 

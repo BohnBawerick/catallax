@@ -26,7 +26,7 @@ adaptation.
   `SPDX-License-Identifier: Apache-2.0`, including the new
   `SmTangentCurveTracer.cpp`.
 - solidcore, the donor of the Rust code, is Apache-2.0 with the same licence
-  text.
+  text, kept in `licenses/solidcore-APACHE-2.0.txt`.
 
 Apache-2.0 allows adaptation with attribution. [THIRD-PARTY.md](../THIRD-PARTY.md#solidcore-tracer-fixes)
 has a row for each adapted file and the repository `NOTICE` carries

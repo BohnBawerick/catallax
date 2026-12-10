@@ -5,8 +5,11 @@
 
 mod common;
 
-use catallax_trace::curve_fit::{Parameterization, fair_blend_curve_derivatives};
+use catallax_trace::curve_fit::{
+    Parameterization, approximate_within, fair_blend_curve_derivatives,
+};
 use catallax_trace::spline::{BSplineCurve, NO_Z};
+use catallax_trace::vector::Vector3;
 use common::{Input, Output, run_gate};
 
 fn run(op: &str, input: &mut Input, out: &mut Output) {
@@ -222,7 +225,6 @@ const PLANAR_CASES: usize = 60;
 #[test]
 fn degrees_above_the_nlib_limit_are_refused() {
     use catallax_trace::Fault;
-    use catallax_trace::vector::Vector3;
     let points: Vec<Vector3> = (0..40)
         .map(|i| Vector3::new(f64::from(i), f64::from(i * i % 7), 0.5 * f64::from(i)))
         .collect();
@@ -252,4 +254,141 @@ fn degrees_above_the_nlib_limit_are_refused() {
         false,
     );
     assert!(result.is_ok());
+}
+
+fn sampled(source: fn(f64) -> [f64; 3], count: usize) -> Vec<Vector3> {
+    (0..count)
+        .map(|i| {
+            let [x, y, z] = source(i as f64 / (count - 1) as f64);
+            Vector3::new(x, y, z)
+        })
+        .collect()
+}
+
+/// Point sets sampled from closed-form curves, and one with a corner, fit
+/// within every tolerance of a ladder at degrees 2, 3 and 5, through their
+/// first and last points. None is refused: the search ends on a fit whose
+/// bound meets the tolerance. Loose tolerances on smooth data need far fewer
+/// control points than points.
+#[test]
+fn generated_point_sets_fit_within_each_tolerance() {
+    let sources: [(&str, fn(f64) -> [f64; 3]); 5] = [
+        ("arc", |t| {
+            let a = 4.7 * t;
+            [3.0 * a.cos(), 3.0 * a.sin(), 0.0]
+        }),
+        ("helix", |t| {
+            let a = 12.0 * t;
+            [a.cos(), a.sin(), 0.4 * a]
+        }),
+        ("wave", |t| {
+            [10.0 * t, (9.0 * t).sin(), 0.2 * (5.0 * t).cos()]
+        }),
+        ("involute", |t| {
+            let a = 6.0 * t;
+            [a.cos() + a * a.sin(), a.sin() - a * a.cos(), 0.0]
+        }),
+        ("corner", |t| [t, (t - 0.5).abs(), 0.0]),
+    ];
+    for (name, source) in sources {
+        for count in [9, 50, 300] {
+            let points = sampled(source, count);
+            for degree in [2, 3, 5] {
+                for (tolerance, parameterization) in [
+                    (1e-1, Parameterization::ChordLength),
+                    (1e-3, Parameterization::Centripetal),
+                    (1e-6, Parameterization::ChordLength),
+                    (1e-9, Parameterization::Uniform),
+                ] {
+                    let case =
+                        format!("{name} {count} points degree {degree} tolerance {tolerance}");
+                    let fit =
+                        approximate_within(&points, degree, parameterization, tolerance, count)
+                            .unwrap_or_else(|fault| panic!("{case}: {fault:?}"));
+                    assert!(fit.bound <= tolerance, "{case}: bound {}", fit.bound);
+                    let controls = fit.curve.control_points();
+                    assert_eq!(controls[0].euclidean(), points[0], "{case}");
+                    assert_eq!(
+                        controls[controls.len() - 1].euclidean(),
+                        points[count - 1],
+                        "{case}"
+                    );
+                    assert!(controls.len() <= count, "{case}");
+                    if name != "corner" && count == 300 && tolerance >= 1e-3 {
+                        assert!(
+                            controls.len() < count / 4,
+                            "{case}: {} control points",
+                            controls.len()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Inputs the fit cannot use are refused by type, a set with repeated or
+/// nearly repeated points still fits, and a cap below what the tolerance
+/// needs gives back the closest fit for the caller to judge. None panics.
+#[test]
+fn hostile_point_sets_are_refused_or_fitted() {
+    use catallax_trace::Fault;
+    let helix = sampled(
+        |t| {
+            let a = 12.0 * t;
+            [a.cos(), a.sin(), 0.4 * a]
+        },
+        300,
+    );
+    let chord = Parameterization::ChordLength;
+    let refused = |points: &[Vector3], degree, tolerance, most| {
+        approximate_within(points, degree, chord, tolerance, most).err()
+    };
+    let invalid = Some(Fault::InvalidInput);
+    assert_eq!(refused(&[], 3, 1e-3, 10), invalid);
+    let mut broken = helix.clone();
+    broken[7].y = f64::NAN;
+    assert_eq!(refused(&broken, 3, 1e-3, 300), invalid);
+    for tolerance in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(refused(&helix, 3, tolerance, 300), invalid, "{tolerance}");
+    }
+    for degree in [0, 18] {
+        assert_eq!(
+            refused(&helix, degree, 1e-3, 300),
+            invalid,
+            "degree {degree}"
+        );
+    }
+    assert_eq!(refused(&helix, 3, 1e-3, 3), invalid);
+    let one = [Vector3::new(1.0, 2.0, 3.0); 5];
+    assert_eq!(refused(&one, 3, 1e-3, 5), Some(Fault::Degenerate));
+
+    let two = [Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 2.0, 2.0)];
+    let fit = approximate_within(&two, 3, chord, 1e-12, 2).unwrap();
+    assert_eq!(fit.curve.degree(), 1);
+    assert!(fit.bound <= 1e-12);
+
+    let mut repeated = helix.clone();
+    repeated.insert(40, helix[40]);
+    repeated.insert(41, helix[40]);
+    let mut near = helix.clone();
+    near[41] = Vector3::new(near[40].x + 1e-13, near[40].y, near[40].z);
+    for (name, points) in [("repeated", &repeated), ("near", &near)] {
+        for tolerance in [1e-3, 1e-7] {
+            let fit = approximate_within(points, 3, chord, tolerance, points.len())
+                .unwrap_or_else(|fault| panic!("{name} {tolerance}: {fault:?}"));
+            assert!(fit.bound <= tolerance, "{name} {tolerance}: {}", fit.bound);
+        }
+    }
+
+    let capped = approximate_within(&helix, 3, chord, 1e-9, 8).unwrap();
+    assert!(capped.bound > 1e-9);
+    assert!(capped.curve.control_points().len() <= 8);
+
+    let far: Vec<_> = helix
+        .iter()
+        .map(|p| Vector3::new(1e8 * p.x, 1e8 * p.y, 1e8 * p.z))
+        .collect();
+    let fit = approximate_within(&far, 3, Parameterization::Uniform, 1e2, far.len()).unwrap();
+    assert!(fit.bound <= 1e2);
 }

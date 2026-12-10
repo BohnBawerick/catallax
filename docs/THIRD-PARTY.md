@@ -100,7 +100,8 @@ SolidCraft contributors' copyright notice.
 
 The P2 case lists give Catallax's closed-form volumes and applicable donor
 body counts. The adaptation covers case data and extent test names. It
-copies no test or kernel code, and the data stays outside the crates.
+copies no test or kernel code. The data stays outside the crates, except
+the scene dimensions that the 6.9 extrusion tests rebuild as recipes.
 solidcore's corpus is Apache-2.0
 ([licence](../licenses/solidcore-APACHE-2.0.txt)). SolidCraft offers
 its tests under MIT OR Apache-2.0, and Catallax uses the MIT terms
@@ -111,4 +112,5 @@ its tests under MIT OR Apache-2.0, and Catallax uses the MIT terms
 | `docs/evidence/p2-case-lists.json`, `docs/evidence/p2-case-lists.md` | [solidcore kernel case corpus](https://github.com/tangency-labs/solidcraft/tree/fa961941203541412a870b17e5c72b2e594794ad/solidcore/crates/solidcore/tests/kernel_cases) (`fillets/` and `shell/`); [SolidCraft `crates/engine/src/extent_tests.rs`](https://github.com/tangency-labs/solidcraft/blob/fa961941203541412a870b17e5c72b2e594794ad/crates/engine/src/extent_tests.rs) | Case and test names, closed-form volumes and body counts, sorted against Catallax's recipe definitions with Catallax's own reasons |
 | `tools/kernel-cases/lists.py` | The same solidcore case records | Closed-form volume calculations for comparable kernel cases |
 | `tools/kernel-cases/judgements.json` | The same case and test names | Catallax's volume, routing and extent drop judgements |
+| `crates/catallax-features/tests/extrusion_options.rs`, `docs/evidence/p17-extents.md` | The same SolidCraft extent tests | Test names and scene dimensions, rebuilt as Catallax recipes with Catallax's own expected values |
 | `tools/checks/p2-case-inputs.json` | [Pinned solidcore fillet case records](https://github.com/tangency-labs/solidcraft/tree/fa961941203541412a870b17e5c72b2e594794ad/solidcore/crates/solidcore/tests/kernel_cases/fillets) | Blend calls, expected volumes where available, and operand contact geometry for the circular loft, spline loft and split spherical rim checks |

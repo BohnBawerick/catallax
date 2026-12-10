@@ -47,7 +47,9 @@ tools/kernel-cases) names cases from solidcore's kernel case corpus and gives
 recomputed closed-form volumes and donor body counts where the derivation
 applies to Catallax.
 It also names SolidCraft's extent tests. Catallax sorts the cases against its
-own recipe definitions. The case-list tests use fields from three of the
+own recipe definitions. Its 6.9 extrusion tests
+(crates/catallax-features/tests/extrusion_options.rs) rebuild the scene
+dimensions of named extent tests as Catallax recipes. The case-list tests use fields from three of the
 kernel case records. No test code or kernel code is copied.
 Donor revision: fa961941203541412a870b17e5c72b2e594794ad
 Donor repository: https://github.com/tangency-labs/solidcraft

@@ -276,7 +276,7 @@ Resolution has three steps:
 A reference without `near` deliberately chooses every piece. "Fillet the edge between the top and the side" still means every piece of that edge after an upstream cut divides it.
 
 - **Topology first, a point last.** `touching` survives dimension changes, which move every point. `near` breaks ties that topology cannot, such as two circles where a sphere meets a coaxial cylinder. The alternative is a point only, as SolidDraft's positional selectors use. It needs no names at all, but any edit that moves the part changes what it chooses.
-- **An exact tie under `near` fails.** Exact builds compare distances exactly so a rebuild cannot pick a different side on a different machine. For fillets and chamfers after a numerical fillet, see [physical-edge selection](#45-fillet).
+- **An exact tie under `near` fails.** A rebuild must give the same answer on every machine, and both kernels decide distances exactly. The alternative is a tie-breaking rule, such as the lower name. Rebuilds would always succeed, but a near-symmetric part would choose a side the user never saw. For fillets and chamfers after a numerical fillet, see [physical-edge selection](#45-fillet).
 
 #### 3.4.1 Stored near points
 
@@ -804,7 +804,7 @@ Between two planes the arc tangents meet at the edge station `p`. Both feet are 
 | `edges` | edge selection |
 | `distance` | `d1`, on the face matching the first pattern of each edge reference |
 | `other_distance` | optional `d2`, on the other face; `d1` when absent |
-| `overflow` | planned option, `"roll_over"` by default or `{"keep_neighbours": limits}`. Omit it from saved recipes because the current reader rejects this field. |
+| `overflow` | optional `"roll_over"`, the default, or `{"keep_neighbours": limits}` |
 
 **Definition.** Take one chosen edge `e` between `A` and `B`. The **contact curve** on `A` is the curve of `S_A` at distance `d1` from the curve of `e`, its intersection with the tube of radius `d1` about `e`, in the component next to `e`. The contact curve on `B` is the same with `d2`. The chamfer face is the ruled surface joining the point of each contact curve that lies in the normal plane of `e` at each point of `e`. `W_e` is the region between the ruled face and `e`. The result combines the `W_e` exactly as for a fillet, and ends meet a third face in the same way.
 
@@ -830,6 +830,8 @@ On an exact source, the B-rep supports the following cases for straight bevels b
 **Corner refusals.** A zero limit means the corner fails at every positive common scale of the current setback pair, as when the mixed mitre fails a side test or the crossings for a single facet are noncoplanar. When a refusal establishes a positive limit, it gives an excluded setback pair at the current ratio, using exact values or certified enclosures. A pair can bound a local check, such as the feet meeting across an unchosen edge, without establishing the largest setback that fits the whole step. The B-rep can report such a pair alongside `maximum unknown`. A coverage refusal means the current construction has no route for that corner at any size. Support limits are computed only against planes. A smaller setback may build when a curved support causes the refusal.
 
 `bevel.edge` continues to name an edge run across neighbours. `corner.vertex` names the junction facets and setback closures. Report consumed input faces exactly as for fillet. The explicit keep-neighbours mode has the same station planes and preservation constraint. For unequal distances, overlapping references must agree on which input face receives each distance; conflicting assignments are a recipe error, never resolved by list order. Missing contact, hull, continuation or trimming proofs remain implementation gaps.
+
+The current recipe reader rejects the `overflow` field on chamfer steps for both exact and numerical sources.
 
 **B-rep continuation after a numerical fillet.** The [same source and physical-edge selection rules](#45-fillet) apply. A chamfer bevels edges between two planes. Each end closes against a plane or cylinder at a vertex with three incident edges. Against a plane, the closing edge is straight, including where the end plane is oblique. An edge against a cylinder refuses with `chamfer.tolerant-support`. Bevels that meet refuse with `chamfer.tolerant-end`. See the [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant/blend.rs).
 

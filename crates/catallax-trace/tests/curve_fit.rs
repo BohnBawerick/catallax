@@ -256,7 +256,10 @@ fn degrees_above_the_nlib_limit_are_refused() {
     assert!(result.is_ok());
 }
 
-fn sampled(source: fn(f64) -> [f64; 3], count: usize) -> Vec<Vector3> {
+/// A closed-form curve on `[0, 1]`.
+type Source = fn(f64) -> [f64; 3];
+
+fn sampled(source: Source, count: usize) -> Vec<Vector3> {
     (0..count)
         .map(|i| {
             let [x, y, z] = source(i as f64 / (count - 1) as f64);
@@ -272,7 +275,7 @@ fn sampled(source: fn(f64) -> [f64; 3], count: usize) -> Vec<Vector3> {
 /// control points than points.
 #[test]
 fn generated_point_sets_fit_within_each_tolerance() {
-    let sources: [(&str, fn(f64) -> [f64; 3]); 5] = [
+    let sources: [(&str, Source); 5] = [
         ("arc", |t| {
             let a = 4.7 * t;
             [3.0 * a.cos(), 3.0 * a.sin(), 0.0]

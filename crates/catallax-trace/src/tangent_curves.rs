@@ -326,8 +326,6 @@ pub(crate) fn find_tangent_curves(
             let num_cross = tr.probe(&p, &mut cross_dirs)?;
             tr.tangent = true;
             let node_known = nodes.iter().any(|n| len(n.p - p.p) < near_tol);
-            // nor is a contact where the surfaces only come within tolerance of each
-            // other, between crossing branches that pass it (solidcore #18930)
             if num_cross >= 2 && !node_known && !along_one_line(&cross_dirs) {
                 nodes.push(p);
                 node_dirs.push(cross_dirs);

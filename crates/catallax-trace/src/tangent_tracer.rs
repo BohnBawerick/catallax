@@ -1058,16 +1058,6 @@ impl<'a> TangentTracer<'a> {
     /// from 24 sampled directions, not from a certificate; the crossing mode
     /// (`tangent` false) uses the same test.
     ///
-    /// Not the fork's either (solidcore #18930): in the crossing mode a direction's solution counts
-    /// only where the surfaces meet ([`Self::meets`]), not where they are only within
-    /// tolerance of each other, as the fork's acceptance (a gap of a tenth of the
-    /// tolerance) lets them. Two touching points closer than the probe's radius, with the
-    /// surfaces within tolerance between them, gave the crossing mode three or four such
-    /// directions; the contact became a node, and a crossing branch was traced through
-    /// both points. A surface with no counted rounding bound is judged as the fork
-    /// judges, and so is the tangential mode, whose solutions also have parallel normals
-    /// and whose curves may lie within tolerance (a surface fitted to another).
-    ///
     /// # Errors
     ///
     /// A cancelled trace.

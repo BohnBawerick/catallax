@@ -276,7 +276,7 @@ Resolution has three steps:
 A reference without `near` deliberately chooses every piece. "Fillet the edge between the top and the side" still means every piece of that edge after an upstream cut divides it.
 
 - **Topology first, a point last.** `touching` survives dimension changes, which move every point. `near` breaks ties that topology cannot, such as two circles where a sphere meets a coaxial cylinder. The alternative is a point only, as SolidDraft's positional selectors use. It needs no names at all, but any edit that moves the part changes what it chooses.
-- **An exact tie under `near` fails.** A rebuild must give the same answer on every machine, and both kernels decide distances exactly. The alternative is a tie-breaking rule, such as the lower name. Rebuilds would always succeed, but a near-symmetric part would choose a side the user never saw. For fillets and chamfers after a numerical fillet, see [physical-edge selection](#45-fillet).
+- **An exact tie under `near` fails.** A rebuild must give the same answer on every machine, and both kernels decide distances exactly. The alternative is a tie-breaking rule, such as the lower name. Rebuilds would always succeed, but a near-symmetric part would choose a side the user never saw. After a numerical fillet, fillets and chamfers compare distance bounds instead, and overlapping bounds fail too. See [physical-edge selection](#45-fillet).
 
 #### 3.4.1 Stored near points
 

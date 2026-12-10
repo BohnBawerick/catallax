@@ -337,8 +337,15 @@ mod tests {
                 upper_mm: upper_mm.clone(),
             });
         }
+        // The fixture is a version 3 record. A later format version changes
+        // only the version word after the magic and the closing SHA-256
+        // digest, so the layout check compares the record between them, and
+        // the old bytes must still decode whole.
         let legacy = include_bytes!("../tests/fixtures/legacy-numerical-checks.cxb");
-        assert_eq!(encode(&checks, &mut Decider::default()).unwrap(), legacy);
+        let encoded = encode(&checks, &mut Decider::default()).unwrap();
+        let record = |bytes: &[u8]| bytes[12..bytes.len() - 32].to_vec();
+        assert_eq!(&encoded[..8], &legacy[..8]);
+        assert_eq!(record(&encoded), record(legacy));
         assert_eq!(
             decode::<Vec<NumericalCheck>>(legacy, &mut Decider::default()).unwrap(),
             checks

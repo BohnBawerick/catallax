@@ -623,7 +623,7 @@ fn deleting_a_boss_face_extends_its_planar_neighbours_to_meet() {
         let cornered = delete(&before, &facet);
         let record = &cornered.history()[0];
         assert_eq!(record.construction, Construction::Rational);
-        assert_eq!(record.deleted_faces, [facet.clone()]);
+        assert_eq!(record.deleted_faces, std::slice::from_ref(&facet));
         assert_eq!(
             sorted(record.modified_faces.clone()),
             sorted(vec![top.clone(), west.clone(), south.clone()])
@@ -641,7 +641,7 @@ fn deleting_a_boss_face_extends_its_planar_neighbours_to_meet() {
             let sharp = delete(source, &chamfer);
             let record = sharp.history().last().unwrap();
             assert_eq!(record.construction, Construction::Rational);
-            assert_eq!(record.deleted_faces, [chamfer.clone()]);
+            assert_eq!(record.deleted_faces, std::slice::from_ref(&chamfer));
             assert_eq!(
                 sorted(record.modified_faces.clone()),
                 sorted(vec![top.clone(), north.clone(), west.clone(), east.clone()])
@@ -675,7 +675,7 @@ fn deleting_a_boss_face_extends_its_planar_neighbours_to_meet() {
         ];
         let ridged = delete(&drafted, &top);
         let record = &ridged.history()[0];
-        assert_eq!(record.deleted_faces, [top.clone()]);
+        assert_eq!(record.deleted_faces, std::slice::from_ref(&top));
         assert_eq!(
             sorted(record.modified_faces.clone()),
             sorted(walls.to_vec())

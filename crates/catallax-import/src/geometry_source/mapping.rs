@@ -155,6 +155,7 @@ impl ParsedStep {
             }
             _ => return Err(invalid("expected a spline curve or polyline")),
         };
+        let (knots, ids, weights) = without_dead_end_controls(degree, knots, ids, weights);
         let controls = ids
             .into_iter()
             .map(|id| self.cartesian_point(id, scales, dec))
@@ -478,6 +479,47 @@ impl ParsedStep {
             _ => unreachable!("selected elementary carrier"),
         })
     }
+}
+
+/// The knots, control points and weights of a curve whose clamped end has
+/// more than `degree + 1` equal knots, less the ones that do nothing. Some
+/// exporters write an end knot twice, as `(0., 0.)` with multiplicities
+/// `(4, 3)`. The basis function of each extra control point then spans no
+/// knot interval and vanishes on the whole domain, so dropping it and one end
+/// knot leaves the same curve on the same domain. A curve whose knots are all
+/// equal has no domain and is left as it was written.
+fn without_dead_end_controls(
+    degree: usize,
+    mut knots: Vec<Rational>,
+    mut controls: Vec<EntityId>,
+    mut weights: Option<Vec<Rational>>,
+) -> (Vec<Rational>, Vec<EntityId>, Option<Vec<Rational>>) {
+    let run = |knots: &mut dyn Iterator<Item = &Rational>| {
+        let first = knots.next();
+        1 + knots.take_while(|&knot| Some(knot) == first).count()
+    };
+    let start = run(&mut knots.iter());
+    let end = run(&mut knots.iter().rev());
+    if knots.is_empty()
+        || controls.len() + degree + 1 != knots.len()
+        || weights.as_ref().is_some_and(|w| w.len() != controls.len())
+        || start == knots.len()
+    {
+        return (knots, controls, weights);
+    }
+    let extra = [start, end].map(|run| run.saturating_sub(degree + 1));
+    if extra[0] + extra[1] == 0 || controls.len() < extra[0] + extra[1] + degree + 1 {
+        return (knots, controls, weights);
+    }
+    knots.drain(..extra[0]);
+    knots.truncate(knots.len() - extra[1]);
+    controls.drain(..extra[0]);
+    controls.truncate(controls.len() - extra[1]);
+    if let Some(weights) = &mut weights {
+        weights.drain(..extra[0]);
+        weights.truncate(weights.len() - extra[1]);
+    }
+    (knots, controls, weights)
 }
 
 fn expanded_knots(

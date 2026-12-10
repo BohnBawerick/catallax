@@ -1147,17 +1147,7 @@ mod tests {
                     bodies: source
                         .bodies
                         .iter()
-                        .map(|_| BodyOutcome {
-                            tier: Tier::SurfaceBody,
-                            approximate: true,
-                            storage: Storage::Source,
-                            healed: None,
-                            refusal: None,
-                            checked_refusal: None,
-                            healing_failure: None,
-                            upgrade_refusal: None,
-                            first_blocker: None,
-                        })
+                        .map(|_| BodyOutcome::retained())
                         .collect(),
                     source,
                     source_graph: Some(Arc::clone(&parsed)),
@@ -1242,17 +1232,10 @@ mod tests {
     #[test]
     fn a_body_an_edge_cap_refused_is_not_given_to_the_native_admission() {
         let unsettled = |refusal: Option<&'static str>| BodyOutcome {
-            tier: Tier::SurfaceBody,
-            approximate: true,
-            storage: Storage::Source,
-            healed: None,
             refusal: refusal.map(|code| {
                 Error::Numerical(catallax_numbers::Refusal::new(code, "a test refusal"))
             }),
-            checked_refusal: None,
-            healing_failure: None,
-            upgrade_refusal: None,
-            first_blocker: None,
+            ..BodyOutcome::retained()
         };
         let mut taken = unsettled(None);
         taken.tier = Tier::RepairedSolid;
@@ -1274,17 +1257,7 @@ mod tests {
         let definition =
             crate::read_step(include_bytes!("../../tests/fixtures/spline-roof.step")).unwrap();
         let step = StepId::new("source").unwrap();
-        let source_slot = || BodyOutcome {
-            tier: Tier::SurfaceBody,
-            approximate: true,
-            storage: Storage::Source,
-            healed: None,
-            refusal: None,
-            checked_refusal: None,
-            healing_failure: None,
-            upgrade_refusal: None,
-            first_blocker: None,
-        };
+        let source_slot = BodyOutcome::retained;
         let (_, complete) = with_operation_budget(n::DEFAULT_WORK, || {
             strict_retry(
                 &mut source_slot(),

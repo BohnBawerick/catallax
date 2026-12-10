@@ -113,14 +113,16 @@ fn counts(steps: Value) -> (usize, usize, usize) {
 }
 
 #[test]
-fn a_split_plane_in_a_sub_tolerance_gap_builds_like_the_boolean() {
+fn a_split_plane_a_sub_tolerance_gap_below_the_top_keeps_nothing_above() {
     let block = json!({"id": "b", "op": "block", "size": ["20", "20", "10"], "pose": pose("0")});
     let split = counts(json!([block,
         {"id": "r", "op": "split", "target": "b",
-         "plane": pose("100000000001/10000000000"), "keep": "below"}]));
+         "plane": pose("99999999999/10000000000"), "keep": "above"}]));
     let intersect = counts(json!([block,
-        {"id": "t", "op": "block", "size": ["40", "40", "200000000001/10000000000"],
-         "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["-10", "-10", "-10"]}},
+        {"id": "t", "op": "block", "size": ["40", "40", "10"],
+         "pose": {"rotation": ["1", "0", "0", "0"],
+                  "translation": ["-10", "-10", "99999999999/10000000000"]}},
         {"id": "r", "op": "boolean", "kind": "intersect", "target": "b", "tool": "t"}]));
+    assert_eq!(split, (0, 0, 0));
     assert_eq!(split, intersect);
 }

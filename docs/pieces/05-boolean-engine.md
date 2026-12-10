@@ -212,7 +212,7 @@ allowance changes.
 
 `boolean` decides every near miss exactly, however small the gap. Constructing a
 part uses `boolean_merging_gaps` instead: recipe evaluation calls it for every
-boolean step. Before intersecting two different solid operands, it merges
+boolean and split step. Before intersecting two different solid operands, it merges
 sub-tolerance gaps between their planes once. A plane of `b` is merged with a
 parallel plane of `a` when every corner of `b`'s faces on it lies strictly
 closer than the 1 nm modelling tolerance (`ModellingTolerance`) to that plane,

@@ -12,6 +12,11 @@
 //! unit is gated against the pinned C++ SMLib through saved oracle fixtures
 //! under `tests/fixtures`; Cargo never builds or links C++.
 //!
+//! The switches of [`surface_intersector::TraceFixes`] turn on tracer fixes
+//! adapted from solidcore's port of the SolidCraft SMLib fork. The pinned
+//! SMLib has none of them, so they have no oracle fixture. They are off by
+//! default, and `tests/tangent_traces.rs` states the candidates each gives.
+//!
 //! Arithmetic is IEEE binary64 without fused multiply-add, and the inverse
 //! trigonometric functions come from `libm`, so a candidate is the same on
 //! every machine and at every thread count.

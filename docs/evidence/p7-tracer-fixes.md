@@ -1,0 +1,232 @@
+# P7: tracer fixes from the SolidCraft fork
+
+Phase 6 addition P7 under step 6.2. `catallax-trace` is the SMLib surface
+tracer in Rust. Catallax uses it as a source of unproved candidates. This
+change adapts six fixes that the SolidCraft fork of SMLib made to that tracer,
+from solidcore's Rust port of the fork, and measures them.
+
+The short result: the fixes work on the tracer and change nothing in
+Catallax's answers. The tracer's own score on the public SSI corpus rises from
+35 to 57 of the 65 pairs it can trace. Catallax's score on the corpus stays at
+63 answered and 32 refused, because none of those 32 refusals starts in the
+tracer.
+
+## Licence check
+
+Done on 10 December 2026, before any fork-derived file was read for
+adaptation.
+
+- The fork is <https://github.com/tangency-labs/smlib>, a public fork of
+  `NVIDIA-Omniverse/usd-brep`, frozen at its tag `v1.1.0-alpha`. Checked at
+  commit `8eac63c439b2670ecffcc2d7beaf2242849463bf`.
+- Its `LICENSE` is the Apache License 2.0 with NVIDIA's copyright line. It is
+  the same git blob as USD BRep's `LICENSE`,
+  `6f461b24eea363327136f7594b59cdce0a8e06ad`.
+- The fork's changed and added intersector sources carry
+  `SPDX-License-Identifier: Apache-2.0`, including the new
+  `SmTangentCurveTracer.cpp`.
+- solidcore, the donor of the Rust code, is Apache-2.0 with the same licence
+  text.
+
+Apache-2.0 allows adaptation with attribution. [THIRD-PARTY.md](../THIRD-PARTY.md#solidcore-tracer-fixes)
+has a row for each adapted file and the repository `NOTICE` carries
+solidcore's notice.
+
+## What was adapted
+
+| Fix | SMLib's fault | What the fix does | Switch |
+| --- | --- | --- | --- |
+| WR-80 | A trace that produced no points is reversed, and `ReverseCurveDirection` fails the whole intersection. | Such a trace is not traced back. | none, always on |
+| WR-76 | An open tangent curve is traced once from each end and comes back twice. | One start point per tangent cluster. A trace whose first span lies on a found curve stops. A near-tangent trace ends at the free end of a found curve. | `tangent_curves_once` |
+| WR-74 | Touch points inside both patches are missed. | The leaf pairs that start no curve seed a Newton solve for a tangential contact. | `contact_points` |
+| WR-79 | Small loops between nearly tangent surfaces are missed. | Start points below the 5 and 2 degree normal-angle tests are traced on probation and kept only as closed transversal loops larger than twice the tolerance. | `probation_loops` |
+| WR-77 | A curve runs through a point where branches cross without ending there. | The curve is split where the sine of the angle between the normals has a sharp zero. | `singular_splits` |
+| WR-75 | The marcher cannot follow a tangent curve, because its predictor `n1 x n2` is zero there. | A separate Levenberg-Marquardt solver finds contact points, marches along tangential curves and along crossing branches through contact nodes. | `tangent_curves` |
+
+The switches are the fields of `TraceFixes` on the intersector. They are off
+by default, so the default candidates are still those of the pinned SMLib
+that the differential fixtures compare. WR-80 has no switch because it only
+acts where SMLib returns an error.
+
+Two solidcore refinements are not carried. WR-77 here is the fork's plain
+split: solidcore later moves the pieces onto a solved singular point and
+proves the moved parameter curves inside their domains. WR-74 tells two
+contacts apart by distance, without solidcore's interval certificate.
+
+## The patent caution
+
+The research report warns that US patent 12,229,885 claims choosing
+intersection points by thresholding distances at sample points. None of the
+adapted code does that. Every candidate point is a root of a Newton or
+Levenberg-Marquardt solve, accepted by its residual. The distance tests in
+the fixes compare a point, span or whole curve with a curve already found.
+They only drop a duplicate trace, start point or curve. WR-77 reads the angle
+between the surface normals along a traced curve and splits that curve.
+
+## Catallax on the SSI corpus
+
+Scored with [tools/ssi-corpus](../../tools/ssi-corpus/README.md) at 100,000,000
+work units per pair and pose.
+
+| Pose | Answered | Refused | Wrong | Crashed | Runner error |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| as given | 63 | 32 | 0 | 0 | 24 |
+| moved | 62 | 33 | 0 | 0 | 24 |
+| turned | 61 | 34 | 0 | 0 | 24 |
+| scaled | 63 | 32 | 0 | 0 | 24 |
+
+These are the numbers of [the P2 baseline](p2-ssi-corpus.md). Main at
+`67e579b06275` and this change at `d28a7abe9e26` give the same outcome, the
+same refusal code and the same work for every one of the 119 pairs in every
+pose.
+
+The plan expected the refusal count to drop. It cannot drop from tracer fixes,
+because no refusal on the corpus comes from the tracer. As given:
+
+| Refusal | Pairs | Where it is raised |
+| --- | ---: | --- |
+| `work-limit` | 15 | The exact section and pair searches in `catallax-shapes` spend the allowance. |
+| `intersect.rational-patch-section` | 11 | The exact cell search of a spline patch against an analytic surface, in `catallax-shapes`. |
+| `intersect.traced-pair-required` | 2 | Pair planning in `catallax-intersect`. Cone with cone and sphere with torus have no traced plan, so the tracer is never called. |
+| `intersect.spline-pair-tangent` | 2 | The exact spline pair search in `catallax-shapes`, at a nonregular contact. |
+| `shapes.rational-atlas-unproven` | 2 | The exact chart cover of a spline patch in `catallax-shapes`. |
+
+Catallax calls the tracer in three places: the native windows of a cylinder
+with a torus, a cone with a perpendicular cylinder and a cone with a sphere,
+the sections of fitted rolling-ball bands, and the checked numerical
+cone and cylinder intersections. No corpus pair reaches the first with a
+tracer fault, and the corpus has none of the other two.
+
+The refusals that the fixes speak to are the contact ones: the 11
+`intersect.rational-patch-section` pairs and the 2
+`intersect.spline-pair-tangent` pairs include the touch points, tiny loops and
+tangent curves that WR-74, WR-79 and WR-75 now find as candidates. Turning
+those candidates into answers needs an exact contact proof in the cell
+search, which is a separate piece of work. A candidate cannot replace it.
+
+## The tracer's candidates on the corpus
+
+`tools/ssi-corpus/candidates.py` grades the tracer alone, the way the corpus
+grades SMLib. It traces the 65 pairs made of NURBS nets and planes. The
+other 54 pairs have an analytic cylinder, cone, sphere or torus, which
+Catallax answers in closed form before any trace.
+
+Run at `dc5d52f8d0bf`, which is main `67e579b06` plus this change. Later
+commits on the branch change documents only. The full per-pair data is in
+[p7-ssi-candidates.json](p7-ssi-candidates.json).
+
+| Fixes | PASS | INACCURATE | WRONG TOPOLOGY | INCOMPLETE | ERROR | CRASH |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| none (the pinned SMLib candidates) | 35 | 0 | 9 | 19 | 2 | 0 |
+| WR-74 alone | 41 | 0 | 9 | 13 | 2 | 0 |
+| WR-75 alone | 41 | 0 | 9 | 13 | 2 | 0 |
+| WR-76 alone | 39 | 0 | 5 | 19 | 2 | 0 |
+| WR-77 alone | 39 | 0 | 5 | 19 | 2 | 0 |
+| WR-79 alone | 37 | 0 | 10 | 16 | 2 | 0 |
+| all | 57 | 0 | 1 | 5 | 2 | 0 |
+
+No pair that passes without the fixes fails with any of them. 22 pairs
+move to PASS:
+
+| Pair | Class | Without the fixes | With all | Passes with one fix alone |
+| --- | --- | --- | --- | --- |
+| c2n_cylN_on_planeN | 2 tangent curve | WRONG TOPOLOGY | PASS | WR-76 |
+| c2n_quartic_circle | 2 tangent curve | INCOMPLETE | PASS | WR-75 |
+| c2n_quartic_contact_parabola | 2 tangent curve | WRONG TOPOLOGY | PASS | WR-76 |
+| c3n_four_points | 3 isolated point | INCOMPLETE | PASS | WR-74 |
+| c3n_parab_apex | 3 isolated point | INCOMPLETE | PASS | WR-74 |
+| c3n_parab_parab_apex | 3 isolated point | INCOMPLETE | PASS | WR-74 |
+| c4n_saddle_tangent_plane | 4 singular | WRONG TOPOLOGY | PASS | WR-77 |
+| c4n_viviani_nurbs | 4 singular | WRONG TOPOLOGY | PASS | WR-77 |
+| c7_tiny_loop_parab_1e-4 | 7 near-degenerate | INCOMPLETE | PASS | WR-79 |
+| c7_tiny_loop_parab_1e-5 | 7 near-degenerate | INCOMPLETE | PASS | WR-79 |
+| y23_fig1a_two_loops_cross | Y23 reconstruction | WRONG TOPOLOGY | PASS | WR-77 |
+| y23_fig1d_two_quads | Y23 reconstruction | INCOMPLETE | PASS | WR-75 |
+| y23_fig1f_high_order_contact | Y23 reconstruction | INCOMPLETE | PASS | WR-75 |
+| y23_fig1g_three_points | Y23 reconstruction | INCOMPLETE | PASS | WR-74 |
+| y23_t2_ex2_tangential_curve | Y23 reconstruction | INCOMPLETE | PASS | WR-75 |
+| y23_t2_ex3_loop_two_curves | Y23 reconstruction | INCOMPLETE | PASS | WR-75 |
+| y23_t2_ex4_tangential_curve_saddle | Y23 reconstruction | WRONG TOPOLOGY | PASS | WR-75, WR-76 |
+| y23_t2_ex5_two_loops | Y23 reconstruction | INCOMPLETE | PASS | only together |
+| y23_t2_ex6_loop_and_point | Y23 reconstruction | INCOMPLETE | PASS | WR-74 |
+| y23_t6_ex1_tangent_line | Y23 reconstruction | WRONG TOPOLOGY | PASS | WR-76 |
+| y23_t6_ex3_two_crossing_curves | Y23 reconstruction | WRONG TOPOLOGY | PASS | WR-77 |
+| y23_t6_ex4_tangential_point | Y23 reconstruction | INCOMPLETE | PASS | WR-74 |
+
+The corpus's README reports 81 of 119 for SMLib's `GlobalSurfaceIntersect`,
+which also has closed forms for the analytic pairs. The two numbers are not
+on the same set of pairs.
+
+Eight traced pairs still fail with every fix on:
+
+| Pair | Verdict | First flag |
+| --- | --- | --- |
+| c7_angle_planes_1e-6 | INCOMPLETE | branch 0 covered 50% (max gap 1.00e+00) |
+| c7_angle_planes_1e-7 | INCOMPLETE | branch 0 covered 50% (max gap 1.00e+00) |
+| c7_angle_planes_1e-8 | INCOMPLETE | branch 0 covered 50% (max gap 1.00e+00) |
+| c7_offset_planes_1e-7 | WRONG TOPOLOGY | output curve 0 off the true intersection by up to inf (100% of it) |
+| c7_tiny_loop_parab_1e-6 | INCOMPLETE | branch 0 covered 0% (max gap inf) |
+| c7_tiny_loop_parab_1e-7 | INCOMPLETE | branch 0 covered 0% (max gap 1.00e-07) |
+| y23_t2_ex1_tangent_line | ERROR | ERROR status trace.failed |
+| y23_t6_ex6_four_boundary_curves | ERROR | ERROR status trace.failed |
+
+The four `c7` plane pairs are nearly parallel or nearly coincident planes.
+No fork fix addresses them. The two remaining tiny loops have diameters of
+2e-6 and 2e-7 at a tolerance of 1e-6, below the size a probation loop must
+have. The two `y23` pairs still fail inside the trace.
+
+## The six scoreboard parts
+
+The roadmap names six parts that SMLib builds and Catallax refuses. Five were
+rebuilt at `d28a7abe9e26` through `catallax-verify` at 100,000,000 work
+units. None reaches the tracer.
+
+| Part | Refusal now | Cause |
+| --- | --- | --- |
+| P0 general cone | `intersect.traced-pair-required`: non-coaxial cone/cone intersection requires certified branch tracing | Pair planning has no native window and complete cover for two cones. It refuses before any trace. |
+| P0 general torus | `intersect.traced-pair-required`: non-coaxial torus/torus intersection requires certified branch tracing | The same, for two tori. |
+| P8 spring and threaded boss | `sweep.requires-numerical-evaluation`: a nonalgebraic helix requires the numerical sweep evaluator and a stated tolerance | The helical sweep, at step `thread_path`. Checkpoint 3 recorded `intersect.parametric-surface` here. |
+| P9 lofted duct | `loft.admissibility-unproven`: whole-domain admissibility exceeded its finite proof cover | The outer loft's admissibility proof, at 4,793,088 units. |
+| Curved housing | `intersect.unsupported-pair`: rational atlas with Bezier extrusion spline | Pair coverage: a rational atlas against an extruded Bezier spline has no pair solver. |
+| ABC 00000173 | `boolean.no-rational-point` at checkpoint 3 | Not rebuilt here. The chain needs the private census source and the comparison tools. The code is raised in `catallax-boolean`'s point construction, which calls no tracer. |
+
+So each of the six names a cause outside the tracer. The two P0 parts need
+an exact window and cover for their pair before a tracer candidate could
+matter.
+
+## What Catallax's own callers use
+
+Catallax's three callers keep the default, with no switch on. That holds the
+rule that no exact answer changes and no case that built before refuses.
+
+Against main `67e579b06275`, with the callers on the default:
+
+- The 18 recipes under `parts/` give equal manifests and equal STEP bytes,
+  and the same work for each recipe, 34,421,792 units in total.
+- The corpus scores above are equal in outcome, code and work.
+- The `catallax-trace` differential fixtures against the pinned SMLib pass
+  unchanged, and so do the tests of `catallax-intersect`, `catallax-boolean`
+  and `catallax-features`: 1,403 passed, 3 ignored.
+
+A scratch build switched every fix on in all three callers, to see whether any
+should be on. Nothing moved: the 18 part recipes and the five scoreboard
+recipes compare equal in manifest, STEP bytes and work, the corpus scores are
+equal in outcome, code and work, and the same 1,403 tests pass. So the
+switches bring Catallax no answer today and stay off. They are for the
+caller that can prove what the new candidates propose.
+
+## Tests
+
+`crates/catallax-trace/tests/tangent_traces.rs` has one case for each fix.
+Each states what the pinned SMLib returns with the switch off and what the
+fixed tracer returns with it on: a tangent line traced once, a fourth-order
+contact that no longer fails the intersection, an interior touch point, a
+loop of radius 1e-4, a saddle's crossing lines split at their crossing, and a
+closed tangent circle on a quartic.
+
+## To score again
+
+```sh
+python3 -B tools/ssi-corpus/run.py --out /tmp/ssi-scores
+python3 -B tools/ssi-corpus/candidates.py --each --out /tmp/ssi-candidates
+```

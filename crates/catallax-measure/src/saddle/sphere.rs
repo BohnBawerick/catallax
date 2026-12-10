@@ -188,7 +188,7 @@ pub(crate) fn change(
     let bits = BITS.min(policy.max_precision_bits);
     let values = {
         let mut work = Work::new(&policy, bits, policy.max_work, dec).map_err(stop)?;
-        integrals(&program, target, range, false, &mut work).map_err(stop)?
+        integrals(&program, target, range, false, false, None, &mut work).map_err(stop)?
     };
     let [
         volume,
@@ -217,6 +217,7 @@ pub(crate) fn change(
     let mut change = Change {
         pocket,
         moment: None,
+        anchored_moment: None,
         local_moment,
         area,
         band: band_area.clone(),

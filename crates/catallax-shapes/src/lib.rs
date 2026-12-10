@@ -42,12 +42,16 @@ mod vector;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "../tests/support/work.rs"]
+mod work_test;
 
 pub use bezier_extrusion::BezierExtrusion;
 pub use bspline::{
-    BSplineCurve, BSplineCurveJet, BSplineJet, BSplineSurface, SplineBoundary, SplineCurveParameter,
+    BSplineCurve, BSplineCurveJet, BSplineJet, BSplineSurface, OffsetFit, SplineBoundary,
+    SplineCurveParameter,
 };
-pub use curve::{Circle, Curve, CurveKind, Ellipse, IntersectionCurve, Line};
+pub use curve::{Circle, Curve, CurveKind, Ellipse, IntersectionCurve, Line, Ray};
 pub use isometry::Isometry;
 pub use linear_fillet::LinearFillet;
 pub use oblique_draft::ObliqueDraft;
@@ -67,8 +71,9 @@ pub use rational_patch::{
     SectionTracePiece,
 };
 pub use rolling_envelope::{
-    BoundaryRow, ContactMoments, EnvelopeGrid, JunctionSection, ParameterTable,
-    ROLLING_ENVELOPE_TARGET_NM, RollingEnvelope, RollingEnvelopeDefinition,
+    BoundaryRow, ContactBandMoments, ContactMoments, EnvelopeGrid, JunctionSection, ParameterTable,
+    ROLLING_ENVELOPE_TARGET_NM, RollingEnvelope, RollingEnvelopeDefinition, SectionSecondMoments,
+    SectorSecondMoments,
 };
 pub use rolling_mitre::RollingMitre;
 pub use rolling_pipe::{PipeLaw, RollingPipe};

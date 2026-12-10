@@ -264,6 +264,11 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         Kind::Guarded,
     ),
     (
+        "catallax-shapes/src/rolling_envelope.rs",
+        "band_moments",
+        Kind::Guarded,
+    ),
+    (
         "catallax-shapes/src/rolling_saddle.rs",
         "grid",
         Kind::Guarded,

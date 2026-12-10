@@ -10,7 +10,7 @@ fn vector_eq(a: &Vector3, b: &Vector3) {
     }
 }
 
-fn compare_form(a: CurveForm, b: &CurveForm) {
+fn compare_form(a: CurveForm, b: &CurveForm, proportional: bool) {
     match (a, b) {
         (CurveForm::Line { origin, dir }, CurveForm::Line { origin: o, dir: d }) => {
             point_eq(&origin, o);
@@ -52,8 +52,13 @@ fn compare_form(a: CurveForm, b: &CurveForm) {
             },
         ) => {
             point_eq(&center, c);
-            vector_eq(&normal, n);
-            vector_eq(&major_dir, d);
+            let compare_direction = if proportional {
+                positive_multiple
+            } else {
+                vector_eq
+            };
+            compare_direction(&normal, n);
+            compare_direction(&major_dir, d);
             real_eq(&major_sq, a);
             real_eq(&minor_sq, b);
         }
@@ -184,12 +189,23 @@ fn check(a: &Surface, b: &Surface, d: &mut Decider, deep: bool) -> (GeomStore, S
                         assert_eq!(singular.len(), sp.len());
                         match shape {
                             Shape::Analytic(expected) => {
-                                assert!(g.curve(*curve).same_definition(expected.as_ref()));
-                                if deep {
+                                let proportional = matches!(
+                                    expected.as_ref(),
+                                    Curve::Ellipse(ellipse) if ellipse.normal.rational_components().is_none()
+                                );
+                                if proportional {
+                                    assert!(matches!(g.curve(*curve), Curve::Ellipse(_)));
+                                } else {
+                                    assert!(g.curve(*curve).same_definition(expected.as_ref()));
+                                }
+                                if deep || proportional {
                                     compare_form(
                                         curve_form(&g, *curve, &mut Decider::default()).unwrap(),
                                         &expected_form(&expected),
+                                        proportional,
                                     );
+                                }
+                                if deep {
                                     let position = expected.parameter_origin(&g);
                                     let mut query = g.clone();
                                     let p = if let Some(p) = rational_point(&position) {
@@ -225,6 +241,7 @@ fn check(a: &Surface, b: &Surface, d: &mut Decider, deep: bool) -> (GeomStore, S
                                     compare_form(
                                         curve_form(&g, *curve, &mut Decider::default()).unwrap(),
                                         &form,
+                                        false,
                                     );
                                 }
                                 for s in [a, b] {
@@ -316,6 +333,70 @@ blind_test!(cases_01_to_27_both_argument_orders, {
         check(&case.b, &case.a, &mut Decider::default(), true);
     }
 });
+
+#[test]
+fn cc6_irrational_sections_are_invariant_under_axis_rescaling() {
+    let origin = pi([0, 0, 0]);
+    for (z, xy) in [(1, 1), (-3, 5), (7, -2)] {
+        let a = cyl(origin.clone(), vi([0, 0, z]), n(1));
+        let b = cyl(origin.clone(), vi([xy, xy, 0]), n(1));
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            let (mut g, answer) = check(a, b, &mut Decider::default(), true);
+            let SurfacePair::Meets(parts) = answer else {
+                panic!("expected two exact ellipse sections");
+            };
+            for height in [root(&r("1/2")), -root(&r("1/2"))] {
+                let point = g.add_point(PointDef::Explicit(Point3::new(rr(1), rr(0), height)));
+                let mut memberships = 0;
+                for part in &parts {
+                    let Component::Curve { curve, .. } = part else {
+                        panic!("expected an ellipse section");
+                    };
+                    match on_curve(&g, *curve, point, &mut Decider::default()) {
+                        Outcome::ProvenCoincident(_) => memberships += 1,
+                        Outcome::Proven(Apart) => {}
+                        other => panic!("expected exact membership, got {other:?}"),
+                    }
+                }
+                assert_eq!(memberships, 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn cc6_oblique_ellipses_match_both_cylinder_equations() {
+    let a = zc(1);
+    let b = cyl(pi([0, 0, 0]), vi([1, 0, 1]), n(1));
+    for (a, b) in [(&a, &b), (&b, &a)] {
+        let mut dec = Decider::default();
+        let (mut g, answer) = check(a, b, &mut dec, true);
+        let SurfacePair::Meets(parts) = answer else {
+            panic!("expected two exact ellipses");
+        };
+        let [
+            Component::Curve { curve: first, .. },
+            Component::Curve { curve: second, .. },
+        ] = parts.as_slice()
+        else {
+            panic!("expected two curve components");
+        };
+        let sqrt_two = root(&n(2));
+        for (height, on, off) in [
+            (&rr(1) + &sqrt_two, *first, *second),
+            (&rr(1) - &sqrt_two, *second, *first),
+        ] {
+            let point = g.add_point(PointDef::Explicit(Point3::new(rr(1), rr(0), height)));
+            coincident(on_curve(&g, on, point, &mut dec));
+            assert_eq!(on_curve(&g, off, point, &mut dec), Outcome::Proven(Apart));
+        }
+        let minor_vertex = explicit(&mut g, pi([0, 1, 0]));
+        for curve in [*first, *second] {
+            coincident(on_curve(&g, curve, minor_vertex, &mut dec));
+        }
+    }
+}
+
 blind_test!(same_handle_and_repeated_calls, {
     for s in [axis_plane(2, n(0)), zc(5), sphere(pi([0, 0, 0]), n(5))] {
         let mut g = GeomStore::new();

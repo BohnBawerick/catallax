@@ -12,7 +12,8 @@ use catallax_measure::{
 };
 use catallax_mesh::{Mesh, MeshOptions, mesh_body};
 use catallax_numbers::{
-    BudgetPolicy, Decider, Outcome, Rational, with_operation_budget, with_operation_log,
+    Ball as Interval, BudgetPolicy, Decider, Outcome, Rational, Real, with_operation_budget,
+    with_operation_log,
 };
 use catallax_recipe::{Recipe, Role};
 use catallax_shapes::{EnvelopeGrid, RPoint3, SplineSupport, Surface};
@@ -234,11 +235,17 @@ impl Setting {
     }
     // The pocket's volume, then its first moments about the world origin.
     fn pocket(&self, side: f64) -> [f64; 4] {
+        self.moments::<false>(side).0
+    }
+    // The pocket's volume and first moments, then its raw second moments, all
+    // about the world origin.
+    fn moments<const SECOND: bool>(&self, side: f64) -> ([f64; 4], [[f64; 3]; 3]) {
         const ANGLES: usize = 720;
         const RADII: usize = 480;
         let width = 2.0 * self.ball / RADII as f64;
         let turn = 2.0 * PI / ANGLES as f64;
         let (mut sum, mut along, mut round, mut up) = (0.0, 0.0, 0.0, 0.0);
+        let mut second = SECOND.then_some([[0.0; 3]; 3]);
         for a in 0..ANGLES {
             let angle = (a as f64 + 0.5) * turn;
             let mut last = f64::INFINITY;
@@ -249,18 +256,46 @@ impl Setting {
                     break;
                 }
                 last = height;
-                let size = height * radial * width * turn;
+                let base = radial * width * turn;
+                let size = height * base;
+                let (u1, u2) = (radial * angle.cos(), radial * angle.sin());
+                let floor = self.floor(radial, angle);
                 sum += size;
-                along += size * radial * angle.cos();
-                round += size * radial * angle.sin();
+                along += size * u1;
+                round += size * u2;
                 // A column runs from the floor up by `side * height`.
-                up += size * (self.floor(radial, angle) + side * height / 2.0);
+                up += size * (floor + side * height / 2.0);
+                if let Some(second) = &mut second {
+                    // Along the column a point is `a + up h`, so the integral of
+                    // its coordinates' product over `h` is a cubic's.
+                    let (low, high) = if side > 0.0 {
+                        (floor, floor + height)
+                    } else {
+                        (floor - height, floor)
+                    };
+                    let point: [f64; 3] = std::array::from_fn(|i| {
+                        self.foot[i] + self.across[i] * u1 + self.round[i] * u2
+                    });
+                    let [one, two, three] =
+                        [1, 2, 3].map(|n| (high.powi(n) - low.powi(n)) / n as f64);
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            second[i][j] += base
+                                * (point[i] * point[j] * one
+                                    + (point[i] * self.up[j] + point[j] * self.up[i]) * two
+                                    + self.up[i] * self.up[j] * three);
+                        }
+                    }
+                }
             }
         }
         let moment: [f64; 3] = std::array::from_fn(|i| {
             self.foot[i] * sum + self.across[i] * along + self.round[i] * round + self.up[i] * up
         });
-        [sum, moment[0], moment[1], moment[2]]
+        (
+            [sum, moment[0], moment[1], moment[2]],
+            second.unwrap_or_default(),
+        )
     }
     // The area the band adds less the two strips it covers, read off its grid: the
     // facets of the band, and each rail against the ring on its cylinder's flat
@@ -407,7 +442,7 @@ fn leaning(ball: f64) -> Setting {
 // be out by more than 0.04 mm3 from the mesh alone, and it is far closer.
 // The solid's volume and centroid against its base and the pocket's sections.
 fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
-    let [want, moment @ ..] = setting.pocket(side);
+    let ([want, moment @ ..], second) = setting.moments::<true>(side);
     let accuracy = Accuracy {
         relative: q("1/1000000"),
         absolute: q("1/1000"),
@@ -446,6 +481,54 @@ fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
         );
     }
     eprintln!("change {change:.5}, sections {:.5}", side * want);
+    // Inertia: the raw second moments about the world origin, read back from
+    // the centroidal tensor, the centre and the volume, change by the pocket's.
+    let tight = Accuracy {
+        relative: q("1/1000000000"),
+        absolute: q("1/1000"),
+    };
+    let mass = |body| {
+        mass_properties(&built.model, body, &tight, &mut decider())
+            .unwrap()
+            .value
+    };
+    let raw = |mass: &catallax_measure::MassProperties| -> [[f64; 3]; 3] {
+        let volume = mid(&mass.volume);
+        let centre = mass.centroid.as_ref().unwrap().each_ref().map(mid);
+        let tensor = mass.inertia.as_ref().unwrap();
+        for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+            assert_eq!(tensor[i][j], tensor[j][i]);
+        }
+        let tensor: [[f64; 3]; 3] =
+            std::array::from_fn(|i| std::array::from_fn(|j| mid(&tensor[i][j])));
+        let half = (tensor[0][0] + tensor[1][1] + tensor[2][2]) / 2.0;
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let central = if i == j {
+                    half - tensor[i][i]
+                } else {
+                    -tensor[i][j]
+                };
+                central + volume * centre[i] * centre[j]
+            })
+        })
+    };
+    let start = std::time::Instant::now();
+    let rounded_mass = mass(built.result);
+    let [a, b] = [raw(&rounded_mass), raw(&mass(base))];
+    eprintln!("inertia: {:?}", start.elapsed());
+    let scale = second[0][0] + second[1][1] + second[2][2];
+    for i in 0..3 {
+        for j in 0..3 {
+            let found = a[i][j] - b[i][j];
+            let target = side * second[i][j];
+            eprintln!("second {i}{j}: {found:.5}, sections {target:.5}");
+            assert!(
+                (found - target).abs() < 2e-3 * scale,
+                "{i}{j}: {found} {target}"
+            );
+        }
+    }
     let [band] = bands(built)[..] else {
         panic!("one band");
     };
@@ -454,6 +537,14 @@ fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
     else {
         panic!("a saddle");
     };
+    if setting.cos == 0.0 && side > 0.0 {
+        let standalone =
+            catallax_measure::inertia(&built.model, built.result, &tight, &mut decider())
+                .unwrap()
+                .value
+                .unwrap();
+        assert_carrier_inertia(built, saddle, &rounded_mass, &standalone[0][0]);
+    }
     let grid = saddle
         .display_grid(&q("1/1000"), 4_000_000, &decider())
         .unwrap();
@@ -461,6 +552,122 @@ fn assert_measures(built: &Built, base: BodyId, setting: &Setting, side: f64) {
     let target = setting.area_change(&grid);
     eprintln!("area change {area:.5}, grid {target:.5}");
     assert!((area - target).abs() < 2e-2, "{area} {target}");
+}
+
+fn assert_carrier_inertia(
+    built: &Built,
+    saddle: &catallax_shapes::RollingSaddle,
+    mass: &catallax_measure::MassProperties,
+    standalone: &Enclosure,
+) {
+    let mut dec = decider();
+    let [wide_rail, _] = saddle.rails();
+    assert!(
+        (1..=8).any(|i| {
+            let u = Real::from(Rational::from_ratio(i, 17).unwrap());
+            let point = wide_rail.point_at(&u, &mut dec).unwrap();
+            let centre_x = &point.x * &Real::from(q("11/10"));
+            let residual =
+                &(&(&centre_x - &Real::one()).square() + &point.y.square()) - &Real::from_i64(25);
+            dec.enclose_at(&residual, 96)
+                .is_ok_and(|value| !value.contains_zero())
+        }),
+        "the fitted rail must differ from the exact rolling contact"
+    );
+
+    let mesh = mesh_body(
+        &built.model,
+        built.result,
+        &MeshOptions {
+            chord_tolerance: q("1/4000"),
+            max_vertices: 4_000_000,
+            ..Default::default()
+        },
+        &mut dec,
+    )
+    .unwrap()
+    .value;
+    assert_closed(&mesh);
+    let ball = |q: &Rational| Interval::from_rational(q, 96);
+    let int = |i| ball(&Rational::from_i64(i));
+    let [two, five, six, twenty] = [2, 5, 6, 20].map(int);
+    let quarter = ball(&q("1/4"));
+    let cross = |a: &[Interval; 3], c: &[Interval; 3]| {
+        [
+            &(&a[1] * &c[2]) - &(&a[2] * &c[1]),
+            &(&a[2] * &c[0]) - &(&a[0] * &c[2]),
+            &(&a[0] * &c[1]) - &(&a[1] * &c[0]),
+        ]
+    };
+    let l1 = |v: &[Interval; 3]| {
+        v.iter().fold(Rational::zero(), |sum, i| {
+            sum + i.lo().abs().max(i.hi().abs())
+        })
+    };
+    let vertices: Vec<[Interval; 3]> = mesh
+        .positions
+        .iter()
+        .map(|p| p.map(|x| ball(&Rational::from_f64_exact(x).unwrap())))
+        .collect();
+    let mut sums = std::array::from_fn(|_| int(0));
+    let mut errors = std::array::from_fn(|_| int(0));
+    for face in &mesh.faces {
+        let chord = ball(&face.max_chord_error);
+        let chord2 = chord.square();
+        for triangle in &mesh.triangles[face.triangles.clone()] {
+            let [a, b, c] = triangle.vertices.map(|v| &vertices[v]);
+            let n = cross(b, c);
+            let signed = (&(&(&a[0] * &n[0]) + &(&a[1] * &n[1])) + &(&a[2] * &n[2]))
+                .checked_div(&six)
+                .unwrap();
+            let [ab, ac, bc] =
+                [(a, b), (a, c), (b, c)].map(|(a, b)| std::array::from_fn(|i| &b[i] - &a[i]));
+            let twice_area = ball(&l1(&cross(&ab, &ac)));
+            let perimeter = ball(&(l1(&ab) + l1(&ac) + l1(&bc)));
+            let tube = &(&(&chord * &twice_area) + &(&two * &(&chord2 * &perimeter)))
+                + &(&five * &(&chord2 * &chord));
+            let [volume, first_y, first_z, second] = &mut sums;
+            *volume = &*volume + &signed;
+            let [volume_error, y_error, z_error, second_error] = &mut errors;
+            *volume_error = &*volume_error + &tube;
+            for (i, (first, first_error)) in [(1, (first_y, y_error)), (2, (first_z, z_error))] {
+                let sum = &(&a[i] + &b[i]) + &c[i];
+                *first = &*first + &(&(&signed * &sum) * &quarter);
+                let squares =
+                    &(&sum.square() + &a[i].square()) + &(&b[i].square() + &c[i].square());
+                *second = &*second + &(&signed * &squares.checked_div(&twenty).unwrap());
+                let far = [a, b, c]
+                    .into_iter()
+                    .map(|v| v[i].lo().abs().max(v[i].hi().abs()))
+                    .max()
+                    .unwrap();
+                let reach = &ball(&far) + &chord;
+                *first_error = &*first_error + &(&tube * &reach);
+                *second_error = &*second_error + &(&tube * &reach.square());
+            }
+        }
+    }
+
+    let [volume, first_y, first_z, second] = std::array::from_fn(|i| {
+        let spread = ball(&errors[i].hi());
+        (&sums[i] - &spread).hull(&(&sums[i] + &spread))
+    });
+    let correction = (&first_y.square() + &first_z.square())
+        .checked_div(&volume)
+        .unwrap();
+    let reference = &second - &correction;
+    let projected_area = Interval::pi(96).lo() * q("74/11");
+    let centre = &mass.centroid.as_ref().unwrap()[2].hi;
+    let reach = (&q("10") - centre).max(Rational::zero());
+    assert!(reach > Rational::zero());
+    let slack = &(&(&q("4") * &saddle.bound().upper) * &projected_area) * &(&reach * &reach);
+    for entry in [&mass.inertia.as_ref().unwrap()[0][0], standalone] {
+        assert!(
+            reference.hi() >= entry.lo && entry.hi >= reference.lo(),
+            "carrier inertia {reference:?} misses the enclosure {entry:?}"
+        );
+        assert!(entry.width() >= slack);
+    }
 }
 
 fn assert_volume(built: &Built, setting: &Setting, side: f64) {
@@ -810,6 +1017,42 @@ fn a_boss_measures_as_its_base_and_sections() {
 }
 
 #[test]
+fn translating_a_saddle_boss_preserves_inertia_resolution() {
+    use catallax_shapes::{Isometry, RVector3};
+
+    let mut built = build(&boss("1"));
+    let motion = Isometry::translation(RVector3::new(q("1000000"), q("-1000000"), q("1000000")));
+    let moved =
+        catallax_topology::transformed_body(&mut built.model, built.result, &motion, Clone::clone);
+    let accuracy = Accuracy {
+        relative: q("1/1000000000"),
+        absolute: q("1/1000"),
+    };
+    let measure = |body, grouped| {
+        if grouped {
+            mass_properties(&built.model, body, &accuracy, &mut decider())
+                .unwrap()
+                .value
+                .inertia
+                .unwrap()
+        } else {
+            catallax_measure::inertia(&built.model, body, &accuracy, &mut decider())
+                .unwrap()
+                .value
+                .unwrap()
+        }
+    };
+    for grouped in [false, true] {
+        let original = measure(built.result, grouped);
+        let moved = measure(moved, grouped);
+        for (before, after) in original.iter().flatten().zip(moved.iter().flatten()) {
+            assert!(after.lo <= before.hi && before.lo <= after.hi);
+            assert!(after.width() <= before.width() * q("2") + accuracy.absolute.clone());
+        }
+    }
+}
+
+#[test]
 fn a_bore_measures_as_its_base_and_sections() {
     measured(&bore("1"), &square(1.0), -1.0);
 }
@@ -937,8 +1180,6 @@ fn face_measures_stay_refused_and_the_field_builds_the_ring() {
         relative: q("1/1000"),
         absolute: q("1"),
     };
-    let mass = mass_properties(&built.model, built.result, &accuracy, &mut decider());
-    assert_eq!(mass.unwrap_err().code, "measure.unsupported-surface");
     let [band] = bands(&built)[..] else {
         panic!("one band");
     };

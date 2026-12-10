@@ -6,12 +6,31 @@
 //! `src/operation.rs`, "The count the number types keep".
 
 use catallax_numbers::{
-    Ball, Decider, OperationAllowance, OperationTask, OperationWork, Rational, Real,
-    uncounted_memo, with_operation_budget,
+    Ball, BudgetPolicy, Decider, MPoly, OperationAllowance, OperationTask, OperationWork, Rational,
+    Real, UPoly, uncounted_memo, with_operation_budget,
 };
 
 fn r(text: &str) -> Rational {
     Rational::parse(text).unwrap()
+}
+
+#[test]
+fn exact_ball_applies_the_policy_to_its_minimum_precision() {
+    let value = r("3");
+    let mut dec = Decider::new(BudgetPolicy {
+        max_precision_bits: 0,
+        ..BudgetPolicy::default()
+    });
+    let refused = dec.exact_ball(&value, 0).unwrap_err();
+    assert_eq!(refused.code, "numbers.precision-limit");
+
+    let mut dec = Decider::new(BudgetPolicy {
+        max_precision_bits: 1,
+        ..BudgetPolicy::default()
+    });
+    let ball = dec.exact_ball(&value, 0).unwrap();
+    assert_eq!(ball.precision(), 1);
+    assert!(ball.contains(&value));
 }
 
 fn work(run: impl FnOnce()) -> OperationWork {
@@ -70,6 +89,163 @@ fn what_the_decider_has_no_price_for_is_not_counted() {
         }),
         0
     );
+}
+
+#[test]
+fn budgeted_rational_identities_reserve_their_copies() {
+    let value = &Rational::one() + &Rational::one().mul_pow2(-65_536);
+    let (copy, _) = with_operation_budget(100, || Decider::default().exact_clone(&value));
+    assert_eq!(copy.unwrap_err().code, "numbers.operation-budget");
+    let (copy, _) = with_operation_budget(10_000, || Decider::default().exact_clone(&value));
+    assert_eq!(copy.unwrap(), value);
+    let mut expression = Real::from(value.clone());
+    for _ in 0..32 {
+        expression = &expression + &Real::zero();
+    }
+    let evaluate = |allowance| {
+        with_operation_budget(allowance, || {
+            expression.rational_budgeted(&mut Decider::default())
+        })
+    };
+    let (refused, work) = evaluate(8_000);
+    assert_eq!(refused.unwrap_err().code, "numbers.operation-budget");
+    assert!(work.exhausted);
+    let (result, _) = evaluate(100_000);
+    assert_eq!(result.unwrap(), Some(value.clone()));
+
+    let leaf = Real::from(value);
+    for expression in [leaf.clone(), -&leaf, leaf.pow_u32(1), leaf.square()] {
+        let (refused, _) = with_operation_budget(100, || {
+            expression.rational_budgeted(&mut Decider::default())
+        });
+        assert_eq!(refused.unwrap_err().code, "numbers.operation-budget");
+    }
+}
+
+#[test]
+fn polynomial_degree_borrows_and_equality_reserves_wide_coefficients() {
+    let value = &Rational::one() + &Rational::one().mul_pow2(-8192);
+    let left = MPoly::from_terms(2, vec![(vec![3, 1], value.clone())]);
+    let same = MPoly::from_terms(2, vec![(vec![3, 1], value)]);
+    assert_eq!([left.degree_in(0), left.degree_in(1)], [Some(3), Some(1)]);
+
+    let (result, _) =
+        with_operation_budget(100, || left.eq_budgeted(&same, &mut Decider::default()));
+    assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+    assert!(left.eq_budgeted(&same, &mut Decider::default()).unwrap());
+    let different = MPoly::from_terms(2, vec![(vec![3, 1], Rational::one())]);
+    assert!(
+        !left
+            .eq_budgeted(&different, &mut Decider::default())
+            .unwrap()
+    );
+}
+
+#[test]
+fn sparse_specialization_and_dense_conversion_respect_the_allowance() {
+    let p = MPoly::from_terms(1, vec![(vec![257], r("3")), (vec![0], r("2"))]);
+    let at = |value, limit| {
+        with_operation_budget(limit, || {
+            p.at_coordinate(0, &value, &mut Decider::default())
+        })
+        .0
+    };
+    assert_eq!(at(r("0"), 32).unwrap(), MPoly::constant(1, r("2")));
+    assert_eq!(at(r("-1"), 256).unwrap(), MPoly::constant(1, r("-1")));
+    let dense =
+        |limit| with_operation_budget(limit, || p.to_upoly_budgeted(0, &mut Decider::default())).0;
+    assert_eq!(dense(32).unwrap_err().code, "numbers.operation-budget");
+    let dense = dense(1024).unwrap().unwrap();
+    let coefficients = dense.coefficients();
+    assert_eq!(coefficients.len(), 258);
+    assert_eq!(coefficients[0], r("2"));
+    assert!(coefficients[1..257].iter().all(Rational::is_zero));
+    assert_eq!(coefficients[257], r("3"));
+    let mut capped = Decider::new(BudgetPolicy {
+        max_work: 32,
+        ..BudgetPolicy::default()
+    });
+    assert_eq!(
+        p.to_upoly_budgeted(0, &mut capped).unwrap_err().code,
+        "numbers.budget-exhausted"
+    );
+}
+
+#[test]
+fn dense_division_reserves_work_for_zero_coefficients() {
+    let mut coefficients = vec![Rational::zero(); 258];
+    coefficients[257] = Rational::one();
+    let power = UPoly::new(coefficients);
+    let divide = |limit| {
+        with_operation_budget(limit, || {
+            power.div_rem_budgeted(&power, &mut Decider::default())
+        })
+        .0
+    };
+    assert_eq!(divide(400).unwrap_err().code, "numbers.operation-budget");
+    assert_eq!(
+        divide(1024).unwrap(),
+        Some((UPoly::constant(Rational::one()), UPoly::zero()))
+    );
+}
+
+#[test]
+fn budgeted_product_refuses_an_unrepresentable_total_degree() {
+    let p = MPoly::from_terms(2, vec![(vec![3_000_000_000, 0], r("2"))]);
+    let mut dec = Decider::default();
+    for exponents in [vec![2_000_000_000, 0], vec![0, 2_000_000_000]] {
+        let rhs = MPoly::from_terms(2, vec![(exponents, r("3"))]);
+        assert_eq!(
+            p.mul_budgeted(&rhs, &mut dec).unwrap_err().code,
+            "numbers.polynomial-degree-overflow"
+        );
+    }
+    let rhs = MPoly::from_terms(2, vec![(vec![0, 1_294_967_295], r("3"))]);
+    assert_eq!(
+        p.mul_budgeted(&rhs, &mut dec).unwrap(),
+        MPoly::from_terms(2, vec![(vec![3_000_000_000, 1_294_967_295], r("6"))])
+    );
+}
+
+#[test]
+fn budgeted_ball_conversions_charge_for_expanded_dyadics() {
+    let precision = 128;
+    let one = Rational::one();
+    let ordinary = Ball::from_rational(&one, precision);
+    let (root, ordinary_work) =
+        with_operation_budget(1_000_000, || Decider::default().exact_ball_sqrt(&ordinary));
+    assert_eq!(root.unwrap().unwrap().mid(), one);
+
+    let x = &one + &one.mul_pow2(-8192);
+    let near_one = Ball::from_rational(&x, precision);
+    let (root, _) = with_operation_budget(ordinary_work.used, || {
+        Decider::default().exact_ball_sqrt(&near_one)
+    });
+    assert_eq!(root.unwrap_err().code, "numbers.operation-budget");
+    let (root, _) =
+        with_operation_budget(1_000_000, || Decider::default().exact_ball_sqrt(&near_one));
+    let root = root.unwrap().unwrap();
+    assert!(&root.lo() * &root.lo() <= x && x <= &root.hi() * &root.hi());
+
+    let mut capped = Decider::new(BudgetPolicy {
+        max_work: 128,
+        ..BudgetPolicy::default()
+    });
+    let (root, work) = with_operation_budget(1_000_000, || capped.exact_ball_sqrt(&near_one));
+    assert_eq!(root.unwrap_err().code, "numbers.budget-exhausted");
+    assert!(!work.exhausted);
+
+    for exponent in [-8192, 8192] {
+        let x = one.mul_pow2(exponent);
+        let exact = Ball::from_rational(&x, precision);
+        let (mid, _) = with_operation_budget(20, || Decider::default().exact_ball_mid(&exact));
+        assert_eq!(mid.unwrap_err().code, "numbers.operation-budget");
+        let (mid, _) = with_operation_budget(1_000, || Decider::default().exact_ball_mid(&exact));
+        assert_eq!(mid.unwrap(), x);
+        let (mid, work) = with_operation_budget(1_000_000, || capped.exact_ball_mid(&exact));
+        assert_eq!(mid.unwrap_err().code, "numbers.budget-exhausted");
+        assert!(!work.exhausted);
+    }
 }
 
 // L = ceil(p / 64). A sum or a difference counts 4L and a product, a square,

@@ -2,7 +2,7 @@
 // Checked and unbounded entry points share each exact algorithm. Checkpoints
 // do not charge work; callers keep their existing deterministic reservations.
 
-use crate::{Ball, Integer, Interval, Rational, Real, Sign};
+use crate::{Ball, Decider, Integer, Interval, Rational, Real, Refusal, Sign};
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, btree_map::Entry},
@@ -110,20 +110,58 @@ impl UPoly {
         divisor: &Self,
         check: &impl Fn() -> Result<(), &'static str>,
     ) -> Result<Option<(Self, Self)>, &'static str> {
+        self.divide_with(divisor, |a, b, subtract| {
+            check()?;
+            Ok(if let Some(current) = subtract {
+                current - &(a * b)
+            } else {
+                a / b
+            })
+        })
+    }
+
+    /// Exact polynomial division within the current work allowance.
+    pub fn div_rem_budgeted(
+        &self,
+        divisor: &Self,
+        dec: &mut Decider,
+    ) -> Result<Option<(Self, Self)>, Refusal> {
+        let Some(degree) = divisor.degree() else {
+            return Ok(None);
+        };
+        let slots = self.coefficients.len() as u64;
+        let quotient = self.coefficients.len().saturating_sub(degree) as u64;
+        dec.reserve_exact_steps(slots.saturating_add(quotient))?;
+        dec.reserve_rational_copies(&self.coefficients)?;
+        self.divide_with(divisor, |a, b, subtract| {
+            if let Some(current) = subtract {
+                let product = dec.exact_mul(a, b)?;
+                dec.exact_sub(current, &product)
+            } else {
+                dec.reserve_exact_steps(divisor.coefficients.len() as u64)?;
+                dec.exact_div(a, b)
+            }
+        })
+    }
+
+    fn divide_with<E>(
+        &self,
+        divisor: &Self,
+        mut operation: impl FnMut(&Rational, &Rational, Option<&Rational>) -> Result<Rational, E>,
+    ) -> Result<Option<(Self, Self)>, E> {
         let Some(d) = divisor.degree() else {
             return Ok(None);
         };
         let mut r = self.clone();
         let mut q = vec![Rational::zero(); self.coefficients.len().saturating_sub(d)];
         while let Some(n) = r.degree().filter(|n| *n >= d) {
-            check()?;
-            let c = r.leading().unwrap() / divisor.leading().unwrap();
+            let c = operation(r.leading().unwrap(), divisor.leading().unwrap(), None)?;
             let k = n - d;
-            q[k] = c.clone();
             for i in 0..=d {
-                check()?;
-                r.coefficients[i + k] = &r.coefficients[i + k] - &(&c * &divisor.coefficients[i]);
+                let current = &r.coefficients[i + k];
+                r.coefficients[i + k] = operation(&c, &divisor.coefficients[i], Some(current))?;
             }
+            q[k] = c;
             r = Self::new(r.coefficients);
         }
         Ok(Some((Self::new(q), r)))
@@ -454,6 +492,13 @@ impl MPoly {
     pub fn nvars(&self) -> usize {
         self.nvars
     }
+    /// Total numerator and denominator limbs in the stored coefficients.
+    pub fn coefficient_limbs(&self) -> u64 {
+        self.terms
+            .values()
+            .map(Rational::limbs)
+            .fold(0, u64::saturating_add)
+    }
     /// Whether the polynomial is zero.
     pub fn is_zero(&self) -> bool {
         self.terms.is_empty()
@@ -462,6 +507,25 @@ impl MPoly {
     pub fn total_degree(&self) -> Option<u32> {
         self.terms.last_key_value().map(|(m, _)| m.degree())
     }
+    /// Highest exponent of the given variable, or `None` for zero.
+    pub fn degree_in(&self, axis: usize) -> Option<u32> {
+        self.terms.keys().map(|m| m.exponents()[axis]).max()
+    }
+
+    /// Tests polynomial equality with reservations for wide coefficients.
+    /// The caller reserves the term visits and monomial comparisons.
+    pub fn eq_budgeted(&self, other: &Self, dec: &mut Decider) -> Result<bool, Refusal> {
+        if self.nvars != other.nvars || self.terms.len() != other.terms.len() {
+            return Ok(false);
+        }
+        for ((a, x), (b, y)) in self.terms.iter().zip(&other.terms) {
+            if a != b || !dec.exact_eq(x, y)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Terms in graded lexicographic order.
     pub fn terms(&self) -> Vec<(Monomial, Rational)> {
         self.terms
@@ -519,6 +583,137 @@ impl MPoly {
                 .collect(),
         )
     }
+    /// Multiplies coefficients within the current work allowance.
+    /// The caller reserves term traversal, including when the scalar is zero.
+    pub fn scale_budgeted(&self, c: &Rational, dec: &mut Decider) -> Result<Self, Refusal> {
+        let mut p = Self::zero(self.nvars);
+        for (m, a) in &self.terms {
+            p.accumulate(m.clone(), dec.exact_mul(a, c)?);
+        }
+        Ok(p)
+    }
+
+    /// Differentiates with budgeted coefficient arithmetic.
+    /// The caller reserves traversal of all terms, including zero exponents.
+    pub fn partial_budgeted(&self, axis: usize, dec: &mut Decider) -> Result<Self, Refusal> {
+        assert!(axis < self.nvars);
+        let mut p = Self::zero(self.nvars);
+        for (m, a) in &self.terms {
+            let power = m.exponents[axis];
+            if power != 0 {
+                let mut e = m.exponents.clone();
+                e[axis] -= 1;
+                p.accumulate(
+                    Monomial::new(e),
+                    dec.exact_mul(a, &Rational::from_i64(power.into()))?,
+                );
+            }
+        }
+        Ok(p)
+    }
+
+    /// Substitutes a rational coordinate within the current work allowance.
+    pub fn at_coordinate(
+        &self,
+        axis: usize,
+        value: &Rational,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        assert!(axis < self.nvars);
+        let mut p = Self::zero(self.nvars);
+        let one = Rational::one();
+        let mut squares = Vec::new(); // x², x⁴, ..., shared by all terms
+        dec.reserve_exact_steps(self.terms.len() as u64)?;
+        for (m, a) in &self.terms {
+            let exponent = m.exponents[axis];
+            if value.is_zero() && exponent != 0 {
+                continue;
+            }
+            let mut scaled = None;
+            if exponent != 0 && value != &one {
+                let bits = u32::BITS - exponent.leading_zeros();
+                dec.reserve_exact_steps(u64::from(bits))?;
+                while squares.len() + 1 < bits as usize {
+                    let previous = squares.last().unwrap_or(value);
+                    squares.push(dec.exact_mul(previous, previous)?);
+                }
+                let mut remaining = exponent;
+                while remaining != 0 {
+                    let bit = remaining.trailing_zeros() as usize;
+                    let power = if bit == 0 { value } else { &squares[bit - 1] };
+                    scaled = Some(dec.exact_mul(scaled.as_ref().unwrap_or(a), power)?);
+                    remaining &= remaining - 1;
+                }
+            }
+            let c = match scaled {
+                Some(c) => c,
+                None => dec.exact_clone(a)?,
+            };
+            let mut e = m.exponents.clone();
+            e[axis] = 0;
+            p.accumulate_with(Monomial::new(e), c, |a, b| dec.exact_add(a, b))?;
+        }
+        Ok(p)
+    }
+
+    /// Copies the polynomial with reservations for wide coefficients.
+    /// The caller reserves traversal and structural copying of the terms.
+    pub fn clone_budgeted(&self, dec: &mut Decider) -> Result<Self, Refusal> {
+        dec.reserve_rational_copies(self.terms.values())?;
+        Ok(self.clone())
+    }
+
+    /// Adds polynomials with budgeted coefficient arithmetic and copies.
+    /// The caller reserves term traversal and output term construction.
+    pub fn add_budgeted(&self, rhs: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
+        assert_eq!(self.nvars, rhs.nvars);
+        let mut p = self.clone_budgeted(dec)?;
+        for (m, c) in &rhs.terms {
+            p.accumulate_with(m.clone(), dec.exact_clone(c)?, |a, b| dec.exact_add(a, b))?;
+        }
+        Ok(p)
+    }
+
+    /// Subtracts polynomials with budgeted coefficient arithmetic and copies.
+    /// The caller reserves term traversal and output term construction.
+    pub fn sub_budgeted(&self, rhs: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
+        assert_eq!(self.nvars, rhs.nvars);
+        let mut p = self.clone_budgeted(dec)?;
+        for (m, c) in &rhs.terms {
+            p.accumulate_with(m.clone(), dec.exact_sub(&Rational::zero(), c)?, |a, b| {
+                dec.exact_add(a, b)
+            })?;
+        }
+        Ok(p)
+    }
+
+    /// Multiplies polynomials with budgeted coefficient arithmetic.
+    /// The caller reserves term-pair traversal and output term construction.
+    pub fn mul_budgeted(&self, rhs: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
+        let degree = |p: &Self| {
+            p.terms.last_key_value().map_or(Some(0), |(m, _)| {
+                m.exponents()
+                    .iter()
+                    .try_fold(0u32, |sum, &power| sum.checked_add(power))
+            })
+        };
+        if !self.is_zero()
+            && !rhs.is_zero()
+            && degree(self)
+                .and_then(|left| left.checked_add(degree(rhs)?))
+                .is_none()
+        {
+            return Err(Refusal::new(
+                "numbers.polynomial-degree-overflow",
+                "product total degree exceeds u32",
+            ));
+        }
+        self.product_with(rhs, |p, m, a, b| {
+            let c = dec.exact_mul(a, b)?;
+            p.accumulate_with(m, c, |a, b| dec.exact_add(a, b))
+        })
+    }
+
     /// Exact rational evaluation.
     pub fn eval(&self, x: &[Rational]) -> Rational {
         assert_eq!(x.len(), self.nvars);
@@ -681,14 +876,38 @@ impl MPoly {
     }
     /// Converts to a univariate polynomial if all other variables are absent.
     pub fn to_upoly(&self, var: usize) -> Option<UPoly> {
+        self.to_upoly_with(var, None)
+            .expect("unmetered coefficient conversion")
+    }
+
+    /// Copies the coefficients into a univariate polynomial within the allowance.
+    pub fn to_upoly_budgeted(
+        &self,
+        var: usize,
+        dec: &mut Decider,
+    ) -> Result<Option<UPoly>, Refusal> {
+        self.to_upoly_with(var, Some(dec))
+    }
+
+    fn to_upoly_with(
+        &self,
+        var: usize,
+        mut dec: Option<&mut Decider>,
+    ) -> Result<Option<UPoly>, Refusal> {
         assert!(var < self.nvars);
+        if self.is_zero() {
+            return Ok(Some(UPoly::zero()));
+        }
+        if let Some(dec) = dec.as_deref_mut() {
+            dec.reserve_exact_steps((self.terms.len() as u64).saturating_mul(self.nvars as u64))?;
+        }
         if self.terms.keys().any(|m| {
             m.exponents
                 .iter()
                 .enumerate()
                 .any(|(i, e)| i != var && *e != 0)
         }) {
-            return None;
+            return Ok(None);
         }
         let degree = self
             .terms
@@ -696,11 +915,17 @@ impl MPoly {
             .map(|m| m.exponents[var] as usize)
             .max()
             .unwrap_or(0);
+        if let Some(dec) = dec.as_deref_mut() {
+            dec.reserve_exact_steps(degree as u64 + 1)?;
+        }
         let mut c = vec![Rational::zero(); degree + 1];
         for (m, a) in &self.terms {
-            c[m.exponents[var] as usize] = a.clone();
+            c[m.exponents[var] as usize] = match dec.as_deref_mut() {
+                Some(dec) => dec.exact_clone(a)?,
+                None => a.clone(),
+            };
         }
-        Some(UPoly::new(c))
+        Ok(Some(UPoly::new(c)))
     }
     pub(crate) fn coefficients_in(&self, var: usize) -> Vec<Self> {
         let degree = self
@@ -774,19 +999,30 @@ impl MPoly {
             .cmp(&other.nvars)
             .then_with(|| self.terms.cmp(&other.terms))
     }
-    pub(crate) fn term_count(&self) -> usize {
+    /// Number of stored nonzero terms.
+    pub fn term_count(&self) -> usize {
         self.terms.len()
     }
     fn accumulate(&mut self, m: Monomial, c: Rational) {
+        self.accumulate_with(m, c, |a, b| Ok::<_, std::convert::Infallible>(a + b))
+            .unwrap();
+    }
+
+    fn accumulate_with<E>(
+        &mut self,
+        m: Monomial,
+        c: Rational,
+        add: impl FnOnce(&Rational, &Rational) -> Result<Rational, E>,
+    ) -> Result<(), E> {
         if c.is_zero() {
-            return;
+            return Ok(());
         }
         match self.terms.entry(m) {
             Entry::Vacant(entry) => {
                 entry.insert(c);
             }
             Entry::Occupied(mut entry) => {
-                let value = entry.get() + &c;
+                let value = add(entry.get(), &c)?;
                 if value.is_zero() {
                     entry.remove();
                 } else {
@@ -794,6 +1030,7 @@ impl MPoly {
                 }
             }
         }
+        Ok(())
     }
     fn add(&self, rhs: &Self) -> Self {
         assert_eq!(self.nvars, rhs.nvars);
@@ -815,18 +1052,29 @@ impl MPoly {
         rhs: &Self,
         check: &impl Fn() -> Result<(), &'static str>,
     ) -> Result<Self, &'static str> {
+        self.product_with(rhs, |p, m, a, b| {
+            check()?;
+            p.accumulate(m, a * b);
+            Ok(())
+        })
+    }
+
+    fn product_with<E>(
+        &self,
+        rhs: &Self,
+        mut term: impl FnMut(&mut Self, Monomial, &Rational, &Rational) -> Result<(), E>,
+    ) -> Result<Self, E> {
         assert_eq!(self.nvars, rhs.nvars);
         let mut p = Self::zero(self.nvars);
         for (m, c) in &self.terms {
             for (n, d) in &rhs.terms {
-                check()?;
                 let e = m
                     .exponents
                     .iter()
                     .zip(&n.exponents)
                     .map(|(a, b)| a.checked_add(*b).expect("monomial exponent overflow"))
                     .collect();
-                p.accumulate(Monomial::new(e), c * d);
+                term(&mut p, Monomial::new(e), c, d)?;
             }
         }
         Ok(p)

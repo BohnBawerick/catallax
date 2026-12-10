@@ -7,6 +7,7 @@ Catallax's original code remains MIT licensed. The following adapted files are A
 | `crates/catallax-shapes/src/spline_tools.rs` | rust-brep `crates/kernel/src/curve/construction.rs`, `N_CrvExtractCrvSeg` | Exact `Rational` weighted-coordinate endpoint insertion and tensor restriction. Separate Euclidean controls and positive weights, finite-domain checks, typed refusals and caller work checkpoints |
 | `crates/catallax-shapes/src/spline_tools/edit.rs` | SMLib `NL_CrvTool.cpp`, `N_CrvInsertKnot`, `N_CrvSplit`; `NL_Bezier.cpp`, `N_BezElevateDegree` | Exact rational knot insertion, split and Bezier degree elevation. Immutable outputs, no parameter snapping, exact endpoint checks on joins. |
 | `crates/catallax-shapes/src/spline_tools/build.rs` | SMLib `NL_SrfAdv.cpp`, `N_CreateGordonSrf`, `N_CreateCoonsSrf`; `NL_SrfFit.cpp`, tensor interpolation | Exact rational interpolation and Gordon Boolean sums. Positive-denominator Bernstein products retain rational boundaries instead of fitting polynomial replacements. Explicit network parameters and exact intersections replace averaging and curve movement. N-sided C0 fill uses shared spokes and Coons quadrilaterals, not SMLib's G1 corner-blend solver. |
+| `crates/catallax-shapes/src/spline_tools/bicubic.rs` | Basis evaluation from the existing `NL_SrfFit.cpp` tensor interpolation adaptation | Charged rational basis evaluation and banded Greville interpolation for prescribed bicubic knots |
 | `crates/catallax-mesh/src/preview/imported.rs` | rust-brep `crates/kernel/src/tess_subdivide_mesh.rs`, `ST_TessSubdivideSrf` rectangle stack and midpoint bisection | Immutable source knots, Catallax interval evaluation, sampled flatness, bounded work and memory, shared STEP edges and unproved `PreviewMesh` output |
 | `crates/catallax-trace/src/scalar.rs` | SMLib `SmMath`, `SmTol::GetScaledZero`; rust-brep `vector2d.rs`, `sm_geom_utility.rs` | Constants and clamped scalar functions only, without SMLib's error state; inverse sine and cosine from `libm` |
 | `crates/catallax-trace/src/vector.rs` | rust-brep `crates/kernel/src/vector2d.rs` and `vector3d.rs` (`SmVector2d`, `SmVector3d`) | The operations the intersection chain enters, `Fault` results and named cross products |
@@ -83,3 +84,14 @@ outputs of the pinned C++ SMLib above, recorded by a test-only driver, as are
 the [search gate fixtures](../crates/catallax-trace/tests/fixtures/search/README.md)
 for the general search solver and the solution array. Cargo reads the saved
 data and never builds or links SMLib.
+
+## SSI corpus
+
+The SSI corpus offers its source under MIT OR Apache-2.0. Catallax uses the
+MIT terms for the adapted routines. The `catallax-intersect` manifest declares
+MIT and [the donor licence](../licenses/ssi-corpus-MIT.txt) carries the
+SolidCraft contributors' copyright notice.
+
+| Catallax file | Donor unit | Adaptation |
+| --- | --- | --- |
+| `crates/catallax-intersect/examples/ssi_case/patch.rs` | [SSI corpus `scoring/ssi_geom.py`](https://github.com/jyviko/ssi-corpus/blob/b04c8a6093a8b3505d865d1dd874ec3879ccb1f9/scoring/ssi_geom.py) | Finite patch conventions, angle wrapping, frame setup, analytic membership and control-net bounds for sampling and trimming. |

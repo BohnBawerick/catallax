@@ -176,11 +176,11 @@ pub(super) fn same(
         (None, None) => return rational_boundary_same(geom, a, b, dec),
     };
     let Curve::BSpline(other) = other else {
-        // A complete embedded finite open arc is neither an unbounded line nor
-        // a closed circle or ellipse.
-        return Ok(
-            matches!(other, Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)).then_some(false),
-        );
+        return Ok(matches!(
+            other,
+            Curve::Line(_) | Curve::Ray(_) | Curve::Circle(_) | Curve::Ellipse(_)
+        )
+        .then_some(false));
     };
     if polynomial(other, dec)? && curve.control_count() == other.control_count() {
         for reverse in [false, true] {
@@ -403,12 +403,30 @@ pub(super) fn line_points(
             break;
         }
     }
-    let equation = selected.ok_or_else(|| {
-        Refusal::new(
-            "intersect.bezier-line-overlap",
-            "a collinear finite section needs a bounded-overlap result",
-        )
-    })?;
+    let Some(equation) = selected else {
+        let overlap = || {
+            Refusal::new(
+                "intersect.bezier-line-overlap",
+                "a collinear finite section needs a bounded-overlap result",
+            )
+        };
+        if let Curve::Ray(ray) = geom.curve(line) {
+            let mut points = Vec::new();
+            for index in [0, curve.control_count() - 1] {
+                let point = curve.control(index);
+                match sign(
+                    &point.minus(&ray.carrier().origin).dot(&ray.carrier().dir),
+                    dec,
+                )? {
+                    Sign::Negative => {}
+                    Sign::Zero => points.push(point.clone()),
+                    Sign::Positive => return Err(overlap()),
+                }
+            }
+            return Ok(Some(points));
+        }
+        return Err(overlap());
+    };
     let mut result = Vec::new();
     for parameter in equation.real_roots(dec)? {
         if sign(&parameter, dec)? == Sign::Negative
@@ -424,7 +442,13 @@ pub(super) fn line_points(
             }
         }
         if on_line {
-            result.push(curve.point_at(&parameter, dec)?);
+            let point = curve.point_at(&parameter, dec)?;
+            if let Curve::Ray(ray) = geom.curve(line)
+                && !ray.retains(&point, dec)?
+            {
+                continue;
+            }
+            result.push(point);
         }
     }
     Ok(Some(result))

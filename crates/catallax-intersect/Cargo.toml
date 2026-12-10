@@ -3,7 +3,7 @@ name = "catallax-intersect"
 description = "Piece 4 of catallax: exact intersections of plane, cylinder and sphere pairs."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT"
 repository.workspace = true
 publish.workspace = true
 
@@ -22,7 +22,14 @@ workspace = true
 
 [dev-dependencies]
 catallax-numbers = { workspace = true, features = ["test-deadline"] }
+# The SSI corpus runner example reads and writes the corpus's JSON.
+serde_json = { version = "1", features = ["raw_value"] }
 rug = { version = "1.28", default-features = false, features = ["integer", "rational", "float", "std"] }
+
+[[example]]
+name = "ssi_case"
+# The runner's trimming tests run with the crate's tests.
+test = true
 
 [[bench]]
 name = "blind_speed"

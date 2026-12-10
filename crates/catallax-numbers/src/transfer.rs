@@ -15,10 +15,9 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"CXBODY\0\0";
-// Version 2 added the free wires of a body. Version 3 added the optional
-// tolerance of a vertex, an edge and a face. A reader takes all three: an
-// older record has no wires and no tolerances.
-const VERSION: u32 = 3;
+// Version 2 added free wires, version 3 added entity tolerances, and
+// version 4 added shared-sphere ellipse proofs to the geometry store.
+const VERSION: u32 = 4;
 const OLDEST_VERSION: u32 = 1;
 
 mod json;

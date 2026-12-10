@@ -1,7 +1,10 @@
 //! Immutable definitions with eager hardware bounds and demand-evaluated construction metadata.
 
-use crate::{Algebraic, Ball, Interval, IsolatedRoot, Rational};
-use std::sync::{Arc, LazyLock, OnceLock};
+use crate::{Algebraic, Ball, Decider, Interval, IsolatedRoot, Rational, Refusal};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, OnceLock},
+};
 
 /// Exact real expression. Cloning shares its immutable definition and caches.
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
@@ -169,6 +172,111 @@ impl Node {
                 unreachable!("leaf and nonrational metadata is already available")
             }
         }
+    }
+
+    fn budgeted_operand<'a>(
+        &'a self,
+        values: &'a HashMap<*const Node, Option<Rational>>,
+    ) -> Option<Option<&'a Rational>> {
+        if !self.rational_possible {
+            return Some(None);
+        }
+        match &self.expr {
+            Expr::Rational(value) => Some(Some(value)),
+            Expr::Algebraic(_) => Some(self.rational_value()),
+            _ => values.get(&std::ptr::from_ref(self)).map(Option::as_ref),
+        }
+    }
+
+    fn budgeted_dependency<'a>(
+        &'a self,
+        values: &HashMap<*const Node, Option<Rational>>,
+    ) -> Option<&'a Node> {
+        let (first, second) = match &self.expr {
+            Expr::Neg(a) | Expr::Square(a) | Expr::Pow(a, _) => (a, None),
+            Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) | Expr::Div(a, b) => (a, Some(b)),
+            _ => return None,
+        };
+        match first.node.budgeted_operand(values) {
+            None => Some(&first.node),
+            Some(None) => None,
+            Some(Some(_)) => {
+                let second = second?;
+                second
+                    .node
+                    .budgeted_operand(values)
+                    .is_none()
+                    .then_some(&second.node)
+            }
+        }
+    }
+
+    fn calculate_rational_budgeted(
+        &self,
+        values: &HashMap<*const Node, Option<Rational>>,
+        dec: &mut Decider,
+    ) -> Result<Option<Rational>, Refusal> {
+        fn operand<'a>(
+            operand: &'a Real,
+            values: &'a HashMap<*const Node, Option<Rational>>,
+        ) -> Option<&'a Rational> {
+            operand
+                .node
+                .budgeted_operand(values)
+                .expect("charged dependency is ready")
+        }
+        fn binary<'a>(
+            a: &'a Real,
+            b: &'a Real,
+            values: &'a HashMap<*const Node, Option<Rational>>,
+        ) -> Option<(&'a Rational, &'a Rational)> {
+            Some((operand(a, values)?, operand(b, values)?))
+        }
+        Ok(match &self.expr {
+            Expr::Add(a, b) => binary(a, b, values)
+                .map(|(a, b)| dec.exact_add(a, b))
+                .transpose()?,
+            Expr::Sub(a, b) => binary(a, b, values)
+                .map(|(a, b)| dec.exact_sub(a, b))
+                .transpose()?,
+            Expr::Mul(a, b) => binary(a, b, values)
+                .map(|(a, b)| dec.exact_mul(a, b))
+                .transpose()?,
+            Expr::Div(a, b) => binary(a, b, values)
+                .filter(|(_, b)| !b.is_zero())
+                .map(|(a, b)| dec.exact_div(a, b))
+                .transpose()?,
+            Expr::Neg(a) => {
+                let Some(value) = operand(a, values) else {
+                    return Ok(None);
+                };
+                dec.reserve_rational_copy(value)?;
+                Some(-value)
+            }
+
+            Expr::Square(a) => operand(a, values)
+                .map(|a| dec.exact_mul(a, a))
+                .transpose()?,
+            Expr::Pow(a, exponent) => {
+                let Some(factor) = operand(a, values) else {
+                    return Ok(None);
+                };
+                let mut factor = std::borrow::Cow::Borrowed(factor);
+                let mut value = Rational::one();
+                let mut n = *exponent;
+                while n != 0 {
+                    if n & 1 != 0 {
+                        value = dec.exact_mul(&value, &factor)?;
+                    }
+                    n >>= 1;
+                    if n != 0 {
+                        factor = std::borrow::Cow::Owned(dec.exact_mul(&factor, &factor)?);
+                    }
+                }
+                Some(value)
+            }
+            _ => unreachable!("leaf and nonrational metadata is already available"),
+        })
     }
 
     fn calculate_coarse(&self) -> Option<Ball> {
@@ -444,6 +552,32 @@ impl Real {
     pub fn as_rational(&self) -> Option<Rational> {
         self.rational_ref().cloned()
     }
+    /// Realizes syntactically rational coefficients within the current allowance, independent of shared memo state.
+    pub fn rational_budgeted(&self, dec: &mut Decider) -> Result<Option<Rational>, Refusal> {
+        let root = self.node.as_ref();
+        let mut values = HashMap::new();
+        if let Some(value) = root.budgeted_operand(&values) {
+            if let Some(value) = value {
+                dec.reserve_rational_copy(value)?;
+                return Ok(Some(value.clone()));
+            }
+            return Ok(None);
+        }
+        dec.charge_work(1)?;
+        let mut pending = vec![root];
+        while let Some(&node) = pending.last() {
+            if let Some(dependency) = node.budgeted_dependency(&values) {
+                dec.charge_work(1)?;
+                pending.push(dependency);
+            } else {
+                let value = node.calculate_rational_budgeted(&values, dec)?;
+                values.insert(std::ptr::from_ref(node), value);
+                pending.pop();
+            }
+        }
+        Ok(values.remove(&std::ptr::from_ref(root)).unwrap())
+    }
+
     /// Borrows a syntactically rational value, computing exact metadata without refinement.
     pub fn rational_ref(&self) -> Option<&Rational> {
         self.node.rational_ref()
@@ -632,5 +766,30 @@ impl From<i64> for Real {
 impl From<Algebraic> for Real {
     fn from(a: Algebraic) -> Self {
         Self::from_algebraic(a)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::with_operation_budget;
+
+    #[test]
+    fn budgeted_realization_keeps_a_wide_product_memo_cold() {
+        let scale = Real::from(Rational::one().mul_pow2(8192));
+        let product = &scale * &scale;
+        assert!(product.node.rational.get().is_none());
+
+        let (result, work) =
+            with_operation_budget(512, || product.rational_budgeted(&mut Decider::default()));
+        assert_eq!(result.unwrap_err().code, "numbers.operation-budget");
+        assert!(work.uncharged < 130 * 130);
+        assert!(product.node.rational.get().is_none());
+
+        let (result, _) = with_operation_budget(100_000, || {
+            product.rational_budgeted(&mut Decider::default())
+        });
+        assert_eq!(result.unwrap(), Some(Rational::one().mul_pow2(16_384)));
+        assert!(product.node.rational.get().is_none());
     }
 }

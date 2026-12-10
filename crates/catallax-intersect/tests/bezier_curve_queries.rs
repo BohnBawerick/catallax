@@ -1,10 +1,14 @@
 //! Exact curve queries retain their finite section proof.
 
 use catallax_intersect::{
-    Component, Contact, CurveSurface, SurfacePair, intersect_curve_surface, intersect_surfaces,
-    same_curve,
+    Component, Contact, CurveSurface, SurfacePair, intersect_curve_surface,
+    intersect_curve_surface_framed, intersect_curve_surface_with_line_parameter,
+    intersect_surfaces, same_curve,
 };
-use catallax_numbers::{Decider, Fact, FactKind, FactOrigin, Outcome, Rational, ZeroProof};
+use catallax_numbers::{
+    Decider, Fact, FactKind, FactOrigin, Outcome, Rational, Real, TestDeadline, TestDeadlinePoint,
+    ZeroProof,
+};
 use catallax_shapes::{
     Apart, BezierExtrusion, Curve, CurveId, GeomKey, GeomStore, Line, Plane, RPoint3, RVector3,
     Surface, SurfaceId,
@@ -202,6 +206,326 @@ fn finite_section_line_meetings_include_tangent_and_generator_hits() {
         assert_eq!(points.len(), count);
         for point in points {
             assert!(dec.sign(&(&point.z - &1.into())).is_coincident());
+        }
+    }
+}
+
+#[test]
+fn ray_endpoint_contact_on_finite_bezier_support() {
+    let mut dec = Decider::default();
+    let mut geom = GeomStore::new();
+    let wall = wall(&mut geom, &mut dec);
+    let ray = geom.add_curve(Curve::Ray(
+        catallax_shapes::Ray::new(p(0, 0, 1).into(), v(1, 0, 0).into(), &mut dec).unwrap(),
+    ));
+    let CurveSurface::Meets(hits) = intersect_curve_surface(&mut geom, ray, wall, &mut dec)
+        .unwrap()
+        .value
+    else {
+        panic!("expected two hits on the finite wall");
+    };
+    let [apex, interior] = hits.as_slice() else {
+        panic!("expected the apex and one interior hit");
+    };
+    assert_eq!(geom.position(apex.point).as_rational(), Some(p(0, 0, 1)));
+    assert_eq!(
+        geom.position(interior.point).as_rational(),
+        Some(p(4, 0, 1))
+    );
+    assert_eq!(apex.contact, Contact::Tangent);
+    assert_eq!(interior.contact, Contact::Crossing);
+}
+
+#[test]
+fn finite_ray_deadline_leaves_no_hits_or_incidence() {
+    let mut dec = Decider::default();
+    let mut geom = GeomStore::new();
+    let controls = [(0, 3), (8, -1), (16, -7), (24, 9)].map(|(x, y)| {
+        RPoint3::new(
+            Rational::from_ratio(x, 24).unwrap(),
+            Rational::from_ratio(y, 24).unwrap(),
+            0.into(),
+        )
+    });
+    let wall = geom.add_surface(Surface::BSpline(
+        BezierExtrusion::new(controls.into(), v(0, 0, 1), &mut dec)
+            .unwrap()
+            .into(),
+    ));
+    let apex = RPoint3::new(0.into(), 0.into(), Rational::from_ratio(1, 2).unwrap());
+    let ray = geom.add_curve(Curve::Ray(
+        catallax_shapes::Ray::new(apex.into(), v(1, 0, 0).into(), &mut dec).unwrap(),
+    ));
+    let before = (geom.point_count(), geom.facts().len());
+    for query in [
+        intersect_curve_surface,
+        intersect_curve_surface_framed,
+        intersect_curve_surface_with_line_parameter,
+    ] {
+        let run = |checks| {
+            let mut trial = geom.clone();
+            let mut dec = Decider::default();
+            let clock = TestDeadline::after(TestDeadlinePoint::Work, checks);
+            dec.set_deadline(Some(clock.instant()));
+            let answer = query(&mut trial, ray, wall, &mut dec);
+            drop(clock);
+            dec.set_deadline(None);
+            match answer {
+                Err(error) => {
+                    assert_eq!(error.code, "numbers.deadline");
+                    assert_eq!((trial.point_count(), trial.facts().len()), before);
+                    false
+                }
+                Ok(answer) => {
+                    let CurveSurface::Meets(hits) = answer.value else {
+                        panic!("expected finite ray hits");
+                    };
+                    let [first, second] = hits.as_slice() else {
+                        panic!("expected two ray hits");
+                    };
+                    let quarter = Real::from(Rational::from_ratio(1, 4).unwrap());
+                    let half = Real::from(Rational::from_ratio(1, 2).unwrap());
+                    for (hit, expected) in [(first, quarter), (second, half.sqrt())] {
+                        assert_eq!(hit.contact, Contact::Crossing);
+                        assert!(
+                            dec.compare(&trial.position(hit.point).x, &expected)
+                                .is_coincident()
+                        );
+                    }
+                    true
+                }
+            }
+        };
+        let (mut refuses, mut succeeds) = (2, 65_536);
+        assert!(!run(refuses));
+        assert!(run(succeeds));
+        while succeeds - refuses > 1 {
+            let checks = (refuses + succeeds) / 2;
+            if run(checks) {
+                succeeds = checks;
+            } else {
+                refuses = checks;
+            }
+        }
+    }
+}
+
+#[test]
+fn whole_line_bezier_query_declines_a_ray() {
+    let mut dec = Decider::default();
+    let mut geom = GeomStore::new();
+    let wall = wall(&mut geom, &mut dec);
+    let curve = section(&mut geom, wall, 1, false, &mut dec);
+    let ray = geom.add_curve(Curve::Ray(
+        catallax_shapes::Ray::new(p(5, 0, 1).into(), v(1, 0, 0).into(), &mut dec).unwrap(),
+    ));
+    assert!(
+        catallax_intersect::bezier_section_line_points(&geom, curve, ray, &mut dec)
+            .unwrap()
+            .is_none()
+    );
+    for (a, b) in [(curve, ray), (ray, curve)] {
+        assert_eq!(same_curve(&geom, a, b, &mut dec), Outcome::Proven(Apart));
+    }
+    let unproved = geom.add_curve(geom.curve(curve).clone());
+    for (a, b) in [(unproved, ray), (ray, unproved)] {
+        assert!(matches!(
+            same_curve(&geom, a, b, &mut dec),
+            Outcome::Refused(error) if error.code == "intersect.parametric-coincidence"
+        ));
+    }
+}
+
+#[test]
+fn finite_ray_keeps_only_forward_hits_and_admits_a_tangent_apex() {
+    let mut dec = Decider::default();
+    let mut geom = GeomStore::new();
+    let controls = [(0, -9), (64, 19), (128, -33), (192, 27)].map(|(x, y)| {
+        RPoint3::new(
+            Rational::from_ratio(x, 192).unwrap(),
+            Rational::from_ratio(y, 192).unwrap(),
+            0.into(),
+        )
+    });
+    let wall = geom.add_surface(Surface::BSpline(
+        BezierExtrusion::new(controls.into(), v(0, 0, 1), &mut dec)
+            .unwrap()
+            .into(),
+    ));
+    let height = Rational::from_ratio(1, 2).unwrap();
+    let at = |numerator, denominator| {
+        RPoint3::new(
+            Rational::from_ratio(numerator, denominator).unwrap(),
+            0.into(),
+            height.clone(),
+        )
+        .to_real()
+    };
+    let line = geom.add_curve(Curve::Line(
+        Line::new(at(0, 1), v(1, 0, 0).into(), &mut dec).unwrap(),
+    ));
+    let [interior_ray, apex_ray, past_ray] = [at(0, 1), at(1, 4), at(1, 2)].map(|apex| {
+        geom.add_curve(Curve::Ray(
+            catallax_shapes::Ray::new(apex, v(1, 0, 0).into(), &mut dec).unwrap(),
+        ))
+    });
+    let crossing = (at(3, 4), Contact::Crossing);
+    for query in [
+        intersect_curve_surface,
+        intersect_curve_surface_framed,
+        intersect_curve_surface_with_line_parameter,
+    ] {
+        for curve in [line, interior_ray] {
+            assert_eq!(
+                query(&mut geom, curve, wall, &mut dec).unwrap_err().code,
+                "intersect.parametric-surface"
+            );
+        }
+        let apex_hits = [(at(1, 4), Contact::Tangent), crossing.clone()];
+        for (ray, expected) in [
+            (apex_ray, apex_hits.as_slice()),
+            (past_ray, std::slice::from_ref(&crossing)),
+        ] {
+            let CurveSurface::Meets(hits) = query(&mut geom, ray, wall, &mut dec).unwrap().value
+            else {
+                panic!("expected finite ray hits");
+            };
+            assert_eq!(hits.len(), expected.len());
+            for (hit, (position, contact)) in hits.iter().zip(expected) {
+                assert_eq!(hit.contact, *contact);
+                assert!(
+                    dec.sign(&geom.position(hit.point).minus(position).norm_squared())
+                        .is_coincident()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn bezier_generator_hits_follow_the_finite_forward_interval() {
+    let mut dec = Decider::default();
+    let mut geom = GeomStore::new();
+    let wall = wall(&mut geom, &mut dec);
+    for (direction, endpoint, beyond) in [(1, 2, 3), (-1, 0, -1)] {
+        let [touch, miss, overlap] = [endpoint, beyond, 1].map(|height| {
+            geom.add_curve(Curve::Ray(
+                catallax_shapes::Ray::new(
+                    p(2, 3, height).into(),
+                    v(0, 0, direction).into(),
+                    &mut dec,
+                )
+                .unwrap(),
+            ))
+        });
+        let line = geom.add_curve(Curve::Line(
+            Line::new(
+                p(2, 3, endpoint).into(),
+                v(0, 0, direction).into(),
+                &mut dec,
+            )
+            .unwrap(),
+        ));
+        for query in [
+            intersect_curve_surface,
+            intersect_curve_surface_framed,
+            intersect_curve_surface_with_line_parameter,
+        ] {
+            assert_eq!(
+                query(&mut geom, miss, wall, &mut dec).unwrap().value,
+                CurveSurface::Disjoint
+            );
+            for curve in [line, overlap] {
+                assert_eq!(
+                    query(&mut geom, curve, wall, &mut dec).unwrap_err().code,
+                    "intersect.parametric-surface"
+                );
+            }
+            for cached in [false, true] {
+                let mut contact_decider = Decider::default();
+                let CurveSurface::Meets(hits) = query(&mut geom, touch, wall, &mut contact_decider)
+                    .unwrap()
+                    .value
+                else {
+                    panic!("expected the shared endpoint of the ray and generator");
+                };
+                let [hit] = hits.as_slice() else {
+                    panic!("expected exactly one endpoint");
+                };
+                assert_eq!(
+                    geom.position(hit.point).as_rational(),
+                    Some(p(2, 3, endpoint))
+                );
+                assert_eq!(hit.contact, Contact::Tangent);
+                if cached {
+                    assert_eq!(contact_decider.stats().coincident_fact, 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn coplanar_bezier_rays_clip_the_finite_patch() {
+    let mut dec = Decider::default();
+    let mut geom = GeomStore::new();
+    let patch = BezierExtrusion::new(
+        vec![p(0, 0, 0), p(2, 0, 0), p(4, 0, 0)],
+        v(0, 0, 2),
+        &mut dec,
+    )
+    .unwrap();
+    let wall = geom.add_surface(Surface::BSpline(patch.into()));
+    for (origin, direction, expected) in [
+        (p(5, 0, 1), v(1, 0, 0), None),
+        (p(4, 0, 1), v(1, 0, 0), Some(p(4, 0, 1))),
+        (p(-1, 0, 1), v(-1, 0, 0), None),
+        (p(0, 0, 1), v(-1, 0, 0), Some(p(0, 0, 1))),
+        (p(0, 0, 3), v(1, 0, 0), None),
+        (p(3, 0, 3), v(1, 0, -1), Some(p(4, 0, 2))),
+        (p(1, 0, -1), v(-1, 0, 1), Some(p(0, 0, 0))),
+    ] {
+        let ray = geom.add_curve(Curve::Ray(
+            catallax_shapes::Ray::new(origin.into(), direction.into(), &mut dec).unwrap(),
+        ));
+        for query in [
+            intersect_curve_surface,
+            intersect_curve_surface_framed,
+            intersect_curve_surface_with_line_parameter,
+        ] {
+            let answer = query(&mut geom, ray, wall, &mut dec).unwrap();
+            assert!(answer.marks.is_empty());
+            if let Some(expected) = &expected {
+                let CurveSurface::Meets(hits) = answer.value else {
+                    panic!("expected a shared endpoint or corner");
+                };
+                let [hit] = hits.as_slice() else {
+                    panic!("expected exactly one hit");
+                };
+                assert_eq!(
+                    geom.position(hit.point).as_rational().as_ref(),
+                    Some(expected)
+                );
+                assert_eq!(hit.contact, Contact::Tangent);
+            } else {
+                assert_eq!(answer.value, CurveSurface::Disjoint);
+            }
+        }
+    }
+    let line = Line::new(p(2, 0, 1).into(), v(1, 0, 0).into(), &mut dec).unwrap();
+    let ray = catallax_shapes::Ray::new(line.origin.clone(), line.dir.clone(), &mut dec).unwrap();
+    let overlap = geom.add_curve(Curve::Ray(ray));
+    let whole = geom.add_curve(Curve::Line(line));
+    for query in [
+        intersect_curve_surface,
+        intersect_curve_surface_framed,
+        intersect_curve_surface_with_line_parameter,
+    ] {
+        for curve in [overlap, whole] {
+            assert_eq!(
+                query(&mut geom, curve, wall, &mut dec).unwrap_err().code,
+                "intersect.parametric-surface"
+            );
         }
     }
 }

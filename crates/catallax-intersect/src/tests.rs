@@ -498,7 +498,7 @@ fn irrational_lines_and_circles_keep_exact_definitions() {
     }
 }
 #[test]
-fn cylinder_nodes_and_steinmetz_refusal_are_transactional() {
+fn tangent_cylinder_sections_share_their_node() {
     let mut g = GeomStore::new();
     let mut d = dec();
     let a = cyl(&mut g, p(0, 0, 0), v(0, 0, 1), 2, v(1, 0, 0));
@@ -513,14 +513,6 @@ fn cylinder_nodes_and_steinmetz_refusal_are_transactional() {
         .collect();
     assert_eq!(singular[0], singular[1]);
     point_equal(&g.position(singular[0]), &p(0, 2, 0).to_real(), &mut d);
-    let a = cyl(&mut g, p(0, 0, 0), v(0, 0, 1), 1, v(1, 0, 0));
-    let b = cyl(&mut g, p(0, 0, 0), v(1, 1, 0), 1, v(0, 0, 1));
-    let count = (g.curve_count(), g.point_count());
-    assert_eq!(
-        intersect_surfaces(&mut g, a, b, &mut d).unwrap_err().code,
-        "intersect.unsupported-pair"
-    );
-    assert_eq!(count, (g.curve_count(), g.point_count()));
 }
 #[test]
 fn inside_tangency_near_misses_follow_exact_distance() {

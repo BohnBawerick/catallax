@@ -7,11 +7,14 @@
 //! Exact rational spline construction and finite-domain editing. These definitions
 //! carry no regularity, trim, incidence or solid certificate.
 
-use crate::{BSplineCurve, BSplineSurface, Point3};
-use catallax_numbers::{Decider, Rational, Real, Refusal, Sign};
+use crate::{BSplineCurve, BSplineSurface, OffsetFit, Point3};
+use catallax_numbers::{Decider, ExactWork, Rational, Real, Refusal, Sign};
 
+mod bicubic;
 mod build;
 mod edit;
+
+pub use bicubic::BicubicGrid;
 
 /// Euclidean millimetre coordinates. Weights are always stored separately.
 pub type RationalPoint = [Rational; 3];
@@ -23,7 +26,23 @@ fn invalid(detail: impl Into<String>) -> Refusal {
 }
 
 fn axis(degree: usize, knots: &[Rational], count: usize, dec: &Decider) -> Result<(), Refusal> {
-    dec.check_deadline()?;
+    axis_with(
+        degree,
+        knots,
+        count,
+        || dec.check_deadline(),
+        |a, b| Ok(a.cmp(b)),
+    )
+}
+
+fn axis_with(
+    degree: usize,
+    knots: &[Rational],
+    count: usize,
+    check: impl Fn() -> Result<(), Refusal>,
+    mut compare: impl FnMut(&Rational, &Rational) -> Result<std::cmp::Ordering, Refusal>,
+) -> Result<(), Refusal> {
+    check()?;
     if degree == 0
         || degree >= count
         || count.checked_add(degree).and_then(|n| n.checked_add(1)) != Some(knots.len())
@@ -34,21 +53,50 @@ fn axis(degree: usize, knots: &[Rational], count: usize, dec: &Decider) -> Resul
     }
     let mut multiplicity = 1;
     for pair in knots.windows(2) {
-        dec.check_deadline()?;
-        if pair[0] > pair[1] {
+        check()?;
+        let order = compare(&pair[0], &pair[1])?;
+        if order.is_gt() {
             return Err(invalid("decreasing knots"));
         }
-        multiplicity = if pair[0] == pair[1] {
-            multiplicity + 1
-        } else {
-            1
-        };
+        multiplicity = if order.is_eq() { multiplicity + 1 } else { 1 };
         if multiplicity > degree + 1 {
             return Err(invalid("knot multiplicity exceeds degree plus one"));
         }
     }
-    if knots[degree] >= knots[count] {
+    if !compare(&knots[degree], &knots[count])?.is_lt() {
         return Err(invalid("empty active knot domain"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_bicubic_axis(
+    knots: &[Rational],
+    count: usize,
+    dec: &mut ExactWork<'_>,
+) -> Result<(), Refusal> {
+    axis_with(
+        3,
+        knots,
+        count,
+        || Ok(()),
+        |a, b| {
+            dec.reserve_exact_steps(1)?;
+            dec.exact_cmp(a, b)
+        },
+    )?;
+    dec.reserve_exact_steps(2)?;
+    if !dec.exact_eq(&knots[0], &knots[3])? || !dec.exact_eq(&knots[count], &knots[count + 3])? {
+        return Err(invalid(
+            "prescribed interpolation requires clamped knot ends",
+        ));
+    }
+    dec.reserve_exact_steps(count.saturating_sub(5) as u64)?;
+    for pair in knots[4..count].windows(2) {
+        if dec.exact_eq(&pair[0], &pair[1])? {
+            return Err(invalid(
+                "prescribed interpolation requires simple interior knots",
+            ));
+        }
     }
     Ok(())
 }
@@ -384,6 +432,11 @@ impl RationalSplineSurface {
             self.extracted(self.domain(), dec)
         }
     }
+    /// Prepares a clamped, simple-knot, unit-weight bicubic value net for position proofs.
+    pub fn to_offset_fit(&self, dec: &mut Decider) -> Result<OffsetFit, Refusal> {
+        OffsetFit::from_unit_rational_spline(self, dec)
+    }
+
     /// Catallax's existing certified interval evaluator over the exact source
     /// domain. Surface regularity, trims and solid validity remain unproved.
     pub fn to_surface(&self, dec: &mut Decider) -> Result<BSplineSurface, Refusal> {

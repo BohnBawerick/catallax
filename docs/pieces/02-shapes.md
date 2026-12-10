@@ -33,7 +33,7 @@ Chart evaluation must enclose algebraic constants through piece 1 under the call
 
 Keep `Rotation::from_quaternion(Rational, Rational, Rational, Rational)` as the checked rational-input convenience constructor. Add `Rotation::from_real_quaternion(Real, Real, Real, Real, &mut Decider) -> Result<Rotation, Refusal>` with the same matrix formula and a proven nonzero norm. `matrix()` returns `&[[Real; 3]; 3]`. The algebraic constructor validates expression domains before division. Composition and inversion preserve certified orthogonality and determinant one by construction; do not re-prove them after every application.
 
-`Pose::translation` uses `Vector3`. The checked constructor is `Pose::new(rotation: Rotation, translation: Vector3, dec: &mut Decider) -> Result<Pose, Refusal>`; it validates the translation expressions. `identity`, `then` and `inverse` remain infallible on validated poses. `Rotation::apply` and `Pose::apply_vector` take `&Vector3` and return `Vector3`; `Pose::apply_point` takes `&Point3` and returns `Point3`. The existing `apply_real` and `apply_real_point` may remain aliases. Rational callers convert once at this boundary. Posing an entity preserves its exact dimensions and construction provenance. Tests compare posed coordinates through exact decisions, not structural `==`.
+`Pose::translation` uses `Vector3`. The checked constructor is `Pose::new(rotation: Rotation, translation: Vector3, dec: &mut Decider) -> Result<Pose, Refusal>`; it validates the translation expressions. `identity`, `then` and `inverse` remain infallible on validated poses. `Rotation::apply` and `Pose::apply_vector` take `&Vector3` and return `Vector3`; `Pose::apply_point` takes `&Point3` and returns `Point3`. The existing `apply_real` and `apply_real_point` may remain aliases. Rational callers convert once at this boundary. Posing an entity preserves its exact dimensions and the provenance carried by its definition. The [shared-sphere ellipse proof](04-intersections.md#where-a-curve-meets-a-surface) belongs to the geometry store. Tests compare posed coordinates through exact decisions, not structural `==`.
 
 `Point3::rational_components`, `Vector3::rational_components` and `Rotation::rational_matrix` expose borrowed rational entries when all components are cached exact rationals. They do not eliminate, refine or round algebraic expressions. `same_definition` only proves positive construction identity for reuse; a false result is not a geometric inequality proof.
 
@@ -185,7 +185,7 @@ Preserve the successful rational corpus and add independent cases for algebraic 
 Piece 2 holds the exact definitions of geometry and answers exact questions about one or two objects at a time.
 
 - Rational points and vectors, and poses: rigid motions with exact rational rotations.
-- The analytic surfaces (plane, cylinder, cone, sphere, torus) and the analytic curves (line, circle, ellipse), each with exact rational parameters.
+- [Analytic surfaces](#surfaces) and [curves](#curves) with exact parameters.
 - Geometry stored by definition: an intersection curve ("this branch of where these two surfaces meet") and a point where objects meet ("where these meet, this one").
 - The write-once geometry store, `GeomStore`, with typed handles and the fact book of construction facts.
 - Decisions about single objects: which side of a surface a point is on, whether a point is on a curve, whether two points are the same point, whether two surfaces are the same point set, and whether two surface normals point the same way.
@@ -199,15 +199,15 @@ Every value in this piece has one of the exact types below. The table is part of
 
 | What | Type | Meaning |
 | --- | --- | --- |
-| Defining parameters of surfaces and curves: points, directions, radii, squared radii, slopes | `Rational`, `RPoint3`, `RVector3` | Exact rationals, given by the caller |
+| Defining parameters of surfaces and curves: points, directions, radii, squared radii, slopes | `Real`, `Point3`, `Vector3` | Exact values, including rationals |
 | Rotation matrices and translations | `Rational`, `RVector3` | Exact rationals |
 | Positions of points, gradients, normals | `Point3`, `Vector3`, whose coordinates are `Real` | Exact real numbers. Building them decides nothing and never fails; their signs are decided through the `Decider` |
-| Implicit polynomials and curve equations | `MPoly` in 3 variables with `Rational` coefficients | Exact. Variable 0 is `x`, 1 is `y`, 2 is `z` |
+| Implicit polynomials and curve equations | `RealPoly` in 3 variables | Exact, with a rational path when the coefficients permit it. Variable 0 is `x`, 1 is `y`, 2 is `z` |
 | Parameter values and evaluated points | `Ball` | Proven enclosures at the caller's precision |
 | Cached coordinates | `f64` | For display and search only. No decision reads them |
 
-A length that is the square root of a rational is stored squared, as a `Rational`: the radius of a circle cut from a sphere by a plane, and the semi-axes of an ellipse.
-Directions are never normalised. A direction is any non-zero rational vector; only its direction carries meaning (and its sign, where the table says so).
+Circles and ellipses store squared dimensions as exact `Real` values.
+Definitions store nonzero direction vectors at their original scale.
 Unit vectors such as `ref_dir / |ref_dir|` appear only inside `Real` and `Ball` expressions, where the square root is exact or enclosed.
 
 ## Poses
@@ -334,13 +334,14 @@ Because rotations preserve dot products, cross products and lengths, the implici
 | Curve | Fields | Natural direction | Parametrisation `C(t)` | Closed |
 | --- | --- | --- | --- | --- |
 | Line | `origin`, `dir` | `dir` | `origin + t dir` (`t` is not arc length) | no |
+| Ray | apex, forward direction | forward | apex plus `t` times forward, for `t >= 0` | no |
 | Circle | `center`, `normal`, `radius_sq`, `ref_dir` | counter-clockwise seen from the tip of `normal` | `center + sqrt(radius_sq) (cos t e1 + sin t e2)` | yes |
 | Ellipse | `center`, `normal`, `major_dir`, `major_sq`, `minor_sq` | counter-clockwise seen from the tip of `normal` | `center + sqrt(major_sq) cos t e1 + sqrt(minor_sq) sin t e2` | yes |
 | Intersection | `surfaces: [SurfaceId; 2]`, `witness: PointId` | `grad f0 x grad f1` at regular points | none here; piece 4 traces it | piece 4 decides |
 
 For circles and ellipses, `e1` is `ref_dir` (or `major_dir`) normalised, `e3` is `normal` normalised, and `e2 = e3 x e1`. The parameter `t` is periodic with period `2 pi`, and `t = 0` is the point in the `e1` direction.
 
-Each analytic curve struct has public fields and a constructor `new(...) -> Result<Self, Refusal>` that runs these checks in order:
+Analytic curves have checked constructors `new(...) -> Result<Self, Refusal>`. Lines, circles and ellipses expose their fields. A ray exposes its line carrier through `Ray::carrier`. Constructors run the relevant checks in this order.
 
 1. `shapes.zero-vector`: `dir`, `normal`, `ref_dir` or `major_dir` is the zero vector.
 2. `shapes.non-positive-radius`: a circle's `radius_sq <= 0`. `shapes.ellipse-axes`: an ellipse without `0 < minor_sq < major_sq`.
@@ -353,16 +354,17 @@ An ellipse with equal semi-axes is a circle and must be built as a `Circle`, so 
 | Curve | Equations |
 | --- | --- |
 | Line | the components of `(x - origin) x dir`, in `x`, `y`, `z` order, leaving out any that is the zero polynomial (two or three equations) |
+| Ray | the equations of its line carrier |
 | Circle | `(x - center) . normal`, then `\|x - center\|^2 - radius_sq` |
 | Ellipse | `(x - center) . normal`, then `((x - center) . d1)^2 / (\|d1\|^2 major_sq) + ((x - center) . d2)^2 / (\|d2\|^2 minor_sq) - 1`, with `d1 = major_dir` and `d2 = normal x major_dir` |
 | Intersection | `store.implicit(surfaces[0])`, then `store.implicit(surfaces[1])` |
 
-For a line, a circle and an ellipse, the common real zero set of the equations is exactly the curve. For an intersection curve it is the whole meeting set of the two surfaces, which contains the curve.
+The common real zero set gives the whole line, circle or ellipse. A ray also requires a nonnegative parameter from its apex. For an intersection curve the equations describe the whole meeting set of the two surfaces.
 
-- `Curve::is_closed()`: `Some(false)` for a line, `Some(true)` for a circle and an ellipse, `None` for an intersection curve.
+- `Curve::is_closed()`: `Some(false)` for a line or ray, `Some(true)` for a circle or ellipse, `None` for an intersection curve.
 - `Curve::transformed(pose)`: moves point fields with `apply_point` and directions with `apply_vector`, keeps `radius_sq`, `major_sq` and `minor_sq`. `None` for an intersection curve, whose surfaces are handles: to move one, move its surfaces and witness and add a new curve.
-- `Curve::evaluate(t)`: three balls containing `C(t)` for every `t` in the ball. `None` for an intersection curve.
-- `Curve::parameter_origin(store)`: the exact point at `t = 0` as a `Point3`. A line's `origin`; a circle's `center + sqrt(radius_sq / |ref_dir|^2) ref_dir`; an ellipse's `center + sqrt(major_sq / |major_dir|^2) major_dir`; an intersection curve's witness position. Piece 4 starts closed-curve orderings there, and piece 7 puts a ring edge's vertex there.
+- `Curve::evaluate(t)`: three balls containing `C(t)` for every `t` in the ball. `None` for a ray or intersection curve.
+- `Curve::parameter_origin(store)`: the exact point at `t = 0` as a `Point3`. A line uses its `origin`, a ray its apex, a circle `center + sqrt(radius_sq / |ref_dir|^2) ref_dir`, an ellipse `center + sqrt(major_sq / |major_dir|^2) major_dir`, and an intersection curve its witness position. Piece 4 starts closed-curve orderings there, and piece 7 puts a ring edge's vertex there.
 
 ### Intersection curves
 
@@ -455,9 +457,10 @@ The other decisions build exact `Real` values from the definitions and decide th
 - `side` and `side_of` decide the sign of `f_s(position)`.
 - `point_on_curve` decides the value of each equation at the position, one `Decider::sign` per equation in the order of `equations()`. `same_point` decides the coordinate differences `a - b`, one `Decider::sign` each, in the order `x`, `y`, `z`.
   The first of these that ends `Proven` non-zero gives `Proven(Apart)`, and the first that ends `Refused` gives that refusal, whichever comes first; no further decision is made. When neither happens, the outcome is `NotExact` if any ended `NotExact`, and `ProvenCoincident` if all were proven zero.
+- For a ray, `point_on_curve` checks its forward domain before evaluating the line equations. An undecidable domain returns a refusal.
 - `normals_agree` decides the sign of the dot product of the two gradients at `position(at)`. The point need not lie on either surface.
 
-So `side`, `side_of` and `normals_agree` make exactly one piece 1 decision off the fact path, and `point_on_curve` and `same_point` make one per equation or coordinate until they stop. Which proof path each decision takes, and its work, are piece 1's.
+Off the fact path, `side`, `side_of` and `normals_agree` make one piece 1 decision. `point_on_curve` and `same_point` make one per equation or coordinate until they stop, with the domain check above for rays. Piece 1 determines the proof path and work of each decision.
 
 ### When a decision cannot prove
 
@@ -470,7 +473,7 @@ So `side`, `side_of` and `normals_agree` make exactly one piece 1 decision off t
 A `NotExact` from `side`, `side_of`, `point_on_curve` or `same_point` carries a **distance bound**: a rational `b` with a proof about distances, in model units, as listed below. Callers that mark it use `BoundKind::Distance`.
 
 - `side`, `side_of`: the distance from the point to the carrier of `s`.
-- `point_on_curve` on a line, circle or ellipse: the distance from the point to the curve.
+- `point_on_curve` on a line, ray, circle or ellipse: the distance from the point to the curve.
 - `point_on_curve` on an intersection curve: the distance from the point to each of the two surfaces' carriers. This is not a bound on the distance to the curve: where the surfaces meet at a small angle, a point close to both can be far from their meeting. No sharper bound follows from the two implicit values alone.
 - `same_point`: the distance between the two points.
 

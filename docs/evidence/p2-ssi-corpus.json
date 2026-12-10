@@ -1,0 +1,3925 @@
+{
+ "corpus": {
+  "url": "https://github.com/jyviko/ssi-corpus.git",
+  "commit": "b04c8a6093a8b3505d865d1dd874ec3879ccb1f9",
+  "mode": "gsi",
+  "approximation_tolerance": "1e-6"
+ },
+ "catallax": "d4391c827bad13cf740a78b0ac14db786cf5a920",
+ "work_allowance": 100000000,
+ "approximated_input_pairs": 4,
+ "counts": {
+  "as-given": {
+   "answered": 63,
+   "refused": 32,
+   "wrong": 0,
+   "crashed": 0,
+   "runner error": 24
+  },
+  "moved": {
+   "answered": 62,
+   "refused": 33,
+   "wrong": 0,
+   "crashed": 0,
+   "runner error": 24
+  },
+  "turned": {
+   "answered": 61,
+   "refused": 34,
+   "wrong": 0,
+   "crashed": 0,
+   "runner error": 24
+  },
+  "scaled": {
+   "answered": 63,
+   "refused": 32,
+   "wrong": 0,
+   "crashed": 0,
+   "runner error": 24
+  }
+ },
+ "outcome_differs_by_pose": [
+  "c1n_parab_parab_circle",
+  "c9n_deg6_circle",
+  "c9n_rational_deg5_cyl_arc"
+ ],
+ "work_increase_over_10_percent": {
+  "c1n_parab_parab_circle": [
+   "turned"
+  ],
+  "c1n_saddle_plane_hyperbola": [
+   "turned"
+  ],
+  "c2n_parabcyl_plane": [
+   "turned"
+  ],
+  "c2n_quartic_circle": [
+   "turned"
+  ],
+  "c3n_four_points": [
+   "turned"
+  ],
+  "c3n_parab_apex": [
+   "turned"
+  ],
+  "c3n_parab_parab_apex": [
+   "turned"
+  ],
+  "c4_viviani_figure8": [
+   "moved",
+   "turned",
+   "scaled"
+  ],
+  "c4n_cusp": [
+   "turned"
+  ],
+  "c4n_saddle_tangent_plane": [
+   "turned"
+  ],
+  "c6n_plane_vs_nurbsplane": [
+   "turned"
+  ],
+  "c6n_sphere_vs_nurbssphere": [
+   "moved"
+  ],
+  "c7_angle_planes_1e-3": [
+   "turned"
+  ],
+  "c7_angle_planes_1e-4": [
+   "turned"
+  ],
+  "c7_angle_planes_1e-5": [
+   "turned"
+  ],
+  "c7_angle_planes_1e-6": [
+   "turned"
+  ],
+  "c7_angle_planes_1e-7": [
+   "turned"
+  ],
+  "c7_angle_planes_1e-8": [
+   "turned"
+  ],
+  "c9n_deg6_circle": [
+   "turned"
+  ],
+  "c9n_rational_deg5_cyl_arc": [
+   "moved",
+   "turned"
+  ],
+  "y23_t6_ex5_four_boundary_curves": [
+   "turned",
+   "scaled"
+  ]
+ },
+ "cases": [
+  {
+   "id": "c1_cone_plane_ellipse",
+   "class": "1 transversal",
+   "title": "cone 30deg x plane z=2+0.3x: closed ellipse",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.334706
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.36507199999999995
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.314845
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.256288
+    }
+   },
+   "approximated_input": true
+  },
+  {
+   "id": "c1_cone_plane_hyperbola",
+   "class": "1 transversal",
+   "title": "cone 30deg x plane x=1: one open hyperbola branch",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.325842
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.327545
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.322838
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.315176
+    }
+   },
+   "approximated_input": true
+  },
+  {
+   "id": "c1_cyl_cyl_two_loops",
+   "class": "1 transversal",
+   "title": "perpendicular cylinders r=1, r=1.5: two separate closed loops",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 10,
+     "time_ms": 0.498944
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 10,
+     "time_ms": 0.5500010000000001
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 10,
+     "time_ms": 0.50993
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 10,
+     "time_ms": 0.467447
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c1_plane_cyl_ellipse",
+   "class": "1 transversal",
+   "title": "tilted plane x full cylinder: one closed ellipse",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.30266800000000005
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.275165
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.388237
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.29589699999999997
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c1_plane_halfcyl_arc",
+   "class": "1 transversal",
+   "title": "tilted plane x half cylinder: one open half-ellipse",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.307985
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.32485
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.32627300000000004
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.298922
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c1_plane_sphere_circle",
+   "class": "1 transversal",
+   "title": "plane z=1 x sphere R=2: circle r=sqrt3",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.23849099999999998
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.214033
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.260202
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.219862
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c1_sphere_cyl_two_loops",
+   "class": "1 transversal",
+   "title": "sphere R=2 x off-axis cylinder r=0.8: two separate loops",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 66,
+     "time_ms": 0.44419000000000003
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 66,
+     "time_ms": 0.442217
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 66,
+     "time_ms": 0.47519700000000004
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 66,
+     "time_ms": 0.42230799999999996
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c1_torus_plane_nested",
+   "class": "1 transversal",
+   "title": "torus R=3 r=1 x plane z=0.5: two nested circles",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.311861
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.309277
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.328676
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.28472000000000003
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c1n_cylN_plane_ellipse",
+   "class": "1 transversal",
+   "title": "rational NURBS full cylinder x tilted plane: closed ellipse",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "c1n_parab_parab_circle",
+   "class": "1 transversal",
+   "title": "two NURBS paraboloids: circle r=1 at z=1",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1221962,
+     "time_ms": 12.765564999999999
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1222052,
+     "time_ms": 12.849603
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99981581,
+     "time_ms": 888.3276079999999
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 550424,
+     "time_ms": 8.372473
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c1n_parab_plane_circle",
+   "class": "1 transversal",
+   "title": "NURBS paraboloid x plane z=1: circle r=1",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 17525,
+     "time_ms": 0.96689
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 17525,
+     "time_ms": 0.9789390000000001
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 18000,
+     "time_ms": 1.0814329999999999
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 17528,
+     "time_ms": 0.984656
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c1n_saddle_plane_hyperbola",
+   "class": "1 transversal",
+   "title": "bilinear saddle z=xy x plane z=1: two open hyperbola branches",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 3501,
+     "time_ms": 0.9855280000000001
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 3501,
+     "time_ms": 1.082154
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 3876,
+     "time_ms": 1.196577
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 3501,
+     "time_ms": 1.0331590000000002
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c1n_sphereN_cylN_two_loops",
+   "class": "1 transversal",
+   "title": "rational NURBS sphere x NURBS cylinder: two separate loops",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "c1n_torusN_planeN_nested",
+   "class": "1 transversal",
+   "title": "rational NURBS torus x NURBS plane z=0.5: nested circles",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "c2_cones_tangent_ruling",
+   "class": "2 tangent curve",
+   "title": "two cones, common apex, touching along a ruling: tangent line",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.traced-pair-required",
+     "work": 0,
+     "time_ms": 0.28763500000000003
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.traced-pair-required",
+     "work": 0,
+     "time_ms": 0.334084
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "intersect.traced-pair-required",
+     "work": 0,
+     "time_ms": 0.338501
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.traced-pair-required",
+     "work": 0,
+     "time_ms": 0.299963
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c2_cyl_cyl_external",
+   "class": "2 tangent curve",
+   "title": "parallel cylinders r=1, axes 2 apart: tangent line",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.282477
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.27269099999999996
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.27299300000000004
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.279392
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c2_cyl_on_plane",
+   "class": "2 tangent curve",
+   "title": "cylinder r=1 resting on plane: tangent line",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.29779999999999995
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.25856
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.306572
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.275797
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c2_sphere_in_cyl",
+   "class": "2 tangent curve",
+   "title": "sphere R=1 inside cylinder r=1: tangent circle",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.28646200000000005
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.29977299999999996
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.293934
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.283458
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c2_sphere_in_torus",
+   "class": "2 tangent curve",
+   "title": "sphere R=2 in torus hole (R=3,r=1): tangent circle on inner equator",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.32189700000000004
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.33028799999999997
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.32469
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.298721
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c2n_cylN_on_planeN",
+   "class": "2 tangent curve",
+   "title": "NURBS cylinder on NURBS plane: tangent line",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "c2n_parabcyl_plane",
+   "class": "2 tangent curve",
+   "title": "NURBS parabolic cylinder z=x^2 on plane z=0: tangent line",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1507,
+     "time_ms": 0.52947
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1507,
+     "time_ms": 0.589781
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 2010,
+     "time_ms": 0.634238
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1507,
+     "time_ms": 0.554137
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c2n_quartic_circle",
+   "class": "2 tangent curve",
+   "title": "NURBS quartic z=(x^2+y^2-1)^2 on plane z=0: tangent circle",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 45952,
+     "time_ms": 4.080681
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 45952,
+     "time_ms": 4.535549
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999998,
+     "time_ms": 16384.575455000002
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 47048,
+     "time_ms": 4.903715
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c2n_quartic_contact_parabola",
+   "class": "2 tangent curve",
+   "title": "NURBS sheets in 4th-order contact (D = w^4) along a parabola",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999995,
+     "time_ms": 1551.602119
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999996,
+     "time_ms": 1531.586044
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999974,
+     "time_ms": 2271.156134
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999987,
+     "time_ms": 1330.507751
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c2n_sphereN_in_cyl",
+   "class": "2 tangent curve",
+   "title": "NURBS sphere inside analytic cylinder: tangent circle",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "c3_sphere_on_plane",
+   "class": "3 isolated point",
+   "title": "sphere touching plane: one point",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.228665
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.228545
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.270038
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.253062
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c3_sphere_torus_outer",
+   "class": "3 isolated point",
+   "title": "sphere touching torus outer equator: one point",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.traced-pair-required",
+     "work": 0,
+     "time_ms": 0.180173
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.traced-pair-required",
+     "work": 0,
+     "time_ms": 0.18824400000000002
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "intersect.traced-pair-required",
+     "work": 0,
+     "time_ms": 0.181163
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.traced-pair-required",
+     "work": 0,
+     "time_ms": 0.261855
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c3_spheres_external",
+   "class": "3 isolated point",
+   "title": "two spheres touching externally: one point",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.19411299999999998
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.156917
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.175795
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.194273
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c3_spheres_internal",
+   "class": "3 isolated point",
+   "title": "sphere touching inside a sphere: one point",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.17887999999999998
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.172661
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.168745
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.20654199999999998
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c3n_four_points",
+   "class": "3 isolated point",
+   "title": "NURBS quartic z=(x^2-1)^2+(y^2-1)^2 on z=0: four points",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 785020,
+     "time_ms": 8.145950000000001
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 785020,
+     "time_ms": 8.656391
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999969,
+     "time_ms": 16211.162434999998
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 786554,
+     "time_ms": 9.03957
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c3n_parab_apex",
+   "class": "3 isolated point",
+   "title": "NURBS paraboloid apex on plane z=0: one point",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 2158,
+     "time_ms": 0.39579699999999995
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 2158,
+     "time_ms": 0.390069
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 2633,
+     "time_ms": 0.527667
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 2158,
+     "time_ms": 0.406403
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c3n_parab_parab_apex",
+   "class": "3 isolated point",
+   "title": "two opposed NURBS paraboloids: one point",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.spline-pair-tangent",
+     "work": 187190,
+     "time_ms": 4.4631799999999995
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.spline-pair-tangent",
+     "work": 187310,
+     "time_ms": 4.798356
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "intersect.spline-pair-tangent",
+     "work": 1219027,
+     "time_ms": 113.02543399999999
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.spline-pair-tangent",
+     "work": 187190,
+     "time_ms": 4.943112999999999
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c4_cone_apex_plane",
+   "class": "4 singular",
+   "title": "plane through cone axis: two lines meeting at the apex",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.25066900000000003
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.25082899999999997
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.328175
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.26837500000000003
+    }
+   },
+   "approximated_input": true
+  },
+  {
+   "id": "c4_steinmetz",
+   "class": "4 singular",
+   "title": "equal perpendicular cylinders: two ellipses crossing at two points",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.319042
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.312773
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.38803600000000005
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.238071
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c4_viviani_figure8",
+   "class": "4 singular",
+   "title": "Viviani: sphere R=2 x cylinder r=1 through centre: figure-eight",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1016,
+     "time_ms": 0.49679
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 5017,
+     "time_ms": 0.6469969999999999
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 5339,
+     "time_ms": 0.7249650000000001
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 3235,
+     "time_ms": 0.527667
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c4n_cusp",
+   "class": "4 singular",
+   "title": "NURBS z=y^2-x^3 x plane z=0: cuspidal curve y^2=x^3",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 19017,
+     "time_ms": 1.703581
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 19017,
+     "time_ms": 1.709782
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 20930,
+     "time_ms": 1.929023
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 19477,
+     "time_ms": 1.8227119999999999
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c4n_saddle_tangent_plane",
+   "class": "4 singular",
+   "title": "saddle z=xy x its tangent plane z=0: two lines crossing at origin",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 696,
+     "time_ms": 0.290939
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 696,
+     "time_ms": 0.322177
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 1021,
+     "time_ms": 0.31747
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 696,
+     "time_ms": 0.303036
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c4n_viviani_nurbs",
+   "class": "4 singular",
+   "title": "Viviani figure-eight with rational NURBS sphere and cylinder",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "c5_corner_to_corner",
+   "class": "5 boundary",
+   "title": "intersection is the diagonal: both endpoints on patch corners",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.279441
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.243668
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.281175
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.253193
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c5_curve_on_edge",
+   "class": "5 boundary",
+   "title": "plane cuts exactly along the edge u=0 of the other patch",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.288916
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.22812400000000002
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.268464
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.280023
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c5_cyl_end_circle",
+   "class": "5 boundary",
+   "title": "cylinder x plane of its bottom boundary circle",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.21679800000000002
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.309277
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.290299
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.297169
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c5_cyl_quilt_seam",
+   "class": "5 boundary",
+   "title": "two G1 patches of one cylinder sharing a border line",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.26435899999999996
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.27768
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.270359
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.292771
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c5_hemisphere_equator",
+   "class": "5 boundary",
+   "title": "hemisphere x plane of its boundary circle",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.330379
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.305962
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.25172
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.27127999999999997
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c5_shared_border_L",
+   "class": "5 boundary",
+   "title": "two patches meeting at 90 deg along a shared border edge",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.261314
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.247924
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.270399
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.221084
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c5n_curve_on_edge",
+   "class": "5 boundary",
+   "title": "NURBS patch: plane cuts exactly along its edge u=0",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 82394,
+     "time_ms": 13.558855
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 82394,
+     "time_ms": 15.015204
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 83840,
+     "time_ms": 22.419635
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 83149,
+     "time_ms": 14.133312
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c5n_cylN_quilt_seam",
+   "class": "5 boundary",
+   "title": "two G1 NURBS cylinder patches sharing a border line",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999918,
+     "time_ms": 1787.926819
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999998,
+     "time_ms": 3706.810175
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999988,
+     "time_ms": 1084.250231
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999913,
+     "time_ms": 1800.382803
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c6_cyl_overlap",
+   "class": "6 coincident",
+   "title": "same cylinder, patches overlapping in angle[90,180] h[1,2]",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.253653
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.23912
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.26023399999999997
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.221464
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c6_planes_identical",
+   "class": "6 coincident",
+   "title": "identical plane patches",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.204478
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.21618700000000002
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.224609
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.262136
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c6_planes_overlap",
+   "class": "6 coincident",
+   "title": "same plane, patches overlapping in [1,2]^2",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.20691199999999998
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.2049
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.257668
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.21654700000000002
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c6_spheres_overlap",
+   "class": "6 coincident",
+   "title": "same sphere, patches overlapping in lon[90,180] lat[-30,60]",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.21214000000000002
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.209056
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.24557099999999998
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.203347
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c6n_cyl_vs_nurbscyl",
+   "class": "6 coincident",
+   "title": "analytic cylinder vs rational NURBS cylinder, partial overlap",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: the spline patch has a join that is not G1",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: the spline patch has a join that is not G1",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: the spline patch has a join that is not G1",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: the spline patch has a join that is not G1",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c6n_plane_vs_nurbsplane",
+   "class": "6 coincident",
+   "title": "analytic plane vs NURBS plane (non-uniform param), partial overlap",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 1486,
+     "time_ms": 0.432773
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 1501,
+     "time_ms": 0.46726599999999996
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 2915,
+     "time_ms": 0.621398
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 1486,
+     "time_ms": 0.444411
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c6n_sphere_vs_nurbssphere",
+   "class": "6 coincident",
+   "title": "analytic sphere patch vs identical rational NURBS patch",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 135385,
+     "time_ms": 8.751385
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 149957,
+     "time_ms": 11.967421
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 140858,
+     "time_ms": 10.156167
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 138197,
+     "time_ms": 9.122105
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_angle_planes_1e-3",
+   "class": "7 near-degenerate",
+   "title": "planes crossing at angle 1e-3 rad: one line",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1681,
+     "time_ms": 0.452293
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1695,
+     "time_ms": 0.49701
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 2317,
+     "time_ms": 0.692246
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1825,
+     "time_ms": 0.542809
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_angle_planes_1e-4",
+   "class": "7 near-degenerate",
+   "title": "planes crossing at angle 1e-4 rad: one line",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1816,
+     "time_ms": 0.526595
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1827,
+     "time_ms": 0.5950289999999999
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 2474,
+     "time_ms": 0.729151
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1816,
+     "time_ms": 0.531022
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_angle_planes_1e-5",
+   "class": "7 near-degenerate",
+   "title": "planes crossing at angle 1e-5 rad: one line",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1816,
+     "time_ms": 0.540336
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1827,
+     "time_ms": 0.626686
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 2495,
+     "time_ms": 0.744733
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1816,
+     "time_ms": 0.5174310000000001
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_angle_planes_1e-6",
+   "class": "7 near-degenerate",
+   "title": "planes crossing at angle 1e-6 rad: one line",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1816,
+     "time_ms": 0.5308700000000001
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1827,
+     "time_ms": 0.604893
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 2497,
+     "time_ms": 0.73443
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1829,
+     "time_ms": 0.539014
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_angle_planes_1e-7",
+   "class": "7 near-degenerate",
+   "title": "planes crossing at angle 1e-7 rad: one line",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1816,
+     "time_ms": 0.5427690000000001
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1828,
+     "time_ms": 0.629932
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 2497,
+     "time_ms": 0.750513
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1826,
+     "time_ms": 0.555038
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_angle_planes_1e-8",
+   "class": "7 near-degenerate",
+   "title": "planes crossing at angle 1e-8 rad: one line",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1563,
+     "time_ms": 0.504332
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1563,
+     "time_ms": 0.548278
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1944,
+     "time_ms": 0.607338
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 1565,
+     "time_ms": 0.525574
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_offset_planes_1e-3",
+   "class": "7 near-degenerate",
+   "title": "parallel planes 1e-03 apart: no intersection",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 62136,
+     "time_ms": 12.829672
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 62136,
+     "time_ms": 13.455198
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 63582,
+     "time_ms": 20.953591
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 62136,
+     "time_ms": 13.459013
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_offset_planes_1e-5",
+   "class": "7 near-degenerate",
+   "title": "parallel planes 1e-05 apart: no intersection",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 74890,
+     "time_ms": 15.420174
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 75786,
+     "time_ms": 16.331621000000002
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 78062,
+     "time_ms": 23.034012
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 74890,
+     "time_ms": 16.226453
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_offset_planes_1e-7",
+   "class": "7 near-degenerate",
+   "title": "parallel planes 1e-07 apart: no intersection",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 62136,
+     "time_ms": 12.817383
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 62136,
+     "time_ms": 13.532874
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 63582,
+     "time_ms": 20.904577
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 62136,
+     "time_ms": 13.446184
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_offset_spheres_1e-3",
+   "class": "7 near-degenerate",
+   "title": "concentric sphere patches, radii differ by 1e-03: no intersection",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.23575500000000002
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.23433500000000002
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.13897
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.12715200000000002
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_offset_spheres_1e-5",
+   "class": "7 near-degenerate",
+   "title": "concentric sphere patches, radii differ by 1e-05: no intersection",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.153973
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.145499
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.13711800000000002
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.12942499999999998
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_offset_spheres_1e-7",
+   "class": "7 near-degenerate",
+   "title": "concentric sphere patches, radii differ by 1e-07: no intersection",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.140633
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.137928
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.13830900000000002
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.118528
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_sunk_cyl_1e-3",
+   "class": "7 near-degenerate",
+   "title": "cylinder sunk into plane, crossing angle 1e-3: two lines 2.0e-03 apart",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.317179
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.218249
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.248295
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.21592599999999998
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_sunk_cyl_1e-4",
+   "class": "7 near-degenerate",
+   "title": "cylinder sunk into plane, crossing angle 1e-4: two lines 2.0e-04 apart",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.266893
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.209887
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.327745
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.22109399999999998
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_sunk_cyl_1e-5",
+   "class": "7 near-degenerate",
+   "title": "cylinder sunk into plane, crossing angle 1e-5: two lines 2.0e-05 apart",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.284529
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.30798400000000004
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.310709
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.336899
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_sunk_cyl_1e-6",
+   "class": "7 near-degenerate",
+   "title": "cylinder sunk into plane, crossing angle 1e-6: two lines 2.0e-06 apart",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.312872
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.270157
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.336358
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 8,
+     "time_ms": 0.315797
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_tiny_loop_parab_1e-4",
+   "class": "7 near-degenerate",
+   "title": "NURBS paraboloid x plane z=1e-08: loop of diameter 0.0002",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 7191,
+     "time_ms": 0.711183
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 7191,
+     "time_ms": 0.719247
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 7666,
+     "time_ms": 0.74232
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 7191,
+     "time_ms": 0.7398669999999999
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_tiny_loop_parab_1e-5",
+   "class": "7 near-degenerate",
+   "title": "NURBS paraboloid x plane z=1e-10: loop of diameter 2e-05",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 9511,
+     "time_ms": 0.86089
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 9511,
+     "time_ms": 0.866558
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 9986,
+     "time_ms": 0.943986
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 9540,
+     "time_ms": 0.896104
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_tiny_loop_parab_1e-6",
+   "class": "7 near-degenerate",
+   "title": "NURBS paraboloid x plane z=1e-12: loop of diameter 2e-06",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 7191,
+     "time_ms": 0.717332
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 7191,
+     "time_ms": 0.748691
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 7666,
+     "time_ms": 0.732425
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 7191,
+     "time_ms": 0.7161609999999999
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_tiny_loop_parab_1e-7",
+   "class": "7 near-degenerate",
+   "title": "NURBS paraboloid x plane z=1e-14: loop of diameter 2e-07",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 9540,
+     "time_ms": 0.886148
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 9840,
+     "time_ms": 0.919087
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 10015,
+     "time_ms": 0.958828
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.rational-patch-section",
+     "work": 9540,
+     "time_ms": 0.9042250000000001
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_tiny_loop_sphere_1e-4",
+   "class": "7 near-degenerate",
+   "title": "sphere dipping into plane: loop of diameter 0.0002 (1e-4 x model)",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.283318
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.296969
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.26488
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.24886500000000003
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_tiny_loop_sphere_1e-5",
+   "class": "7 near-degenerate",
+   "title": "sphere dipping into plane: loop of diameter 2e-05 (1e-5 x model)",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.260473
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.288796
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.283037
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.2646
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_tiny_loop_sphere_1e-6",
+   "class": "7 near-degenerate",
+   "title": "sphere dipping into plane: loop of diameter 2e-06 (1e-6 x model)",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.287383
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.270087
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.254233
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.28459999999999996
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c7_tiny_loop_sphere_1e-7",
+   "class": "7 near-degenerate",
+   "title": "sphere dipping into plane: loop of diameter 2e-07 (1e-7 x model)",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.303519
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.271329
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.28910600000000003
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.284299
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c8_cone_plane_seam",
+   "class": "8 periodic/seam/pole",
+   "title": "cone x plane y=0 (apex excluded): two rulings, one on the seam",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.353123
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.37859200000000004
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.368127
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.31739
+    }
+   },
+   "approximated_input": true
+  },
+  {
+   "id": "c8_cyl_plane_seam_line",
+   "class": "8 periodic/seam/pole",
+   "title": "plane y=0 through the axis: two lines, one on the cylinder seam",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.29344400000000004
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.286572
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.336788
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.286161
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c8_sphere_cyl_through_poles",
+   "class": "8 periodic/seam/pole",
+   "title": "sphere x cylinder touching the polar axis: two loops through the poles",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 66,
+     "time_ms": 0.532674
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 66,
+     "time_ms": 0.551503
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 66,
+     "time_ms": 0.512132
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 66,
+     "time_ms": 0.530972
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c8_sphere_plane_poles",
+   "class": "8 periodic/seam/pole",
+   "title": "great circle through both poles (plane x=0)",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.272411
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.237889
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.27136899999999997
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.236156
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c8_sphere_plane_poles_seam",
+   "class": "8 periodic/seam/pole",
+   "title": "great circle through both poles, half of it on the seam meridian (y=0)",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.298721
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.25689799999999996
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.271289
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.26568
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c8_sphere_polar_cap",
+   "class": "8 periodic/seam/pole",
+   "title": "small circle around the pole (plane z=0.9)",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.277829
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.266903
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.258721
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.279072
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c8_torus_axis_plane_seam",
+   "class": "8 periodic/seam/pole",
+   "title": "torus x plane y=0: two meridian circles, one on the major seam",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.29352399999999995
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.315717
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.28154599999999996
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.275096
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c8_torus_equator_seam",
+   "class": "8 periodic/seam/pole",
+   "title": "torus x plane z=0: outer circle lies on the minor seam",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.317639
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.33985299999999996
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.32370899999999997
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 0,
+     "time_ms": 0.312902
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c8n_cylN_seam_line",
+   "class": "8 periodic/seam/pole",
+   "title": "NURBS full cylinder x plane y=0: one line on the closed-u seam",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "c8n_sphereN_polar_cap",
+   "class": "8 periodic/seam/pole",
+   "title": "NURBS sphere x plane z=0.95: small circle around the degenerate pole",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "c8n_sphereN_poles",
+   "class": "8 periodic/seam/pole",
+   "title": "NURBS sphere (degenerate pole rows) x plane x=0: circle through both poles",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "c8n_torusN_equator_seam",
+   "class": "8 periodic/seam/pole",
+   "title": "NURBS torus x plane z=0: outer circle on the closed-v seam",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "c9n_deg6_circle",
+   "class": "9 high degree/rational",
+   "title": "degree-6 NURBS, 9x9 spans, z=(x^2+y^2)^3 x plane z=0.3: circle",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 21256185,
+     "time_ms": 3764.744731
+    },
+    "moved": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 21266529,
+     "time_ms": 3775.076608
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999986,
+     "time_ms": 28961.953580999998
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 21260339,
+     "time_ms": 3775.133532
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c9n_elevated_paraboloids",
+   "class": "9 high degree/rational",
+   "title": "degree-5 (11x11 spans) vs degree-4 (8x8 spans) paraboloids: circle",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99742178,
+     "time_ms": 10336.614571
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99791652,
+     "time_ms": 10390.629522
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99899529,
+     "time_ms": 11767.547023000001
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99611942,
+     "time_ms": 10410.96056
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c9n_many_spans_plane_sphere",
+   "class": "9 high degree/rational",
+   "title": "cubic NURBS plane with 31x31 spans (non-uniform) x sphere R=2",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99998732,
+     "time_ms": 2626.7186420000003
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99928524,
+     "time_ms": 3355.018162
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99871048,
+     "time_ms": 5274.569184999999
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99996213,
+     "time_ms": 2753.800022
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c9n_rational_deg5_cyl_arc",
+   "class": "9 high degree/rational",
+   "title": "rational degree (5,3) cylinder patch, 7x7 spans x tilted plane: open arc",
+   "poses": {
+    "as-given": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 36120220,
+     "time_ms": 592.249591
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 100000000,
+     "time_ms": 21382.894046
+    },
+    "turned": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 91171244,
+     "time_ms": 12088.705699
+    },
+    "scaled": {
+     "outcome": "answered",
+     "detail": "",
+     "work": 36225624,
+     "time_ms": 594.116666
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c9n_rational_deg5_sphere_arc",
+   "class": "9 high degree/rational",
+   "title": "rational degree-5 sphere patch, 6x6 spans x plane z=1: open arc",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999983,
+     "time_ms": 25115.314996999998
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999989,
+     "time_ms": 26263.737318
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999969,
+     "time_ms": 25309.503836
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999983,
+     "time_ms": 25220.948331
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "c9n_refined_torus_sphere",
+   "class": "9 high degree/rational",
+   "title": "rational torus refined to 16x16 spans x sphere R=3: two circles",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "y23_appendix_ex2",
+   "class": "Y23 published parameters",
+   "title": "Appendix Example 2: P (Eq. 11) x Q (published exact data)",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999994,
+     "time_ms": 9924.366464
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999428,
+     "time_ms": 34623.957433999996
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999893,
+     "time_ms": 11269.889658
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999888,
+     "time_ms": 10072.058296
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_fig1a_two_loops_cross",
+   "class": "Y23 reconstruction",
+   "title": "Fig.1(a): two petal tubes, two planar loops crossing at two points",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed v spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed v spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed v spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed v spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "y23_fig1b_two_arcs_and_point",
+   "class": "Y23 reconstruction",
+   "title": "Fig.1(b): spool and barrel fronts, two rim-to-rim branches and an isolated contact point",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed v spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed v spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed v spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed v spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "y23_fig1c_boundary_triangle",
+   "class": "Y23 reconstruction",
+   "title": "Fig.1(c): curved triangle, two edges on the shared patch boundaries",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999995,
+     "time_ms": 25480.893934
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999996,
+     "time_ms": 25506.733459
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999972,
+     "time_ms": 32883.781317
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999989,
+     "time_ms": 25916.734598000003
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_fig1d_two_quads",
+   "class": "Y23 reconstruction",
+   "title": "Fig.1(d): two quadrilaterals sharing a tangential edge, six boundary edges",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999976,
+     "time_ms": 15537.208037999999
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999999,
+     "time_ms": 15696.025566999999
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999998,
+     "time_ms": 29270.374098
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999998,
+     "time_ms": 15975.981878
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_fig1e_loops_touching",
+   "class": "Y23 reconstruction",
+   "title": "Fig.1(e): two linked tori, two loops meeting at one point",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "y23_fig1f_high_order_contact",
+   "class": "Y23 reconstruction",
+   "title": "Fig.1(f): high-order contact along a straight line",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999997,
+     "time_ms": 3465.4505289999997
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "shapes.rational-atlas-unproven",
+     "work": 24497356,
+     "time_ms": 6457.867713
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999894,
+     "time_ms": 4678.275544
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999965,
+     "time_ms": 3580.740831
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_fig1g_three_points",
+   "class": "Y23 reconstruction",
+   "title": "Fig.1(g): nested slit shells touching at three isolated points (two poles + one interior point)",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "shapes.rational-atlas-unproven",
+     "work": 20440479,
+     "time_ms": 3243.291182
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "shapes.rational-atlas-unproven",
+     "work": 21320852,
+     "time_ms": 3236.596237
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "shapes.rational-atlas-unproven",
+     "work": 21276176,
+     "time_ms": 3483.957723
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "shapes.rational-atlas-unproven",
+     "work": 20701656,
+     "time_ms": 3283.395321
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_t2_ex1_tangent_line",
+   "class": "Y23 reconstruction",
+   "title": "Table 2 ex.1 (3,3): a tangent line",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999930,
+     "time_ms": 3397.8851329999998
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999981,
+     "time_ms": 3428.5004799999997
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999989,
+     "time_ms": 3805.8523640000003
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999993,
+     "time_ms": 3590.64234
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_t2_ex2_tangential_curve",
+   "class": "Y23 reconstruction",
+   "title": "Table 2 ex.2 (3,3): a tangential curve",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999933,
+     "time_ms": 2973.229926
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999978,
+     "time_ms": 2979.061683
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999989,
+     "time_ms": 3411.408141
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999993,
+     "time_ms": 3132.416788
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_t2_ex3_loop_two_curves",
+   "class": "Y23 reconstruction",
+   "title": "Table 2 ex.3 (3,3): a small loop and two long curves",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99997235,
+     "time_ms": 2416.69881
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999988,
+     "time_ms": 2457.5158739999997
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999965,
+     "time_ms": 3230.364999
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999993,
+     "time_ms": 2555.1473570000003
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_t2_ex4_tangential_curve_saddle",
+   "class": "Y23 reconstruction",
+   "title": "Table 2 ex.4 (3,3): a tangential curve (two slanted hourglass bands crossing at an inflected contact)",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999990,
+     "time_ms": 2860.778707
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999990,
+     "time_ms": 2866.2821149999995
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999995,
+     "time_ms": 3981.770164
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99996534,
+     "time_ms": 2919.409012
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_t2_ex5_two_loops",
+   "class": "Y23 reconstruction",
+   "title": "Table 2 ex.5 (3,3): two loops (two S-shaped tube arms crossing in an X)",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed v spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed v spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed v spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed v spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "y23_t2_ex6_loop_and_point",
+   "class": "Y23 reconstruction",
+   "title": "Table 2 ex.6 (2,2): a loop and a point (bowl and a sheet rising out of it)",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999997,
+     "time_ms": 1530.899941
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999897,
+     "time_ms": 1538.357483
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999998,
+     "time_ms": 1468.29628
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 100000000,
+     "time_ms": 1620.432427
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_t3_ex1_torus_ellipsoid",
+   "class": "Y23 published parameters",
+   "title": "Table 3/4 ex.1: torus x ellipsoid (published parameters)",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "y23_t3_ex2_torus_ellipsoid",
+   "class": "Y23 published parameters",
+   "title": "Table 3/4 ex.2: torus x ellipsoid (published parameters)",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "y23_t3_ex3_torus_ellipsoid",
+   "class": "Y23 published parameters",
+   "title": "Table 3/4 ex.3: torus x ellipsoid (published parameters)",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "y23_t3_ex4_torus_ellipsoid",
+   "class": "Y23 published parameters",
+   "title": "Table 3/4 ex.4: torus x ellipsoid (published parameters)",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "y23_t3_ex5_torus_ellipsoid",
+   "class": "Y23 published parameters",
+   "title": "Table 3/4 ex.5: torus x ellipsoid (published parameters)",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: closed u spline direction has unequal exact end rows",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": null
+  },
+  {
+   "id": "y23_t6_ex1_tangent_line",
+   "class": "Y23 reconstruction",
+   "title": "Table 6 ex.1 (3,1): a tangent line",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999986,
+     "time_ms": 2773.033795
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999947,
+     "time_ms": 2729.2729090000003
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999998,
+     "time_ms": 2699.017801
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "work-limit",
+     "work": 99999985,
+     "time_ms": 2563.473563
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_t6_ex2_tangential_arc",
+   "class": "Y23 reconstruction",
+   "title": "Table 6 ex.2 (2,2): a tangential curve (orange spheroid inside a blue spheroid)",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: the spline patch has a join that is not G1",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: the spline patch has a join that is not G1",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: the spline patch has a join that is not G1",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: the spline patch has a join that is not G1",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_t6_ex3_two_crossing_curves",
+   "class": "Y23 reconstruction",
+   "title": "Table 6 ex.3 (2,2): two intersecting curves",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: the spline patch has a join that is not G1",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: the spline patch has a join that is not G1",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: the spline patch has a join that is not G1",
+     "work": null,
+     "time_ms": 0.0
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: the spline patch has a join that is not G1",
+     "work": null,
+     "time_ms": 0.0
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_t6_ex4_tangential_point",
+   "class": "Y23 reconstruction",
+   "title": "Table 6 ex.4 (2,2): a tangential point",
+   "poses": {
+    "as-given": {
+     "outcome": "runner error",
+     "detail": "runner.input: the written decimals separate the surfaces by about 5.9e-17",
+     "work": 20144578,
+     "time_ms": 380.139473
+    },
+    "moved": {
+     "outcome": "runner error",
+     "detail": "runner.input: the written decimals separate the surfaces by about 5.9e-17",
+     "work": 21235621,
+     "time_ms": 392.09064
+    },
+    "turned": {
+     "outcome": "runner error",
+     "detail": "runner.input: the written decimals separate the surfaces by about 5.9e-17",
+     "work": 16223906,
+     "time_ms": 321.371488
+    },
+    "scaled": {
+     "outcome": "runner error",
+     "detail": "runner.input: the written decimals separate the surfaces by about 5.9e-17",
+     "work": 21280429,
+     "time_ms": 395.007902
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_t6_ex5_four_boundary_curves",
+   "class": "Y23 reconstruction",
+   "title": "Table 6 ex.5 (2,2): four boundary curves (arched sheet under a dome)",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "intersect.spline-pair-tangent",
+     "work": 775444,
+     "time_ms": 20.611103
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "intersect.spline-pair-tangent",
+     "work": 818059,
+     "time_ms": 21.678936
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "intersect.spline-pair-tangent",
+     "work": 2375611,
+     "time_ms": 67.827112
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "intersect.spline-pair-tangent",
+     "work": 944799,
+     "time_ms": 24.613888
+    }
+   },
+   "approximated_input": false
+  },
+  {
+   "id": "y23_t6_ex6_four_boundary_curves",
+   "class": "Y23 reconstruction",
+   "title": "Table 6 ex.6 (2,2): four boundary curves (dome in a trough: lens of two arcs + two side edges)",
+   "poses": {
+    "as-given": {
+     "outcome": "refused",
+     "detail": "shapes.rational-atlas-unproven",
+     "work": 4712386,
+     "time_ms": 2907.371527
+    },
+    "moved": {
+     "outcome": "refused",
+     "detail": "shapes.rational-atlas-unproven",
+     "work": 4724855,
+     "time_ms": 2898.620521
+    },
+    "turned": {
+     "outcome": "refused",
+     "detail": "shapes.rational-atlas-unproven",
+     "work": 4731207,
+     "time_ms": 2942.804415
+    },
+    "scaled": {
+     "outcome": "refused",
+     "detail": "shapes.rational-atlas-unproven",
+     "work": 4767683,
+     "time_ms": 2932.157085
+    }
+   },
+   "approximated_input": false
+  }
+ ]
+}

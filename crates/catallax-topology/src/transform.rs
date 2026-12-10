@@ -110,6 +110,9 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
             map.curve(&curve).expect("analytic curve")
         };
         let mapped = self.model.geom_mut().add_curve(curve);
+        if self.model.geom().is_shared_sphere_ellipse(id) {
+            self.model.geom_mut().mark_shared_sphere_ellipse(mapped);
+        }
         self.curves.insert(id, mapped);
         mapped
     }

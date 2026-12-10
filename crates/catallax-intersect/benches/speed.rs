@@ -139,7 +139,7 @@ fn surfaces() {
         cylinder(0, 0, v(3, 0, 4), 1),
     );
     add(
-        "CC6 refusal",
+        "CC6 irrational ratio",
         cylinder(0, 0, v(0, 0, 1), 1),
         cylinder(0, 0, v(1, 1, 0), 1),
     );

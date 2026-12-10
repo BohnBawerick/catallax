@@ -1,6 +1,51 @@
 use super::*;
 use catallax_numbers::transfer::{Codec, Reader, Registry, Writer};
 
+impl Codec for GeomStore {
+    fn write(&self, writer: &mut Writer<'_>) -> Result<(), Refusal> {
+        self.surfaces.write(writer)?;
+        self.curves.write(writer)?;
+        self.points.write(writer)?;
+        self.facts.write(writer)?;
+        self.implicits.write(writer)?;
+        self.curve_equations.write(writer)?;
+        self.approximate_points.write(writer)?;
+        self.closed_conic_supports.write(writer)?;
+        self.shared_sphere_ellipses.write(writer)
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            surfaces: Codec::read(reader)?,
+            curves: Codec::read(reader)?,
+            points: Codec::read(reader)?,
+            facts: Codec::read(reader)?,
+            implicits: Codec::read(reader)?,
+            curve_equations: Codec::read(reader)?,
+            approximate_points: Codec::read(reader)?,
+            closed_conic_supports: Codec::read(reader)?,
+            shared_sphere_ellipses: if reader.version() >= 4 {
+                Codec::read(reader)?
+            } else {
+                OrdSet::new()
+            },
+            ..Self::default()
+        })
+    }
+
+    fn register(registry: &mut Registry) {
+        registry.add::<Arena<Surface>>();
+        registry.add::<Arena<Curve>>();
+        registry.add::<Arena<PointDef>>();
+        registry.add::<FactBook<GeomKey>>();
+        registry.add::<Vector<Option<RealPoly>>>();
+        registry.add::<EquationCells>();
+        registry.add::<Vector<[f64; 3]>>();
+        registry.add::<OrdMap<CurveId, OrdSet<SurfaceId>>>();
+        registry.add::<OrdSet<usize>>();
+    }
+}
+
 impl<T: 'static> Codec for Handle<T> {
     fn write(&self, writer: &mut Writer) -> Result<(), Refusal> {
         self.index.write(writer)

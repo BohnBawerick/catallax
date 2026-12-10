@@ -1,9 +1,46 @@
 use super::*;
+use crate::work_test::first_allowance;
 use crate::{BSplineSurface, Point3, RationalAtlas, RationalPatch};
 use catallax_numbers::with_operation_budget;
 
 fn q(n: i64, d: i64) -> Rational {
     Rational::from_ratio(n, d).unwrap()
+}
+
+#[test]
+fn certified_basis_conversion_only_builds_factors_through_the_line_degree() {
+    for axis in 0..2 {
+        let mut degrees = [0; 2];
+        degrees[axis] = 400;
+        let coefficients = [
+            (0..=400).map(|i| q(i, 400)).collect(),
+            vec![Rational::zero(); 401],
+            vec![Rational::zero(); 401],
+            vec![Rational::one(); 401],
+        ];
+        let convert = |limit| {
+            with_operation_budget(limit, || {
+                unit::from_rational_coefficients(
+                    degrees,
+                    coefficients.clone(),
+                    &mut Decider::default(),
+                )
+            })
+            .0
+        };
+        let allowance = first_allowance(|limit| convert(limit).is_ok());
+        assert_eq!(
+            convert(allowance - 1).err().unwrap().code,
+            "numbers.operation-budget"
+        );
+        assert!(allowance < 18 * coefficients[0].len() as u64);
+        let converted = convert(allowance).unwrap();
+        let mut expected_degree = [0; 2];
+        expected_degree[axis] = 1;
+        assert_eq!(converted[0].deg, expected_degree);
+        assert_eq!(converted[0].c, [Rational::zero(), Rational::one()]);
+        assert_eq!(converted[3].c, [Rational::one()]);
+    }
 }
 
 fn equivalent(

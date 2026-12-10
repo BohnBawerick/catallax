@@ -34,3 +34,10 @@ Apache-2.0 and system C/C++ runtime and math libraries under their own terms.
 These dependencies are not vendored or distributed by this repository.
 
 Catallax does not include the donor oracle, C++ runtime emulation or TBB.
+
+Catallax adapts patch conventions, angle wrapping, frame setup, analytic
+membership and control-net bounds from the SSI corpus (scoring/ssi_geom.py).
+Donor revision: b04c8a6093a8b3505d865d1dd874ec3879ccb1f9
+Donor repository: https://github.com/jyviko/ssi-corpus
+Copyright (c) 2026 SolidCraft contributors
+The adapted portions are MIT licensed. See licenses/ssi-corpus-MIT.txt.

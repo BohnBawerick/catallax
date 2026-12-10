@@ -24,7 +24,7 @@ The inclusive command still exposes the out-of-scope piece 5 prerequisite refusa
 
 Never use debug mode for the full workspace suite. Piece 1 is expensive in debug mode.
 
-Measurement shares each edge's trace across incident faces, and `mass_properties` shares those traces across volume, area, centroid and second moments. The property work budgets remain independent; the six second-moment components divide the inertia allowance equally. Cached Taylor enclosures are mathematical inputs, not cached measurement answers; standalone-versus-grouped consistency and deterministic enclosure checks still apply.
+Measurement shares each edge's trace across incident faces, and `mass_properties` shares those traces across volume, area, centroid and second moments. Property work budgets remain independent. See [measurement budgets](../../docs/pieces/06-measurement.md#budgets-and-the-deadline) and [fitted blend work allocation](../../docs/pieces/06-measurement.md#fitted-rolling-envelope-blends). Cached Taylor enclosures are mathematical inputs, not cached measurement answers; standalone-versus-grouped consistency and deterministic enclosure checks still apply.
 
 The inertia checks cover cylinder, sphere, cone, frustum and torus closed forms, exact rotated and translated blocks with signed products of inertia, and a disjoint boolean union against the sum of both blocks with parallel-axis shifts. Empty bodies have no tensor. The limited-precision regression checks the tensor's maximum entry width as the fourth property mark. Trigonometric antiderivatives now cover all monomials through degree six for trimmed torus second moments.
 

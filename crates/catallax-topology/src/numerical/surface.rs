@@ -6,6 +6,9 @@ use catallax_shapes::spline_tools::{RationalPoint, RationalSplineCurve, Rational
 use catallax_shapes::{BSplineJet, BSplineSurface, RationalPatch};
 use catallax_trace::{spline as trace, surface_extend, vector::Vector2};
 
+mod offset;
+pub use offset::CertifiedSplineOffset;
+
 /// An editable finite spline sheet, admitted as a surface body without material.
 #[derive(Clone, Debug)]
 pub struct SplineSurfaceBody {
@@ -446,22 +449,49 @@ fn offset_intervals(
     divisions: usize,
     dec: &mut Decider,
 ) -> Result<Vec<OffsetInterval>, Refusal> {
+    offset_intervals_with(
+        source,
+        axis,
+        divisions,
+        dec,
+        |lo, hi, i, n, _| Ok(parameter(lo, hi, i, n)),
+        |_, a, b| Ok(a == b),
+    )
+}
+
+fn offset_intervals_with(
+    source: &RationalSplineSurface,
+    axis: usize,
+    divisions: usize,
+    dec: &mut Decider,
+    mut interpolate: impl FnMut(
+        &Rational,
+        &Rational,
+        usize,
+        usize,
+        &mut Decider,
+    ) -> Result<Rational, Refusal>,
+    mut equal: impl FnMut(&mut Decider, &Rational, &Rational) -> Result<bool, Refusal>,
+) -> Result<Vec<OffsetInterval>, Refusal> {
     let knots = source.knots()[axis];
     let first = source.degrees()[axis];
     let last = source.control_count()[axis];
     dec.charge_work(((last - first) as u64).saturating_mul(2))?;
-    let count = (first..last).filter(|i| knots[*i] != knots[*i + 1]).count();
+    let mut count = 0;
+    for i in first..last {
+        count += usize::from(!equal(dec, &knots[i], &knots[i + 1])?);
+    }
     let mut intervals = reserve(product(count, divisions)?, dec)?;
     for span in first..last {
-        if knots[span] == knots[span + 1] {
+        if equal(dec, &knots[span], &knots[span + 1])? {
             continue;
         }
         for part in 0..divisions {
             intervals.push(OffsetInterval {
                 source_span: span,
                 bounds: [
-                    parameter(&knots[span], &knots[span + 1], part, divisions),
-                    parameter(&knots[span], &knots[span + 1], part + 1, divisions),
+                    interpolate(&knots[span], &knots[span + 1], part, divisions, dec)?,
+                    interpolate(&knots[span], &knots[span + 1], part + 1, divisions, dec)?,
                 ],
             });
         }
@@ -470,6 +500,14 @@ fn offset_intervals(
 }
 
 fn offset_knots(intervals: &[OffsetInterval], dec: &mut Decider) -> Result<Vec<Rational>, Refusal> {
+    offset_knots_with(intervals, dec, |_, value| Ok(value.clone()))
+}
+
+fn offset_knots_with(
+    intervals: &[OffsetInterval],
+    dec: &mut Decider,
+    mut copy: impl FnMut(&mut Decider, &Rational) -> Result<Rational, Refusal>,
+) -> Result<Vec<Rational>, Refusal> {
     let first = intervals
         .first()
         .ok_or_else(|| failure("source has no active knot span"))?;
@@ -478,17 +516,16 @@ fn offset_knots(intervals: &[OffsetInterval], dec: &mut Decider) -> Result<Vec<R
         .checked_add(7)
         .ok_or_else(|| failure("offset knot count overflows"))?;
     let mut knots = reserve(count, dec)?;
-    knots.extend(std::iter::repeat_n(first.bounds[0].clone(), 4));
-    knots.extend(
-        intervals
-            .iter()
-            .skip(1)
-            .map(|interval| interval.bounds[0].clone()),
-    );
-    knots.extend(std::iter::repeat_n(
-        intervals.last().expect("active intervals exist").bounds[1].clone(),
-        4,
-    ));
+    for _ in 0..4 {
+        knots.push(copy(dec, &first.bounds[0])?);
+    }
+    for interval in &intervals[1..] {
+        knots.push(copy(dec, &interval.bounds[0])?);
+    }
+    let last = intervals.last().expect("active intervals exist");
+    for _ in 0..4 {
+        knots.push(copy(dec, &last.bounds[1])?);
+    }
     Ok(knots)
 }
 

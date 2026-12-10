@@ -328,6 +328,10 @@ impl Isometry {
                 origin: p(&c.origin),
                 dir: v(&c.dir),
             }),
+            Curve::Ray(crate::Ray(c)) => Curve::Ray(crate::Ray(Line {
+                origin: p(&c.origin),
+                dir: v(&c.dir),
+            })),
             Curve::Circle(c) => Curve::Circle(Circle {
                 center: p(&c.center),
                 normal: axial(&c.normal),

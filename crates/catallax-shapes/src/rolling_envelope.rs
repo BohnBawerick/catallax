@@ -29,7 +29,9 @@ mod moments;
 
 pub use crate::rational_sheet::EnvelopeGrid;
 pub use boundary::{BoundaryRow, ParameterTable};
-pub use moments::{ContactMoments, JunctionSection};
+pub use moments::{
+    ContactBandMoments, ContactMoments, JunctionSection, SectionSecondMoments, SectorSecondMoments,
+};
 
 fn refusal(detail: impl Into<String>) -> Refusal {
     Refusal::new("shapes.rolling-envelope", detail)
@@ -766,6 +768,9 @@ struct Data {
     reversing: bool,
 }
 
+type ContactCacheEntry<T, K = Rational> = (K, Arc<T>);
+type ContactCache<T, K> = Mutex<Option<ContactCacheEntry<T, K>>>;
+
 // Enclosed homogeneous controls in the definition frame, u-major. Rigid copies
 // share one net, so no consumer pays to re-enclose a patterned carrier.
 #[derive(Debug, catallax_numbers::Transfer)]
@@ -773,7 +778,9 @@ struct Net {
     bits: u32,
     controls: Vec<[Ball; 4]>,
     grid: Mutex<Option<(Rational, Arc<EnvelopeGrid>)>>,
-    moments: Mutex<Option<(Rational, Arc<ContactMoments>)>>,
+    moments: Mutex<Option<ContactCacheEntry<ContactMoments>>>,
+    #[transfer(skip)]
+    band_moments: Mutex<Option<ContactCacheEntry<ContactBandMoments, (Rational, u32)>>>,
 }
 
 impl Net {
@@ -799,6 +806,7 @@ impl Net {
             controls,
             grid: Mutex::new(None),
             moments: Mutex::new(None),
+            band_moments: Mutex::new(None),
         })
     }
 }

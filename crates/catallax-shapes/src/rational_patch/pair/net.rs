@@ -52,6 +52,16 @@ impl Dense {
             c: vec![Rational::zero(); (deg[0] + 1) * (deg[1] + 1)],
         }
     }
+    fn offset_zero(deg: [usize; 2], dec: &mut Decider) -> Result<Self, Refusal> {
+        let slots = (deg[0] + 1).checked_mul(deg[1] + 1).ok_or_else(|| {
+            Refusal::new(
+                "numbers.budget-exhausted",
+                "polynomial coefficient count overflows",
+            )
+        })?;
+        dec.reserve_exact_steps(slots as u64)?;
+        Ok(Self::zero(deg))
+    }
     fn at(&self, i: usize, j: usize) -> &Rational {
         &self.c[i * (self.deg[1] + 1) + j]
     }
@@ -119,39 +129,53 @@ impl Dense {
 
     /// Drops exactly zero highest-degree rows and columns.
     fn trimmed(mut self) -> Self {
-        loop {
-            let [m, n] = self.deg;
-            if m > 0 && (0..=n).all(|j| self.at(m, j).is_zero()) {
-                let mut next = Self::zero([m - 1, n]);
-                for i in 0..m {
-                    for j in 0..=n {
-                        *next.at_mut(i, j) = self.at(i, j).clone();
-                    }
-                }
-                self = next;
-                continue;
-            }
-            if n > 0 && (0..=m).all(|i| self.at(i, n).is_zero()) {
-                let mut next = Self::zero([m, n - 1]);
-                for i in 0..=m {
-                    for j in 0..n {
-                        *next.at_mut(i, j) = self.at(i, j).clone();
-                    }
-                }
-                self = next;
-                continue;
-            }
+        let stride = self.deg[1] + 1;
+        while self.deg[0] > 0 && self.c[self.deg[0] * stride..].iter().all(Rational::is_zero) {
+            self.c.truncate(self.deg[0] * stride);
+            self.deg[0] -= 1;
+        }
+        if self.deg[1] == 0 {
             return self;
         }
+        let mut degree = 0;
+        for row in self.c.chunks_exact(stride) {
+            if let Some(col) = row[degree + 1..].iter().rposition(|c| !c.is_zero()) {
+                degree += col + 1;
+                if degree == self.deg[1] {
+                    return self;
+                }
+            }
+        }
+        let mut j = 0;
+        self.c.retain(|_| {
+            let keep = j <= degree;
+            j = if j + 1 == stride { 0 } else { j + 1 };
+            keep
+        });
+        self.deg[1] = degree;
+        self
     }
 
     pub(super) fn mul(&self, other: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
-        let mut out = Self::zero([self.deg[0] + other.deg[0], self.deg[1] + other.deg[1]]);
+        self.mul_with(other, false, dec)
+    }
+
+    fn mul_with(&self, other: &Self, certified: bool, dec: &mut Decider) -> Result<Self, Refusal> {
+        let deg = [self.deg[0] + other.deg[0], self.deg[1] + other.deg[1]];
+        let mut out = if certified {
+            dec.reserve_exact_steps(self.c.len() as u64)?;
+            Self::offset_zero(deg, dec)?
+        } else {
+            Self::zero(deg)
+        };
         for i in 0..=self.deg[0] {
             for j in 0..=self.deg[1] {
                 let a = self.at(i, j);
                 if a.is_zero() {
                     continue;
+                }
+                if certified {
+                    dec.reserve_exact_steps(other.c.len() as u64)?;
                 }
                 for k in 0..=other.deg[0] {
                     for l in 0..=other.deg[1] {
@@ -160,8 +184,8 @@ impl Dense {
                             continue;
                         }
                         let term = mul(a, b, dec)?;
-                        let slot = out.at(i + k, j + l).clone();
-                        *out.at_mut(i + k, j + l) = add(&slot, &term, dec)?;
+                        let slot = out.at_mut(i + k, j + l);
+                        *slot = add(slot, &term, dec)?;
                     }
                 }
             }
@@ -170,14 +194,28 @@ impl Dense {
     }
 
     pub(super) fn sub(&self, other: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
+        self.sub_with(other, false, dec)
+    }
+
+    fn sub_offset(&self, other: &Self, dec: &mut Decider) -> Result<Self, Refusal> {
+        self.sub_with(other, true, dec)
+    }
+
+    fn sub_with(&self, other: &Self, certified: bool, dec: &mut Decider) -> Result<Self, Refusal> {
         let deg = [self.deg[0].max(other.deg[0]), self.deg[1].max(other.deg[1])];
-        let mut out = Self::zero(deg);
+        let mut out = if certified {
+            Self::offset_zero(deg, dec)?
+        } else {
+            Self::zero(deg)
+        };
         for i in 0..=deg[0] {
             for j in 0..=deg[1] {
                 let a = (i <= self.deg[0] && j <= self.deg[1]).then(|| self.at(i, j));
                 let b = (i <= other.deg[0] && j <= other.deg[1]).then(|| other.at(i, j));
                 *out.at_mut(i, j) = match (a, b) {
                     (Some(a), Some(b)) if !b.is_zero() => sub(a, b, dec)?,
+                    (Some(a), _) if certified => dec.exact_clone(a)?,
+                    (None, Some(b)) if certified => dec.exact_sub(&Rational::zero(), b)?,
                     (Some(a), _) => a.clone(),
                     (None, Some(b)) => -b.clone(),
                     (None, None) => Rational::zero(),
@@ -188,12 +226,25 @@ impl Dense {
     }
 
     pub(super) fn derivative(&self, axis: usize, dec: &mut Decider) -> Result<Self, Refusal> {
+        self.derivative_with(axis, false, dec)
+    }
+
+    fn derivative_with(
+        &self,
+        axis: usize,
+        certified: bool,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         let mut deg = self.deg;
         if deg[axis] == 0 {
             return Ok(Self::zero([0, 0]));
         }
         deg[axis] -= 1;
-        let mut out = Self::zero(deg);
+        let mut out = if certified {
+            Self::offset_zero(deg, dec)?
+        } else {
+            Self::zero(deg)
+        };
         for i in 0..=deg[0] {
             for j in 0..=deg[1] {
                 let (k, l, n) = if axis == 0 {
@@ -243,6 +294,110 @@ impl Dense {
             v: values,
         })
     }
+
+    pub(super) fn offset_bernstein(&self, dec: &mut Decider) -> Result<Grid, Refusal> {
+        dec.reserve_exact_steps(self.c.len() as u64)?;
+        dec.reserve_rational_copies(&self.c)?;
+        let mut values = self.c.clone();
+        let stride = self.deg[1] + 1;
+        for (axis, &degree) in self.deg.iter().enumerate() {
+            if degree == 0 {
+                continue;
+            }
+            let lines = self.deg[1 - axis] + 1;
+            let index = |k, line| {
+                if axis == 0 {
+                    k * stride + line
+                } else {
+                    line * stride + k
+                }
+            };
+            dec.reserve_exact_steps(values.len() as u64)?;
+            let support: Vec<_> = (0..=degree)
+                .filter_map(|k| {
+                    let lines: Vec<_> = (0..lines)
+                        .filter(|&line| !values[index(k, line)].is_zero())
+                        .collect();
+                    (!lines.is_empty()).then_some((k, lines))
+                })
+                .collect();
+            let nontrivial_power = |k| k != 0 && k != degree;
+            dec.reserve_exact_steps(support.len() as u64)?;
+            let denominator = match support
+                .iter()
+                .filter(|(k, _)| nontrivial_power(*k))
+                .map(|(k, _)| (*k).min(degree - *k))
+                .max()
+            {
+                Some(last) => admission::binomials_through(degree, last, dec)?,
+                None => Vec::new(),
+            };
+            dec.reserve_exact_steps(lines as u64)?;
+            let mut totals = vec![Rational::zero(); lines];
+            let mut active = support.as_slice();
+            for i in (1..=degree).rev() {
+                while let Some(((k, _), rest)) = active.split_last() {
+                    if *k <= i {
+                        break;
+                    }
+                    active = rest;
+                }
+                if active.is_empty() {
+                    break;
+                }
+                let numerator = if i == degree {
+                    Vec::new()
+                } else {
+                    dec.reserve_exact_steps(active.len() as u64)?;
+                    match active
+                        .iter()
+                        .filter(|(k, _)| *k != 0)
+                        .map(|(k, _)| (*k).min(i - *k))
+                        .max()
+                    {
+                        Some(last) => admission::binomials_through(i, last, dec)?,
+                        None => Vec::new(),
+                    }
+                };
+                dec.reserve_exact_steps(active.len() as u64)?;
+                for (k, contributing_lines) in active {
+                    let k = *k;
+                    let factor =
+                        if i == degree || k == 0 {
+                            None
+                        } else {
+                            Some(dec.exact_div(
+                                &numerator[k.min(i - k)],
+                                &denominator[k.min(degree - k)],
+                            )?)
+                        };
+                    dec.reserve_exact_steps(contributing_lines.len() as u64)?;
+                    for &line in contributing_lines {
+                        let coefficient = &values[index(k, line)];
+                        let total = &mut totals[line];
+                        *total = if let Some(factor) = &factor {
+                            let term = dec.exact_mul(coefficient, factor)?;
+                            if total.is_zero() {
+                                term
+                            } else {
+                                dec.exact_add(total, &term)?
+                            }
+                        } else {
+                            dec.exact_add(total, coefficient)?
+                        };
+                    }
+                }
+                dec.reserve_exact_steps(lines as u64)?;
+                for (line, total) in totals.iter_mut().enumerate() {
+                    values[index(i, line)] = std::mem::take(total);
+                }
+            }
+        }
+        Ok(Grid {
+            deg: self.deg,
+            v: values,
+        })
+    }
 }
 
 fn choose(n: usize, k: usize) -> i64 {
@@ -280,6 +435,31 @@ pub(super) struct Grid<T = Rational> {
 }
 
 impl Grid<Rational> {
+    fn split_offset(&self, axis: usize, dec: &mut Decider) -> Result<[Self; 2], Refusal> {
+        let half = Rational::from_ratio(1, 2).unwrap();
+        self.split_with(
+            axis,
+            &half,
+            |a, b, t, dec| {
+                dec.reserve_exact_steps(1)?;
+                let delta = dec.exact_sub(b, a)?;
+                let step = dec.exact_mul(&delta, t)?;
+                dec.exact_add(a, &step)
+            },
+            |a, b, dec| {
+                dec.charge_work(1)?;
+                dec.exact_eq(a, b)
+            },
+            |values, entries, dec| {
+                if entries != 0 {
+                    dec.reserve_exact_steps(entries as u64)?;
+                }
+                dec.reserve_rational_copies(values)
+            },
+            dec,
+        )
+    }
+
     fn all_positive(&self) -> bool {
         self.v.iter().all(|value| value.sign() == Sign::Positive)
     }
@@ -289,9 +469,23 @@ impl<T: Value> Grid<T> {
     /// de Casteljau at local parameter `t` along `axis`: the nets on `[0,t]`
     /// and `[t,1]`.
     fn split(&self, axis: usize, t: &Rational, dec: &mut Decider) -> Result<[Self; 2], Refusal> {
+        self.split_with(axis, t, T::lerp, T::same, |_, _, _| Ok(()), dec)
+    }
+
+    fn split_with(
+        &self,
+        axis: usize,
+        t: &Rational,
+        blend: impl Fn(&T, &T, &Rational, &mut Decider) -> Result<T, Refusal>,
+        same: impl Fn(&T, &T, &mut Decider) -> Result<bool, Refusal>,
+        reserve_copies: impl Fn(&[T], usize, &mut Decider) -> Result<(), Refusal>,
+        dec: &mut Decider,
+    ) -> Result<[Self; 2], Refusal> {
         let [m, n] = self.deg;
         let d = self.deg[axis];
+        reserve_copies(&self.v, self.v.len(), dec)?;
         let mut low = self.clone();
+        reserve_copies(&self.v, self.v.len(), dec)?;
         let mut high = self.clone();
         let lines = if axis == 0 { n + 1 } else { m + 1 };
         for line in 0..lines {
@@ -302,12 +496,9 @@ impl<T: Value> Grid<T> {
                     line * (n + 1) + k
                 }
             };
-            let mut work: Vec<T> = (0..=d).map(|k| self.v[index(k)].clone()).collect();
-            // A constant line, such as a constant weight or a coordinate that
-            // does not change along `axis`, splits to itself.
             let mut constant = true;
             for k in 1..=d {
-                if !T::same(&work[0], &work[k], dec)? {
+                if !same(&self.v[index(0)], &self.v[index(k)], dec)? {
                     constant = false;
                     break;
                 }
@@ -315,13 +506,20 @@ impl<T: Value> Grid<T> {
             if constant {
                 continue;
             }
-            low.v[index(0)] = work[0].clone();
-            high.v[index(d)] = work[d].clone();
+            reserve_copies(&[], d + 1, dec)?;
+            let mut work = Vec::with_capacity(d + 1);
+            for k in 0..=d {
+                let value = &self.v[index(k)];
+                reserve_copies(std::slice::from_ref(value), 0, dec)?;
+                work.push(value.clone());
+            }
             for level in 1..=d {
                 for k in 0..=d - level {
-                    work[k] = T::lerp(&work[k], &work[k + 1], t, dec)?;
+                    work[k] = blend(&work[k], &work[k + 1], t, dec)?;
                 }
+                reserve_copies(std::slice::from_ref(&work[0]), 1, dec)?;
                 low.v[index(level)] = work[0].clone();
+                reserve_copies(std::slice::from_ref(&work[d - level]), 1, dec)?;
                 high.v[index(d - level)] = work[d - level].clone();
             }
         }

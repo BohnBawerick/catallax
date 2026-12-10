@@ -1,7 +1,7 @@
 //! Exact analytic conics with a native rational arithmetic path.
 //! Regular witnesses retain their supports; no rounded coordinate becomes a definition.
 
-use super::{Divider, Plan, Spec, compare, is_zero, s};
+use super::{Divider, Plan, Spec, compare, cylinder_ellipse, is_zero, s};
 use crate::{
     Contact, CurveForm,
     math::{root_real as root, *},
@@ -244,25 +244,172 @@ pub(super) fn plane_cone(
     ))
 }
 
+enum ConeCylinder {
+    Coaxial,
+    SharedSphere { axial: Vector3, transverse: Vector3 },
+    Other,
+}
+
+fn cone_cylinder_configuration(
+    c: &Cone,
+    y: &Cylinder,
+    dec: &mut Decider,
+) -> Result<ConeCylinder, Refusal> {
+    let cross = c.axis.cross(&y.axis);
+    let cross_sq = cross.norm_squared();
+    let offset = y.origin.minus(&c.apex);
+    if is_zero(&cross_sq, dec)? {
+        if is_zero(&offset.cross(&c.axis).norm_squared(), dec)? {
+            return Ok(ConeCylinder::Coaxial);
+        }
+    } else if is_zero(&offset.dot(&cross), dec)? {
+        let t = &offset.cross(&y.axis).dot(&cross) / &cross_sq;
+        let slope_sq = c.slope.square();
+        let height_sq = t.square() * c.axis.norm_squared();
+        if compare(
+            &(&height_sq * &slope_sq),
+            &(&y.radius_sq * &(s(1) + slope_sq)),
+            dec,
+        )? == Sign::Zero
+            && sign(&t, dec)? == Sign::Positive
+        {
+            return Ok(ConeCylinder::SharedSphere {
+                axial: c.axis.scaled(&t),
+                transverse: cross,
+            });
+        }
+    }
+    Ok(ConeCylinder::Other)
+}
+
 pub(super) fn cone_cylinder(
     c: &Cone,
     y: &Cylinder,
     sigma: Real,
     dec: &mut Decider,
 ) -> Result<Plan, Refusal> {
-    if !coaxial(&c.apex, &c.axis, &y.origin, &y.axis, dec)? {
-        return Err(traced(
+    match cone_cylinder_configuration(c, y, dec)? {
+        ConeCylinder::Coaxial => {
+            let t = root(&(&y.radius_sq / &(sq(&c.slope) * c.axis.norm_squared())));
+            Ok(one_circle(
+                c.apex.plus(&c.axis.scaled(&t)),
+                c.axis.scaled(&(-sigma)),
+                real(&y.radius_sq),
+                c.ref_dir.clone(),
+                Contact::Crossing,
+            ))
+        }
+        ConeCylinder::SharedSphere { axial, transverse } => {
+            shared_sphere_sections(c, y, sigma, &axial, &transverse, dec)
+        }
+        ConeCylinder::Other => Err(traced(
             "non-coaxial cone/cylinder intersection requires certified branch tracing",
-        ));
+        )),
     }
-    let t = root(&(&y.radius_sq / &(sq(&c.slope) * c.axis.norm_squared())));
-    Ok(one_circle(
-        c.apex.clone().plus(&c.axis.clone().scaled(&t)),
-        c.axis.scaled(&(-sigma)),
-        real(&y.radius_sq),
-        c.ref_dir.clone(),
-        Contact::Crossing,
-    ))
+}
+
+fn shared_sphere_sections(
+    c: &Cone,
+    y: &Cylinder,
+    sigma: Real,
+    axial: &Vector3,
+    transverse: &Vector3,
+    dec: &mut Decider,
+) -> Result<Plan, Refusal> {
+    let center = c.apex.plus(axial);
+    let radius = y.radius();
+    let axis = unit(&y.axis);
+    let cone = axial.scaled(&(&c.slope / &radius));
+    let offset = &c.slope * &radius;
+
+    // About the common sphere center, each quadric is sphere power minus
+    // an affine square. Subtracting gives the two planes
+    // (cone ± axis) · (p - center) + offset = 0.
+    let axial_cos = cone.dot(&axis);
+    let axes_dot = c.axis.dot(&y.axis);
+    let crossing = compare(
+        &((s(1) + c.slope.square()) * axes_dot.square()),
+        &(c.axis.norm_squared() * y.axis.norm_squared()),
+        dec,
+    )?;
+    let factor_signs = match (sign(&axes_dot, dec)?, crossing) {
+        (Sign::Negative, Sign::Positive) => [Sign::Negative, Sign::Negative],
+        (Sign::Negative, Sign::Zero) => [Sign::Zero, Sign::Negative],
+        (_, Sign::Positive) => [Sign::Positive, Sign::Positive],
+        (_, Sign::Zero) => [Sign::Positive, Sign::Zero],
+        (_, Sign::Negative) => [Sign::Positive, Sign::Negative],
+    };
+    let mut plan = Plan {
+        shared_sphere: true,
+        ..Plan::empty()
+    };
+    if crossing != Sign::Positive {
+        // On both planes, p - center is perpendicular to the cylinder axis.
+        // Intersect the resulting line with that cylinder equator.
+        let radial = cone.minus(&axis.scaled(&axial_cos));
+        let radial_sq = radial.norm_squared();
+        let foot = center.plus(&radial.scaled(&-(&offset / &radial_sq)));
+        if crossing == Sign::Zero {
+            plan.points.push(foot);
+        } else {
+            let gap = &y.radius_sq - &(offset.square() / radial_sq);
+            let shift = transverse.scaled(&root(&(gap / transverse.norm_squared())));
+            plan.points
+                .extend([foot.plus(&shift), foot.plus(&shift.scaled(&s(-1)))]);
+        }
+    }
+    let nodes = plan.points.len();
+
+    for ((side, sense), factor_sign) in [(s(1), Sign::Positive), (s(-1), Sign::Negative)]
+        .into_iter()
+        .zip(factor_signs)
+    {
+        let axial_dot = &axial_cos + &side;
+        let normal = cone.plus(&axis.scaled(&side));
+        match factor_sign {
+            Sign::Zero => {
+                // This factor plane is tangent to the cylinder along a cone
+                // generator through the apex. Only the forward ray belongs.
+                let node = &plan.points[0];
+                let dir = node.minus(&c.apex);
+                plan.divider = Some(Divider::conic(c.apex.clone(), normal.scaled(&s(-1))));
+                plan.points.push(c.apex.clone());
+                plan.curves.insert(
+                    0,
+                    Spec {
+                        form: CurveForm::Line {
+                            origin: c.apex.clone(),
+                            dir,
+                        },
+                        witness: None,
+                        contact: Contact::Tangent,
+                        singular: vec![0, 1],
+                    },
+                );
+            }
+            actual if actual == sense => {
+                // The signed axial height of the ellipse center has sign
+                // side / axial_dot. No ellipse can cross the apex: it is on
+                // the cylinder only at the tangent-generator limit.
+                let ellipse_center = center.plus(&axis.scaled(&(-&offset / axial_dot)));
+                let dot = normal.dot(&y.axis);
+                plan.curves.push(Spec {
+                    form: cylinder_ellipse(
+                        y,
+                        ellipse_center,
+                        &normal,
+                        &dot,
+                        normal.scaled(&(-&sigma)),
+                    ),
+                    witness: None,
+                    contact: Contact::Crossing,
+                    singular: (0..nodes).collect(),
+                });
+            }
+            _ => (),
+        }
+    }
+    Ok(plan)
 }
 
 // Sign of a + side sqrt(discriminant), without approximating the root.

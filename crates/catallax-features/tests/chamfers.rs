@@ -308,7 +308,7 @@ fn conflicting_or_ambiguous_orders_refuse_without_publishing() {
         let recipe = block_recipe(edges, "2", Some("3"));
         let err = evaluate(&recipe, &mut decider()).unwrap_err();
         assert!(
-            matches!(err, catallax_features::BuildError::Geometry { refusal, .. } if refusal.code == expected)
+            matches!(err, catallax_features::BuildError::Geometry { refusal, .. } if refusal.code == expected && !refusal.detail.contains("maximum unknown"))
         );
     }
 }
@@ -327,7 +327,7 @@ fn nonpositive_distances_and_unproved_overflow_are_distinct() {
         );
         let err = evaluate(&recipe, &mut decider()).unwrap_err();
         assert!(
-            matches!(err, catallax_features::BuildError::Geometry { refusal, .. } if refusal.code == expected),
+            matches!(err, catallax_features::BuildError::Geometry { refusal, .. } if refusal.code == expected && !refusal.detail.contains("maximum unknown")),
             "{distance}"
         );
     }
@@ -450,4 +450,262 @@ fn copied_and_reflected_bevels_keep_their_generating_definitions() {
             matches!(catallax_boolean::classify_point(&mut built.model, built.result, &point(p), &mut decider()), Outcome::Proven(actual) if actual == expected)
         );
     }
+}
+
+fn corner_case(name: &str) -> Value {
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/chamfer-corners.json")).unwrap();
+    fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == name)
+        .unwrap()
+        .clone()
+}
+
+fn corner_volume(built: &Built) -> catallax_measure::Enclosure {
+    catallax_measure::volume(
+        &built.model,
+        built.result,
+        &Default::default(),
+        &mut decider(),
+    )
+    .unwrap()
+    .value
+}
+
+#[test]
+fn corner_cases_build_exactly_with_their_material() {
+    let corners = |built: &Built| {
+        built
+            .model
+            .faces_of_body(built.result)
+            .into_iter()
+            .filter(|face| {
+                built
+                    .model
+                    .face_origins(*face)
+                    .iter()
+                    .any(|origin| matches!(origin.role, Role::Corner { .. }))
+            })
+            .count()
+    };
+    for (name, corner_faces) in [
+        ("unequal-pair-mitre", 0),
+        ("mixed-triple-mitre", 0),
+        ("four-chamfer-facet", 1),
+        ("crossing-ends", 0),
+        ("concave-crossing-ends", 0),
+    ] {
+        let case = corner_case(name);
+        let recipe = Recipe::parse(&case["recipe"].to_string()).unwrap();
+        let mut built = build(&recipe);
+        assert_eq!(corners(&built), corner_faces, "{name}");
+        let volume = corner_volume(&built);
+        if let Some(expected) = case["volume"].as_str() {
+            let expected = Rational::parse(expected).unwrap();
+            assert_eq!(volume.lo, expected, "{name}");
+            assert_eq!(volume.hi, expected, "{name}");
+        } else {
+            // 3910/3 + sqrt(6)/2: the square facet sits sqrt(6)/2 below the apex.
+            let [lo, hi] = ["2449489742783178", "2449489742783179"]
+                .map(|s| Rational::parse(&format!("{s}/1000000000000000")).unwrap());
+            let six = Rational::from_i64(6);
+            assert!(&lo * &lo < six && &hi * &hi > six);
+            let base = Rational::parse("3910/3").unwrap();
+            let half = Rational::parse("1/2").unwrap();
+            assert!(volume.lo >= &base + &(&lo * &half) - Rational::parse("1e-9").unwrap());
+            assert!(volume.hi <= &base + &(&hi * &half) + Rational::parse("1e-9").unwrap());
+        }
+        for (key, expected) in [
+            ("outside", catallax_boolean::Containment::Outside),
+            ("inside", catallax_boolean::Containment::Inside),
+        ] {
+            let p = case[key].as_array().unwrap();
+            let p = point([0, 1, 2].map(|i| p[i].as_str().unwrap()));
+            assert!(
+                matches!(catallax_boolean::classify_point(&mut built.model, built.result, &p, &mut decider()), Outcome::Proven(actual) if actual == expected),
+                "{name} {key}"
+            );
+        }
+    }
+}
+
+fn corner_refusal(input: &Value) -> catallax_numbers::Refusal {
+    let recipe = Recipe::parse(&input.to_string()).unwrap();
+    let err = evaluate(&recipe, &mut decider()).unwrap_err();
+    let catallax_features::BuildError::Geometry { refusal, .. } = err else {
+        panic!("expected a geometric refusal");
+    };
+    refusal
+}
+
+#[test]
+fn an_invalid_mixed_mitre_ratio_refuses_at_every_common_scale() {
+    for (distance, other_distance) in [("1", "2"), ("1", "3"), ("1/2", "3/2")] {
+        let mut case = corner_case("mixed-triple-mitre");
+        let bevel = &mut case["recipe"]["steps"][3];
+        bevel["distance"] = json!(distance);
+        bevel["other_distance"] = json!(other_distance);
+        bevel["edges"][0]["between"] = json!([{"step":"base","role":"end"}, side("x_min")]);
+        let refusal = corner_refusal(&case["recipe"]);
+        assert_eq!(refusal.code, "chamfer.unsupported-topology", "{refusal:?}");
+        assert!(
+            refusal
+                .detail
+                .contains("no positive common scale of the two setbacks fits this mitre"),
+            "{refusal:?}"
+        );
+    }
+}
+
+#[test]
+fn a_collapsed_neighbouring_edge_names_the_common_setback_limit() {
+    let mut input = json!({
+        "format": "catallax-recipe/4",
+        "name": "triangular prism chamfer limit",
+        "result": "bevel",
+        "steps": [
+            {"id":"profile", "op":"sketch",
+             "plane":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},
+             "loops":[[
+                 {"kind":"line","id":"x","to":["3","0"]},
+                 {"kind":"line","id":"diagonal","to":["0","3"]},
+                 {"kind":"line","id":"y","to":["0","0"]}
+             ]]},
+            {"id":"base", "op":"extrude", "profile":"profile", "distance":"5"},
+            {"id":"bevel", "op":"chamfer", "body":"base", "distance":"3/2", "edges":[
+                {"between":[{"step":"base","role":"start"},side("x")]},
+                {"between":[{"step":"base","role":"start"},side("y")]}
+            ]}
+        ]
+    });
+    let refusal = corner_refusal(&input);
+    assert_eq!(refusal.code, "chamfer.unsupported-overflow", "{refusal:?}");
+    assert!(
+        refusal.detail.contains("this corner span stays open only while the distances stay below exactly 1.5 mm and exactly 1.5 mm"),
+        "{refusal:?}"
+    );
+    input["steps"][2]["distance"] = json!("1");
+    build(&Recipe::parse(&input.to_string()).unwrap());
+}
+
+#[test]
+fn crossing_ends_check_the_final_caps_at_both_convexities() {
+    for (name, volume) in [
+        ("crossing-ends", "172021/192"),
+        ("concave-crossing-ends", "1363979/192"),
+    ] {
+        let mut case = corner_case(name);
+        let steps = case["recipe"]["steps"].as_array_mut().unwrap();
+        steps.last_mut().unwrap()["distance"] = json!("9/4");
+        let built = build(&Recipe::parse(&case["recipe"].to_string()).unwrap());
+        let actual = corner_volume(&built);
+        let expected = Rational::parse(volume).unwrap();
+        assert_eq!(actual.lo, expected, "{name}");
+        assert_eq!(actual.hi, expected, "{name}");
+    }
+}
+
+#[test]
+fn either_unequal_mitre_strip_can_continue_over_the_reflex_trim() {
+    for (reversed, junction) in [(0, ["1", "9/2", "5"]), (1, ["1", "5", "9/2"])] {
+        let mut case = corner_case("mixed-triple-mitre");
+        let bevel = &mut case["recipe"]["steps"][3];
+        bevel["other_distance"] = json!("2");
+        let edges = bevel["edges"].as_array_mut().unwrap();
+        edges.truncate(2);
+        edges[reversed]["between"].as_array_mut().unwrap().reverse();
+        let mut built = build(&Recipe::parse(&case["recipe"].to_string()).unwrap());
+        assert!(matches!(
+            catallax_boolean::classify_point(
+                &mut built.model,
+                built.result,
+                &point(junction),
+                &mut decider(),
+            ),
+            Outcome::ProvenCoincident(_)
+        ));
+    }
+}
+
+#[test]
+fn a_mixed_mitre_names_its_limit_at_a_non_end_support() {
+    let mut case = corner_case("mixed-triple-mitre");
+    let steps = case["recipe"]["steps"].as_array_mut().unwrap();
+    steps[0]["size"][0] = json!("9/4");
+    steps[1]["size"][0] = json!("9/4");
+    steps[3]["distance"] = json!("3/2");
+    let refusal = corner_refusal(&case["recipe"]);
+    assert_eq!(refusal.code, "chamfer.unsupported-overflow");
+    assert!(refusal.detail.contains("this corner stays clear of the support only while the distances stay below exactly 1.5 mm and exactly 1.5 mm"), "{refusal:?}");
+}
+
+#[test]
+fn opposite_top_chamfers_name_the_half_width_limit() {
+    let mut case = corner_case("crossing-ends");
+    let steps = case["recipe"]["steps"].as_array_mut().unwrap();
+    steps.remove(1);
+    let top = json!({"step":"base", "role":"end"});
+    steps[1]["body"] = json!("base");
+    steps[1]["distance"] = json!("6");
+    steps[1]["edges"] = json!([
+        {"between":[top, side("x_min")]},
+        {"between":[top, side("x_max")]}
+    ]);
+    for (height, limit) in [("10", "5"), ("4", "4")] {
+        case["recipe"]["steps"][0]["size"] = json!(["10", "10", height]);
+        let refusal = corner_refusal(&case["recipe"]);
+        assert_eq!(refusal.code, "chamfer.unsupported-overflow");
+        assert!(
+            refusal
+                .detail
+                .contains(&format!("exactly {limit} mm and exactly {limit} mm")),
+            "{refusal:?}"
+        );
+    }
+    case["recipe"]["steps"][0]["size"] = json!(["10", "2", "10"]);
+    case["recipe"]["steps"][1]["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"between":[top, side("y_min")]}));
+    let refusal = corner_refusal(&case["recipe"]);
+    assert_eq!(refusal.code, "chamfer.unsupported-overflow");
+    assert!(
+        refusal.detail.contains("exactly 2 mm and exactly 2 mm"),
+        "{refusal:?}"
+    );
+}
+
+#[test]
+fn crossing_ends_name_the_first_support_contact() {
+    let mut case = corner_case("crossing-ends");
+    for (height, setback, limit) in [
+        ("3/4", "3/2", "0.75"),
+        ("1/4", "3/2", "0.25"),
+        ("5/4", "5/2", "1.25"),
+    ] {
+        case["recipe"]["steps"][0]["size"][2] = json!(height);
+        case["recipe"]["steps"][2]["distance"] = json!(setback);
+        let refusal = corner_refusal(&case["recipe"]);
+        assert_eq!(refusal.code, "chamfer.unsupported-overflow");
+        assert!(
+            refusal
+                .detail
+                .contains(&format!("exactly {limit} mm and exactly {limit} mm")),
+            "{refusal:?}"
+        );
+    }
+}
+
+#[test]
+fn a_noncoplanar_four_chamfer_corner_names_a_zero_limit() {
+    let mut case = corner_case("four-chamfer-facet");
+    let steps = case["recipe"]["steps"].as_array_mut().unwrap();
+    steps.last_mut().unwrap()["other_distance"] = json!("2");
+    let refusal = corner_refusal(&case["recipe"]);
+    assert_eq!(refusal.code, "chamfer.unsupported-topology");
+    assert!(refusal.detail.contains("do not lie in one plane; no setback builds this corner at the current ratio (limit 0 mm)"), "{refusal:?}");
+    assert!(!refusal.detail.contains("maximum unknown"), "{refusal:?}");
 }

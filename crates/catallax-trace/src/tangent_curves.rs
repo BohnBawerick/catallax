@@ -12,8 +12,12 @@
 // `AddTangentNodes` in the SolidCraft SMLib fork's
 // `SmTangentCurveTracer.cpp` (tangency-labs/smlib ef4ab25, e9fde8f, d8c61db,
 // 1693c9d, fix WR-75). The pinned SMLib has no such pass.
-// The ported loops index small fixed arrays through checked helpers.
-#![allow(clippy::too_many_arguments, clippy::too_many_lines)]
+// The ported code keeps the fork's argument lists, lengths and nesting.
+#![allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::collapsible_if
+)]
 //! The tangential curve pass (fix WR-75): traces the curves along which the
 //! two surfaces touch, and the crossing branches through the contact points
 //! where crossing curves meet. The marcher's predictor steps along

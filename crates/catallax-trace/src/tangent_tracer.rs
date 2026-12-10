@@ -11,8 +11,12 @@
 // a Rust port of the anonymous namespace of the SolidCraft SMLib fork's
 // `SmTangentCurveTracer.cpp` (tangency-labs/smlib ef4ab25, e9fde8f, d8c61db,
 // 1693c9d, fix WR-75). The pinned SMLib has no such file.
-// The ported loops index small fixed arrays through checked helpers.
-#![allow(clippy::too_many_arguments, clippy::too_many_lines)]
+// The ported code keeps the fork's argument lists, lengths and nesting.
+#![allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::collapsible_if
+)]
 //! The solver core of the tangential curve pass (fix WR-75): contact
 //! points, where the surfaces meet with parallel normals, solved by
 //! Levenberg-Marquardt, marched along tangential curves and along crossing

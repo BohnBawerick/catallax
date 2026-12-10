@@ -73,15 +73,15 @@ fn brep_relation_proves_global_gap_clash_containment_and_contact() {
         .value,
         BodyRelation::Clash { .. }
     ));
+    // Face, edge and vertex contact.
     for xyz in [[2, 0, 0], [2, 2, 0], [2, 2, 2]] {
         let b = cube(&mut model, xyz, 2);
-        assert_eq!(
+        assert!(matches!(
             body_relation(&model, a, b, &Accuracy::default(), &mut Decider::default())
-                .unwrap_err()
-                .refusal
-                .code,
-            "assembly.contact"
-        );
+                .unwrap()
+                .value,
+            BodyRelation::Contact
+        ));
     }
     assert_eq!(model.counts(a), counts);
 }
@@ -335,7 +335,7 @@ fn cavity_gap_tiny_positive_gap_empty_and_invalid_requests() {
 }
 
 #[test]
-fn construction_distance_bound_is_numeric_unresolved_evidence() {
+fn construction_distance_bound_widens_a_separated_gap_and_refuses_closer() {
     use catallax_numbers::{BoundKind, Mark};
     let mut model = Model::new();
     let source = cube(&mut model, [0, 0, 0], 2);
@@ -361,4 +361,31 @@ fn construction_distance_bound_is_numeric_unresolved_evidence() {
     );
     assert_eq!(refusal.operands.len(), 2);
     assert!(refusal.operands.iter().all(|c| c.faces == 6));
+    // Moved 5 mm along x, the copy is 3 mm away; its definition is within
+    // 0.001 mm of it, so the gap is 3 mm widened by 0.001 mm both ways.
+    let far = catallax_topology::transformed_body(
+        &mut model,
+        marked,
+        &catallax_shapes::Isometry::translation(RVector3::new(5.into(), 0.into(), 0.into())),
+        Clone::clone,
+    );
+    let answer = body_relation(
+        &model,
+        source,
+        far,
+        &Accuracy::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let BodyRelation::Clear { gap } = answer.value else {
+        panic!("{answer:?}")
+    };
+    assert_eq!(
+        gap,
+        Enclosure {
+            lo: q("2.999"),
+            hi: q("3.001")
+        }
+    );
+    assert!(answer.marks.iter().any(|m| m.code == "test.fit"));
 }

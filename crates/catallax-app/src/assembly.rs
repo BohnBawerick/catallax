@@ -10,9 +10,15 @@ use catallax_features::Built;
 pub use catallax_field::assembly::Mass;
 use catallax_field::{assembly::Relation, mass};
 use catallax_measure::{Accuracy, Enclosure};
-use catallax_numbers::{Answer, Decider, Rational, Refusal};
+use catallax_numbers::{
+    Answer, Decider, OperationWork, Rational, Refusal, current_operation_work,
+    operation_budget_active, with_operation_budget,
+};
+use catallax_topology::Model;
 
-use crate::queries::{BodyRelation, QueryRefusal, query};
+use crate::queries::{
+    BodyRelation, MaterialBounds, QueryRefusal, query, query_refusal, relation_within_bounds,
+};
 
 /// Which proven queries supplied the reported mass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,4 +314,76 @@ pub fn relation_agreement(
         }
     };
     Ok(Answer::with_marks(value, brep.marks.clone()))
+}
+
+/// One pair of an [`interference`] report.
+#[derive(Clone, Debug)]
+pub struct PairRelation {
+    /// Index of the first part.
+    pub first: usize,
+    /// Index of the second part, after the first.
+    pub second: usize,
+    /// Clash, contact, a proven gap, or the typed cause the pair is
+    /// unresolved.
+    pub relation: Result<Answer<BodyRelation>, QueryRefusal>,
+    /// The work the pair spent.
+    pub work: OperationWork,
+}
+
+/// Relates every pair of placed parts in one model and lists each pair's
+/// answer, never stopping at one: a pair the kernel cannot decide keeps its
+/// typed refusal, which names the cause. Pairs come in order, (0, 1), (0, 2)
+/// and so on, each under an allowance of `pair_work` of its own, so one
+/// costly pair cannot starve the others and the report is the same on every
+/// machine. Inside a caller's allowance every pair shares that allowance
+/// instead.
+pub fn interference(
+    model: &Model,
+    parts: &[MaterialBounds],
+    accuracy: &Accuracy,
+    pair_work: u64,
+) -> Vec<PairRelation> {
+    let mut report = Vec::new();
+    for first in 0..parts.len() {
+        for second in first + 1..parts.len() {
+            let run = || {
+                relation_within_bounds(
+                    model,
+                    &parts[first],
+                    &parts[second],
+                    accuracy,
+                    &mut Decider::default(),
+                )
+            };
+            let (relation, work) = if operation_budget_active() {
+                let before = current_operation_work();
+                let relation = run();
+                let after = current_operation_work();
+                let work = OperationWork {
+                    used: after.used.saturating_sub(before.used),
+                    exhausted: after.exhausted && !before.exhausted,
+                    refunded: after.refunded.saturating_sub(before.refunded),
+                    uncharged: after.uncharged.saturating_sub(before.uncharged),
+                };
+                (relation, work)
+            } else {
+                with_operation_budget(pair_work, run)
+            };
+            let relation = match relation {
+                Ok(_) if work.exhausted => Err(query_refusal(
+                    model,
+                    &[parts[first].envelope, parts[second].envelope],
+                    Refusal::new("application.work-limit", "aggregate query work exhausted"),
+                )),
+                relation => relation,
+            };
+            report.push(PairRelation {
+                first,
+                second,
+                relation,
+                work,
+            });
+        }
+    }
+    report
 }

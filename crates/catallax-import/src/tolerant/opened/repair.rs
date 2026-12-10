@@ -605,8 +605,7 @@ fn extend_side(
         };
         (merged, knots)
     };
-    let template = if high { &span } else { &span };
-    let Some(extended) = from_lines(template, direction, &merged_lines, merged_knots, dec)? else {
+    let Some(extended) = from_lines(&span, direction, &merged_lines, merged_knots, dec)? else {
         return Ok(None);
     };
     Ok(Some((extended, share)))

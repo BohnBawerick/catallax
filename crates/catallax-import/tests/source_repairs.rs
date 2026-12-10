@@ -42,7 +42,10 @@ fn checked_kind(file: &opened::OpenedStep) -> (BodyKind, usize) {
 #[test]
 fn a_hole_touching_the_outer_rim_becomes_one_loop_through_the_vertex_twice() {
     let file = open("pocket-touching-top-rim.step");
-    assert!(file.first_refusal().is_some(), "the bounds as written refuse");
+    assert!(
+        file.first_refusal().is_some(),
+        "the bounds as written refuse"
+    );
     let body = &file.bodies()[0];
     assert_eq!(body.tier(), Tier::RepairedSolid);
     assert!(!body.approximate(), "joining bounds moves no geometry");
@@ -59,10 +62,16 @@ fn a_hole_touching_the_outer_rim_becomes_one_loop_through_the_vertex_twice() {
 #[test]
 fn a_patch_short_of_its_trims_is_continued_exactly_to_the_corners() {
     let file = open("twisted-roof-short-of-its-trims.step");
-    assert!(file.first_refusal().is_some(), "the patch as written refuses");
+    assert!(
+        file.first_refusal().is_some(),
+        "the patch as written refuses"
+    );
     let body = &file.bodies()[0];
     assert_eq!(body.tier(), Tier::RepairedSolid);
-    assert!(body.approximate(), "the continued strip is not source geometry");
+    assert!(
+        body.approximate(),
+        "the continued strip is not source geometry"
+    );
     assert_eq!(checked_kind(&file), (BodyKind::Solid, 6));
     // The written patch spans 62/64 of the roof: 1/62 of it reaches the low
     // corners, then 1/63 of the continued span reaches the high ones.

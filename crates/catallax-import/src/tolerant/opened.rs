@@ -861,6 +861,7 @@ fn leave_out(
     dec: &mut Decider,
 ) -> Result<(), catallax_numbers::Refusal> {
     let body = &source.bodies[index];
+    eprintln!("P4DBG leave_out start deferred={} refusal={:?}", body.deferred_source.is_some(), outcome.refusal);
     let Some(retained) = &body.deferred_source else {
         return Ok(());
     };
@@ -895,7 +896,7 @@ fn leave_out(
                     "operation work allowance exhausted",
                 ));
             }
-            Err(_) => return Ok(()),
+            Err(e) => { eprintln!("P4DBG decode err {e:?}"); return Ok(()) }
         };
         for (face, error) in unread {
             if let Some(id) = face.strip_prefix('#').and_then(|id| id.parse().ok()) {
@@ -939,6 +940,7 @@ fn leave_out(
                 return Ok(());
             }
             Some(error) => {
+                eprintln!("P4DBG strict refused {error:?}");
                 let error = Error::from(error);
                 named = named_face(&error).map(|face| (face, describe(&error)));
                 if named.is_none() {

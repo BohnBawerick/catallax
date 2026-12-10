@@ -222,7 +222,8 @@ impl Surface64 {
 }
 
 /// A binary64 copy of a finite rational B-spline curve.
-pub(super) struct Curve64 {
+#[derive(Clone)]
+pub(crate) struct Curve64 {
     degree: usize,
     knots: Vec<f64>,
     controls: Vec<[f64; 4]>,
@@ -302,7 +303,7 @@ pub(crate) fn interpolate<const D: usize>(
     interpolate_degree::<D, 3, 7>(parameters, values, dec)
 }
 
-pub(super) fn interpolate_quintic<const D: usize>(
+pub(crate) fn interpolate_quintic<const D: usize>(
     parameters: &[f64],
     values: &[[f64; D]],
     dec: &mut Decider,

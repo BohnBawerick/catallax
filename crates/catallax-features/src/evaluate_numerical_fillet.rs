@@ -87,9 +87,8 @@ impl Context {
     ///
     /// Such a body never reaches the exact intersector (Checkpoint 2
     /// decisions, section 4.5). An operation goes on from one only through a
-    /// construction of its own that decides with the filtered predicate. The
-    /// hole has one ([`Self::hole`]). Every other operation refuses here by
-    /// name until it has one.
+    /// construction of its own that decides against the tolerances. The
+    /// step dispatcher handles those constructions before this guard.
     pub(super) fn exact_inputs(&self, step: &Step) -> Result<(), Refusal> {
         if self.bodies.is_empty() {
             return Ok(());
@@ -114,6 +113,26 @@ impl Context {
     /// Whether `step` built a body with tolerant entities.
     pub(super) fn has(&self, step: &StepId) -> bool {
         self.bodies.contains_key(step)
+    }
+
+    pub(super) fn continues_fillet(&self, target: &StepId, recipe: &Recipe) -> bool {
+        if !self.has(target) {
+            return false;
+        }
+        let mut ancestor = target;
+        for step in recipe.steps.iter().rev() {
+            if &step.id != ancestor {
+                continue;
+            }
+            match &step.op {
+                Operation::Fillet { .. } => return true,
+                Operation::Hole { target, .. } | Operation::Boolean { target, .. } => {
+                    ancestor = target
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Drills a hole in a body with tolerant entities (Checkpoint 2
@@ -197,6 +216,46 @@ impl Context {
                 recipe: Arc::new(recipe.clone()),
                 body,
                 origins,
+            }),
+        );
+        Ok(())
+    }
+
+    /// Subtracts an exact tool from a body with tolerant entities, or unites
+    /// the two (Checkpoint 2 decisions, section 4.5: tolerant entities never
+    /// reach the exact intersector).
+    ///
+    /// The construction is [`crate::boolean_tolerant`]. The tool is embedded
+    /// one closed shell at a time, to rule T2's fit target in the source
+    /// body's frame, so a patterned tool of several lumps is one operand.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn boolean(
+        &mut self,
+        model: &Model,
+        target: &StepId,
+        tool: BodyId,
+        kind: catallax_recipe::BooleanKind,
+        step: &StepId,
+        recipe: &Recipe,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let source = Arc::clone(&self.bodies[target]);
+        let fit = tolerance::own_fitted(&source.body.tolerances().floor_mm, None).target_mm;
+        let shells = crate::boolean_tolerant::tool_shells(model, tool, &fit, dec)?;
+        let built = crate::boolean_tolerant::boolean(
+            &source.body,
+            &shells,
+            kind,
+            step.as_str(),
+            &|face| source.origins.get(face).cloned().unwrap_or_default(),
+            dec,
+        )?;
+        self.bodies.insert(
+            step.clone(),
+            Arc::new(NumericalFilletEvaluation {
+                recipe: Arc::new(recipe.clone()),
+                body: built.body,
+                origins: built.origins,
             }),
         );
         Ok(())

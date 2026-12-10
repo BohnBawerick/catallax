@@ -292,8 +292,9 @@ fn build_face(
             .iter()
             .cloned()
             .map(|mut check| {
-                let (NumericalCheck::Passed { scope, .. } | NumericalCheck::Samples { scope, .. }) =
-                    &mut check;
+                let (NumericalCheck::Passed { scope, .. }
+                | NumericalCheck::Samples { scope, .. }
+                | NumericalCheck::ProvedRange { scope, .. }) = &mut check;
                 *scope = format!("canonical-cylinder/{scope}");
                 check
             }),

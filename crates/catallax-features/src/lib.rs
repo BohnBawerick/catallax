@@ -36,6 +36,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod boolean_tolerant;
 mod certified;
 /// Exact setback definitions retained beside their topology.
 pub mod chamfer;

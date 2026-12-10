@@ -371,15 +371,18 @@ struct Uv {
     approx: [f64; 2],
 }
 
-struct Circle64 {
-    center: [f64; 3],
-    x: [f64; 3],
-    y: [f64; 3],
-    radius: f64,
+pub(crate) struct Circle64 {
+    pub(crate) center: [f64; 3],
+    pub(crate) x: [f64; 3],
+    pub(crate) y: [f64; 3],
+    pub(crate) radius: f64,
 }
 
 impl Circle64 {
-    fn new(circle: &catallax_shapes::Circle, dec: &mut Decider) -> Result<Self, Refusal> {
+    pub(crate) fn new(
+        circle: &catallax_shapes::Circle,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         let plane = Surface::Plane(Plane {
             origin: circle.center.clone(),
             normal: circle.normal.clone(),
@@ -409,12 +412,12 @@ impl Circle64 {
         Ok(result)
     }
 
-    fn point(&self, t: f64) -> [f64; 3] {
+    pub(crate) fn point(&self, t: f64) -> [f64; 3] {
         let (sin, cos) = libm::sincos(t);
         std::array::from_fn(|i| self.center[i] + self.radius * (self.x[i] * cos + self.y[i] * sin))
     }
 
-    fn phase(&self, point: [f64; 3]) -> f64 {
+    pub(crate) fn phase(&self, point: [f64; 3]) -> f64 {
         let delta = sub(point, self.center);
         libm::atan2(dot(delta, self.y), dot(delta, self.x))
     }
@@ -505,6 +508,19 @@ fn rational_curve<const D: usize>(
         rational_curve_definition(knots, controls, domain, ends, face, dec)?;
     let weights = vec![Real::one(); points.len()];
     BSplineCurve::new(degree, knots, points, weights, dec)
+}
+
+/// A u/v curve from binary64 knots and controls that a caller fitted, with
+/// its end parameters and end values exact. A use that is given such a
+/// curve through `definition_from_exact_model_with` is not fitted again.
+pub(crate) fn uv_curve(
+    knots: &[f64],
+    controls: &[[f64; 2]],
+    domain: [&Rational; 2],
+    ends: [[Rational; 3]; 2],
+    dec: &mut Decider,
+) -> Result<BSplineCurve, Refusal> {
+    rational_curve(knots, controls, domain, ends, None, dec)
 }
 
 fn uv_end(uv: &Uv) -> [Rational; 3] {
@@ -924,6 +940,40 @@ pub fn definition_from_exact_model(
     tolerance_mm: &Rational,
     dec: &mut Decider,
 ) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
+    definition_from_exact_model_with(
+        model,
+        body,
+        name,
+        tolerance_mm,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        dec,
+    )
+}
+
+/// [`definition_from_exact_model`] with what is already known of some edges.
+///
+/// An edge named in `known` takes its two end parameters from there, in
+/// the edge's own direction, and its curve is not asked for them. A piece of
+/// an older edge keeps that edge's curve over a part of its range, and its
+/// new end is a rounded point that the curve's exact inverse would not find.
+///
+/// A use named in `kept`, by its face and its edge, takes the u/v curve
+/// given there in place of a new fit: the u/v curve an older body retained
+/// for the same edge on the same surface, which covers every part of that
+/// edge's range, or one the caller fitted ([`uv_curve`]). It is taken only
+/// where its two ends are at the u/v ends found here, moved by whole turns
+/// of a periodic parameter where the two are in different turns; admission
+/// measures it like any other.
+pub(crate) fn definition_from_exact_model_with(
+    model: &Model,
+    body: BodyId,
+    name: String,
+    tolerance_mm: &Rational,
+    known: &BTreeMap<EdgeId, [Rational; 2]>,
+    kept: &BTreeMap<(catallax_topology::FaceId, EdgeId), BSplineCurve>,
+    dec: &mut Decider,
+) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
     if !embeds(model, body) {
         return Err(unsupported(
             "numerical embedding needs one closed shell of supported carriers",
@@ -1045,6 +1095,7 @@ pub fn definition_from_exact_model(
         body,
         &carriers,
         &edge_ends,
+        known,
         &approx,
         &mut uvs,
         &mut endpoint_uvs,
@@ -1113,15 +1164,23 @@ pub fn definition_from_exact_model(
                         _ => unreachable!("retained primitive curve"),
                     })
                 };
-                let mut parameters = [parameter(ends[0], dec)?, parameter(ends[1], dec)?];
-                if matches!(curve, Curve::Circle(_)) {
-                    let period = Ball::pi(BITS).mid().mul_pow2(1);
-                    if edge.sense == Sense::Same && parameters[1] <= parameters[0] {
-                        parameters[1] = &parameters[1] + &period;
-                    } else if edge.sense == Sense::Reversed && parameters[1] >= parameters[0] {
-                        parameters[1] = &parameters[1] - &period;
+                let parameters = match known.get(id) {
+                    Some(parameters) => parameters.clone(),
+                    None => {
+                        let mut parameters = [parameter(ends[0], dec)?, parameter(ends[1], dec)?];
+                        if matches!(curve, Curve::Circle(_)) {
+                            let period = Ball::pi(BITS).mid().mul_pow2(1);
+                            if edge.sense == Sense::Same && parameters[1] <= parameters[0] {
+                                parameters[1] = &parameters[1] + &period;
+                            } else if edge.sense == Sense::Reversed
+                                && parameters[1] >= parameters[0]
+                            {
+                                parameters[1] = &parameters[1] - &period;
+                            }
+                        }
+                        parameters
                     }
-                }
+                };
                 let ascending = parameters[0] < parameters[1];
                 let interval = if ascending {
                     [&parameters[0], &parameters[1]]
@@ -1144,6 +1203,69 @@ pub fn definition_from_exact_model(
                             .unwrap_or(&uvs[&(*face, vertex)])
                     });
                     let ends = if ascending { [a, b] } else { [b, a] };
+                    if let Some(curve) = kept.get(&(face_ids[*face], *id)) {
+                        // The kept curve is taken where it ends, to a
+                        // thousandth of a parameter unit, at the u/v ends
+                        // found here, or at them one or more whole turns of
+                        // a periodic parameter away; it is then moved by
+                        // those turns. What is compared is the turn, and
+                        // admission measures the gap.
+                        let reading = Curve64::new(curve, dec)?;
+                        let [lo, hi] = curve.domain();
+                        let periodic = match parametric {
+                            ParametricFace::Native(surface) => surface
+                                .domain()
+                                .map(|kind| kind == catallax_shapes::ParamKind::Periodic),
+                            ParametricFace::Spline(_) => [false; 2],
+                        };
+                        let mut turns = [0i64; 2];
+                        let mut same_turn = interval[0] >= lo && interval[1] <= hi;
+                        for (place, (t, end)) in interval.iter().zip(ends).enumerate() {
+                            let at = reading.point(t.to_f64_nearest());
+                            for axis in 0..2 {
+                                let gap = end.approx[axis] - at[axis];
+                                let whole = if periodic[axis] {
+                                    (gap / std::f64::consts::TAU).round() as i64
+                                } else {
+                                    0
+                                };
+                                if place == 0 {
+                                    turns[axis] = whole;
+                                }
+                                same_turn &= whole == turns[axis]
+                                    && (gap - whole as f64 * std::f64::consts::TAU).abs() <= 1e-3;
+                            }
+                        }
+                        if same_turn {
+                            let curve = if turns == [0; 2] {
+                                curve.clone()
+                            } else {
+                                let period = Ball::pi(BITS).mid().mul_pow2(1);
+                                let shift = [
+                                    Real::from(&period * &Rational::from_i64(turns[0])),
+                                    Real::from(&period * &Rational::from_i64(turns[1])),
+                                ];
+                                BSplineCurve::new(
+                                    curve.degree(),
+                                    curve.knots().to_vec(),
+                                    curve
+                                        .controls()
+                                        .map(|p| {
+                                            Point3::new(
+                                                &p.x + &shift[0],
+                                                &p.y + &shift[1],
+                                                p.z.clone(),
+                                            )
+                                        })
+                                        .collect(),
+                                    curve.weights().cloned().collect(),
+                                    dec,
+                                )?
+                            };
+                            uv_curves.insert((*face, index), curve);
+                            continue;
+                        }
+                    }
                     uv_curves.insert(
                         (*face, index),
                         native_uv(parametric, &native, interval, ends, &tolerances, dec).map_err(

@@ -23,6 +23,8 @@ fn evidence(body: &n::NumericalBody) -> Value {
         NumericalCheck::Passed { name, scope } => json!({"kind":"passed","name":name,"scope":scope}),
         NumericalCheck::Samples { name, scope, samples } => json!({"kind":"samples","name":name,"scope":scope,
             "samples":samples.iter().map(|sample|json!({"parameters":sample.parameters.iter().map(ToString::to_string).collect::<Vec<_>>(),"distance_upper_mm":sample.distance_upper_mm.to_string()})).collect::<Vec<_>>() }),
+        NumericalCheck::ProvedRange { name, scope, range, upper_mm } => json!({"kind":"whole-range-bound","name":name,"scope":scope,
+            "parameter_range":range.iter().map(ToString::to_string).collect::<Vec<_>>(),"upper_mm":upper_mm.to_string() }),
     }).collect::<Vec<_>>();
     json!({"proof":"numerical","exact":false,"tolerance_mm":body.options().tolerance_mm.to_string(),"checks":checks,
         "counts":{"faces":body.counts().faces,"edges":body.counts().edges,"vertices":body.counts().vertices}})

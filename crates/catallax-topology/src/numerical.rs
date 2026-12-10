@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 
 use catallax_numbers::{
     Ball, Decider, MarkLog, NumericalCheck, NumericalEvidence, NumericalRepair, NumericalSample,
-    Rational, Refusal, Sign, operation_budget_active, with_operation_budget,
+    Rational, Refusal, Sign, WHOLE_RANGE_DERIVED_USE, WHOLE_RANGE_USE, operation_budget_active,
+    with_operation_budget,
 };
 use catallax_shapes::{Curve, Point3, PointDef, SplineSupport, Surface};
 
@@ -35,7 +36,10 @@ mod native;
 /// (Checkpoint 2 decisions, section 4.5).
 pub mod predicate;
 mod retighten;
-pub use native::{NumericalNativeTrim, build_with_native_trims, build_with_sampled_carriers};
+pub use native::{
+    BooleanEdgeBounds, NumericalNativeTrim, boolean_operand_bounds, build_with_native_trims,
+    build_with_sampled_carriers,
+};
 mod source;
 pub use source::definition_from_model;
 /// Editable finite spline sheets with trim, extension and normal thickening.
@@ -54,6 +58,15 @@ mod segment_tests;
 #[cfg(test)]
 #[path = "../tests/common/analytic.rs"]
 mod test_fixture;
+
+const EDGE_CERTIFICATE: &str = "edge.whole-range-gap";
+
+fn certified_edge_keys(evidence: &NumericalEvidence) -> impl Iterator<Item = &str> {
+    evidence.checks().iter().filter_map(|check| match check {
+        NumericalCheck::Passed { name, scope } if name == EDGE_CERTIFICATE => Some(scope.as_str()),
+        _ => None,
+    })
+}
 
 /// Shared default work limit for a numerical build or continuation.
 pub const DEFAULT_WORK: u64 = 20_000_000;
@@ -266,8 +279,10 @@ impl NumericalOptions {
 ///   no repair is an explicit empty history. Historical distances do not become
 ///   a bound on the current body.
 ///
-/// Every edge use is measured by [`gap::measure`]: the largest distance
-/// between the edge's 3D curve and its face copy at the same parameter. A
+/// For an edge use without a whole-range certificate, [`gap::measure`]
+/// searches for the largest distance between the 3D curve and its face copy
+/// at the same parameter. See [`Self::rebuild_with_certified_edges`] for
+/// how Boolean continuation proves and stores edge tolerances. A
 /// retained native UV curve is the face copy where one exists. A circle or
 /// spline on a plane is measured against the plane, and its two declared end
 /// values are measured as well. Other ordinary trims use their linear u/v
@@ -297,7 +312,7 @@ impl NumericalOptions {
 ///
 /// The body's topology is a body of the one model type (section 4.5 of the
 /// Checkpoint 2 decisions). Each of its vertices and edges stores the
-/// tolerance admission measured for it, no face stores one, and
+/// tolerance admission assigned to it, no face stores one, and
 /// [`Model::check`] is its checker ([`Self::topology_faults`]). This type is
 /// a view of that body together with what the model does not hold: the
 /// stable keys, the face copy of each edge use, the copy tags, the evidence
@@ -439,12 +454,12 @@ impl NumericalBody {
             }
         }
     }
-    /// Refits the face copy of every measured edge use whose stored
-    /// tolerance is over `above_mm`, aiming under it (rule T8: "refit edges
-    /// above the receiver tolerance"). A refit is kept only where the checker
-    /// reads a stored tolerance under `above_mm`; the body is then admitted
-    /// again as a continuation of this one. Returns the body and one row per
-    /// kept refit. A body with nothing to lower is returned as it is.
+    /// Tries to refit face copies whose stored tolerance exceeds `above_mm`
+    /// under rule T8. A kept refit must lower the stored edge-use value to at most
+    /// `above_mm`. For a certified use, acceptance and the reported gap use
+    /// a whole-range proof under the smaller of that target and the body cap.
+    /// The body is admitted again as a continuation and returned with one row
+    /// per kept refit. If no refit is kept, returns the original body.
     pub fn refit_face_copies(
         &self,
         above_mm: &Rational,
@@ -490,8 +505,7 @@ impl NumericalBody {
                     }
                 }
             }
-            let target = above_mm.to_f64_nearest();
-            match self.refit_uses(&chosen, target, accounts, dec)? {
+            match self.refit_uses(&chosen, above_mm, accounts, dec)? {
                 None => Ok((self.clone(), Vec::new())),
                 Some((native_trims, rows)) => {
                     let mut next = build_inner_kind_on(
@@ -503,6 +517,7 @@ impl NumericalBody {
                         self.evidence.repairs().to_vec(),
                         Some(accounts),
                         None,
+                        Some((self, None)),
                         dec,
                     )?;
                     next.inherit(self, dec)?;
@@ -512,18 +527,17 @@ impl NumericalBody {
         })
     }
 
-    /// Refits the chosen uses and returns the native curves with every refit
-    /// that brings its use's stored tolerance under `target_mm`, or `None`
-    /// when none does.
+    /// Returns the native curves and rows for the chosen uses that meet the
+    /// acceptance rule in [`Self::refit_face_copies`], or `None` if none do.
     ///
     /// Each refit draws on what its use's edge has left of its one work
-    /// allowance in `accounts`, and the checker's reading of a refit that
-    /// is kept replaces the old copy's reading there.
+    /// allowance in `accounts`, which retains the accepted reading or proof
+    /// for admission of the refitted copy.
     #[allow(clippy::type_complexity)]
     fn refit_uses(
         &self,
         chosen: &[((usize, usize, usize), Rational)],
-        target_mm: f64,
+        target: &Rational,
         accounts: &mut edge_gap::Accounts,
         dec: &mut Decider,
     ) -> Result<Option<(Vec<NumericalNativeTrim>, Vec<RefitRow>)>, Refusal> {
@@ -538,39 +552,61 @@ impl NumericalBody {
         )?;
         let mut native_trims = self.native_trims.clone();
         let mut rows = Vec::new();
-        for ((face_index, boundary, use_index), before) in chosen {
-            let face = &self.definition.faces[*face_index];
-            let trim = &face.loops[*boundary][*use_index];
+        let proved = tolerance::proved_uses(&self.definition, &self.evidence);
+        let target_mm = target.to_f64_nearest();
+        let proof_limit = target.min(&self.options.tolerance_mm);
+        for &(address @ (face_index, boundary, use_index), ref before) in chosen {
+            let face = &self.definition.faces[face_index];
+            let trim = &face.loops[boundary][use_index];
             let edge = &self.definition.edges[trim.edge];
-            let native = index.get(*face_index, *boundary, *use_index);
-            let mut account = accounts.draw(use_slot(
-                &self.definition,
-                *face_index,
-                *boundary,
-                *use_index,
-            ))?;
+            let native = index.get(face_index, boundary, use_index);
+            let mut account =
+                accounts.draw(use_slot(&self.definition, face_index, boundary, use_index))?;
             let Some(found) =
                 edge_gap::refit_use(face, trim, edge, native, target_mm, &mut account, dec)?
             else {
                 continue;
             };
-            let after = Rational::from_f64_exact(found.stored_mm)
-                .ok_or_else(|| bad("trim", "a refit gap is not a finite number"))?;
-            // A refit is kept where it reaches its target: a copy that
-            // only moves the reading in its last bits is no lower gap.
-            if after >= *before || after.to_f64_nearest() > target_mm {
-                continue;
-            }
-            account.replace(found.reading);
+            let after = if let Some(uses) = proved.get(&trim.edge) {
+                let Some(after) = edge_proof::certified_refit_bound(
+                    edge,
+                    face,
+                    trim,
+                    &found.curve,
+                    proof_limit,
+                    &mut account,
+                    dec,
+                )?
+                else {
+                    continue;
+                };
+                if &after >= before {
+                    continue;
+                }
+                accounts
+                    .refitted_bounds
+                    .entry(trim.edge)
+                    .or_insert_with(|| uses.clone())
+                    .insert(address, after.clone());
+                after
+            } else {
+                let after = Rational::from_f64_exact(found.stored_mm)
+                    .ok_or_else(|| bad("trim", "a refit gap is not a finite number"))?;
+                if &after >= before || after.to_f64_nearest() > target_mm {
+                    continue;
+                }
+                account.replace(found.reading);
+                after
+            };
             native_trims.retain(|binding| {
                 !(binding.face == face.key
-                    && binding.boundary == *boundary
-                    && binding.use_index == *use_index)
+                    && binding.boundary == boundary
+                    && binding.use_index == use_index)
             });
             native_trims.push(NumericalNativeTrim {
                 face: face.key.clone(),
-                boundary: *boundary,
-                use_index: *use_index,
+                boundary,
+                use_index,
                 edge: edge.key.clone(),
                 curve: found.curve,
                 tag: CopyTag::Independent,
@@ -578,8 +614,8 @@ impl NumericalBody {
             rows.push(RefitRow {
                 face: face.key.clone(),
                 edge: edge.key.clone(),
-                boundary: *boundary,
-                use_index: *use_index,
+                boundary,
+                use_index,
                 before_mm: before.clone(),
                 after_mm: after,
                 spans: found.spans,
@@ -619,7 +655,7 @@ impl NumericalBody {
         let earlier = tolerance::by_key(&previous.tolerances, dec)?;
         let mut chosen = Vec::new();
         let mut index = 0;
-        let mut target = f64::INFINITY;
+        let mut target = None;
         for (face_index, face) in self.definition.faces.iter().enumerate() {
             for (boundary, row) in face.loops.iter().enumerate() {
                 for (use_index, trim) in row.iter().enumerate() {
@@ -634,18 +670,20 @@ impl NumericalBody {
                             .get(&(tolerance::EntityKind::Edge, key))
                             .map(|value| (*value).clone())
                             .unwrap_or_default();
-                        target = target.min(
-                            (input * Rational::from_i64(tolerance::GROWTH_FACTOR)).to_f64_nearest(),
-                        );
+                        let goal = input * Rational::from_i64(tolerance::GROWTH_FACTOR);
+                        target = Some(target.map_or(goal.clone(), |old: Rational| old.min(goal)));
                     }
                 }
             }
         }
+        let Some(target) = target else {
+            return Ok(self);
+        };
         // The refits and the admission of the refitted body are one pass
         // over the body, on one allowance for each edge.
         let mut accounts =
             edge_gap::Accounts::for_definition(&self.definition, gap::Limits::default());
-        let Some((native_trims, _)) = self.refit_uses(&chosen, target, &mut accounts, dec)? else {
+        let Some((native_trims, _)) = self.refit_uses(&chosen, &target, &mut accounts, dec)? else {
             return Ok(self);
         };
         let mut next = build_inner_kind_on(
@@ -657,6 +695,7 @@ impl NumericalBody {
             self.evidence.repairs().to_vec(),
             Some(&mut accounts),
             None,
+            Some((&self, None)),
             dec,
         )?;
         next.inherit(previous, dec)?;
@@ -765,7 +804,7 @@ impl NumericalBody {
                 tolerance::largest_recorded(&self.evidence).max(tolerance::floor_minimum_mm());
             StoredTolerances::uniform(definition, Tolerance::new(largest)?)
         } else {
-            StoredTolerances::of(definition, &self.tolerances)?
+            StoredTolerances::of(definition, &self.tolerances, &self.evidence)?
         };
         let (model, body) =
             ModelGeometry::of(definition).topology(definition, self.kind(), Some(&stored));
@@ -862,13 +901,16 @@ impl NumericalBody {
                     distance_upper_mm: movement,
                 });
             }
-            let mut next = build_inner_kind(
+            let mut next = build_inner_kind_on(
                 self.kind(),
                 definition,
                 self.native_trims.clone(),
                 self.sampled_carriers.clone(),
                 self.options.clone(),
                 repairs,
+                None,
+                None,
+                Some((self, None)),
                 dec,
             )?;
             next.inherit(self, dec)?;
@@ -1050,6 +1092,7 @@ fn admit_on(
             Vec::new(),
             Some(accounts),
             None,
+            None,
             dec,
         )
     })
@@ -1191,6 +1234,7 @@ pub fn admit_recorded(
             Vec::new(),
             None,
             Some(recorded_mm),
+            None,
             dec,
         )
     })
@@ -1431,6 +1475,7 @@ fn build_inner_kind(
         repairs,
         None,
         None,
+        None,
         dec,
     )
 }
@@ -1456,6 +1501,7 @@ fn build_inner_kind_on(
     repairs: Vec<NumericalRepair>,
     accounts: Option<&mut edge_gap::Accounts>,
     recorded: Option<&Rational>,
+    continuation: Option<(&NumericalBody, Option<&BooleanEdgeBounds<'_>>)>,
     dec: &mut Decider,
 ) -> Result<NumericalBody, Refusal> {
     let mut own_accounts;
@@ -1637,6 +1683,43 @@ fn build_inner_kind_on(
                 "unused vertices or edges are not part of this result",
             ));
         }
+    }
+    let certified = continuation.is_some_and(|(_, proof)| proof.is_some());
+    let mut certificates = match continuation {
+        Some((previous, certify)) => {
+            previous.edge_certificates(&definition, &native_trims, certify, &options, dec)?
+        }
+        None => native::EdgeCertificates::default(),
+    };
+    for (edge, uses) in std::mem::take(&mut accounts.refitted_bounds) {
+        certificates.check.remove(&edge);
+        certificates.keep_exact.remove(&edge);
+        certificates.keep.insert(edge, uses);
+    }
+    certificates.keep.extend(edge_proof::certified_bounds(
+        &definition,
+        &native_trims,
+        &certificates.check,
+        &options.tolerance_mm,
+        certified,
+        dec,
+    )?);
+    let bounds = certificates.keep;
+    let certified_frame = (certified || !certificates.keep_exact.is_empty())
+        .then(|| tolerance::BodyFrame::of(&definition, dec))
+        .transpose()?;
+    let certified_floor = certified_frame.as_ref().map(tolerance::BodyFrame::floor_mm);
+    if certified
+        && let Some(floor) = &certified_floor
+        && floor > &options.tolerance_mm
+    {
+        return Err(Refusal::new(
+            "numbers.numerical-tolerance-exceeded",
+            format!(
+                "edge tolerance floor {floor} mm exceeds {} mm",
+                options.tolerance_mm
+            ),
+        ));
     }
     let mut checks = vec![NumericalCheck::Passed {
         name: "topology.structure".into(),
@@ -1820,24 +1903,65 @@ fn build_inner_kind_on(
                     samples: native::endpoints(face, trim, edge, curve, dec)?,
                 });
             }
+            let tag = native
+                .tag(face_index, boundary_index, use_index)
+                .unwrap_or(&trim.tag);
+            let bound = bounds
+                .get(&trim.edge)
+                .and_then(|uses| uses.get(&(face_index, boundary_index, use_index)));
+            if certified && bound.is_none() {
+                return Err(Refusal::new(
+                    "numerical.edge-proof",
+                    format!("missing whole-range bound for {scope}"),
+                ));
+            }
+            let measured =
+                if !certified && (bound.is_none() || certificates.check.contains(&trim.edge)) {
+                    Some(edge_gap::stored_sample(
+                        face,
+                        trim,
+                        edge,
+                        curve,
+                        tag,
+                        &options.tolerance_mm,
+                        accounts.draw(at)?,
+                        dec,
+                    )?)
+                } else {
+                    None
+                };
+            if let Some(bound) = bound {
+                if let Some((_, sample)) = &measured
+                    && sample.distance_upper_mm > options.tolerance_mm
+                {
+                    return Err(Refusal::new(
+                        "numbers.numerical-tolerance-exceeded",
+                        format!(
+                            "edge use on {scope}: tolerance {} mm exceeds {} mm",
+                            sample.distance_upper_mm, options.tolerance_mm
+                        ),
+                    ));
+                }
+                let derived = matches!(tag, CopyTag::Derived { .. })
+                    && (curve.is_some() || !analytic::projected_edge(face, edge));
+                checks.push(NumericalCheck::ProvedRange {
+                    name: if derived {
+                        WHOLE_RANGE_DERIVED_USE
+                    } else {
+                        WHOLE_RANGE_USE
+                    }
+                    .into(),
+                    scope,
+                    range: edge_gap::traversal(trim, edge).map(Clone::clone),
+                    upper_mm: bound.clone(),
+                });
+                continue;
+            }
             // One record per use. A measured use says where its two copies
             // are furthest apart and the tolerance stored for that gap. A
             // derived use says the bound its rule states, under its own name,
             // so that a bound is never read as a measurement.
-            let (derived, sample) = edge_gap::stored_sample(
-                face,
-                trim,
-                edge,
-                curve,
-                // A retained native curve is the face copy of its use, so its
-                // tag is the one that counts.
-                native
-                    .tag(face_index, boundary_index, use_index)
-                    .unwrap_or(&trim.tag),
-                &options.tolerance_mm,
-                accounts.draw(at)?,
-                dec,
-            )?;
+            let (derived, sample) = measured.expect("an unproved use was measured");
             checks.push(NumericalCheck::Samples {
                 name: match (numerical_pair, derived) {
                     (false, false) => "trim.edge-surface-distance",
@@ -1860,15 +1984,40 @@ fn build_inner_kind_on(
     } else {
         options.tolerance_mm.clone()
     };
+    checks.extend(bounds.iter().filter_map(|(&index, uses)| {
+        if certificates.keep_exact.contains(&index)
+            && certified_floor
+                .as_ref()
+                .is_some_and(|floor| uses.values().all(|bound| bound <= floor))
+        {
+            return None;
+        }
+        Some(NumericalCheck::Passed {
+            name: EDGE_CERTIFICATE.to_owned(),
+            scope: definition.edges[index].key.clone(),
+        })
+    }));
     let evidence = NumericalEvidence::new(evidence_tolerance, checks, repairs)?;
-    let tolerances = tolerance_report(&definition, &native, &evidence, &options, recorded, dec)?;
+    let frame = match certified_frame {
+        Some(frame) => frame,
+        None => tolerance::BodyFrame::of(&definition, dec)?,
+    };
+    let tolerances = tolerance_report(
+        &definition,
+        &native,
+        &evidence,
+        &options,
+        recorded,
+        &frame,
+        dec,
+    )?;
     // The body's model: every vertex and edge with the tolerance admission
     // just stored for it, and every face with none, since a face's surface is
     // the authoritative copy and the gap lives on its edges. The model then
     // goes through the checker every body goes through. That check reads the
     // entities and compares their stored tolerances; it evaluates nothing and
     // makes no decision, so like every `Model::check` it is not charged.
-    let stored = StoredTolerances::of(&definition, &tolerances)?;
+    let stored = StoredTolerances::of(&definition, &tolerances, &evidence)?;
     let (model, body) = geometry.topology(&definition, kind, Some(&stored));
     if let Some(fault) = model.check(body).into_iter().next() {
         return Err(Refusal::new(fault.code, fault.detail));
@@ -1903,15 +2052,20 @@ struct ModelGeometry {
 
 /// The tolerance of every vertex and every edge of a definition, in
 /// definition order.
-struct StoredTolerances {
+struct StoredTolerances<'a> {
     vertices: Vec<Tolerance>,
     edges: Vec<Tolerance>,
+    certified: BTreeSet<&'a str>,
 }
 
-impl StoredTolerances {
+impl<'a> StoredTolerances<'a> {
     /// The tolerances a report holds for `definition`: one per vertex, then
     /// one per edge, as admission writes them.
-    fn of(definition: &NumericalDefinition, report: &ToleranceReport) -> Result<Self, Refusal> {
+    fn of(
+        definition: &NumericalDefinition,
+        report: &ToleranceReport,
+        evidence: &'a NumericalEvidence,
+    ) -> Result<Self, Refusal> {
         let mismatch = || {
             Refusal::new(
                 "numerical.invalid-definition",
@@ -1938,6 +2092,7 @@ impl StoredTolerances {
         Ok(Self {
             vertices: read(vertices, tolerance::EntityKind::Vertex)?,
             edges: read(edges, tolerance::EntityKind::Edge)?,
+            certified: certified_edge_keys(evidence).collect(),
         })
     }
 
@@ -1946,6 +2101,7 @@ impl StoredTolerances {
         Self {
             vertices: vec![tolerance.clone(); definition.vertices.len()],
             edges: vec![tolerance; definition.edges.len()],
+            certified: BTreeSet::new(),
         }
     }
 }
@@ -1990,8 +2146,8 @@ impl ModelGeometry {
     /// one shell and one lump.
     ///
     /// With `tolerances`, each vertex and each edge stores its own, except an
-    /// edge whose curve lies exactly on the surfaces of its faces: that one
-    /// is re-tightened to exact, with its `Incident` facts (`retighten.rs`).
+    /// uncertified edge whose curve lies exactly on the surfaces of its faces:
+    /// that one is re-tightened to exact with its `Incident` facts (`retighten.rs`).
     /// Without, every entity stores none; that body is for the structure
     /// check only and never leaves admission. A face stores none either way.
     ///
@@ -2000,10 +2156,18 @@ impl ModelGeometry {
         &self,
         definition: &NumericalDefinition,
         kind: BodyKind,
-        tolerances: Option<&StoredTolerances>,
+        tolerances: Option<&StoredTolerances<'_>>,
     ) -> (Model, BodyId) {
         let mut model = self.model.clone();
-        let exact = tolerances.map(|_| retighten::exact_edges(definition));
+        let exact = tolerances.map(|stored| {
+            let mut exact = retighten::exact_edges(definition);
+            if !stored.certified.is_empty() {
+                for (edge, exact) in definition.edges.iter().zip(&mut exact) {
+                    *exact &= !stored.certified.contains(edge.key.as_str());
+                }
+            }
+            exact
+        });
         let vertices: Vec<_> = self
             .points
             .iter()
@@ -2100,9 +2264,9 @@ fn tolerance_report(
     evidence: &NumericalEvidence,
     options: &NumericalOptions,
     recorded: Option<&Rational>,
+    frame: &tolerance::BodyFrame,
     dec: &mut Decider,
 ) -> Result<ToleranceReport, Refusal> {
-    let frame = tolerance::BodyFrame::of(definition, dec)?;
     let floor_mm = frame.floor_mm();
     dec.charge_work(
         (definition.vertices.len() + definition.edges.len() + evidence.checks().len()) as u64,
@@ -2127,7 +2291,7 @@ fn tolerance_report(
         );
     }
     Ok(ToleranceReport {
-        coordinate_size_mm: frame.coordinate_size_mm,
+        coordinate_size_mm: frame.coordinate_size_mm.clone(),
         floor_mm,
         cap_mm: options.tolerance_mm.clone(),
         vertex_cap_mm: options.vertex_tolerance_mm.clone(),

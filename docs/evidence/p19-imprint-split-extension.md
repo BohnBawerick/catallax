@@ -14,7 +14,7 @@ Roadmap item P19 (section 6.10). This batch is the kernel half; the SolidDraft c
 | A segment ending inside a face, and one above the cube | same | refused: `boolean.imprint-open-end`, `boolean.imprint-off-body` |
 | Recipe: block, `split` at `z = 5` keeping `above`, then `imprint` of a cylinder | `catallax-features` test `imprint_split` | 8 faces; the top and the cut are each a ring and a disk under their own names |
 | The same recipe edited to `z = 7` keeping `below`, rebuilt from the first checkpoint | same | 8 faces; the bottom and the cut each cut in two |
-| A rational biquadratic saddle extended past each of its four sides | `catallax-topology` test `surface_extension` | equal to the old sheet at every sample of the old domain, exactly; a strip whose weight would reach zero refuses |
+| A rational biquadratic saddle extended past each of its four sides | `catallax-topology` test `surface_extension` | equal to the old sheet at every sample of the old domain, exactly, with no sample check; a strip whose weight would reach zero falls back to the sampled candidate, which refuses it as main did |
 
 ## Exact sheet extension, measured
 
@@ -26,6 +26,18 @@ Roadmap item P19 (section 6.10). This batch is the kernel half; the SolidDraft c
 | -2/5 | 24,447,229 | 2,523,784 |
 
 OpenCASCADE 8.0.1.1 reads every exported sheet and both thickened solids with `read.stdsameparameter.mode=0` and `read.maxprecision.mode=0`. Each solid built through `StepToTopoDS_Builder` passes `BRepCheck_Analyzer`, and the volumes are the ones SURFACE-BODIES.md records: 12.808125482551871 and 12.792125695277552 mm³.
+
+## Extension refusals, main against this branch
+
+Before the fallback, the exact strip refused some sheets that main built. Each case below ran on one build host under its own 100M operation allowance. The sheet is the saddle of the `surface_extension` test with unit weights except one row along u.
+
+| Sheet | Extension | main at a8341f34 | exact strip alone | this branch |
+|---|---|---|---|---|
+| Row i = 3 at weight 1/2 | u to 5/4, 3/2 and 3 | builds | refuses: extension weight is not positive | builds, sampled |
+| Row i = 2 at weight 3/2 | u to 3/2 and 3 | builds | refuses: extension weight is not positive | builds, sampled |
+| Control (1, 1) at weight 2 | v to 3/2 | refuses: `shapes.rational-patch-unproven` | refuses | refuses |
+
+So the extension tries the exact strip first and, when it refuses, runs main's binary64 candidate with its sampled check. No case that built on main refuses here.
 
 ## Decisions taken in this batch
 

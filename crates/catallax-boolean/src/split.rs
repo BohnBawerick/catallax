@@ -80,16 +80,18 @@ fn exact_operands(model: &Model, bodies: [BodyId; 2]) -> Result<(), BooleanRefus
 /// A wire tool imprints its curves. Each curve must lie on the target's
 /// boundary, and each of its ends must lie on a face boundary or continue as
 /// another tool curve, so that every new edge divides a face. A solid tool
-/// imprints the curves where its boundary meets the target's boundary. An
-/// empty tool imprints nothing. Pieces keep their face's surface, sense and
-/// origins; no boundary between two pieces is removed.
+/// imprints the curves where its boundary meets the target's boundary; a
+/// solid tool proved apart from the target imprints nothing. An empty tool
+/// imprints nothing, and an empty target stays empty. Pieces keep their
+/// face's surface, sense and origins; no boundary between two pieces is
+/// removed.
 pub fn imprint_body(
     model: &mut Model,
     target: BodyId,
     tool: BodyId,
     dec: &mut Decider,
 ) -> Result<BooleanAnswer, BooleanRefusal> {
-    if model.body(target).kind != BodyKind::Solid {
+    if !matches!(model.body(target).kind, BodyKind::Solid | BodyKind::Empty) {
         return Err(refused("boolean.not-solid", "imprint target is not solid"));
     }
     if target == tool {
@@ -101,24 +103,67 @@ pub fn imprint_body(
     exact_operands(model, [target, tool])?;
     let mut operand_marks = model.body(target).marks.clone();
     operand_marks.extend(&model.body(tool).marks);
+    if [target, tool]
+        .iter()
+        .any(|body| model.body(*body).kind == BodyKind::Empty)
+    {
+        return Ok(unchanged(model, target, operand_marks));
+    }
+    if model.body(tool).kind != BodyKind::Solid {
+        return imprinted(model, target, tool, operand_marks, dec, &mut None);
+    }
+    // Appending is all an imprint does, so this snapshot shares the history.
+    let snapshot = model.clone();
+    let mut apart_proof = None;
+    let refusal = match imprinted(
+        model,
+        target,
+        tool,
+        operand_marks.clone(),
+        dec,
+        &mut apart_proof,
+    ) {
+        Ok(answer) => return Ok(answer),
+        Err(refusal) => refusal,
+    };
+    if !apart_proof.is_some_and(|proof| proof.matches(target, tool))
+        && !crate::trim_bounds::TrimBounds::for_bodies(&snapshot, target, tool)
+            .bodies_apart(&snapshot, target, tool, dec)
+    {
+        return Err(refusal);
+    }
+    *model = snapshot;
+    Ok(unchanged(model, target, operand_marks))
+}
+
+/// A copy of the target with the operands' marks.
+fn unchanged(model: &mut Model, target: BodyId, operand_marks: MarkLog) -> BooleanAnswer {
+    let body = model.add_body(Body {
+        marks: operand_marks.clone(),
+        ..model.body(target).clone()
+    });
+    let (body, marks) = fit_marked(model, body, operand_marks);
+    BooleanAnswer {
+        body,
+        marks,
+        report: StageReport::default(),
+    }
+}
+
+fn imprinted(
+    model: &mut Model,
+    target: BodyId,
+    tool: BodyId,
+    operand_marks: MarkLog,
+    dec: &mut Decider,
+    apart_proof: &mut Option<crate::trim_bounds::BodyApartProof>,
+) -> Result<BooleanAnswer, BooleanRefusal> {
     let mut stages = Stages {
         dec,
         report: StageReport::default(),
         marks: MarkLog::new(),
     };
     let (pieces, owners) = match model.body(tool).kind {
-        BodyKind::Empty => {
-            let body = model.add_body(Body {
-                marks: operand_marks.clone(),
-                ..model.body(target).clone()
-            });
-            let (body, marks) = fit_marked(model, body, operand_marks);
-            return Ok(BooleanAnswer {
-                body,
-                marks,
-                report: StageReport::default(),
-            });
-        }
         BodyKind::Wire => {
             let mut edges = BTreeSet::new();
             let mut arcs = Vec::new();
@@ -148,7 +193,7 @@ pub fn imprint_body(
                     model,
                     &graph,
                     dec,
-                    &mut None,
+                    apart_proof,
                     Some(&mut sources),
                 )
             })?;
@@ -267,18 +312,23 @@ fn one_pass(
         crate::stages::imprint_for_boolean(model, &graph, dec, &mut None, None)
     })?;
     let classes = stages.run(Stage::Classify, |dec| classify(model, &imprinted, dec))?;
-    let mut parts = [BoolOp::Intersect, BoolOp::Subtract].map(|op| (op, None));
-    for (op, body) in &mut parts {
-        let selection = keep(&classes, &imprinted, *op);
-        *body = Some(stages.run(Stage::Sew, |dec| {
+    let shared = std::mem::replace(&mut stages.marks, MarkLog::new());
+    let mut marks = shared.clone();
+    let mut part = |op: BoolOp| -> Result<BodyId, BooleanRefusal> {
+        let selection = keep(&classes, &imprinted, op);
+        let body = stages.run(Stage::Sew, |dec| {
             crate::sewing::sew(model, &imprinted, &selection, dec, None)
-        })?);
-    }
-    let mut marks = stages.marks;
+        })?;
+        let sewn = std::mem::replace(&mut stages.marks, MarkLog::new());
+        marks.extend(&sewn);
+        let mut own = shared.clone();
+        own.extend(&sewn);
+        own.extend(&operand_marks);
+        Ok(fit_marked(model, body, own).0)
+    };
+    let inside = part(BoolOp::Intersect)?;
+    let outside = part(BoolOp::Subtract)?;
     marks.extend(&operand_marks);
-    let [(_, inside), (_, outside)] = parts;
-    let (inside, _) = fit_marked(model, inside.expect("sewn"), marks.clone());
-    let (outside, _) = fit_marked(model, outside.expect("sewn"), marks.clone());
     Ok(SplitAnswer {
         inside,
         outside,

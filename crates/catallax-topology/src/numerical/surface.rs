@@ -4,6 +4,7 @@
 use super::*;
 use catallax_shapes::spline_tools::{RationalPoint, RationalSplineCurve, RationalSplineSurface};
 use catallax_shapes::{BSplineJet, BSplineSurface, RationalPatch};
+use catallax_trace::{spline as trace, surface_extend, vector::Vector2};
 
 mod offset;
 pub use offset::CertifiedSplineOffset;
@@ -244,8 +245,10 @@ impl SplineSurfaceBody {
     /// with SMLib's G1 ruled extension, built in exact rational arithmetic. Each
     /// row's last control leg is continued in homogeneous coordinates, so the
     /// strip joins the old patch C1, and the extended sheet equals the old one
-    /// exactly on the old domain. A strip whose new weights would not all be
-    /// positive refuses.
+    /// exactly on the old domain. When a new weight of that strip is not
+    /// positive, or the exact sheet refuses, the binary64 SMLib candidate is
+    /// used instead, with independent samples over the old rectangle's grid;
+    /// that path claims no whole-domain approximation or tangent continuity.
     pub fn extend(
         &self,
         axis: usize,
@@ -262,16 +265,65 @@ impl SplineSurfaceBody {
                     "extension parameter must be outside the active interval",
                 ));
             }
-            let candidate = extend_candidate(&self.source, axis, &target, dec)?;
-            let mut next = Self::new(
-                &self.body.definition.name,
-                candidate,
-                self.body.options.clone(),
-                dec,
-            )?;
+            let exact = exact_extension(&self.source, axis, &target, dec).and_then(|candidate| {
+                Self::new(
+                    &self.body.definition.name,
+                    candidate,
+                    self.body.options.clone(),
+                    dec,
+                )
+            });
+            let mut next = match exact {
+                Ok(next) => next,
+                Err(_) => self.sampled_extension(axis, &target, &old_domain, dec)?,
+            };
             next.body.inherit(&self.body, dec)?;
             Ok(next)
         })
+    }
+
+    fn sampled_extension(
+        &self,
+        axis: usize,
+        target: &Rational,
+        old_domain: &[[Rational; 2]; 2],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let candidate = sampled_candidate(&self.source, axis, target, dec)?;
+        let old = self.source.to_surface(dec)?;
+        let new = candidate.to_surface(dec)?;
+        let mut old_work = old.span_workspace();
+        let mut new_work = new.span_workspace();
+        let mut samples = reserve(81, dec)?;
+        for i in 0..=8 {
+            for j in 0..=8 {
+                let uv = [
+                    parameter(&old_domain[0][0], &old_domain[0][1], i, 8),
+                    parameter(&old_domain[1][0], &old_domain[1][1], j, 8),
+                ];
+                let before = jet(&old, &uv, &mut old_work, dec)?;
+                let after = jet(&new, &uv, &mut new_work, dec)?;
+                samples.push(NumericalSample {
+                    parameters: uv.to_vec(),
+                    distance_upper_mm: distance(&before.value, &after.value),
+                });
+            }
+        }
+        let mut next = Self::new(
+            &self.body.definition.name,
+            candidate,
+            self.body.options.clone(),
+            dec,
+        )?;
+        append_checks(
+            &mut next.body,
+            vec![NumericalCheck::Samples {
+                name: "surface.extension-retained-source-samples".into(),
+                scope: self.body.definition.name.clone(),
+                samples,
+            }],
+        )?;
+        Ok(next)
     }
 
     /// Thickens along the unit normal by a nonzero signed distance. The source
@@ -312,7 +364,7 @@ impl SplineSurfaceBody {
     }
 }
 
-fn extend_candidate(
+fn exact_extension(
     source: &RationalSplineSurface,
     axis: usize,
     target: &Rational,
@@ -444,6 +496,106 @@ fn extend_candidate(
         weights,
         dec,
     )
+}
+
+fn sampled_candidate(
+    source: &RationalSplineSurface,
+    axis: usize,
+    target: &Rational,
+    dec: &mut Decider,
+) -> Result<RationalSplineSurface, Refusal> {
+    let domains = domain(source);
+    let before = target < &domains[axis][0];
+    let mut extent = domains[axis].clone();
+    let degree = source.degrees()[axis];
+    let mut count = source.control_count()[axis];
+    while target < &extent[0] || target > &extent[1] {
+        dec.charge_work(4)?;
+        count = count
+            .checked_add(degree)
+            .ok_or_else(|| failure("extension count overflows"))?;
+        let size = product(count, source.control_count()[1 - axis])?;
+        let cost = product(product(size, degree + 1)?, product(degree + 1, 8)?)?;
+        dec.charge_work(u64::try_from(cost).map_err(|_| failure("extension work overflows"))?)?;
+        let step = (&extent[1] - &extent[0]) * Rational::from_ratio(9, 10).unwrap();
+        if before {
+            extent[0] = &extent[0] - &step;
+        } else {
+            extent[1] = &extent[1] + &step;
+        }
+    }
+    let original_floats = domains
+        .each_ref()
+        .map(|d| d.each_ref().map(|q| q.to_f64_nearest()));
+    let knots = source
+        .knots()
+        .map(|k| k.iter().map(Rational::to_f64_nearest).collect());
+    let mut controls = reserve(source.controls().len(), dec)?;
+    for (p, w) in source.controls().iter().zip(source.weights()) {
+        dec.charge_work(4)?;
+        controls.push(trace::ControlPoint {
+            coordinates: [
+                (&p[0] * w).to_f64_nearest(),
+                (&p[1] * w).to_f64_nearest(),
+                (&p[2] * w).to_f64_nearest(),
+                w.to_f64_nearest(),
+            ],
+        });
+    }
+    let raw = trace::BSplineSurface::new(source.degrees(), knots, source.control_count(), controls)
+        .map_err(|e| failure(format!("extension input: {e:?}")))?;
+    let mut uv = [
+        (original_floats[0][0] + original_floats[0][1]) * 0.5,
+        (original_floats[1][0] + original_floats[1][1]) * 0.5,
+    ];
+    let share = (target - &domains[axis][0]) / (&domains[axis][1] - &domains[axis][0]);
+    let mapped = original_floats[axis][0]
+        + share.to_f64_nearest() * (original_floats[axis][1] - original_floats[axis][0]);
+    uv[axis] = if before {
+        mapped.next_down()
+    } else {
+        mapped.next_up()
+    };
+    let mut extension = None;
+    surface_extend::evaluate_unbounded(&raw, &mut extension, Vector2::new(uv[0], uv[1]))
+        .map_err(|e| failure(format!("tangent extension: {e:?}")))?;
+    let extended = extension
+        .ok_or_else(|| failure("periodic extension did not create a finite candidate"))?
+        .surface()
+        .map_err(|e| failure(format!("extension result: {e:?}")))?;
+    let rational = |x| {
+        Rational::from_f64_exact(x).ok_or_else(|| failure("extension generated a nonfinite value"))
+    };
+    let mut output_knots = [Vec::new(), Vec::new()];
+    for a in 0..2 {
+        let flo = rational(original_floats[a][0])?;
+        let fhi = rational(original_floats[a][1])?;
+        let scale = (&domains[a][1] - &domains[a][0]) / (&fhi - &flo);
+        output_knots[a] = reserve(extended.knots()[a].len(), dec)?;
+        for x in extended.knots()[a] {
+            dec.charge_work(3)?;
+            output_knots[a].push(&domains[a][0] + &(&(&rational(*x)? - &flo) * &scale));
+        }
+    }
+    let mut points = reserve(extended.control_points().len(), dec)?;
+    let mut weights = reserve(extended.control_points().len(), dec)?;
+    for cp in extended.control_points() {
+        dec.charge_work(4)?;
+        let (p, w) = cp.get(trace::PointForm::Euclidean);
+        points.push([rational(p.x)?, rational(p.y)?, rational(p.z)?]);
+        weights.push(rational(w)?);
+    }
+    let candidate = RationalSplineSurface::new(
+        extended.degrees(),
+        output_knots,
+        extended.counts(),
+        points,
+        weights,
+        dec,
+    )?;
+    let mut requested = domains;
+    requested[axis][usize::from(!before)] = target.clone();
+    candidate.extracted(requested.each_ref().map(|a| a.each_ref()), dec)
 }
 
 struct OffsetInterval {

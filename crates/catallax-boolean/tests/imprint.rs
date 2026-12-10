@@ -206,3 +206,16 @@ fn a_plane_splits_a_box_on_its_cut() {
         query(&mut m, body, &p("5", "5", "4"), Location::On, &mut dec);
     }
 }
+
+// RECIPE.md 1.4: the empty set is a body, and imprinting it gives the empty body.
+#[test]
+fn an_empty_part_of_a_split_takes_an_imprint_and_stays_empty() {
+    let mut m = Model::new();
+    let target = cube(&mut m);
+    let mut dec = Decider::default();
+    let answer = split_by_plane(&mut m, target, &moved(0, 0, 20), &mut dec).unwrap();
+    assert_eq!(m.body(answer.inside).kind, BodyKind::Empty);
+    let tool = ring(&mut m, rp(5, 5, 10), 4);
+    let imprinted = imprint_body(&mut m, answer.inside, tool, &mut dec).unwrap();
+    assert_eq!(m.body(imprinted.body).kind, BodyKind::Empty);
+}

@@ -1550,6 +1550,9 @@ pub struct Tracer {
     /// span lies on a found curve, so `flush_curve` must not report that
     /// point as a touch. solidcore's addition to the fork's fix.
     pub lone_start_on_found_curve: bool,
+    /// Fix WR-75: the parameter pairs `FindInteriorCurves` skipped for
+    /// parallel normals, which seed the tangential curve pass.
+    pub tangent_curve_seeds: Vec<[Vector2; 2]>,
 }
 
 /// Which list `sm_UpdateTsectPoint` snaps to.

@@ -501,6 +501,9 @@ impl Tracer {
                 if fixes.contact_points {
                     tangent_seeds.push(guess.patches);
                 }
+                if fixes.tangent_curves {
+                    self.tangent_curve_seeds.push(guess.uv);
+                }
                 if !fixes.probation_loops {
                     continue;
                 }
@@ -537,6 +540,9 @@ impl Tracer {
             if angle < 2.0 {
                 if fixes.contact_points {
                     tangent_seeds.push(guess.patches);
+                }
+                if fixes.tangent_curves {
+                    self.tangent_curve_seeds.push(uvs);
                 }
                 if !fixes.probation_loops {
                     continue;
@@ -1013,6 +1019,24 @@ impl Intersector<'_> {
             }
         }
         tracer.find_interior_curves(self, &trees, &mut curves)?;
+        // Fix WR-75: trace the tangential curves the marcher cannot follow.
+        // The pass works on a copy, so a cancelled pass leaves no half
+        // replaced curves.
+        let mut tangent_nodes = Vec::new();
+        if self.fixes.tangent_curves && !self.self_intersection {
+            let seeds = std::mem::take(&mut tracer.tangent_curve_seeds);
+            let mut traced = curves.clone();
+            if let Ok(nodes) = crate::tangent_curves::find_tangent_curves(
+                self,
+                &mut tracer,
+                self.smaller_size(&trees),
+                &seeds,
+                &mut traced,
+            ) {
+                curves = traced;
+                tangent_nodes = nodes;
+            }
+        }
         let mut index = 0;
         while index < curves.len() {
             crate::surface_work::checkpoint(crate::surface_work::Kind::Trace, 1)?;
@@ -1026,6 +1050,9 @@ impl Intersector<'_> {
             }
             index += 1;
         }
+        // Fix WR-75: report the contact points where crossing branches
+        // meet.
+        crate::tangent_curves::add_tangent_nodes(self, &tangent_nodes, &mut curves);
         // Fix WR-77: split crossing curves at the singular points they
         // pass through.
         if self.fixes.singular_splits && !self.self_intersection {

@@ -83,6 +83,10 @@ pub struct TraceFixes {
     /// WR-77: a crossing curve is split where it passes through a
     /// singular point, so that it ends there.
     pub singular_splits: bool,
+    /// WR-75: the curves along which the surfaces touch, and the crossing
+    /// branches through contact points, are traced by a separate solver
+    /// and replace what the marcher returned along them.
+    pub tangent_curves: bool,
 }
 
 impl TraceFixes {
@@ -93,6 +97,7 @@ impl TraceFixes {
             contact_points: true,
             probation_loops: true,
             singular_splits: true,
+            tangent_curves: true,
         }
     }
 }
@@ -539,6 +544,18 @@ impl Intersector<'_> {
                 .map_or(0.0, |node| (node.bbox.max - node.bbox.min).length())
         };
         crate::scalar::max(diagonal(trees.first.top), diagonal(trees.second_top()))
+    }
+
+    /// The smaller diagonal of the two surfaces' boxes: the model size of
+    /// fix WR-75.
+    pub(crate) fn smaller_size(&self, trees: &IntersectorTrees) -> f64 {
+        let diagonal = |id: NodeId| {
+            trees
+                .trees
+                .get(id)
+                .map_or(0.0, |node| (node.bbox.max - node.bbox.min).length())
+        };
+        crate::scalar::min(diagonal(trees.first.top), diagonal(trees.second_top()))
     }
 }
 

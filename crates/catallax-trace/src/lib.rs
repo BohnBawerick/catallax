@@ -77,6 +77,8 @@ pub mod surface_surface;
 pub mod surface_trace;
 pub mod surface_work;
 mod tangent_contacts;
+mod tangent_curves;
+mod tangent_tracer;
 pub mod vector;
 
 /// Why a ported routine produced no value.

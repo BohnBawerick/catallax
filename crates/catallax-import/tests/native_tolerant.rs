@@ -902,3 +902,86 @@ fn pole_aligned_endpoints_report_their_final_curve_and_vertex_incidence() {
         assert!(vertex.tolerance_mm().to_f64_nearest() >= recorded);
     }
 }
+
+/// A census file reverses a cubic edge over the knots
+/// `(0.122096730856935, 0.877903269143065)`. The edge's last sample,
+/// `0.877903269143065 + (0.122096730856935 - 0.877903269143065)`, rounds to
+/// 0.12209673085693495, below the first knot, and the edge fit refused the
+/// body: "periodic parameters are outside the source chart cover".
+#[test]
+fn a_reversed_edge_samples_its_curve_up_to_the_first_knot() {
+    let original = box_step(BoxFixture::new(["3", "3", "3"]));
+    let entity = |id: &str| {
+        let prefix = format!("{id}=");
+        original
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap()
+            .trim_end_matches(';')
+            .to_owned()
+    };
+    let arguments = |body: &str| {
+        let open = body.find('(').unwrap();
+        body[open + 1..body.len() - 1]
+            .split(',')
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let (line_id, line) = original
+        .lines()
+        .find_map(|line| {
+            let (id, body) = line.split_once('=')?;
+            body.starts_with("LINE(").then(|| (id.to_owned(), line.to_owned()))
+        })
+        .unwrap();
+    let edge = original
+        .lines()
+        .find(|text| text.contains("EDGE_CURVE(") && text.contains(&format!(",{line_id},")))
+        .unwrap()
+        .to_owned();
+    let edge_arguments = arguments(edge.split_once('=').unwrap().1.trim_end_matches(';'));
+    let corner = |vertex: &str| -> [f64; 3] {
+        let point = arguments(&entity(vertex))[1].clone();
+        let text = entity(&point);
+        let open = text.rfind('(').unwrap();
+        let values: Vec<f64> = text[open + 1..text.find(')').unwrap()]
+            .split(',')
+            .map(|value| value.trim_end_matches('.').parse().unwrap())
+            .collect();
+        [values[0], values[1], values[2]]
+    };
+    let (start, end) = (corner(&edge_arguments[1]), corner(&edge_arguments[2]));
+    // The curve runs from the edge's end to its start, so the edge, from its
+    // start to its end, runs the knots from last to first.
+    let points = (0..4)
+        .map(|k| {
+            let at: [f64; 3] =
+                std::array::from_fn(|axis| end[axis] + (start[axis] - end[axis]) * k as f64 / 3.0);
+            format!("#{}=CARTESIAN_POINT('',({:?},{:?},{:?}));", 1000 + k, at[0], at[1], at[2])
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source = original
+        .replace(
+            &line,
+            &format!(
+                "{line_id}=B_SPLINE_CURVE_WITH_KNOTS('',3,(#1000,#1001,#1002,#1003),.UNSPECIFIED.,.F.,.F.,(4,4),(0.122096730856935,0.877903269143065),.UNSPECIFIED.);"
+            ),
+        )
+        .replace(&edge, &edge.replace(".T.)", ".F.)"))
+        .replace("ENDSEC;\nEND-ISO-10303-21;", &format!("{points}\nENDSEC;\nEND-ISO-10303-21;"));
+    assert_ne!(source, original);
+    let import = tolerant::admission::import_step(
+        source.as_bytes(),
+        &sha256_hex(source.as_bytes()),
+        Default::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    assert!(
+        import.body_failure(0).is_none(),
+        "{:?}",
+        import.body_failure(0).map(|failure| (failure.stage, &failure.error))
+    );
+    assert_eq!(import.bodies().len(), 1);
+}

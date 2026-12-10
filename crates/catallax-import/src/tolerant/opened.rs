@@ -84,6 +84,7 @@ impl BodyOutcome {
             .get_or_insert_with(|| original.clone().into());
         self.refusal = None;
         self.upgrade_refusal = None;
+        self.first_blocker = None;
         self.source_repairs = repairs;
     }
     /// Actual outcome, never inferred from declared source closure.
@@ -320,8 +321,9 @@ fn strict_retry(
         crate::build::build_file_with_deadline(&mut model, definition, Some(step), dec.deadline());
     dec.check_deadline()?;
     match built {
-        Ok(ids) if ids.len() == 1 && !current_operation_work().exhausted => {
-            let body = ids[0];
+        Ok(mut bodies) if bodies.len() == 1 && !current_operation_work().exhausted => {
+            let built = bodies.pop().expect("one checked body");
+            let body = built.body;
             outcome.approximate = !model.body(body).marks.is_empty();
             outcome.tier = if model.body(body).kind == BodyKind::Surface {
                 Tier::SurfaceBody
@@ -333,7 +335,7 @@ fn strict_retry(
             outcome.storage = Storage::Certified {
                 model: Box::new(model),
                 body,
-                repaired_faces: None,
+                repaired_faces: built.incidence_faces.map(Arc::from),
             };
             Ok(None)
         }
@@ -846,7 +848,7 @@ fn repair_refused(
             continue;
         }
         let can_leave_out = matches!(outcome.storage, Storage::Source)
-            && (face_target(&refusal).is_some()
+            && (refusal.face.is_some()
                 || definition.as_ref().is_some_and(|file| {
                     file.named_faces()
                         .any(|(_, face)| matches!(face.surface, crate::Surface::Retained(_)))
@@ -906,7 +908,9 @@ fn repaired_retry(
     if outcome.tier == Tier::ValidSolid {
         outcome.tier = Tier::RepairedSolid;
     }
-    if let Storage::Certified { repaired_faces, .. } = &mut outcome.storage {
+    if let Storage::Certified { repaired_faces, .. } = &mut outcome.storage
+        && repaired_faces.is_none()
+    {
         *repaired_faces = repaired
             .solids
             .into_iter()
@@ -919,19 +923,6 @@ fn repaired_retry(
 
 /// Reads of a refused body without faces, each leaving out a face a refusal names.
 const MAX_LEFT_OUT_ROUNDS: usize = 8;
-
-fn face_target(failure: &BuildRefusal) -> Option<&str> {
-    failure.face.as_deref().or_else(|| {
-        let ImportRefusal::Unsupported { entity, .. } = &failure.error else {
-            return None;
-        };
-        entity
-            .strip_prefix('#')?
-            .parse::<crate::geometry_source::EntityId>()
-            .ok()?;
-        Some(entity.as_str())
-    })
-}
 
 fn describe(refusal: &ImportRefusal) -> String {
     serde_json::to_string(refusal).unwrap_or_default()
@@ -1000,8 +991,10 @@ fn leave_out(
             !unmapped
         });
     }
-    let mut named =
-        face_target(strict_refusal).map(|name| (name.to_owned(), describe(&strict_refusal.error)));
+    let mut named = strict_refusal
+        .face
+        .as_deref()
+        .map(|name| (name.to_owned(), describe(&strict_refusal.error)));
     for round in 0..MAX_LEFT_OUT_ROUNDS {
         if let Some((name, refusal)) = named.take() {
             dec.charge_work(shells.iter().map(|shell| shell.faces.len() as u64).sum())?;
@@ -1046,7 +1039,7 @@ fn leave_out(
                 return Ok(());
             }
             Some(failure) => {
-                let Some(name) = face_target(&failure) else {
+                let Some(name) = failure.face.as_deref() else {
                     return Ok(());
                 };
                 named = Some((name.to_owned(), describe(&failure.error)));
@@ -1188,6 +1181,41 @@ mod tests {
     }
 
     #[test]
+    fn strict_retry_retains_the_faces_from_the_incidence_projection() {
+        let source = include_str!("../../tests/fixtures/repairs/box-face-on-unread-surface.step")
+            .replace("#4=LINE('',#3,#2);", "#4=B_SPLINE_CURVE_WITH_KNOTS('',1,(#5,#7),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);")
+            .replace("#29=CARTESIAN_POINT('',(0.,0.,0.));", "#29=CARTESIAN_POINT('',(0.,0.,0.000001));")
+            .replace("ADVANCED_FACE('right',(#151),#145", "ADVANCED_FACE('right',(#151),#141");
+        let definition = crate::read_step(source.as_bytes()).unwrap();
+        let mut outcome = BodyOutcome::retained();
+        let refusal = strict_retry(
+            &mut outcome,
+            &definition,
+            &StepId::new("source").unwrap(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        assert!(refusal.is_none(), "{refusal:?}");
+        let faces = outcome
+            .repaired_faces()
+            .expect("the projected faces must be retained");
+        for (faces, z) in [
+            (&definition.solids[0].faces[..], "0"),
+            (&faces[..], "1/1000000"),
+        ] {
+            let bottom = faces.iter().find(|face| face.name == "#40").unwrap();
+            let expected = catallax_numbers::Rational::parse(z).unwrap();
+            assert!(
+                bottom
+                    .loops
+                    .iter()
+                    .flat_map(|boundary| &boundary.edges)
+                    .all(|edge| edge.start.point[2] == expected && edge.end.point[2] == expected)
+            );
+        }
+    }
+
+    #[test]
     fn checked_open_leaves_out_the_curved_face_with_a_disconnected_bound() {
         use crate::geometry_source::Topology;
 
@@ -1227,6 +1255,12 @@ mod tests {
             .find(|line| line.starts_with(&prefix))
             .unwrap();
         let source = source.replace(line, &format!("{prefix}EDGE_LOOP('',({edges}));"));
+        let definition = crate::read_step(source.as_bytes()).unwrap();
+        assert!(matches!(
+            crate::check_self_intersection(&definition),
+            Err(ImportRefusal::SelfIntersectionNotVerified { reason, .. })
+                if reason.starts_with("import.pair-setup")
+        ));
         let opened = open_checked_step(
             source.as_bytes(),
             &crate::sha256_hex(source.as_bytes()),

@@ -234,6 +234,7 @@ fn a_face_on_an_unread_surface_is_left_out_of_a_named_surface_body() {
         assert!(body.refusal().is_none());
         assert!(body.checked_refusal().is_some());
         assert!(body.upgrade_refusal().is_none());
+        assert!(body.first_blocker().is_none());
         assert_eq!(checked_kind(&file), (BodyKind::Surface, 5));
         let [SourceRepair::LeftOutFace { face, refusal }] = body.source_repairs() else {
             panic!("one left-out face is required: {:?}", body.source_repairs());

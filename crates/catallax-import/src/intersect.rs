@@ -322,7 +322,6 @@ pub(crate) fn check_faces_with_deadline(
                         }
                     })
                 }
-                Err(failure) if failure.face.is_some() => return Err(failure.clone()),
                 Err(failure) => {
                     unverified.get_or_insert_with(|| {
                         let reason = catallax_numbers::Refusal::new(
@@ -354,13 +353,17 @@ pub(crate) fn check_faces_with_deadline(
     }
     match unverified {
         None => Ok(()),
-        Some((i, j, refusal)) => Err(ImportRefusal::SelfIntersectionNotVerified {
-            solid: name.into(),
-            faces: [faces[i].name.clone(), faces[j].name.clone()],
-            reason: refusal.to_string(),
-            refusal: Some(Box::new(refusal)),
-        }
-        .into()),
+        Some((i, j, refusal)) => Err(BuildRefusal {
+            error: ImportRefusal::SelfIntersectionNotVerified {
+                solid: name.into(),
+                faces: [faces[i].name.clone(), faces[j].name.clone()],
+                reason: refusal.to_string(),
+                refusal: Some(Box::new(refusal)),
+            },
+            face: scratch
+                .and_then(Result::err)
+                .and_then(|failure| failure.face),
+        }),
     }
 }
 

@@ -55,9 +55,11 @@ fn bodies(opened: &OpenedStep) -> Vec<Value> {
             "tier":outcome.tier(),"approximate":outcome.approximate(),"proof":proof,
             "checked_brep_counts":counts,"exportable":exportable,
             "source_entity_inventory":if source.declaration().is_some() {Value::Null} else {json!({"faces":source.shells().iter().map(|s|s.faces.len()).sum::<usize>(),"edges":source.edges().len(),"vertices":source.vertices().len()})},
-            "first_blocker":opened.tolerant_admission().and_then(|native| native.body_failure(index))
-                .map(|failure|json!({"stage":failure.stage,"refusal":error(&failure.error),
-                    "resource_limited":failure.resource_limited(),"work_used":failure.work_used})),
+            "first_blocker":outcome.first_blocker().and_then(|stage| {
+                opened.tolerant_admission().and_then(|native| native.body_failure(index))
+                    .map(|failure| json!({"stage":stage,"refusal":error(&failure.error),
+                        "resource_limited":failure.resource_limited(),"work_used":failure.work_used}))
+            }),
             "upgrade_refusal":outcome.upgrade_refusal().map(error),
             "checked_refusal":outcome.checked_refusal().map(error),
             "refusal":outcome.refusal().map(error),

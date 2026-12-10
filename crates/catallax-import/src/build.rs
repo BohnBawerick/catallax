@@ -26,7 +26,7 @@ use crate::{
     SurfaceModel, Vec3,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct BuildRefusal {
     pub error: ImportRefusal,
     pub face: Option<Box<str>>,
@@ -41,7 +41,8 @@ impl From<ImportRefusal> for BuildRefusal {
 impl BuildRefusal {
     pub(crate) fn at_face(error: ImportRefusal, face: &StepFace) -> Self {
         Self {
-            face: matches!(error, ImportRefusal::NotSolid { .. })
+            face: (matches!(error, ImportRefusal::NotSolid { .. })
+                || matches!(&error, ImportRefusal::Unsupported { entity, .. } if entity == &face.name))
                 .then(|| face.name.as_str().into()),
             error,
         }
@@ -76,7 +77,23 @@ pub fn build_file(
     file: &StepFile,
     step: Option<&StepId>,
 ) -> Result<Vec<BodyId>, ImportRefusal> {
-    build_file_with_deadline(model, file, step, None).map_err(|failure| failure.error)
+    build_file_with_deadline(model, file, step, None)
+        .map(|bodies| bodies.into_iter().map(|built| built.body).collect())
+        .map_err(|failure| failure.error)
+}
+
+pub(crate) struct BuiltBody {
+    pub body: BodyId,
+    pub incidence_faces: Option<Vec<StepFace>>,
+}
+
+impl From<BodyId> for BuiltBody {
+    fn from(body: BodyId) -> Self {
+        Self {
+            body,
+            incidence_faces: None,
+        }
+    }
 }
 
 pub(crate) fn build_file_with_deadline(
@@ -84,7 +101,7 @@ pub(crate) fn build_file_with_deadline(
     file: &StepFile,
     step: Option<&StepId>,
     deadline: Option<Instant>,
-) -> Result<Vec<BodyId>, BuildRefusal> {
+) -> Result<Vec<BuiltBody>, BuildRefusal> {
     let repair = file.solids.iter().any(has_spline);
     let mut bodies = file
         .solids
@@ -92,9 +109,7 @@ pub(crate) fn build_file_with_deadline(
         .map(|solid| build_solid_with_repair(model, solid, step, repair, deadline))
         .collect::<Result<Vec<_>, _>>()?;
     for surface in &file.surface_models {
-        bodies.push(build_surface_model_with_deadline(
-            model, surface, step, deadline,
-        )?);
+        bodies.push(build_surface_model_with_deadline(model, surface, step, deadline)?.into());
     }
     Ok(bodies)
 }
@@ -164,6 +179,7 @@ pub fn build_solid(
     step: Option<&StepId>,
 ) -> Result<BodyId, ImportRefusal> {
     build_solid_with_repair(model, solid, step, has_spline(solid), None)
+        .map(|built| built.body)
         .map_err(|failure| failure.error)
 }
 
@@ -173,15 +189,19 @@ fn build_solid_with_repair(
     step: Option<&StepId>,
     repair: bool,
     deadline: Option<Instant>,
-) -> Result<BodyId, BuildRefusal> {
+) -> Result<BuiltBody, BuildRefusal> {
     if !repair {
-        return build_solid_exact(model, solid, step, &MarkLog::new(), deadline);
+        return build_solid_exact(model, solid, step, &MarkLog::new(), deadline)
+            .map(BuiltBody::from);
     }
     let original = model.clone();
     let result = build_solid_exact(model, solid, step, &MarkLog::new(), deadline);
-    let Err(failure) = &result else { return result };
+    let failure = match result {
+        Ok(body) => return Ok(body.into()),
+        Err(failure) => failure,
+    };
     if crate::incidence::target(&failure.error).is_none() {
-        return result;
+        return Err(failure);
     }
     *model = original.clone();
     let with_face = |error| BuildRefusal {
@@ -211,7 +231,10 @@ fn build_solid_with_repair(
         }
     })?;
     match build_solid_exact(model, &prepared.solid, step, &prepared.marks, deadline) {
-        Ok(body) => Ok(body),
+        Ok(body) => Ok(BuiltBody {
+            body,
+            incidence_faces: Some(prepared.solid.faces),
+        }),
         Err(next) => {
             *model = original;
             if catallax_numbers::current_operation_work().exhausted {
@@ -353,17 +376,7 @@ pub(crate) fn scratch_faces(
     deadline: Option<Instant>,
 ) -> Result<Vec<catallax_topology::FaceId>, BuildRefusal> {
     let mut b = Builder::with_deadline(model, true, deadline);
-    faces
-        .iter()
-        .map(|f| {
-            b.face(f, Vec::new()).map_err(|mut failure| {
-                if matches!(&failure.error, ImportRefusal::Unsupported { entity, .. } if entity == &f.name) {
-                    failure.face = Some(f.name.as_str().into());
-                }
-                failure
-            })
-        })
-        .collect()
+    faces.iter().map(|f| b.face(f, Vec::new())).collect()
 }
 
 impl Builder<'_> {
@@ -581,11 +594,10 @@ impl Builder<'_> {
                     continue;
                 }
                 if !closed {
-                    return Err(unsupported(
+                    return Err(at_face(unsupported(
                         &face.name,
                         "VERTEX_LOOP (bound of a face on an open surface)",
-                    )
-                    .into());
+                    )));
                 }
                 if !self.scratch && !on_closed_surface(&face.surface, &v.point) {
                     return Err(at_face(not_solid(format!(
@@ -671,12 +683,16 @@ impl Builder<'_> {
             loops.push(self.model.add_loop(Loop::Vertex(vertex)));
         }
         if !self.scratch && points > 0 && (points > 1 || !loops.is_empty()) {
-            return Err(
-                unsupported(&face.name, "VERTEX_LOOP (beside other bounds of the face)").into(),
-            );
+            return Err(at_face(unsupported(
+                &face.name,
+                "VERTEX_LOOP (beside other bounds of the face)",
+            )));
         }
         if loops.is_empty() && !self.scratch && !(closed && !face.loops.is_empty()) {
-            return Err(unsupported(&face.name, "ADVANCED_FACE (no bounds)").into());
+            return Err(at_face(unsupported(
+                &face.name,
+                "ADVANCED_FACE (no bounds)",
+            )));
         }
         let id = self.model.add_named_face(
             Face {
@@ -694,12 +710,12 @@ impl Builder<'_> {
         if matches!(face.surface, Surface::BSpline(_)) {
             let _ = catallax_topology::RationalPatchFace::of_face(self.model, id, &mut self.dec)
                 .map_err(|error| {
-                    crate::spline_build::refused(
+                    at_face(crate::spline_build::refused(
                         &face.name,
                         "ADVANCED_FACE",
                         "boundary certification",
                         error,
-                    )
+                    ))
                 })?;
             let curves: Vec<_> = self
                 .model

@@ -43,6 +43,7 @@ So the extension tries the exact strip first and, when it refuses, runs main's b
 
 - Imprint edges are a second bounded exception to the maximal face rule (RECIPE.md section 1.4). A later boolean or split merges the pieces back.
 - A recipe `split` cuts by a plane and keeps one side per step. Splitting by a solid tool stays a boolean; `split_body` gives both parts to kernel callers.
+- The recipe `split` step uses `boolean_merging_gaps`, like the `boolean` step. The 1 nm gap merge does not fire for stacked block planes, through `split` or the `boolean` step, on main or this branch. So the split gap test in `imprint_split.rs` checks only that `split` and the `boolean` step agree.
 - The extension continues each row's last control leg in homogeneous coordinates. For equal end-leg weights this is SMLib's strip; for unequal weights it differs from SMLib's Euclidean continuation and still joins the old sheet C1.
 
 ## Not in this batch

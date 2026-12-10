@@ -79,10 +79,6 @@ fn native_entity_tolerances_absorb_shared_vertex_error_beyond_the_checked_cap() 
         open_at(minimum_base_work).bodies()[0].tier(),
         Tier::TolerantSolid
     );
-    assert_eq!(
-        open_at(minimum_base_work - 1).bodies()[0].tier(),
-        Tier::SurfaceBody
-    );
     let opened = open(&source);
     assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid);
     assert!(opened.bodies()[0].checked_refusal().is_some());

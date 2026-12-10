@@ -187,6 +187,9 @@ fn a_nonlinear_patch_reaches_a_trim_at_a_small_exact_overrun() {
         .replace(".F.,(2,2),(2,2),(0.,1.)", ".F.,(3,3),(2,2),(0.,1.)");
     let file = open_using(source.as_bytes(), opened::open_checked_step);
     assert_eq!(checked_kind(&file), (BodyKind::Solid, 6));
+    assert!(file.bodies()[0].checked_refusal().is_some());
+    assert!(file.bodies()[0].refusal().is_none());
+    assert!(file.bodies()[0].upgrade_refusal().is_none());
     assert_eq!(
         file.bodies()[0].source_repairs(),
         [SourceRepair::ExtendedPatch {
@@ -230,12 +233,45 @@ fn a_face_on_an_unread_surface_is_left_out_of_a_named_surface_body() {
         assert_eq!(body.tier(), Tier::SurfaceBody);
         assert!(body.refusal().is_none());
         assert!(body.checked_refusal().is_some());
+        assert!(body.upgrade_refusal().is_none());
         assert_eq!(checked_kind(&file), (BodyKind::Surface, 5));
         let [SourceRepair::LeftOutFace { face, refusal }] = body.source_repairs() else {
             panic!("one left-out face is required: {:?}", body.source_repairs());
         };
         assert_eq!(face, "#152");
         assert!(refusal.starts_with("import.geometry-mapping-required"));
+    }
+}
+
+#[test]
+fn strict_incidence_refusals_leave_out_each_named_face() {
+    let source = include_str!("fixtures/repairs/box-face-on-unread-surface.step")
+        .replace(
+            "#137=CARTESIAN_POINT('',(10.,0.,0.));",
+            "#137=CARTESIAN_POINT('',(1000.,0.,0.));",
+        )
+        .replace(
+            "ADVANCED_FACE('right',(#151),#145",
+            "ADVANCED_FACE('right',(#151),#141",
+        );
+    let twice = source.replace(
+        "#69=CARTESIAN_POINT('',(0.,0.,30.));",
+        "#69=CARTESIAN_POINT('',(0.,0.,1000.));",
+    );
+    for (source, removed) in [(source, &["#152"][..]), (twice, &["#80", "#152"][..])] {
+        let file = open_using(source.as_bytes(), opened::open_checked_step);
+        assert_eq!(checked_kind(&file), (BodyKind::Surface, 6 - removed.len()));
+        let faces: Vec<_> = file.bodies()[0]
+            .source_repairs()
+            .iter()
+            .map(|repair| {
+                let SourceRepair::LeftOutFace { face, .. } = repair else {
+                    panic!("expected a left-out face");
+                };
+                face.as_str()
+            })
+            .collect();
+        assert_eq!(faces, removed);
     }
 }
 

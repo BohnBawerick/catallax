@@ -89,9 +89,6 @@ pub(super) fn repaired(
     let [solid] = file.solids.as_mut_slice() else {
         return Ok(None);
     };
-    if !file.surface_models.is_empty() {
-        return Ok(None);
-    }
     for face in &mut solid.faces {
         dec.charge_work(1)?;
         if let Some(repair) = join_touching_loops(face, dec)? {

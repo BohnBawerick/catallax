@@ -38,7 +38,7 @@ Moving a closed patch's seam remains open. `tube-seam-inside-a-face` is a rounde
 
 ## Census controls
 
-All 822 files that passed in the [P1 baseline](../step-census-phase-6/README.md) passed at main (`67e579b`) and at this change under the P1 protocol. The observer used `u64::MAX` for its work allowance and 600 seconds per file.
+All 822 files that passed in the [P1 baseline](../step-census-phase-6/README.md) passed in the uncapped comparison of main (`67e579b`) with `7e19ea9d` under the P1 protocol. Later review rounds changed the admission order and the extension search. The comparison at the final candidate revision is pending. The observer used `u64::MAX` for its work allowance and 600 seconds per file.
 
 - No file lost or gained a pass, and no body changed tier or proof.
 - No file took a source repair.

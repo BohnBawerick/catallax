@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use super::{Error, ToleranceOptions, TolerantBody, TolerantFile, admission, healing};
+use crate::build::BuildRefusal;
 use crate::{
     ImportRefusal,
     geometry_source::ParsedStep,
@@ -77,6 +78,13 @@ impl BodyOutcome {
             first_blocker: None,
             source_repairs: Vec::new(),
         }
+    }
+    fn publish_source_repairs(&mut self, original: &ImportRefusal, repairs: Vec<SourceRepair>) {
+        self.checked_refusal
+            .get_or_insert_with(|| original.clone().into());
+        self.refusal = None;
+        self.upgrade_refusal = None;
+        self.source_repairs = repairs;
     }
     /// Actual outcome, never inferred from declared source closure.
     pub fn tier(&self) -> Tier {
@@ -306,7 +314,7 @@ fn strict_retry(
     definition: &crate::StepFile,
     step: &StepId,
     dec: &mut Decider,
-) -> Result<Option<ImportRefusal>, catallax_numbers::Refusal> {
+) -> Result<Option<BuildRefusal>, catallax_numbers::Refusal> {
     let mut model = Model::new();
     let built =
         crate::build::build_file_with_deadline(&mut model, definition, Some(step), dec.deadline());
@@ -329,7 +337,7 @@ fn strict_retry(
             };
             Ok(None)
         }
-        Ok(_) => Ok(Some(ImportRefusal::ResourceLimit)),
+        Ok(_) => Ok(Some(ImportRefusal::ResourceLimit.into())),
         Err(error) => Ok(Some(error)),
     }
 }
@@ -479,7 +487,7 @@ fn upgrade_native(result: &mut OpenedStep, step: &StepId, dec: &mut Decider) {
                     }
                     return Ok(());
                 }
-                Some(error) => error,
+                Some(failure) => failure.error,
             };
             if current_operation_work().exhausted {
                 return Err(ImportRefusal::ResourceLimit.into());
@@ -520,7 +528,7 @@ fn upgrade_native(result: &mut OpenedStep, step: &StepId, dec: &mut Decider) {
             .and_then(|definition| {
                 strict_retry(&mut result.bodies[index], &definition, step, dec)
                     .map_err(Error::from)?
-                    .map_or(Ok(()), |error| Err(error.into()))
+                    .map_or(Ok(()), |failure| Err(failure.error.into()))
             });
         if let Err(error) = attempt {
             let stop = control_refusal(&error);
@@ -593,7 +601,7 @@ fn checked_admit(
 struct RepairCandidate {
     index: usize,
     definition: Option<crate::StepFile>,
-    refusal: ImportRefusal,
+    refusal: BuildRefusal,
 }
 
 /// [`checked_admit`] with `edge_work` units for each edge's gap readings in
@@ -697,14 +705,15 @@ fn checked_admit_under(
         let (single, definition) = match read {
             Ok(body) => body,
             Err(error) => {
-                if let Error::Source(refusal) = &error
-                    && named_entity(refusal).is_some()
-                {
-                    repairs.push(RepairCandidate {
-                        index,
-                        definition: None,
-                        refusal: refusal.clone(),
-                    });
+                if let Error::Source(refusal @ ImportRefusal::Unsupported { .. }) = &error {
+                    let refusal = BuildRefusal::from(refusal.clone());
+                    if face_target(&refusal).is_some() {
+                        repairs.push(RepairCandidate {
+                            index,
+                            definition: None,
+                            refusal,
+                        });
+                    }
                 }
                 let stop = control_refusal(&error);
                 outcome.refusal = Some(error);
@@ -722,11 +731,12 @@ fn checked_admit_under(
                 return repairs;
             }
         };
-        outcome.refusal = Some(strict_refusal.clone().into());
+        let error = strict_refusal.error.clone();
+        outcome.refusal = Some(error.clone().into());
         repairs.push(RepairCandidate {
             index,
             definition: Some(definition),
-            refusal: strict_refusal.clone(),
+            refusal: strict_refusal,
         });
         if current_operation_work().exhausted {
             break;
@@ -777,7 +787,7 @@ fn checked_admit_under(
                 numerical::admit_retained_definition(
                     &definition,
                     expected_sha256,
-                    strict_refusal,
+                    error,
                     &numerical_options,
                     recorded,
                     &mut numerical::EdgeCap {
@@ -832,16 +842,20 @@ fn repair_refused(
             continue;
         }
         let can_leave_out = matches!(outcome.storage, Storage::Source)
-            && (named_entity(&refusal).is_some()
+            && (face_target(&refusal).is_some()
                 || definition.as_ref().is_some_and(|file| {
                     file.named_faces()
                         .any(|(_, face)| matches!(face.surface, crate::Surface::Retained(_)))
                 }));
         if let Some(definition) = definition
-            && let Err(error) = repaired_retry(outcome, definition, step, dec)
+            && let Err(error) = repaired_retry(outcome, definition, &refusal.error, step, dec)
         {
-            outcome.upgrade_refusal = Some(error.into());
-            return;
+            let error = error.into();
+            let stop = control_refusal(&error);
+            outcome.upgrade_refusal = Some(error);
+            if stop {
+                return;
+            }
         }
         if can_leave_out && matches!(outcome.storage, Storage::Source) {
             leave_out_candidates.push((index, refusal));
@@ -853,8 +867,12 @@ fn repair_refused(
         }
         let outcome = &mut result.bodies[index];
         if let Err(error) = leave_out(outcome, &refusal, parsed, &result.source, index, step, dec) {
-            outcome.upgrade_refusal = Some(error.into());
-            break;
+            let error = error.into();
+            let stop = control_refusal(&error);
+            outcome.upgrade_refusal = Some(error);
+            if stop {
+                break;
+            }
         }
     }
 }
@@ -865,6 +883,7 @@ fn repair_refused(
 fn repaired_retry(
     outcome: &mut BodyOutcome,
     definition: crate::StepFile,
+    original: &ImportRefusal,
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<(), catallax_numbers::Refusal> {
@@ -890,20 +909,24 @@ fn repaired_retry(
             .next()
             .map(|solid| solid.faces.into());
     }
-    outcome.refusal = None;
-    outcome.source_repairs = repairs;
+    outcome.publish_source_repairs(original, repairs);
     Ok(())
 }
 
 /// Reads of a refused body without faces, each leaving out a face a refusal names.
 const MAX_LEFT_OUT_ROUNDS: usize = 8;
 
-/// The entity an unsupported refusal names, by source instance number.
-fn named_entity(error: &ImportRefusal) -> Option<crate::geometry_source::EntityId> {
-    match error {
-        ImportRefusal::Unsupported { entity, .. } => entity.strip_prefix('#')?.parse().ok(),
-        _ => None,
-    }
+fn face_target(failure: &BuildRefusal) -> Option<&str> {
+    failure.face.as_deref().or_else(|| {
+        let ImportRefusal::Unsupported { entity, .. } = &failure.error else {
+            return None;
+        };
+        entity
+            .strip_prefix('#')?
+            .parse::<crate::geometry_source::EntityId>()
+            .ok()?;
+        Some(entity.as_str())
+    })
 }
 
 fn describe(refusal: &ImportRefusal) -> String {
@@ -919,7 +942,7 @@ fn describe(refusal: &ImportRefusal) -> String {
 /// were.
 fn leave_out(
     outcome: &mut BodyOutcome,
-    strict_refusal: &ImportRefusal,
+    strict_refusal: &BuildRefusal,
     parsed: &ParsedStep,
     source: &TolerantFile,
     index: usize,
@@ -973,11 +996,11 @@ fn leave_out(
             !unmapped
         });
     }
-    let mut named = named_entity(strict_refusal).map(|entity| (entity, describe(strict_refusal)));
+    let mut named =
+        face_target(strict_refusal).map(|name| (name.to_owned(), describe(&strict_refusal.error)));
     for round in 0..MAX_LEFT_OUT_ROUNDS {
-        if let Some((entity, refusal)) = named.take() {
+        if let Some((name, refusal)) = named.take() {
             dec.charge_work(shells.iter().map(|shell| shell.faces.len() as u64).sum())?;
-            let name = format!("#{entity}");
             let removed = shells.iter_mut().find_map(|shell| {
                 let position = shell.faces.iter().position(|face| face.name == name)?;
                 Some(shell.faces.remove(position))
@@ -1015,23 +1038,14 @@ fn leave_out(
                 outcome.storage = candidate.storage;
                 outcome.tier = Tier::SurfaceBody;
                 outcome.approximate = true;
-                let previous = outcome.refusal.take();
-                outcome.checked_refusal = if outcome.first_blocker.is_some() {
-                    Some(strict_refusal.clone().into())
-                } else {
-                    previous
-                };
-                outcome.source_repairs = left;
+                outcome.publish_source_repairs(&strict_refusal.error, left);
                 return Ok(());
             }
-            Some(error) => {
-                named = Some((
-                    match named_entity(&error) {
-                        Some(entity) => entity,
-                        None => return Ok(()),
-                    },
-                    describe(&error),
-                ));
+            Some(failure) => {
+                let Some(name) = face_target(&failure) else {
+                    return Ok(());
+                };
+                named = Some((name.to_owned(), describe(&failure.error)));
             }
         }
     }

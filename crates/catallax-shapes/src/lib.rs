@@ -42,10 +42,14 @@ mod vector;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "../tests/support/work.rs"]
+mod work_test;
 
 pub use bezier_extrusion::BezierExtrusion;
 pub use bspline::{
-    BSplineCurve, BSplineCurveJet, BSplineJet, BSplineSurface, SplineBoundary, SplineCurveParameter,
+    BSplineCurve, BSplineCurveJet, BSplineJet, BSplineSurface, OffsetFit, SplineBoundary,
+    SplineCurveParameter,
 };
 pub use curve::{Circle, Curve, CurveKind, Ellipse, IntersectionCurve, Line, Ray};
 pub use isometry::Isometry;

@@ -225,9 +225,89 @@ pub struct Decider {
     policy: BudgetPolicy,
     deadline: Option<Instant>,
     stats: DecisionStats,
+    exact_work_remaining: Option<u64>,
     root_cache: HashMap<Arc<UPoly>, Arc<CachedRoots>>,
     root_cache_order: VecDeque<Arc<UPoly>>,
 }
+
+/// Access to the exact arithmetic and reservations used by spline fitting.
+pub struct ExactWork<'a>(&'a mut Decider);
+
+impl ExactWork<'_> {
+    /// Reserves fixed-cost work.
+    pub fn reserve_exact_steps(&mut self, count: u64) -> Result<(), Refusal> {
+        self.0.reserve_exact_steps(count)
+    }
+
+    /// Copies a rational.
+    pub fn exact_clone(&mut self, a: &Rational) -> Result<Rational, Refusal> {
+        self.0.exact_clone(a)
+    }
+
+    /// Compares two rationals.
+    pub fn exact_cmp(&mut self, a: &Rational, b: &Rational) -> Result<std::cmp::Ordering, Refusal> {
+        self.0.exact_cmp(a, b)
+    }
+
+    /// Tests two rationals for equality.
+    pub fn exact_eq(&mut self, a: &Rational, b: &Rational) -> Result<bool, Refusal> {
+        self.0.exact_eq(a, b)
+    }
+
+    /// Sums two rationals.
+    pub fn exact_add(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        self.0.exact_add(a, b)
+    }
+
+    /// Subtracts two rationals.
+    pub fn exact_sub(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        self.0.exact_sub(a, b)
+    }
+
+    /// Multiplies two rationals.
+    pub fn exact_mul(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        self.0.exact_mul(a, b)
+    }
+
+    /// Divides two rationals.
+    pub fn exact_div(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        self.0.exact_div(a, b)
+    }
+
+    /// Subtracts the reciprocal of a positive rational from an integer.
+    pub fn exact_integer_minus_reciprocal(
+        &mut self,
+        integer: i32,
+        value: &Rational,
+    ) -> Result<Rational, Refusal> {
+        if value.sign() != Sign::Positive {
+            return Err(Refusal::new(
+                "numbers.domain",
+                "expected a positive rational",
+            ));
+        }
+        let numerator_bits = value.n.bit_length();
+        let multiplier_bits = u64::from(u32::BITS - integer.unsigned_abs().leading_zeros());
+        let difference_bits = (numerator_bits + multiplier_bits)
+            .max(value.d.bit_length())
+            .saturating_add(1);
+        self.reserve_exact_steps(2 * numerator_bits.div_ceil(64) + difference_bits.div_ceil(64))?;
+        Ok(Rational {
+            n: crate::Integer(&value.n.0 * integer - &value.d.0),
+            d: value.n.clone(),
+        })
+    }
+
+    /// Finds the first knot above the parameter.
+    pub fn exact_knot_upper_bound(
+        &mut self,
+        knots: &[Rational],
+        t: &Rational,
+    ) -> Result<usize, Refusal> {
+        self.0.exact_knot_upper_bound(knots, t)
+    }
+}
+
 impl Default for Decider {
     fn default() -> Self {
         Self::new(BudgetPolicy::default())
@@ -274,6 +354,7 @@ impl Decider {
             policy,
             deadline: None,
             stats: DecisionStats::default(),
+            exact_work_remaining: None,
             root_cache: HashMap::new(),
             root_cache_order: VecDeque::new(),
         }
@@ -290,6 +371,39 @@ impl Decider {
     pub fn set_deadline(&mut self, deadline: Option<Instant>) {
         self.deadline = deadline;
     }
+
+    /// Borrows exact arithmetic with the usual per-reservation policy cap.
+    pub fn exact_work(&mut self) -> ExactWork<'_> {
+        ExactWork(self)
+    }
+
+    /// Runs an exact construction with one policy cap for all its reservations.
+    pub fn with_exact_work_limit<T>(
+        &mut self,
+        run: impl FnOnce(&mut ExactWork<'_>) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let mut scoped = Self::new(self.policy);
+        scoped.deadline = self.deadline;
+        scoped.exact_work_remaining = Some(scoped.policy.max_work);
+        let result = run(&mut scoped.exact_work());
+        self.stats.absorb(&scoped.stats);
+        result
+    }
+
+    fn exact_work_policy(&self) -> BudgetPolicy {
+        let mut policy = self.policy;
+        if let Some(remaining) = self.exact_work_remaining {
+            policy.max_work = remaining;
+        }
+        policy
+    }
+
+    fn debit_exact_work(&mut self, used: u64) {
+        if let Some(remaining) = &mut self.exact_work_remaining {
+            *remaining = remaining.saturating_sub(used);
+        }
+    }
+
     /// Certified sign, exact coincidence, bounded uncertainty, or named refusal.
     #[cfg_attr(feature = "work-profile", track_caller)]
     pub fn sign(&mut self, x: &Real) -> Outcome<StrictSign> {
@@ -1397,9 +1511,19 @@ impl Decider {
     }
 
     fn debit_work(&mut self, units: u64) -> Result<(), Refusal> {
+        if self
+            .exact_work_remaining
+            .is_some_and(|remaining| units > remaining)
+        {
+            return Err(Refusal::new(
+                "numbers.budget-exhausted",
+                "exact geometric proof arithmetic stopped",
+            ));
+        }
         if crate::operation::charge(units) {
             return Err(deadline());
         }
+        self.debit_exact_work(units);
         self.stats.work = self.stats.work.saturating_add(units);
         Ok(())
     }
@@ -1450,6 +1574,223 @@ impl Decider {
         self.reserve(a, b, multiply, true)
     }
 
+    /// Adds exact rationals within the current work allowance.
+    pub fn exact_add(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        if a.is_zero() || b.is_zero() {
+            let value = if a.is_zero() { b } else { a };
+            self.reserve_rational_copy(value)?;
+            return Ok(value.clone());
+        }
+        self.reserve_exact_arithmetic(a, b, false)?;
+        Ok(a + b)
+    }
+
+    /// Subtracts exact rationals within the current work allowance.
+    pub fn exact_sub(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        if self.exact_eq(a, b)? {
+            self.check_deadline_if_set()?;
+            return Ok(Rational::zero());
+        }
+        if a.is_zero() {
+            self.reserve_rational_copy(b)?;
+            return Ok(-b);
+        }
+        if b.is_zero() {
+            self.reserve_rational_copy(a)?;
+            return Ok(a.clone());
+        }
+        self.reserve_exact_arithmetic(a, b, false)?;
+        Ok(a - b)
+    }
+
+    /// Multiplies exact rationals within the current work allowance.
+    pub fn exact_mul(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        if a.is_zero() || b.is_zero() {
+            self.check_deadline_if_set()?;
+            return Ok(Rational::zero());
+        }
+        let one = Rational::one();
+        if a == &one || b == &one {
+            let value = if a == &one { b } else { a };
+            self.reserve_rational_copy(value)?;
+            return Ok(value.clone());
+        }
+        self.reserve_exact_arithmetic(a, b, true)?;
+        Ok(a * b)
+    }
+
+    /// Divides by a nonzero rational within the current work allowance.
+    pub fn exact_div(&mut self, a: &Rational, b: &Rational) -> Result<Rational, Refusal> {
+        let one = Rational::one();
+        if a.is_zero() && !b.is_zero() {
+            self.check_deadline_if_set()?;
+            return Ok(Rational::zero());
+        }
+        if b == &one {
+            self.reserve_rational_copy(a)?;
+            return Ok(a.clone());
+        }
+        if !b.is_zero() && self.exact_eq(a, b)? {
+            self.check_deadline_if_set()?;
+            return Ok(one);
+        }
+        self.reserve_exact_arithmetic(a, b, true)?;
+        Ok(a / b)
+    }
+
+    /// Compares two rationals, reserving any cross-products before computing them.
+    pub fn exact_cmp(&mut self, a: &Rational, b: &Rational) -> Result<std::cmp::Ordering, Refusal> {
+        let sign = a.sign().cmp(&b.sign());
+        if !sign.is_eq() {
+            self.charge_work(1)?;
+            return Ok(sign);
+        }
+        if self.exact_integer_eq(a.denominator(), b.denominator())? {
+            let limbs = a.numerator().bit_length().div_ceil(64);
+            if a.numerator().bit_length() == b.numerator().bit_length() && limbs > 1 {
+                self.reserve_numeric_work(|work| work.charge(limbs))?;
+            }
+            return Ok(a.numerator().cmp(b.numerator()));
+        }
+        self.reserve_uncounted_arithmetic(a, b, true)?;
+        self.reserve_uncounted_arithmetic(a, b, true)?;
+        Ok(a.cmp(b))
+    }
+
+    /// Finds the first knot above the parameter using charged comparisons.
+    pub fn exact_knot_upper_bound(
+        &mut self,
+        knots: &[Rational],
+        t: &Rational,
+    ) -> Result<usize, Refusal> {
+        let (mut lo, mut hi) = (0, knots.len());
+        while lo < hi {
+            self.reserve_exact_steps(1)?;
+            let mid = lo + (hi - lo) / 2;
+            if self.exact_cmp(&knots[mid], t)?.is_gt() {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        Ok(lo)
+    }
+
+    /// Copies an exact rational after reserving its limb work.
+    pub fn exact_clone(&mut self, value: &Rational) -> Result<Rational, Refusal> {
+        self.reserve_rational_copies([value])?;
+        Ok(value.clone())
+    }
+
+    /// Reserves limb work for a batch of rational copies.
+    pub fn reserve_rational_copies<'a>(
+        &mut self,
+        values: impl IntoIterator<Item = &'a Rational>,
+    ) -> Result<(), Refusal> {
+        let limbs = values
+            .into_iter()
+            .map(Rational::limbs)
+            .filter(|&limbs| limbs > 2)
+            .fold(0u64, u64::saturating_add);
+        if limbs == 0 {
+            return self.check_deadline_if_set();
+        }
+        self.reserve_numeric_work(|work| work.charge(limbs))
+    }
+
+    /// Compares canonical rationals with a reservation for wide integer scans.
+    pub fn exact_eq(&mut self, a: &Rational, b: &Rational) -> Result<bool, Refusal> {
+        Ok(self.exact_integer_eq(a.numerator(), b.numerator())?
+            && self.exact_integer_eq(a.denominator(), b.denominator())?)
+    }
+
+    fn exact_integer_eq(
+        &mut self,
+        a: &crate::Integer,
+        b: &crate::Integer,
+    ) -> Result<bool, Refusal> {
+        if std::ptr::eq(a, b) {
+            return Ok(true);
+        }
+        if a.sign() != b.sign() || a.bit_length() != b.bit_length() {
+            return Ok(false);
+        }
+        let limbs = a.bit_length().div_ceil(64);
+        if limbs > 1 {
+            self.reserve_numeric_work(|work| work.charge(limbs))?;
+        }
+        Ok(a == b)
+    }
+
+    /// Returns a rational square root when both reduced components are squares.
+    pub fn exact_rational_sqrt(&mut self, value: &Rational) -> Result<Option<Rational>, Refusal> {
+        if value.sign() == Sign::Negative {
+            return Ok(None);
+        }
+        let limbs = value.limbs();
+        self.reserve_numeric_work(|work| work.charge(limbs.saturating_mul(limbs)))?;
+        let n = value.numerator().0.sqrt();
+        let d = value.denominator().0.sqrt();
+        if &n * &n != value.numerator().0 || &d * &d != value.denominator().0 {
+            return Ok(None);
+        }
+        Ok(Some(Rational {
+            n: crate::Integer(n),
+            d: crate::Integer(d),
+        }))
+    }
+
+    pub(crate) fn reserve_rational_copy(&mut self, value: &Rational) -> Result<(), Refusal> {
+        self.reserve_numeric_work(|work| work.charge(value.limbs()))
+    }
+
+    /// Rounds a rational to a binary enclosure within the current allowance.
+    pub fn exact_ball(&mut self, value: &Rational, precision: u32) -> Result<Ball, Refusal> {
+        let precision = precision.max(1);
+        self.reserve_numeric_work(|work| {
+            work.ball(precision, true)?;
+            work.exact(value, value, true)
+        })?;
+        Ok(Ball::from_rational(value, precision))
+    }
+
+    /// Converts the exact midpoint after reserving its expanded dyadic size.
+    pub fn exact_ball_mid(&mut self, value: &Ball) -> Result<Rational, Refusal> {
+        self.reserve_numeric_work(|work| work.charge(value.expanded_mid_bits().div_ceil(64)))?;
+        Ok(value.mid())
+    }
+
+    /// Encloses a square root within the current allowance.
+    pub fn exact_ball_sqrt(&mut self, value: &Ball) -> Result<Option<Ball>, Refusal> {
+        let precision = value.precision();
+        let bits = value
+            .expanded_endpoint_bits()
+            .saturating_add(u64::from(precision).saturating_mul(2));
+        let limbs = bits.div_ceil(64);
+        self.reserve_numeric_work(|work| {
+            work.ball(precision, true)?;
+            work.charge(limbs.saturating_mul(limbs).saturating_mul(4))
+        })?;
+        crate::operation::reserved_arithmetic(ball_cost(precision, true).saturating_add(1));
+        Ok(value.sqrt())
+    }
+
+    /// Reserves fixed-cost entries before an exact algorithm visits or allocates
+    /// them. Operand-dependent arithmetic is reserved separately.
+    pub fn reserve_exact_steps(&mut self, count: u64) -> Result<(), Refusal> {
+        self.reserve_numeric_work(|work| work.charge(count))
+    }
+
+    fn reserve_numeric_work(
+        &mut self,
+        reserve: impl FnOnce(&mut Work) -> Result<(), &'static str>,
+    ) -> Result<(), Refusal> {
+        let mut work = Work::new(self.exact_work_policy(), self.deadline);
+        let result = reserve(&mut work);
+        self.account(&work);
+        result.map_err(|code| Refusal::new(code, "exact geometric proof arithmetic stopped"))
+    }
+
     /// The same charge as [`Self::reserve_exact_arithmetic`], for exact
     /// arithmetic that does not count itself when it runs, so nothing is
     /// taken off [`crate::OperationWork::uncharged`]:
@@ -1479,7 +1820,7 @@ impl Decider {
         multiply: bool,
         counts_itself: bool,
     ) -> Result<(), Refusal> {
-        let mut work = Work::new(self.policy, self.deadline);
+        let mut work = Work::new(self.exact_work_policy(), self.deadline);
         let result = work.exact(a, b, multiply);
         self.account(&work);
         drop(work);
@@ -1498,6 +1839,7 @@ impl Decider {
         Outcome::Refused(r)
     }
     fn account(&mut self, w: &Work) {
+        self.debit_exact_work(w.used);
         self.stats.work = self.stats.work.saturating_add(w.used);
         self.stats.max_bits = self.stats.max_bits.max(w.bits);
     }

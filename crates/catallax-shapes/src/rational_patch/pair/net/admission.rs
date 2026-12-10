@@ -2,10 +2,41 @@ use super::*;
 use std::{borrow::Cow, cell::RefCell};
 
 mod cache;
+mod offset;
 mod unit;
 
 #[cfg(test)]
 mod unit_tests;
+
+pub(super) fn binomials_through(
+    degree: usize,
+    last: usize,
+    dec: &mut Decider,
+) -> Result<Vec<Rational>, Refusal> {
+    let mut factors = Vec::new();
+    extend_binomials(degree, last, &mut factors, dec)?;
+    Ok(factors)
+}
+
+fn extend_binomials(
+    degree: usize,
+    last: usize,
+    factors: &mut Vec<Rational>,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    if last < factors.len() {
+        return Ok(());
+    }
+    dec.reserve_exact_steps((last - factors.len()) as u64 + 1)?;
+    if factors.is_empty() {
+        factors.push(Rational::one());
+    }
+    for k in factors.len() - 1..last {
+        let ratio = Rational::from_ratio((degree - k) as i64, (k + 1) as i64).unwrap();
+        factors.push(dec.exact_mul(&factors[k], &ratio)?);
+    }
+    Ok(())
+}
 
 /// Derivative numerators in the original span's unit parameters. The atlas
 /// cover uses these only for exact Bezier restrictions of that same span.

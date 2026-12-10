@@ -26,6 +26,10 @@ fn capacity<T>(length: usize, dec: &mut Decider) -> Result<Vec<T>, Refusal> {
     let units =
         u64::try_from(length).map_err(|_| invalid("surface construction work count overflows"))?;
     dec.charge_work(units)?;
+    try_capacity(length)
+}
+
+pub(super) fn try_capacity<T>(length: usize) -> Result<Vec<T>, Refusal> {
     let mut values = Vec::new();
     values
         .try_reserve_exact(length)

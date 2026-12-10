@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 
 use catallax_numbers::{Rational, Sign};
 
+use crate::build::BuildRefusal;
 use crate::exact::{cross, dot, is_zero, sub};
 use crate::{Curve, Face, ImportRefusal, Placement, Solid, StepFile, Surface, Vec3};
 
@@ -248,7 +249,7 @@ pub(crate) fn check_faces(
     faces: &[Face],
     prepared: Option<crate::curved::Scratch>,
 ) -> Result<(), ImportRefusal> {
-    check_faces_with_deadline(name, faces, prepared, None)
+    check_faces_with_deadline(name, faces, prepared, None).map_err(|failure| failure.error)
 }
 
 pub(crate) fn check_faces_with_deadline(
@@ -256,13 +257,16 @@ pub(crate) fn check_faces_with_deadline(
     faces: &[Face],
     prepared: Option<crate::curved::Scratch>,
     deadline: Option<std::time::Instant>,
-) -> Result<(), ImportRefusal> {
+) -> Result<(), BuildRefusal> {
     // A rim-defined cone beyond the automatic cap is refused with its numbers
     // before any pair is examined.
     for face in faces {
-        crate::cone::rim_cone(face)?;
+        crate::cone::rim_cone(face).map_err(|error| BuildRefusal::at_face(error, face))?;
     }
-    let polys: Vec<Option<Poly>> = faces.iter().map(poly).collect::<Result<_, _>>()?;
+    let polys: Vec<Option<Poly>> = faces
+        .iter()
+        .map(|face| poly(face).map_err(|error| BuildRefusal::at_face(error, face)))
+        .collect::<Result<_, _>>()?;
     for i in 0..polys.len() {
         for j in i + 1..polys.len() {
             if let (Some(a), Some(b)) = (&polys[i], &polys[j])
@@ -271,13 +275,13 @@ pub(crate) fn check_faces_with_deadline(
                 return Err(ImportRefusal::SelfIntersecting {
                     solid: name.into(),
                     faces: [a.name.to_string(), b.name.to_string()],
-                });
+                }
+                .into());
             }
         }
     }
     let bounds: Vec<_> = faces.iter().map(crate::curved::face_bounds).collect();
-    let mut scratch: Option<Result<crate::curved::Scratch, crate::curved::NotVerified>> =
-        prepared.map(Ok);
+    let mut scratch = prepared.map(Ok);
     let mut dec = catallax_numbers::Decider::default();
     dec.set_deadline(deadline);
     let mut unverified: Option<(usize, usize, crate::curved::NotVerified)> = None;
@@ -318,14 +322,27 @@ pub(crate) fn check_faces_with_deadline(
                         }
                     })
                 }
-                Err(reason) => Err(reason.clone()),
+                Err(failure) => {
+                    unverified.get_or_insert_with(|| {
+                        let reason = catallax_numbers::Refusal::new(
+                            "import.pair-setup",
+                            format!(
+                                "the faces could not be set up for the intersection engine: {:?}",
+                                failure.error
+                            ),
+                        );
+                        (i, j, reason)
+                    });
+                    continue;
+                }
             };
             match outcome {
                 Ok(true) => {
                     return Err(ImportRefusal::SelfIntersecting {
                         solid: name.into(),
                         faces: [faces[i].name.clone(), faces[j].name.clone()],
-                    });
+                    }
+                    .into());
                 }
                 Ok(false) => {}
                 Err(reason) => {
@@ -336,11 +353,16 @@ pub(crate) fn check_faces_with_deadline(
     }
     match unverified {
         None => Ok(()),
-        Some((i, j, refusal)) => Err(ImportRefusal::SelfIntersectionNotVerified {
-            solid: name.into(),
-            faces: [faces[i].name.clone(), faces[j].name.clone()],
-            reason: refusal.to_string(),
-            refusal: Some(Box::new(refusal)),
+        Some((i, j, refusal)) => Err(BuildRefusal {
+            error: ImportRefusal::SelfIntersectionNotVerified {
+                solid: name.into(),
+                faces: [faces[i].name.clone(), faces[j].name.clone()],
+                reason: refusal.to_string(),
+                refusal: Some(Box::new(refusal)),
+            },
+            face: scratch
+                .and_then(Result::err)
+                .and_then(|failure| failure.face),
         }),
     }
 }

@@ -14,7 +14,11 @@
 //! classified first, then one point strictly inside each face; a sample
 //! outside the other solid's proven box is outside without a ray. A
 //! boundary shell with one sample strictly inside the other solid and one
-//! strictly outside crosses its boundary. Otherwise every pair of faces
+//! strictly outside crosses its boundary. With no sample inside, the two
+//! solids' proven boxes are compared in the frames of their planar face
+//! normals ([`super::separation`]); boxes apart there set the solids apart,
+//! and the gap comes from [`catallax_measure::solid_gap`]. Otherwise every
+//! pair of faces
 //! whose boxes meet is proven apart by the certified interval search, and
 //! the samples decide per shell, as SMLib decides per solid, since a solid
 //! may have voids: with every shell outside the other solid the pair is
@@ -54,7 +58,7 @@ use catallax_shapes::{
 };
 use catallax_topology::{BodyId, FaceId, Loop, Model, Sense, VertexId};
 
-use super::{BodyRelation, box_accuracy, gap_relation, mark_width};
+use super::{BodyRelation, box_accuracy, gap_relation, mark_width, separation::separation};
 
 /// Bits of the outward enclosures that compare sample coordinates with
 /// boxes, as `PreparedFace` encloses face boxes and boundary points.
@@ -64,6 +68,13 @@ const BITS: u32 = 128;
 /// 73 points. Source: the three levels of the parallel planar witness search
 /// of `catallax_measure::distance::PreparedFace` (`PLANAR_LEVELS`).
 const GRID_LEVELS: u32 = 3;
+
+/// One boundary or grid sample's classification may spend this share of
+/// what the request has left: an eighth. Source: one rounded-corner vertex
+/// of the P4 tray classified against a turned P3 reserved more than the 86M
+/// the 3.3 clash assembly had left, where the tray's other vertices cost at
+/// most 4M each and no sample of the relation tests spends more than 4.7M.
+const SAMPLE_SHARE: u64 = 8;
 
 /// Exact lower and upper corners.
 type Corners = [[Rational; 2]; 3];
@@ -552,15 +563,27 @@ fn classify(
             Outcome::NotExact(_) | Outcome::Refused(_) => dec.check_deadline()?,
         }
     }
-    Ok(match classify_point(scratch, side.body, point, dec) {
-        Outcome::Proven(Containment::Inside) => Class::Inside,
-        Outcome::Proven(Containment::Outside) => Class::Outside,
-        Outcome::ProvenCoincident(_) => Class::Boundary,
-        Outcome::NotExact(_) | Outcome::Refused(_) => {
-            dec.check_deadline()?;
-            Class::Unknown
+    // One sample may spend a share of what is left: past it the sample is
+    // unknown and the search goes on with the others.
+    let cap = catallax_numbers::remaining_operation_work().map(|left| left / SAMPLE_SHARE);
+    let class = catallax_numbers::capped_attempt(|| {
+        if let Some(cap) = cap {
+            catallax_numbers::cap_attempt(cap);
         }
-    })
+        Ok(match classify_point(scratch, side.body, point, dec) {
+            Outcome::Proven(Containment::Inside) => Class::Inside,
+            Outcome::Proven(Containment::Outside) => Class::Outside,
+            Outcome::ProvenCoincident(_) => Class::Boundary,
+            Outcome::NotExact(_) | Outcome::Refused(_) => Class::Unknown,
+        })
+    });
+    match class {
+        Ok(Class::Unknown) | Err(_) => {
+            dec.check_deadline()?;
+            Ok(Class::Unknown)
+        }
+        Ok(class) => Ok(class),
+    }
 }
 
 /// The search state shared by the steps.
@@ -924,6 +947,17 @@ pub(super) fn relation(
     // Boundary samples: vertices, as OpenCASCADE, then one point inside each
     // face, as SMLib.
     let crossing = search.vertices(dec)? || search.face_points(dec)?;
+    // With no sample inside the other solid, proven boxes apart in the frame
+    // of a planar face normal set the solids apart before any face pair is
+    // searched: their boxes in the model axes already meet.
+    if !crossing
+        && search.witnesses.is_empty()
+        && let Some(floor) = separation(model, &mut search.scratch, first, second, false, dec)?
+    {
+        let mut marks = model.body(first).marks.clone();
+        marks.extend(&model.body(second).marks);
+        return gap_relation(model, first, second, marks, Some(&floor), accuracy, dec);
+    }
     let mut unproven = None;
     let mut probed = false;
     if !crossing {

@@ -153,8 +153,8 @@ pub struct ContactFaces {
     pub second: Vec<ContactPatch>,
 }
 
-/// Proven relation between two closed B-rep solids. Contact and undecided
-/// distances return a [`QueryRefusal`], never an inferred clear answer.
+/// Proven relation between two closed B-rep solids. Undecided distances
+/// return a [`QueryRefusal`], never an inferred clear answer.
 #[derive(Clone, Debug)]
 pub enum BodyRelation {
     /// Strictly positive overlap volume, in cubic millimetres.
@@ -168,6 +168,10 @@ pub enum BodyRelation {
         /// Enclosure of the minimum over both complete solids.
         gap: Enclosure,
     },
+    /// The boundaries meet and the interiors are disjoint: the overlap
+    /// volume and the minimum gap are both proven zero, as for a part
+    /// resting flush on another.
+    Contact,
 }
 
 pub(crate) fn query<T>(
@@ -442,18 +446,28 @@ pub fn overlap_volume(
 /// query, then the minimum distance between their closed boundaries
 /// ([`catallax_measure::solid_gap`]). Zero overlap must be proved before that
 /// query's noncrossing precondition holds; solids whose proven boxes are
-/// strictly apart have zero overlap without the Boolean. Empty operands and
-/// contact retain typed refusals. A gap whose lower bound is proven positive
-/// is clear; an enclosure wider than the caller's accuracy carries the
-/// `measure.accuracy-not-reached` mark, the bounded answer kind.
+/// strictly apart have zero overlap without the Boolean. Empty operands
+/// retain a typed refusal. A gap whose lower bound is proven positive is
+/// clear; an enclosure wider than the caller's accuracy carries the
+/// `measure.accuracy-not-reached` mark, the bounded answer kind. Zero
+/// overlap with a proven zero gap is [`BodyRelation::Contact`].
 ///
-/// Where the overlap Boolean refuses or leaves the overlap unresolved, the
-/// pair is decided from boundary samples instead: a boundary point strictly
-/// inside the other solid proves a clash, boundaries proven apart with every
-/// shell outside the other solid prove a clear pair, and one solid wholly
-/// inside the other overlaps by its own volume. A clash proven from a sample
+/// The overlap Boolean may spend all but a tenth of what the request has
+/// left. Where it stops there, refuses or leaves the overlap unresolved, the pair is decided
+/// from boundary samples instead: solids whose proven boxes are apart in a
+/// frame of a planar face normal are clear, a boundary point strictly inside
+/// the other solid proves a clash, boundaries proven apart with every shell
+/// outside the other solid prove a clear pair, and one solid wholly inside
+/// the other overlaps by its own volume. A clash proven from a sample
 /// encloses the overlap between an inscribed ball and the boxes' overlap,
 /// the bounded kind. A pair still undecided keeps the Boolean's refusal.
+///
+/// A body whose construction carries a distance bound, such as a fitted
+/// rolling-ball fillet, answers for its definition, which lies within that
+/// bound of the built faces: clear only when the solids are proven apart by
+/// more than the two bodies' bounds together, with the gap widened by them on
+/// both sides. Its overlap and any closer pair refuse
+/// `app.relation-construction-bound`.
 pub fn body_relation(
     model: &Model,
     first: BodyId,
@@ -476,20 +490,8 @@ pub fn body_relation(
                 "empty operand has no minimum gap",
             ));
         }
-        for body in [first, second] {
-            if let Some(mark) = model.body(body).marks.iter().find(|mark| {
-                mark.kind != catallax_numbers::BoundKind::Value && !mark.bound.is_zero()
-            }) {
-                return Err(Refusal::new(
-                    "app.relation-construction-bound",
-                    format!(
-                        "{} has {:?} bound {}; relation to the original definition is not certified",
-                        mark.code,
-                        mark.kind,
-                        mark.bound.to_decimal_bounds(10).1
-                    ),
-                ));
-            }
+        if let Some((slack, what)) = construction_slack(model, [first, second])? {
+            return bounds::tolerant_relation(model, first, second, &slack, &what, accuracy, dec);
         }
         // Solids whose proven boxes are strictly apart share no point, so their
         // overlap is zero without a Boolean.
@@ -504,18 +506,21 @@ pub fn body_relation(
                 marks,
             )
         } else {
-            // Where the Boolean refuses, the arrangement search answers.
-            match overlap_volume(model, first, second, accuracy, dec) {
+            // Where the Boolean refuses or stops at its cap, the arrangement
+            // search answers. A Boolean that finishes under the cap keeps its
+            // answer and every charge.
+            let cap = catallax_numbers::remaining_operation_work()
+                .map(|left| left - left / ARRANGEMENT_SHARE);
+            let volume = catallax_numbers::capped_attempt(|| {
+                if let Some(cap) = cap {
+                    catallax_numbers::cap_attempt(cap);
+                }
+                overlap_volume(model, first, second, accuracy, dec).map_err(|e| e.refusal)
+            });
+            match volume {
                 Ok(overlap) => overlap,
                 Err(refused) => {
-                    return arrangement::relation(
-                        model,
-                        first,
-                        second,
-                        accuracy,
-                        refused.refusal,
-                        dec,
-                    );
+                    return arrangement::relation(model, first, second, accuracy, refused, dec);
                 }
             }
         };
@@ -538,9 +543,57 @@ pub fn body_relation(
     })
 }
 
-/// Clear by the minimum gap between two solids proven not to overlap, or a
-/// typed refusal for contact or a gap not proven positive. `floor` is a lower
-/// bound of the gap proven by another route, such as faces proven apart.
+/// The overlap Boolean of [`body_relation`] may spend all but this share of
+/// what the request has left: a tenth stays for the arrangement search.
+/// Source: in the 3.3 clash assembly, the collar against either turned P3
+/// spent the whole allowance in the Boolean, and the arrangement search then
+/// needs 2.3M and 1.0M of the 100M application allowance; the largest overlap
+/// Boolean that answers in the relation tests spends 2.5M.
+const ARRANGEMENT_SHARE: u64 = 10;
+
+/// The two bodies' construction bounds together, when either has one: the
+/// sum of every distance bound their marks carry, other than the value
+/// bounds of their answers. A nonzero angle bound refuses, as before.
+fn construction_slack(
+    model: &Model,
+    bodies: [BodyId; 2],
+) -> Result<Option<(Rational, String)>, Refusal> {
+    let mut slack: Option<(Rational, String)> = None;
+    for body in bodies {
+        for mark in model.body(body).marks.iter() {
+            if mark.kind == catallax_numbers::BoundKind::Value || mark.bound.is_zero() {
+                continue;
+            }
+            if mark.kind != catallax_numbers::BoundKind::Distance {
+                return Err(Refusal::new(
+                    "app.relation-construction-bound",
+                    format!(
+                        "{} has {:?} bound {}; relation to the original definition is not certified",
+                        mark.code,
+                        mark.kind,
+                        mark.bound.to_decimal_bounds(10).1
+                    ),
+                ));
+            }
+            let what = format!(
+                "{} has {:?} bound {}",
+                mark.code,
+                mark.kind,
+                mark.bound.to_decimal_bounds(10).1
+            );
+            slack = Some(match slack {
+                None => (mark.bound.clone(), what),
+                Some((s, w)) => (&s + &mark.bound, format!("{w}; {what}")),
+            });
+        }
+    }
+    Ok(slack)
+}
+
+/// Clear by the minimum gap between two solids proven not to overlap, contact
+/// for a proven zero gap, or a typed refusal for a gap not proven positive.
+/// `floor` is a lower bound of the gap proven by another route, such as
+/// faces proven apart.
 fn gap_relation(
     model: &Model,
     first: BodyId,
@@ -559,10 +612,7 @@ fn gap_relation(
         gap.lo = floor.clone().min(gap.hi.clone());
     }
     if gap.hi.is_zero() {
-        return Err(Refusal::new(
-            "assembly.contact",
-            "proven minimum gap is 0 mm",
-        ));
+        return Ok(Answer::with_marks(BodyRelation::Contact, marks));
     }
     if gap.lo <= Rational::zero() {
         return Err(Refusal::new(
@@ -767,18 +817,50 @@ impl ApplicationBody {
             Err(refusal)
         })
     }
-    /// Clash or proven minimum gap to another retained, placed body. A
-    /// field-only envelope on either side refuses `app.relation-envelope`.
+    /// Clash, contact or proven minimum gap to another retained, placed
+    /// body. A side that carries a field-only envelope is related through
+    /// its envelope and its solid core ([`relation_within_bounds`]).
     pub fn body_relation(
         &self,
         other: BodyId,
         accuracy: &Accuracy,
         dec: &mut Decider,
     ) -> Result<Answer<BodyRelation>, QueryRefusal> {
-        if let Some(refusal) = self.envelope_operand(other) {
-            return self.refused(other, refusal);
+        if self.envelope_operand(other).is_none() {
+            return body_relation(&self.built.model, self.built.result, other, accuracy, dec);
         }
-        body_relation(&self.built.model, self.built.result, other, accuracy, dec)
+        let mut built = self.built.clone();
+        let result = built.recipe().result.clone();
+        // The other body's step, when it is one. A field-only step's body is
+        // its region's, so a step that carries an envelope stands for the
+        // body before any exact step with the same body.
+        let envelopes = envelope_steps(&built);
+        let steps: Vec<&StepId> = built
+            .recipe()
+            .steps
+            .iter()
+            .map(|s| &s.id)
+            .filter(|id| built.bodies.get(*id) == Some(&other))
+            .collect();
+        let other_step = steps
+            .iter()
+            .find(|id| envelopes.contains_key(**id))
+            .or(steps.first())
+            .map(|id| (*id).clone());
+        let bounds = |built: &mut Built, step: Option<&StepId>, body: BodyId, dec: &mut Decider| {
+            match step {
+                Some(step) => material_bounds(built, step, dec),
+                None => Ok(MaterialBounds::exact(body)),
+            }
+        };
+        let first = bounds(&mut built, Some(&result), self.built.result, dec);
+        let second = bounds(&mut built, other_step.as_ref(), other, dec);
+        match (first, second) {
+            (Ok(first), Ok(second)) => {
+                relation_within_bounds(&built.model, &first, &second, accuracy, dec)
+            }
+            (Err(refusal), _) | (_, Err(refusal)) => self.refused(other, refusal),
+        }
     }
     /// Exact section of this result, independent of its display.
     pub fn section_curves(
@@ -797,7 +879,8 @@ impl ApplicationBody {
         silhouette(&self.built.model, self.built.result, direction, dec)
     }
     /// Overlap with another body retained in this build's model. A
-    /// field-only envelope on either side refuses `app.relation-envelope`.
+    /// field-only envelope on either side refuses `app.relation-envelope`;
+    /// [`ApplicationBody::body_relation`] bounds such a pair instead.
     pub fn overlap_volume(
         &self,
         other: BodyId,
@@ -824,5 +907,9 @@ impl ApplicationBody {
 }
 
 mod arrangement;
+mod bounds;
+mod separation;
 #[cfg(test)]
 mod tests;
+
+pub use bounds::{MaterialBounds, material_bounds, relation_within_bounds};

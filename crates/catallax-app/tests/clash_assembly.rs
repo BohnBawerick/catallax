@@ -1,10 +1,17 @@
-//! Roadmap 3.3, step 4: a test assembly of the public target parts P1 to P6,
-//! with pins, a bolt, a block and a ball, placed distant, near, turned,
-//! nested, touching and clashing in one model. Every pair gets clash, clear by
-//! a stated gap, or unresolved with a typed reason, the same at 1, 2 and 4
-//! threads. The field kernel's relation is the yardstick (Checkpoint 2
-//! decision Q16): where both kernels answer, they agree.
-use catallax_app::queries::{BodyRelation, body_relation, field_only_envelope};
+//! Roadmap 3.3, step 4, and phase 6 item P11: a test assembly of the public
+//! target parts P1 to P6, with pins, a bolt, a block and a ball, placed
+//! distant, near, turned, nested, touching and clashing in one model. Every
+//! pair gets clash, contact, clear by a stated gap, or unresolved with a typed
+//! reason, the same at 1, 2 and 4 threads. The field kernel's relation is the
+//! yardstick (Checkpoint 2 decision Q16): where both kernels answer, they
+//! agree.
+use catallax_app::{
+    assembly::interference,
+    queries::{
+        BodyRelation, MaterialBounds, body_relation, field_only_envelope, material_bounds,
+        relation_within_bounds,
+    },
+};
 use catallax_features::{Built, evaluate};
 use catallax_field::{
     Plan,
@@ -14,7 +21,7 @@ use catallax_measure::{Accuracy, Enclosure};
 use catallax_numbers::{Decider, Rational, Refusal, set_threads, with_operation_budget};
 use catallax_recipe::{Recipe, StepId};
 use catallax_shapes::{Isometry, Pose, RVector3, Rotation};
-use catallax_topology::{BodyId, transformed_body};
+use catallax_topology::transformed_body;
 use std::num::NonZeroUsize;
 
 fn q(s: &str) -> Rational {
@@ -203,9 +210,10 @@ fn placements() -> Vec<(&'static str, &'static str, Pose)> {
 
 struct Instance {
     label: &'static str,
-    body: BodyId,
-    /// The B-rep carries this part as a field-only envelope.
-    envelope: Option<Refusal>,
+    /// The placed part's envelope and core in the B-rep.
+    bounds: MaterialBounds,
+    /// The part carries a construction distance bound: P5's fitted fillet.
+    tolerant: bool,
     field: Result<PlacedPart, Refusal>,
 }
 
@@ -222,27 +230,28 @@ fn assembly() -> Assembly {
         .iter()
         .map(|(_, text)| Plan::compile(&Recipe::parse(text).unwrap()))
         .collect();
-    let instances = placements()
-        .into_iter()
-        .map(|(label, name, pose)| {
-            let part = parts.iter().position(|(n, _)| *n == name).unwrap();
-            let source = built.bodies[&results[part]];
-            let body = transformed_body(
-                &mut built.model,
-                source,
-                &Isometry::from(&pose),
-                Clone::clone,
-            );
-            Instance {
-                label,
-                body,
-                envelope: field_only_envelope(&built, &results[part]),
-                field: plans[part]
-                    .clone()
-                    .and_then(|plan| PlacedPart::new(&plan, &pose, &mut Decider::default())),
-            }
-        })
+    let sources: Vec<MaterialBounds> = results
+        .iter()
+        .map(|step| material_bounds(&mut built, step, &mut Decider::default()).unwrap())
         .collect();
+    let instances =
+        placements()
+            .into_iter()
+            .map(|(label, name, pose)| {
+                let part = parts.iter().position(|(n, _)| *n == name).unwrap();
+                let bounds = sources[part].placed(&mut built.model, &Isometry::from(&pose));
+                Instance {
+                    label,
+                    bounds,
+                    tolerant: built.model.body(bounds.envelope).marks.iter().any(|m| {
+                        m.kind == catallax_numbers::BoundKind::Distance && !m.bound.is_zero()
+                    }),
+                    field: plans[part]
+                        .clone()
+                        .and_then(|plan| PlacedPart::new(&plan, &pose, &mut Decider::default())),
+                }
+            })
+            .collect();
     Assembly { built, instances }
 }
 
@@ -251,37 +260,39 @@ fn assembly() -> Assembly {
 enum Answered {
     Clash(Enclosure, Vec<&'static str>),
     Clear(Enclosure, Vec<&'static str>),
+    Contact(Vec<&'static str>),
     Unresolved(&'static str),
 }
 
-/// The B-rep answer and work for one pair, under the application allowance.
-/// A part the B-rep carries as a field-only envelope refuses first, as it
-/// does through `ApplicationBody`.
-fn brep(assembly: &Assembly, i: usize, j: usize) -> (Answered, u64) {
-    let (x, y) = (&assembly.instances[i], &assembly.instances[j]);
-    if let Some(refusal) = x.envelope.as_ref().or(y.envelope.as_ref()) {
-        return (Answered::Unresolved(refusal.code), 0);
-    }
-    let (answer, work) = with_operation_budget(catallax_app::DEFAULT_BUILD_WORK, || {
-        body_relation(
-            &assembly.built.model,
-            x.body,
-            y.body,
-            &Accuracy::default(),
-            &mut Decider::default(),
-        )
-    });
-    let answered = match answer {
+fn answered(
+    answer: &Result<catallax_numbers::Answer<BodyRelation>, catallax_app::queries::QueryRefusal>,
+) -> Answered {
+    match answer {
         Ok(a) => {
             let marks = a.marks.iter().map(|m| m.code).collect();
-            match a.value {
-                BodyRelation::Clash { overlap } => Answered::Clash(overlap, marks),
-                BodyRelation::Clear { gap } => Answered::Clear(gap, marks),
+            match &a.value {
+                BodyRelation::Clash { overlap } => Answered::Clash(overlap.clone(), marks),
+                BodyRelation::Clear { gap } => Answered::Clear(gap.clone(), marks),
+                BodyRelation::Contact => Answered::Contact(marks),
             }
         }
         Err(r) => Answered::Unresolved(r.refusal.code),
-    };
-    (answered, work.used)
+    }
+}
+
+/// The B-rep answer and work for every pair, under the application
+/// allowance each, as the interference report gives them.
+fn report(assembly: &Assembly) -> Vec<(Answered, u64)> {
+    let bounds: Vec<MaterialBounds> = assembly.instances.iter().map(|x| x.bounds).collect();
+    interference(
+        &assembly.built.model,
+        &bounds,
+        &Accuracy::default(),
+        catallax_app::DEFAULT_BUILD_WORK,
+    )
+    .iter()
+    .map(|pair| (answered(&pair.relation), pair.work.used))
+    .collect()
 }
 
 /// What one pair answers in the B-rep.
@@ -297,11 +308,13 @@ enum Expect<S = &'static str> {
     Wide(S),
     /// A proven positive overlap; marked when a ball and the boxes bound it.
     Clash { marked: bool },
+    /// Boundaries that meet with no overlap.
+    Contact,
     /// A typed refusal.
     Unresolved(&'static str),
 }
 
-use Expect::{Clash, Exact, Near, Unresolved, Wide};
+use Expect::{Clash, Contact, Exact, Near, Unresolved, Wide};
 
 fn expect(answer: &Answered) -> Expect<String> {
     let marked = |marks: &Vec<&str>| marks.contains(&"measure.accuracy-not-reached");
@@ -326,6 +339,7 @@ fn expect(answer: &Answered) -> Expect<String> {
                 Near(gap.lo.to_decimal_bounds(10).0)
             }
         }
+        Answered::Contact(_) => Contact,
         Answered::Unresolved(code) => Unresolved(code),
     }
 }
@@ -337,92 +351,86 @@ fn pairs(n: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// A P6 instance: its lattice is field-only, so the B-rep holds an envelope.
-const ENVELOPE: Expect = Unresolved("app.relation-envelope");
-/// A P5 instance: its fillet is fitted, a tolerant participant until 3.0B.
-const TOLERANT: Expect = Unresolved("app.relation-construction-bound");
-const TOLERANT_ANSWER: Answered = Answered::Unresolved("app.relation-construction-bound");
-
 /// What each pair answers, as the B-rep stated it at 1, 2 and 4 threads.
 const EXPECTED: [(usize, usize, Expect); 78] = [
-    (0, 1, Exact("1")),  // tray P4 / collar P2 standing in the tray
-    (0, 2, ENVELOPE),    // tray P4 / lattice bracket P6 beside the tray
-    (0, 3, TOLERANT),    // tray P4 / housing P5 upright beyond the tray
-    (0, 4, Exact("24")), // tray P4 / pin of radius 7 in the housing bore
-    (0, 5, Unresolved("numbers.operation-budget")), // tray P4 / boss P3 turned beside the tray
-    (0, 6, Unresolved("numbers.operation-budget")), // tray P4 / boss P3 turned into the tray corner
-    (0, 7, Exact("75")), // tray P4 / bracket P1
-    (0, 8, Exact("173/2")), // tray P4 / pin of radius 7/2 in the bracket bore
-    (0, 9, Near("100.5319182")), // tray P4 / bolt of radius 5/2 through a bracket hole
-    (0, 10, Exact("87")), // tray P4 / block resting on the bracket plate
-    (0, 11, ENVELOPE),   // tray P4 / lattice bracket P6 tumbled beside the housing
-    (0, 12, Exact("143/20")), // tray P4 / ball in the lattice bracket's bore
-    (1, 2, ENVELOPE),    // collar P2 standing in the tray / lattice bracket P6 beside the tray
-    (1, 3, TOLERANT),    // collar P2 standing in the tray / housing P5 upright beyond the tray
-    (1, 4, Exact("27")), // collar P2 standing in the tray / pin of radius 7 in the housing bore
-    (1, 5, Unresolved("numbers.operation-budget")), // collar P2 standing in the tray / boss P3 turned beside the tray
-    (1, 6, Unresolved("numbers.operation-budget")), // collar P2 standing in the tray / boss P3 turned into the tray corner
-    (1, 7, Exact("78")),                            // collar P2 standing in the tray / bracket P1
+    (0, 1, Exact("1")),             // tray P4 / collar P2 standing in the tray
+    (0, 2, Exact("1")),             // tray P4 / lattice bracket P6 beside the tray
+    (0, 3, Wide("8.99999")),        // tray P4 / housing P5 upright beyond the tray
+    (0, 4, Exact("24")),            // tray P4 / pin of radius 7 in the housing bore
+    (0, 5, Wide("3.53864")),        // tray P4 / boss P3 turned beside the tray
+    (0, 6, Clash { marked: true }), // tray P4 / boss P3 turned into the tray corner
+    (0, 7, Exact("75")),            // tray P4 / bracket P1
+    (0, 8, Exact("173/2")),         // tray P4 / pin of radius 7/2 in the bracket bore
+    (0, 9, Near("100.5319182")),    // tray P4 / bolt of radius 5/2 through a bracket hole
+    (0, 10, Exact("87")),           // tray P4 / block resting on the bracket plate
+    (0, 11, Near("33.44942829")),   // tray P4 / lattice bracket P6 tumbled beside the housing
+    (0, 12, Exact("143/20")),       // tray P4 / ball in the lattice bracket's bore
+    (1, 2, Near("9.023796041")), // collar P2 standing in the tray / lattice bracket P6 beside the tray
+    (1, 3, Wide("11.9999")), // collar P2 standing in the tray / housing P5 upright beyond the tray
+    (1, 4, Exact("27")),     // collar P2 standing in the tray / pin of radius 7 in the housing bore
+    (1, 5, Exact("14")),     // collar P2 standing in the tray / boss P3 turned beside the tray
+    (1, 6, Clash { marked: true }), // collar P2 standing in the tray / boss P3 turned into the tray corner
+    (1, 7, Exact("78")),            // collar P2 standing in the tray / bracket P1
     (1, 8, Exact("179/2")), // collar P2 standing in the tray / pin of radius 7/2 in the bracket bore
     (1, 9, Near("105.1829144")), // collar P2 standing in the tray / bolt of radius 5/2 through a bracket hole
     (1, 10, Near("90.4890238")), // collar P2 standing in the tray / block resting on the bracket plate
-    (1, 11, ENVELOPE), // collar P2 standing in the tray / lattice bracket P6 tumbled beside the housing
+    (1, 11, Near("42.91812087")), // collar P2 standing in the tray / lattice bracket P6 tumbled beside the housing
     (1, 12, Near("15.36374277")), // collar P2 standing in the tray / ball in the lattice bracket's bore
-    (2, 3, ENVELOPE), // lattice bracket P6 beside the tray / housing P5 upright beyond the tray
-    (2, 4, ENVELOPE), // lattice bracket P6 beside the tray / pin of radius 7 in the housing bore
-    (2, 5, ENVELOPE), // lattice bracket P6 beside the tray / boss P3 turned beside the tray
-    (2, 6, ENVELOPE), // lattice bracket P6 beside the tray / boss P3 turned into the tray corner
-    (2, 7, ENVELOPE), // lattice bracket P6 beside the tray / bracket P1
-    (2, 8, ENVELOPE), // lattice bracket P6 beside the tray / pin of radius 7/2 in the bracket bore
-    (2, 9, ENVELOPE), // lattice bracket P6 beside the tray / bolt of radius 5/2 through a bracket hole
-    (2, 10, ENVELOPE), // lattice bracket P6 beside the tray / block resting on the bracket plate
-    (2, 11, ENVELOPE), // lattice bracket P6 beside the tray / lattice bracket P6 tumbled beside the housing
-    (2, 12, ENVELOPE), // lattice bracket P6 beside the tray / ball in the lattice bracket's bore
-    (3, 4, TOLERANT),  // housing P5 upright beyond the tray / pin of radius 7 in the housing bore
-    (3, 5, TOLERANT),  // housing P5 upright beyond the tray / boss P3 turned beside the tray
-    (3, 6, TOLERANT),  // housing P5 upright beyond the tray / boss P3 turned into the tray corner
-    (3, 7, TOLERANT),  // housing P5 upright beyond the tray / bracket P1
-    (3, 8, TOLERANT),  // housing P5 upright beyond the tray / pin of radius 7/2 in the bracket bore
-    (3, 9, TOLERANT), // housing P5 upright beyond the tray / bolt of radius 5/2 through a bracket hole
-    (3, 10, TOLERANT), // housing P5 upright beyond the tray / block resting on the bracket plate
-    (3, 11, ENVELOPE), // housing P5 upright beyond the tray / lattice bracket P6 tumbled beside the housing
-    (3, 12, TOLERANT), // housing P5 upright beyond the tray / ball in the lattice bracket's bore
+    (2, 3, Wide("19.9999")), // lattice bracket P6 beside the tray / housing P5 upright beyond the tray
+    (2, 4, Near("39.95742752")), // lattice bracket P6 beside the tray / pin of radius 7 in the housing bore
+    (2, 5, Wide("27.6767")), // lattice bracket P6 beside the tray / boss P3 turned beside the tray
+    (2, 6, Wide("7.07106")), // lattice bracket P6 beside the tray / boss P3 turned into the tray corner
+    (2, 7, Exact("86")),     // lattice bracket P6 beside the tray / bracket P1
+    (2, 8, Near("99.66006979")), // lattice bracket P6 beside the tray / pin of radius 7/2 in the bracket bore
+    (2, 9, Near("118.6486689")), // lattice bracket P6 beside the tray / bolt of radius 5/2 through a bracket hole
+    (2, 10, Near("98.04590761")), // lattice bracket P6 beside the tray / block resting on the bracket plate
+    (2, 11, Near("41.24144933")), // lattice bracket P6 beside the tray / lattice bracket P6 tumbled beside the housing
+    (2, 12, Wide("0.0464466")), // lattice bracket P6 beside the tray / ball in the lattice bracket's bore
+    (3, 4, Unresolved("app.relation-construction-bound")), // housing P5 upright beyond the tray / pin of radius 7 in the housing bore
+    (3, 5, Wide("33.9999")), // housing P5 upright beyond the tray / boss P3 turned beside the tray
+    (3, 6, Wide("23.9999")), // housing P5 upright beyond the tray / boss P3 turned into the tray corner
+    (3, 7, Wide("113.999")), // housing P5 upright beyond the tray / bracket P1
+    (3, 8, Wide("125.499")), // housing P5 upright beyond the tray / pin of radius 7/2 in the bracket bore
+    (3, 9, Wide("139.499")), // housing P5 upright beyond the tray / bolt of radius 5/2 through a bracket hole
+    (3, 10, Wide("125.999")), // housing P5 upright beyond the tray / block resting on the bracket plate
+    (3, 11, Wide("5.71428")), // housing P5 upright beyond the tray / lattice bracket P6 tumbled beside the housing
+    (3, 12, Wide("23.1499")), // housing P5 upright beyond the tray / ball in the lattice bracket's bore
     (4, 5, Wide("48.9999")), // pin of radius 7 in the housing bore / boss P3 turned beside the tray
     (4, 6, Wide("38.9999")), // pin of radius 7 in the housing bore / boss P3 turned into the tray corner
     (4, 7, Exact("129")),    // pin of radius 7 in the housing bore / bracket P1
     (4, 8, Exact("281/2")), // pin of radius 7 in the housing bore / pin of radius 7/2 in the bracket bore
     (4, 9, Near("155.7150114")), // pin of radius 7 in the housing bore / bolt of radius 5/2 through a bracket hole
     (4, 10, Near("141.3374531")), // pin of radius 7 in the housing bore / block resting on the bracket plate
-    (4, 11, ENVELOPE), // pin of radius 7 in the housing bore / lattice bracket P6 tumbled beside the housing
+    (4, 11, Near("20.92555701")), // pin of radius 7 in the housing bore / lattice bracket P6 tumbled beside the housing
     (4, 12, Near("45.72163382")), // pin of radius 7 in the housing bore / ball in the lattice bracket's bore
     (5, 6, Clash { marked: true }), // boss P3 turned beside the tray / boss P3 turned into the tray corner
     (5, 7, Exact("30")),            // boss P3 turned beside the tray / bracket P1
     (5, 8, Wide("41.5752")), // boss P3 turned beside the tray / pin of radius 7/2 in the bracket bore
     (5, 9, Wide("55.536")), // boss P3 turned beside the tray / bolt of radius 5/2 through a bracket hole
     (5, 10, Wide("44.9444")), // boss P3 turned beside the tray / block resting on the bracket plate
-    (5, 11, ENVELOPE), // boss P3 turned beside the tray / lattice bracket P6 tumbled beside the housing
+    (5, 11, Wide("64.6623")), // boss P3 turned beside the tray / lattice bracket P6 tumbled beside the housing
     (5, 12, Wide("35.5964")), // boss P3 turned beside the tray / ball in the lattice bracket's bore
-    (6, 7, Exact("40")), // boss P3 turned into the tray corner / bracket P1
+    (6, 7, Exact("40")),      // boss P3 turned into the tray corner / bracket P1
     (6, 8, Wide("51.9085")), // boss P3 turned into the tray corner / pin of radius 7/2 in the bracket bore
     (6, 9, Wide("65.5305")), // boss P3 turned into the tray corner / bolt of radius 5/2 through a bracket hole
     (6, 10, Wide("51.9999")), // boss P3 turned into the tray corner / block resting on the bracket plate
-    (6, 11, ENVELOPE), // boss P3 turned into the tray corner / lattice bracket P6 tumbled beside the housing
+    (6, 11, Wide("46.5503")), // boss P3 turned into the tray corner / lattice bracket P6 tumbled beside the housing
     (6, 12, Wide("15.1031")), // boss P3 turned into the tray corner / ball in the lattice bracket's bore
     (7, 8, Exact("1/2")),     // bracket P1 / pin of radius 7/2 in the bracket bore
     (7, 9, Clash { marked: false }), // bracket P1 / bolt of radius 5/2 through a bracket hole
-    (7, 10, Unresolved("assembly.contact")), // bracket P1 / block resting on the bracket plate
-    (7, 11, ENVELOPE),        // bracket P1 / lattice bracket P6 tumbled beside the housing
+    (7, 10, Contact),         // bracket P1 / block resting on the bracket plate
+    (7, 11, Near("134.1550275")), // bracket P1 / lattice bracket P6 tumbled beside the housing
     (7, 12, Exact("1813/20")), // bracket P1 / ball in the lattice bracket's bore
     (8, 9, Near("17.85372088")), // pin of radius 7/2 in the bracket bore / bolt of radius 5/2 through a bracket hole
     (8, 10, Exact("13/2")), // pin of radius 7/2 in the bracket bore / block resting on the bracket plate
-    (8, 11, ENVELOPE), // pin of radius 7/2 in the bracket bore / lattice bracket P6 tumbled beside the housing
+    (8, 11, Near("149.7135364")), // pin of radius 7/2 in the bracket bore / lattice bracket P6 tumbled beside the housing
     (8, 12, Near("105.6045099")), // pin of radius 7/2 in the bracket bore / ball in the lattice bracket's bore
     (9, 10, Near("28.54834939")), // bolt of radius 5/2 through a bracket hole / block resting on the bracket plate
-    (9, 11, ENVELOPE), // bolt of radius 5/2 through a bracket hole / lattice bracket P6 tumbled beside the housing
+    (9, 11, Near("168.9581245")), // bolt of radius 5/2 through a bracket hole / lattice bracket P6 tumbled beside the housing
     (9, 12, Near("125.2050272")), // bolt of radius 5/2 through a bracket hole / ball in the lattice bracket's bore
-    (10, 11, ENVELOPE), // block resting on the bracket plate / lattice bracket P6 tumbled beside the housing
+    (10, 11, Near("146.9961126")), // block resting on the bracket plate / lattice bracket P6 tumbled beside the housing
     (10, 12, Near("103.1248758")), // block resting on the bracket plate / ball in the lattice bracket's bore
-    (11, 12, ENVELOPE), // lattice bracket P6 tumbled beside the housing / ball in the lattice bracket's bore
+    (11, 12, Near("45.50010853")), // lattice bracket P6 tumbled beside the housing / ball in the lattice bracket's bore
 ];
 
 #[test]
@@ -434,10 +442,7 @@ fn every_pair_gets_one_of_three_answers_at_every_thread_count() {
         .map(|n| {
             set_threads(NonZeroUsize::new(n));
             let assembly = assembly();
-            let records = pairs(assembly.instances.len())
-                .into_iter()
-                .map(|(i, j)| brep(&assembly, i, j))
-                .collect();
+            let records = report(&assembly);
             (assembly, records)
         })
         .into();
@@ -474,26 +479,26 @@ fn every_pair_gets_one_of_three_answers_at_every_thread_count() {
     assert_eq!(observed, expected, "observed:\n{table}");
 }
 
-/// Pairs where the field confirms the B-rep's clash or gap, of 78.
-const FIELD_AGREES: usize = 30;
-/// Pairs the B-rep leaves unresolved and the field answers, of 78.
-const FIELD_ONLY: usize = 7;
+/// Pairs where the field confirms the B-rep's clash or gap, of 78. The
+/// field answers no pair the B-rep leaves unresolved.
+const FIELD_AGREES: usize = 45;
 
 #[test]
 fn the_field_agrees_wherever_both_kernels_answer() {
     let assembly = assembly();
+    let answers = report(&assembly);
     let (mut agreed, mut field_only) = (Vec::new(), Vec::new());
-    for (i, j) in pairs(assembly.instances.len()) {
-        let (Ok(a), Ok(b)) = (&assembly.instances[i].field, &assembly.instances[j].field) else {
+    for (k, (i, j)) in pairs(assembly.instances.len()).into_iter().enumerate() {
+        let (x, y) = (&assembly.instances[i], &assembly.instances[j]);
+        let (Ok(a), Ok(b)) = (&x.field, &y.field) else {
             continue;
         };
-        let (answer, _) = brep(&assembly, i, j);
-        // A tolerant participant (P5) is out of this milestone until 3.0B,
-        // and its pairs have no B-rep answer to check; the field's P5 route
-        // also spends about 16 s on each of them without an answer.
-        if answer == TOLERANT_ANSWER {
+        // The field's route for P5, whose fillet the B-rep fits, spends
+        // about 16 s on each pair without an answer.
+        if x.tolerant || y.tolerant {
             continue;
         }
+        let answer = answers[k].0.clone();
         // A sixteenth of the B-rep's gap tells the faces at the minimum
         // from any other pair of faces, without a fine search.
         let gap_width = match &answer {
@@ -540,7 +545,7 @@ fn the_field_agrees_wherever_both_kernels_answer() {
         field_only.len()
     );
     assert!(
-        agreed.len() >= FIELD_AGREES && field_only.len() >= FIELD_ONLY,
+        agreed.len() >= FIELD_AGREES && field_only.is_empty(),
         "agreed on {}: {agreed:#?}\nfield only on {}: {field_only:#?}",
         agreed.len(),
         field_only.len()
@@ -610,10 +615,40 @@ fn a_lattice_part_relates_through_the_field_not_its_envelope() {
         Some("app.relation-envelope")
     );
     assert!(field_only_envelope(&built, &results[1]).is_none());
+    // A relation bounds the part between the envelope and the shell
+    // without the lattice instead: the ball is 2/5 - sqrt(2)/4 from the
+    // envelope and sqrt((1/2 - sqrt(2)/4)^2 + 1/4) - 1/10 = 0.4210... from
+    // the bore's rim in the shell's floor, and the field's gap lies between.
+    let bounds = material_bounds(&mut built, &results[0], &mut Decider::default()).unwrap();
+    assert_eq!(bounds.envelope, lattice);
+    assert!(bounds.core.is_some_and(|core| core != lattice));
+    let answer = relation_within_bounds(
+        &built.model,
+        &bounds,
+        &MaterialBounds::exact(ball),
+        &Accuracy::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let BodyRelation::Clear { gap: bracket } = answer.value else {
+        panic!("{answer:?}");
+    };
+    assert!(bracket.lo >= q("0.0464466094") && bracket.lo <= q("0.0464466095"));
+    assert!(bracket.hi >= q("0.4210053") && bracket.hi <= q("0.4210054"));
+    assert!(
+        bracket.lo <= gap.hi && gap.lo <= bracket.hi,
+        "{bracket:?} {gap:?}"
+    );
+    assert!(
+        answer
+            .marks
+            .iter()
+            .any(|m| m.code == "measure.accuracy-not-reached")
+    );
 }
 
 #[test]
-fn application_queries_refuse_a_lattice_envelope() {
+fn application_queries_bound_or_refuse_a_lattice_envelope() {
     let build = |text: &str| {
         catallax_app::build(
             &Recipe::parse(text).unwrap(),
@@ -625,11 +660,16 @@ fn application_queries_refuse_a_lattice_envelope() {
     let lattice = build(include_str!("../../../parts/P6-lattice-bracket.json"));
     let bore = lattice.built.bodies[&StepId::new("bore").unwrap()];
     let accuracy = Accuracy::default();
+    // The relation bounds the part by its envelope and its shell: both
+    // touch the bore they were cut by.
+    let relation = lattice
+        .body_relation(bore, &accuracy, &mut Decider::default())
+        .unwrap();
+    assert!(
+        matches!(relation.value, BodyRelation::Contact),
+        "{relation:?}"
+    );
     let refusals = [
-        lattice
-            .body_relation(bore, &accuracy, &mut Decider::default())
-            .map(|_| ())
-            .unwrap_err(),
         lattice
             .overlap_volume(bore, &accuracy, &mut Decider::default())
             .map(|_| ())

@@ -579,3 +579,30 @@ fn unicode_whitespace_in_named_data_never_splits_a_character() {
         );
     }
 }
+
+/// A census file writes the first knot of a cubic twice, as `(0., 0., h)`
+/// with multiplicities `(4, 3, 4)`. The three extra control points span no
+/// knot interval, and the curve reads as the one without them.
+#[test]
+fn an_end_knot_written_twice_reads_as_the_curve_without_its_dead_controls() {
+    let s = read(
+        "
+#1=CARTESIAN_POINT('',(9.,9.,9.));
+#2=CARTESIAN_POINT('',(8.,8.,8.));
+#3=CARTESIAN_POINT('',(7.,7.,7.));
+#4=CARTESIAN_POINT('',(0.,0.,0.));
+#5=CARTESIAN_POINT('',(1.,1.,0.));
+#6=CARTESIAN_POINT('',(2.,1.,0.));
+#7=CARTESIAN_POINT('',(3.,0.,0.));
+#8=B_SPLINE_CURVE_WITH_KNOTS('',3,(#1,#2,#3,#4,#5,#6,#7),.UNSPECIFIED.,.F.,.F.,(4,3,4),(0.,0.,1.95669080165029E-06),.UNSPECIFIED.);
+#9=B_SPLINE_CURVE_WITH_KNOTS('',3,(#4,#5,#6,#7),.UNSPECIFIED.,.F.,.F.,(4,4),(0.,1.95669080165029E-06),.UNSPECIFIED.);
+",
+    );
+    let mut dec = Decider::default();
+    let one = [q("1"), q("1"), q("1")];
+    let written = s.spline_curve(8, &one, &mut dec).unwrap();
+    let clean = s.spline_curve(9, &one, &mut dec).unwrap();
+    assert_eq!(written.knots(), clean.knots());
+    assert_eq!(written.controls(), clean.controls());
+    assert_eq!(written.weights(), clean.weights());
+}

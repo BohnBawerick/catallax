@@ -5,6 +5,7 @@ See tools/kernel-cases/README.md for usage and classification rules.
 """
 import argparse
 import gzip
+import hashlib
 import json
 import math
 import pathlib
@@ -16,6 +17,7 @@ import tempfile
 SOLIDCRAFT_URL = "https://github.com/tangency-labs/solidcraft.git"
 # A full SHA: a short prefix could later match a crafted commit.
 SOLIDCRAFT_COMMIT = "fa961941203541412a870b17e5c72b2e594794ad"
+AGREED_LISTS_SHA256 = "fdb0fbee069aeb4dbc7c9e3073cc9db3ced579d5e889d9060368511d31624371"
 CASES = "solidcore/crates/solidcore/tests/kernel_cases"
 EXTENT = "crates/engine/src/extent_tests.rs"
 COUNTS = {"fillets": 370, "shell": 72, "extent": 100}
@@ -416,6 +418,13 @@ def extent_tests(src):
     return tests
 
 
+def agreement_status(data):
+    encoded = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if hashlib.sha256(encoded).hexdigest() == AGREED_LISTS_SHA256:
+        return "agreed: the owner agreed these lists as proposed on 10 December 2026"
+    return "proposed: the owner has not agreed these lists"
+
+
 def build(src, judged):
     fillets = []
     for path in case_files(src, "fillets"):
@@ -434,8 +443,7 @@ def build(src, judged):
         unused = set(judged["extent_notes" if area == "extent" else area]) - set(ids)
         if unused:
             sys.exit(f"judgements for {area} name cases the pin does not have: {sorted(unused)}")
-    return {
-        "status": "agreed: the owner agreed these lists as proposed on 10 December 2026",
+    data = {
         "solidcraft": {"url": SOLIDCRAFT_URL.removesuffix(".git"), "commit": SOLIDCRAFT_COMMIT},
         "reasons": REASONS,
         "elsewhere": ELSEWHERE,
@@ -443,6 +451,7 @@ def build(src, judged):
         "shell": shells,
         "extent": extents,
     }
+    return {"status": agreement_status(data), **data}
 
 
 AREAS = (("fillets", "Fillet and chamfer cases"), ("shell", "Shell, offset and thicken cases"))
@@ -466,17 +475,23 @@ def codes(item):
 def render(data, extent_notes):
     sc = data["solidcraft"]
     base = f"{sc['url']}/tree/{sc['commit']}"
-    out = [
-        "# P2: agreed case lists for 6.3, 6.2 and 6.9",
-        "",
-        "Phase 6 addition P2, second part. **The owner agreed these lists as proposed",
-        "on 10 December 2026.** The tier names below are those of the proposal. A note",
-        "beside an extent test that suggests dropping or splitting it stays a note: the",
-        "agreed 6.9 list keeps all 100 tests.",
+    status = data["status"].partition(":")[0]
+    extent_count = len(data["extent"])
+    out = [f"# P2: {status} case lists for 6.3, 6.2 and 6.9", ""]
+    if status == "agreed":
+        out += [
+            "Phase 6 addition P2, second part. **The owner agreed these lists as proposed",
+            "on 10 December 2026.** The tier names below are those of the proposal. A note",
+            "beside an extent test that suggests dropping or splitting it stays a note: the",
+            f"agreed 6.9 list keeps all {extent_count} tests.",
+        ]
+    else:
+        out += ["Phase 6 addition P2, second part. **These lists await owner agreement.**"]
+    out += [
         "",
         f"Source: SolidCraft at [{sc['commit'][:12]}]({base}). The fillet, chamfer and shell",
         "cases are solidcore's operation-level corpus (Apache-2.0), in",
-        f"`{CASES}/fillets` and `/shell`. The extent cases are the 100 tests in",
+        f"`{CASES}/fillets` and `/shell`. The extent cases are the {extent_count} tests in",
         f"`{EXTENT}` (MIT OR Apache-2.0). The full data is in",
         "[p2-case-lists.json](p2-case-lists.json).",
         "",
@@ -541,7 +556,7 @@ def render(data, extent_notes):
         scopes = [f"- `{i['id']}` {i['scope']}" for i in items if "scope" in i]
         if scopes:
             out += ["", *scopes]
-    out += ["", f"## 6.9 extent ({len(data['extent'])} agreed tests)", ""]
+    out += ["", f"## 6.9 extent ({extent_count} {status} tests)", ""]
     for name in data["extent"]:
         note = extent_notes.get(name)
         out.append(f"- `{name}`" + (f" {note}" if note else ""))

@@ -2,8 +2,8 @@
 
 `lists.py` writes the P2 case lists for phase 6 steps 6.3, 6.2 and 6.9. See
 the [evidence page](../../docs/evidence/p2-case-lists.md) and
-[its data](../../docs/evidence/p2-case-lists.json). The owner agreed the lists
-as proposed on 10 December 2026.
+[its data](../../docs/evidence/p2-case-lists.json). The owner agreed the original
+proposal on 10 December 2026.
 
 ```sh
 python3 -B tools/kernel-cases/lists.py
@@ -69,6 +69,8 @@ to drop or split a test as a note beside its name.
 Update `SOLIDCRAFT_COMMIT`, review the input changes, and update the
 judgements and counts as needed before running the generator. A judgement
 must name a case at the pin, and each shell case needs a judgement.
+The generator marks both outputs as agreed only when the source revision and
+generated case data match the 10 December proposal.
 `tools/checks/test_p2_case_lists.py` checks proposal sizes, worked blends
 and the rendering of the committed data. Its pinned inputs cover a cone
 from a degree-one loft of two coaxial circles, a loft of two fit-point

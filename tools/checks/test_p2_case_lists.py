@@ -23,6 +23,34 @@ class CaseListTests(unittest.TestCase):
         self.assertEqual(lists.OUT_MD.read_text(), lists.render(self.data, self.judged["extent_notes"]))
         self.assertEqual(lists.OUT_JSON.read_text(), lists.dump(self.data))
 
+    def test_only_the_reviewed_data_is_agreed(self):
+        reviewed = self.data.copy()
+        status = reviewed.pop("status")
+        self.assertEqual(lists.agreement_status(reviewed), status)
+
+        fillets = reviewed["fillets"].copy()
+        fillets[0] = {**fillets[0], "tier": "not-proposed", "where": "SolidDraft"}
+        shells = reviewed["shell"].copy()
+        shells[0] = {**shells[0], "catallax": {**shells[0]["catallax"], "volume_mm3": "3481"}}
+        extents = reviewed["extent"].copy()
+        extents[extents.index("extrude_to_a_cylinder_follows_it")] = "replacement_extent_case"
+
+        for field, change in (
+            ("fillets", fillets),
+            ("shell", shells),
+            ("extent", extents),
+            ("solidcraft", {**reviewed["solidcraft"], "commit": "0" * 40}),
+        ):
+            with self.subTest(field=field):
+                data = {**reviewed, field: change}
+                data["status"] = lists.agreement_status(data)
+                self.assertEqual(json.loads(lists.dump(data))["status"],
+                                 "proposed: the owner has not agreed these lists")
+                page = lists.render(data, self.judged["extent_notes"])
+                self.assertEqual(page.splitlines()[0], "# P2: proposed case lists for 6.3, 6.2 and 6.9")
+                self.assertIn("**These lists await owner agreement.**", page)
+                self.assertIn("## 6.9 extent (100 proposed tests)", page.splitlines())
+
     def test_every_case_is_sorted_once_and_the_lists_are_agreed(self):
         self.assertEqual(self.data["status"], "agreed: the owner agreed these lists as proposed on 10 December 2026")
         for area, count in (("fillets", 370), ("shell", 72)):

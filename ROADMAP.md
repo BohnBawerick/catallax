@@ -96,6 +96,7 @@ These items add to the steps above. None replaces a step or its done-when line. 
   [P8 evidence](docs/evidence/p8-swept-offset-census.md): 0 of the 35 files gain against P1. Their offsets are all spline offsets, and every solid with a refused extrusion also has spline faces, which no tier that exports checked solids admits yet. P22 comes first.
 - **P22 Numerical spline face family.** Added from the P8 evidence; it adds to P8 and replaces nothing. Admit spline faces and B-spline edges with fitted UV trims through numerical admission, and export them through the numerical STEP writer with pcurves. Then read `OFFSET_SURFACE` of a spline as the certified offset net from P9's work, with its error bound recorded as the face's deviation, and axial `ELLIPSE` extrusions as elliptic cylinders. Done when: the P8 census files without surface models are measured again against P1, the census controls lose nothing, and no file newly reaches the census deadline.
 - P12 under 6.10 also serves 6.1.
+- **Fair sharing of the native admission allowance between bodies.** Added from the [P12 evidence](docs/evidence/p12-curve-fit.md); it adds to 6.1 and replaces nothing. Native admission runs a file's bodies one after another on one shared work allowance, so a body that stops refusing early can starve the bodies after it. Share the allowance so one body cannot use what a later body needs. The first user is P12's edge-sample fix, kept on the `fm/p6-p12-edge-sample-clamp` branch: without a work cap it took files with a curve-fit blocker from 250 to 24, but at the default 20M allowance it refused 7 bodies in 4 files that built before, and it moved files past the 600 s census deadline. Done when: that fix ships with no body that built before refused under either allowance, and the census controls lose nothing.
 
 **6.2 Freeform cuts, joins and fillets**
 
@@ -137,6 +138,7 @@ These items add to the steps above. None replaces a step or its done-when line. 
 **6.10 Surface tools**
 
 - **P12 Least-squares curve fitting and refit to a tolerance.** Adapt solidcore's curve fitting. Also serves 6.1. Done when: a generated set of point sets fits within the stated tolerance without refusing possible geometry, and curve-fit census blockers drop.
+  [P12 evidence](docs/evidence/p12-curve-fit.md): the SMLib least-squares fit is ported and fits a generated set within each tolerance. Loosely written knots now read as their curves, admitting 8 bodies the curve fit refused without a work cap. The larger edge-sample fix waits for fair sharing of the native allowance (6.1).
 - **P19 Split and imprint as user operations, and exact surface extension.** Done when: each tool builds and edits the agreed surface examples.
 
 **6.11 More exchange formats**

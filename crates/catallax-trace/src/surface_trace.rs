@@ -29,7 +29,7 @@ use crate::scalar::{EFF_ZERO, EFF_ZERO_SQ, EFF_ZERO_SQRT, PI, ZONE_TOL_3D, max, 
 use crate::spline::BSplineCurve;
 use crate::surface_curves::IntersectionCurve;
 use crate::surface_eval::{evaluate, evaluate_normal};
-use crate::surface_intersector::Intersector;
+use crate::surface_intersector::{Intersector, TraceFixes};
 use crate::surface_surface::local_surface_solve;
 use crate::vector::{Vector2, Vector3};
 
@@ -1425,6 +1425,11 @@ pub trait TraceSteps {
         curves: &[IntersectionCurve],
         skip: Option<usize>,
     ) -> Result<bool, SolverRefusal>;
+    /// The fork fixes the trace runs. An intersector that traces a single
+    /// curve runs none.
+    fn fixes(&self) -> TraceFixes {
+        TraceFixes::default()
+    }
     /// Whether `point` lies within the tolerance of one of `curves` (fix
     /// WR-76). An intersector that traces a single curve has no found
     /// curves to run onto and keeps this default.
@@ -1496,6 +1501,10 @@ impl TraceSteps for Intersector<'_> {
         skip: Option<usize>,
     ) -> Result<bool, SolverRefusal> {
         Intersector::is_point_on_curve(self, point, curves, skip)
+    }
+
+    fn fixes(&self) -> TraceFixes {
+        self.fixes
     }
 
     fn is_point_near_found_curve(
@@ -1800,6 +1809,7 @@ impl Tracer {
             }
         }
         self.curve_is_closed = false;
+        let once = intersector.fixes().tangent_curves_once;
         let mut count = 0usize;
         let mut step = 0.0;
         // SMLib's `dDeviation` lives across the whole trace and keeps its
@@ -1818,7 +1828,14 @@ impl Tracer {
             // run onto the free end of a found curve is that same curve,
             // whose earlier trace stopped part way. The two traces meet
             // here; the second does not retrace the first.
-            if self.stop_at_found_curve_end(intersector, start, curves, [uv_tol(0), uv_tol(1)])? {
+            if once
+                && self.stop_at_found_curve_end(
+                    intersector,
+                    start,
+                    curves,
+                    [uv_tol(0), uv_tol(1)],
+                )?
+            {
                 break;
             }
             let mut last = *self.curve_points.last().ok_or(Fault::Degenerate)?;
@@ -1868,7 +1885,7 @@ impl Tracer {
             if done || next.curve_parameter != last_parameter {
                 // Fix WR-76: SMLib adds a snapped second point without its
                 // "already traced" test.
-                if count == 0 && span_on_found_curve(intersector, &last, &next, curves)? {
+                if once && count == 0 && span_on_found_curve(intersector, &last, &next, curves)? {
                     self.lone_start_on_found_curve = self.curve_points.len() == 1;
                     break;
                 }
@@ -1910,7 +1927,9 @@ impl Tracer {
                     if done || next.curve_parameter != last_parameter {
                         if done {
                             // Fix WR-76, as above.
-                            if count == 0 && span_on_found_curve(intersector, &last, &next, curves)?
+                            if once
+                                && count == 0
+                                && span_on_found_curve(intersector, &last, &next, curves)?
                             {
                                 self.lone_start_on_found_curve = self.curve_points.len() == 1;
                                 return Ok(());
@@ -2239,7 +2258,7 @@ impl Tracer {
         // tangent-curve point with the smallest deviation. SMLib keeps
         // every start point of the cluster and traces the contact once
         // from each.
-        if start.kind.is_tangent_type() {
+        if intersector.fixes.tangent_curves_once && start.kind.is_tangent_type() {
             for i in 0..self.start_points.len() {
                 let target = self.start_points[i];
                 if !intersector.is_same_tangent_cluster(&start, &target, false) {

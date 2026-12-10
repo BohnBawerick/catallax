@@ -4,14 +4,19 @@
 //! test states the candidate the fixed tracer must return.
 
 use catallax_trace::spline::{BSplineSurface, ControlPoint, NO_WEIGHT};
+use catallax_trace::surface_curves::CurveKind;
 use catallax_trace::surface_curves::IntersectionCurve;
-use catallax_trace::surface_intersector::Intersector;
+use catallax_trace::surface_intersector::{Intersector, TraceFixes};
 use catallax_trace::vector::Vector3;
 
 /// The tolerance of the SSI corpus runs that showed both faults.
 const TOLERANCE: f64 = 1e-6;
 
-fn trace(first: &BSplineSurface, second: &BSplineSurface) -> Vec<IntersectionCurve> {
+fn trace(
+    first: &BSplineSurface,
+    second: &BSplineSurface,
+    fixes: TraceFixes,
+) -> Vec<IntersectionCurve> {
     let mut intersector = Intersector::new(
         first,
         first.natural_domain(),
@@ -19,6 +24,7 @@ fn trace(first: &BSplineSurface, second: &BSplineSurface) -> Vec<IntersectionCur
         second.natural_domain(),
     );
     intersector.approx_tolerance = TOLERANCE;
+    intersector.fixes = fixes;
     intersector
         .do_intersection()
         .expect("the trace returns its candidates")
@@ -80,13 +86,20 @@ fn lying_cylinder() -> BSplineSurface {
 /// the line twice, once in each direction (fix WR-76).
 #[test]
 fn a_tangent_line_is_traced_once() {
-    let curves = trace(&floor(), &lying_cylinder());
-    let lines: Vec<_> = curves
-        .iter()
-        .filter(|curve| !curve.curve.is_degenerate(1e-9))
-        .collect();
-    assert_eq!(lines.len(), 1, "one tangent line, got {}", curves.len());
-    let points = samples(lines[0]);
+    let lines = |fixes| {
+        trace(&floor(), &lying_cylinder(), fixes)
+            .into_iter()
+            .filter(|curve| !curve.curve.is_degenerate(1e-9))
+            .collect::<Vec<_>>()
+    };
+    // Without the fix the candidates are the pinned SMLib's.
+    assert_eq!(lines(TraceFixes::default()).len(), 2);
+    let lines = lines(TraceFixes {
+        tangent_curves_once: true,
+        ..TraceFixes::default()
+    });
+    assert_eq!(lines.len(), 1, "one tangent line");
+    let points = samples(&lines[0]);
     for p in &points {
         assert!(p.y.abs() < 1e-3 && p.z.abs() < 1e-5, "off the line: {p:?}");
     }
@@ -131,7 +144,7 @@ fn sheet(lift: f64) -> BSplineSurface {
 /// intersection (fix WR-80).
 #[test]
 fn an_empty_trace_is_not_reversed() {
-    let curves = trace(&sheet(1.0), &sheet(0.0));
+    let curves = trace(&sheet(1.0), &sheet(0.0), TraceFixes::default());
     assert!(!curves.is_empty(), "the contact is found");
     for curve in &curves {
         for p in samples(curve) {
@@ -139,5 +152,81 @@ fn an_empty_trace_is_not_reversed() {
             // where that is within the tolerance.
             assert!(p.y.powi(4) < 100.0 * TOLERANCE, "off the contact: {p:?}");
         }
+    }
+}
+
+/// `z = x^2 + y^2` over `[-1, 1]^2`, exact as a degree (2, 2) Bezier net.
+fn bowl() -> BSplineSurface {
+    let square = [1.0, -1.0, 1.0];
+    let mut points = Vec::new();
+    for (i, a) in square.iter().enumerate() {
+        for (j, b) in square.iter().enumerate() {
+            points.push(ControlPoint {
+                coordinates: [
+                    f64::from(i as u8) - 1.0,
+                    f64::from(j as u8) - 1.0,
+                    a + b,
+                    NO_WEIGHT,
+                ],
+            });
+        }
+    }
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    BSplineSurface::new([2, 2], [knots.clone(), knots], [3, 3], points).expect("bowl")
+}
+
+/// The plane `z = height` over `[-3, 3]^2`.
+fn level(height: f64) -> BSplineSurface {
+    let knots = vec![0.0, 0.0, 1.0, 1.0];
+    let points = [(-3.0, -3.0), (-3.0, 3.0), (3.0, -3.0), (3.0, 3.0)]
+        .map(|(x, y)| ControlPoint {
+            coordinates: [x, y, height, NO_WEIGHT],
+        })
+        .to_vec();
+    BSplineSurface::new([1, 1], [knots.clone(), knots], [2, 2], points).expect("plane")
+}
+
+/// A bowl standing on a plane touches it at one interior point. Every leaf
+/// pair near it fails SMLib's normal-angle tests, so SMLib returns nothing.
+/// The dropped pairs seed a Newton solve for the contact (fix WR-74).
+#[test]
+fn an_interior_touch_point_is_found() {
+    let (bowl, plane) = (bowl(), level(0.0));
+    assert!(trace(&bowl, &plane, TraceFixes::default()).is_empty());
+    let curves = trace(
+        &bowl,
+        &plane,
+        TraceFixes {
+            contact_points: true,
+            ..TraceFixes::default()
+        },
+    );
+    assert_eq!(curves.len(), 1, "one contact");
+    assert_eq!(curves[0].kind, CurveKind::Touching);
+    let point = samples(&curves[0])[0];
+    assert!(point.x.abs() < 1e-9 && point.y.abs() < 1e-9 && point.z.abs() < 1e-12);
+}
+
+/// A plane `1e-8` above the bowl's lowest point cuts a loop of radius
+/// `1e-4`, a hundred tolerances. Its normals stay within a hundredth of a
+/// degree, so SMLib skips every start point. On probation the loop is
+/// traced and kept, because it closes and is larger than the tolerance
+/// (fix WR-79).
+#[test]
+fn a_small_loop_between_nearly_tangent_surfaces_is_traced() {
+    let (bowl, plane) = (bowl(), level(1e-8));
+    assert!(trace(&bowl, &plane, TraceFixes::default()).is_empty());
+    let curves = trace(
+        &bowl,
+        &plane,
+        TraceFixes {
+            probation_loops: true,
+            ..TraceFixes::default()
+        },
+    );
+    assert_eq!(curves.len(), 1, "one loop");
+    for p in samples(&curves[0]) {
+        let radius = p.x.hypot(p.y);
+        assert!((radius - 1e-4).abs() < 1e-6, "off the loop: {p:?}");
     }
 }

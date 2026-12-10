@@ -8,13 +8,16 @@
 //! `tools/ssi-corpus/README.md`.
 //!
 //! usage: `ssi_candidates <case.json> gsi <tolerance> <out.json>`
+//!
+//! `CATALLAX_SSI_FIXES` is `all` (the default) for every ported fork fix,
+//! or `none` for the candidates of the pinned SMLib.
 
 use catallax_trace::{
     extent::Extent2,
     spline::{BSplineCurve, BSplineSurface, ControlPoint},
     surface_curves::{CurveKind, IntersectionCurve},
     surface_eval::evaluate_point,
-    surface_intersector::Intersector,
+    surface_intersector::{Intersector, TraceFixes},
     vector::{Vector2, Vector3},
 };
 use serde_json::{Value, json};
@@ -182,7 +185,7 @@ fn failure(status: i64, name: &str, detail: &str, time_ms: f64) -> Value {
     })
 }
 
-fn run(input: &str, tolerance: f64) -> Value {
+fn run(input: &str, tolerance: f64, fixes: TraceFixes) -> Value {
     let built = (|| -> Result<_, String> {
         let case: Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
         let specs = case["surfaces"]
@@ -206,6 +209,7 @@ fn run(input: &str, tolerance: f64) -> Value {
     let start = Instant::now();
     let mut intersector = Intersector::new(&first, first_domain, &second, second_domain);
     intersector.approx_tolerance = tolerance;
+    intersector.fixes = fixes;
     let result = intersector.do_intersection();
     let time_ms = start.elapsed().as_secs_f64() * 1e3;
     match result {
@@ -234,8 +238,16 @@ fn main() -> ExitCode {
         eprintln!("usage: ssi_candidates <case.json> gsi <tolerance> <out.json>");
         return ExitCode::from(2);
     };
+    let fixes = match std::env::var("CATALLAX_SSI_FIXES").as_deref() {
+        Ok("all") | Err(_) => TraceFixes::all(),
+        Ok("none") => TraceFixes::default(),
+        Ok(other) => {
+            eprintln!("unknown CATALLAX_SSI_FIXES {other}: use all or none");
+            return ExitCode::from(2);
+        }
+    };
     let out = match std::fs::read_to_string(&args[1]) {
-        Ok(input) => run(&input, tolerance),
+        Ok(input) => run(&input, tolerance, fixes),
         Err(error) => failure(UNSUPPORTED, "runner.input", &error.to_string(), 0.0),
     };
     match std::fs::write(&args[4], out.to_string()) {

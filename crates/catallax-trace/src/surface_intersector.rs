@@ -54,6 +54,53 @@ pub struct Intersector<'a> {
     pub start_parallel_tolerance: f64,
     /// `m_bDoingSelfIntersection`.
     pub self_intersection: bool,
+    /// The fork fixes this intersector runs. None by default.
+    pub fixes: TraceFixes,
+}
+
+/// Tracer fixes adapted from solidcore's port of the SolidCraft SMLib fork
+/// (tangency-labs/smlib). Each is off by default, which keeps the
+/// candidates of the pinned SMLib that the differential gates compare. A
+/// caller turns on the ones whose candidates it can use. The fix for an
+/// empty trace (WR-80) has no switch: it only acts where SMLib fails the
+/// whole intersection.
+///
+/// No fix chooses a candidate point by a distance threshold at sample
+/// points. Every point comes from a Newton solve, and the distance tests
+/// only drop a duplicate trace or start point.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TraceFixes {
+    /// WR-76: one start point per tangent cluster, and no second trace
+    /// over a found curve, so an open tangent curve comes back once.
+    pub tangent_curves_once: bool,
+    /// WR-74: isolated tangential contact points inside both surfaces, as
+    /// touching curves.
+    pub contact_points: bool,
+    /// WR-79: interior start points below the 5 and 2 degree normal-angle
+    /// tests are traced on probation, and kept only as closed transversal
+    /// loops larger than twice the tolerance.
+    pub probation_loops: bool,
+}
+
+impl TraceFixes {
+    /// Every ported fix.
+    pub fn all() -> Self {
+        Self {
+            tangent_curves_once: true,
+            contact_points: true,
+            probation_loops: true,
+        }
+    }
+}
+
+/// One start guess of `FindInteriorCurves`: the parameter pair of a leaf
+/// pair whose pseudo boxes meet, and the two leaves' parameter domains.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InteriorGuess {
+    /// The guess on each surface.
+    pub uv: [crate::vector::Vector2; 2],
+    /// The parameter domain of each leaf patch.
+    pub patches: [Extent2; 2],
 }
 
 /// What the search stage of `DoIntersection` found: the union of the
@@ -140,6 +187,7 @@ impl<'a> Intersector<'a> {
             stepping_parallel_tolerance: EFF_ZERO,
             start_parallel_tolerance: 1.0e-4 * PI / 180.0,
             self_intersection: std::ptr::eq(surface1, surface2),
+            fixes: TraceFixes::default(),
         }
     }
 
@@ -432,7 +480,7 @@ impl Intersector<'_> {
     pub fn interior_guesses(
         &self,
         trees: &IntersectorTrees,
-    ) -> Result<Vec<[crate::vector::Vector2; 2]>, SolverRefusal> {
+    ) -> Result<Vec<InteriorGuess>, SolverRefusal> {
         let objects = NoObjects;
         let mut solver = GlobalSolver::with_two_trees(
             &trees.trees,
@@ -458,14 +506,35 @@ impl Intersector<'_> {
             &mut solutions,
         )?;
         let v2 = crate::vector::Vector2::new;
-        Ok(solutions
+        solutions
             .as_slice()
             .iter()
             .map(|s| {
                 let p = s.start.parameters;
-                [v2(p[0], p[1]), v2(p[2], p[3])]
+                let patch = |index: usize| {
+                    s.nodes[index]
+                        .and_then(|id| trees.patch(id))
+                        .map(|patch| patch.uv_domain)
+                        .ok_or(SolverRefusal::Failed(Fault::Degenerate))
+                };
+                Ok(InteriorGuess {
+                    uv: [v2(p[0], p[1]), v2(p[2], p[3])],
+                    patches: [patch(0)?, patch(1)?],
+                })
             })
-            .collect())
+            .collect()
+    }
+
+    /// The larger diagonal of the two surfaces' boxes: the model size of
+    /// fix WR-79. Zero when a tree has no top box.
+    pub(crate) fn model_size(&self, trees: &IntersectorTrees) -> f64 {
+        let diagonal = |id: NodeId| {
+            trees
+                .trees
+                .get(id)
+                .map_or(0.0, |node| (node.bbox.max - node.bbox.min).length())
+        };
+        crate::scalar::max(diagonal(trees.first.top), diagonal(trees.second_top()))
     }
 }
 

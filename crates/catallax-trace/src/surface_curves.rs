@@ -463,16 +463,48 @@ impl Tracer {
     /// the tolerance and traces from each meeting at least two degrees from
     /// tangent and off the curves found so far, both ways when the curve
     /// neither closes nor starts on a side.
+    ///
+    /// With fix WR-79 a guess below the 5 or 2 degree tests (but at least
+    /// `2 tolerance / model size` radians) is traced on probation and kept
+    /// only as a closed transversal loop larger than twice the tolerance.
+    /// With fix WR-74 the leaf pairs that start no curve seed the search
+    /// for isolated tangential contact points.
     pub fn find_interior_curves(
         &mut self,
         intersector: &Intersector<'_>,
         trees: &IntersectorTrees,
         curves: &mut Vec<IntersectionCurve>,
     ) -> Result<(), SolverRefusal> {
+        let fixes = intersector.fixes;
+        // Fix WR-74: the leaf pairs that cannot start a crossing curve.
+        let mut tangent_seeds: Vec<[Extent2; 2]> = Vec::new();
+        // Fix WR-79: the curves traced from low-angle guesses and then
+        // rejected, and those guesses, so that later low-angle guesses on
+        // them are not traced again.
+        let mut rejected: Vec<IntersectionCurve> = Vec::new();
+        // On a transversal loop of radius r between surfaces of relative
+        // curvature radius R the normals differ by about r / R. Loops above
+        // the tolerance on surfaces curved at model scale stay above
+        // tolerance / model size; tangent curves and points fall below it.
+        let min_loop_angle = {
+            let size = intersector.model_size(trees);
+            if size > intersector.approx_tolerance {
+                2.0 * intersector.approx_tolerance / size * (180.0 / PI)
+            } else {
+                180.0
+            }
+        };
         for guess in intersector.interior_guesses(trees)? {
             crate::surface_work::checkpoint(crate::surface_work::Kind::Trace, 1)?;
-            if normal_angle_degrees(intersector, guess)? < 5.0 {
-                continue;
+            let mut low_angle = false;
+            if normal_angle_degrees(intersector, guess.uv)? < 5.0 {
+                if fixes.contact_points {
+                    tangent_seeds.push(guess.patches);
+                }
+                if !fixes.probation_loops {
+                    continue;
+                }
+                low_angle = true;
             }
             let met = local_surface_intersect(
                 intersector.surfaces[0],
@@ -480,21 +512,45 @@ impl Tracer {
                 intersector.surfaces[1],
                 intersector.domains[1],
                 intersector.approx_tolerance / 100.0,
-                guess[0],
-                guess[1],
+                guess.uv[0],
+                guess.uv[1],
                 None,
                 None,
                 false,
-            )?;
+            );
+            let met = match met {
+                Ok(met) => met,
+                // A probation guess SMLib never solves must not fail the
+                // intersection.
+                Err(SolverRefusal::Failed(_)) if low_angle => None,
+                Err(refusal) => return Err(refusal),
+            };
             let Some(pair) = met else {
+                if fixes.contact_points {
+                    tangent_seeds.push(guess.patches);
+                }
                 continue;
             };
             let uvs = [pair.uv, pair.other_uv];
             let surface_point = evaluate_point(intersector.surfaces[0], uvs[0])?;
-            if normal_angle_degrees(intersector, uvs)? < 2.0 {
+            let angle = normal_angle_degrees(intersector, uvs)?;
+            if angle < 2.0 {
+                if fixes.contact_points {
+                    tangent_seeds.push(guess.patches);
+                }
+                if !fixes.probation_loops {
+                    continue;
+                }
+                low_angle = true;
+            }
+            // Too small an angle for a loop above the tolerance.
+            if low_angle && angle < min_loop_angle {
                 continue;
             }
             if intersector.is_point_on_curve(surface_point, curves, None)? {
+                continue;
+            }
+            if low_angle && intersector.is_point_on_curve(surface_point, &rejected, None)? {
                 continue;
             }
             self.trace_direction = 1.0;
@@ -513,17 +569,76 @@ impl Tracer {
             }
             let input_direction = self.trace_direction;
             self.has_start_point = true;
-            self.trace_curve(intersector, &start, curves)?;
-            if !self.curve_is_closed
-                && !start.is_bounded()
-                && input_direction == self.trace_direction
-            {
-                self.trace_back(intersector, &start, curves)?;
+            let traced = self
+                .trace_curve(intersector, &start, curves)
+                .and_then(|()| {
+                    if !self.curve_is_closed
+                        && !start.is_bounded()
+                        && input_direction == self.trace_direction
+                    {
+                        self.trace_back(intersector, &start, curves)?;
+                    }
+                    Ok(())
+                });
+            let count = curves.len();
+            match traced {
+                Ok(()) => {
+                    // A low-angle guess only yields output when it traced
+                    // a closed loop that is not a point within tolerance.
+                    let keep = !low_angle || self.probation_loop_is_large(intersector);
+                    self.flush_curve(intersector, curves)?;
+                    self.has_start_point = false;
+                    let reject = low_angle
+                        && (curves.len() == count
+                            || !keep
+                            || curves.last().is_some_and(|curve| {
+                                matches!(
+                                    curve.kind,
+                                    CurveKind::Tangent
+                                        | CurveKind::Coincident
+                                        | CurveKind::Touching
+                                )
+                            }));
+                    if reject {
+                        rejected.extend(curves.drain(count..));
+                        rejected.push(IntersectionCurve::touching(surface_point, uvs, 0.0)?);
+                    }
+                }
+                // A failed probation trace is a rejected one: SMLib never
+                // starts it.
+                Err(SolverRefusal::Failed(_)) if low_angle => {
+                    self.curve_points.clear();
+                    self.lone_start_on_found_curve = false;
+                    self.has_start_point = false;
+                    rejected.push(IntersectionCurve::touching(surface_point, uvs, 0.0)?);
+                }
+                Err(refusal) => return Err(refusal),
             }
-            self.flush_curve(intersector, curves)?;
-            self.has_start_point = false;
+        }
+        if fixes.contact_points && !intersector.self_intersection {
+            crate::tangent_contacts::find_tangent_contact_points(
+                intersector,
+                &tangent_seeds,
+                curves,
+            );
         }
         Ok(())
+    }
+
+    /// Fix WR-79: the curve just traced is closed, has more than two points
+    /// and the diagonal of their box exceeds twice the tolerance.
+    fn probation_loop_is_large(&self, intersector: &Intersector<'_>) -> bool {
+        if !self.curve_is_closed || self.curve_points.len() <= 2 {
+            return false;
+        }
+        let first = self.curve_points[0].curve_point;
+        let (mut low, mut high) = (first, first);
+        for point in &self.curve_points {
+            let p = point.curve_point;
+            low = Vector3::new(min(low.x, p.x), min(low.y, p.y), min(low.z, p.z));
+            high = Vector3::new(max(high.x, p.x), max(high.y, p.y), max(high.z, p.z));
+        }
+        (high - low).length() > 2.0 * intersector.approx_tolerance
     }
 }
 
@@ -884,7 +999,9 @@ impl Intersector<'_> {
                     // Fix WR-76: a traced curve that ends on a side inside
                     // a tangential contact uses up that contact's cluster
                     // of side start points.
-                    tracer.remove_end_tangent_clusters(self);
+                    if self.fixes.tangent_curves_once {
+                        tracer.remove_end_tangent_clusters(self);
+                    }
                     tracer.flush_curve(self, &mut curves)?;
                 }
                 // SMLib keeps the points of a failed trace for the next one.

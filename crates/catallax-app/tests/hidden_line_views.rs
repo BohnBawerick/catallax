@@ -7,8 +7,8 @@ use std::num::NonZeroUsize;
 use catallax_app::DEFAULT_BUILD_WORK;
 use catallax_app::views::{
     CONTOUR_FIT_MARK, DRAWING_FIT_MARK, DrawingCurve, HiddenLineView, StrokeSource, VIEW_RAY_MARK,
-    VIEW_SHORT_PIECE_MARK, VIEW_SPLIT_MARK, ViewStroke, contour_generators, hidden_line_view,
-    stroke_drawing,
+    VIEW_SHORT_PIECE_MARK, VIEW_SPLIT_MARK, VIEW_UNCERTAIN_MARK, ViewStroke, Visibility,
+    contour_generators, hidden_line_view, stroke_drawing,
 };
 use catallax_boolean::{BoolOp, boolean};
 use catallax_features::evaluate;
@@ -44,20 +44,36 @@ fn close(p: &Point3) -> [f64; 3] {
     [&p.x, &p.y, &p.z].map(|x| dec.enclose(x, &floor).unwrap().mid().to_f64_nearest())
 }
 
+/// Whether a decided piece is visible. Every piece of these views is
+/// decided.
+fn seen(s: &ViewStroke) -> bool {
+    match s.visibility {
+        Visibility::Visible => true,
+        Visibility::Hidden => false,
+        Visibility::Uncertain => panic!("undecided piece of {:?}", s.source),
+    }
+}
+
 fn has(answer: &Answer<HiddenLineView>, code: &str) -> bool {
     answer.marks.iter().any(|m| m.code == code)
 }
 
 /// What a test compares across thread counts: each stroke's source,
 /// visibility, smoothness and ends.
-type Record = Vec<(StrokeSource, bool, bool, Option<[f64; 3]>, Option<[f64; 3]>)>;
+type Record = Vec<(
+    StrokeSource,
+    Visibility,
+    bool,
+    Option<[f64; 3]>,
+    Option<[f64; 3]>,
+)>;
 
 fn record(view: &HiddenLineView) -> Record {
     view.strokes
         .iter()
         .map(|s| {
             let end = |p: Option<PointId>| p.map(|p| close(&view.model.geom().position(p)));
-            (s.source, s.visible, s.smooth, end(s.start), end(s.end))
+            (s.source, s.visibility, s.smooth, end(s.start), end(s.end))
         })
         .collect()
 }
@@ -92,7 +108,7 @@ fn steady(model: &Model, body: BodyId, d: &RVector3) -> Answer<HiddenLineView> {
 
 /// (visible, hidden, contour strokes, smooth strokes)
 fn counts(view: &HiddenLineView) -> (usize, usize, usize, usize) {
-    let visible = view.strokes.iter().filter(|s| s.visible).count();
+    let visible = view.strokes.iter().filter(|s| seen(s)).count();
     (
         visible,
         view.strokes.len() - visible,
@@ -147,8 +163,8 @@ fn p1_bracket_views_are_exact_inside_the_target() {
         for s in &answer.value.strokes {
             if let StrokeSource::Contour(face) = s.source {
                 match radius_sq(&model, face) {
-                    Some(64.0) => assert_eq!(s.visible, name == "right", "boss {name}"),
-                    Some(16.0) => assert!(!s.visible, "bore {name}"),
+                    Some(64.0) => assert_eq!(seen(s), name == "right", "boss {name}"),
+                    Some(16.0) => assert!(!seen(s), "bore {name}"),
                     _ => {}
                 }
             }
@@ -179,7 +195,7 @@ fn p1_bracket_views_are_exact_inside_the_target() {
             .filter(|s| s.source == StrokeSource::Edge(*edge))
             .collect();
         assert!(!pieces.is_empty());
-        assert!(pieces.iter().all(|s| !s.smooth && !s.visible), "{edge:?}");
+        assert!(pieces.iter().all(|s| !s.smooth && !seen(s)), "{edge:?}");
         let from_top: Vec<&ViewStroke> = top
             .strokes
             .iter()
@@ -217,11 +233,11 @@ fn a_cylinder_seen_from_above_hides_the_back_of_its_bottom_circle_exactly() {
             (StrokeSource::Edge(_), [Some(a), Some(b)]) => {
                 assert!(zero(&a.x) && zero(&b.x) && zero(&a.z) && zero(&b.z));
                 // Counter-clockwise from y = 2 to y = -2 passes x = -2.
-                assert_eq!(s.visible, a.y.to_f64() < 0.0);
+                assert_eq!(seen(s), a.y.to_f64() < 0.0);
             }
-            (StrokeSource::Edge(_), [None, None]) => assert!(s.visible),
+            (StrokeSource::Edge(_), [None, None]) => assert!(seen(s)),
             (StrokeSource::Contour(_), _) => {
-                assert!(s.visible);
+                assert!(seen(s));
                 assert!(ends.iter().flatten().all(|p| zero(&p.x)));
             }
             other => panic!("unexpected stroke {other:?}"),
@@ -366,7 +382,7 @@ fn torus_outlines_agree_with_an_independent_ray_march() {
         ];
         for s in &view.strokes {
             let p = middle(view, s);
-            assert_eq!(!torus_hides(p, d64, 3.0, 1.0), s.visible, "{d:?} at {p:?}");
+            assert_eq!(!torus_hides(p, d64, 3.0, 1.0), seen(s), "{d:?} at {p:?}");
         }
     }
 }
@@ -592,10 +608,10 @@ fn intersection_branch_edges_agree_with_an_independent_ray_march() {
             // outline as covered by the face; the far half is drawn under
             // the visible near half either way.
             if symmetric && s.fit.is_some() && p[1] > 0.0 {
-                assert!(!s.visible, "{d:?} at {p:?}");
+                assert!(!seen(s), "{d:?} at {p:?}");
                 continue;
             }
-            assert_eq!(!holed_ball_hides(p, d64), s.visible, "{d:?} at {p:?}");
+            assert_eq!(!holed_ball_hides(p, d64), seen(s), "{d:?} at {p:?}");
         }
         assert!(fitted >= 2, "{d:?}");
     }
@@ -735,7 +751,7 @@ fn agrees_with_the_judge(view: &HiddenLineView, d64: [f64; 3], h: f64) {
     for s in &view.strokes {
         let p = drawn_middle(view, s);
         let hidden = holed_ball_hides(p, d64) || post_hides(p, d64, h);
-        assert_eq!(!hidden, s.visible, "{:?} at {p:?}", s.source);
+        assert_eq!(!hidden, seen(s), "{:?} at {p:?}", s.source);
     }
 }
 
@@ -764,7 +780,7 @@ fn a_thin_post_hides_a_thin_piece_of_a_fitted_edge() {
     let hidden_under_post: Vec<&ViewStroke> = view
         .strokes
         .iter()
-        .filter(|s| s.fit.is_some() && !s.visible)
+        .filter(|s| s.fit.is_some() && !seen(s))
         .filter(|s| post_hides(drawn_middle(view, s), d64, h))
         .collect();
     assert_eq!(hidden_under_post.len(), 1);
@@ -812,5 +828,58 @@ fn a_piece_too_short_for_the_fit_takes_its_neighbours_visibility() {
         .filter(|s| s.fit.is_some() && drawn_middle(view, s)[2] > 0.0)
         .collect();
     assert_eq!(top.len(), 1);
-    assert!(top[0].visible && top[0].start.is_none());
+    assert!(seen(top[0]) && top[0].start.is_none());
+}
+
+/// The P5 housing's fitted rolling-envelope fillet bands have no contour
+/// generators yet, and from three sides neither has the junction torus they
+/// trim. Each view still comes out, the same at 1 and 4 threads: those faces
+/// are listed, the stretches they may cover are uncertain and marked, and
+/// the rest is decided.
+#[test]
+fn p5_housing_views_come_out_with_undecided_pieces_marked() {
+    let (model, body) = part(include_str!("../../../parts/P5-flanged-housing.json"));
+    for (name, d) in [
+        ("front", vector(0, -1, 0)),
+        ("top", vector(0, 0, 1)),
+        ("right", vector(1, 0, 0)),
+        ("iso", vector(1, -1, 1)),
+    ] {
+        let mut first: Option<(Record, u64)> = None;
+        for threads in [1, 4] {
+            set_threads(NonZeroUsize::new(threads));
+            let (answer, work) = with_operation_budget(DEFAULT_BUILD_WORK, || {
+                hidden_line_view(&model, body, &d, &mut Decider::default())
+            });
+            let answer = answer.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert!(!work.exhausted, "{name}");
+            let view = &answer.value;
+            let uncertain = view
+                .strokes
+                .iter()
+                .filter(|s| s.visibility == Visibility::Uncertain)
+                .count();
+            eprintln!(
+                "P5 {name}: {} strokes, {uncertain} uncertain, unsupported {:?}, {} work",
+                view.strokes.len(),
+                view.unsupported
+                    .iter()
+                    .map(|u| (u.face, u.refusal.code))
+                    .collect::<Vec<_>>(),
+                work.used
+            );
+            assert!(!view.unsupported.is_empty(), "{name}");
+            assert!(has(&answer, VIEW_UNCERTAIN_MARK), "{name}");
+            assert!(uncertain > 0 && uncertain < view.strokes.len(), "{name}");
+            let r = record(view);
+            match &first {
+                None => first = Some((r, work.used)),
+                Some((r0, w0)) => {
+                    assert_eq!(*w0, work.used, "{name} work at {threads} threads");
+                    assert_eq!(*r0, r, "{name} strokes at {threads} threads");
+                }
+            }
+        }
+    }
+    set_threads(None);
 }

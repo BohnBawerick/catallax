@@ -43,6 +43,19 @@ pub(super) struct Scene {
     pub margin: f64,
     /// The largest coordinate size of the body.
     pub size: f64,
+    /// Faces whose contour generators the view could not find. A ray that
+    /// may meet one is not followed through it: unless a crossing of another
+    /// face proves its piece hidden, the piece is uncertain.
+    pub unsupported: std::collections::BTreeSet<FaceId>,
+}
+
+/// The refusal of a ray that may meet an unsupported face: the view marks
+/// its piece uncertain.
+fn unsupported() -> Refusal {
+    Refusal::new(
+        "app.view-unsupported-face",
+        "a ray may meet a face whose contour generators the view could not find",
+    )
 }
 
 /// Whether `point` lies on the boundary of `face`: on one of its edges'
@@ -191,6 +204,9 @@ fn inside(
             {
                 continue;
             }
+            if scene.unsupported.contains(&face) {
+                continue 'probe;
+            }
             if let Some(charts) = scene.patches.get(&face) {
                 let tolerance = Rational::from_f64_exact(scene.margin).expect("a finite margin");
                 if let Some(found) =
@@ -280,11 +296,18 @@ pub(super) fn hidden(
     let mut stops: Vec<Real> = Vec::new();
     let mut along: Vec<FaceId> = Vec::new();
     let mut root_length: Option<Real> = None;
+    // A ray that may pass through an unsupported face decides nothing past
+    // it, but a crossing of another face still proves the piece hidden.
+    let mut blocked = false;
     for &(face, bounds) in &scene.faces {
         dec.check_deadline()?;
         if let Some(b) = bounds
             && !ray_meets(&b, p64, d64, scene.margin)
         {
+            continue;
+        }
+        if scene.unsupported.contains(&face) {
+            blocked = true;
             continue;
         }
         if let Some(charts) = scene.patches.get(&face) {
@@ -331,6 +354,9 @@ pub(super) fn hidden(
             }
             insert(&mut stops, at, dec)?;
         }
+    }
+    if blocked {
+        return Err(unsupported());
     }
     for &(vertex, v64) in &scene.vertices {
         let r = [v64[0] - p64[0], v64[1] - p64[1], v64[2] - p64[2]];

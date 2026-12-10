@@ -42,6 +42,18 @@
 //! visible a hidden interval no longer than 1e-7 in parameter, and SMLib's
 //! `SmHCR` places a projected vertex within its zone tolerance of an interval
 //! end on that end (`FindInterval`); the tolerance here is the fit's own.
+//!
+//! A view does not refuse for one face or piece it cannot decide. As in
+//! solidcore's `hlr`, SolidCraft's hidden-line views, each piece is visible,
+//! hidden or uncertain, and a face the view cannot handle is listed, never
+//! guessed. Here a curved face whose contour generators refuse is listed as
+//! an [`UnsupportedFace`] with its refusal. Its edges are still drawn. Every
+//! stretch of a piece it may cover, by its proven box on the sheet and in
+//! depth, is [`Visibility::Uncertain`], because a generator that would cut
+//! the piece there is missing. A piece whose ray refuses, or may pass
+//! through an unsupported face without a crossing that proves it hidden, is
+//! uncertain too. The answer then carries a [`VIEW_UNCERTAIN_MARK`] mark.
+//! Only the operation's deadline and work allowance stop the whole view.
 
 use std::f64::consts::{PI, TAU};
 
@@ -61,7 +73,7 @@ use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, Model, Sense};
 use super::float::{
     conic_point, double, native_parameter, rational, root, shifted_knots, unit_direction,
 };
-use super::{ContourFit, Contours, contour_generators, same_point};
+use super::{ContourFit, Contours, UnsupportedFace, same_point};
 use crate::ApplicationBody;
 use crate::queries::{QueryRefusal, drawing_query, sign};
 
@@ -93,6 +105,23 @@ pub const VIEW_RAY_MARK: &str = "app.view-ray";
 /// value, not a proof.
 pub const VIEW_SHORT_PIECE_MARK: &str = "app.view-short-piece";
 
+/// Code of the mark a [`HiddenLineView`] carries when a piece's visibility
+/// is [`Visibility::Uncertain`] or a face is unsupported. Its bound is the
+/// number of uncertain pieces.
+pub const VIEW_UNCERTAIN_MARK: &str = "app.view-uncertain";
+
+/// Whether the solid hides a piece from the viewer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Visibility {
+    /// Nothing of the solid lies between the piece and the viewer.
+    Visible,
+    /// The solid hides the piece.
+    Hidden,
+    /// Not decided: an unsupported face may cover the piece, or its ray
+    /// refused. A drawing shows it apart from both, never as hidden.
+    Uncertain,
+}
+
 /// What a stroke draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum StrokeSource {
@@ -117,8 +146,8 @@ pub struct ViewStroke {
     pub start: Option<PointId>,
     /// End in the carrier's natural direction.
     pub end: Option<PointId>,
-    /// False where the solid hides it from the viewer.
-    pub visible: bool,
+    /// Whether the solid hides it from the viewer.
+    pub visibility: Visibility,
     /// An edge between faces tangent along it, away from the outline:
     /// drawings show it thin or leave it out.
     pub smooth: bool,
@@ -139,6 +168,9 @@ pub struct HiddenLineView {
     /// Strokes in edge order, then contour order, each run along its
     /// carrier.
     pub strokes: Vec<ViewStroke>,
+    /// Curved faces whose contour generators the view could not find, in
+    /// face order.
+    pub unsupported: Vec<UnsupportedFace>,
 }
 
 /// Exact shape of a stroke's carrier, as far as the exact cuts read it.
@@ -1030,6 +1062,8 @@ enum Label {
     /// its own ends, with its length: it takes the label of the piece
     /// before it ([`carry_labels`]).
     Short(f64),
+    /// Not decided: an unsupported face may cover it, or its ray refused.
+    Uncertain,
 }
 
 /// The label of one piece, over the binary64 interval `part`, at its sample
@@ -1117,15 +1151,17 @@ fn classify(
 /// The visibility and smoothness of a stroke's pieces from their labels. A
 /// short piece takes the label of the piece before it; on an open stroke,
 /// pieces before the first decided one take its label, and on a closed one,
-/// the last decided one's. `longest` keeps the longest short piece. Refuses
-/// when no piece is decided.
+/// the last decided one's. `longest` keeps the longest short piece. When no
+/// piece is decided, every piece is uncertain.
 fn carry_labels(
     labels: &[Label],
     closed: bool,
     longest: &mut Option<f64>,
-) -> Result<Vec<(bool, bool)>, Refusal> {
+) -> Vec<(Visibility, bool)> {
     let seen = |label: &Label| match *label {
-        Label::Seen(visible, smooth) => Some((visible, smooth)),
+        Label::Seen(true, smooth) => Some((Visibility::Visible, smooth)),
+        Label::Seen(false, smooth) => Some((Visibility::Hidden, smooth)),
+        Label::Uncertain => Some((Visibility::Uncertain, false)),
         Label::Short(_) => None,
     };
     let carried = if closed {
@@ -1133,27 +1169,225 @@ fn carry_labels(
     } else {
         labels.iter().find_map(seen)
     };
-    let Some(mut carry) = carried else {
-        return Err(Refusal::new(
-            "app.view-sample",
-            "every piece of a fitted edge is too short to start a ray beside it",
-        ));
-    };
+    let mut carry = carried.unwrap_or((Visibility::Uncertain, false));
     let mut out = Vec::with_capacity(labels.len());
     for label in labels {
-        match *label {
-            Label::Seen(visible, smooth) => carry = (visible, smooth),
-            Label::Short(length) => *longest = Some(longest.map_or(length, |l| l.max(length))),
+        match seen(label) {
+            Some(decided) => carry = decided,
+            None => {
+                if let Label::Short(length) = *label {
+                    *longest = Some(longest.map_or(length, |l| l.max(length)));
+                }
+            }
         }
         out.push(carry);
     }
-    Ok(out)
+    out
+}
+
+/// Where an unsupported face may lie as the viewer sees it: its proven box
+/// projected on the sheet, and the nearest depth toward the viewer it
+/// reaches. `None` covers everything: the face has no proven box.
+type Cover = Option<([f64; 4], f64)>;
+
+/// A proven binary64 box of an unsupported face, before any margin. A
+/// spline face lies in its carrier's control hull (its weights are
+/// positive); another face takes Catallax's proven face box, or failing
+/// that `known`, its box in the scene. `None` where none is found.
+fn hull_box(
+    model: &Model,
+    face: FaceId,
+    known: Option<Box3>,
+    floor: &Rational,
+    dec: &mut Decider,
+) -> Result<Option<Box3>, Refusal> {
+    let mut find = || -> Result<Option<Box3>, Refusal> {
+        if let Surface::BSpline(support) = model.geom().surface(model.face(face).surface) {
+            let mut bounds: Option<Box3> = None;
+            for c in support.carrier().controls() {
+                let b = geo::point_box(point64(c, floor, dec)?);
+                bounds = Some(bounds.map_or(b, |a| geo::union(a, b)));
+            }
+            return Ok(bounds);
+        }
+        let accuracy = catallax_measure::Accuracy {
+            relative: Rational::from_ratio(1, 1000).expect("a nonzero denominator"),
+            absolute: Rational::from_ratio(1, 1000).expect("a nonzero denominator"),
+        };
+        let bounds = catallax_measure::face_bounding_box(model, face, &accuracy, dec)?.value;
+        Ok(Some([
+            bounds
+                .min
+                .each_ref()
+                .map(|x| x.to_f64_nearest().next_down()),
+            bounds.max.each_ref().map(|x| x.to_f64_nearest().next_up()),
+        ]))
+    };
+    match find() {
+        Err(refusal) if !super::stops_the_view(&refusal) => Ok(known),
+        found => found,
+    }
+}
+
+/// The cover of an unsupported face with the box `bounds`, widened by the
+/// margin; `None` covers the whole view.
+fn cover(bounds: Option<Box3>, sheet: &Sheet, d64: V3, margin: f64) -> Cover {
+    let bounds = bounds?;
+    let low = bounds[0].map(|x| x - margin);
+    let high = bounds[1].map(|x| x + margin);
+    let mut flat = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut near = f64::NEG_INFINITY;
+    for k in 0..8 {
+        let corner: V3 = std::array::from_fn(|c| if k >> c & 1 == 0 { low[c] } else { high[c] });
+        let q = sheet.project(corner);
+        flat = [
+            flat[0].min(q[0]),
+            flat[1].min(q[1]),
+            flat[2].max(q[0]),
+            flat[3].max(q[1]),
+        ];
+        near = near.max(corner[0] * d64[0] + corner[1] * d64[1] + corner[2] * d64[2]);
+    }
+    Some((flat, near + margin))
+}
+
+/// Source: judgement. Stretches a piece is tried in against the covers of
+/// unsupported faces: fine enough that a long edge passing one cover keeps
+/// most of its length decided, coarse enough to cost little.
+const COVER_STEPS: usize = 32;
+
+/// Pushes `part` of `s` onto `parts`, cut at binary64 parameters where it
+/// passes into or out of the covers of unsupported faces, with whether each
+/// stretch may be covered onto `under`. A cut is an exact point of the
+/// carrier; it marks where a decided stretch ends, not a visibility change,
+/// and the box test it comes from is conservative.
+#[allow(clippy::type_complexity)]
+fn split_covered(
+    scratch: &mut Model,
+    s: &Stroke,
+    part: (Option<PointId>, Option<PointId>, f64, f64),
+    (covers, sheet, d64, margin): (&[Cover], &Sheet, V3, f64),
+    parts: &mut Vec<(Option<PointId>, Option<PointId>, f64, f64)>,
+    under: &mut Vec<bool>,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    if covers.is_empty() {
+        parts.push(part);
+        under.push(false);
+        return Ok(());
+    }
+    let (from, to, t0, t1) = part;
+    let at = |k: usize| {
+        if k == COVER_STEPS {
+            t1
+        } else {
+            t0 + (t1 - t0) * k as f64 / COVER_STEPS as f64
+        }
+    };
+    let flags: Vec<bool> = (0..COVER_STEPS)
+        .map(|k| covered(covers, sheet, s, (at(k), at(k + 1)), d64, margin))
+        .collect();
+    if flags.iter().all(|f| *f == flags[0]) {
+        parts.push(part);
+        under.push(flags[0]);
+        return Ok(());
+    }
+    let point = |t: f64, scratch: &mut Model, dec: &mut Decider| -> Result<PointId, Refusal> {
+        let p = exact_point(scratch, s, within(s, t), dec)?;
+        Ok(scratch
+            .geom_mut()
+            .add_point(catallax_shapes::PointDef::Explicit(p)))
+    };
+    // A whole closed carrier is opened at its own start, where it ends too.
+    let (mut start, end) = match from {
+        Some(_) => (from, to),
+        None => {
+            let p = point(t0, scratch, dec)?;
+            (Some(p), Some(p))
+        }
+    };
+    let mut first = 0;
+    for k in 1..=COVER_STEPS {
+        if k < COVER_STEPS && flags[k] == flags[first] {
+            continue;
+        }
+        let stop = if k == COVER_STEPS {
+            end
+        } else {
+            Some(point(at(k), scratch, dec)?)
+        };
+        parts.push((start, stop, at(first), at(k)));
+        under.push(flags[first]);
+        start = stop;
+        first = k;
+    }
+    Ok(())
+}
+
+/// Whether an unsupported face may cover the piece of `s` over the binary64
+/// interval `(t0, t1)`: their boxes meet on the sheet, and the face reaches
+/// nearer the viewer than the piece's farthest point.
+fn covered(
+    covers: &[Cover],
+    sheet: &Sheet,
+    s: &Stroke,
+    (t0, t1): (f64, f64),
+    d64: V3,
+    margin: f64,
+) -> bool {
+    if covers.is_empty() {
+        return false;
+    }
+    let reach = margin + s.fit.as_ref().map_or(0.0, |f| f.tolerance_mm);
+    // The last piece of a closed spline stroke runs past its domain's end.
+    let [lo, hi] = s.geo.whole();
+    let spans = if s.closed && matches!(s.geo, Geo::Spline { .. }) && t1 > hi {
+        vec![(t0, hi), (lo, t1 - (hi - lo))]
+    } else {
+        vec![(t0, t1)]
+    };
+    let mut flat = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut far = f64::INFINITY;
+    for (a, z) in spans {
+        let f = sheet.bounds(&s.geo, a, z);
+        flat = [
+            flat[0].min(f[0]),
+            flat[1].min(f[1]),
+            flat[2].max(f[2]),
+            flat[3].max(f[3]),
+        ];
+        let b = geo::box3(&s.geo, a, z);
+        for k in 0..8 {
+            let corner: V3 = std::array::from_fn(|c| b[k >> c & 1][c]);
+            far = far.min(corner[0] * d64[0] + corner[1] * d64[1] + corner[2] * d64[2]);
+        }
+    }
+    covers.iter().any(|cover| match cover {
+        None => true,
+        Some((y, near)) => {
+            !(flat[0] > y[2] + reach
+                || y[0] > flat[2] + reach
+                || flat[1] > y[3] + reach
+                || y[1] > flat[3] + reach)
+                && *near >= far - reach
+        }
+    })
 }
 
 /// Hidden-line view of `body` seen along `direction`, which points toward
 /// the viewer.
 ///
-/// Every edge and every contour generator ([`contour_generators`]) comes
+/// Every edge and every contour generator ([`super::contour_generators`]) comes
 /// out in pieces, each wholly visible or wholly hidden. Pieces of edges and
 /// exact generators lie on exact carriers; where both curves of a crossing
 /// are lines or conics that reduce to a plane, the cut is exact too, and
@@ -1175,10 +1409,14 @@ fn carry_labels(
 /// with the largest tolerance. A piece of such an edge too short to classify
 /// within the fit's tolerance takes the visibility of the piece before it,
 /// and the answer carries a [`VIEW_SHORT_PIECE_MARK`] mark; an edge with no
-/// longer piece refuses with `app.view-sample`. Edges on parabolas and
-/// hyperbolas refuse with
-/// `app.view-curve`, as do the faces [`contour_generators`] refuses; a body
-/// that is not one solid refuses with `app.view-solid`.
+/// longer piece is [`Visibility::Uncertain`].
+///
+/// A face whose generators [`super::contour_generators`] refuses is listed in
+/// [`HiddenLineView::unsupported`] instead of refusing the view, and every
+/// piece it may cover is uncertain, as is a piece whose ray refuses; the
+/// answer then carries a [`VIEW_UNCERTAIN_MARK`] mark. Edges on parabolas and
+/// hyperbolas refuse with `app.view-curve`, and a body that is not one solid
+/// refuses with `app.view-solid`.
 pub fn hidden_line_view(
     model: &Model,
     body: BodyId,
@@ -1196,13 +1434,16 @@ pub fn hidden_line_view(
                 "a hidden-line view needs one solid body",
             ));
         }
-        let contours = contour_generators(model, body, direction, dec).map_err(|q| q.refusal)?;
-        let mut marks = contours.marks;
-        let Contours {
-            model: mut scratch,
-            arcs,
-        } = contours.value;
         let d = direction.to_real();
+        let contours = super::generators(model, body, &d, true, dec)?;
+        let mut marks = contours.marks;
+        let (
+            Contours {
+                model: mut scratch,
+                arcs,
+            },
+            unsupported,
+        ) = contours.value;
         let fine = tolerance::floor_minimum_mm();
         let d64 = unit_direction(&d, &fine, dec)?;
         let sheet = Sheet::new(d64);
@@ -1372,6 +1613,17 @@ pub fn hidden_line_view(
                 *bounds = charts.iter().map(|c| c.1).reduce(geo::union);
             }
         }
+        // An unsupported face's box bounds its rays and what it may cover.
+        let mut covers = Vec::with_capacity(unsupported.len());
+        for u in &unsupported {
+            let entry = faces
+                .iter_mut()
+                .find(|f| f.0 == u.face)
+                .expect("an unsupported face is a face of the body");
+            let bounds = hull_box(model, u.face, entry.1, &floor, dec)?;
+            entry.1 = bounds;
+            covers.push(cover(bounds, &sheet, d64, margin));
+        }
         let scene = ray::Scene {
             faces,
             patches,
@@ -1379,6 +1631,7 @@ pub fn hidden_line_view(
             edges: edge_boxes,
             margin,
             size,
+            unsupported: unsupported.iter().map(|u| u.face).collect(),
         };
 
         // Cuts: every drawn stroke against every occluder whose sheet
@@ -1538,41 +1791,66 @@ pub fn hidden_line_view(
                     worst = Some(worst.map_or(r, |w: f64| w.max(r)));
                 }
             }
-            let parts = pieces(s, &cuts);
-            let mut labels = Vec::with_capacity(parts.len());
-            let mut sides = std::collections::BTreeMap::new();
-            for &part in &parts {
-                dec.check_deadline()?;
-                let p = sample(&mut scratch, s, part, margin, dec)?;
-                labels.push(classify(
+            let mut parts = Vec::new();
+            let mut under = Vec::new();
+            for part in pieces(s, &cuts) {
+                split_covered(
                     &mut scratch,
                     s,
-                    (part.2, part.3),
-                    &p,
-                    &scene,
-                    &mut sides,
-                    &d,
-                    d64,
-                    &fine,
-                    &mut marks,
-                    &mut numeric,
+                    part,
+                    (&covers, &sheet, d64, margin),
+                    &mut parts,
+                    &mut under,
                     dec,
-                )?);
+                )?;
+            }
+            let mut labels = Vec::with_capacity(parts.len());
+            let mut sides = std::collections::BTreeMap::new();
+            for (&part, &covered) in parts.iter().zip(&under) {
+                dec.check_deadline()?;
+                // A stretch an unsupported face may cover can change visibility
+                // where that face's missing generator would cut it.
+                let label = if covered {
+                    Ok(Label::Uncertain)
+                } else {
+                    sample(&mut scratch, s, part, margin, dec).and_then(|p| {
+                        classify(
+                            &mut scratch,
+                            s,
+                            (part.2, part.3),
+                            &p,
+                            &scene,
+                            &mut sides,
+                            &d,
+                            d64,
+                            &fine,
+                            &mut marks,
+                            &mut numeric,
+                            dec,
+                        )
+                    })
+                };
+                labels.push(match label {
+                    Ok(label) => label,
+                    Err(refusal) if super::stops_the_view(&refusal) => return Err(refusal),
+                    Err(_) => Label::Uncertain,
+                });
             }
             let closed_loop = s.ends.is_none() || s.anchored;
-            let labels = carry_labels(&labels, closed_loop, &mut short)?;
+            let labels = carry_labels(&labels, closed_loop, &mut short);
             let n = parts.len();
-            let emit =
-                |from: Option<PointId>, to: Option<PointId>, label: (bool, bool)| ViewStroke {
+            let emit = |from: Option<PointId>, to: Option<PointId>, label: (Visibility, bool)| {
+                ViewStroke {
                     source: s.source,
                     curve: s.curve,
                     start: from,
                     end: to,
-                    visible: label.0,
+                    visibility: label.0,
                     smooth: label.1,
                     seam: s.seam,
                     fit: s.fit.clone(),
-                };
+                }
+            };
             if closed_loop && labels.iter().all(|l| *l == labels[0]) {
                 let (from, to) = if s.anchored {
                     (parts[0].0, parts[0].0)
@@ -1636,10 +1914,24 @@ pub fn hidden_line_view(
         if let Some(fit) = &fitted_edges {
             marks.push(super::drawing::fit_mark(fit)?);
         }
+        let uncertain = out
+            .iter()
+            .filter(|s| s.visibility == Visibility::Uncertain)
+            .count();
+        if uncertain > 0 || !unsupported.is_empty() {
+            marks.push(Mark::new(
+                VIEW_UNCERTAIN_MARK,
+                BoundKind::Value,
+                Rational::from_i64(i64::try_from(uncertain).unwrap_or(i64::MAX)),
+                "pieces whose visibility the view could not decide, drawn apart from visible \
+                 and hidden ones, and faces whose contour generators it could not find",
+            ));
+        }
         Ok(Answer::with_marks(
             HiddenLineView {
                 model: scratch,
                 strokes: out,
+                unsupported,
             },
             marks,
         ))

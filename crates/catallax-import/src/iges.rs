@@ -16,13 +16,22 @@
 //! A file with no 186 is read from its standalone shells (514 forms 1 and 2)
 //! as surface models, and from its trimmed (144) and bounded (143 with 141)
 //! surfaces, whose 142 and 141 boundaries give 110, 100, 126 and 102 curves.
-//! Those faces are sewn into solids and surface models by `iges_sew`.
+//! Those faces are sewn into solids and surface models by `iges_sew`. Faces
+//! sew only to faces of the same scope: the file's top level, one group (402
+//! forms 1, 7, 14 and 15) or one subfigure definition (308). A definition is
+//! read only through its instances (408), each placed by its exact rigid
+//! motion; [`read_iges_assembly`] keeps definitions and instances as products
+//! and occurrences instead.
 
 use std::collections::BTreeMap;
 
 use catallax_numbers::{Decider, Integer, Rational};
 use catallax_shapes::spline_tools::{RationalSplineCurve, RationalSplineSurface};
+use catallax_shapes::{Pose, RVector3, Rotation};
+use catallax_step::assembly::{Assembly, Occurrence, Product, ProductContent};
 use catallax_topology::FaceStyle;
+
+use crate::assembly::Part;
 
 use crate::iges_sew::{Patch, Piece};
 use crate::{
@@ -107,13 +116,140 @@ pub fn read_iges(bytes: &[u8]) -> Result<StepFile, ImportRefusal> {
 /// Reads exact IGES source geometry using caller-owned cancellation and work
 /// policy. Spline data do not acquire incidence or solid proofs through reading.
 pub fn read_iges_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, ImportRefusal> {
-    let (entries, scale) = parse(bytes)?;
+    let (entries, scale, _) = parse(bytes)?;
     Reader {
         entries: &entries,
         scale,
         dec,
+        outer: None,
     }
     .file()
+}
+
+/// Names of the solids and surface models [`read_iges`] gives, keyed by
+/// their keys. A body takes the NAME property (type 406 form 15) of its
+/// entity (186, 514 or the first 143 or 144 of a sewn body), or else that of
+/// its group (402), or else its subfigure definition's (308) name.
+pub fn read_iges_names(bytes: &[u8]) -> Result<BTreeMap<String, String>, ImportRefusal> {
+    let (entries, scale, _) = parse(bytes)?;
+    let dec = Decider::default();
+    let reader = Reader {
+        entries: &entries,
+        scale,
+        dec: &dec,
+        outer: None,
+    };
+    let flat = reader.flat()?;
+    let keys = flat
+        .solids
+        .iter()
+        .map(|s| &s.name)
+        .chain(flat.surface_models.iter().map(|s| &s.name));
+    let mut names = BTreeMap::new();
+    for key in keys {
+        let own = reader.name(entity(key)?)?;
+        let name = match (own, flat.scopes.get(key)) {
+            (Some(name), _) => Some(name),
+            (None, Some(&scope)) => reader.scope_name(scope)?,
+            (None, None) => None,
+        };
+        if let Some(name) = name {
+            names.insert(key.clone(), name);
+        }
+    }
+    Ok(names)
+}
+
+/// The directory entry a face or body key starts with, such as 41 for
+/// `"D41/D15"`.
+fn entity(key: &str) -> Result<usize, ImportRefusal> {
+    key.split('/')
+        .next()
+        .and_then(|k| k.strip_prefix('D'))
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| malformed(format!("key {key} is not an entity")))
+}
+
+/// Reads an IGES file as products and occurrences, as
+/// [`crate::assembly::read_step_assembly`] reads STEP. Each subfigure
+/// definition (308) is one product named by its NAME, shared by its
+/// instances (408); each group (402) is a product named by its NAME property
+/// (406 form 15). Faces sew within their own product. Occurrences carry the
+/// exact rigid motion of their instance in millimetres; an instance that
+/// scales or reflects is refused. The root is an assembly named by the
+/// file's product identification, holding a part of the top-level geometry
+/// and the top-level groups and instances. A file with a manifold solid
+/// (186) is one part, as [`read_iges`] reads it.
+pub fn read_iges_assembly(
+    bytes: &[u8],
+    dec: &mut Decider,
+) -> Result<Assembly<Part>, ImportRefusal> {
+    let (entries, scale, product) = parse(bytes)?;
+    let mut drafts = Drafts::default();
+    {
+        let reader = Reader {
+            entries: &entries,
+            scale,
+            dec: &*dec,
+            outer: None,
+        };
+        if entries.values().any(|e| e.kind == 186) {
+            drafts.products.push((
+                product.clone(),
+                Draft::Assembly(vec![(product.clone(), 1, Motion::identity())]),
+            ));
+            drafts.products.push((product, Draft::Part(reader.file()?)));
+        } else {
+            reader.product(&reader.top_level()?, &product, None, 0, &mut drafts)?;
+        }
+    }
+    let mut products = Vec::with_capacity(drafts.products.len());
+    for (name, draft) in drafts.products {
+        let content = match draft {
+            Draft::Part(geometry) => ProductContent::Part(Part {
+                geometry,
+                colour: None,
+                pmi: crate::StepPmi::default(),
+            }),
+            Draft::Assembly(children) => ProductContent::Assembly(
+                children
+                    .into_iter()
+                    .map(|(name, product, motion)| {
+                        Ok(Occurrence {
+                            name,
+                            product,
+                            pose: motion.pose(dec)?,
+                        })
+                    })
+                    .collect::<Result<_, ImportRefusal>>()?,
+            ),
+        };
+        products.push(Product { name, content });
+    }
+    let assembly = Assembly { root: 0, products };
+    assembly.validate().map_err(|r| malformed(r.detail))?;
+    Ok(assembly)
+}
+
+/// A product before its occurrence motions become poses.
+enum Draft {
+    Part(StepFile),
+    Assembly(Vec<(String, usize, Motion)>),
+}
+
+#[derive(Default)]
+struct Drafts {
+    products: Vec<(String, Draft)>,
+    /// The product of each subfigure definition read so far.
+    definitions: BTreeMap<usize, usize>,
+}
+
+/// Bodies read without a manifold solid, with the group or subfigure
+/// definition each sewn body or shell was read in.
+struct Flat {
+    solids: Vec<Solid>,
+    surface_models: Vec<SurfaceModel>,
+    scopes: BTreeMap<String, usize>,
 }
 
 /// Face colours and layers of an IGES file, keyed by the face keys
@@ -122,22 +258,18 @@ pub fn read_iges_with_decider(bytes: &[u8], dec: &Decider) -> Result<StepFile, I
 /// definitions (type 314, in percent) are read exactly; a level is named by
 /// its number, the first of a level list (type 406 form 1).
 pub fn read_iges_styles(bytes: &[u8]) -> Result<BTreeMap<String, FaceStyle>, ImportRefusal> {
-    let (entries, scale) = parse(bytes)?;
+    let (entries, scale, _) = parse(bytes)?;
     let dec = Decider::default();
     let reader = Reader {
         entries: &entries,
         scale,
         dec: &dec,
+        outer: None,
     };
     let file = reader.file()?;
     let mut styles = BTreeMap::new();
     for (_, face) in file.named_faces() {
-        let sequence = face
-            .name
-            .strip_prefix('D')
-            .and_then(|n| n.parse().ok())
-            .ok_or_else(|| malformed(format!("face key {} is not an entity", face.name)))?;
-        let style = reader.style(sequence)?;
+        let style = reader.style(entity(&face.name)?)?;
         if style != FaceStyle::default() {
             styles.insert(face.name.clone(), style);
         }
@@ -145,9 +277,9 @@ pub fn read_iges_styles(bytes: &[u8]) -> Result<BTreeMap<String, FaceStyle>, Imp
     Ok(styles)
 }
 
-/// The entries of an IGES file by directory sequence number, and its
-/// millimetres per unit.
-fn parse(bytes: &[u8]) -> Result<(BTreeMap<usize, Entry>, Rational), ImportRefusal> {
+/// The entries of an IGES file by directory sequence number, its
+/// millimetres per unit and its product identification.
+fn parse(bytes: &[u8]) -> Result<(BTreeMap<usize, Entry>, Rational, String), ImportRefusal> {
     // Columns are bytes: a multibyte character would shift every field.
     if !bytes.is_ascii() {
         return Err(malformed("IGES text is not ASCII"));
@@ -183,6 +315,10 @@ fn parse(bytes: &[u8]) -> Result<(BTreeMap<usize, Entry>, Rational), ImportRefus
     let (pd, rd) = delimiters(&global);
     let global = tokens(&global, pd, rd)?;
     let scale = units(&global)?;
+    let product = match global.get(2) {
+        Some(Token::Text(name)) => name.clone(),
+        _ => String::new(),
+    };
     let directory = sections.get(&'D').map_or(&[][..], Vec::as_slice);
     if !directory.len().is_multiple_of(2) {
         return Err(malformed("IGES directory entries come in pairs of records"));
@@ -235,7 +371,7 @@ fn parse(bytes: &[u8]) -> Result<(BTreeMap<usize, Entry>, Rational), ImportRefus
             },
         );
     }
-    Ok((entries, scale))
+    Ok((entries, scale, product))
 }
 
 fn malformed(detail: impl Into<String>) -> ImportRefusal {
@@ -275,6 +411,9 @@ fn type_name(kind: u32) -> &'static str {
         143 => "BOUNDED SURFACE",
         144 => "TRIMMED SURFACE",
         186 => "MANIFOLD SOLID B-REP OBJECT",
+        308 => "SUBFIGURE DEFINITION",
+        402 => "ASSOCIATIVITY INSTANCE",
+        408 => "SINGULAR SUBFIGURE INSTANCE",
         190 => "PLANE SURFACE",
         192 => "RIGHT CIRCULAR CYLINDRICAL SURFACE",
         194 => "RIGHT CIRCULAR CONICAL SURFACE",
@@ -495,6 +634,34 @@ impl Motion {
         std::array::from_fn(|i| &r[i] + &self.shift[i])
     }
 
+    fn translation(shift: Vec3) -> Self {
+        Self {
+            shift,
+            ..Self::identity()
+        }
+    }
+
+    fn column(&self, k: usize) -> Vec3 {
+        std::array::from_fn(|r| self.rows[r][k].clone())
+    }
+
+    /// Whether the motion turns without reflecting.
+    fn is_rotation(&self) -> bool {
+        dot(&cross(&self.column(0), &self.column(1)), &self.column(2)) == Rational::one()
+    }
+
+    /// The pose of a rotation, exact in its rational frame.
+    fn pose(&self, dec: &mut Decider) -> Result<Pose, ImportRefusal> {
+        let vector = |[x, y, z]: Vec3| RVector3::new(x, y, z);
+        let rotation = Rotation::from_frame(
+            &vector(self.column(2)).to_real(),
+            &vector(self.column(0)).to_real(),
+            dec,
+        )
+        .map_err(crate::recognize::source_error)?;
+        Ok(Pose::from_rational(rotation, vector(self.shift.clone())))
+    }
+
     /// `self` after `inner`.
     fn after(&self, inner: &Self) -> Self {
         let rows = std::array::from_fn(|i| {
@@ -589,6 +756,12 @@ struct Reader<'a> {
     entries: &'a BTreeMap<usize, Entry>,
     scale: Rational,
     dec: &'a Decider,
+    /// The motion of the subfigure instance being read, if any.
+    outer: Option<Motion>,
+}
+
+fn is_group(e: &Entry) -> bool {
+    e.kind == 402 && matches!(e.form, 1 | 7 | 14 | 15)
 }
 
 impl Reader<'_> {
@@ -688,6 +861,15 @@ impl Reader<'_> {
             sequence,
             "IGES 124 (TRANSFORMATION MATRIX chain longer than eight)",
         ))
+    }
+
+    /// An entry's motion followed by the instance's.
+    fn placed(&self, sequence: usize) -> Result<Motion, ImportRefusal> {
+        let motion = self.motion(sequence)?;
+        Ok(match &self.outer {
+            Some(outer) => outer.after(&motion),
+            None => motion,
+        })
     }
 
     fn untransformed(&self, sequence: usize) -> Result<(), ImportRefusal> {
@@ -798,43 +980,334 @@ impl Reader<'_> {
     }
 
     fn file(&self) -> Result<StepFile, ImportRefusal> {
-        let mut solids = Vec::new();
+        let flat = self.flat()?;
+        Ok(StepFile {
+            mm_per_unit: self.scale.clone(),
+            solids: flat.solids,
+            surface_models: flat.surface_models,
+        })
+    }
+
+    fn flat(&self) -> Result<Flat, ImportRefusal> {
+        let mut flat = Flat {
+            solids: Vec::new(),
+            surface_models: Vec::new(),
+            scopes: BTreeMap::new(),
+        };
         for (&sequence, e) in self.entries {
             if e.kind == 186 {
-                solids.push(self.solid(sequence)?);
+                flat.solids.push(self.solid(sequence)?);
             }
         }
-        if !solids.is_empty() {
-            return Ok(StepFile {
-                mm_per_unit: self.scale.clone(),
-                solids,
-                surface_models: Vec::new(),
-            });
+        if !flat.solids.is_empty() {
+            return Ok(flat);
         }
         // Without a solid, shells are surface models and trimmed or bounded
         // surfaces are sewn into solids and surface models.
-        let mut surface_models = Vec::new();
-        let mut patches = Vec::new();
-        for (&sequence, e) in self.entries {
-            match e.kind {
-                514 => surface_models.push(self.surface_shell(sequence)?),
-                143 | 144 => patches.push(self.patch(sequence)?),
-                _ => {}
-            }
-        }
-        if surface_models.is_empty() && patches.is_empty() {
+        self.flatten(&self.top_level()?, "", None, 0, &mut flat)?;
+        if flat.solids.is_empty() && flat.surface_models.is_empty() {
             return Err(malformed(
                 "no MANIFOLD SOLID B-REP OBJECT (type 186), SHELL (type 514), \
                  BOUNDED SURFACE (type 143) or TRIMMED SURFACE (type 144) in the file",
             ));
         }
-        let (solids, sewn) = crate::iges_sew::sew(patches)?;
-        surface_models.extend(sewn);
-        Ok(StepFile {
-            mm_per_unit: self.scale.clone(),
-            solids,
-            surface_models,
-        })
+        Ok(flat)
+    }
+
+    /// Entries outside every group and subfigure definition.
+    fn top_level(&self) -> Result<Vec<usize>, ImportRefusal> {
+        let mut owned = std::collections::BTreeSet::new();
+        for (&sequence, e) in self.entries {
+            if e.kind == 308 || is_group(e) {
+                owned.extend(self.members(sequence)?);
+            }
+        }
+        Ok(self
+            .entries
+            .keys()
+            .filter(|s| !owned.contains(*s))
+            .copied()
+            .collect())
+    }
+
+    /// The members a group (402) or subfigure definition (308) lists.
+    fn members(&self, sequence: usize) -> Result<Vec<usize>, ImportRefusal> {
+        let e = self.entry(sequence)?;
+        // 308: DEPTH, NAME, N, DE1..DEN; 402: N, DE1..DEN.
+        let at = if e.kind == 308 { 2 } else { 0 };
+        let count = self.int(&e.params, at)?;
+        span(&e.params, at + 1, count, 1)?;
+        (0..count)
+            .map(|i| self.int(&e.params, at + 1 + i))
+            .collect()
+    }
+
+    /// The shells and sewn faces among `members`, keyed with `suffix`: the
+    /// instances they are read through, innermost first.
+    fn geometry(
+        &self,
+        members: &[usize],
+        suffix: &str,
+    ) -> Result<(Vec<Solid>, Vec<SurfaceModel>), ImportRefusal> {
+        let mut shells = Vec::new();
+        let mut patches = Vec::new();
+        for &sequence in members {
+            match self.entry(sequence)?.kind {
+                514 => {
+                    let mut shell = self.surface_shell(sequence)?;
+                    shell.name.push_str(suffix);
+                    for s in &mut shell.shells {
+                        s.name.push_str(suffix);
+                        for face in &mut s.faces {
+                            face.name.push_str(suffix);
+                        }
+                    }
+                    shells.push(shell);
+                }
+                143 | 144 => {
+                    let mut patch = self.patch(sequence)?;
+                    patch.name.push_str(suffix);
+                    patches.push(patch);
+                }
+                _ => {}
+            }
+        }
+        let (solids, sewn) = crate::iges_sew::sew(patches, self.dec)?;
+        shells.extend(sewn);
+        Ok((solids, shells))
+    }
+
+    /// The groups and subfigure instances among `members`.
+    fn nested(&self, members: &[usize]) -> Result<Vec<usize>, ImportRefusal> {
+        let mut out = Vec::new();
+        for &sequence in members {
+            let e = self.entry(sequence)?;
+            if e.kind == 408 || is_group(e) {
+                out.push(sequence);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Reads `members` into `flat`, each group and instance sewn on its own.
+    fn flatten(
+        &self,
+        members: &[usize],
+        suffix: &str,
+        scope: Option<usize>,
+        depth: usize,
+        flat: &mut Flat,
+    ) -> Result<(), ImportRefusal> {
+        let (solids, surface_models) = self.geometry(members, suffix)?;
+        if let Some(scope) = scope {
+            for name in solids
+                .iter()
+                .map(|s| &s.name)
+                .chain(surface_models.iter().map(|s| &s.name))
+            {
+                flat.scopes.insert(name.clone(), scope);
+            }
+        }
+        flat.solids.extend(solids);
+        flat.surface_models.extend(surface_models);
+        for sequence in self.nested(members)? {
+            self.deep(sequence, depth)?;
+            if self.entry(sequence)?.kind == 402 {
+                self.untransformed(sequence)?;
+                let members = self.members(sequence)?;
+                self.flatten(&members, suffix, Some(sequence), depth + 1, flat)?;
+                continue;
+            }
+            let (definition, motion) = self.instance(sequence)?;
+            let inner = Reader {
+                entries: self.entries,
+                scale: self.scale.clone(),
+                dec: self.dec,
+                outer: Some(match &self.outer {
+                    Some(outer) => outer.after(&motion),
+                    None => motion,
+                }),
+            };
+            let members = self.members(definition)?;
+            let suffix = format!("/D{sequence}{suffix}");
+            inner.flatten(&members, &suffix, Some(definition), depth + 1, flat)?;
+        }
+        Ok(())
+    }
+
+    fn deep(&self, sequence: usize, depth: usize) -> Result<(), ImportRefusal> {
+        if depth >= MAX_TRANSFORM_DEPTH {
+            let e = self.entry(sequence)?;
+            return Err(unsupported(
+                sequence,
+                format!("{} nested deeper than eight", kind_text(e.kind, e.form)),
+            ));
+        }
+        Ok(())
+    }
+
+    /// A singular subfigure instance (408): its definition (308) and the
+    /// exact rigid motion that places it.
+    fn instance(&self, sequence: usize) -> Result<(usize, Motion), ImportRefusal> {
+        // DE, X, Y, Z, S.
+        let p = self.params(sequence, &[408])?;
+        let definition = self.int(p, 0)?;
+        self.params(definition, &[308])?;
+        self.untransformed(definition)?;
+        let coordinate = |i: usize| match p.get(i) {
+            None | Some(Token::Empty) => Ok(Rational::zero()),
+            Some(_) => self.length(p, i),
+        };
+        let shift = [coordinate(1)?, coordinate(2)?, coordinate(3)?];
+        if let Some(token) = p.get(4)
+            && !matches!(token, Token::Empty)
+            && real(token)? != Rational::one()
+        {
+            return Err(unsupported(
+                sequence,
+                "IGES 408 (SINGULAR SUBFIGURE INSTANCE with a scale other than 1)",
+            ));
+        }
+        let motion = self.motion(sequence).map_err(|error| match error {
+            ImportRefusal::Unsupported { .. } => unsupported(
+                sequence,
+                "IGES 408 (SINGULAR SUBFIGURE INSTANCE whose matrix is not an exact rigid motion)",
+            ),
+            other => other,
+        })?;
+        Ok((definition, motion.after(&Motion::translation(shift))))
+    }
+
+    /// Drafts the product of `members` and returns its index. A product
+    /// with groups or instances is an assembly, its own faces a part in it.
+    fn product(
+        &self,
+        members: &[usize],
+        name: &str,
+        label: Option<usize>,
+        depth: usize,
+        drafts: &mut Drafts,
+    ) -> Result<usize, ImportRefusal> {
+        let index = drafts.products.len();
+        drafts
+            .products
+            .push((name.to_string(), Draft::Assembly(Vec::new())));
+        let (solids, surface_models) = self.geometry(members, "")?;
+        let nested = self.nested(members)?;
+        let mut children = Vec::new();
+        if !solids.is_empty() || !surface_models.is_empty() {
+            let part = Draft::Part(StepFile {
+                mm_per_unit: self.scale.clone(),
+                solids,
+                surface_models,
+            });
+            if label.is_some() && nested.is_empty() {
+                drafts.products[index].1 = part;
+                return Ok(index);
+            }
+            children.push((name.to_string(), drafts.products.len(), Motion::identity()));
+            drafts.products.push((name.to_string(), part));
+        }
+        for sequence in nested {
+            self.deep(sequence, depth)?;
+            let occurrence = self
+                .name(sequence)?
+                .unwrap_or_else(|| format!("D{sequence}"));
+            if self.entry(sequence)?.kind == 402 {
+                self.untransformed(sequence)?;
+                let members = self.members(sequence)?;
+                let child =
+                    self.product(&members, &occurrence, Some(sequence), depth + 1, drafts)?;
+                children.push((occurrence, child, Motion::identity()));
+                continue;
+            }
+            let (definition, motion) = self.instance(sequence)?;
+            if !motion.is_rotation() {
+                return Err(unsupported(
+                    sequence,
+                    "IGES 408 (SINGULAR SUBFIGURE INSTANCE that reflects)",
+                ));
+            }
+            let child = match drafts.definitions.get(&definition) {
+                Some(&child) => child,
+                None => {
+                    let product = self
+                        .scope_name(definition)?
+                        .unwrap_or_else(|| format!("D{definition}"));
+                    let members = self.members(definition)?;
+                    let child =
+                        self.product(&members, &product, Some(definition), depth + 1, drafts)?;
+                    drafts.definitions.insert(definition, child);
+                    child
+                }
+            };
+            children.push((occurrence, child, motion));
+        }
+        if children.is_empty() {
+            return Err(match label {
+                Some(sequence) => malformed(format!(
+                    "D{sequence} has no shells, trimmed or bounded surfaces, groups or instances"
+                )),
+                None => malformed(
+                    "no MANIFOLD SOLID B-REP OBJECT (type 186), SHELL (type 514), \
+                     BOUNDED SURFACE (type 143), TRIMMED SURFACE (type 144) or \
+                     SINGULAR SUBFIGURE INSTANCE (type 408) in the file",
+                ),
+            });
+        }
+        drafts.products[index].1 = Draft::Assembly(children);
+        Ok(index)
+    }
+
+    /// The name of a subfigure definition (308) or group (402): a 308's own
+    /// NAME, or else its NAME property.
+    fn scope_name(&self, sequence: usize) -> Result<Option<String>, ImportRefusal> {
+        let e = self.entry(sequence)?;
+        if e.kind == 308
+            && let Some(Token::Text(name)) = e.params.get(1)
+            && !name.is_empty()
+        {
+            return Ok(Some(name.clone()));
+        }
+        self.name(sequence)
+    }
+
+    /// An entity's NAME property (type 406 form 15), from the property
+    /// pointers that follow its own parameters.
+    fn name(&self, sequence: usize) -> Result<Option<String>, ImportRefusal> {
+        let e = self.entry(sequence)?;
+        let p = &e.params;
+        let count = |at: usize| self.int(p, at);
+        let own = match e.kind {
+            186 => span(p, 3, count(2)?, 2)?,
+            514 => span(p, 1, count(0)?, 2)?,
+            144 => span(p, 4, count(2)?, 1)?,
+            143 => span(p, 3, count(2)?, 1)?,
+            402 => span(p, 1, count(0)?, 1)?,
+            308 => span(p, 3, count(2)?, 1)?,
+            408 => 5,
+            _ => return Ok(None),
+        };
+        if p.len() <= own {
+            return Ok(None);
+        }
+        let properties = span(p, own + 1, count(own)?, 1)?;
+        if p.len() <= properties {
+            return Ok(None);
+        }
+        let n = count(properties)?;
+        span(p, properties + 1, n, 1)?;
+        for i in 0..n {
+            let property = self.int(p, properties + 1 + i)?;
+            let e = self.entry(property)?;
+            if e.kind == 406
+                && e.form == 15
+                && let Some(Token::Text(name)) = e.params.get(1)
+            {
+                return Ok(Some(name.clone()));
+            }
+        }
+        Ok(None)
     }
 
     fn solid(&self, sequence: usize) -> Result<Solid, ImportRefusal> {
@@ -1099,7 +1572,7 @@ impl Reader<'_> {
     /// nothing and is left out.
     fn piece(&self, sequence: usize) -> Result<Option<Piece>, ImportRefusal> {
         let e = self.entry(sequence)?;
-        let motion = self.motion(sequence)?;
+        let motion = self.placed(sequence)?;
         let p = &e.params;
         let name = format!("D{sequence}");
         let segment = |start: Vec3, end: Vec3| {
@@ -1273,13 +1746,17 @@ impl Reader<'_> {
             return Err(malformed(format!("D{list} has no vertex {index}")));
         }
         let at = 1 + 3 * (index - 1);
+        let point = [
+            self.length(&e.params, at)?,
+            self.length(&e.params, at + 1)?,
+            self.length(&e.params, at + 2)?,
+        ];
         Ok(Vertex {
             name: format!("D{list}:{index}"),
-            point: [
-                self.length(&e.params, at)?,
-                self.length(&e.params, at + 1)?,
-                self.length(&e.params, at + 2)?,
-            ],
+            point: match &self.outer {
+                Some(outer) => outer.point(&point),
+                None => point,
+            },
         })
     }
 
@@ -1321,7 +1798,7 @@ impl Reader<'_> {
         end: &Vertex,
     ) -> Result<(Curve, bool), ImportRefusal> {
         let e = self.entry(sequence)?;
-        let motion = self.motion(sequence)?;
+        let motion = self.placed(sequence)?;
         let p = &e.params;
         let line = |a: Vec3, b: Vec3| -> Result<(Curve, bool), ImportRefusal> {
             let direction: Vec3 = std::array::from_fn(|i| &b[i] - &a[i]);
@@ -1425,7 +1902,7 @@ impl Reader<'_> {
 
     fn surface(&self, sequence: usize) -> Result<Surface, ImportRefusal> {
         let e = self.entry(sequence)?;
-        let motion = self.motion(sequence)?;
+        let motion = self.placed(sequence)?;
         let p = &e.params;
         let located = |at: usize| -> Result<Vec3, ImportRefusal> {
             Ok(motion.point(&self.point(self.int(p, at)?)?))

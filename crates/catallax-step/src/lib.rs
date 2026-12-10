@@ -199,7 +199,8 @@ pub fn write_step<W: Write>(
 /// `PRESENTATION_LAYER_ASSIGNMENT` naming its faces. A face split into
 /// several file faces styles each of them. Refuses `step.style-invalid` for
 /// a colour channel outside zero to one, and `step.style-unsupported-body`
-/// for a body with expanded charts or a drafted cylinder.
+/// for a body with expanded charts, a drafted cylinder or faces the export
+/// regularizes.
 pub fn write_step_styled<W: Write>(
     model: &Model,
     bodies: &[BodyId],
@@ -366,11 +367,16 @@ fn build_prepared(
         regularize::prepare(model, bodies, options, dec)
     })?;
     if let Some(prepared) = prepared {
+        if !styles.is_empty() {
+            return Err(catallax_numbers::Refusal::new(
+                "step.style-unsupported-body",
+                "face colours and layers are not written for a body whose faces are regularized",
+            ));
+        }
         export::Exporter::new(&prepared.model, options, dec)
             .face_regions(face_regions)
             .regularizations(prepared.records, prepared.face_errors, prepared.edge_errors)
             .pmi(pmi.cloned())
-            .styles(styles.clone())
             .build(&prepared.bodies)
     } else {
         export::Exporter::new(model, options, dec)

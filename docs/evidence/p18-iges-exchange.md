@@ -53,13 +53,40 @@ shell. The checks are in
   curve edges as 126, and surface bodies as shells outside any solid: 514
   form 2 when the shell has a boundary. Both lie in their control hulls, so
   the whole-domain certificate covers them.
-- `write_iges_styled` and `read_iges_styles` carry face colours (standard
-  colours 1 to 8, or 314 in percent) and levels.
+- Faces sew only within their scope: the top level, one group (402 forms 1,
+  7, 14 and 15) or one subfigure definition (308). A definition is read
+  only through its instances (408). `read_iges` places each instance's
+  bodies by its exact rigid motion and keys them by instance, such as
+  `D41/D15`. An instance that scales, or whose matrix is not exactly
+  orthonormal, is `Unsupported` naming the 408. `read_iges_assembly` keeps
+  definitions and groups as products and instances as occurrences with
+  exact poses, as `read_step_assembly` does for STEP; it refuses an
+  instance that reflects.
+- `write_iges_styled` takes an `IgesAppearance` with face styles and body
+  names. It and `read_iges_styles` carry face colours (standard colours 1
+  to 8, or 314 in percent) and levels. Body names are written as NAME
+  properties (406 form 15) on each 186 or sheet 514. `read_iges_names`
+  reads them back by body key, from the body's own entity, or else its
+  group or subfigure definition.
+- The scratch build that turns a sewn solid outward runs under the reader's
+  policy and deadline, and a spent deadline is `ResourceLimit`.
+- `write_step_styled` refuses `step.style-unsupported-body` when the export
+  would regularize a body's faces, because the repaired faces get new
+  identities and their styles would be lost.
   `write_step_styled` and `read_step_styles` carry face colours
   (`STYLED_ITEM` on each `ADVANCED_FACE`) and layers
   (`PRESENTATION_LAYER_ASSIGNMENT`). Both round-trip exactly in
   [iges_exchange.rs](../../crates/catallax-import/tests/iges_exchange.rs) and
   [face_styles.rs](../../crates/catallax-import/tests/face_styles.rs).
+  Each style is matched to its face by the face's corners.
+
+Two hand-made files check groups and subfigures in
+[iges_exchange.rs](../../crates/catallax-import/tests/iges_exchange.rs). One
+box of six trimmed surfaces in a 308 with two 408 instances reads as two
+solids of volume 6000 at the instance positions, one of them turned a quarter
+turn, and as one product with two occurrences. Two boxes that touch along a
+face, each in its own 402 group, read as two solids; sewn together their
+shared edges would join four faces.
 
 ## Unchanged
 
@@ -75,5 +102,6 @@ or charged work changes on a case that built before.
   builder admits only whole rational patches.
 - IGES level names: a layer whose name is not a positive whole number is
   refused by `write_iges_styled`.
-- Groups and subfigures (402, 308, 408) as components, and names (406 form
-  15).
+- Subfigure instances that scale (408 scale other than 1), and network
+  subfigures (320, 420).
+- Face styles on a STEP body whose faces the export regularizes.

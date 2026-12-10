@@ -1,5 +1,5 @@
 use crate::{
-    IgesError, IgesOptions, IgesReport, exact as ex,
+    IgesAppearance, IgesError, IgesOptions, IgesReport, exact as ex,
     format::{Graph, Value, lengths, text},
 };
 use catallax_numbers::{Decider, Outcome, Rational, Real, sin_cos_degrees};
@@ -37,7 +37,7 @@ pub(crate) fn prepare(
     model: &Model,
     bodies: &[BodyId],
     options: &IgesOptions,
-    styles: &BTreeMap<FaceId, FaceStyle>,
+    appearance: &IgesAppearance,
     dec: &mut Decider,
 ) -> Result<(String, IgesReport), IgesError> {
     let mut seen = BTreeSet::new();
@@ -94,7 +94,7 @@ pub(crate) fn prepare(
         added: 0,
         seams: 0,
         faces: 0,
-        styles,
+        styles: &appearance.faces,
         colours: BTreeMap::new(),
     };
     let mut solids = 0;
@@ -110,6 +110,7 @@ pub(crate) fn prepare(
                     for shell in &model.lump(*lump).shells {
                         let id = e.shell(*shell)?;
                         e.graph.entities[(id - 1) / 2].root = true;
+                        e.name(id, appearance.bodies.get(body))?;
                         surface_shells += 1;
                     }
                 }
@@ -127,6 +128,7 @@ pub(crate) fn prepare(
             }
             let id = e.graph.add(186, 0, values);
             e.graph.entities[(id - 1) / 2].root = true;
+            e.name(id, appearance.bodies.get(body))?;
             solids += 1;
         }
     }
@@ -1031,6 +1033,28 @@ impl Exporter<'_> {
         }
         let form = if uses.values().all(|n| *n == 2) { 1 } else { 2 };
         Ok(self.graph.add(514, form, values))
+    }
+    /// Attaches a NAME property (type 406 form 15) to `entity` through the
+    /// property pointers after its parameters, with no associativities.
+    fn name(&mut self, entity: usize, name: Option<&String>) -> Result<(), IgesError> {
+        let Some(name) = name else {
+            return Ok(());
+        };
+        // A delimiter could split the name across parameter records.
+        if !name.is_ascii() || name.contains([',', ';']) {
+            return Err(IgesError::UnrepresentableDefinition(
+                "an IGES name is ASCII without commas or semicolons and the body name is not",
+            ));
+        }
+        let property = self.graph.add(
+            406,
+            15,
+            vec![text(1), text(format!("{}H{name}", name.len()))],
+        );
+        self.graph.entities[(entity - 1) / 2]
+            .values
+            .extend([text(0), text(1), text(property)]);
+        Ok(())
     }
     /// Writes a face's level and colour into its directory entry.
     fn style(&mut self, face: FaceId, entity: usize) -> Result<(), IgesError> {

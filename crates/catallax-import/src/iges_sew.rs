@@ -361,7 +361,10 @@ fn find(parents: &mut [usize], mut i: usize) -> usize {
 }
 
 /// Sews faces into solids and surface models, in the order of their first face.
-pub(crate) fn sew(patches: Vec<Patch>) -> Result<(Vec<Solid>, Vec<SurfaceModel>), ImportRefusal> {
+pub(crate) fn sew(
+    patches: Vec<Patch>,
+    dec: &Decider,
+) -> Result<(Vec<Solid>, Vec<SurfaceModel>), ImportRefusal> {
     let sides: Vec<Sided> = patches.iter().map(sided).collect();
     // The first piece written for each key names the edge and fixes its data.
     let mut templates: BTreeMap<Key, (OrientedEdge, bool)> = BTreeMap::new();
@@ -504,7 +507,7 @@ pub(crate) fn sew(patches: Vec<Patch>) -> Result<(Vec<Solid>, Vec<SurfaceModel>)
         let closed = !members.iter().any(|f| boundary[*f]);
         let mut group: Vec<Face> = members.iter().map(|f| faces[*f].clone()).collect();
         if closed {
-            if inside_out(&name, &group) {
+            if inside_out(&name, &group, dec)? {
                 for face in &mut group {
                     face.same_sense = !face.same_sense;
                     for bound in &mut face.loops {
@@ -529,21 +532,22 @@ pub(crate) fn sew(patches: Vec<Patch>) -> Result<(Vec<Solid>, Vec<SurfaceModel>)
 
 /// Whether a scratch build of a closed group proves a negative volume. A
 /// group that does not build or measure keeps its sides; the real build
-/// then gives its refusal.
-fn inside_out(name: &str, faces: &[Face]) -> bool {
+/// then gives its refusal. The scratch work runs under the caller's policy
+/// and deadline, and is refused when they run out.
+fn inside_out(name: &str, faces: &[Face], dec: &Decider) -> Result<bool, ImportRefusal> {
     let solid = Solid {
         name: name.to_string(),
         faces: faces.to_vec(),
     };
     let mut scratch = Model::new();
-    let Ok(body) = crate::build_solid(&mut scratch, &solid, None) else {
-        return false;
-    };
-    volume(
-        &scratch,
-        body,
-        &Accuracy::default(),
-        &mut Decider::default(),
-    )
-    .is_ok_and(|answer| answer.value.hi.sign() == Sign::Negative)
+    let mut local = Decider::new(*dec.policy());
+    local.set_deadline(dec.deadline());
+    let negative = crate::build::build_solid_until(&mut scratch, &solid, dec.deadline())
+        .ok()
+        .and_then(|body| volume(&scratch, body, &Accuracy::default(), &mut local).ok())
+        .is_some_and(|answer| answer.value.hi.sign() == Sign::Negative);
+    if dec.check_deadline().is_err() || catallax_numbers::current_operation_work().exhausted {
+        return Err(ImportRefusal::ResourceLimit);
+    }
+    Ok(negative)
 }

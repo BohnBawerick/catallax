@@ -184,6 +184,17 @@ pub fn build_solid(
         .map_err(|failure| failure.error)
 }
 
+/// [`build_solid`] that stops at `deadline`.
+pub(crate) fn build_solid_until(
+    model: &mut Model,
+    solid: &Solid,
+    deadline: Option<Instant>,
+) -> Result<BodyId, ImportRefusal> {
+    build_solid_with_repair(model, solid, None, has_spline(solid), deadline, &[])
+        .map(|built| built.body)
+        .map_err(|failure| failure.error)
+}
+
 fn build_solid_with_repair(
     model: &mut Model,
     solid: &Solid,

@@ -20,7 +20,8 @@ agrees with this separation. No existing crate API needed modification.
 | Valid, finite, unmarked closed bodies; multiple lumps and shells | Manifold solids, one per lump |
 | Surface bodies | One shell (type 514) per shell outside any solid: form 2 with a boundary, form 1 without |
 | Whole rational patch faces with B-spline or straight boundary rows | Exact type 128 supports and type 126 edges, with the patch's knots, weights and controls |
-| Face colours and layers (`write_iges_styled`) | Directory colour (standard 1 to 8, or a type 314 definition in percent) and level; a layer name must be a positive whole number |
+| Face colours and layers (`write_iges_styled` with `IgesAppearance::faces`) | Directory colour (standard 1 to 8, or a type 314 definition in percent) and level; a layer name must be a positive whole number |
+| Body names (`IgesAppearance::bodies`) | A NAME property (type 406 form 15) on each of the body's 186 entities, or each shell of a surface body; a name must be ASCII without commas or semicolons |
 | Planar faces with finite line/circular-arc wires, including holes | Exact type 190 supports and shared trims |
 | Cylindrical/conical bands between two full vertexless circular edges | Exact type 192/194 supports, one added seam per band |
 | Finite axial cylinder/cone sectors with two circular arcs and two generators | One unwrapped four-edge wire; cardinal endpoints in the retained surface frame, including 90/180/270-degree spans and seam crossings |

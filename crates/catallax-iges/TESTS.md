@@ -28,7 +28,8 @@
 - Spline faces, sheets and face styles: the IGES exchange cases in
   `catallax-import/tests/iges_exchange.rs` are written with `write_iges` and
   read again with the same bodies, kinds, faces and measures; colours and
-  levels round-trip through `write_iges_styled`.
+  levels round-trip through `write_iges_styled` onto the same faces, and body
+  names round-trip through `write_iges_styled` and `read_iges_names`.
 
 Remaining coverage includes general algebraic coordinates, nonterminating
 circle-frame components, arbitrary cone half-angles, apex caps, noncardinal or

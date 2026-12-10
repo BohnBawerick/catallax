@@ -12,6 +12,17 @@ pub(crate) struct BodyDefinition {
     pub solid: bool,
     pub shells: Vec<SurfaceShell>,
 }
+pub(crate) struct BodyReadRefusal {
+    pub error: ImportRefusal,
+    pub face: Option<EntityId>,
+}
+
+impl From<ImportRefusal> for BodyReadRefusal {
+    fn from(error: ImportRefusal) -> Self {
+        Self { error, face: None }
+    }
+}
+
 struct Adapter<'a> {
     source: &'a ParsedStep,
     scale: Rational,
@@ -101,7 +112,7 @@ impl ParsedStep {
         scale: &Rational,
         native: bool,
         dec: &mut Decider,
-    ) -> Result<BodyDefinition, ImportRefusal> {
+    ) -> Result<BodyDefinition, BodyReadRefusal> {
         Adapter {
             source: self,
             scale: scale.clone(),
@@ -133,7 +144,9 @@ impl ParsedStep {
             body: None,
             leave_out: Some(LeaveOut { unread: Vec::new() }),
         };
-        let definition = adapter.model(entity, solid)?;
+        let definition = adapter
+            .model(entity, solid)
+            .map_err(|failure| failure.error)?;
         let unread = adapter
             .leave_out
             .take()
@@ -188,7 +201,7 @@ impl ParsedStep {
     }
 }
 impl Adapter<'_> {
-    fn model(&mut self, entity: EntityId, solid: bool) -> Result<BodyDefinition, ImportRefusal> {
+    fn model(&mut self, entity: EntityId, solid: bool) -> Result<BodyDefinition, BodyReadRefusal> {
         self.body = Some(entity);
         let shells = match self.source.topology(entity, self.dec)? {
             Topology::Solid { outer, voids } => {
@@ -205,12 +218,13 @@ impl Adapter<'_> {
             Topology::GeometricSet { .. } => {
                 return Err(ImportRefusal::NotSolid {
                     detail: format!("#{entity}: geometric set has no finite face topology"),
-                });
+                }
+                .into());
             }
-            _ => return Err(invalid(entity, "expected a body declaration")),
+            _ => return Err(invalid(entity, "expected a body declaration").into()),
         };
         if shells.is_empty() {
-            return Err(invalid(entity, "body has no shells"));
+            return Err(invalid(entity, "body has no shells").into());
         }
         Ok(BodyDefinition {
             name: format!("#{entity}"),
@@ -244,7 +258,7 @@ impl Adapter<'_> {
             point: self.point(point)?,
         })
     }
-    fn shell(&mut self, id: EntityId) -> Result<SurfaceShell, ImportRefusal> {
+    fn shell(&mut self, id: EntityId) -> Result<SurfaceShell, BodyReadRefusal> {
         self.enter(id)?;
         let result = match self.source.topology(id, self.dec)? {
             Topology::OrientedShell(parent, orientation) => {
@@ -270,27 +284,29 @@ impl Adapter<'_> {
                     kept
                 },
             }),
-            _ => Err(invalid(id, "expected a shell or connected face set")),
+            _ => Err(invalid(id, "expected a shell or connected face set").into()),
         };
         self.active.remove(&id);
         result
     }
     /// The face, or `None` where the body is read without it.
-    fn kept_face(&mut self, id: EntityId) -> Result<Option<Face>, ImportRefusal> {
-        if self.leave_out.is_none() {
-            return self.face(id).map(Some);
-        }
-        let active = self.active.clone();
+    fn kept_face(&mut self, id: EntityId) -> Result<Option<Face>, BodyReadRefusal> {
+        let active = self.leave_out.as_ref().map(|_| self.active.clone());
         match self.face(id) {
             Ok(face) => Ok(Some(face)),
             Err(error @ ImportRefusal::Unsupported { .. }) => {
-                self.active = active;
-                if let Some(leave_out) = &mut self.leave_out {
+                if let Some((leave_out, active)) = self.leave_out.as_mut().zip(active) {
+                    self.active = active;
                     leave_out.unread.push((format!("#{id}"), error));
+                    Ok(None)
+                } else {
+                    Err(BodyReadRefusal {
+                        error,
+                        face: Some(id),
+                    })
                 }
-                Ok(None)
             }
-            Err(error) => Err(error),
+            Err(error) => Err(error.into()),
         }
     }
     fn face(&mut self, id: EntityId) -> Result<Face, ImportRefusal> {

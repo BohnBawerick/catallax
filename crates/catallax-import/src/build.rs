@@ -26,7 +26,7 @@ use crate::{
     SurfaceModel, Vec3,
 };
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct BuildRefusal {
     pub error: ImportRefusal,
     pub face: Option<Box<str>>,
@@ -351,11 +351,18 @@ pub(crate) fn scratch_faces(
     model: &mut Model,
     faces: &[StepFace],
     deadline: Option<Instant>,
-) -> Result<Vec<catallax_topology::FaceId>, ImportRefusal> {
+) -> Result<Vec<catallax_topology::FaceId>, BuildRefusal> {
     let mut b = Builder::with_deadline(model, true, deadline);
     faces
         .iter()
-        .map(|f| b.face(f, Vec::new()).map_err(|failure| failure.error))
+        .map(|f| {
+            b.face(f, Vec::new()).map_err(|mut failure| {
+                if matches!(&failure.error, ImportRefusal::Unsupported { entity, .. } if entity == &f.name) {
+                    failure.face = Some(f.name.as_str().into());
+                }
+                failure
+            })
+        })
         .collect()
 }
 

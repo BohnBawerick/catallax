@@ -281,8 +281,7 @@ pub(crate) fn check_faces_with_deadline(
         }
     }
     let bounds: Vec<_> = faces.iter().map(crate::curved::face_bounds).collect();
-    let mut scratch: Option<Result<crate::curved::Scratch, crate::curved::NotVerified>> =
-        prepared.map(Ok);
+    let mut scratch = prepared.map(Ok);
     let mut dec = catallax_numbers::Decider::default();
     dec.set_deadline(deadline);
     let mut unverified: Option<(usize, usize, crate::curved::NotVerified)> = None;
@@ -323,7 +322,20 @@ pub(crate) fn check_faces_with_deadline(
                         }
                     })
                 }
-                Err(reason) => Err(reason.clone()),
+                Err(failure) if failure.face.is_some() => return Err(failure.clone()),
+                Err(failure) => {
+                    unverified.get_or_insert_with(|| {
+                        let reason = catallax_numbers::Refusal::new(
+                            "import.pair-setup",
+                            format!(
+                                "the faces could not be set up for the intersection engine: {:?}",
+                                failure.error
+                            ),
+                        );
+                        (i, j, reason)
+                    });
+                    continue;
+                }
             };
             match outcome {
                 Ok(true) => {

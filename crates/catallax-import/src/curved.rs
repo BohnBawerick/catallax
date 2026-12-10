@@ -468,14 +468,9 @@ pub(crate) struct Scratch {
 pub(crate) fn scratch(
     faces: &[Face],
     deadline: Option<std::time::Instant>,
-) -> Result<Scratch, NotVerified> {
+) -> Result<Scratch, crate::build::BuildRefusal> {
     let mut model = Model::new();
-    let faces = crate::build::scratch_faces(&mut model, faces, deadline).map_err(|e| {
-        Refusal::new(
-            "import.pair-setup",
-            format!("the faces could not be set up for the intersection engine: {e:?}"),
-        )
-    })?;
+    let faces = crate::build::scratch_faces(&mut model, faces, deadline)?;
     Ok(Scratch { model, faces })
 }
 

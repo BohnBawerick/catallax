@@ -698,22 +698,26 @@ fn checked_admit_under(
         {
             continue;
         }
-        let read = result.source.one_body(index, dec).and_then(|single| {
-            let definition = single.definition(dec)?;
-            Ok((single, definition))
-        });
+        let mut refused_face = None;
+        let read = result
+            .source
+            .one_body(index, &mut refused_face, dec)
+            .and_then(|single| {
+                let definition = single.definition(dec)?;
+                Ok((single, definition))
+            });
         let (single, definition) = match read {
             Ok(body) => body,
             Err(error) => {
-                if let Error::Source(refusal @ ImportRefusal::Unsupported { .. }) = &error {
-                    let refusal = BuildRefusal::from(refusal.clone());
-                    if face_target(&refusal).is_some() {
-                        repairs.push(RepairCandidate {
-                            index,
-                            definition: None,
-                            refusal,
-                        });
-                    }
+                if let (Some(face), Error::Source(refusal)) = (refused_face, &error) {
+                    repairs.push(RepairCandidate {
+                        index,
+                        definition: None,
+                        refusal: BuildRefusal {
+                            error: refusal.clone(),
+                            face: Some(format!("#{face}").into_boxed_str()),
+                        },
+                    });
                 }
                 let stop = control_refusal(&error);
                 outcome.refusal = Some(error);
@@ -1136,10 +1140,7 @@ mod tests {
         }
     }
 
-    /// The quarter cylinder as a numerical export writes it, with one wall
-    /// moved by a nanometre and the export's stamp taken off, so the file is
-    /// measured as any import is.
-    fn gapped_quarter() -> String {
+    fn quarter_step() -> String {
         let body = n::build(
             quarter_fixture::quarter(),
             n::NumericalOptions::default(),
@@ -1152,7 +1153,14 @@ mod tests {
             &mut Decider::default(),
         )
         .unwrap();
-        let text = std::str::from_utf8(file.bytes()).unwrap();
+        std::str::from_utf8(file.bytes()).unwrap().to_owned()
+    }
+
+    /// The quarter cylinder as a numerical export writes it, with one wall
+    /// moved by a nanometre and the export's stamp taken off, so the file is
+    /// measured as any import is.
+    fn gapped_quarter() -> String {
+        let text = quarter_step();
         let line = |id: &str| {
             text.lines()
                 .find(|line| line.starts_with(&format!("#{id}=")))
@@ -1177,6 +1185,70 @@ mod tests {
             "another system approximate;",
             1,
         )
+    }
+
+    #[test]
+    fn checked_open_leaves_out_the_curved_face_with_a_disconnected_bound() {
+        use crate::geometry_source::Topology;
+
+        let source = quarter_step().replacen(
+            "catallax numerical approximate;",
+            "another system approximate;",
+            1,
+        );
+        let mut dec = Decider::default();
+        let parsed = ParsedStep::read(source.as_bytes(), &mut dec).unwrap();
+        let record = source
+            .lines()
+            .find(|line| line.contains("=ADVANCED_FACE('f4',"))
+            .unwrap();
+        let face = record.split_once('=').unwrap().0[1..].parse().unwrap();
+        let Topology::Face { bounds, .. } = parsed.topology(face, &mut dec).unwrap() else {
+            panic!("expected the cylindrical face");
+        };
+        let Topology::FaceBound {
+            loop_id: boundary, ..
+        } = parsed.topology(bounds[0], &mut dec).unwrap()
+        else {
+            panic!("expected the cylindrical face bound");
+        };
+        let Topology::EdgeLoop(mut edges) = parsed.topology(boundary, &mut dec).unwrap() else {
+            panic!("expected the cylindrical edge loop");
+        };
+        edges.remove(1);
+        let edges = edges
+            .iter()
+            .map(|id| format!("#{id}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let prefix = format!("#{boundary}=");
+        let line = source
+            .lines()
+            .find(|line| line.starts_with(&prefix))
+            .unwrap();
+        let source = source.replace(line, &format!("{prefix}EDGE_LOOP('',({edges}));"));
+        let opened = open_checked_step(
+            source.as_bytes(),
+            &crate::sha256_hex(source.as_bytes()),
+            &StepId::new("source").unwrap(),
+            ToleranceOptions::default(),
+            &mut dec,
+        )
+        .unwrap();
+        let [SourceRepair::LeftOutFace { face: left_out, .. }] =
+            opened.bodies()[0].source_repairs()
+        else {
+            panic!(
+                "expected the cylindrical wall to be left out: {:?}",
+                opened.bodies()[0].refusal()
+            );
+        };
+        assert_eq!(left_out, &format!("#{face}"));
+        let Some(BodyView::Certified { model, body }) = opened.body(0) else {
+            panic!("expected a checked surface");
+        };
+        assert_eq!(model.body(body).kind, BodyKind::Surface);
+        assert_eq!(model.faces_of_body(body).len(), 4);
     }
 
     /// `second` appended to `first` as one file of two bodies, its entities

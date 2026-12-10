@@ -290,3 +290,28 @@ fn a_face_with_an_unsupported_carrier_entity_is_left_out_after_a_read_refusal() 
         assert!(refusal.contains("#145"));
     }
 }
+
+#[test]
+fn checked_open_refuses_an_unsupported_shell() {
+    use catallax_import::{ImportRefusal, tolerant::Error};
+
+    let source = include_str!("fixtures/repairs/box-face-on-unread-surface.step")
+        .replace("CLOSED_SHELL", "USER_DEFINED_SHELL");
+    let result = opened::open_checked_step(
+        source.as_bytes(),
+        &sha256_hex(source.as_bytes()),
+        &StepId::new("source").unwrap(),
+        Default::default(),
+        &mut Decider::default(),
+    );
+    let Err(error) = result else {
+        panic!("an unsupported shell must refuse checked opening");
+    };
+    assert!(
+        matches!(
+            error,
+            Error::Source(ImportRefusal::Unsupported { ref entity, .. }) if entity == "#153"
+        ),
+        "{error:?}"
+    );
+}

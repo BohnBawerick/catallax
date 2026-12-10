@@ -24,6 +24,15 @@ struct Adapter<'a> {
     native: bool,
     /// The model being read.
     body: Option<EntityId>,
+    /// Faces to read past, when reading a body without some of its faces.
+    leave_out: Option<LeaveOut>,
+}
+
+/// The faces a body is read without: those named beforehand, and those whose
+/// own reading refused as unsupported, with that refusal.
+struct LeaveOut {
+    skip: BTreeSet<EntityId>,
+    unread: Vec<(String, ImportRefusal)>,
 }
 fn invalid(id: EntityId, detail: &str) -> ImportRefusal {
     malformed(id, detail)
@@ -105,8 +114,41 @@ impl ParsedStep {
             active: BTreeSet::new(),
             native,
             body: None,
+            leave_out: None,
         }
         .model(entity, solid)
+    }
+
+    /// [`Self::body_definition`] for checked admission, read without the
+    /// faces in `skip` and without any face whose own reading refuses as
+    /// unsupported. Those faces come back with their refusals.
+    pub(crate) fn body_definition_leaving_out(
+        &self,
+        entity: EntityId,
+        solid: bool,
+        scale: &Rational,
+        skip: &BTreeSet<EntityId>,
+        dec: &mut Decider,
+    ) -> Result<(BodyDefinition, Vec<(String, ImportRefusal)>), ImportRefusal> {
+        let mut adapter = Adapter {
+            source: self,
+            scale: scale.clone(),
+            dec,
+            active: BTreeSet::new(),
+            native: false,
+            body: None,
+            leave_out: Some(LeaveOut {
+                skip: skip.clone(),
+                unread: Vec::new(),
+            }),
+        };
+        let definition = adapter.model(entity, solid)?;
+        let unread = adapter
+            .leave_out
+            .take()
+            .map(|l| l.unread)
+            .unwrap_or_default();
+        Ok((definition, unread))
     }
 
     pub(crate) fn retained_definition(
@@ -154,6 +196,7 @@ impl ParsedStep {
             active: BTreeSet::new(),
             native: false,
             body: None,
+            leave_out: None,
         };
         let mut bodies = Vec::new();
         // Keep the established solid-then-surface inventory ordering.
@@ -244,15 +287,41 @@ impl Adapter<'_> {
             Topology::Shell { faces, closed } => Ok(SurfaceShell {
                 name: format!("#{id}"),
                 closed: closed.unwrap_or(false),
-                faces: faces
-                    .into_iter()
-                    .map(|id| self.face(id))
-                    .collect::<Result<_, _>>()?,
+                faces: {
+                    let mut kept = Vec::with_capacity(faces.len());
+                    for face in faces {
+                        if let Some(face) = self.kept_face(face)? {
+                            kept.push(face);
+                        }
+                    }
+                    kept
+                },
             }),
             _ => Err(invalid(id, "expected a shell or connected face set")),
         };
         self.active.remove(&id);
         result
+    }
+    /// The face, or `None` where the body is read without it.
+    fn kept_face(&mut self, id: EntityId) -> Result<Option<Face>, ImportRefusal> {
+        let Some(leave_out) = &self.leave_out else {
+            return self.face(id).map(Some);
+        };
+        if leave_out.skip.contains(&id) {
+            return Ok(None);
+        }
+        let active = self.active.clone();
+        match self.face(id) {
+            Ok(face) => Ok(Some(face)),
+            Err(error @ ImportRefusal::Unsupported { .. }) => {
+                self.active = active;
+                if let Some(leave_out) = &mut self.leave_out {
+                    leave_out.unread.push((format!("#{id}"), error));
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
     fn face(&mut self, id: EntityId) -> Result<Face, ImportRefusal> {
         self.enter(id)?;

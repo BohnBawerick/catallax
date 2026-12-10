@@ -16,7 +16,9 @@ use crate::{
     numerical::{self, StepImport},
 };
 
+mod repair;
 mod selected_step;
+pub use repair::{PatchSide, SourceRepair};
 pub use selected_step::{SelectedStepBody, SelectedStepFile};
 
 /// Material/topology result, independent of exact versus numerical evidence.
@@ -55,8 +57,23 @@ pub struct BodyOutcome {
     healing_failure: Option<Box<healing::HealingFailure>>,
     upgrade_refusal: Option<Error>,
     first_blocker: Option<admission::NativeStage>,
+    source_repairs: Vec<SourceRepair>,
 }
 impl BodyOutcome {
+    fn retained() -> Self {
+        Self {
+            tier: Tier::SurfaceBody,
+            approximate: true,
+            storage: Storage::Source,
+            healed: None,
+            refusal: None,
+            checked_refusal: None,
+            healing_failure: None,
+            upgrade_refusal: None,
+            first_blocker: None,
+            source_repairs: Vec::new(),
+        }
+    }
     /// Actual outcome, never inferred from declared source closure.
     pub fn tier(&self) -> Tier {
         self.tier
@@ -88,6 +105,12 @@ impl BodyOutcome {
     /// First native repair/check that prevents this body from being usable.
     pub fn first_blocker(&self) -> Option<admission::NativeStage> {
         self.first_blocker
+    }
+    /// Exact changes to the source definition the checked body was built
+    /// from, after the definition as written refused: joined touching
+    /// loops, a continued spline patch, or faces left out of a surface body.
+    pub fn source_repairs(&self) -> &[SourceRepair] {
+        &self.source_repairs
     }
 }
 
@@ -332,17 +355,7 @@ fn open_prepared(
         bodies: source
             .bodies
             .iter()
-            .map(|_| BodyOutcome {
-                tier: Tier::SurfaceBody,
-                approximate: true,
-                storage: Storage::Source,
-                healed: None,
-                refusal: None,
-                checked_refusal: None,
-                healing_failure: None,
-                upgrade_refusal: None,
-                first_blocker: None,
-            })
+            .map(|_| BodyOutcome::retained())
             .collect(),
         source,
         source_graph: Some(Arc::clone(&parsed)),
@@ -403,6 +416,7 @@ fn open_prepared(
     for (index, body) in native.bodies().iter().enumerate() {
         let outcome = &mut result.bodies[body.source_index()];
         outcome.checked_refusal = outcome.refusal.take();
+        outcome.source_repairs.clear();
         outcome.storage = Storage::Tolerant(index);
         outcome.tier = Tier::TolerantSolid;
         outcome.approximate = true;
@@ -525,17 +539,7 @@ pub fn open_checked_step(
     let bodies = source
         .bodies
         .iter()
-        .map(|_| BodyOutcome {
-            tier: Tier::SurfaceBody,
-            approximate: true,
-            storage: Storage::Source,
-            healed: None,
-            refusal: None,
-            checked_refusal: None,
-            healing_failure: None,
-            upgrade_refusal: None,
-            first_blocker: None,
-        })
+        .map(|_| BodyOutcome::retained())
         .collect();
     let mut result = OpenedStep {
         source: Arc::new(source),
@@ -692,6 +696,14 @@ fn checked_admit_under(
                 break;
             }
         };
+        match repaired_retry(outcome, &definition, step, dec) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(error) => {
+                retain_surface(outcome, error.into());
+                break;
+            }
+        }
         outcome.refusal = Some(strict_refusal.clone().into());
         if current_operation_work().exhausted {
             break;
@@ -767,6 +779,175 @@ fn checked_admit_under(
             break;
         }
     }
+    for index in 0..result.bodies.len() {
+        if current_operation_work().exhausted {
+            break;
+        }
+        let outcome = &mut result.bodies[index];
+        if !matches!(outcome.storage, Storage::Source)
+            || !matches!(
+                outcome.refusal,
+                Some(Error::Source(ImportRefusal::Unsupported { .. }))
+            )
+        {
+            continue;
+        }
+        if let Err(error) = leave_out(outcome, &result.source, index, step, dec) {
+            retain_surface(outcome, error.into());
+            break;
+        }
+    }
+}
+
+/// After the definition as written refused, builds it again with every exact
+/// source repair that applies. A refusal of the repaired definition leaves
+/// the body and its original refusal as they were.
+fn repaired_retry(
+    outcome: &mut BodyOutcome,
+    definition: &crate::StepFile,
+    step: &StepId,
+    dec: &mut Decider,
+) -> Result<bool, catallax_numbers::Refusal> {
+    let Some((repaired, repairs)) = repair::repaired(definition, dec)? else {
+        return Ok(false);
+    };
+    if strict_retry(outcome, &repaired, step, dec)?.is_some() {
+        return Ok(false);
+    }
+    if repairs
+        .iter()
+        .any(|repair| matches!(repair, SourceRepair::ExtendedPatch { .. }))
+    {
+        outcome.approximate = true;
+    }
+    if outcome.tier == Tier::ValidSolid {
+        outcome.tier = Tier::RepairedSolid;
+    }
+    outcome.source_repairs = repairs;
+    Ok(true)
+}
+
+/// Reads of a refused body without faces, each leaving out a face a refusal names.
+const MAX_LEFT_OUT_ROUNDS: usize = 8;
+
+/// The face a refusal names, by source instance number.
+fn named_face(error: &Error) -> Option<crate::geometry_source::EntityId> {
+    match error {
+        Error::Source(ImportRefusal::Unsupported { entity, .. }) => {
+            entity.strip_prefix('#')?.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+fn describe(error: &Error) -> String {
+    match error {
+        Error::Source(refusal) => serde_json::to_string(refusal).unwrap_or_default(),
+        Error::Numerical(refusal) => format!("{}: {}", refusal.code, refusal.detail),
+    }
+}
+
+/// A body the checked paths refused, read again without each face a refusal
+/// names (up to [`MAX_LEFT_OUT_ROUNDS`] reads) and built as an open surface
+/// body of the rest. The body keeps the faces it left out, each with the
+/// refusal that named it, in [`BodyOutcome::source_repairs`]. A face is
+/// only left out where a refusal names it, so a refusal of the whole body
+/// leaves its retained source surfaces as they were.
+fn leave_out(
+    outcome: &mut BodyOutcome,
+    source: &TolerantFile,
+    index: usize,
+    step: &StepId,
+    dec: &mut Decider,
+) -> Result<(), catallax_numbers::Refusal> {
+    let body = &source.bodies[index];
+    let Some(retained) = &body.deferred_source else {
+        return Ok(());
+    };
+    let mut skip = std::collections::BTreeSet::new();
+    let mut left = Vec::new();
+    let mut named = outcome
+        .refusal
+        .as_ref()
+        .and_then(|error| named_face(error).map(|face| (face, describe(error))));
+    for _ in 0..MAX_LEFT_OUT_ROUNDS {
+        if let Some((face, refusal)) = named.take() {
+            if !skip.insert(face) {
+                return Ok(());
+            }
+            left.push(SourceRepair::LeftOutFace {
+                face: format!("#{face}"),
+                refusal,
+            });
+        }
+        let (definition, unread) = match retained.source().body_definition_leaving_out(
+            retained.entity(),
+            body.declared_solid,
+            retained.length_mm(),
+            &skip,
+            dec,
+        ) {
+            Ok(read) => read,
+            Err(ImportRefusal::ResourceLimit) => {
+                dec.check_deadline()?;
+                return Err(catallax_numbers::Refusal::new(
+                    "numbers.operation-budget",
+                    "operation work allowance exhausted",
+                ));
+            }
+            Err(_) => return Ok(()),
+        };
+        for (face, error) in unread {
+            if let Some(id) = face.strip_prefix('#').and_then(|id| id.parse().ok()) {
+                skip.insert(id);
+            }
+            left.push(SourceRepair::LeftOutFace {
+                face,
+                refusal: describe(&error.into()),
+            });
+        }
+        let faces: usize = definition
+            .shells
+            .iter()
+            .map(|shell| shell.faces.len())
+            .sum();
+        if left.is_empty() || faces == 0 {
+            return Ok(());
+        }
+        let file = crate::StepFile {
+            mm_per_unit: source.mm_per_unit.clone(),
+            solids: Vec::new(),
+            surface_models: vec![crate::SurfaceModel {
+                name: body.name.clone(),
+                shells: definition
+                    .shells
+                    .into_iter()
+                    .map(|shell| crate::SurfaceShell {
+                        closed: false,
+                        ..shell
+                    })
+                    .collect(),
+            }],
+        };
+        let mut candidate = BodyOutcome::retained();
+        match strict_retry(&mut candidate, &file, step, dec)? {
+            None => {
+                outcome.storage = candidate.storage;
+                outcome.tier = Tier::SurfaceBody;
+                outcome.approximate = true;
+                outcome.source_repairs = left;
+                return Ok(());
+            }
+            Some(error) => {
+                let error = Error::from(error);
+                named = named_face(&error).map(|face| (face, describe(&error)));
+                if named.is_none() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Reverify the immutable source and saved controls, then replay the ordinary

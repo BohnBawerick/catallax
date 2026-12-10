@@ -802,6 +802,7 @@ Between two planes the arc tangents meet at the edge station `p`. Both feet are 
 | `edges` | edge selection |
 | `distance` | `d1`, on the face matching the first pattern of each edge reference |
 | `other_distance` | optional `d2`, on the other face; `d1` when absent |
+| `overflow` | optional `"roll_over"`, the default, or `{"keep_neighbours": limits}` |
 
 **Definition.** Take one chosen edge `e` between `A` and `B`. The **contact curve** on `A` is the curve of `S_A` at distance `d1` from the curve of `e`, its intersection with the tube of radius `d1` about `e`, in the component next to `e`. The contact curve on `B` is the same with `d2`. The chamfer face is the ruled surface joining the point of each contact curve that lies in the normal plane of `e` at each point of `e`. `W_e` is the region between the ruled face and `e`. The result combines the `W_e` exactly as for a fillet, and ends meet a third face in the same way.
 
@@ -809,7 +810,7 @@ Exactness: two planes give a plane. A plane and a cylinder meeting at a circle g
 
 **Names.** `{"bevel": {"edge": <edge name>}}` and `{"corner": {"vertex": <vertex name>}}`. A two-distance chamfer must list its edges, because `"all"` gives no first face. The structural check rejects that combination, and a rebuild fails an edge that matches both patterns both ways round.
 
-**Impossible.** `d1 <= 0`, `d2 <= 0`, or section 1.5.
+**Impossible.** `d1 <= 0`, `d2 <= 0`, section 1.5, or incompatible explicit keep-neighbours constraints. Leaving a trimmed face triggers continuation onto the neighbouring face.
 
 - **Setback measured in space from the edge.** It is the distance a user measures on the part, and on planes it equals the usual setback. The alternative is distance measured along each surface. That is the same on planes, but on a curved face it needs geodesics, which neither kernel computes exactly.
 
@@ -826,7 +827,9 @@ On an exact source, the B-rep supports the following cases for straight bevels b
 
 **Corner refusals.** A zero limit means the corner fails at every positive common scale of the current setback pair, as when the mixed mitre fails a side test or the crossings for a single facet are noncoplanar. When a refusal establishes a positive limit, it gives an excluded setback pair at the current ratio, using exact values or certified enclosures. A pair can bound a local check, such as the feet meeting across an unchosen edge, without establishing the largest setback that fits the whole step. The B-rep can report such a pair alongside `maximum unknown`. A coverage refusal means the current construction has no route for that corner at any size. Support limits are computed only against planes. A smaller setback may build when a curved support causes the refusal.
 
-`bevel.edge` continues to name an edge run across neighbours. `corner.vertex` names the junction facets and setback closures. Report consumed input faces exactly as for fillet. For unequal distances, overlapping references must agree on which input face receives each distance. Conflicting assignments refuse. Missing contact, hull, continuation or trimming proofs remain implementation gaps.
+`bevel.edge` continues to name an edge run across neighbours. `corner.vertex` names the junction facets and setback closures. Report consumed input faces exactly as for fillet. The explicit keep-neighbours mode has the same station planes and preservation constraint. For unequal distances, overlapping references must agree on which input face receives each distance; conflicting assignments are a recipe error, never resolved by list order. Missing contact, hull, continuation or trimming proofs remain implementation gaps.
+
+The current recipe reader rejects the `overflow` field on chamfer steps for both exact and numerical sources.
 
 **B-rep continuation after a numerical fillet.** The [same source and physical-edge selection rules](#45-fillet) apply. A chamfer bevels edges between two planes. Each end closes against a plane or cylinder at a vertex with three incident edges. Against a plane, the closing edge is straight, including where the end plane is oblique. An edge against a cylinder refuses with `chamfer.tolerant-support`. Bevels that meet refuse with `chamfer.tolerant-end`. See the [construction rules and refusal codes](../crates/catallax-features/src/boolean_tolerant/blend.rs).
 
@@ -1815,7 +1818,7 @@ Settled in section 2.1.1. The application saves solved algebraic roots with exac
 
 ### 7.2 Fillet and chamfer ends, corners and overflow
 
-See [fillet ends, corners and overflow](#451-ends-corners-and-overflow) and [chamfer](#46-chamfer) for the constant-radius and constant-distance rules. Different radii use ordered steps. A variable-radius operation needs an explicit law and compatible junction schema, rather than changing this operation silently. General canal/corner carriers need certified derived surfaces.
+Settled for the constant-radius/distance operations in sections 4.5.1 and 4.6. Roll-over consumes neighbours by default and records consumed origins. Explicit setback limits provide keep-neighbours mode. Continuation, spherical fillet junctions and faceted chamfer junctions define ends and corners; hidden sheets trim by regularised material sets. Different radii use ordered steps. A variable-radius operation needs an explicit law and compatible junction schema, rather than changing this operation silently. General canal/corner carriers need certified derived surfaces.
 
 ### 7.3 Shell after booleans, and outward shells
 

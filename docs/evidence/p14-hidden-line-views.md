@@ -31,8 +31,12 @@ Strokes and work are the same at 1 and 4 threads. Each answer carries `app.view-
 
 ## Decided pieces against a mesh
 
-Each decided P5 stroke was checked by a ray from a point on it toward the viewer against a 0.001 mm chord mesh of the housing, counting only crossings strictly inside a triangle. 132 of 141 decided strokes agree. The 9 that differ all run along a face: a hole or bore wall seen along its axis, or the flange's top plane seen edge on. The kernel leaves a grazing ray visible and hides a ray inside the solid, and each of the 9 answers is right by the part's dimensions; a faceted mesh cannot decide such rays.
+Each decided P5 stroke was checked once, outside the tests, by a ray from a point on it toward the viewer against a 0.001 mm chord mesh of the housing, counting only crossings strictly inside a triangle. 132 of 141 decided strokes agree. The 9 that differ all run along a face: a hole or bore wall seen along its axis, or the flange's top plane seen edge on. The kernel leaves a grazing ray visible and hides a ray inside the solid, and each of the 9 answers is right by the part's dimensions; a faceted mesh cannot decide such rays.
+
+The test also checks each decided line and circle stroke of the iso view against a ray march through the housing built from the recipe's dimensions. It skips strokes whose ray meets the fillet region, which that judge does not model. It judges 27 of the 29 decided strokes, 18 of them hidden.
 
 ## Still refused
 
-Crossing pipes (P0) top and right still run out of the 100,000,000-unit allowance, as on main. With no limit they finish: top at 10,976,086,196 units, right at 203,730,829. Almost all of it is in classifying pieces. That cost is a separate follow-up, not part of this change.
+This change does not fix one agreed part. The P0 crossing pipes' top and right views still refuse the whole view, as on main. They stop with `numbers.operation-budget` at the 100,000,000-unit allowance. With no limit they finish: top at 10,976,086,196 units (about 11e9), right at 203,730,829 (about 2.0e8). Almost all of the work is in classifying pieces.
+
+The follow-up is a cheaper piece classifier, or a budgeted fallback that marks the remaining pieces uncertain instead of refusing. It is recorded under roadmap step 6.12.

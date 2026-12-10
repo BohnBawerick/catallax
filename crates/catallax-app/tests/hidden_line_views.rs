@@ -839,6 +839,7 @@ fn a_piece_too_short_for_the_fit_takes_its_neighbours_visibility() {
 #[test]
 fn p5_housing_views_come_out_with_undecided_pieces_marked() {
     let (model, body) = part(include_str!("../../../parts/P5-flanged-housing.json"));
+    let mut iso = None;
     for (name, d) in [
         ("front", vector(0, -1, 0)),
         ("top", vector(0, 0, 1)),
@@ -872,6 +873,9 @@ fn p5_housing_views_come_out_with_undecided_pieces_marked() {
             assert!(has(&answer, VIEW_UNCERTAIN_MARK), "{name}");
             assert!(uncertain > 0 && uncertain < view.strokes.len(), "{name}");
             let r = record(view);
+            if name == "iso" {
+                iso = Some(answer.value.clone());
+            }
             match &first {
                 None => first = Some((r, work.used)),
                 Some((r0, w0)) => {
@@ -882,4 +886,56 @@ fn p5_housing_views_come_out_with_undecided_pieces_marked() {
         }
     }
     set_threads(None);
+    let view = &iso.unwrap();
+    let mut judged = 0;
+    for s in &view.strokes {
+        if s.visibility == Visibility::Uncertain
+            || !matches!(
+                view.model.geom().curve(s.curve),
+                Curve::Line(_) | Curve::Circle(_)
+            )
+        {
+            continue;
+        }
+        let p = exact_middle(view, s);
+        if let Some(hidden) = housing_hides(p, [1.0, -1.0, 1.0]) {
+            assert_eq!(!hidden, seen(s), "iso at {p:?}");
+            judged += 1;
+        }
+    }
+    assert!(judged >= 20, "{judged} strokes judged");
+}
+
+/// An independent judge for the P5 housing from its recipe's dimensions:
+/// the revolved section about y, less four holes of radius 2 at radius 17
+/// with 90-degree countersinks from radius 2 at y = 3 to radius 4 at y = 5.
+/// `None` near the junction fillet, which the judge does not model.
+fn in_housing(q: [f64; 3]) -> Option<bool> {
+    let e = 1e-9;
+    let (r, y) = (q[0].hypot(q[2]), q[1]);
+    if (11.9..14.5).contains(&r) && (3.0..7.5).contains(&y) {
+        return None;
+    }
+    let section =
+        r > 8.0 + e && y > e && ((r < 22.0 - e && y < 5.0 - e) || (r < 12.0 - e && y < 30.0 - e));
+    let hole = 2.0 + (y - 3.0).clamp(0.0, 2.0) + e;
+    let drilled = [(17.0, 0.0), (0.0, 17.0), (-17.0, 0.0), (0.0, -17.0)]
+        .iter()
+        .any(|&(x, z)| (q[0] - x).hypot(q[2] - z) < hole);
+    Some(section && !drilled)
+}
+
+/// Whether the ray from `p` toward the viewer passes inside the housing,
+/// marched in binary64; `None` if it meets the fillet first.
+fn housing_hides(p: [f64; 3], d: [f64; 3]) -> Option<bool> {
+    let n = dot3(d, d).sqrt();
+    let d = d.map(|x| x / n);
+    let mut t = 1e-4;
+    while t < 100.0 {
+        if in_housing(std::array::from_fn(|k| p[k] + t * d[k]))? {
+            return Some(true);
+        }
+        t *= 1.001;
+    }
+    Some(false)
 }

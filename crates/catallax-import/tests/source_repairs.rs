@@ -23,10 +23,21 @@ fn open(name: &str) -> opened::OpenedStep {
 }
 
 fn open_bytes(bytes: &[u8]) -> opened::OpenedStep {
-    // The native admission after a leave-out spends what it is given; the
-    // checked repairs themselves need well under this.
-    with_operation_budget(2_000_000, || {
-        opened::open_step(
+    open_using(bytes, opened::open_step)
+}
+
+fn open_using(
+    bytes: &[u8],
+    opener: fn(
+        &[u8],
+        &str,
+        &StepId,
+        catallax_import::tolerant::ToleranceOptions,
+        &mut Decider,
+    ) -> Result<opened::OpenedStep, catallax_import::tolerant::Error>,
+) -> opened::OpenedStep {
+    with_operation_budget(20_000_000, || {
+        opener(
             bytes,
             &sha256_hex(bytes),
             &StepId::new("source").unwrap(),
@@ -40,14 +51,28 @@ fn open_bytes(bytes: &[u8]) -> opened::OpenedStep {
 
 fn checked_kind(file: &opened::OpenedStep) -> (BodyKind, usize) {
     let Some(BodyView::Certified { model, body }) = file.body(0) else {
-        panic!("a checked body is required");
+        panic!(
+            "a checked body is required: {:?}, native work {}",
+            file.bodies()[0].refusal(),
+            file.native_admission_work_used()
+        );
     };
     (model.body(body).kind, model.faces_of_body(body).len())
 }
 
 #[test]
 fn a_hole_touching_the_outer_rim_becomes_one_loop_through_the_vertex_twice() {
-    let file = open("pocket-touching-top-rim.step");
+    let source = include_str!("fixtures/repairs/pocket-touching-top-rim.step");
+    let rotated = source.replace(
+        "EDGE_LOOP('',(#100,#101,#102,#103,#104))",
+        "EDGE_LOOP('',(#101,#102,#103,#104,#100))",
+    );
+    for source in [source, rotated.as_str()] {
+        assert_joined_pocket(open_bytes(source.as_bytes()));
+    }
+}
+
+fn assert_joined_pocket(file: opened::OpenedStep) {
     assert!(
         file.first_refusal().is_some(),
         "the bounds as written refuse"
@@ -115,21 +140,29 @@ fn a_patch_short_of_its_trims_is_continued_exactly_to_the_corners() {
 }
 
 #[test]
-fn a_degree_one_patch_reaches_a_trim_less_than_a_nanometre_past_its_knot() {
+fn a_linear_patch_reaches_a_trim_less_than_a_nanometre_past_its_knot() {
     let source = include_str!("fixtures/repairs/twisted-roof-short-of-its-trims.step")
         .replace("9.84375,0.,10.", "9.99999999999,0.,10.")
         .replace("9.84375,10.,11.96875", "9.99999999999,10.,11.999999999998");
-    let file = open_bytes(source.as_bytes());
-    assert_eq!(checked_kind(&file), (BodyKind::Solid, 6));
-    assert!(
-        file.bodies()[0]
-            .source_repairs()
-            .contains(&SourceRepair::ExtendedPatch {
-                face: "#148".into(),
-                side: PatchSide::UMax,
-                share_of_end_span: "1/984374999999".into(),
-            })
-    );
+    let quadratic = source
+        .replace(
+            "#5=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#1,#2),(#3,#4))",
+            "#201=CARTESIAN_POINT('',(5.078124999995,0.,10.));\n#202=CARTESIAN_POINT('',(5.078124999995,10.,11.015624999999));\n#5=B_SPLINE_SURFACE_WITH_KNOTS('',2,1,((#1,#2),(#201,#202),(#3,#4))",
+        )
+        .replace(".F.,(2,2),(2,2),(0.,1.)", ".F.,(3,3),(2,2),(0.,1.)");
+    for source in [source, quadratic] {
+        let file = open_bytes(source.as_bytes());
+        assert_eq!(checked_kind(&file), (BodyKind::Solid, 6));
+        assert!(
+            file.bodies()[0]
+                .source_repairs()
+                .contains(&SourceRepair::ExtendedPatch {
+                    face: "#148".into(),
+                    side: PatchSide::UMax,
+                    share_of_end_span: "1/984374999999".into(),
+                })
+        );
+    }
 }
 
 #[test]
@@ -137,7 +170,7 @@ fn a_degree_one_patch_cannot_use_the_opposite_extension_to_raise_its_cap() {
     let source = include_str!("fixtures/repairs/twisted-roof-short-of-its-trims.step")
         .replace("9.84375,0.,10.", "9.525,0.,10.")
         .replace("9.84375,10.,11.96875", "9.525,10.,11.905");
-    let file = open_bytes(source.as_bytes());
+    let file = open_using(source.as_bytes(), opened::open_checked_step);
     assert_eq!(checked_kind(&file), (BodyKind::Surface, 5));
     let [SourceRepair::LeftOutFace { face, .. }] = file.bodies()[0].source_repairs() else {
         panic!("the roof beyond the extension cap must be left out");
@@ -147,26 +180,43 @@ fn a_degree_one_patch_cannot_use_the_opposite_extension_to_raise_its_cap() {
 
 #[test]
 fn a_face_on_an_unread_surface_is_left_out_of_a_named_surface_body() {
-    let file = open("box-face-on-unread-surface.step");
-    let body = &file.bodies()[0];
-    assert_eq!(body.tier(), Tier::SurfaceBody);
-    assert_eq!(checked_kind(&file), (BodyKind::Surface, 5));
-    let [SourceRepair::LeftOutFace { face, refusal }] = body.source_repairs() else {
-        panic!("one left-out face is required: {:?}", body.source_repairs());
-    };
-    assert_eq!(face, "#152");
-    assert!(refusal.starts_with("import.geometry-mapping-required"));
+    let source = include_str!("fixtures/repairs/box-face-on-unread-surface.step");
+    let zero_scale = source.replace(
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,#142,$,#143,1.,$)",
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,#142,$,#143,0.,$)",
+    );
+    let checked = open_using(source.as_bytes(), opened::open_checked_step);
+    let default = open_bytes(zero_scale.as_bytes());
+    let failure = default
+        .tolerant_admission()
+        .unwrap()
+        .body_failure(0)
+        .unwrap();
+    assert!(!failure.resource_limited());
+    for file in [checked, default] {
+        let body = &file.bodies()[0];
+        assert_eq!(body.tier(), Tier::SurfaceBody);
+        assert_eq!(checked_kind(&file), (BodyKind::Surface, 5));
+        let [SourceRepair::LeftOutFace { face, refusal }] = body.source_repairs() else {
+            panic!("one left-out face is required: {:?}", body.source_repairs());
+        };
+        assert_eq!(face, "#152");
+        assert!(refusal.starts_with("import.geometry-mapping-required"));
+    }
 }
 
 #[test]
 fn a_face_with_an_unsupported_carrier_entity_is_left_out_after_a_read_refusal() {
     let source = include_str!("fixtures/repairs/box-face-on-unread-surface.step")
         .replace("SURFACE_REPLICA", "USER_DEFINED_SURFACE");
-    let file = open_bytes(source.as_bytes());
-    assert_eq!(checked_kind(&file), (BodyKind::Surface, 5));
-    let [SourceRepair::LeftOutFace { face, refusal }] = file.bodies()[0].source_repairs() else {
-        panic!("expected one left-out face");
-    };
-    assert_eq!(face, "#152");
-    assert!(refusal.contains("#145"));
+    for opener in [opened::open_step, opened::open_checked_step] {
+        let file = open_using(source.as_bytes(), opener);
+        assert_eq!(checked_kind(&file), (BodyKind::Surface, 5));
+        let [SourceRepair::LeftOutFace { face, refusal }] = file.bodies()[0].source_repairs()
+        else {
+            panic!("expected one left-out face");
+        };
+        assert_eq!(face, "#152");
+        assert!(refusal.contains("#145"));
+    }
 }

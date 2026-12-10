@@ -7,10 +7,6 @@ use crate::{
 use catallax_numbers::Rational;
 use std::collections::BTreeSet;
 
-pub(crate) struct Definition {
-    pub scale: Rational,
-    pub bodies: Vec<BodyDefinition>,
-}
 pub(crate) struct BodyDefinition {
     pub name: String,
     pub solid: bool,
@@ -146,10 +142,10 @@ impl ParsedStep {
         Ok((definition, unread))
     }
 
-    pub(crate) fn retained_definition(
+    pub(crate) fn retained_inventory(
         &self,
         dec: &mut Decider,
-    ) -> Result<Definition, ImportRefusal> {
+    ) -> Result<(Rational, Vec<ModelDeclaration>), ImportRefusal> {
         let scale = crate::recognize::source_length_scale(&self.graph, dec)?;
         // A prototype is not an occurrence. Do not publish unplaced duplicates.
         for id in self.entities() {
@@ -183,30 +179,12 @@ impl ParsedStep {
                 });
             }
         }
-        let declarations = self.model_declarations(dec)?;
-        let mut adapter = Adapter {
-            source: self,
-            scale: scale.clone(),
-            dec,
-            active: BTreeSet::new(),
-            native: false,
-            body: None,
-            leave_out: None,
-        };
-        let mut bodies = Vec::new();
-        // Keep the established solid-then-surface inventory ordering.
-        for solid in [true, false] {
-            for model in &declarations {
-                if (model.kind == ModelDeclarationKind::Solid) != solid {
-                    continue;
-                }
-                bodies.push(adapter.model(model.entity, solid)?);
-            }
-        }
-        if bodies.is_empty() {
+        let mut declarations = self.model_declarations(dec)?;
+        declarations.sort_by_key(|model| model.kind != ModelDeclarationKind::Solid);
+        if declarations.is_empty() {
             return Err(invalid(0, "no finite body declaration"));
         }
-        Ok(Definition { scale, bodies })
+        Ok((scale, declarations))
     }
 }
 impl Adapter<'_> {

@@ -743,13 +743,14 @@ fn read_inner(
     options: ToleranceOptions,
     dec: &mut Decider,
 ) -> Result<TolerantFile, Error> {
-    read_with_document(bytes, expected_sha256, options, dec).map(|(_, file)| file)
+    read_with_document(bytes, expected_sha256, options, false, dec).map(|(_, file)| file)
 }
 
 fn read_with_document(
     bytes: &[u8],
     expected_sha256: &str,
     options: ToleranceOptions,
+    defer_unsupported: bool,
     dec: &mut Decider,
 ) -> Result<(ParsedStep, TolerantFile), Error> {
     dec.charge_work(bytes.len() as u64)?;
@@ -786,18 +787,33 @@ fn read_with_document(
                 dec.check_deadline()
                     .map_err(|_| ImportRefusal::ResourceLimit)?;
             }
-            let definition = parsed.retained_definition(dec)?;
-            let mut bodies = Vec::new();
-            for source in definition.bodies {
-                let mut body = TolerantBody::new(&source.name, source.solid, &options);
-                for shell in source.shells {
-                    body.shell(&shell.name, shell.closed, &shell.faces, dec)?;
-                }
+            let (scale, declarations) = parsed.retained_inventory(dec)?;
+            let mut bodies = Vec::with_capacity(declarations.len());
+            for model in declarations {
+                let solid = model.kind == crate::geometry_source::ModelDeclarationKind::Solid;
+                let body = match parsed.body_definition(model.entity, solid, &scale, false, dec) {
+                    Ok(source) => {
+                        let mut body = TolerantBody::new(&source.name, source.solid, &options);
+                        for shell in source.shells {
+                            body.shell(&shell.name, shell.closed, &shell.faces, dec)?;
+                        }
+                        body
+                    }
+                    Err(ImportRefusal::Unsupported { .. }) if defer_unsupported => {
+                        TolerantBody::retained(
+                            &format!("#{}", model.entity),
+                            solid,
+                            parsed.retained_body(model.entity, &scale),
+                            &options,
+                        )
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 bodies.push(body);
             }
             TolerantFile {
                 source_sha256: expected_sha256.into(),
-                mm_per_unit: definition.scale,
+                mm_per_unit: scale,
                 options,
                 bodies,
             }

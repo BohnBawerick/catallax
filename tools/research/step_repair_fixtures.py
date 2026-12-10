@@ -112,7 +112,7 @@ def edge_registry(w):
         return (reg[(a, b)], True)
     w.edge = edge
 
-def box_faces(w, X, Y, Z, top=None, skip=()):
+def box_faces(X, Y, Z):
     """Six faces of [0,X]x[0,Y]x[0,Z], loops ccw about outward normal."""
     P = lambda x,y,z: (x,y,z)
     faces = {}
@@ -129,14 +129,14 @@ def write(name, w, roots):
 
 # 0. control: a clean box
 w = W(); edge_registry(w)
-fs = [poly_face(w, k, *v) for k, v in box_faces(w, 10, 20, 30).items()]
+fs = [poly_face(w, k, *v) for k, v in box_faces(10, 20, 30).items()]
 write("control-box.step", w, [w.solid(fs)])
 
 # 1. orientation: one face written inside out (normal in, loop reversed): self-consistent face,
 #    but its edge uses run the same way as its neighbours'.
 w = W(); edge_registry(w)
 fs = []
-for k, (pts, n, x) in box_faces(w, 10, 20, 30).items():
+for k, (pts, n, x) in box_faces(10, 20, 30).items():
     if k == 'right':
         fs.append(poly_face(w, k, pts, n, x, same=False, flip_loop=True))
     else:
@@ -147,7 +147,7 @@ write("box-one-face-inside-out.step", w, [w.solid(fs)])
 w = W(); edge_registry(w)
 X, Y, Z = 10, 10, 10
 A, B, C, D = (5,0,Z), (3,4,Z), (7,4,Z), (5,4,6)
-faces = box_faces(w, X, Y, Z)
+faces = box_faces(X, Y, Z)
 fs = []
 for k, (pts, n, x) in faces.items():
     if k == 'top':
@@ -189,7 +189,7 @@ def roof(fname, a, b):
   e_left = w.curve_edge((0,0,Z), (0,Y,Z), left_c)
   e_right = w.curve_edge((X,0,Z), (X,Y,Z), right_c)
   fs = []
-  faces = box_faces(w, X, Y, Z)
+  faces = box_faces(X, Y, Z)
   for k in ['bottom', 'front', 'back']:
       pts, n, x = faces[k]; fs.append(poly_face(w, k, pts, n, x))
   # left (x=0, normal -x): (0,0,0) -> (0,0,Z) -> roof -> (0,Y,Z) -> (0,Y,0)
@@ -248,7 +248,7 @@ tube("tube-seam-inside-a-face.step", (0,-5))
 #    not take (a SURFACE_REPLICA of a plane).
 w = W(); edge_registry(w)
 fs = []
-for k, (pts, n, x) in box_faces(w, 10, 20, 30).items():
+for k, (pts, n, x) in box_faces(10, 20, 30).items():
     if k == 'right':
         base = w.plane(pts[0], n, x)
         op = w.add("CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,#%d,$,#%d,1.,$)" % (w.dir((1,0,0)), w.pt((0,0,0))))

@@ -2,8 +2,7 @@
 //!
 //! Each repair rewrites the retained definition of one body, never the source
 //! bytes, and the strict builder then checks the result as it checks any
-//! source. Where that retry refuses, the original refusal stands and healing
-//! ran before the retry. Native admission can still try the retained body.
+//! source. If that retry refuses, the previous admission outcome stands.
 //!
 //! The repairs follow the import notes of SolidCraft's solidcore reader
 //! (Apache-2.0); the code here is Catallax's own.
@@ -87,19 +86,18 @@ pub(super) fn repaired(
     dec: &mut Decider,
 ) -> Result<Option<(StepFile, Vec<SourceRepair>)>, Refusal> {
     let mut repairs = Vec::new();
-    let shells = file.solids.iter_mut().map(|solid| &mut solid.faces).chain(
-        file.surface_models
-            .iter_mut()
-            .flat_map(|model| model.shells.iter_mut().map(|shell| &mut shell.faces)),
-    );
-    for faces in shells {
-        for face in faces.iter_mut() {
-            dec.charge_work(1)?;
-            if let Some(repair) = join_touching_loops(face, dec)? {
-                repairs.push(repair);
-            }
-            repairs.extend(extend_patch(face, dec)?);
+    let [solid] = file.solids.as_mut_slice() else {
+        return Ok(None);
+    };
+    if !file.surface_models.is_empty() {
+        return Ok(None);
+    }
+    for face in &mut solid.faces {
+        dec.charge_work(1)?;
+        if let Some(repair) = join_touching_loops(face, dec)? {
+            repairs.push(repair);
         }
+        repairs.extend(extend_patch(face, dec)?);
     }
     Ok((!repairs.is_empty()).then_some((file, repairs)))
 }
@@ -220,6 +218,11 @@ fn join_touching_loops(
                 done += 1;
             }
         }
+        dec.charge_work(uses.len() as u64)?;
+        let Some(first) = uses.iter().position(|edge| passes[start(edge)].len() == 1) else {
+            return Ok(None);
+        };
+        uses.rotate_left(first);
         let outer = members.iter().any(|&w| face.loops[bounds[w]].outer);
         gone.extend(members.iter().filter(|&&w| w != stay).map(|&w| bounds[w]));
         joined.insert(
@@ -420,7 +423,16 @@ fn reach(
     limit: &Rational,
     dec: &mut Decider,
 ) -> Result<Option<Rational>, Refusal> {
-    let approx = if line.len() > 2 {
+    let [a, rest @ .., b] = line else {
+        return Ok(None);
+    };
+    dec.charge_work(line.len() as u64)?;
+    let linear = rest.iter().enumerate().all(|(i, control)| {
+        let t =
+            Rational::from_ratio((i + 1) as i64, (line.len() - 1) as i64).expect("nonzero degree");
+        lerp(a, b, &t) == *control
+    });
+    let approx = if !linear {
         dec.charge_work(line.len() as u64)?;
         line.iter()
             .map(|h| h.each_ref().map(Rational::to_f64_nearest))
@@ -429,18 +441,16 @@ fn reach(
         Vec::new()
     };
     for target in targets {
-        let parameter = match line {
-            [a, b] => {
-                dec.charge_work(3)?;
-                let weight_delta = &b[3] - &a[3];
-                (0..3).find_map(|k| {
-                    let offset = &(&target[k] * &a[3]) - &a[k];
-                    let slope = &(&b[k] - &a[k]) - &(&target[k] * &weight_delta);
-                    offset.checked_div(&slope)
-                })
-            }
-            [_] | [] => return Ok(None),
-            _ => search_parameter(&approx, target, high, limit, dec)?,
+        let parameter = if linear {
+            dec.charge_work(3)?;
+            let weight_delta = &b[3] - &a[3];
+            (0..3).find_map(|k| {
+                let offset = &(&target[k] * &a[3]) - &a[k];
+                let slope = &(&b[k] - &a[k]) - &(&target[k] * &weight_delta);
+                offset.checked_div(&slope)
+            })
+        } else {
+            search_parameter(&approx, target, high, limit, dec)?
         };
         let Some(s) = parameter else {
             continue;

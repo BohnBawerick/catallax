@@ -2,7 +2,7 @@
 
 Three exact source repairs now run after the strict build refuses a body. The [import contract](../../pieces/08-step-import-repair.md#exact-source-repairs-after-a-strict-refusal) describes them. Every fixture below comes from [`step_repair_fixtures.py`](../../../tools/research/step_repair_fixtures.py). The tests open the three fixtures in `crates/catallax-import/tests/fixtures/repairs`. Run the script into an empty folder to get the rest.
 
-Each fixture was opened with the census observer (`opened_import`, 20M work allowance) at main and at this change. Its export then went through the census tool's raw OpenCASCADE 8.0.1 check (`opened_import_census.py raw`).
+The initial fixture comparison used the census observer (`opened_import`, 20M work allowance) at main and at this change. Its export then went through the census tool's raw OpenCASCADE 8.0.1 check (`opened_import_census.py raw`).
 
 ## Fixtures that change
 
@@ -10,7 +10,9 @@ Each fixture was opened with the census observer (`opened_import`, 20M work allo
 | --- | --- | --- | --- |
 | `pocket-touching-top-rim` | A pocket's rim touches the top face's outer edge at one vertex, written as two bounds | Strict build refuses (`topology.euler`). Sampled tolerant solid, 879,326 work | Certified repaired solid, one loop through the vertex twice, 26,062 work. Raw check valid |
 | `twisted-roof-short-of-its-trims` | A bilinear roof patch written 1/64 short of its edges at both ends of u | Strict build refuses (a physical edge does not cover a patch row). Sampled tolerant solid, raw check invalid, 6,256,620 work | Certified repaired solid with the patch continued at both ends. Initial observation: 55,319 work, raw check valid. Each end moves by 1/62 of the original span |
-| `box-face-on-unread-surface` | One box face on a `SURFACE_REPLICA` | Retained source surfaces, no B-rep, nothing exported. Native admission spends the 20M allowance | Checked surface body of the other five faces, naming `#152` as left out. Raw check valid as a surface. Native admission still spends the allowance |
+| `box-face-on-unread-surface` | One box face on a `SURFACE_REPLICA` | Retained source surfaces, no B-rep, nothing exported. Native admission spends the 20M allowance | Checked surface body of the other five faces, naming `#152` as left out. Raw check valid as a surface. In the initial run, native admission spent the allowance |
+
+The repair now runs after native admission. The checked-only opener rebuilds the original replica fixture as a five-face surface body. The default opener can run leave-out when native admission leaves work available, as tested with a zero-scale variant of the same replica.
 
 ## Fixtures that do not change
 

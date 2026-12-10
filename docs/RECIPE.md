@@ -67,7 +67,7 @@ The [tolerance and proof rules](ARCHITECTURE.md#tolerance-and-proof) apply to ea
 
 A body is a solid: a bounded closed set `S` in space that is the closure of its interior. Set operations are regularised: `A ∪* B` is the closure of the interior of `A ∪ B`, and likewise for `−` and `∩`. The empty set is a valid body. Its result is the empty body, not a refusal.
 
-Each definition below defines the point set `S` the step makes. The face structure is the maximal one on its boundary, as in the B-rep half's contract (ND6): no edge separates two faces on the same surface with the same sense. One bounded exception: a fillet rail that touches a countersink mouth at an isolated point cuts a cap off the plane beside that contact, because a maximal face would pass through the contact vertex twice. Each cap keeps the plane's names. Each face carries the names of section 3.
+Each definition below defines the point set `S` the step makes. The face structure is the maximal one on its boundary, as in the B-rep half's contract (ND6): no edge separates two faces on the same surface with the same sense. Two bounded exceptions. A fillet rail that touches a countersink mouth at an isolated point cuts a cap off the plane beside that contact, because a maximal face would pass through the contact vertex twice. Each cap keeps the plane's names. An imprint keeps the edges it cuts into faces (section 4.23). Each face carries the names of section 3.
 
 Agreement between the kernels is agreement on the set and on the names. The B-rep's boundary must be the boundary of `S`. The field must be negative inside `S`, positive outside and zero on its boundary. It need not be the true signed distance, except where a definition reads distance values: offset, shell, thicken, smooth blend and graded features. At every boundary point away from edges, both kernels must report the same origin set.
 
@@ -212,8 +212,9 @@ Each operation's section lists the roles it makes. All of them:
 | `smooth` | smooth blend | none |
 | `imported` | STEP import | `key` |
 | `mesh` | mesh import | none |
+| `cut` | split | none |
 
-Sketches, paths, booleans and drafts make no origins.
+Sketches, paths, booleans, imprints and drafts make no origins.
 
 Origins have a canonical order: the order of their compact canonical JSON text, compared byte by byte. Any implementation can compute it from the text alone.
 
@@ -1426,6 +1427,45 @@ Version 5 adds `mesh_decimate`: a closed triangle mesh with edges collapsed towa
 
 - **A triangle count, not a deviation.** SMLib's stopping test also takes a maximum quadric error, but its own code applies it only when an edge first enters the queue. A count is what a designer can predict. A bound on distance from the input needs a certified surface-to-surface distance, which coverage follow-on item 3 can add.
 - **One placement per edge, as in SMLib.** The alternative tries the other two placements of a refused edge and queues again every edge whose neighbourhood a collapse changes, so that an empty queue proves no allowed collapse is left. SMLib does neither. It would test again the edges around every neighbour of the surviving vertex after each collapse, and it can change results this step gives today.
+
+### 4.23 Imprint
+
+Version 6 adds `imprint`: the target with its faces cut where a tool body's boundary meets them.
+
+| Parameter | Value |
+|---|---|
+| `target` | body `A` |
+| `tool` | body `B` |
+
+**Definition.** The point set is `A`. Each face of `A` is cut along the curves where the boundary of `B` meets it, and the cuts stay as edges. A tool that misses `A`, or an empty tool, leaves the faces of `A` as they are.
+
+**Names.** None made. Each piece keeps the set of the face it came from (rule 3 of section 3.2), so a reference to that origin resolves to every piece. A reference with `near` (section 3.4) picks one.
+
+**Impossible.** A target or tool with no material, such as a surface body.
+
+- **The cuts break the maximal face structure on purpose.** An imprint exists to keep edges between faces on one surface, so its own result is the second exception of section 1.4. A later step that sews faces, such as a boolean or a split, merges the pieces back. The alternative is keeping imprint edges through every later step. Each operation would then have to tell an imprint edge from a redundant one, and existing recipes would make different faces.
+- **The tool is a body.** To imprint a sketch on a face, extrude the sketch through the face and imprint with that body. Curves alone have no recipe step that makes them a body. The kernel call `catallax_boolean::imprint_body` also takes a wire body whose curves lie on the target.
+
+### 4.24 Split
+
+Version 6 adds `split`: the part of a body on one side of a plane.
+
+| Parameter | Value |
+|---|---|
+| `target` | body `A` |
+| `plane` | a placement; its local `z = 0` plane is the cut and its local `+z` the normal `n` |
+| `keep` | `"above"`, the side `n` points to, or `"below"` |
+
+**Definition.** With `H` the closed half-space of points `p` with `(p - o)·n >= 0`, where `o` is the plane's origin, `above` is `A ∩* H` and `below` is `A −* H`, regularised (section 1.4).
+
+**Names.** `cut` for the faces on the plane. Every other face follows rules 2 to 4 of section 3.2.
+
+**Impossible.** Only what a boolean finds impossible. A plane that misses `A` keeps all of `A` on one side and nothing on the other.
+
+- **One side per step.** Two steps give both parts. The alternative is one step that returns both parts. A step makes one body, and the two parts in one body would touch along the cut.
+- **A plane, not any tool.** A split by a solid tool is a boolean: `intersect` keeps the inside and `subtract` the outside. The kernel call `catallax_boolean::split_body` returns both parts from one pass.
+
+The B-rep half builds `H` as a block that holds the target's certified bounding sphere on the kept side, so no face of the block but the cut meets the target. The field kernel refuses `imprint` and `split` with `field.unsupported-operation`.
 
 ## 5. On-disk form
 

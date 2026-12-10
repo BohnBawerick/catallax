@@ -923,6 +923,43 @@ fn build(
             };
             BodyValue { body, radius }
         }
+        Operation::Imprint { target, tool } => {
+            let a = &bodies[target];
+            let b = &bodies[tool];
+            require_material(model, &[a.body, b.body])?;
+            let body = catallax_boolean::imprint_body(model, a.body, b.body, dec)
+                .map_err(|e| e.refusal)?
+                .body;
+            BodyValue {
+                body,
+                radius: a.radius.clone(),
+            }
+        }
+        Operation::Split {
+            target,
+            plane,
+            keep,
+        } => {
+            let a = &bodies[target];
+            require_material(model, &[a.body])?;
+            let cut = Origin {
+                step: step.id.clone(),
+                role: catallax_recipe::Role::Cut,
+            };
+            let plane = crate::profile::placement(plane, dec)?;
+            let (tool, _) = catallax_boolean::half_space(model, &plane, &a.radius, vec![cut])?;
+            let op = match keep {
+                catallax_recipe::SplitSide::Above => BoolOp::Intersect,
+                catallax_recipe::SplitSide::Below => BoolOp::Subtract,
+            };
+            let body = boolean(model, a.body, tool, op, dec)
+                .map_err(|e| e.refusal)?
+                .body;
+            BodyValue {
+                body,
+                radius: a.radius.clone(),
+            }
+        }
         Operation::Draft {
             body,
             faces,

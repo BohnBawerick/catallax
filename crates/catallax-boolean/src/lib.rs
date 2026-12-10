@@ -41,6 +41,7 @@ mod project;
 mod region;
 mod sewing;
 mod spline_fillet;
+mod split;
 mod stages;
 mod subgap;
 mod torus_region;
@@ -63,6 +64,7 @@ use catallax_shapes::{Point3, RPoint3};
 use catallax_topology::{Body, BodyId, BodyKind, EdgeId, FaceId, Model};
 
 pub use face_queries::PreparedFaceQueries;
+pub use split::{SplitAnswer, half_space, imprint_body, split_body, split_by_plane};
 pub use subgap::SUB_TOLERANCE_MERGE;
 pub use validation::check_body;
 

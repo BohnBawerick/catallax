@@ -136,6 +136,8 @@ pub enum Role {
     },
     /// The surface of an imported mesh.
     Mesh,
+    /// The face a split leaves on its plane.
+    Cut,
 }
 
 impl Role {
@@ -161,6 +163,7 @@ impl Role {
             Role::Smooth => "smooth",
             Role::Imported { .. } => "imported",
             Role::Mesh => "mesh",
+            Role::Cut => "cut",
         }
     }
 }

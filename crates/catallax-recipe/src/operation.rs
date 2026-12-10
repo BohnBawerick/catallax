@@ -250,6 +250,23 @@ pub enum Operation {
         /// The second body.
         tool: StepId,
     },
+    /// The target with its faces cut where a tool body's boundary meets them.
+    /// The material is the target's; the tool adds none.
+    Imprint {
+        /// The body whose faces are cut.
+        target: StepId,
+        /// The body whose boundary marks the cuts.
+        tool: StepId,
+    },
+    /// The part of a body on one side of a plane.
+    Split {
+        /// The body to split.
+        target: StepId,
+        /// Places the cutting plane: its local `z = 0` plane, normal local `+z`.
+        plane: Pose,
+        /// Which side to keep.
+        keep: SplitSide,
+    },
     /// Edges rounded by a rolling ball.
     Fillet {
         /// The body.
@@ -552,6 +569,8 @@ impl Operation {
             Operation::Revolve { .. } => "revolve",
             Operation::Hole { .. } => "hole",
             Operation::Boolean { .. } => "boolean",
+            Operation::Imprint { .. } => "imprint",
+            Operation::Split { .. } => "split",
             Operation::Fillet { .. } => "fillet",
             Operation::FilletVariable { .. } => "fillet_variable",
             Operation::FilletG2 { .. } => "fillet_g2",
@@ -626,8 +645,11 @@ impl Operation {
             | Operation::ExtrudeNext {
                 target, profile, ..
             } => vec![(target, Body), (profile, Profile)],
-            Operation::Hole { target, .. } => vec![(target, Body)],
+            Operation::Hole { target, .. } | Operation::Split { target, .. } => {
+                vec![(target, Body)]
+            }
             Operation::Boolean { target, tool, .. }
+            | Operation::Imprint { target, tool }
             | Operation::MeshBoolean { target, tool, .. }
             | Operation::SmoothBlend { target, tool, .. } => {
                 vec![(target, Body), (tool, Body)]
@@ -710,6 +732,16 @@ pub struct VariableFilletEdge {
     pub from: VertexName,
     /// Radius along the edge, starting at `from`.
     pub radius: RadiusLaw,
+}
+
+/// The side of its plane that a split keeps.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitSide {
+    /// The side the plane's normal points to.
+    Above,
+    /// The other side.
+    Below,
 }
 
 /// The side of an unbounded profile tool, relative to its authored sketch plane.

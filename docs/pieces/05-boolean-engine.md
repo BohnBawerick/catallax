@@ -253,6 +253,12 @@ each Boss into the accumulated body. This path therefore supports separated
 Bezier glyphs with counters. A single Catallax extrusion can already carry
 several closed regions as separate lumps.
 
+### Imprint and split as user operations
+
+`imprint_body(model, target, tool, dec)` adds a body with the target's material whose faces are cut where the tool meets them. A solid tool imprints the section graph of the two boundaries, built by the ordinary intersect and imprint stages. A wire tool imprints its own curves: each curve is cut where it crosses a support of the target that does not contain it, where it meets another tool curve and at its ends, and each piece takes the faces whose trimmed region contains it. An empty tool imprints nothing. The pieces are sewn without the face merge of the sew stage, so the result is not maximal; the target's lump and shell partition is kept. The answer's report lists the intersect, imprint and sew stages.
+
+`split_body(model, target, tool, dec)` returns the target's parts inside and outside a tool solid: the bodies `boolean` gives for the intersection and the difference, from one pass of intersect, imprint and classify and two sews. When that pass refuses, the two booleans run on their own, with their own fallbacks. `split_by_plane` splits by the half-space on the side of a plane its normal points to, built by `half_space` as a block around the target's bounded box.
+
 ## Points and bodies
 
 `classify_point(model, body, point, dec)` decides where a rational point lies:
@@ -347,6 +353,13 @@ Every performed predicate retains the caller's decider and remaining allowance.
 | `boolean.merge-ambiguous` | sew | a decision behind a merge of faces, edges or vertices ended `NotExact` |
 | `boolean.no-rational-point` | where `face_point` was called (usually classify) | no rational point was found on a face's surface where one is needed |
 | `boolean.torus-chart-required` | where face membership or projection was called | a torus boundary is not covered by the complete-circle periodic region path |
+| `boolean.imprint-tool-kind` | intersect | an imprint tool is a surface body, or the target itself |
+| `boolean.imprint-off-body` | intersect | a piece of a wire tool lies on no face of the target |
+| `boolean.imprint-open-end` | intersect | a wire tool ends inside one face without meeting another tool curve |
+| `boolean.imprint-overlap` | intersect | two wire tool curves share a carrier |
+| `boolean.imprint-slit` | imprint | a tool curve has the same face piece on both sides |
+| `boolean.split-tool` | intersect | a body is asked to split itself |
+| `boolean.split-plane` | intersect | a split plane has no rational origin, or the target has no bounded box |
 
 Refusals of pieces 1, 2 and 4 keep their codes. The stage of a refusal from `classify_point` or `face_point` called inside a stage is that stage. Called directly, they return the code alone.
 
@@ -422,6 +435,13 @@ pub fn sew(model: &mut Model, imprinted: &Imprinted, selection: &Selection, dec:
 pub fn classify_point(model: &mut Model, body: BodyId, point: &RPoint3, dec: &mut Decider) -> Outcome<Containment>;
 pub fn face_point(model: &mut Model, face: FaceId, dec: &mut Decider) -> Answered<RPoint3>;
 pub const SUB_TOLERANCE_MERGE: &str = "boolean.sub-tolerance-merge";
+
+#[derive(Clone, Debug)]
+pub struct SplitAnswer { pub inside: BodyId, pub outside: BodyId, pub marks: MarkLog, pub report: StageReport }
+pub fn imprint_body(model: &mut Model, target: BodyId, tool: BodyId, dec: &mut Decider) -> Result<BooleanAnswer, BooleanRefusal>;
+pub fn split_body(model: &mut Model, target: BodyId, tool: BodyId, dec: &mut Decider) -> Result<SplitAnswer, BooleanRefusal>;
+pub fn split_by_plane(model: &mut Model, target: BodyId, plane: &Pose, dec: &mut Decider) -> Result<SplitAnswer, BooleanRefusal>;
+pub fn half_space(model: &mut Model, plane: &Pose, bound: &Rational, cut: Vec<Origin>) -> Result<(BodyId, FaceId), Refusal>;
 ```
 
 ## What defines correct behaviour

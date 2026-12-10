@@ -32,6 +32,16 @@ pub(crate) fn check(recipe: &Recipe) -> Result<(), RecipeError> {
                 message: "extrude_from requires catallax-recipe/6".into(),
             });
         }
+        if recipe.format != FORMAT_V6
+            && matches!(
+                &step.op,
+                Operation::Imprint { .. } | Operation::Split { .. }
+            )
+        {
+            return Err(RecipeError::Parse {
+                message: "imprint and split require catallax-recipe/6".into(),
+            });
+        }
         if recipe.format == FORMAT
             && matches!(
                 &step.op,
@@ -272,6 +282,7 @@ fn makes_faces(op: &Operation) -> bool {
         Operation::Sketch { .. }
             | Operation::Path { .. }
             | Operation::Boolean { .. }
+            | Operation::Imprint { .. }
             | Operation::Draft { .. }
             | Operation::Twist { .. }
             | Operation::Bend { .. }
@@ -742,7 +753,8 @@ impl Ctx<'_> {
             | (O::Gyroid { .. }, Role::Surface)
             | (O::SmoothBlend { .. }, Role::Smooth)
             | (O::ImportStep { .. } | O::ImportIges { .. }, Role::Imported { .. })
-            | (O::ImportMesh { .. }, Role::Mesh) => Ok(()),
+            | (O::ImportMesh { .. }, Role::Mesh)
+            | (O::Split { .. }, Role::Cut) => Ok(()),
             _ => Err(wrong(role.name().into())),
         }
     }

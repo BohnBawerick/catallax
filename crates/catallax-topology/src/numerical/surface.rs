@@ -4,7 +4,6 @@
 use super::*;
 use catallax_shapes::spline_tools::{RationalPoint, RationalSplineCurve, RationalSplineSurface};
 use catallax_shapes::{BSplineJet, BSplineSurface, RationalPatch};
-use catallax_trace::{spline as trace, surface_extend, vector::Vector2};
 
 mod offset;
 pub use offset::CertifiedSplineOffset;
@@ -241,10 +240,12 @@ impl SplineSurfaceBody {
         })
     }
 
-    /// Continues one chart boundary tangentially to an external parameter value.
-    /// Reuses the existing SMLib G1 ruled-extension candidate. Independent samples
-    /// check the entire old rectangle's grid, not only the newly moved corners.
-    /// No whole-domain approximation or tangent-continuity proof is claimed.
+    /// Continues one chart boundary tangentially to an external parameter value
+    /// with SMLib's G1 ruled extension, built in exact rational arithmetic. Each
+    /// row's last control leg is continued in homogeneous coordinates, so the
+    /// strip joins the old patch C1, and the extended sheet equals the old one
+    /// exactly on the old domain. A strip whose new weights would not all be
+    /// positive refuses.
     pub fn extend(
         &self,
         axis: usize,
@@ -262,38 +263,11 @@ impl SplineSurfaceBody {
                 ));
             }
             let candidate = extend_candidate(&self.source, axis, &target, dec)?;
-            let old = self.source.to_surface(dec)?;
-            let new = candidate.to_surface(dec)?;
-            let mut old_work = old.span_workspace();
-            let mut new_work = new.span_workspace();
-            let mut samples = reserve(81, dec)?;
-            for i in 0..=8 {
-                for j in 0..=8 {
-                    let uv = [
-                        parameter(&old_domain[0][0], &old_domain[0][1], i, 8),
-                        parameter(&old_domain[1][0], &old_domain[1][1], j, 8),
-                    ];
-                    let before = jet(&old, &uv, &mut old_work, dec)?;
-                    let after = jet(&new, &uv, &mut new_work, dec)?;
-                    samples.push(NumericalSample {
-                        parameters: uv.to_vec(),
-                        distance_upper_mm: distance(&before.value, &after.value),
-                    });
-                }
-            }
             let mut next = Self::new(
                 &self.body.definition.name,
                 candidate,
                 self.body.options.clone(),
                 dec,
-            )?;
-            append_checks(
-                &mut next.body,
-                vec![NumericalCheck::Samples {
-                    name: "surface.extension-retained-source-samples".into(),
-                    scope: self.body.definition.name.clone(),
-                    samples,
-                }],
             )?;
             next.body.inherit(&self.body, dec)?;
             Ok(next)
@@ -344,98 +318,132 @@ fn extend_candidate(
     target: &Rational,
     dec: &mut Decider,
 ) -> Result<RationalSplineSurface, Refusal> {
+    // SMLib's `N_SrfExtendByParamDist` for `NL_G1R` in exact arithmetic: one
+    // new span of the surface's degree, the degree-elevated line from each
+    // row's end control along the row's last leg. The leg is continued in
+    // homogeneous coordinates, so the new strip joins the old patch C1 and
+    // SMLib's removal of one copy of the old end knot always succeeds,
+    // exactly. With equal weights on each end leg this is SMLib's strip.
+    // The old knots and the other controls stay as they are, so the old
+    // patch is kept exactly on its domain.
     let domains = domain(source);
-    let before = target < &domains[axis][0];
-    let mut extent = domains[axis].clone();
+    let at_start = target < &domains[axis][0];
     let degree = source.degrees()[axis];
-    let mut count = source.control_count()[axis];
-    while target < &extent[0] || target > &extent[1] {
-        dec.charge_work(4)?;
-        count = count
-            .checked_add(degree)
-            .ok_or_else(|| failure("extension count overflows"))?;
-        let size = product(count, source.control_count()[1 - axis])?;
-        let cost = product(product(size, degree + 1)?, product(degree + 1, 8)?)?;
-        dec.charge_work(u64::try_from(cost).map_err(|_| failure("extension work overflows"))?)?;
-        let step = (&extent[1] - &extent[0]) * Rational::from_ratio(9, 10).unwrap();
-        if before {
-            extent[0] = &extent[0] - &step;
-        } else {
-            extent[1] = &extent[1] + &step;
-        }
-    }
-    let original_floats = domains
-        .each_ref()
-        .map(|d| d.each_ref().map(|q| q.to_f64_nearest()));
-    let knots = source
-        .knots()
-        .map(|k| k.iter().map(Rational::to_f64_nearest).collect());
-    let mut controls = reserve(source.controls().len(), dec)?;
-    for (p, w) in source.controls().iter().zip(source.weights()) {
-        dec.charge_work(4)?;
-        controls.push(trace::ControlPoint {
-            coordinates: [
-                (&p[0] * w).to_f64_nearest(),
-                (&p[1] * w).to_f64_nearest(),
-                (&p[2] * w).to_f64_nearest(),
-                w.to_f64_nearest(),
-            ],
-        });
-    }
-    let raw = trace::BSplineSurface::new(source.degrees(), knots, source.control_count(), controls)
-        .map_err(|e| failure(format!("extension input: {e:?}")))?;
-    let mut uv = [
-        (original_floats[0][0] + original_floats[0][1]) * 0.5,
-        (original_floats[1][0] + original_floats[1][1]) * 0.5,
-    ];
-    let share = (target - &domains[axis][0]) / (&domains[axis][1] - &domains[axis][0]);
-    let mapped = original_floats[axis][0]
-        + share.to_f64_nearest() * (original_floats[axis][1] - original_floats[axis][0]);
-    uv[axis] = if before {
-        mapped.next_down()
+    let counts = source.control_count();
+    let along = counts[axis];
+    let across = counts[1 - axis];
+    let new_along = along + degree - 1;
+    let size = product(new_along, across)?;
+    dec.charge_work(
+        u64::try_from(product(size, 8)?).map_err(|_| failure("extension work overflows"))?,
+    )?;
+    let knots = &source.knots()[axis];
+    let last = knots.len() - 1;
+    // One copy of the old end knot goes, `degree + 1` copies of the target come.
+    let mut new_knots = reserve(knots.len() + degree - 1, dec)?;
+    if at_start {
+        new_knots.extend(std::iter::repeat_n(target.clone(), degree + 1));
+        new_knots.extend(knots[2..].iter().cloned());
     } else {
-        mapped.next_up()
+        new_knots.extend(knots[..last - 1].iter().cloned());
+        new_knots.extend(std::iter::repeat_n(target.clone(), degree + 1));
+    }
+    // How many lengths of each row's end leg the new strip reaches: SMLib's
+    // `step`, which matches the derivative at the old end.
+    let elevation = Rational::from_i64(degree as i64);
+    let step = if at_start {
+        &elevation * &(&(&knots[0] - target) / &(&knots[degree + 1] - &knots[0]))
+    } else {
+        &elevation * &(&(target - &knots[last]) / &(&knots[last] - &knots[last - degree - 1]))
     };
-    let mut extension = None;
-    surface_extend::evaluate_unbounded(&raw, &mut extension, Vector2::new(uv[0], uv[1]))
-        .map_err(|e| failure(format!("tangent extension: {e:?}")))?;
-    let extended = extension
-        .ok_or_else(|| failure("periodic extension did not create a finite candidate"))?
-        .surface()
-        .map_err(|e| failure(format!("extension result: {e:?}")))?;
-    let rational = |x| {
-        Rational::from_f64_exact(x).ok_or_else(|| failure("extension generated a nonfinite value"))
+    let index = |line: usize, at: usize| {
+        if axis == 0 {
+            at * across + line
+        } else {
+            line * along + at
+        }
     };
-    let mut output_knots = [Vec::new(), Vec::new()];
-    for a in 0..2 {
-        let flo = rational(original_floats[a][0])?;
-        let fhi = rational(original_floats[a][1])?;
-        let scale = (&domains[a][1] - &domains[a][0]) / (&fhi - &flo);
-        output_knots[a] = reserve(extended.knots()[a].len(), dec)?;
-        for x in extended.knots()[a] {
-            dec.charge_work(3)?;
-            output_knots[a].push(&domains[a][0] + &(&(&rational(*x)? - &flo) * &scale));
+    let homogeneous = |i: usize| -> [Rational; 4] {
+        let (point, weight) = (&source.controls()[i], &source.weights()[i]);
+        [
+            &point[0] * weight,
+            &point[1] * weight,
+            &point[2] * weight,
+            weight.clone(),
+        ]
+    };
+    let blend = |a: &[Rational; 4], b: &[Rational; 4], t: &Rational| -> [Rational; 4] {
+        let s = &Rational::one() - t;
+        std::array::from_fn(|k| &(&a[k] * &s) + &(&b[k] * t))
+    };
+    let mut rows = vec![Vec::new(); across];
+    for (line, row) in rows.iter_mut().enumerate() {
+        dec.charge_work(
+            u64::try_from(new_along).map_err(|_| failure("extension work overflows"))?,
+        )?;
+        let (edge, inner) = if at_start {
+            (0, 1)
+        } else {
+            (along - 1, along - 2)
+        };
+        let (from, to) = (
+            homogeneous(index(line, inner)),
+            homogeneous(index(line, edge)),
+        );
+        let boundary: [Rational; 4] =
+            std::array::from_fn(|k| &to[k] + &(&step * &(&to[k] - &from[k])));
+        // The strip's controls between the boundary and the old end control,
+        // which is the one control the knot removal drops.
+        let strip = (1..degree).map(|k| {
+            let fraction =
+                Rational::from_ratio(k as i64, degree as i64).expect("a positive degree");
+            if at_start {
+                blend(&boundary, &to, &fraction)
+            } else {
+                blend(&to, &boundary, &fraction)
+            }
+        });
+        let old = (0..along)
+            .filter(|&at| at != edge)
+            .map(|at| homogeneous(index(line, at)));
+        if at_start {
+            row.push(boundary.clone());
+            row.extend(strip);
+            row.extend(old);
+        } else {
+            row.extend(old);
+            row.extend(strip.collect::<Vec<_>>());
+            row.push(boundary);
         }
     }
-    let mut points = reserve(extended.control_points().len(), dec)?;
-    let mut weights = reserve(extended.control_points().len(), dec)?;
-    for cp in extended.control_points() {
-        dec.charge_work(4)?;
-        let (p, w) = cp.get(trace::PointForm::Euclidean);
-        points.push([rational(p.x)?, rational(p.y)?, rational(p.z)?]);
-        weights.push(rational(w)?);
+    let mut points = reserve(size, dec)?;
+    let mut weights = reserve(size, dec)?;
+    let new_counts = if axis == 0 {
+        [new_along, across]
+    } else {
+        [across, new_along]
+    };
+    for i in 0..new_counts[0] {
+        for j in 0..new_counts[1] {
+            let (line, at) = if axis == 0 { (j, i) } else { (i, j) };
+            let [x, y, z, w] = &rows[line][at];
+            if w.sign() != Sign::Positive {
+                return Err(failure("extension weight is not positive"));
+            }
+            points.push([x / w, y / w, z / w]);
+            weights.push(w.clone());
+        }
     }
-    let candidate = RationalSplineSurface::new(
-        extended.degrees(),
-        output_knots,
-        extended.counts(),
+    let mut all_knots = source.knots().map(|k| k.to_vec());
+    all_knots[axis] = new_knots;
+    RationalSplineSurface::new(
+        source.degrees(),
+        all_knots,
+        new_counts,
         points,
         weights,
         dec,
-    )?;
-    let mut requested = domains;
-    requested[axis][usize::from(!before)] = target.clone();
-    candidate.extracted(requested.each_ref().map(|a| a.each_ref()), dec)
+    )
 }
 
 struct OffsetInterval {

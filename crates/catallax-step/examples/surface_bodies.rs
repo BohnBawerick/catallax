@@ -87,7 +87,7 @@ fn run(out: &Path) {
         export(out, "extended-sheet", extended.body(), &mut dec),
         export(out, "thickened-solid", &solid, &mut dec),
     ];
-    let report = json!({"format":"catallax-surface-body-proof/1","signed_thickness_mm":thickness,"checks":"surface kind retained; exact parameter trim; tangential extension source samples; normal offset samples; closed thickened topology; retained source face key","exports":exports});
+    let report = json!({"format":"catallax-surface-body-proof/1","signed_thickness_mm":thickness,"checks":"surface kind retained; exact parameter trim; exact tangential extension; normal offset samples; closed thickened topology; retained source face key","exports":exports});
     fs::write(
         out.join("surface-body-report.json"),
         serde_json::to_vec_pretty(&report).unwrap(),

@@ -231,14 +231,15 @@ impl DirectSolid {
         }
         let solid = source_solid(opened.source().body_definition(index, dec)?, dec)?;
         let faces: Arc<[Face]> = solid.faces.into();
-        let current_faces = if let Some((import, body)) =
-            opened.tolerant_admission().and_then(|import| {
-                import
-                    .bodies()
-                    .binary_search_by_key(&index, |body| body.source_index())
-                    .ok()
-                    .map(|body| (import, body))
-            }) {
+        let current_faces = if let Some(repaired) = opened.bodies()[index].repaired_faces() {
+            Arc::clone(repaired)
+        } else if let Some((import, body)) = opened.tolerant_admission().and_then(|import| {
+            import
+                .bodies()
+                .binary_search_by_key(&index, |body| body.source_index())
+                .ok()
+                .map(|body| (import, body))
+        }) {
             Arc::<[Face]>::from(source_solid(import.body_definition(body, dec)?, dec)?.faces)
         } else if let Some(healed) = opened.bodies()[index].healing() {
             let mut definition = healed.definition(dec)?;

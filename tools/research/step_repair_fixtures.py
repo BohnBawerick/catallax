@@ -210,7 +210,7 @@ roof("roof-patch-short-of-its-trims.step", F(1,64), F(63,64))
 # 4. closed patch whose seam runs inside a face: a rounded-square tube from z=0 to z=H.
 #    The lateral surface closes in u; its rims are four parabolic spans with vertices at
 #    (5,0), (0,5), (-5,0), (0,-5); vertical edges at (5,0), (0,5), (-5,0) split it into three faces.
-def tube(name, start, flip=None):
+def tube(name, start):
     w = W(); edge_registry(w)
     H = 10
     ring = [(5,0),(5,5),(0,5),(-5,5),(-5,0),(-5,-5),(0,-5),(5,-5)]   # knot points at even indices
@@ -238,15 +238,11 @@ def tube(name, start, flip=None):
         lp.append(e((b[0],b[1],0),(b[0],b[1],H)))
         lp += [(rim[(i,H)], False) for i in reversed(spans)]
         lp.append(e((a[0],a[1],H),(a[0],a[1],0)))
-        same = True
-        if flip == name_f:
-            lp = [(x, not f) for x, f in reversed(lp)]; same = False
-        fs.append(w.face(name_f, tube_s, [(lp, True)], same))
+        fs.append(w.face(name_f, tube_s, [(lp, True)], True))
     write(name, w, [w.solid(fs)])
 
 tube("control-tube.step", (5,0))
 tube("tube-seam-inside-a-face.step", (0,-5))
-tube("tube-one-face-inside-out.step", (5,0), flip='l1')
 
 # 5. leave out a named face: a box whose right face is held on a surface entity the reader does
 #    not take (a SURFACE_REPLICA of a plane).

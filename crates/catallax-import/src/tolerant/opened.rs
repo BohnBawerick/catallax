@@ -40,7 +40,11 @@ pub enum Tier {
 enum Storage {
     Source,
     File(usize),
-    Certified { model: Box<Model>, body: BodyId },
+    Certified {
+        model: Box<Model>,
+        body: BodyId,
+        repaired_faces: Option<Arc<[crate::Face]>>,
+    },
     Numerical(Box<StepImport>),
     Tolerant(usize),
 }
@@ -111,6 +115,12 @@ impl BodyOutcome {
     /// loops, a continued spline patch, or faces left out of a surface body.
     pub fn source_repairs(&self) -> &[SourceRepair] {
         &self.source_repairs
+    }
+    pub(crate) fn repaired_faces(&self) -> Option<&Arc<[crate::Face]>> {
+        match &self.storage {
+            Storage::Certified { repaired_faces, .. } => repaired_faces.as_ref(),
+            _ => None,
+        }
     }
 }
 
@@ -211,7 +221,7 @@ impl OpenedStep {
         let outcome = self.bodies.get(index)?;
         Some(match &outcome.storage {
             Storage::File(body) => admission_view(self.admission.as_ref()?, *body),
-            Storage::Certified { model, body } => BodyView::Certified { model, body: *body },
+            Storage::Certified { model, body, .. } => BodyView::Certified { model, body: *body },
             Storage::Numerical(admitted) => admission_view(admitted, 0),
             Storage::Tolerant(body) => BodyView::Tolerant {
                 import: self.native_admission.as_deref()?,
@@ -315,6 +325,7 @@ fn strict_retry(
             outcome.storage = Storage::Certified {
                 model: Box::new(model),
                 body,
+                repaired_faces: None,
             };
             Ok(None)
         }
@@ -656,6 +667,7 @@ fn checked_admit_under(
     }
     let mut strict_refusals: Vec<Option<Error>> = vec![None; result.bodies.len()];
     let mut unmapped = vec![false; result.bodies.len()];
+    let mut repair_candidates = Vec::new();
     for index in 0..result.bodies.len() {
         if current_operation_work().exhausted {
             break;
@@ -668,50 +680,33 @@ fn checked_admit_under(
         {
             continue;
         }
-        let single = match result.source.one_body(index, dec) {
-            Ok(single) => single,
-            Err(error) => {
-                let stop = control_refusal(&error);
-                outcome.refusal = Some(error);
-                if stop {
-                    break;
-                }
-                continue;
-            }
-        };
-        let definition = match single.definition(dec) {
-            Ok(definition) => {
-                unmapped[index] = definition
-                    .named_faces()
-                    .any(|(_, face)| matches!(face.surface, crate::Surface::Retained(_)));
-                definition
-            }
+        let read = result.source.one_body(index, dec).and_then(|single| {
+            let definition = single.definition(dec)?;
+            Ok((single, definition))
+        });
+        let (single, definition) = match read {
+            Ok(body) => body,
             Err(error) => {
                 strict_refusals[index] = Some(error.clone());
                 let stop = control_refusal(&error);
                 outcome.refusal = Some(error);
                 if stop {
-                    break;
+                    return;
                 }
                 continue;
             }
         };
+        unmapped[index] = definition
+            .named_faces()
+            .any(|(_, face)| matches!(face.surface, crate::Surface::Retained(_)));
         let strict_refusal = match strict_retry(outcome, &definition, step, dec) {
             Ok(None) => continue,
             Ok(Some(error)) => error,
             Err(error) => {
                 retain_surface(outcome, error.into());
-                break;
+                return;
             }
         };
-        match repaired_retry(outcome, &definition, step, dec) {
-            Ok(true) => continue,
-            Ok(false) => {}
-            Err(error) => {
-                retain_surface(outcome, error.into());
-                break;
-            }
-        }
         outcome.refusal = Some(strict_refusal.clone().into());
         strict_refusals[index] = outcome.refusal.clone();
         if current_operation_work().exhausted {
@@ -723,8 +718,9 @@ fn checked_admit_under(
                 let stop = control_refusal(&failure.error);
                 outcome.healing_failure = Some(failure);
                 if stop {
-                    break;
+                    return;
                 }
+                repair_candidates.push((index, definition));
                 continue;
             }
         };
@@ -785,7 +781,25 @@ fn checked_admit_under(
         outcome.healed = Some(healed);
         if let Err(error) = dec.check_deadline() {
             retain_surface(outcome, error.into());
+            return;
+        }
+        if matches!(outcome.storage, Storage::Source)
+            && !outcome
+                .refusal
+                .as_ref()
+                .is_some_and(admission::edge_work_cap)
+        {
+            repair_candidates.push((index, definition));
+        }
+    }
+    for (index, definition) in repair_candidates {
+        if current_operation_work().exhausted {
             break;
+        }
+        let outcome = &mut result.bodies[index];
+        if let Err(error) = repaired_retry(outcome, definition, step, dec) {
+            retain_surface(outcome, error.into());
+            return;
         }
     }
     for index in 0..result.bodies.len() {
@@ -795,6 +809,10 @@ fn checked_admit_under(
         let outcome = &mut result.bodies[index];
         let named = strict_refusals[index].as_ref();
         if !matches!(outcome.storage, Storage::Source)
+            || outcome
+                .refusal
+                .as_ref()
+                .is_some_and(admission::edge_work_cap)
             || (named.and_then(named_entity).is_none() && !unmapped[index])
         {
             continue;
@@ -811,15 +829,15 @@ fn checked_admit_under(
 /// the body and its original refusal as they were.
 fn repaired_retry(
     outcome: &mut BodyOutcome,
-    definition: &crate::StepFile,
+    definition: crate::StepFile,
     step: &StepId,
     dec: &mut Decider,
-) -> Result<bool, catallax_numbers::Refusal> {
+) -> Result<(), catallax_numbers::Refusal> {
     let Some((repaired, repairs)) = repair::repaired(definition, dec)? else {
-        return Ok(false);
+        return Ok(());
     };
     if strict_retry(outcome, &repaired, step, dec)?.is_some() {
-        return Ok(false);
+        return Ok(());
     }
     if repairs
         .iter()
@@ -830,8 +848,16 @@ fn repaired_retry(
     if outcome.tier == Tier::ValidSolid {
         outcome.tier = Tier::RepairedSolid;
     }
+    if let Storage::Certified { repaired_faces, .. } = &mut outcome.storage {
+        *repaired_faces = repaired
+            .solids
+            .into_iter()
+            .next()
+            .map(|solid| solid.faces.into());
+    }
+    outcome.refusal = None;
     outcome.source_repairs = repairs;
-    Ok(true)
+    Ok(())
 }
 
 /// Reads of a refused body without faces, each leaving out a face a refusal names.
@@ -852,25 +878,6 @@ fn describe(error: &Error) -> String {
         Error::Source(refusal) => serde_json::to_string(refusal).unwrap_or_default(),
         Error::Numerical(refusal) => format!("{}: {}", refusal.code, refusal.detail),
     }
-}
-
-/// Takes out of `shells` the face that is the named entity or stands on it,
-/// and gives its name.
-fn take_face(
-    shells: &mut [crate::SurfaceShell],
-    entity: crate::geometry_source::EntityId,
-) -> Option<String> {
-    let name = format!("#{entity}");
-    for shell in shells {
-        let found = shell.faces.iter().position(|face| {
-            face.name == name
-                || matches!(&face.surface, crate::Surface::Retained(geometry) if geometry.entity() == entity)
-        });
-        if let Some(position) = found {
-            return Some(shell.faces.remove(position).name);
-        }
-    }
-    None
 }
 
 /// A body the checked paths refused, built as an open surface body of its
@@ -932,13 +939,21 @@ fn leave_out(
         });
     }
     let mut named = strict_refusal.and_then(|error| Some((named_entity(error)?, describe(error))));
-    for _ in 0..MAX_LEFT_OUT_ROUNDS {
+    for round in 0..MAX_LEFT_OUT_ROUNDS {
         if let Some((entity, refusal)) = named.take() {
             dec.charge_work(shells.iter().map(|shell| shell.faces.len() as u64).sum())?;
-            match take_face(&mut shells, entity) {
-                Some(face) => left.push(SourceRepair::LeftOutFace { face, refusal }),
-                None if left.is_empty() => return Ok(()),
-                None => {}
+            let name = format!("#{entity}");
+            let removed = shells.iter_mut().find_map(|shell| {
+                let position = shell.faces.iter().position(|face| face.name == name)?;
+                Some(shell.faces.remove(position))
+            });
+            if let Some(face) = removed {
+                left.push(SourceRepair::LeftOutFace {
+                    face: face.name,
+                    refusal,
+                });
+            } else if round > 0 {
+                return Ok(());
             }
         }
         if left.is_empty() || shells.iter().all(|shell| shell.faces.is_empty()) {

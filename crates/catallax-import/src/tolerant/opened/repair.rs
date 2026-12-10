@@ -3,8 +3,7 @@
 //! Each repair rewrites the retained definition of one body, never the source
 //! bytes, and the strict builder then checks the result as it checks any
 //! source. Where that retry refuses, the original refusal stands and healing
-//! and native admission run unchanged. A body that built before builds the
-//! same way, with the same work.
+//! ran before the retry. Native admission can still try the retained body.
 //!
 //! The repairs follow the import notes of SolidCraft's solidcore reader
 //! (Apache-2.0); the code here is Catallax's own.
@@ -13,12 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Rational, Refusal, Sign};
 use catallax_shapes::spline_tools::RationalSplineSurface;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::{Face, FaceLoop, OrientedEdge, StepFile, Surface};
 
 /// One exact change to a body's retained source definition.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SourceRepair {
     /// Bounds of one face that touch at single vertices, joined into one loop
@@ -53,7 +52,7 @@ pub enum SourceRepair {
 }
 
 /// One end of a patch's parameter rectangle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PatchSide {
     /// The low end of u.
@@ -84,10 +83,9 @@ const MAX_SHARE_DENOMINATOR: i64 = 20;
 /// The body's definition with every exact repair that applies, or `None`
 /// where none does.
 pub(super) fn repaired(
-    definition: &StepFile,
+    mut file: StepFile,
     dec: &mut Decider,
 ) -> Result<Option<(StepFile, Vec<SourceRepair>)>, Refusal> {
-    let mut file = definition.clone();
     let mut repairs = Vec::new();
     let shells = file.solids.iter_mut().map(|solid| &mut solid.faces).chain(
         file.surface_models
@@ -369,63 +367,96 @@ fn simplest_near(x: f64, eps: f64) -> Option<Rational> {
     None
 }
 
-/// The local parameter past the line's end at which it passes exactly
-/// through one of `targets`, no more than the allowed share past it. A
-/// floating search proposes the parameter; only exact identity accepts it.
-fn reach(
-    line: &[Homogeneous],
-    targets: &[[Rational; 3]],
+fn search_parameter(
+    line: &[[f64; 4]],
+    target: &[Rational; 3],
     high: bool,
+    limit: &Rational,
     dec: &mut Decider,
 ) -> Result<Option<Rational>, Refusal> {
-    let approx: Vec<[f64; 4]> = line
-        .iter()
-        .map(|h| h.each_ref().map(Rational::to_f64_nearest))
-        .collect();
-    let share = 1.0 / MAX_SHARE_DENOMINATOR as f64;
+    let share = limit.to_f64_nearest();
     let (lo, hi) = if high {
         (1.0, 1.0 + share)
     } else {
         (-share, 0.0)
     };
-    let limit = Rational::from_ratio(1, MAX_SHARE_DENOMINATOR).expect("positive denominator");
-    for target in targets {
-        dec.charge_work(line.len() as u64)?;
-        let p = target.each_ref().map(Rational::to_f64_nearest);
-        let distance = |s: f64| {
-            let q = evaluate(&approx, s);
-            (0..3).map(|k| (q[k] - p[k]).powi(2)).sum::<f64>()
-        };
-        let samples = 64;
-        let step = (hi - lo) / samples as f64;
-        let best = (0..=samples)
-            .map(|i| lo + step * i as f64)
-            .min_by(|x, y| distance(*x).total_cmp(&distance(*y)))
-            .unwrap_or(lo);
-        let (mut a, mut b) = ((best - step).max(lo), (best + step).min(hi));
-        for _ in 0..200 {
-            let (m1, m2) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
-            if distance(m1) < distance(m2) {
-                b = m2;
-            } else {
-                a = m1;
-            }
+    let p = target.each_ref().map(Rational::to_f64_nearest);
+    let work = (line.len() * line.len()) as u64;
+    let mut distance = |s: f64| {
+        dec.charge_work(work)?;
+        let q = evaluate(line, s);
+        Ok::<_, Refusal>((0..3).map(|k| (q[k] - p[k]).powi(2)).sum::<f64>())
+    };
+    let samples = 64;
+    let step = (hi - lo) / samples as f64;
+    let mut best = lo;
+    let mut closest = distance(best)?;
+    for i in 1..=samples {
+        let point = lo + step * i as f64;
+        let candidate = distance(point)?;
+        if candidate.total_cmp(&closest).is_lt() {
+            best = point;
+            closest = candidate;
         }
-        let Some(s) = simplest_near((a + b) / 2.0, 1e-9) else {
+    }
+    let (mut a, mut b) = ((best - step).max(lo), (best + step).min(hi));
+    for _ in 0..200 {
+        let (m1, m2) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
+        if distance(m1)? < distance(m2)? {
+            b = m2;
+        } else {
+            a = m1;
+        }
+    }
+    Ok(simplest_near((a + b) / 2.0, 1e-9))
+}
+
+/// The local parameter past the line's end at which it passes exactly
+/// through one of `targets`, no more than the allowed share past it.
+fn reach(
+    line: &[Homogeneous],
+    targets: &[[Rational; 3]],
+    high: bool,
+    limit: &Rational,
+    dec: &mut Decider,
+) -> Result<Option<Rational>, Refusal> {
+    let approx = if line.len() > 2 {
+        dec.charge_work(line.len() as u64)?;
+        line.iter()
+            .map(|h| h.each_ref().map(Rational::to_f64_nearest))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for target in targets {
+        let parameter = match line {
+            [a, b] => {
+                dec.charge_work(3)?;
+                let weight_delta = &b[3] - &a[3];
+                (0..3).find_map(|k| {
+                    let offset = &(&target[k] * &a[3]) - &a[k];
+                    let slope = &(&b[k] - &a[k]) - &(&target[k] * &weight_delta);
+                    offset.checked_div(&slope)
+                })
+            }
+            [_] | [] => return Ok(None),
+            _ => search_parameter(&approx, target, high, limit, dec)?,
+        };
+        let Some(s) = parameter else {
             continue;
         };
         let past = if high { &s - &Rational::one() } else { -&s };
-        if past.sign() != Sign::Positive || past > limit {
+        if past.sign() != Sign::Positive || &past > limit {
             continue;
         }
+        dec.charge_work((line.len() * line.len()) as u64)?;
         let grown = continued(line, &s, high);
         let end = if high {
             &grown[grown.len() - 1]
         } else {
             &grown[0]
         };
-        dec.charge_work((line.len() * line.len()) as u64)?;
-        if (0..3).all(|k| end[k] == &target[k] * &end[3]) {
+        if end[3].sign() == Sign::Positive && (0..3).all(|k| end[k] == &target[k] * &end[3]) {
             return Ok(Some(s));
         }
     }
@@ -463,16 +494,22 @@ fn extend_patch(face: &mut Face, dec: &mut Decider) -> Result<Vec<SourceRepair>,
         return Ok(Vec::new());
     }
     let mut repairs = Vec::new();
-    for side in [
+    let sides = [
         PatchSide::UMin,
         PatchSide::UMax,
         PatchSide::VMin,
         PatchSide::VMax,
-    ] {
+    ];
+    let original_spans = sides.map(|side| {
+        let [a, b] = end_span(&surface, side);
+        b - a
+    });
+    for (side, original_span) in sides.into_iter().zip(original_spans) {
         if spline.closed[side.direction()] == Some(true) {
             continue;
         }
-        let Some((extended, share)) = extend_side(&surface, side, &corners, dec)? else {
+        let Some((extended, share)) = extend_side(&surface, side, &original_span, &corners, dec)?
+        else {
             continue;
         };
         surface = extended;
@@ -499,45 +536,46 @@ fn sub_patch(
     surface.extracted(domain, dec)
 }
 
+fn end_span(surface: &RationalSplineSurface, side: PatchSide) -> [&Rational; 2] {
+    let direction = side.direction();
+    let [lo, hi] = surface.domain()[direction];
+    let knots = surface.knots()[direction];
+    if side.high() {
+        [knots.iter().rev().find(|k| *k < hi).unwrap_or(lo), hi]
+    } else {
+        [lo, knots.iter().find(|k| *k > lo).unwrap_or(hi)]
+    }
+}
+
 fn extend_side(
     surface: &RationalSplineSurface,
     side: PatchSide,
+    original_span: &Rational,
     corners: &[[Rational; 3]],
     dec: &mut Decider,
 ) -> Result<Option<(RationalSplineSurface, Rational)>, Refusal> {
     let direction = side.direction();
     let high = side.high();
     let degree = surface.degrees()[direction];
-    let [lo, hi] = surface.domain()[direction].map(Clone::clone);
-    let knots = surface.knots()[direction];
-    // The end span: from the last distinct knot below the high end, or up to
-    // the first distinct knot above the low end.
-    let (a, b) = if high {
-        let a = knots
-            .iter()
-            .filter(|k| **k < hi)
-            .max()
-            .unwrap_or(&lo)
-            .clone();
-        (a, hi.clone())
-    } else {
-        let b = knots
-            .iter()
-            .filter(|k| **k > lo)
-            .min()
-            .unwrap_or(&hi)
-            .clone();
-        (lo.clone(), b)
-    };
-    let span = sub_patch(surface, direction, [&a, &b], dec)?;
+    let [lo, hi] = surface.domain()[direction];
+    let [a, b] = end_span(surface, side);
+    let span = sub_patch(surface, direction, [a, b], dec)?;
     let span_lines = lines(&span, direction);
     if span_lines.is_empty() || span_lines[0].len() != degree + 1 {
         return Ok(None);
     }
     dec.charge_work((span_lines.len() * span_lines[0].len()) as u64)?;
     // Both boundary lines across must reach a face corner at the same parameter.
-    let first = reach(&span_lines[0], corners, high, dec)?;
-    let last = reach(&span_lines[span_lines.len() - 1], corners, high, dec)?;
+    let length = b - a;
+    let limit = original_span / &(&length * &Rational::from(MAX_SHARE_DENOMINATOR));
+    let first = reach(&span_lines[0], corners, high, &limit, dec)?;
+    let last = reach(
+        &span_lines[span_lines.len() - 1],
+        corners,
+        high,
+        &limit,
+        dec,
+    )?;
     let (Some(s), Some(t)) = (first, last) else {
         return Ok(None);
     };
@@ -549,12 +587,13 @@ fn extend_side(
         .iter()
         .map(|line| continued(line, &s, high))
         .collect();
-    let end = &a + &(&s * &(&b - &a));
-    let share = if high { &s - &Rational::one() } else { -&s };
+    let end = a + &(&s * &length);
+    let distance = if high { &end - b } else { a - &end };
+    let share = &distance / original_span;
     // The rest of the patch joins the grown end span with the joint knot at
     // multiplicity `degree`: the rest's last control line and the span's
     // first are the same line of the patch.
-    let (inner_lo, inner_hi) = if high { (&lo, &a) } else { (&b, &hi) };
+    let (inner_lo, inner_hi) = if high { (lo, a) } else { (b, hi) };
     let (merged_lines, merged_knots) = if inner_lo == inner_hi {
         let knots: Vec<Rational> = if high {
             std::iter::repeat_n(a.clone(), degree + 1)

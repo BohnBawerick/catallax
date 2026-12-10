@@ -474,6 +474,65 @@ fn box_with_boss() -> String {
     common::polyhedra_with_holes_step(&[faces])
 }
 
+/// A 40 x 30 x 10 box with a drafted boss whose four walls lean in at 45
+/// degrees from a 20 x 8 footprint to a 16 x 4 top at height 12.
+fn box_with_drafted_boss() -> String {
+    let mut faces: Vec<Vec<common::Ring>> = common::box_rings(["0", "0", "0"], ["40", "30", "10"])
+        .into_iter()
+        .take(5)
+        .map(|ring| vec![ring])
+        .collect();
+    faces.push(vec![
+        vec![
+            ["0", "0", "10"],
+            ["40", "0", "10"],
+            ["40", "30", "10"],
+            ["0", "30", "10"],
+        ],
+        vec![
+            ["10", "10", "10"],
+            ["10", "18", "10"],
+            ["30", "18", "10"],
+            ["30", "10", "10"],
+        ],
+    ]);
+    for ring in [
+        vec![
+            ["12", "12", "12"],
+            ["28", "12", "12"],
+            ["28", "16", "12"],
+            ["12", "16", "12"],
+        ],
+        vec![
+            ["10", "10", "10"],
+            ["30", "10", "10"],
+            ["28", "12", "12"],
+            ["12", "12", "12"],
+        ],
+        vec![
+            ["10", "18", "10"],
+            ["12", "16", "12"],
+            ["28", "16", "12"],
+            ["30", "18", "10"],
+        ],
+        vec![
+            ["10", "10", "10"],
+            ["12", "12", "12"],
+            ["12", "16", "12"],
+            ["10", "18", "10"],
+        ],
+        vec![
+            ["30", "10", "10"],
+            ["30", "18", "10"],
+            ["28", "16", "12"],
+            ["28", "12", "12"],
+        ],
+    ] {
+        faces.push(vec![ring]);
+    }
+    common::polyhedra_with_holes_step(&[faces])
+}
+
 /// The key of the planar face with this outward normal through this point.
 fn planar_face(solid: &DirectSolid, normal: [&str; 3], point: [&str; 3]) -> String {
     let (normal, point) = (normal.map(r), point.map(r));
@@ -602,6 +661,29 @@ fn deleting_a_boss_face_extends_its_planar_neighbours_to_meet() {
             assert_eq!(sharp.source_faces(), before.source_faces());
         }
         assert_eq!(before.faces(), before.source_faces());
+
+        // Deleting the drafted boss's top lets its four walls close into a ridge.
+        // Both side and end assignments meet at points; only the long walls'
+        // ridge runs the way their old top edges ran.
+        let drafted = imported(&box_with_drafted_boss());
+        let top = planar_face(&drafted, ["0", "0", "1"], ["20", "14", "12"]);
+        let walls = [
+            planar_face(&drafted, ["0", "-1", "1"], ["20", "10", "10"]),
+            planar_face(&drafted, ["0", "1", "1"], ["20", "18", "10"]),
+            planar_face(&drafted, ["-1", "0", "1"], ["10", "14", "10"]),
+            planar_face(&drafted, ["1", "0", "1"], ["30", "14", "10"]),
+        ];
+        let ridged = delete(&drafted, &top);
+        let record = &ridged.history()[0];
+        assert_eq!(record.deleted_faces, [top.clone()]);
+        assert_eq!(
+            sorted(record.modified_faces.clone()),
+            sorted(walls.to_vec())
+        );
+        let points = corners(&ridged);
+        assert!(points.contains(&point(["14", "14", "14"])));
+        assert!(points.contains(&point(["26", "14", "14"])));
+        assert!(!points.iter().any(|p| p[2] == r("12")));
     });
     assert!(!work.exhausted);
 }

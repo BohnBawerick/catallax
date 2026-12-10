@@ -26,6 +26,29 @@ use crate::{
     SurfaceModel, Vec3,
 };
 
+#[derive(Debug)]
+pub(crate) struct BuildRefusal {
+    pub error: ImportRefusal,
+    pub face: Option<Box<str>>,
+}
+
+impl From<ImportRefusal> for BuildRefusal {
+    fn from(error: ImportRefusal) -> Self {
+        Self { error, face: None }
+    }
+}
+
+impl BuildRefusal {
+    pub(crate) fn at_face(error: ImportRefusal, face: &StepFace) -> Self {
+        Self {
+            face: (matches!(error, ImportRefusal::NotSolid { .. })
+                || matches!(&error, ImportRefusal::Unsupported { entity, .. } if entity == &face.name))
+                .then(|| face.name.as_str().into()),
+            error,
+        }
+    }
+}
+
 fn not_solid(detail: impl Into<String>) -> ImportRefusal {
     ImportRefusal::NotSolid {
         detail: detail.into(),
@@ -54,25 +77,40 @@ pub fn build_file(
     file: &StepFile,
     step: Option<&StepId>,
 ) -> Result<Vec<BodyId>, ImportRefusal> {
-    build_file_with_deadline(model, file, step, None)
+    build_file_with_joined_loops(model, file, step, None, &[])
+        .map(|bodies| bodies.into_iter().map(|built| built.body).collect())
+        .map_err(|failure| failure.error)
 }
 
-pub(crate) fn build_file_with_deadline(
+pub(crate) struct BuiltBody {
+    pub body: BodyId,
+    pub incidence_faces: Option<Vec<StepFace>>,
+}
+
+impl From<BodyId> for BuiltBody {
+    fn from(body: BodyId) -> Self {
+        Self {
+            body,
+            incidence_faces: None,
+        }
+    }
+}
+
+pub(crate) fn build_file_with_joined_loops(
     model: &mut Model,
     file: &StepFile,
     step: Option<&StepId>,
     deadline: Option<Instant>,
-) -> Result<Vec<BodyId>, ImportRefusal> {
+    joined_faces: &[&str],
+) -> Result<Vec<BuiltBody>, BuildRefusal> {
     let repair = file.solids.iter().any(has_spline);
     let mut bodies = file
         .solids
         .iter()
-        .map(|solid| build_solid_with_repair(model, solid, step, repair, deadline))
+        .map(|solid| build_solid_with_repair(model, solid, step, repair, deadline, joined_faces))
         .collect::<Result<Vec<_>, _>>()?;
     for surface in &file.surface_models {
-        bodies.push(build_surface_model_with_deadline(
-            model, surface, step, deadline,
-        )?);
+        bodies.push(build_surface_model_with_deadline(model, surface, step, deadline)?.into());
     }
     Ok(bodies)
 }
@@ -83,7 +121,7 @@ pub fn build_surface_model(
     source: &SurfaceModel,
     step: Option<&StepId>,
 ) -> Result<BodyId, ImportRefusal> {
-    build_surface_model_with_deadline(model, source, step, None)
+    build_surface_model_with_deadline(model, source, step, None).map_err(|failure| failure.error)
 }
 
 fn build_surface_model_with_deadline(
@@ -91,7 +129,7 @@ fn build_surface_model_with_deadline(
     source: &SurfaceModel,
     step: Option<&StepId>,
     deadline: Option<Instant>,
-) -> Result<BodyId, ImportRefusal> {
+) -> Result<BodyId, BuildRefusal> {
     let mut lumps = Vec::new();
     for shell in &source.shells {
         let faces = build_source_faces(model, &shell.name, &shell.faces, step, deadline)?;
@@ -110,7 +148,8 @@ fn build_surface_model_with_deadline(
                 return Err(not_solid(format!(
                     "declared closed surface shell {} has boundary edges",
                     shell.name
-                )));
+                ))
+                .into());
             }
         }
         let shell = model.add_shell(Shell { faces });
@@ -128,7 +167,8 @@ fn build_surface_model_with_deadline(
         return Err(not_solid(format!(
             "{} in surface model {}: {}",
             fault.code, source.name, fault.detail
-        )));
+        ))
+        .into());
     }
     Ok(body)
 }
@@ -139,7 +179,9 @@ pub fn build_solid(
     solid: &Solid,
     step: Option<&StepId>,
 ) -> Result<BodyId, ImportRefusal> {
-    build_solid_with_repair(model, solid, step, has_spline(solid), None)
+    build_solid_with_repair(model, solid, step, has_spline(solid), None, &[])
+        .map(|built| built.body)
+        .map_err(|failure| failure.error)
 }
 
 fn build_solid_with_repair(
@@ -148,49 +190,65 @@ fn build_solid_with_repair(
     step: Option<&StepId>,
     repair: bool,
     deadline: Option<Instant>,
-) -> Result<BodyId, ImportRefusal> {
+    joined_faces: &[&str],
+) -> Result<BuiltBody, BuildRefusal> {
     if !repair {
-        return build_solid_exact(model, solid, step, &MarkLog::new(), deadline);
+        return build_solid_exact(model, solid, step, &MarkLog::new(), deadline)
+            .map(BuiltBody::from);
     }
     let original = model.clone();
     let result = build_solid_exact(model, solid, step, &MarkLog::new(), deadline);
-    let Err(refusal) = &result else { return result };
-    if crate::incidence::target(refusal).is_none() {
-        return result;
+    let failure = match result {
+        Ok(body) => return Ok(body.into()),
+        Err(failure) => failure,
+    };
+    if crate::incidence::target(&failure.error).is_none() {
+        return Err(failure);
     }
     *model = original.clone();
-    let gap = Box::new(crate::incidence::measure_solid(solid, refusal, deadline)?);
+    let with_face = |error| BuildRefusal {
+        error,
+        face: failure.face.clone(),
+    };
+    let gap = Box::new(
+        crate::incidence::measure_solid(solid, &failure.error, deadline).map_err(with_face)?,
+    );
     let cap = crate::gap::auto_cap();
     if Rational::parse(&gap.distance_lower_mm).expect("measured decimal") > cap {
-        return Err(ImportRefusal::IncidenceGap {
+        return Err(with_face(ImportRefusal::IncidenceGap {
             gap,
             reason: "the proven source gap exceeds the 10 um import cap".into(),
             next_refusal: None,
-        });
+        }));
     }
-    let prepared = crate::incidence_repair::prepare(solid, &gap, deadline).map_err(|reason| {
-        if catallax_numbers::current_operation_work().exhausted {
-            ImportRefusal::ResourceLimit
-        } else {
-            ImportRefusal::IncidenceGap {
-                gap: gap.clone(),
-                reason,
-                next_refusal: None,
+    let prepared = crate::incidence_repair::prepare(solid, &gap, deadline, joined_faces).map_err(
+        |reason| {
+            if catallax_numbers::current_operation_work().exhausted {
+                ImportRefusal::ResourceLimit.into()
+            } else {
+                with_face(ImportRefusal::IncidenceGap {
+                    gap: gap.clone(),
+                    reason,
+                    next_refusal: None,
+                })
             }
-        }
-    })?;
+        },
+    )?;
     match build_solid_exact(model, &prepared.solid, step, &prepared.marks, deadline) {
-        Ok(body) => Ok(body),
+        Ok(body) => Ok(BuiltBody {
+            body,
+            incidence_faces: Some(prepared.solid.faces),
+        }),
         Err(next) => {
             *model = original;
             if catallax_numbers::current_operation_work().exhausted {
-                return Err(ImportRefusal::ResourceLimit);
+                return Err(ImportRefusal::ResourceLimit.into());
             }
-            Err(ImportRefusal::IncidenceGap {
+            Err(with_face(ImportRefusal::IncidenceGap {
                 gap,
                 reason: "the bounded exact derivative failed its solid certificate".into(),
-                next_refusal: Some(Box::new(next)),
-            })
+                next_refusal: Some(Box::new(next.error)),
+            }))
         }
     }
 }
@@ -216,7 +274,7 @@ fn build_solid_exact(
     step: Option<&StepId>,
     marks: &MarkLog,
     deadline: Option<Instant>,
-) -> Result<BodyId, ImportRefusal> {
+) -> Result<BodyId, BuildRefusal> {
     let faces = build_source_faces(model, &solid.name, &solid.faces, step, deadline)?;
     let shell = model.add_shell(Shell { faces });
     let lump = model.add_lump(Lump {
@@ -232,7 +290,8 @@ fn build_solid_exact(
         return Err(not_solid(format!(
             "{} in {}: {}",
             fault.code, solid.name, fault.detail
-        )));
+        ))
+        .into());
     }
     Ok(body)
 }
@@ -243,7 +302,7 @@ fn build_source_faces(
     source: &[StepFace],
     step: Option<&StepId>,
     deadline: Option<Instant>,
-) -> Result<Vec<catallax_topology::FaceId>, ImportRefusal> {
+) -> Result<Vec<catallax_topology::FaceId>, BuildRefusal> {
     let has_spline = has_spline_faces(source);
     if !has_spline {
         crate::intersect::check_faces_with_deadline(name, source, None, deadline)?;
@@ -319,7 +378,7 @@ pub(crate) fn scratch_faces(
     model: &mut Model,
     faces: &[StepFace],
     deadline: Option<Instant>,
-) -> Result<Vec<catallax_topology::FaceId>, ImportRefusal> {
+) -> Result<Vec<catallax_topology::FaceId>, BuildRefusal> {
     let mut b = Builder::with_deadline(model, true, deadline);
     faces.iter().map(|f| b.face(f, Vec::new())).collect()
 }
@@ -511,23 +570,24 @@ impl Builder<'_> {
         &mut self,
         face: &StepFace,
         origins: Vec<Origin>,
-    ) -> Result<catallax_topology::FaceId, ImportRefusal> {
-        let geom = self.surface(face)?;
+    ) -> Result<catallax_topology::FaceId, BuildRefusal> {
+        let at_face = |error| BuildRefusal::at_face(error, face);
+        let geom = self.surface(face).map_err(at_face)?;
         let surface = self.model.geom_mut().add_surface(geom);
         // Spheres and tori are closed. A face on one whose bounds reduce to
         // seams, or to one vertex loop, is the complete surface: no loops.
         let closed = matches!(face.surface, Surface::Sphere(..) | Surface::Torus(..));
-        let apex = cone_apex(face)?;
+        let apex = cone_apex(face).map_err(at_face)?;
         let mut loops = Vec::new();
         let mut points = 0;
         for bound in &face.loops {
             if let Some(v) = &bound.vertex {
                 if let Some(apex) = &apex {
                     if v.point != *apex {
-                        return Err(not_solid(format!(
+                        return Err(at_face(not_solid(format!(
                             "vertex {} of a vertex loop is not the apex of face {}",
                             v.name, face.name
-                        )));
+                        ))));
                     }
                     let vertex = self.vertex(&v.point);
                     if !self.scratch {
@@ -538,21 +598,23 @@ impl Builder<'_> {
                     continue;
                 }
                 if !closed {
-                    return Err(unsupported(
+                    return Err(at_face(unsupported(
                         &face.name,
                         "VERTEX_LOOP (bound of a face on an open surface)",
-                    ));
+                    )));
                 }
                 if !self.scratch && !on_closed_surface(&face.surface, &v.point) {
-                    return Err(not_solid(format!(
+                    return Err(at_face(not_solid(format!(
                         "vertex {} of a vertex loop does not lie exactly on face {}",
                         v.name, face.name
-                    )));
+                    ))));
                 }
                 points += 1;
                 continue;
             }
-            for chain in Self::chains(&face.name, bound.orientation, &bound.edges)? {
+            for chain in
+                Self::chains(&face.name, bound.orientation, &bound.edges).map_err(at_face)?
+            {
                 let mut coedges = Vec::new();
                 for (e, forward) in chain {
                     let (edge, _, against) = self.edge(e)?;
@@ -582,14 +644,14 @@ impl Builder<'_> {
                                     )
                                 })?;
                                 if incidence == crate::spline_build::Incidence::OffSurface {
-                                    return Err(not_solid(format!(
+                                    return Err(at_face(not_solid(format!(
                                         "spline curve-surface incidence: edge {} does not lie exactly on face {}",
                                         e.edge, face.name
-                                    )));
+                                    ))));
                                 }
                                 incidence == crate::spline_build::Incidence::WholeCurve
                             } else {
-                                check_on_surface(face, e)?;
+                                check_on_surface(face, e).map_err(at_face)?;
                                 true
                             };
                             // Incident facts quantify over the full retained carrier.
@@ -625,13 +687,16 @@ impl Builder<'_> {
             loops.push(self.model.add_loop(Loop::Vertex(vertex)));
         }
         if !self.scratch && points > 0 && (points > 1 || !loops.is_empty()) {
-            return Err(unsupported(
+            return Err(at_face(unsupported(
                 &face.name,
                 "VERTEX_LOOP (beside other bounds of the face)",
-            ));
+            )));
         }
         if loops.is_empty() && !self.scratch && !(closed && !face.loops.is_empty()) {
-            return Err(unsupported(&face.name, "ADVANCED_FACE (no bounds)"));
+            return Err(at_face(unsupported(
+                &face.name,
+                "ADVANCED_FACE (no bounds)",
+            )));
         }
         let id = self.model.add_named_face(
             Face {
@@ -649,12 +714,12 @@ impl Builder<'_> {
         if matches!(face.surface, Surface::BSpline(_)) {
             let _ = catallax_topology::RationalPatchFace::of_face(self.model, id, &mut self.dec)
                 .map_err(|error| {
-                    crate::spline_build::refused(
+                    at_face(crate::spline_build::refused(
                         &face.name,
                         "ADVANCED_FACE",
                         "boundary certification",
                         error,
-                    )
+                    ))
                 })?;
             let curves: Vec<_> = self
                 .model

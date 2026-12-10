@@ -7,15 +7,22 @@ use crate::{
 use catallax_numbers::Rational;
 use std::collections::BTreeSet;
 
-pub(crate) struct Definition {
-    pub scale: Rational,
-    pub bodies: Vec<BodyDefinition>,
-}
 pub(crate) struct BodyDefinition {
     pub name: String,
     pub solid: bool,
     pub shells: Vec<SurfaceShell>,
 }
+pub(crate) struct BodyReadRefusal {
+    pub error: ImportRefusal,
+    pub face: Option<EntityId>,
+}
+
+impl From<ImportRefusal> for BodyReadRefusal {
+    fn from(error: ImportRefusal) -> Self {
+        Self { error, face: None }
+    }
+}
+
 struct Adapter<'a> {
     source: &'a ParsedStep,
     scale: Rational,
@@ -24,6 +31,14 @@ struct Adapter<'a> {
     native: bool,
     /// The model being read.
     body: Option<EntityId>,
+    /// Faces to read past, when reading a body without some of its faces.
+    leave_out: Option<LeaveOut>,
+}
+
+/// The faces a body is read without: those whose own reading refused as
+/// unsupported, with that refusal.
+struct LeaveOut {
+    unread: Vec<(String, ImportRefusal)>,
 }
 fn invalid(id: EntityId, detail: &str) -> ImportRefusal {
     malformed(id, detail)
@@ -97,7 +112,7 @@ impl ParsedStep {
         scale: &Rational,
         native: bool,
         dec: &mut Decider,
-    ) -> Result<BodyDefinition, ImportRefusal> {
+    ) -> Result<BodyDefinition, BodyReadRefusal> {
         Adapter {
             source: self,
             scale: scale.clone(),
@@ -105,14 +120,45 @@ impl ParsedStep {
             active: BTreeSet::new(),
             native,
             body: None,
+            leave_out: None,
         }
         .model(entity, solid)
     }
 
-    pub(crate) fn retained_definition(
+    /// [`Self::body_definition`] for checked admission, read without any
+    /// face whose own reading refuses as unsupported. Those faces come back
+    /// with their refusals.
+    pub(crate) fn body_definition_leaving_out(
+        &self,
+        entity: EntityId,
+        solid: bool,
+        scale: &Rational,
+        dec: &mut Decider,
+    ) -> Result<(BodyDefinition, Vec<(String, ImportRefusal)>), ImportRefusal> {
+        let mut adapter = Adapter {
+            source: self,
+            scale: scale.clone(),
+            dec,
+            active: BTreeSet::new(),
+            native: false,
+            body: None,
+            leave_out: Some(LeaveOut { unread: Vec::new() }),
+        };
+        let definition = adapter
+            .model(entity, solid)
+            .map_err(|failure| failure.error)?;
+        let unread = adapter
+            .leave_out
+            .take()
+            .map(|l| l.unread)
+            .unwrap_or_default();
+        Ok((definition, unread))
+    }
+
+    pub(crate) fn retained_inventory(
         &self,
         dec: &mut Decider,
-    ) -> Result<Definition, ImportRefusal> {
+    ) -> Result<(Rational, Vec<ModelDeclaration>), ImportRefusal> {
         let scale = crate::recognize::source_length_scale(&self.graph, dec)?;
         // A prototype is not an occurrence. Do not publish unplaced duplicates.
         for id in self.entities() {
@@ -146,33 +192,16 @@ impl ParsedStep {
                 });
             }
         }
-        let declarations = self.model_declarations(dec)?;
-        let mut adapter = Adapter {
-            source: self,
-            scale: scale.clone(),
-            dec,
-            active: BTreeSet::new(),
-            native: false,
-            body: None,
-        };
-        let mut bodies = Vec::new();
-        // Keep the established solid-then-surface inventory ordering.
-        for solid in [true, false] {
-            for model in &declarations {
-                if (model.kind == ModelDeclarationKind::Solid) != solid {
-                    continue;
-                }
-                bodies.push(adapter.model(model.entity, solid)?);
-            }
-        }
-        if bodies.is_empty() {
+        let mut declarations = self.model_declarations(dec)?;
+        declarations.sort_by_key(|model| model.kind != ModelDeclarationKind::Solid);
+        if declarations.is_empty() {
             return Err(invalid(0, "no finite body declaration"));
         }
-        Ok(Definition { scale, bodies })
+        Ok((scale, declarations))
     }
 }
 impl Adapter<'_> {
-    fn model(&mut self, entity: EntityId, solid: bool) -> Result<BodyDefinition, ImportRefusal> {
+    fn model(&mut self, entity: EntityId, solid: bool) -> Result<BodyDefinition, BodyReadRefusal> {
         self.body = Some(entity);
         let shells = match self.source.topology(entity, self.dec)? {
             Topology::Solid { outer, voids } => {
@@ -189,12 +218,13 @@ impl Adapter<'_> {
             Topology::GeometricSet { .. } => {
                 return Err(ImportRefusal::NotSolid {
                     detail: format!("#{entity}: geometric set has no finite face topology"),
-                });
+                }
+                .into());
             }
-            _ => return Err(invalid(entity, "expected a body declaration")),
+            _ => return Err(invalid(entity, "expected a body declaration").into()),
         };
         if shells.is_empty() {
-            return Err(invalid(entity, "body has no shells"));
+            return Err(invalid(entity, "body has no shells").into());
         }
         Ok(BodyDefinition {
             name: format!("#{entity}"),
@@ -228,7 +258,7 @@ impl Adapter<'_> {
             point: self.point(point)?,
         })
     }
-    fn shell(&mut self, id: EntityId) -> Result<SurfaceShell, ImportRefusal> {
+    fn shell(&mut self, id: EntityId) -> Result<SurfaceShell, BodyReadRefusal> {
         self.enter(id)?;
         let result = match self.source.topology(id, self.dec)? {
             Topology::OrientedShell(parent, orientation) => {
@@ -244,15 +274,40 @@ impl Adapter<'_> {
             Topology::Shell { faces, closed } => Ok(SurfaceShell {
                 name: format!("#{id}"),
                 closed: closed.unwrap_or(false),
-                faces: faces
-                    .into_iter()
-                    .map(|id| self.face(id))
-                    .collect::<Result<_, _>>()?,
+                faces: {
+                    let mut kept = Vec::with_capacity(faces.len());
+                    for face in faces {
+                        if let Some(face) = self.kept_face(face)? {
+                            kept.push(face);
+                        }
+                    }
+                    kept
+                },
             }),
-            _ => Err(invalid(id, "expected a shell or connected face set")),
+            _ => Err(invalid(id, "expected a shell or connected face set").into()),
         };
         self.active.remove(&id);
         result
+    }
+    /// The face, or `None` where the body is read without it.
+    fn kept_face(&mut self, id: EntityId) -> Result<Option<Face>, BodyReadRefusal> {
+        let active = self.leave_out.as_ref().map(|_| self.active.clone());
+        match self.face(id) {
+            Ok(face) => Ok(Some(face)),
+            Err(error @ ImportRefusal::Unsupported { .. }) => {
+                if let Some((leave_out, active)) = self.leave_out.as_mut().zip(active) {
+                    self.active = active;
+                    leave_out.unread.push((format!("#{id}"), error));
+                    Ok(None)
+                } else {
+                    Err(BodyReadRefusal {
+                        error,
+                        face: Some(id),
+                    })
+                }
+            }
+            Err(error) => Err(error.into()),
+        }
     }
     fn face(&mut self, id: EntityId) -> Result<Face, ImportRefusal> {
         self.enter(id)?;

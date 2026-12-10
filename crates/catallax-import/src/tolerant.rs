@@ -24,7 +24,7 @@ pub mod native;
 pub mod opened;
 use crate::{
     Curve, Face, FaceLoop, ImportRefusal, OrientedEdge, StepFile, Surface, Vertex,
-    geometry_source::ParsedStep,
+    geometry_source::{EntityId, ParsedStep},
 };
 use catallax_topology::numerical::tolerance::{self, EntityKind};
 
@@ -462,24 +462,31 @@ impl TolerantBody {
     /// Decode this retained body under the caller's work allowance.
     /// The immutable declaration remains unchanged if decoding fails.
     pub fn materialize(&self, dec: &mut Decider) -> Result<std::borrow::Cow<'_, Self>, Error> {
-        self.materialize_as(true, dec)
+        self.materialize_as(true, &mut None, dec)
     }
 
     fn materialize_as(
         &self,
         native: bool,
+        refused_face: &mut Option<EntityId>,
         dec: &mut Decider,
     ) -> Result<std::borrow::Cow<'_, Self>, Error> {
         let Some(source) = &self.deferred_source else {
             return Ok(std::borrow::Cow::Borrowed(self));
         };
-        let definition = source.source().body_definition(
-            source.entity(),
-            self.declared_solid,
-            source.length_mm(),
-            native,
-            dec,
-        )?;
+        let definition = source
+            .source()
+            .body_definition(
+                source.entity(),
+                self.declared_solid,
+                source.length_mm(),
+                native,
+                dec,
+            )
+            .map_err(|failure| {
+                *refused_face = failure.face;
+                failure.error
+            })?;
         let mut body = Self::new(&self.name, self.declared_solid, &self.options);
         for shell in definition.shells {
             body.shell(&shell.name, shell.closed, &shell.faces, dec)?;
@@ -521,8 +528,13 @@ impl TolerantFile {
     pub fn bodies(&self) -> &[TolerantBody] {
         &self.bodies
     }
-    fn one_body(&self, index: usize, dec: &mut Decider) -> Result<Self, Error> {
-        let body = self.bodies[index].materialize_as(false, dec)?;
+    fn one_body(
+        &self,
+        index: usize,
+        refused_face: &mut Option<EntityId>,
+        dec: &mut Decider,
+    ) -> Result<Self, Error> {
+        let body = self.bodies[index].materialize_as(false, refused_face, dec)?;
         charge_text(&self.source_sha256, dec)?;
         healing::charge_value(&self.mm_per_unit, dec)?;
         healing::charge_body(&body, dec)?;
@@ -743,13 +755,14 @@ fn read_inner(
     options: ToleranceOptions,
     dec: &mut Decider,
 ) -> Result<TolerantFile, Error> {
-    read_with_document(bytes, expected_sha256, options, dec).map(|(_, file)| file)
+    read_with_document(bytes, expected_sha256, options, false, dec).map(|(_, file)| file)
 }
 
 fn read_with_document(
     bytes: &[u8],
     expected_sha256: &str,
     options: ToleranceOptions,
+    defer_unsupported: bool,
     dec: &mut Decider,
 ) -> Result<(ParsedStep, TolerantFile), Error> {
     dec.charge_work(bytes.len() as u64)?;
@@ -786,18 +799,33 @@ fn read_with_document(
                 dec.check_deadline()
                     .map_err(|_| ImportRefusal::ResourceLimit)?;
             }
-            let definition = parsed.retained_definition(dec)?;
-            let mut bodies = Vec::new();
-            for source in definition.bodies {
-                let mut body = TolerantBody::new(&source.name, source.solid, &options);
-                for shell in source.shells {
-                    body.shell(&shell.name, shell.closed, &shell.faces, dec)?;
-                }
+            let (scale, declarations) = parsed.retained_inventory(dec)?;
+            let mut bodies = Vec::with_capacity(declarations.len());
+            for model in declarations {
+                let solid = model.kind == crate::geometry_source::ModelDeclarationKind::Solid;
+                let body = match parsed.body_definition(model.entity, solid, &scale, false, dec) {
+                    Ok(source) => {
+                        let mut body = TolerantBody::new(&source.name, source.solid, &options);
+                        for shell in source.shells {
+                            body.shell(&shell.name, shell.closed, &shell.faces, dec)?;
+                        }
+                        body
+                    }
+                    Err(failure) if defer_unsupported && failure.face.is_some() => {
+                        TolerantBody::retained(
+                            &format!("#{}", model.entity),
+                            solid,
+                            parsed.retained_body(model.entity, &scale),
+                            &options,
+                        )
+                    }
+                    Err(failure) => return Err(failure.error.into()),
+                };
                 bodies.push(body);
             }
             TolerantFile {
                 source_sha256: expected_sha256.into(),
-                mm_per_unit: definition.scale,
+                mm_per_unit: scale,
                 options,
                 bodies,
             }

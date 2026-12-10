@@ -61,6 +61,24 @@ fn native_entity_tolerances_absorb_shared_vertex_error_beyond_the_checked_cap() 
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let open_at = |budget| {
+        with_operation_budget(budget, || {
+            opened::open_step(
+                source.as_bytes(),
+                &sha256_hex(source.as_bytes()),
+                &StepId::new("native-case").unwrap(),
+                Default::default(),
+                &mut Decider::default(),
+            )
+        })
+        .0
+        .unwrap()
+    };
+    let minimum_base_work = 427_829;
+    assert_eq!(
+        open_at(minimum_base_work).bodies()[0].tier(),
+        Tier::TolerantSolid
+    );
     let opened = open(&source);
     assert_eq!(opened.bodies()[0].tier(), Tier::TolerantSolid);
     assert!(opened.bodies()[0].checked_refusal().is_some());

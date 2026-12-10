@@ -1,0 +1,68 @@
+P3 slice 2: a second fillet and a chamfer after a numerical fillet
+Recorded 8 December 2026 for the retained-copy implementation in e80d3731,
+on Linux x86-64, release profile.
+
+Source: the owner's pocket (crates/catallax-features/tests/fixtures/owner-curved-pocket.json)
+with the six edges of its rim rounded at 1 mm by the rolling ball. Every edit below is a later
+step of that recipe, built through evaluate_incremental_outcome under a 100,000,000 work allowance.
+
+Before the change
+  cargo test --release -p catallax-features --test edge_edits_after_numerical_fillet
+  at the commit that adds only the first test: a_second_fillet_builds fails,
+  features.tolerant-input "operation fillet reads body round, which has tolerant entities,
+  and has no construction on such a body".
+
+After the change
+  cargo test --release -p catallax-features --test edge_edits_after_numerical_fillet
+  4 passed. Each body below has no topology fault, keeps every face of its source under its
+  key with its origins, stores no tolerance over the source's cap and none without a
+  whole-range proof. The Rust test checks STEP seam syntax and checks byte identity when
+  it rereads an exported file. The OpenCASCADE check below verifies the solids and volumes.
+
+  case                 edit                                              work used   faces  STEP bytes
+  rounded              the source                                         2,611,523     19      (source)
+  second-fillet        fillet r2, pocket floor under its near wall       22,623,830     20     111,424
+  outer-fillet         fillet r3, blank bottom against its right side    22,297,634     20     111,190
+  two-fillets          fillet r2, both edges in one step                 25,906,986     21     124,593
+  chamfer              chamfer 2, the outer edge                         19,077,396     20     101,908
+  uneven-chamfer       chamfer 1.5 by 2.5, the floor edge                19,183,977     20     102,068
+  fillet-chamfer-cut   fillet, then chamfer, then a slot cut             37,948,369     26     144,469
+  boss-foot-fillet     round boss, then fillet r1 at its foot            21,545,531     24     121,202
+
+  The current Rust regression selects the expected untouched faces by edit location.
+  It compares their surfaces, face senses, ordered loops and edge uses, including edge
+  keys, 3D curves, parameter ranges, endpoint records, u/v ends and retained u/v curves.
+
+  Work used counts the whole recipe, the source's 2,611,523 included. A cut, a boss or a flush
+  cut of the same source by slice 1's Boolean uses 19.2 to 26.1 million, so the two edits cost
+  what a Boolean does: both prove a bound for every edge of the source before they read it.
+
+  Refusals by name, same test: fillet.tolerant-end and chamfer.tolerant-end on the pocket's
+  upright corner, fillet.tolerant-clearance for a 4 mm round at the boss's foot,
+  chamfer.tolerant-support for a bevel of the boss's rim, fillet.tolerant-support for "all".
+
+OpenCASCADE 8.0.1 (cadquery-ocp 8.0.1.1.0), raw read with no healing
+  tools/step-regressions/test_tolerant_edge_edits.py, check_solids on the files above.
+  Each measured body was one valid solid. The current test also opens oblique-bevel-end.step
+  and rounded-bevel-end.step. Those cases are outside this recorded run.
+  Residuals below are measured volume minus predicted volume.
+  The prediction starts with the source's 318,189.5719547681 mm3 and applies the expected edit.
+
+  second-fillet        -1.4e-8 mm3
+  outer-fillet         -5.3e-8 mm3
+  two-fillets          -5.9e-8 mm3
+  chamfer              -3.7e-8 mm3
+  uneven-chamfer       -1.6e-8 mm3
+  fillet-chamfer-cut   -2.3e-6 mm3
+  boss-foot-fillet     +4.5e-8 mm3
+
+Untouched cases
+  The first numerical fillet uses 2,611,523 before and after. These pass unchanged:
+  boolean_after_numerical_fillet (31), m11_spline_fillet (20), numerical_fillet_admission (5),
+  numerical_edits (5), numerical_owner_source (1), predictor (3), fillet_over_fillet (15),
+  chamfer_after_fillet (2), and the 92 lib tests of catallax-features.
+  hole_after_numerical_fillet (3) passes with one assertion moved, which showed
+  features.tolerant-input on a fillet and now shows it on a pattern, and one test added:
+  a fillet of one rim of a drilled bore, named by a near point, rounds that whole rim in its
+  four charts and leaves the copies of the other rim as they were.
+  cargo clippy --workspace --all-targets -- -D warnings passed on the recorded revision.

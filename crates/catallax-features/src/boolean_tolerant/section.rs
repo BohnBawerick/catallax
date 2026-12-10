@@ -9,9 +9,9 @@ use catallax_shapes::{Circle, Curve, Line, Point3, Surface};
 
 use super::geometry::{
     FLATTEST, Implicit, Meeting, Path, V, add, cross, distance, dot, lerp, meetings, mul, norm,
-    sub, unit,
+    number, sub, unit,
 };
-use super::operand::{Operand, OperandEdge, Place};
+use super::operand::{ChartJoins, Operand, OperandEdge, Place};
 use super::{CHART_JOIN, Settings, Side, Vertices, refuse};
 use crate::fillet::numerical::native::{
     Samples, exact_vector, perpendicular, quintic, real_vector,
@@ -347,7 +347,8 @@ pub(super) fn contacts(
 ) -> Result<Vec<Contact>, Refusal> {
     let [target, tool] = operands;
     let mut found = Vec::new();
-    let [target_runs, tool_runs] = operands.map(physical_runs);
+    let [target_runs, tool_runs] =
+        operands.map(|operand| physical_runs(operand, ChartJoins::CylinderRulings, dec));
     let by_face = |operand: &Operand, runs: &[PhysicalRun]| {
         let mut by_face = vec![Vec::new(); operand.faces.len()];
         for (index, run) in runs.iter().enumerate() {
@@ -482,20 +483,9 @@ pub(super) fn contacts(
     Ok(found)
 }
 
-/// Every point at which an edge of one body goes through a face of the
-/// other, each with a new vertex.
-///
-/// An edge that comes within the margin of a face without going through it,
-/// that goes through at too flat an angle, or that goes through within the
-/// margin of the face's boundary, refuses: where the two bodies touch
-/// without crossing, this construction cannot say what the result is.
-///
-/// Where a face of the tool lies in a face of the target (`contacts`), the
-/// edges of each of the two faces are not read against the other face: they
-/// lie in it. An edge of the tool that ends at a vertex of such a face
-/// leaves the target's face there, which is not a crossing either.
-struct PhysicalRun {
-    parts: Vec<(usize, f64)>,
+/// One physical edge, possibly split into pieces at chart joins.
+pub(super) struct PhysicalRun {
+    pub(super) parts: Vec<(usize, f64)>,
     range: [f64; 2],
     closed: bool,
 }
@@ -509,7 +499,11 @@ impl PhysicalRun {
     }
 }
 
-fn physical_runs(operand: &Operand) -> Vec<PhysicalRun> {
+pub(super) fn physical_runs(
+    operand: &Operand,
+    joins: ChartJoins,
+    dec: &mut Decider,
+) -> Vec<PhysicalRun> {
     let mut join = vec![false; operand.vertices.len()];
     let mut at_vertex = vec![Vec::new(); operand.vertices.len()];
     for (index, edge) in operand.edges.iter().enumerate() {
@@ -534,7 +528,7 @@ fn physical_runs(operand: &Operand) -> Vec<PhysicalRun> {
         if edge.chart_only || edge.uses.is_empty() || !seen.insert(index) {
             continue;
         }
-        let mut parts = vec![(index, 0.0)];
+        let mut parts = vec![(index, 1.0, 0.0)];
         let mut range = [
             edge.range[0].min(edge.range[1]),
             edge.range[0].max(edge.range[1]),
@@ -547,7 +541,7 @@ fn physical_runs(operand: &Operand) -> Vec<PhysicalRun> {
         let face_pair = faces(index);
         let mut read = 0;
         while read < parts.len() {
-            let (part, offset) = parts[read];
+            let (part, direction, offset) = parts[read];
             read += 1;
             let piece = &operand.edges[part];
             for (vertex, t) in piece.ends.into_iter().zip(piece.range) {
@@ -556,25 +550,56 @@ fn physical_runs(operand: &Operand) -> Vec<PhysicalRun> {
                 }
                 for &next in &at_vertex[vertex] {
                     let candidate = &operand.edges[next];
-                    if seen.contains(&next)
-                        || !edge.curve.same_definition(&candidate.curve)
-                        || faces(next) != face_pair
-                    {
+                    if seen.contains(&next) || faces(next) != face_pair {
                         continue;
                     }
                     let at = candidate.range[usize::from(candidate.ends[1] == vertex)];
-                    let offset = if period == 0.0 {
-                        0.0
-                    } else {
-                        ((t + offset - at) / period).round() * period
-                    };
-                    if (t + parts[read - 1].1 - at - offset).abs() * edge.path.speed() > CHART_JOIN
+                    let end = direction * t + offset;
+                    let (direction, phase) = if edge.curve.same_definition(&candidate.curve) {
+                        (1.0, 0.0)
+                    } else if matches!(joins, ChartJoins::Periodic)
+                        && let (Curve::Circle(a), Curve::Circle(b)) =
+                            (&edge.curve, &candidate.curve)
                     {
+                        if !dec.sign(&(&a.radius_sq - &b.radius_sq)).is_coincident()
+                            || !dec
+                                .sign(&a.center.minus(&b.center).norm_squared())
+                                .is_coincident()
+                            || !dec
+                                .sign(&a.normal.cross(&b.normal).norm_squared())
+                                .is_coincident()
+                        {
+                            continue;
+                        }
+                        let direction = match dec.sign(&a.normal.dot(&b.normal)) {
+                            Outcome::Proven(StrictSign::Positive) => 1.0,
+                            Outcome::Proven(StrictSign::Negative) => -1.0,
+                            _ => continue,
+                        };
+                        let scale = (&a.ref_dir.norm_squared() * &b.ref_dir.norm_squared()).sqrt();
+                        let x = a.ref_dir.dot(&b.ref_dir) / scale.clone();
+                        let y = a.normal.cross(&a.ref_dir).dot(&b.ref_dir)
+                            / (&scale * &a.normal.norm_squared().sqrt());
+                        let (Ok(x), Ok(y)) = (number(&x, dec), number(&y, dec)) else {
+                            continue;
+                        };
+                        (direction, libm::atan2(y, x))
+                    } else {
+                        continue;
+                    };
+                    let mapped = direction * at + phase;
+                    let offset = if period == 0.0 {
+                        phase
+                    } else {
+                        phase + ((end - mapped) / period).round() * period
+                    };
+                    if (end - direction * at - offset).abs() * edge.path.speed() > CHART_JOIN {
                         continue;
                     }
                     seen.insert(next);
-                    parts.push((next, offset));
+                    parts.push((next, direction, offset));
                     for t in candidate.range {
+                        let t = direction * t;
                         range[0] = range[0].min(t + offset);
                         range[1] = range[1].max(t + offset);
                     }
@@ -584,7 +609,10 @@ fn physical_runs(operand: &Operand) -> Vec<PhysicalRun> {
         let closed =
             period != 0.0 && (range[1] - range[0] - period).abs() * edge.path.speed() <= CHART_JOIN;
         runs.push(PhysicalRun {
-            parts,
+            parts: parts
+                .into_iter()
+                .map(|(edge, _, offset)| (edge, offset))
+                .collect(),
             range,
             closed,
         });
@@ -639,6 +667,18 @@ fn separated(
         )
 }
 
+/// Every point at which an edge of one body goes through a face of the
+/// other, each with a new vertex.
+///
+/// An edge that comes within the margin of a face without going through it,
+/// that goes through at too flat an angle, or that goes through within the
+/// margin of the face's boundary, refuses: where the two bodies touch
+/// without crossing, this construction cannot say what the result is.
+///
+/// Where a face of the tool lies in a face of the target (`contacts`), the
+/// edges of each of the two faces are not read against the other face: they
+/// lie in it. An edge of the tool that ends at a vertex of such a face
+/// leaves the target's face there, which is not a crossing either.
 pub(super) fn crossings(
     operands: [&Operand; 2],
     contacts: &[Contact],
@@ -662,7 +702,7 @@ pub(super) fn crossings(
     let mut found = Vec::new();
     for side in [Side::Target, Side::Tool] {
         let (own, other) = (operands[side as usize], operands[side.other() as usize]);
-        for run in physical_runs(own) {
+        for run in physical_runs(own, ChartJoins::CylinderRulings, dec) {
             let mut places = Vec::new();
             dec.charge_work(1)?;
             let edge = &own.edges[run.parts[0].0];
@@ -2742,4 +2782,89 @@ fn chart_of(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hole::{HoleBand, HoleTool, through_tolerant::through};
+    use catallax_recipe::HolePart;
+    use catallax_shapes::{RPoint3, RVector3};
+    use catallax_topology::{Model, block_in_frame, numerical::build_with_native_trims};
+
+    #[test]
+    fn a_bore_far_from_origin_has_two_complete_physical_rims() {
+        let mut dec = Decider::default();
+        let mut model = Model::new();
+        let ratio = |a, b| Rational::from_ratio(a, b).unwrap();
+        let axis = RVector3::new(ratio(12, 25), ratio(-16, 25), ratio(15, 25));
+        let across = RVector3::new(ratio(4, 5), ratio(3, 5), 0.into());
+        let second = axis.cross(&across);
+        let center = RPoint3::new(100_000_000.into(), 100_000_000.into(), 100_000_000.into());
+        let corner = center
+            .plus(&across.scaled(&(-10).into()))
+            .plus(&second.scaled(&(-10).into()));
+        let block = block_in_frame(
+            &mut model,
+            &corner,
+            &[
+                across.scaled(&20.into()),
+                second.scaled(&20.into()),
+                axis.scaled(&10.into()),
+            ],
+        )
+        .unwrap();
+        let (definition, trims) = crate::numerical_embedding::definition_from_exact_model(
+            &model,
+            block,
+            "bore stock".into(),
+            &ratio(1, 10_000),
+            &mut dec,
+        )
+        .unwrap();
+        let source =
+            build_with_native_trims(definition, trims, Default::default(), &mut dec).unwrap();
+        let tool = HoleTool {
+            point: center.to_real(),
+            axis: axis.to_real(),
+            reference: across.to_real(),
+            bands: vec![HoleBand {
+                depth: [Real::from_i64(-1), Real::from_i64(11)],
+                radius: [Real::from_i64(3), Real::from_i64(3)],
+                part: HolePart::Wall,
+                end: Vec::new(),
+            }],
+        };
+        let drilled = through(&source, "drilled/a", &tool, &mut dec).unwrap();
+        for (joins, run_count, part_count, closed) in [
+            (ChartJoins::Periodic, 1, 4, true),
+            (ChartJoins::CylinderRulings, 4, 1, false),
+        ] {
+            let operand = Operand::read(
+                drilled.body.definition(),
+                drilled.body.native_trims(),
+                &|_| 0.0,
+                joins,
+                &mut dec,
+            )
+            .unwrap();
+            let runs = physical_runs(&operand, joins, &mut dec);
+            for ring in 0..2 {
+                let prefix = format!("drilled/a/ring/{ring}/arc");
+                let matching: Vec<_> = runs
+                    .iter()
+                    .filter(|run| {
+                        run.parts
+                            .iter()
+                            .any(|&(edge, ..)| operand.edges[edge].key.starts_with(&prefix))
+                    })
+                    .collect();
+                assert_eq!(matching.len(), run_count, "ring {ring}");
+                for run in matching {
+                    assert_eq!(run.parts.len(), part_count, "ring {ring}");
+                    assert_eq!(run.closed, closed, "ring {ring}");
+                }
+            }
+        }
+    }
 }

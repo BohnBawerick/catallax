@@ -357,6 +357,44 @@ fn build(
                 return Ok(Value::Numerical);
             }
         }
+        // So do a fillet and a chamfer of its edges.
+        if let Operation::Fillet {
+            body,
+            edges,
+            radius,
+            overflow,
+            corner,
+        } = &step.op
+            && context.continues_fillet(body, recipe)
+        {
+            if !numerical_fillet::rolls(overflow.as_ref(), *corner) {
+                return Err(Refusal::new(
+                    "features.numerical-fillet-closure",
+                    "the rolling-ball construction cannot honour explicit neighbour limits or a non-cliff corner closure",
+                ));
+            }
+            let edit = crate::boolean_tolerant::blend::Edit::Fillet(radius.value());
+            context.blend(body, edges, &edit, &step.id, recipe, dec)?;
+            return Ok(Value::Numerical);
+        }
+        if let Operation::Chamfer {
+            body,
+            edges,
+            distance,
+            other_distance,
+        } = &step.op
+            && context.continues_fillet(body, recipe)
+        {
+            let edit = crate::boolean_tolerant::blend::Edit::Chamfer {
+                distances: [
+                    distance.value(),
+                    other_distance.as_ref().unwrap_or(distance).value(),
+                ],
+                ordered: other_distance.is_some(),
+            };
+            context.blend(body, edges, &edit, &step.id, recipe, dec)?;
+            return Ok(Value::Numerical);
+        }
         context.exact_inputs(step)?;
     }
     if let Some((body, radius)) = crate::stock::build(model, &step.op, &step.id, dec)? {

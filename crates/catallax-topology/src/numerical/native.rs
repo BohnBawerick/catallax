@@ -32,6 +32,7 @@ pub struct NumericalNativeTrim {
 /// Continuous edge bounds tied to the body that supplied the face copies.
 pub struct BooleanEdgeBounds<'a> {
     source: &'a NumericalBody,
+    pub(super) mode: edge_proof::ProofMode,
     uses: EdgeUseBounds,
     bounds: BTreeMap<&'a str, Rational>,
 }
@@ -460,7 +461,14 @@ pub fn boolean_operand_bounds<'a>(
 ) -> Result<BTreeMap<&'a str, Rational>, Refusal> {
     dec.charge_work(definition.edges.len() as u64)?;
     let selected = (0..definition.edges.len()).collect();
-    let uses = edge_proof::certified_bounds(definition, native_trims, &selected, limit, true, dec)?;
+    let uses = edge_proof::certified_bounds(
+        definition,
+        native_trims,
+        &selected,
+        limit,
+        edge_proof::ProofMode::Boolean,
+        dec,
+    )?;
     Ok(by_edge_key(definition, &uses))
 }
 
@@ -501,11 +509,11 @@ impl NumericalBody {
     /// Rechecks an edited definition and explicitly replaced native trim bindings.
     ///
     /// A derived copy tag of the edit is kept only where this body shows both
-    /// copies unchanged; every other one is reset and its use measured. The
-    /// fillets, which make new blend faces and state their tags as their
-    /// constructor, publish through
-    /// [`NumericalBody::rebuild_with_sampled_carriers`] after resetting every
-    /// use they take over.
+    /// copies unchanged; every other one is reset and its use measured.
+    /// The fitted fillet builder on the exact-source path resets the uses
+    /// it takes over and calls [`NumericalBody::rebuild_with_sampled_carriers`].
+    /// Fillets and chamfers of numerical sources use
+    /// [`NumericalBody::rebuild_with_certified_edges`].
     pub fn rebuild_with_native_trims(
         &self,
         definition: NumericalDefinition,
@@ -519,7 +527,7 @@ impl NumericalBody {
     /// Rebuilds under this body's cap and certifies new or changed edge gaps
     /// before storing the new tolerances. The edit keeps its fitted curves.
     ///
-    /// `proved` is what [`NumericalBody::boolean_edge_bounds`] gave for this
+    /// `proved` contains continuous bounds for this
     /// body's edges. An edge the edit leaves as it is, range and face copies
     /// alike, carries its proved bound into the result. An unchanged exact
     /// edge stays exact when its proved gap is within rule T1's floor.
@@ -548,6 +556,19 @@ impl NumericalBody {
 
     /// Bounds the face copies of edges for a numerical Boolean's classification.
     pub fn boolean_edge_bounds(&self, dec: &mut Decider) -> Result<BooleanEdgeBounds<'_>, Refusal> {
+        self.certify_edge_bounds(edge_proof::ProofMode::Boolean, dec)
+    }
+
+    /// Bounds the face copies of edges for a fillet or chamfer.
+    pub fn edge_edit_bounds(&self, dec: &mut Decider) -> Result<BooleanEdgeBounds<'_>, Refusal> {
+        self.certify_edge_bounds(edge_proof::ProofMode::EdgeEdit, dec)
+    }
+
+    fn certify_edge_bounds(
+        &self,
+        mode: edge_proof::ProofMode,
+        dec: &mut Decider,
+    ) -> Result<BooleanEdgeBounds<'_>, Refusal> {
         let mut uses = self.proved_uses();
         let mut check = BTreeSet::new();
         for index in 0..self.definition.edges.len() {
@@ -561,11 +582,12 @@ impl NumericalBody {
             &self.native_trims,
             &check,
             &self.options.tolerance_mm,
-            true,
+            mode,
             dec,
         )?);
         Ok(BooleanEdgeBounds {
             source: self,
+            mode,
             bounds: by_edge_key(&self.definition, &uses),
             uses,
         })

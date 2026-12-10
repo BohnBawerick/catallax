@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Rational, Refusal};
-use catallax_shapes::{Curve, ParamKind, Point3, Surface};
+use catallax_shapes::{Curve, GeomStore, ParamKind, Point3, Surface};
 use catallax_topology::{
     Sense,
     numerical::{NumericalDefinition, NumericalNativeTrim},
@@ -337,6 +337,12 @@ pub(super) enum Place {
     Boundary,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ChartJoins {
+    CylinderRulings,
+    Periodic,
+}
+
 /// One body as the construction reads it.
 pub(super) struct Operand {
     pub vertices: Vec<V>,
@@ -366,6 +372,7 @@ impl Operand {
         definition: &NumericalDefinition,
         native_trims: &[NumericalNativeTrim],
         tolerance: &dyn Fn(&str) -> f64,
+        joins: ChartJoins,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         dec.charge_work(
@@ -618,7 +625,7 @@ impl Operand {
             groups: Vec::new(),
             group_of: Vec::new(),
         };
-        operand.index_uses();
+        operand.index_uses(joins, dec);
         Ok(operand)
     }
 
@@ -702,8 +709,8 @@ impl Operand {
 
     /// Cuts a full cylinder in two along a second ruling, opposite the seam
     /// or close to that where the opposite ruling meets a
-    /// vertex. No part of such a face then uses an edge twice, which the
-    /// embedding of the result does not take.
+    /// vertex. The Boolean uses this split so that each output chart uses an
+    /// edge at most once.
     ///
     /// The tolerant hole does the same with its four quarter cylinders
     /// (`hole::through_tolerant`).
@@ -729,11 +736,11 @@ impl Operand {
             }
             face += 1;
         }
-        self.index_uses();
+        self.index_uses(ChartJoins::CylinderRulings, dec);
         Ok(self)
     }
 
-    fn index_uses(&mut self) {
+    fn index_uses(&mut self, joins: ChartJoins, dec: &mut Decider) {
         for edge in &mut self.edges {
             edge.uses.clear();
         }
@@ -749,10 +756,26 @@ impl Operand {
                 continue;
             };
             let (a, b) = (&self.faces[*a], &self.faces[*b]);
-            edge.chart_only = matches!(edge.path, Path::Line { .. })
-                && matches!(a.implicit, Some(Implicit::Cylinder { .. }))
-                && a.sense == b.sense
-                && a.surface.same_definition(&b.surface);
+            edge.chart_only = a.sense == b.sense
+                && match joins {
+                    ChartJoins::CylinderRulings => {
+                        matches!(edge.path, Path::Line { .. })
+                            && matches!(a.implicit, Some(Implicit::Cylinder { .. }))
+                            && a.surface.same_definition(&b.surface)
+                    }
+                    ChartJoins::Periodic => {
+                        a.surface.kind() == b.surface.kind()
+                            && a.surface.domain().into_iter().any(|kind| {
+                                matches!(kind, ParamKind::Periodic | ParamKind::PeriodicFinite)
+                            })
+                            && (a.surface.same_definition(&b.surface) || {
+                                let mut geometry = GeomStore::default();
+                                let first = geometry.add_surface(a.surface.clone());
+                                let second = geometry.add_surface(b.surface.clone());
+                                geometry.same_surface(first, second, dec).is_coincident()
+                            })
+                    }
+                };
         }
         fn root(groups: &mut [usize], mut face: usize) -> usize {
             while groups[face] != face {

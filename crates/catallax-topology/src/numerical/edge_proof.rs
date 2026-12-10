@@ -199,9 +199,16 @@ pub fn prove_numerical_edges(
         cancel,
         None,
         None,
-        false,
+        ProofMode::General,
         &mut Decider::default(),
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProofMode {
+    General,
+    Boolean,
+    EdgeEdit,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -213,7 +220,7 @@ fn prove_numerical_selection(
     cancel: &AtomicBool,
     selected: Option<&BTreeSet<usize>>,
     mut bounds: Option<&mut EdgeUseBounds>,
-    optimized: bool,
+    mode: ProofMode,
     dec: &mut Decider,
 ) -> EdgeProofReport {
     let native: BTreeMap<_, _> = native_trims
@@ -264,8 +271,7 @@ fn prove_numerical_selection(
                 let face = &definition.faces[face_index];
                 let trim = &face.loops[boundary][slot];
                 let native = native.get(&(face.key.as_str(), boundary, slot)).copied();
-                let squared =
-                    prove_use_on(edge, face, trim, native, &limit_sq, work, dec, optimized)?;
+                let squared = prove_use_on(edge, face, trim, native, &limit_sq, work, dec, mode)?;
                 if let Some(bounds) = bounds.as_deref_mut() {
                     bounds.entry(i).or_default().insert(
                         (face_index, boundary, slot),
@@ -293,7 +299,7 @@ pub(super) fn certified_bounds(
     native_trims: &[NumericalNativeTrim],
     selected: &BTreeSet<usize>,
     limit: &Rational,
-    optimized: bool,
+    mode: ProofMode,
     dec: &mut Decider,
 ) -> Result<EdgeUseBounds, Refusal> {
     if selected.is_empty() {
@@ -317,7 +323,7 @@ pub(super) fn certified_bounds(
         &AtomicBool::new(false),
         Some(selected),
         Some(&mut bounds),
-        optimized,
+        mode,
         dec,
     );
     dec.charge_traversal(0)?;
@@ -359,7 +365,7 @@ pub(super) fn certified_refit_bound(
             &(cap * cap),
             &mut work,
             dec,
-            false,
+            ProofMode::General,
         );
         *spent = limits.work - work.left;
         dec.charge_traversal(0)?;
@@ -680,7 +686,16 @@ fn prove_use(
     work: &mut Work<'_>,
     dec: &mut Decider,
 ) -> Result<Rational, EdgeProofFailure> {
-    prove_use_on(edge, face, trim, native, limit_sq, work, dec, false)
+    prove_use_on(
+        edge,
+        face,
+        trim,
+        native,
+        limit_sq,
+        work,
+        dec,
+        ProofMode::General,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -692,8 +707,9 @@ fn prove_use_on(
     limit_sq: &Rational,
     work: &mut Work<'_>,
     dec: &mut Decider,
-    optimized: bool,
+    mode: ProofMode,
 ) -> Result<Rational, EdgeProofFailure> {
+    let optimized = mode != ProofMode::General;
     if !matches!(
         edge.curve,
         Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_) | Curve::BSpline(_)
@@ -788,7 +804,8 @@ fn prove_use_on(
     if optimized
         && matches!(edge.curve, Curve::Circle(_))
         && !matches!(map, ParameterMap::Projected(_))
-        && let Some(bound) = circular_copy(&edge.curve, &face.surface, &map, [lo, hi], work, dec)?
+        && let Some(bound) =
+            circular_copy(&edge.curve, &face.surface, &map, [lo, hi], work, dec, mode)?
         && bound <= *limit_sq
     {
         return Ok(bound);
@@ -806,11 +823,12 @@ fn prove_use_on(
         curve: &edge.curve,
         surface: &face.surface,
         monotone_uv: work.charged
-            && !optimized
+            && mode != ProofMode::Boolean
             && matches!(edge.curve, Curve::Circle(_))
             && map.monotone_uv(),
         map,
-        optimized,
+        optimized: optimized
+            && (!matches!(edge.curve, Curve::Circle(_)) || mode == ProofMode::Boolean),
     };
     let bound = bisect(&copies, lo, hi, limit_sq, work, dec, 0)?;
     Ok(upper.max(bound))
@@ -844,6 +862,7 @@ fn circular_copy(
     [lo, hi]: [&Rational; 2],
     work: &mut Work<'_>,
     dec: &mut Decider,
+    mode: ProofMode,
 ) -> Result<Option<Rational>, EdgeProofFailure> {
     let unproved = |_| EdgeProofFailure::Unresolved;
     if !matches!(surface, Surface::Cylinder(_) | Surface::Torus(_)) {
@@ -851,7 +870,16 @@ fn circular_copy(
     }
     work.spend(Some(dec))?;
     let mid = &(lo + hi) / &Rational::from(2);
-    let (uv, slope) = map.first([&mid, &mid], dec).map_err(unproved)?;
+    let (uv, slope) = if mode == ProofMode::Boolean {
+        map.first([&mid, &mid], dec).map_err(unproved)?
+    } else {
+        let first = map.uv([lo, lo], BITS, dec).map_err(unproved)?;
+        let last = map.uv([hi, hi], BITS, dec).map_err(unproved)?;
+        (
+            map.uv([&mid, &mid], BITS, dec).map_err(unproved)?,
+            std::array::from_fn(|i| &range(last[i].each_ref()) - &range(first[i].each_ref())),
+        )
+    };
     let (along, rates) = match surface {
         Surface::Cylinder(cylinder) => (
             0,
@@ -892,6 +920,51 @@ fn circular_copy(
         .expect("nonnegative squared gap");
     let around = dec.enclose_at(&rates[along], BITS).map_err(unproved)?;
     let across = dec.enclose_at(&rates[other], BITS).map_err(unproved)?;
+    let magnitude = |x: Ball| ball(&x.lo().abs().max(x.hi().abs()));
+    if mode == ProofMode::EdgeEdit {
+        let error_at = |at: &Rational, actual: [Ball; 2]| {
+            let du = &actual[along] - &ball(&(&offset + &(&sign * at)));
+            let dv = &actual[other] - &ball(fixed);
+            (&around * &magnitude(du) + &across * &magnitude(dv)).hi()
+        };
+        let mut error = Rational::zero();
+        match map {
+            ParameterMap::Linear { .. } => {
+                for t in [lo, hi] {
+                    let uv = map.uv([t, t], BITS, dec).map_err(unproved)?;
+                    error = error.max(error_at(
+                        t,
+                        uv.each_ref().map(|axis| range(axis.each_ref())),
+                    ));
+                }
+            }
+            ParameterMap::Native(uv) => {
+                let one = Rational::one();
+                let degree = uv.degree();
+                if degree == 0
+                    || !uv
+                        .weights()
+                        .all(|weight| weight.rational_ref() == Some(&one))
+                {
+                    return Ok(None);
+                }
+                for (index, point) in uv.controls().enumerate() {
+                    work.spend(Some(dec))?;
+                    let at = uv.knots()[index + 1..=index + degree]
+                        .iter()
+                        .fold(Rational::zero(), |sum, knot| &sum + knot)
+                        / Rational::from(degree as i64);
+                    let (Some(u), Some(v)) = (point.x.rational_ref(), point.y.rational_ref())
+                    else {
+                        return Ok(None);
+                    };
+                    error = error.max(error_at(&at, [ball(u), ball(v)]));
+                }
+            }
+            ParameterMap::Projected(_) => unreachable!(),
+        };
+        return Ok(Some((fixed_error + ball(&error)).square().hi()));
+    }
     let mut knots = vec![lo, hi];
     if let ParameterMap::Native(uv) = map {
         knots.extend(uv.knots().iter().filter(|&t| lo < t && t < hi));
@@ -909,7 +982,6 @@ fn circular_copy(
         let du = &range(uv[along].each_ref()) - &ball(&(&offset + &(&sign * &mid)))
             + &dt * &(&slope[along] - &ball(&sign));
         let dv = &range(uv[other].each_ref()) - &ball(fixed) + &dt * &slope[other];
-        let magnitude = |x: Ball| ball(&x.lo().abs().max(x.hi().abs()));
         error = error.max((&around * &magnitude(du) + &across * &magnitude(dv)).hi());
     }
     Ok(Some((fixed_error + ball(&error)).square().hi()))

@@ -80,6 +80,9 @@ pub struct TraceFixes {
     /// tests are traced on probation, and kept only as closed transversal
     /// loops larger than twice the tolerance.
     pub probation_loops: bool,
+    /// WR-77: a crossing curve is split where it passes through a
+    /// singular point, so that it ends there.
+    pub singular_splits: bool,
 }
 
 impl TraceFixes {
@@ -89,6 +92,7 @@ impl TraceFixes {
             tangent_curves_once: true,
             contact_points: true,
             probation_loops: true,
+            singular_splits: true,
         }
     }
 }

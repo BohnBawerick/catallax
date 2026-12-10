@@ -1026,6 +1026,15 @@ impl Intersector<'_> {
             }
             index += 1;
         }
+        // Fix WR-77: split crossing curves at the singular points they
+        // pass through.
+        if self.fixes.singular_splits && !self.self_intersection {
+            crate::singular_splits::split_curves_at_singular_points(
+                self.surfaces,
+                self.approx_tolerance,
+                &mut curves,
+            );
+        }
         Ok(curves)
     }
 }

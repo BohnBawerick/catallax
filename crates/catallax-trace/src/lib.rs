@@ -58,6 +58,7 @@ pub mod pseudo_box;
 pub mod rolling_ball;
 pub mod scalar;
 mod search_math;
+mod singular_splits;
 pub mod solution;
 pub mod spline;
 pub mod surface_build;

@@ -287,6 +287,8 @@ impl DirectSolid {
         &self.source.faces
     }
     /// Complete current derivative definitions.
+    /// A certified body from a source repair retry uses the faces that passed
+    /// the build, including any bounded incidence projection.
     pub fn faces(&self) -> &[Face] {
         &self.faces
     }

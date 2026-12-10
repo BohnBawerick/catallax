@@ -221,8 +221,8 @@ fn build_solid_with_repair(
             next_refusal: None,
         }));
     }
-    let prepared =
-        crate::incidence_repair::prepare(solid, &gap, deadline, joined_faces).map_err(|reason| {
+    let prepared = crate::incidence_repair::prepare(solid, &gap, deadline, joined_faces).map_err(
+        |reason| {
             if catallax_numbers::current_operation_work().exhausted {
                 ImportRefusal::ResourceLimit.into()
             } else {
@@ -232,7 +232,8 @@ fn build_solid_with_repair(
                     next_refusal: None,
                 })
             }
-        })?;
+        },
+    )?;
     match build_solid_exact(model, &prepared.solid, step, &prepared.marks, deadline) {
         Ok(body) => Ok(BuiltBody {
             body,

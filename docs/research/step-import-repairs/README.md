@@ -1,6 +1,6 @@
 # STEP import repairs (P4)
 
-Three exact source repairs now run after the strict build refuses a body. The [import contract](../../pieces/08-step-import-repair.md#exact-source-repairs-after-a-strict-refusal) describes them. Every fixture below comes from [`step_repair_fixtures.py`](../../../tools/research/step_repair_fixtures.py). The tests open the three fixtures in `crates/catallax-import/tests/fixtures/repairs`. Run the script into an empty folder to get the rest.
+See the [import contract](../../pieces/08-step-import-repair.md#exact-source-repairs-after-a-strict-refusal) for when the openers try these repairs. The base fixtures come from [`step_repair_fixtures.py`](../../../tools/research/step_repair_fixtures.py). The tests open the three fixtures in `crates/catallax-import/tests/fixtures/repairs`. Run the script into an empty folder to get the rest.
 
 The historical comparison below is recorded in `d7eac730`. Both the main baseline and that P4 revision used the default opener through the census observer (`opened_import`, 20M work allowance). The work figures and raw OpenCASCADE 8.0.1 checks (`opened_import_census.py raw`) refer to that run.
 
@@ -10,11 +10,13 @@ The historical comparison below is recorded in `d7eac730`. Both the main baselin
 | --- | --- | --- | --- |
 | `pocket-touching-top-rim` | A pocket's rim touches the top face's outer edge at one vertex, written as two bounds | Strict build refuses (`topology.euler`). Sampled tolerant solid, 879,326 work | Certified repaired solid, one loop through the vertex twice, 26,062 work. Raw check valid |
 | `twisted-roof-short-of-its-trims` | A bilinear roof patch written 1/64 short of its edges at both ends of u | Strict build refuses (a physical edge does not cover a patch row). Sampled tolerant solid, raw check invalid, 6,256,620 work | Certified repaired solid with the patch continued at both ends. 55,319 work. Raw check valid |
-| `box-face-on-unread-surface` | One box face on a `SURFACE_REPLICA` | Retained source surfaces, no B-rep, nothing exported. Native admission spends the 20M allowance | Checked surface body of the other five faces, naming `#152` as left out. Raw check valid as a surface. In the initial run, native admission spent the allowance |
+| `box-face-on-unread-surface` | One box face on a `SURFACE_REPLICA` | Retained source surfaces, no B-rep, nothing exported. Native admission spends the 20M allowance | Leave-out ran before native admission and produced a checked five-face surface body, naming `#152` as left out. Raw check valid as a surface. Native admission then spent the allowance |
 
 ## Current fixture outcomes
 
 The pocket and short roof tests use the default opener and produce checked solids. The roof grows by 1/62 of the original span at each end.
+
+The [projected pocket regression](../../../crates/catallax-import/tests/source_repairs.rs) raises the bottom support by 0.000001 mm and expresses a bottom edge as a straight spline. The checked opener joins the rim and projects the bottom vertices. The editor sees the projected bottom in `faces()` and the original bottom in `source_faces()`.
 
 | Opener | Replica fixture | Outcome |
 | --- | --- | --- |
@@ -38,7 +40,7 @@ Moving a closed patch's seam remains open. `tube-seam-inside-a-face` is a rounde
 
 ## Census controls
 
-All 822 files that passed in the [P1 baseline](../step-census-phase-6/README.md) passed in the uncapped comparison of main (`67e579b`) with `7e19ea9d` under the P1 protocol. Later review rounds changed the admission order and the extension search. The comparison at the final candidate revision is pending. The observer used `u64::MAX` for its work allowance and 600 seconds per file.
+All 822 files that passed in the [P1 baseline](../step-census-phase-6/README.md) passed in the uncapped comparison of main (`67e579b`) with `7e19ea9d` under the P1 protocol. Later changes include the admission order, extension search and incidence proof for joined bounds. The comparison at the final candidate revision is pending. The observer used `u64::MAX` for its work allowance and 600 seconds per file.
 
 - No file lost or gained a pass, and no body changed tier or proof.
 - No file took a source repair.

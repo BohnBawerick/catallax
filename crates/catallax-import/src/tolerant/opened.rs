@@ -91,7 +91,7 @@ impl BodyOutcome {
     pub fn tier(&self) -> Tier {
         self.tier
     }
-    /// Numerical/repair or unverified surface representation, never exact.
+    /// Whether admission is approximate or the result covers only part of the source body.
     pub fn approximate(&self) -> bool {
         self.approximate
     }
@@ -99,7 +99,7 @@ impl BodyOutcome {
     pub fn refusal(&self) -> Option<&Error> {
         self.refusal.as_ref()
     }
-    /// Earlier checked-tier refusal retained after successful fallback.
+    /// Earlier checked-tier refusal retained after successful fallback or repair.
     pub fn checked_refusal(&self) -> Option<&Error> {
         self.checked_refusal.as_ref()
     }
@@ -111,11 +111,11 @@ impl BodyOutcome {
     pub fn healing_failure(&self) -> Option<&healing::HealingFailure> {
         self.healing_failure.as_deref()
     }
-    /// Optional stricter proof failure; an already usable native body is retained.
+    /// Failure of an optional proof or the work needed to try a source repair.
     pub fn upgrade_refusal(&self) -> Option<&Error> {
         self.upgrade_refusal.as_ref()
     }
-    /// First native repair/check that prevents this body from being usable.
+    /// First unresolved native repair or check that blocked this body.
     pub fn first_blocker(&self) -> Option<admission::NativeStage> {
         self.first_blocker
     }
@@ -204,7 +204,7 @@ impl OpenedStep {
     pub fn native_admission_work_used(&self) -> u64 {
         self.native_admission_work_used
     }
-    /// Optional checked proofs of already-built native bodies.
+    /// Default opening's body-local checked admission, upgrades and source repairs.
     pub fn checked_upgrade_work_used(&self) -> u64 {
         self.checked_upgrade_work_used
     }
@@ -557,8 +557,8 @@ fn upgrade_native(result: &mut OpenedStep, step: &StepId, dec: &mut Decider) {
     }
 }
 
-/// Explicit checked policy. Global proof and fixed-tolerance admission failures
-/// remain refusals here; they are not native-tolerance defaults.
+/// Checked opening with certified and numerical admission and source repairs.
+/// This policy skips sampled native fitting.
 pub fn open_checked_step(
     bytes: &[u8],
     expected_sha256: &str,
@@ -950,13 +950,8 @@ fn describe(refusal: &ImportRefusal) -> String {
     serde_json::to_string(refusal).unwrap_or_default()
 }
 
-/// A body the checked paths refused, built as an open surface body of its
-/// other faces where its own reading or a strict refusal names a face. Each
-/// further strict refusal that names a face leaves that face out too, up to
-/// [`MAX_LEFT_OUT_ROUNDS`] builds. The body keeps the faces it left out, each
-/// with the refusal that named it, in [`BodyOutcome::source_repairs`]. A
-/// refusal that names no face leaves the retained source surfaces as they
-/// were.
+/// Re-read the refused body so each unread face has its own refusal record.
+/// Publish omissions only after the remaining shells pass the surface build.
 fn leave_out(
     outcome: &mut BodyOutcome,
     strict_refusal: &BuildRefusal,

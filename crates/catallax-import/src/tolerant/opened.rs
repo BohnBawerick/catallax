@@ -784,6 +784,7 @@ fn checked_admit_under(
             break;
         }
         let outcome = &mut result.bodies[index];
+        eprintln!("P4DBG pass storage_source={} refusal={:?}", matches!(outcome.storage, Storage::Source), outcome.refusal);
         if !matches!(outcome.storage, Storage::Source)
             || !matches!(
                 outcome.refusal,

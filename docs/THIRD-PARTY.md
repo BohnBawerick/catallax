@@ -99,8 +99,8 @@ SolidCraft contributors' copyright notice.
 ## SolidCraft and solidcore case collections
 
 The P2 case lists name SolidCraft's fillet, chamfer, shell and extent cases and
-quote closed-form volumes and body counts where the solidcore derivation
-applies to Catallax. No test code or kernel code is copied, and no crate
+give recomputed closed-form volumes and donor body counts where the
+solidcore derivation applies to Catallax. No test code or kernel code is copied, and no crate
 includes this data, so no crate manifest changes. solidcore's corpus is
 Apache-2.0 ([licence](../licenses/solidcore-APACHE-2.0.txt)). SolidCraft offers
 its tests under MIT OR Apache-2.0, and Catallax uses the MIT terms
@@ -109,5 +109,6 @@ its tests under MIT OR Apache-2.0, and Catallax uses the MIT terms
 | Catallax file | Donor unit | Adaptation |
 | --- | --- | --- |
 | `docs/evidence/p2-case-lists.json`, `docs/evidence/p2-case-lists.md` | [solidcore kernel case corpus](https://github.com/tangency-labs/solidcraft/tree/fa961941203541412a870b17e5c72b2e594794ad/solidcore/crates/solidcore/tests/kernel_cases) (`fillets/` and `shell/`); [SolidCraft `crates/engine/src/extent_tests.rs`](https://github.com/tangency-labs/solidcraft/blob/fa961941203541412a870b17e5c72b2e594794ad/crates/engine/src/extent_tests.rs) | Case and test names, closed-form volumes and body counts, sorted against Catallax's recipe definitions with Catallax's own reasons |
+| `tools/kernel-cases/lists.py` | The same solidcore case records | Closed-form volume calculations for comparable kernel cases |
 | `tools/kernel-cases/judgements.json` | The same case and test names | Catallax's volume, routing and extent drop judgements |
 | `tools/checks/p2-case-inputs.json` | [Pinned solidcore fillet case records](https://github.com/tangency-labs/solidcraft/tree/fa961941203541412a870b17e5c72b2e594794ad/solidcore/crates/solidcore/tests/kernel_cases/fillets) | Blend calls, expected volumes where available, and operand contact geometry for the circular loft, spline loft and split spherical rim checks |

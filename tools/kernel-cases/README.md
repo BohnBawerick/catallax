@@ -45,12 +45,12 @@ the final topology. Cases with incomplete contacts stay deferred.
 
 The script counts each picked edge once. At shared vertices it checks for a
 continuation around a common face with matching tangent contacts before
-assigning a corner reason. It defers volumes for unresolved junctions, multiple sizes in one
-blend call, unverified curved setbacks, distance-angle chamfers, and donor
-refusals.
+assigning a corner reason. It defers volumes for unresolved junctions,
+unverified curved setbacks, distance-angle chamfers, and donor refusals.
 `judgements.json` records other differences and the cases where the same
-construction and operation justify carrying a closed-form volume. A donor's
-`analytic` label alone cannot establish either equivalence or a closed form.
+construction and operation justify a closed-form volume. The generator
+evaluates those formulas from the case dimensions using double precision.
+The donor decimal does not enter that calculation.
 Cases with numerical volumes need their own value and error bound.
 
 Shell judgements account for the inner rounds at concave kept edges and the

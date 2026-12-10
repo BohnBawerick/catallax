@@ -34,7 +34,8 @@ leave them as they are and add no corner case to them.
 The following tiers apply to the kernel cases.
 
 - **Proposed.** The case has a closed-form volume for the same input and
-  operation in Catallax's recipe. The source records contain the derivations.
+  operation in Catallax's recipe. The generator evaluates the closed form
+  from the dimensions rather than using the donor's recorded decimal.
 - **After derivation.** The case is a candidate and needs a Catallax value
   or a named refusal. The reason codes explain the outstanding work.
 - **Not proposed.** The case belongs to another step or to SolidDraft.
@@ -59,7 +60,6 @@ Not proposed for these lists:
 | Code | Meaning |
 | --- | --- |
 | `corner` | Distinct selected edges meet without a proven smooth continuation. The junction needs checking under RECIPE 4.5.1 or 4.6. |
-| `radii` | One call uses more than one size. A Catallax fillet or chamfer step takes one size (RECIPE 4.5.1), so the case becomes ordered steps, and the corners where different sizes meet can change. |
 | `chamfer-curved` | A curved contact lacks a proven match between the donor setback and the distance from the edge in RECIPE 4.6. |
 | `chamfer-end-trim` | A circular chamfer meets a tangent or oblique boundary. Its end trimming needs a Catallax derivation. |
 | `chamfer-overflow` | A requested setback runs past the face trim. The result depends on whether the contact can continue under RECIPE 4.6. |
@@ -73,6 +73,7 @@ Not proposed for these lists:
 | `missing-contacts` | The saved operands do not establish all the selected edges' contact faces. |
 | `event-radius` | For a single straight convex plane/plane run with square end walls, the B-rep can stop at a proven convex boundary event and report the consumed face (RECIPE 4.5.1). |
 | `circular-rim-overflow` | The round on a circular rim runs past the wall. The straight-run event construction does not give its volume. |
+| `wall-overflow` | The donor clips the wall round after its rail passes the inner face. Catallax still needs a derivation of the overflow and the end trim where the wall meets the base. |
 | `oblique-end-overflow` | The round runs past the basin rim and has oblique end walls. Its end regions need their own derivation. |
 | `meeting-rails` | The two traced R7.5 rounds meet midway across the 15 mm face. Their joint result needs a derivation for both runs. |
 | `tangent-end` | The run ends where it meets a face or a round tangentially. Catallax takes one-sided limits there (RECIPE 4.5.1), so the end needs its own derivation. |
@@ -102,41 +103,41 @@ Not proposed for these lists:
 | Case | Operation | Catallax volume (mm³) | Bodies |
 | --- | --- | --- | --- |
 | `1080-chamfer-beside-openings-fits` | chamfer | 3840.0 | 1 |
-| `1191-fillet-both-rims-of-a-tube-top` | round | 21609.4311 | 1 |
+| `1191-fillet-both-rims-of-a-tube-top` | round | 21609.43111658108 | 1 |
 | `12342-round-wall-and-ledge-edges-r2-5` | round | 9450.25440310417 | 1 |
 | `16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125` | chamfer | 588656.9706639387 | 1 |
 | `16019-fillet-1-on-the-top-rim-of-a-cylinder-r50` | round | 94180.6616379175 | 1 |
 | `190-fillet-rim-as-tall-as-wall` | round | 994.1518798118414 | 1 |
-| `1986-chamfer-arc-edge-of-joined-sectors` | chamfer | 1764.5278737662668 | 1 |
-| `24294-round-corners-of-closed-over-pocket` | round | 31714.3363 | 1 |
+| `1986-chamfer-arc-edge-of-joined-sectors` | chamfer | 1764.527873766267 | 1 |
+| `24294-round-corners-of-closed-over-pocket` | round | 31714.33629385641 | 1 |
 | `2752-fillet-rim-of-flat-cut-on-sphere` | round | 26.92595077567323 | 1 |
-| `2797-chamfer-two-distances-circular-rim` | chamfer | 52.35987755982988 | 1 |
+| `2797-chamfer-two-distances-circular-rim` | chamfer | 52.35987755982989 | 1 |
 | `2811-fillet-rib-roots` | round | 29831.861990118454 | 1 |
 | `2852-fillet-outer-round-concentric-with-inner` | round | 455730.92632488743 | 1 |
 | `2893-chamfer-two-distances-across-the-whole-top-is-a-cone` | chamfer | 5654.8667764616275 | 1 |
 | `3276-chamfer-edge-of-1mm-protrusion-on-joined-l` | chamfer | 12197.5 | 1 |
 | `3868-chamfer-concave-edge-adds-material` | chamfer | 3390.0 | 1 |
-| `5236-fillet-cylinder-end-with-its-own-radius` | round | 8377.5804 | 1 |
-| `5300-fillet-tube-rim-as-wide-as-its-wall` | round | 1180.6226 | 1 |
-| `814-chamfer-hex-hole-corners` | chamfer | 7624.241170268724 | 1 |
+| `5236-fillet-cylinder-end-with-its-own-radius` | round | 8377.580409572782 | 1 |
+| `5300-fillet-tube-rim-as-wide-as-its-wall` | round | 1180.6225628532106 | 1 |
+| `814-chamfer-hex-hole-corners` | chamfer | 7624.2411702687195 | 1 |
 | `cov-fillet-section-chamfer-box-edge-3` | chamfer | 23820.0 | 1 |
-| `cov-fillet-section-round-box-edge-r3` | round | 23922.743338823086 | 1 |
+| `cov-fillet-section-round-box-edge-r3` | round | 23922.743338823082 | 1 |
 | `cov-junction-wedge-030-chamfer` | chamfer | 2969.9999999999995 | 1 |
-| `cov-junction-wedge-030-round` | round | 2709.233535771224 | 1 |
+| `cov-junction-wedge-030-round` | round | 2709.2335357712236 | 1 |
 | `cov-junction-wedge-045-chamfer` | chamfer | 4200.214280248092 | 1 |
-| `cov-junction-wedge-045-round` | round | 4094.306729046054 | 1 |
-| `cov-junction-wedge-060-chamfer` | chamfer | 5144.1908984795655 | 1 |
+| `cov-junction-wedge-045-round` | round | 4094.3067290460535 | 1 |
+| `cov-junction-wedge-060-chamfer` | chamfer | 5144.190898479565 | 1 |
 | `cov-junction-wedge-060-round` | round | 5113.970031941958 | 1 |
-| `cov-junction-wedge-075-chamfer` | chamfer | 5737.599408157066 | 1 |
+| `cov-junction-wedge-075-chamfer` | chamfer | 5737.599408157065 | 1 |
 | `cov-junction-wedge-075-round` | round | 5749.123655869108 | 1 |
 | `cov-junction-wedge-090-chamfer` | chamfer | 5940.0 | 1 |
 | `cov-junction-wedge-090-round` | round | 5974.247779607694 | 1 |
-| `cov-junction-wedge-105-chamfer` | chamfer | 5737.599408157066 | 1 |
-| `cov-junction-wedge-105-round` | round | 5782.01553551668 | 1 |
-| `cov-junction-wedge-120-chamfer` | chamfer | 5144.190898479566 | 1 |
+| `cov-junction-wedge-105-chamfer` | chamfer | 5737.599408157065 | 1 |
+| `cov-junction-wedge-105-round` | round | 5782.015535516679 | 1 |
+| `cov-junction-wedge-120-chamfer` | chamfer | 5144.1908984795655 | 1 |
 | `cov-junction-wedge-120-round` | round | 5189.702243475674 | 1 |
-| `cov-junction-wedge-135-chamfer` | chamfer | 4200.214280248092 | 1 |
-| `cov-junction-wedge-135-round` | round | 4240.05894943836 | 1 |
+| `cov-junction-wedge-135-chamfer` | chamfer | 4200.214280248093 | 1 |
+| `cov-junction-wedge-135-round` | round | 4240.058949438361 | 1 |
 | `cov-junction-wedge-150-chamfer` | chamfer | 2969.9999999999995 | 1 |
 | `cov-junction-wedge-150-round` | round | 2999.262023444163 | 1 |
 | `every-boss-root-round-r10-as-tall-as-boss` | round | 27390.511339043704 | 1 |
@@ -191,8 +192,8 @@ Not proposed for these lists:
 | `1207-fillet-box-end-edge-into-unblended-round` | round | `equivalence-unverified` |
 | `1207-fillet-concave-arc-at-boss` | round | `equivalence-unverified` |
 | `1207-fillet-straight-edge-ending-on-boss` | round | `numerical-volume` |
-| `12342-round-wall-and-ledge-edges-r5-refused` | round | `no-closed-form` |
-| `12342-round-wall-edge-r5-past-the-wall-refused` | round | `no-closed-form` |
+| `12342-round-wall-and-ledge-edges-r5-refused` | round | `wall-overflow` |
+| `12342-round-wall-edge-r5-past-the-wall-refused` | round | `wall-overflow` |
 | `1262-fillet-boss-bottom-arc` | round | `equivalence-unverified` |
 | `1390-chamfer-hole-rim-touching-bottom` | chamfer | `corner`, `refused`, `chamfer-overflow` |
 | `14283-chamfer-tangent-bore-edges` | chamfer | `corner`, `chamfer-curved` |
@@ -207,9 +208,9 @@ Not proposed for these lists:
 | `15858-chamfer-spline-loft-larger-end-rim` | chamfer | `chamfer-curved` |
 | `15858-round-circle-loft-larger-end-rim` | round | `no-closed-form` |
 | `15934-round-cylinder-wall-edge-across-the-cylinders-split` | round | `equivalence-unverified` |
-| `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5` | round | `no-closed-form` |
-| `16654-fillet-drum-rim-under-a-box-standing-across-it-r4` | round | `no-closed-form` |
-| `16654-fillet-drum-rim-under-a-tube-standing-across-it-r4` | round | `no-closed-form` |
+| `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5` | round | `equivalence-unverified` |
+| `16654-fillet-drum-rim-under-a-box-standing-across-it-r4` | round | `equivalence-unverified` |
+| `16654-fillet-drum-rim-under-a-tube-standing-across-it-r4` | round | `equivalence-unverified` |
 | `16654-fillet-equal-tube-tee-pinched-at-the-sides-r2` | round | `corner` |
 | `16654-fillet-tube-joint-across-a-chamfer-crease-r1` | round and chamfer | `no-closed-form` |
 | `16654-fillet-tube-joint-through-its-cylinders-own-splits-r4` | round | `no-closed-form` |
@@ -416,7 +417,7 @@ Not proposed for these lists:
 | `report-fillet-concave-arc-bar-top-into-cylinder` | round | `tangent-end` |
 | `report-fillet-corner-after-round-running-into-cylinder-solver-residues` | round | `equivalence-unverified` |
 | `report-fillet-corner-after-round-running-into-cylinder` | round | `equivalence-unverified` |
-| `report-fillet-edge-tangent-at-one-end-into-cylinder` | round | `no-closed-form` |
+| `report-fillet-edge-tangent-at-one-end-into-cylinder` | round | `equivalence-unverified` |
 | `report-peg-concave-chamfer-d2` | chamfer | `chamfer-end-trim` |
 | `report-peg-concave-round-r3-then-front-round-r1-5` | round | `corner` |
 | `report-peg-concave-round-then-front-round-r2` | round | `corner` |
@@ -466,15 +467,15 @@ Not proposed for these lists:
 
 | Case | Operation | Catallax volume (mm³) | Bodies |
 | --- | --- | --- | --- |
-| `11774-shell-cone-apex-open-base` | shell | 3480.1408323900278 | 1 |
-| `1525-shell-box-with-rounds-chamfer-and-fillet` | shell | 13701.734185296977 | 1 |
-| `16878-shell-rounded-box-at-1e-4-scale` | shell | 7.628383954574768e-09 | 1 |
+| `11774-shell-cone-apex-open-base` | shell | 3480.140832390029 | 1 |
+| `1525-shell-box-with-rounds-chamfer-and-fillet` | shell | 13701.734185297479 | 1 |
+| `16878-shell-rounded-box-at-1e-4-scale` | shell | 7.628383954574778e-09 | 1 |
 | `1972-shell-one-half-sphere-leaves-the-other` | shell | 3116.4599123610747 | 2 |
 | `2531-shell-point-pick-after-parameter-edit` | shell | 22112 | 1 |
 | `3506-split-body-then-shell-both-halves` | shell | 9024 | 2 |
 | `4009-closed-shell-internal-void` | shell | 8437.5 | 1 |
 | `4010-shell-open-at-through-hole-wall` | shell | 8044.8009183012755 | 1 |
-| `5326-thicken-l-sheet-into-its-inside-corner` | thicken | 1920.0 | 1 |
+| `5326-thicken-l-sheet-into-its-inside-corner` | thicken | 1920 | 1 |
 | `566-shell-swept-bar-with-bend` | shell | 1299.4866776461627 | 1 |
 
 ### After derivation (39)

@@ -75,6 +75,16 @@
     "12342-round-wall-and-ledge-edges-r2-5": {
       "volume_basis": "The input is dimensioned by planes. The round adds or removes a circular segment swept along each straight edge."
     },
+    "12342-round-wall-and-ledge-edges-r5-refused": {
+      "reasons": [
+        "wall-overflow"
+      ]
+    },
+    "12342-round-wall-edge-r5-past-the-wall-refused": {
+      "reasons": [
+        "wall-overflow"
+      ]
+    },
     "1390-chamfer-hole-rim-touching-bottom": {
       "reasons": [
         "chamfer-overflow"

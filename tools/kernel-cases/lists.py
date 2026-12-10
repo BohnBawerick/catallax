@@ -36,7 +36,6 @@ TIERS = ("proposed", "after-derivation", "not-proposed")
 
 REASONS = {
     "corner": "Distinct selected edges meet without a proven smooth continuation. The junction needs checking under RECIPE 4.5.1 or 4.6.",
-    "radii": "One call uses more than one size. A Catallax fillet or chamfer step takes one size (RECIPE 4.5.1), so the case becomes ordered steps, and the corners where different sizes meet can change.",
     "chamfer-curved": "A curved contact lacks a proven match between the donor setback and the distance from the edge in RECIPE 4.6.",
     "chamfer-end-trim": "A circular chamfer meets a tangent or oblique boundary. Its end trimming needs a Catallax derivation.",
     "chamfer-overflow": "A requested setback runs past the face trim. The result depends on whether the contact can continue under RECIPE 4.6.",
@@ -50,6 +49,7 @@ REASONS = {
     "missing-contacts": "The saved operands do not establish all the selected edges' contact faces.",
     "event-radius": "For a single straight convex plane/plane run with square end walls, the B-rep can stop at a proven convex boundary event and report the consumed face (RECIPE 4.5.1).",
     "circular-rim-overflow": "The round on a circular rim runs past the wall. The straight-run event construction does not give its volume.",
+    "wall-overflow": "The donor clips the wall round after its rail passes the inner face. Catallax still needs a derivation of the overflow and the end trim where the wall meets the base.",
     "oblique-end-overflow": "The round runs past the basin rim and has oblique end walls. Its end regions need their own derivation.",
     "meeting-rails": "The two traced R7.5 rounds meet midway across the 15 mm face. Their joint result needs a derivation for both runs.",
     "tangent-end": "The run ends where it meets a face or a round tangentially. Catallax takes one-sided limits there (RECIPE 4.5.1), so the end needs its own derivation.",
@@ -95,23 +95,103 @@ def case_files(src, area):
     return sorted(p for p in folder.glob("*.json") if not p.name.endswith(".bodies.json"))
 
 
-def volume(expected):
-    v = expected.get("volume_mm3")
-    if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return repr(v)
-    return None
+PI = math.pi
+ROUND_SECTION = 1 - PI / 4
+ROUND_MOMENT = 5 / 6 - PI / 4
 
 
-def volume_reasons(expected, judgement):
-    if expected.get("source") != "analytic" or volume(expected) is None:
-        return ["no-closed-form"]
-    if not judgement.get("volume_basis"):
-        return ["equivalence-unverified"]
-    return []
+def wedge_volumes():
+    targets = {}
+    for degrees in range(30, 151, 15):
+        angle = math.radians(degrees)
+        width = math.sin(angle)
+        prefix = f"cov-junction-wedge-{degrees:03d}"
+        targets[f"{prefix}-chamfer"] = 198 * width * 30
+        targets[f"{prefix}-round"] = (200 * width - 4 * (1 / math.tan(angle / 2) - (PI - angle) / 2)) * 30
+    return targets
 
 
-def expected_value(expected):
-    value = {"outcome": "solid", "volume_mm3": volume(expected)}
+def rounded_shell_box_volume():
+    root_two = math.sqrt(2)
+    center = 1 + 4 * root_two
+
+    def integrate_profile(floor, setback, radius):
+        reach = radius / root_two
+        start = 5 + floor - setback
+        end = 6 + reach
+        chamfer = (center - reach - floor) * (
+            900 + 60 * (start + end) + PI * (start**2 + start * end + end**2) / 3
+        )
+        round_band = (
+            (1620 + PI * (36 + radius**2)) * reach
+            + (120 + 12 * PI) * (reach**2 + radius**2 * PI / 4) / 2
+            - PI * reach**3 / 3
+        )
+        wall = (30 - center) * (900 + 120 * (6 + radius) + PI * (6 + radius)**2)
+        return chamfer + round_band + wall
+
+    return integrate_profile(0, 0, 4) - integrate_profile(2, 2 * root_two, 2)
+
+
+def small_rounded_shell_volume():
+    length, width, height, radius, wall = 0.0048, 0.003, 0.0022, 0.0006, 0.00018
+    outer = (length * width - 4 * radius**2 * ROUND_SECTION) * height
+    inner = ((length - 2 * wall) * (width - 2 * wall) - 4 * (radius - wall)**2 * ROUND_SECTION) * (height - wall)
+    return outer - inner
+
+
+VOLUME_TARGETS = {
+    "1080-chamfer-beside-openings-fits": 4000 - 20 * 4**2 / 2,
+    "1191-fillet-both-rims-of-a-tube-top": PI * (18.5**2 - 11.5**2) * 33 - 2 * PI * 30 * 4 * ROUND_SECTION,
+    "12342-round-wall-and-ledge-edges-r2-5": 9520 - 52 * 2.5**2 * ROUND_SECTION,
+    "16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125": PI * 125**2 * 12 - PI * (125 - 1 / 3),
+    "16019-fillet-1-on-the-top-rim-of-a-cylinder-r50": PI * 50**2 * 12 - 2 * PI * (50 * ROUND_SECTION - ROUND_MOMENT),
+    "190-fillet-rim-as-tall-as-wall": PI * 13**2 * 2 - 2 * PI * (13 * 4 * ROUND_SECTION - 8 * ROUND_MOMENT),
+    "1986-chamfer-arc-edge-of-joined-sectors": PI / 3 * ((100 - 36) * 20 + (36 - 9) * 18) - 27 * PI,
+    "24294-round-corners-of-closed-over-pocket": 40 * 40 * 21 - 16 * 12 * 10 + 4 * 10 * 2**2 * ROUND_SECTION,
+    "2752-fillet-rim-of-flat-cut-on-sphere": 9 * PI - 2 * PI * ROUND_SECTION,
+    "2797-chamfer-two-distances-circular-rim": 50 * PI / 3,
+    "2811-fillet-rib-roots": 29692.8 + 32 * 9 * 1.5**2 * ROUND_SECTION,
+    "2852-fillet-outer-round-concentric-with-inner": 245 * 218 * 236 - 239 * 218 * 233 + 2 * 218 * (15**2 - 18**2) * ROUND_SECTION,
+    "2893-chamfer-two-distances-across-the-whole-top-is-a-cone": 1800 * PI,
+    "3276-chamfer-edge-of-1mm-protrusion-on-joined-l": 12200 - 20 * 0.5**2 / 2,
+    "3868-chamfer-concave-edge-adds-material": 20**3 - 16**2 * 18 + (16 - 20) / 2,
+    "5236-fillet-cylinder-end-with-its-own-radius": PI * 10**2 * 20 + 2 * PI * 10**3 / 3,
+    "5300-fillet-tube-rim-as-wide-as-its-wall": PI * (10**2 - 9**2) * 20 - 2 * PI * (9 * ROUND_SECTION + 1 / 6),
+    "814-chamfer-hex-hole-corners": 10 * (PI * 27.5**2 - 3 * math.sqrt(3) / 2 * 25**2 + 6 * math.sqrt(3)),
+    "cov-fillet-section-chamfer-box-edge-3": 24000 - 40 * 3**2 / 2,
+    "cov-fillet-section-round-box-edge-r3": 24000 - 40 * 3**2 * ROUND_SECTION,
+    **wedge_volumes(),
+    "every-boss-root-round-r10-as-tall-as-boss": 24000 + 640 * PI + 2 * PI * (8 * 10**2 * ROUND_SECTION + 10**3 * ROUND_MOMENT),
+    "every-boss-root-round-r2": 24000 + 640 * PI + 2 * PI * (8 * 2**2 * ROUND_SECTION + 2**3 * ROUND_MOMENT),
+    "every-boss-top-rim-r2": 24000 + 640 * PI - 2 * PI * (8 * 2**2 * ROUND_SECTION - 2**3 * ROUND_MOMENT),
+    "every-chamfer-box-edge-2": 24000 - 40 * 2**2 / 2,
+    "every-chamfer-box-edge-two-distances-3-1-flipped": 24000 - 40 * 3 / 2,
+    "every-chamfer-box-edge-two-distances-3-1": 24000 - 40 * 3 / 2,
+    "every-hole-both-rims-chamfer-1": 16000 - 250 * PI - 2 * PI * (5 + 1 / 3),
+    "every-hole-both-rims-r1": 16000 - 250 * PI - 4 * PI * (5 * ROUND_SECTION + ROUND_MOMENT),
+    "every-hole-top-rim-chamfer-10-full-depth": 16000 - 250 * PI - PI * (5 + 10 / 3) * 10**2,
+    "every-hole-top-rim-chamfer-9-9-fits": 16000 - 250 * PI - PI * (5 + 9.9 / 3) * 9.9**2,
+    "every-hole-top-rim-r1": 16000 - 250 * PI - 2 * PI * (5 * ROUND_SECTION + ROUND_MOMENT),
+    "every-hole-top-rim-r10-as-deep-as-plate": 16000 - 250 * PI - 2 * PI * (5 * 10**2 * ROUND_SECTION + 10**3 * ROUND_MOMENT),
+    "every-l-bracket-both-bends-r3-r8-concentric": 7500 + 20 * (3**2 - 8**2) * ROUND_SECTION,
+    "every-l-bracket-inside-bend-r3": 7500 + 20 * 3**2 * ROUND_SECTION,
+    "every-l-bracket-outside-bend-r5": 7500 - 20 * 5**2 * ROUND_SECTION,
+    "11774-shell-cone-apex-open-base": PI * 40 / 3 * (15**2 - (15 - math.sqrt(1825) / 20)**3 / 15),
+    "1525-shell-box-with-rounds-chamfer-and-fillet": rounded_shell_box_volume(),
+    "16878-shell-rounded-box-at-1e-4-scale": small_rounded_shell_volume(),
+    "1972-shell-one-half-sphere-leaves-the-other": 2 * PI / 3 * (2 * 10**3 - 8**3),
+    "2531-shell-point-pick-after-parameter-edit": 150 * 20**2 - 148 * 16**2,
+    "3506-split-body-then-shell-both-halves": 2 * (40 * 30 * 10 - 36 * 26 * 8),
+    "4009-closed-shell-internal-void": 40 * 30 * 12.5 - 35 * 25 * 7.5,
+    "4010-shell-open-at-through-hole-wall": (40 * 30 - PI * 5**2) * 12.5 - (35 * 25 - PI * 5**2) * 7.5,
+    "5326-thicken-l-sheet-into-its-inside-corner": (30 * 2 + 20 * 2 - 2 * 2) * 20,
+    "566-shell-swept-bar-with-bend": 12 * (60 + 15 * PI) + 14,
+}
+
+
+def expected_value(expected, target):
+    value = {"outcome": "solid", "volume_mm3": repr(target)}
     if isinstance(expected.get("body_count"), int):
         value["body_count"] = expected["body_count"]
     return value
@@ -121,13 +201,17 @@ def classify_volume(item, expected, judgement, reasons):
     if expected.get("outcome") in ("refused", "solid_or_refused"):
         reasons.append("refused")
     reasons = list(dict.fromkeys([*reasons, *judgement.get("reasons", [])]))
-    if not reasons:
-        reasons = volume_reasons(expected, judgement)
+    target = VOLUME_TARGETS.get(item["id"])
+    if not reasons and (target is None or not judgement.get("volume_basis")):
+        if expected.get("source") == "analytic" and expected.get("volume_mm3") is not None:
+            reasons = ["equivalence-unverified"]
+        else:
+            reasons = ["no-closed-form"]
     if "scope" in judgement:
         item["scope"] = judgement["scope"]
     item["reasons"] = reasons
     item["tier"] = "after-derivation" if reasons else "proposed"
-    item["catallax"] = {"outcome": "to derive"} if reasons else expected_value(expected)
+    item["catallax"] = {"outcome": "to derive"} if reasons else expected_value(expected, target)
     return item
 
 
@@ -297,8 +381,6 @@ def fillet_entry(entry, operands, judged):
         reasons.append("missing-contacts")
     if any(corner for _, _, _, _, corner in blends):
         reasons.append("corner")
-    if any(len(set((call.get("params") or {}).get("sizes") or [])) > 1 for call, _, _, _, _ in blends):
-        reasons.append("radii")
     if any(
         faces - {"plane"} and not (curve == "circle" and faces == {"plane", "cylinder"})
         for _, kind, contacts, _, _ in blends if kind in {"chamfer", "chamfer_sides"}
@@ -429,7 +511,8 @@ def render(data, extent_notes):
         "The following tiers apply to the kernel cases.",
         "",
         "- **Proposed.** The case has a closed-form volume for the same input and",
-        "  operation in Catallax's recipe. The source records contain the derivations.",
+        "  operation in Catallax's recipe. The generator evaluates the closed form",
+        "  from the dimensions rather than using the donor's recorded decimal.",
         "- **After derivation.** The case is a candidate and needs a Catallax value",
         "  or a named refusal. The reason codes explain the outstanding work.",
         "- **Not proposed.** The case belongs to another step or to SolidDraft.",

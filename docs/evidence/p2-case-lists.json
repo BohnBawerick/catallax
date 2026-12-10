@@ -6,7 +6,6 @@
  },
  "reasons": {
   "corner": "Distinct selected edges meet without a proven smooth continuation. The junction needs checking under RECIPE 4.5.1 or 4.6.",
-  "radii": "One call uses more than one size. A Catallax fillet or chamfer step takes one size (RECIPE 4.5.1), so the case becomes ordered steps, and the corners where different sizes meet can change.",
   "chamfer-curved": "A curved contact lacks a proven match between the donor setback and the distance from the edge in RECIPE 4.6.",
   "chamfer-end-trim": "A circular chamfer meets a tangent or oblique boundary. Its end trimming needs a Catallax derivation.",
   "chamfer-overflow": "A requested setback runs past the face trim. The result depends on whether the contact can continue under RECIPE 4.6.",
@@ -20,6 +19,7 @@
   "missing-contacts": "The saved operands do not establish all the selected edges' contact faces.",
   "event-radius": "For a single straight convex plane/plane run with square end walls, the B-rep can stop at a proven convex boundary event and report the consumed face (RECIPE 4.5.1).",
   "circular-rim-overflow": "The round on a circular rim runs past the wall. The straight-run event construction does not give its volume.",
+  "wall-overflow": "The donor clips the wall round after its rail passes the inner face. Catallax still needs a derivation of the overflow and the end trim where the wall meets the base.",
   "oblique-end-overflow": "The round runs past the basin rim and has oblique end walls. Its end regions need their own derivation.",
   "meeting-rails": "The two traced R7.5 rounds meet midway across the 15 mm face. Their joint result needs a derivation for both runs.",
   "tangent-end": "The run ends where it meets a face or a round tangentially. Catallax takes one-sided limits there (RECIPE 4.5.1), so the end needs its own derivation.",
@@ -297,7 +297,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "21609.4311",
+    "volume_mm3": "21609.43111658108",
     "body_count": 1
    }
   },
@@ -528,7 +528,7 @@
    "operation": "round",
    "list": "6.3",
    "reasons": [
-    "no-closed-form"
+    "wall-overflow"
    ],
    "tier": "after-derivation",
    "catallax": {
@@ -541,7 +541,7 @@
    "operation": "round",
    "list": "6.3",
    "reasons": [
-    "no-closed-form"
+    "wall-overflow"
    ],
    "tier": "after-derivation",
    "catallax": {
@@ -817,7 +817,7 @@
    "operation": "round",
    "list": "6.3",
    "reasons": [
-    "no-closed-form"
+    "equivalence-unverified"
    ],
    "tier": "after-derivation",
    "catallax": {
@@ -830,7 +830,7 @@
    "operation": "round",
    "list": "6.3",
    "reasons": [
-    "no-closed-form"
+    "equivalence-unverified"
    ],
    "tier": "after-derivation",
    "catallax": {
@@ -843,7 +843,7 @@
    "operation": "round",
    "list": "6.3",
    "reasons": [
-    "no-closed-form"
+    "equivalence-unverified"
    ],
    "tier": "after-derivation",
    "catallax": {
@@ -1310,7 +1310,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "1764.5278737662668",
+    "volume_mm3": "1764.527873766267",
     "body_count": 1
    }
   },
@@ -1702,7 +1702,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "31714.3363",
+    "volume_mm3": "31714.33629385641",
     "body_count": 1
    }
   },
@@ -1842,7 +1842,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "52.35987755982988",
+    "volume_mm3": "52.35987755982989",
     "body_count": 1
    }
   },
@@ -2515,7 +2515,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "8377.5804",
+    "volume_mm3": "8377.580409572782",
     "body_count": 1
    }
   },
@@ -2528,7 +2528,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "1180.6226",
+    "volume_mm3": "1180.6225628532106",
     "body_count": 1
    }
   },
@@ -2629,7 +2629,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "7624.241170268724",
+    "volume_mm3": "7624.2411702687195",
     "body_count": 1
    }
   },
@@ -3261,7 +3261,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "23922.743338823086",
+    "volume_mm3": "23922.743338823082",
     "body_count": 1
    }
   },
@@ -3478,7 +3478,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "2709.233535771224",
+    "volume_mm3": "2709.2335357712236",
     "body_count": 1
    }
   },
@@ -3504,7 +3504,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "4094.306729046054",
+    "volume_mm3": "4094.3067290460535",
     "body_count": 1
    }
   },
@@ -3517,7 +3517,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "5144.1908984795655",
+    "volume_mm3": "5144.190898479565",
     "body_count": 1
    }
   },
@@ -3543,7 +3543,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "5737.599408157066",
+    "volume_mm3": "5737.599408157065",
     "body_count": 1
    }
   },
@@ -3595,7 +3595,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "5737.599408157066",
+    "volume_mm3": "5737.599408157065",
     "body_count": 1
    }
   },
@@ -3608,7 +3608,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "5782.01553551668",
+    "volume_mm3": "5782.015535516679",
     "body_count": 1
    }
   },
@@ -3621,7 +3621,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "5144.190898479566",
+    "volume_mm3": "5144.1908984795655",
     "body_count": 1
    }
   },
@@ -3647,7 +3647,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "4200.214280248092",
+    "volume_mm3": "4200.214280248093",
     "body_count": 1
    }
   },
@@ -3660,7 +3660,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "4240.05894943836",
+    "volume_mm3": "4240.058949438361",
     "body_count": 1
    }
   },
@@ -4498,7 +4498,7 @@
    "operation": "round",
    "list": "6.3",
    "reasons": [
-    "no-closed-form"
+    "equivalence-unverified"
    ],
    "tier": "after-derivation",
    "catallax": {
@@ -4763,7 +4763,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "3480.1408323900278",
+    "volume_mm3": "3480.140832390029",
     "body_count": 1
    }
   },
@@ -4826,7 +4826,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "13701.734185296977",
+    "volume_mm3": "13701.734185297479",
     "body_count": 1
    }
   },
@@ -4891,7 +4891,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "7.628383954574768e-09",
+    "volume_mm3": "7.628383954574778e-09",
     "body_count": 1
    }
   },
@@ -5408,7 +5408,7 @@
    "tier": "proposed",
    "catallax": {
     "outcome": "solid",
-    "volume_mm3": "1920.0",
+    "volume_mm3": "1920",
     "body_count": 1
    }
   },

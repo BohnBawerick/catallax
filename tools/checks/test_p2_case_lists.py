@@ -209,6 +209,29 @@ class CaseListTests(unittest.TestCase):
         self.assertEqual(item["tier"], "proposed")
         self.assertAlmostEqual(float(item["catallax"]["volume_mm3"]), 7 * math.pi + math.pi**2 / 2)
 
+    def test_rounded_donor_blend_volumes_use_closed_forms(self):
+        by_id = {i["id"]: i for i in self.data["fillets"]}
+        for name, target in (
+            ("1191-fillet-both-rims-of-a-tube-top", 21609.43111658108),
+            ("24294-round-corners-of-closed-over-pocket", 31840 - 40 * math.pi),
+            ("5236-fillet-cylinder-end-with-its-own-radius", 8000 * math.pi / 3),
+            ("5300-fillet-tube-rim-as-wide-as-its-wall", 1180.6225628532106),
+        ):
+            with self.subTest(case=name):
+                item = by_id[name]
+                self.assertEqual(item["tier"], "proposed")
+                self.assertAlmostEqual(float(item["catallax"]["volume_mm3"]), target, places=8)
+
+    def test_wall_overflow_defers_geometry_even_when_donor_has_a_formula(self):
+        by_id = {i["id"]: i for i in self.data["fillets"]}
+        for name in (
+            "12342-round-wall-and-ledge-edges-r5-refused",
+            "12342-round-wall-edge-r5-past-the-wall-refused",
+        ):
+            self.assertEqual(by_id[name]["reasons"], ["wall-overflow"], name)
+            self.assertEqual(by_id[name]["catallax"], {"outcome": "to derive"}, name)
+        self.assertEqual(by_id["12342-round-wall-and-ledge-edges-r2-5"]["tier"], "proposed")
+
     def test_nominal_and_numerical_shell_volumes_are_deferred(self):
         by_id = {i["id"]: i for i in self.data["shell"]}
         for name, reason in (

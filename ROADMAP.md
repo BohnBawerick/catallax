@@ -145,6 +145,7 @@ These items add to the steps above. None replaces a step or its done-when line. 
 **6.12 Drawings of any part**
 
 - **P14 Drawings that always come out.** Use three-valued visibility and a per-body fallback. Done when: the agreed analytic and freeform parts produce drawings, exact where proved and marked approximate elsewhere, with no whole-view refusal.
+- **P14 follow-up: crossing pipes views.** The P0 crossing pipes' top and right views still refuse on the work limit. Add a cheaper piece classifier, or a budgeted fallback that marks the remaining pieces uncertain instead of refusing.
 
 **6.13 Rare tools**
 

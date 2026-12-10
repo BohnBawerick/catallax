@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use catallax_app::queries::{SectionPlane, SectionSource, section_solid};
-use catallax_app::views::{StrokeSource, hidden_line_view, stroke_drawing};
+use catallax_app::views::{StrokeSource, Visibility, hidden_line_view, stroke_drawing};
 use catallax_boolean::{BoolOp, boolean};
 use catallax_numbers::{Decider, Rational, Sign, set_threads, with_operation_budget};
 use catallax_shapes::{Pose, RPoint3, RVector3, Rotation, Surface};
@@ -99,7 +99,8 @@ fn check_cap(
                 assert!(
                     view.strokes
                         .iter()
-                        .any(|s| s.source == StrokeSource::Edge(edge) && s.visible),
+                        .any(|s| s.source == StrokeSource::Edge(edge)
+                            && s.visibility == Visibility::Visible),
                     "section edge {edge:?} must be visible from the cut side"
                 );
             }
@@ -198,7 +199,7 @@ fn inclined_sections_certify() {
                         assert!(drawn.value.fit.is_none());
                         (
                             stroke.source,
-                            stroke.visible,
+                            stroke.visibility,
                             stroke.smooth,
                             drawn.value.curve,
                         )

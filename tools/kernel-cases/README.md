@@ -26,19 +26,26 @@ test to SolidDraft.
 For each traced blend, the script reads the selected edges and their incident
 faces from the saved operand. Copies and tagged bodies keep the source
 topology. A round with a spline contact face goes to 6.2. A planar spline
-control net describes a plane. The analytic-face judgement for
-`15858-round-circle-loft-larger-end-rim` identifies saved face 0 of operand
-`b2` as a cone. Its traced degree-one loft joins coaxial circles of radii 15
-and 20 mm, 60 mm apart, and the selected edge meets the planar end cap. A
-curved contact in a chamfer call adds a reason to derive its value under
-RECIPE 4.6. When the final Boolean body is absent, a judgement can point to
+control net describes a plane. The analytic-face judgements identify
+carriers from the operand geometry, including the degree-one loft between
+coaxial circles, the conical chamfer, the toroidal rounds at circular
+shoulders, and the cylindrical cove extruded from a circular arc.
+
+A circular rim between a plane and a cylinder has radial and axial setbacks
+under RECIPE 4.6. The points at those setbacks lie the specified distances
+from the original edge, so the local bevel agrees when the donor uses the
+same distances. A volume still needs a matching construction with its end
+trims, continuations and overlapping cuts accounted for.
+
+When the final Boolean body is absent, a judgement can point to
 a saved operand edge whose contact survives at the selected location. The notch,
 cross-hole and boss cases use the far side of the preserved top rim, away
 from the Boolean tool. That witness identifies a contact without establishing
 the final topology. Cases with incomplete contacts stay deferred.
 
 The script defers volumes for shared edge endpoints, multiple sizes in one
-blend call, curved or distance-angle chamfers, and donor refusals.
+blend call, unverified curved setbacks, distance-angle chamfers, and donor
+refusals.
 `judgements.json` records other differences and the cases where the same
 construction and operation justify carrying a closed-form volume. A donor's
 `analytic` label alone cannot establish either equivalence or a closed form.

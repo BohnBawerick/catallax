@@ -37,7 +37,9 @@ TIERS = ("proposed", "after-derivation", "not-proposed")
 REASONS = {
     "corner": "Selected edges meet at a vertex. Catallax's corner rules (RECIPE 4.5.1 and 4.6: a cliff closure by default, concave blends first at a mixed vertex, chamfer hull facets) can give a different solid from SolidCraft's Mitre, Swept, Roll-over or Setback corner. A tangent join gives the same solid in both, but still needs checking.",
     "radii": "One call uses more than one size. A Catallax fillet or chamfer step takes one size (RECIPE 4.5.1), so the case becomes ordered steps, and the corners where different sizes meet can change.",
-    "chamfer-curved": "A chamfer meets a curved face. Catallax measures the setback in space from the edge (RECIPE 4.6). SolidCraft places it where a ball of that size touches, or at a fixed reference angle.",
+    "chamfer-curved": "A curved contact lacks a proven match between the donor setback and the distance from the edge in RECIPE 4.6.",
+    "chamfer-end-trim": "A circular chamfer meets a tangent or oblique boundary. Its end trimming needs a Catallax derivation.",
+    "chamfer-overflow": "A requested setback runs past the face trim. The result depends on whether the contact can continue under RECIPE 4.6.",
     "chamfer-angle": "A distance-angle chamfer. The recipe takes two distances, so the angle has to become a second distance first.",
     "refused": "SolidCraft expects or permits a refusal.",
     "smooth-edge": "The plane and cylinder meet tangentially along the entire edge. RECIPE 4.5 defines no blend there.",
@@ -53,7 +55,7 @@ REASONS = {
     "tangent-end": "The run ends where it meets a face or a round tangentially. Catallax takes one-sided limits there (RECIPE 4.5.1), so the end needs its own derivation.",
     "cliff": "The run reaches an earlier round narrower than its ball, where Catallax's cliff rule applies (RECIPE 4.5.1).",
     "continuation": "A chamfer contact leaves its face. Catallax continues it on the tube about the edge onto the neighbouring face (RECIPE 4.6).",
-    "overlap": "Two selected runs overlap. Catallax's order-free set rule (RECIPE 4.5.1) decides which material stays.",
+    "overlap": "Blend regions overlap. Catallax's order-free set rule (RECIPE 4.5.1) decides which material stays.",
     "concave-kept": "A kept face has a concave edge or vertex. Catallax's distance shell puts an inner round of radius t there (RECIPE 4.7). SolidCraft's mitred shell is thicker there.",
     "open-rim": "A kept face meets an open face at more than 90 degrees inside the material, so the nearest kept point leaves the face. Catallax's cavity then has a pipe of radius t about that boundary edge (RECIPE 4.7).",
     "spline-wall": "A spline wall. The value waits on P9's certified offsets.",
@@ -168,15 +170,15 @@ def surface_kind(surface):
 
 
 def edge_contacts(body, indices, analytic_faces):
-    faces = {
-        use["face"]
-        for index in indices
-        for use in body["edges"][index]["uses"]
-    }
-    return {
-        analytic_faces.get(str(i)) or surface_kind(body["faces"][i]["surface"])
-        for i in faces
-    }
+    contacts = []
+    for index in indices:
+        edge = body["edges"][index]
+        faces = {
+            analytic_faces.get(str(i)) or surface_kind(body["faces"][i]["surface"])
+            for i in {use["face"] for use in edge["uses"]}
+        }
+        contacts.append((edge["curve"]["kind"], faces))
+    return contacts
 
 
 def blend_contacts(entry, operands, judgement):
@@ -204,7 +206,7 @@ def blend_contacts(entry, operands, judgement):
             indices = [index]
             complete = False
         else:
-            yield call, kind, set(), False
+            yield call, kind, [], False
             continue
         yield call, kind, edge_contacts(operands[source], indices, analytic_faces.get(source, {})), complete
 
@@ -223,24 +225,33 @@ def fillet_entry(entry, operands, judged):
     description = f"{case} {entry.get('what') or ''}".lower()
     if not blends:
         item["trace"] = "missing"
-    if "curvature" in kinds or (not blends and re.search(r"\bg[234]\b|curvature", description)):
+    if "curvature" in kinds or (not blends and re.search(r"\bg2\b|curvature", description)):
         return {**item, "list": "6.13", "tier": "not-proposed", "where": "6.13-curvature"}
-    if "fillet_variable" in kinds or (not blends and "variable" in description):
+    if "fillet_variable" in kinds:
         return {**item, "list": "6.13", "tier": "not-proposed", "where": "6.13-variable"}
     if judgement.get("where") == "SolidDraft":
         return {**item, "list": "none", "tier": "not-proposed", "where": "SolidDraft"}
 
-    item["list"] = "6.2" if any(kind == "round" and faces & SPLINE_SURFACES for _, kind, faces, _ in blends) else "6.3"
+    spline_round = any(
+        faces & SPLINE_SURFACES
+        for _, kind, contacts, _ in blends if kind == "round"
+        for _, faces in contacts
+    )
+    item["list"] = "6.2" if spline_round else "6.3"
     reasons = []
     if not blends:
         reasons.append("missing-trace")
-    if any(not complete or not faces for _, _, faces, complete in blends):
+    if any(not complete or any(not faces for _, faces in contacts) for _, _, contacts, complete in blends):
         reasons.append("missing-contacts")
     if any(has_corner(call) for call, _, _, _ in blends):
         reasons.append("corner")
     if any(len(set((call.get("params") or {}).get("sizes") or [])) > 1 for call, _, _, _ in blends):
         reasons.append("radii")
-    if any(kind in {"chamfer", "chamfer_sides"} and faces - {"plane"} for _, kind, faces, _ in blends):
+    if any(
+        faces - {"plane"} and not (curve == "circle" and faces == {"plane", "cylinder"})
+        for _, kind, contacts, _ in blends if kind in {"chamfer", "chamfer_sides"}
+        for curve, faces in contacts
+    ):
         reasons.append("chamfer-curved")
     if any(kind == "chamfer_sides" and "angle" in (call["params"].get("second") or {}) for call, kind, _, _ in blends):
         reasons.append("chamfer-angle")

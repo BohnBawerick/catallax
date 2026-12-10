@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import math
 from pathlib import Path
 import unittest
 
@@ -70,7 +71,7 @@ class CaseListTests(unittest.TestCase):
             "expected": expected,
         }
         body = {
-            "edges": [{"uses": [{"face": 0}, {"face": 1}]}],
+            "edges": [{"curve": {"kind": "line"}, "uses": [{"face": 0}, {"face": 1}]}],
             "faces": [{"surface": {"kind": k}} for k in ("plane", "plane", "cylinder")],
         }
         item = lists.fillet_entry(entry, {"b0": body}, self.judged["fillets"])
@@ -79,13 +80,51 @@ class CaseListTests(unittest.TestCase):
         self.assertEqual(item["catallax"]["body_count"], 1)
         self.assertEqual(item, next(i for i in self.data["fillets"] if i["id"] == name))
 
+    def test_two_distance_circular_chamfer_matches_recipe_4_6(self):
+        name = "2797-chamfer-two-distances-circular-rim"
+        entry = {
+            "case": name,
+            "calls": [{
+                "op": "chamfer_sides",
+                "inputs": ["b0"],
+                "params": {
+                    "edges": {"picked": [{"index": 0}]},
+                    "distance": 1,
+                    "first": [0, 0, 1],
+                    "second": {"distance": 0.5},
+                },
+            }],
+            "expected": {"source": "analytic", "volume_mm3": 52.35987755982988, "body_count": 1},
+        }
+        body = {
+            "edges": [{"curve": {"kind": "circle"}, "uses": [{"face": 0}, {"face": 1}]}],
+            "faces": [{"surface": {"kind": "plane"}}, {"surface": {"kind": "cylinder"}}],
+        }
+        item = lists.fillet_entry(entry, {"b0": body}, self.judged["fillets"])
+        self.assertEqual(item["tier"], "proposed")
+        cylinder = math.pi * 3**2 * 2
+        removed = 0.5 * 1 * 0.5 * 2 * math.pi * (3 - 1 / 3)
+        self.assertAlmostEqual(float(item["catallax"]["volume_mm3"]), cylinder - removed)
+        self.assertEqual(item, next(i for i in self.data["fillets"] if i["id"] == name))
+
     def test_pinned_cases_route_by_contacts_and_trace(self):
         by_id = {i["id"]: i for i in self.data["fillets"]}
         self.assertEqual(by_id["814-chamfer-hex-hole-corners"]["tier"], "proposed")
         self.assertEqual(by_id["1488-fillet-slab-end-after-nudged-loft-join"]["list"], "6.3")
         self.assertEqual(by_id["4141-fillet-corner-after-wedge-cut-beside-bspline"]["list"], "6.3")
-        cone = by_id["15858-round-circle-loft-larger-end-rim"]
-        self.assertEqual((cone["list"], cone["catallax"]), ("6.3", {"outcome": "to derive"}))
+        for name in (
+            "15858-round-circle-loft-larger-end-rim",
+            "14755-round-between-cone-and-plane-chamfers",
+            "1207-fillet-bar-top-edge-after-boss-arc-round-r0-5",
+            "1207-fillet-bar-top-edge-after-boss-arc-round",
+            "every-block-cylinder-crease-top-edge-after-arc-round-r1",
+            "report-peg-concave-round-r3-then-front-round-r1-5",
+            "report-peg-concave-round-then-front-round-r2",
+            "851-fillet-arc-then-top-front",
+            "23831-round-fold-and-cove-chain-meet-where-the-cove-is-split",
+        ):
+            item = by_id[name]
+            self.assertEqual((item["list"], item["catallax"]), ("6.3", {"outcome": "to derive"}), name)
         self.assertEqual(by_id["15858-round-spline-loft-larger-end-rim"]["list"], "6.2")
         bent = by_id["1213-round-end-circle-of-bent-tube"]
         self.assertEqual(bent["list"], "6.2")
@@ -119,7 +158,7 @@ class CaseListTests(unittest.TestCase):
     def test_contact_witness_routes_missing_boolean_operand(self):
         case = "post-boolean-blend"
         body = {
-            "edges": [{"uses": [{"face": 0}, {"face": 1}]}],
+            "edges": [{"curve": {"kind": "spline"}, "uses": [{"face": 0}, {"face": 1}]}],
             "faces": [
                 {"surface": {"kind": "plane"}},
                 {"surface": {"kind": "spline", "points": [
@@ -146,6 +185,11 @@ class CaseListTests(unittest.TestCase):
                 self.assertEqual(unknown["list"], "6.3")
                 self.assertEqual("chamfer-curved" in witnessed["reasons"], kind == "chamfer")
                 self.assertNotIn("chamfer-curved", unknown["reasons"])
+                if kind == "round":
+                    for carrier in ("cone", "torus", "cylinder"):
+                        judgement[case]["analytic_faces"] = {"base": {"1": carrier}}
+                        analytic = lists.fillet_entry(entry, operands, judgement)
+                        self.assertEqual(analytic["list"], "6.3", carrier)
                 for item in (witnessed, unknown):
                     self.assertIn("missing-contacts", item["reasons"])
                     self.assertEqual(item["catallax"], {"outcome": "to derive"})

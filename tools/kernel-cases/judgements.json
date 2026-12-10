@@ -19,6 +19,12 @@
         "oblique-end-overflow"
       ]
     },
+    "1113-chamfer-arc-top-edge-full-wall-height": {
+      "reasons": [
+        "chamfer-end-trim",
+        "numerical-volume"
+      ]
+    },
     "1191-fillet-both-rims-of-a-tube-top": {
       "volume_basis": "The tube, cylinder or bored plate uses circular carriers. The same rolling-ball section sweeps around each selected rim."
     },
@@ -26,6 +32,30 @@
       "reasons": [
         "tangent-end"
       ]
+    },
+    "12060-chamfer-circular-shoulder-between-tangent-walls": {
+      "reasons": [
+        "chamfer-end-trim"
+      ]
+    },
+    "12060-chamfer-closed-shoulder-at-tangent-seam": {
+      "reasons": [
+        "chamfer-end-trim"
+      ]
+    },
+    "1207-fillet-bar-top-edge-after-boss-arc-round": {
+      "analytic_faces": {
+        "b17": {
+          "2": "torus"
+        }
+      }
+    },
+    "1207-fillet-bar-top-edge-after-boss-arc-round-r0-5": {
+      "analytic_faces": {
+        "b17": {
+          "2": "torus"
+        }
+      }
     },
     "1207-fillet-box-end-edge-into-unblended-round-partial-chain": {
       "reasons": [
@@ -45,10 +75,20 @@
     "12342-round-wall-and-ledge-edges-r2-5": {
       "volume_basis": "The input is dimensioned by planes. The round adds or removes a circular segment swept along each straight edge."
     },
+    "1390-chamfer-hole-rim-touching-bottom": {
+      "reasons": [
+        "chamfer-overflow"
+      ]
+    },
     "14755-round-between-cone-and-plane-chamfers": {
       "reasons": [
         "numerical-volume"
-      ]
+      ],
+      "analytic_faces": {
+        "b1": {
+          "1": "cone"
+        }
+      }
     },
     "15858-round-circle-loft-larger-end-rim": {
       "analytic_faces": {
@@ -56,6 +96,9 @@
           "0": "cone"
         }
       }
+    },
+    "16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125": {
+      "volume_basis": "The R125 cylinder is 12 mm high. The 1 mm radial and axial setbacks both fit and cut the same revolved triangle."
     },
     "16019-fillet-1-on-the-top-rim-of-a-cylinder-r50": {
       "volume_basis": "The tube, cylinder or bored plate uses circular carriers. The same rolling-ball section sweeps around each selected rim."
@@ -89,6 +132,9 @@
         ]
       }
     },
+    "1986-chamfer-arc-edge-of-joined-sectors": {
+      "volume_basis": "The 120 degree outer sector has an R10 rim and 4 mm of top face. Both 3 mm setbacks fit and the radial end planes trim the swept triangle."
+    },
     "20531-round-cone-end-meets-start-plane-of-10-degree-ring": {
       "reasons": [
         "numerical-volume"
@@ -108,6 +154,13 @@
       "reasons": [
         "tangent-end"
       ]
+    },
+    "23831-round-fold-and-cove-chain-meet-where-the-cove-is-split": {
+      "analytic_faces": {
+        "b14": {
+          "13": "cylinder"
+        }
+      }
     },
     "24294-round-corners-of-closed-over-pocket": {
       "volume_basis": "The input is dimensioned by planes. The round adds or removes a circular segment swept along each straight edge."
@@ -131,11 +184,27 @@
         ]
       }
     },
+    "2797-chamfer-two-distances-circular-rim": {
+      "volume_basis": "The R3 cylinder is 2 mm high. The 1 mm radial setback and 0.5 mm axial setback cut the same revolved triangle."
+    },
     "2811-fillet-rib-roots": {
       "volume_basis": "The input is dimensioned by planes. The round adds or removes a circular segment swept along each straight edge."
     },
     "2852-fillet-outer-round-concentric-with-inner": {
       "volume_basis": "The input is dimensioned by planes. The round adds or removes a circular segment swept along each straight edge."
+    },
+    "2893-chamfer-two-distances-across-the-whole-top-is-a-cone": {
+      "volume_basis": "The radial setback reaches the R10 cylinder axis and the axial setback is 3 mm. The same section removes the top except for the cone tip."
+    },
+    "2893-chamfer-two-distances-past-the-bottom": {
+      "reasons": [
+        "chamfer-overflow"
+      ]
+    },
+    "2893-chamfer-two-distances-past-the-top-refused": {
+      "reasons": [
+        "chamfer-overflow"
+      ]
     },
     "324-fillet-over-hole-cut-by-overlong-cylinder": {
       "reasons": [
@@ -184,11 +253,36 @@
     "5300-fillet-tube-rim-as-wide-as-its-wall": {
       "volume_basis": "The disc or cylinder has a 90 degree circular rim. The round reaches the boundary exactly at the stated radius and sweeps the same circular section."
     },
+    "7770-hole-rim-chamfer-meets-disc-rim-chamfer": {
+      "reasons": [
+        "overlap",
+        "numerical-volume"
+      ]
+    },
     "783-fillet-pick-far-from-any-edge-refused": {
       "where": "SolidDraft"
     },
     "814-chamfer-hex-hole-corners": {
       "volume_basis": "The six hole walls are planar and meet at 120 degrees. Each 2 mm setback adds a triangular prism along the 10 mm edge."
+    },
+    "851-chamfer-arc-and-top-front-2": {
+      "reasons": [
+        "chamfer-end-trim",
+        "overlap",
+        "numerical-volume"
+      ]
+    },
+    "851-chamfer-arc-top-edge-9-5": {
+      "reasons": [
+        "chamfer-end-trim"
+      ]
+    },
+    "851-fillet-arc-then-top-front": {
+      "analytic_faces": {
+        "b27": {
+          "6": "torus"
+        }
+      }
     },
     "851-fillet-knife-edge-tip-r2": {
       "reasons": [
@@ -285,6 +379,13 @@
         "numerical-volume"
       ]
     },
+    "every-block-cylinder-crease-top-edge-after-arc-round-r1": {
+      "analytic_faces": {
+        "b17": {
+          "1": "torus"
+        }
+      }
+    },
     "every-block-cylinder-tangent-concave-arc-r2-partial-chain": {
       "reasons": [
         "tangent-end"
@@ -308,8 +409,17 @@
     "every-chamfer-box-edge-two-distances-3-1-flipped": {
       "volume_basis": "The box, joined pads or inward-shelled box use the same planar dimensions. The bevels add or remove straight triangular prisms."
     },
+    "every-hole-both-rims-chamfer-1": {
+      "volume_basis": "The two circular rims of the R5 bore bound a 10 mm wall. Each 1 mm setback cuts a revolved triangle and the cuts are disjoint."
+    },
     "every-hole-both-rims-r1": {
       "volume_basis": "The tube, cylinder or bored plate uses circular carriers. The same rolling-ball section sweeps around each selected rim."
+    },
+    "every-hole-top-rim-chamfer-10-full-depth": {
+      "volume_basis": "The 10 mm radial setback fits on the plate and the axial setback ends exactly at the bottom rim of the R5 bore."
+    },
+    "every-hole-top-rim-chamfer-9-9-fits": {
+      "volume_basis": "The 9.9 mm radial setback fits on the plate and the axial setback stops short of the bottom rim of the R5 bore."
     },
     "every-hole-top-rim-r1": {
       "volume_basis": "The tube, cylinder or bored plate uses circular carriers. The same rolling-ball section sweeps around each selected rim."
@@ -344,6 +454,35 @@
     "report-fillet-concave-arc-bar-top-into-cylinder-solver-residues": {
       "reasons": [
         "tangent-end"
+      ]
+    },
+    "report-peg-concave-chamfer-d2": {
+      "reasons": [
+        "chamfer-end-trim"
+      ]
+    },
+    "report-peg-concave-round-r3-then-front-round-r1-5": {
+      "analytic_faces": {
+        "b17": {
+          "0": "torus"
+        }
+      }
+    },
+    "report-peg-concave-round-then-front-round-r2": {
+      "analytic_faces": {
+        "b17": {
+          "0": "torus"
+        }
+      }
+    },
+    "report-peg-front-and-concave-chamfers-together-d2": {
+      "reasons": [
+        "chamfer-end-trim"
+      ]
+    },
+    "report-peg-front-chamfer-d1-then-concave-chamfer-d2": {
+      "reasons": [
+        "chamfer-end-trim"
       ]
     },
     "report-peg-step-front-round-r2": {

@@ -931,7 +931,8 @@ fn a_reversed_edge_samples_its_curve_up_to_the_first_knot() {
         .lines()
         .find_map(|line| {
             let (id, body) = line.split_once('=')?;
-            body.starts_with("LINE(").then(|| (id.to_owned(), line.to_owned()))
+            body.starts_with("LINE(")
+                .then(|| (id.to_owned(), line.to_owned()))
         })
         .unwrap();
     let edge = original
@@ -957,7 +958,13 @@ fn a_reversed_edge_samples_its_curve_up_to_the_first_knot() {
         .map(|k| {
             let at: [f64; 3] =
                 std::array::from_fn(|axis| end[axis] + (start[axis] - end[axis]) * k as f64 / 3.0);
-            format!("#{}=CARTESIAN_POINT('',({:?},{:?},{:?}));", 1000 + k, at[0], at[1], at[2])
+            format!(
+                "#{}=CARTESIAN_POINT('',({:?},{:?},{:?}));",
+                1000 + k,
+                at[0],
+                at[1],
+                at[2]
+            )
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -981,7 +988,9 @@ fn a_reversed_edge_samples_its_curve_up_to_the_first_knot() {
     assert!(
         import.body_failure(0).is_none(),
         "{:?}",
-        import.body_failure(0).map(|failure| (failure.stage, &failure.error))
+        import
+            .body_failure(0)
+            .map(|failure| (failure.stage, &failure.error))
     );
     assert_eq!(import.bodies().len(), 1);
 }

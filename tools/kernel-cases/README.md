@@ -1,87 +1,64 @@
 # Kernel case lists from SolidCraft
 
-`lists.py` writes the proposed P2 case lists for phase 6 steps 6.3, 6.2 and 6.9:
-[docs/evidence/p2-case-lists.md](../../docs/evidence/p2-case-lists.md) and its data,
-[p2-case-lists.json](../../docs/evidence/p2-case-lists.json). It fetches only the
-files it reads from SolidCraft (<https://github.com/tangency-labs/solidcraft>) at a
-pinned commit, into a scratch folder it removes afterwards. No case record is
-copied into this repository. The evidence holds case and test names,
-closed-form volumes, body counts and Catallax's own sorting.
+`lists.py` writes the proposed P2 case lists for phase 6 steps 6.3, 6.2 and
+6.9. See the [evidence page](../../docs/evidence/p2-case-lists.md) and
+[its data](../../docs/evidence/p2-case-lists.json). The owner decides which
+cases to agree.
 
 ```sh
-python3 -B tools/kernel-cases/lists.py                     # fetch the pin and write
-python3 -B tools/kernel-cases/lists.py --check             # fetch the pin and compare
-python3 -B tools/kernel-cases/lists.py --solidcraft PATH   # read a checkout at the pin
+python3 -B tools/kernel-cases/lists.py
 ```
 
-The lists are proposals. The owner agrees them; nothing here marks a list
-agreed.
+The script fetches the case records, blend operands and extent test source
+from SolidCraft at a pinned commit. It removes the scratch checkout after
+reading the data.
 
-## What it reads
+## Kernel cases
 
-- `solidcore/crates/solidcore/tests/kernel_cases/fillets/*.json`: 370 fillet and
-  chamfer cases from solidcore's operation-level corpus.
-- `solidcore/crates/solidcore/tests/kernel_cases/shell/*.json`: 72 shell, offset
-  and thicken cases.
-- `solidcore/crates/solidcore/tests/kernel_cases_known_failing/`: the cases
-  SolidCraft lists as failing, for the SolidCraft column.
-- `crates/engine/src/extent_tests.rs`: 100 extent tests.
+The 370 fillet and chamfer cases and 72 shell, offset and thicken cases come
+from solidcore's `solidcore/crates/solidcore/tests/kernel_cases` corpus.
 
-Each corpus entry carries a closed-form volume, derived by hand from the
-construction, or counts and an outcome. `lists.py` carries a volume over as
-Catallax's expected value only where Catallax's recipe definition and the one
-the derivation used agree.
+Curvature-continuous blends and variable-radius fillets go to 6.13. For an
+untraced case, the described operation determines where it goes and the
+evidence says the trace is missing. A judgement can route an app-only pick
+test to SolidDraft.
 
-## Fillet and chamfer rules
+For each traced blend, the script reads the selected edges and their incident
+faces from the saved operand. Copies and tagged bodies keep the source
+topology. A round with a spline contact face goes to 6.2. A planar spline
+control net describes a plane. A curved contact in a chamfer call adds a
+reason to derive its value under RECIPE 4.6. Cases without saved contact
+geometry stay in the 6.3 candidates pending that evidence unless another
+traced round establishes 6.2 membership.
 
-1. A case with no traced blend call is not proposed (`no-trace`).
-2. A curvature-continuous blend, or a case named for G2, G3, G4 or curvature,
-   goes to 6.13. So does a variable-radius fillet.
-3. A case whose name or description mentions a spline or a loft goes on the 6.2
-   list. Every other case goes on the 6.3 list.
-4. The script adds a reason code when two picked edges share an end point
-   (`corner`), when one call uses more than one size (`radii`), when a chamfer's
-   name or description names a curved face (`chamfer-curved`), for a
-   distance-angle chamfer (`chamfer-angle`), when SolidCraft expects a refusal
-   (`refused`) and when the case has no closed-form volume (`no-closed-form`).
-5. `judgements.json` adds reasons to cases the rules see as clean but whose
-   description shows another Catallax rule at work: an event radius, a tangent
-   end, a cliff, a chamfer continuation or overlapping runs.
-6. A case with no reason is proposed, with its closed-form volume and body
-   count as Catallax's expected values.
+The script defers volumes for shared edge endpoints, multiple sizes in one
+blend call, curved or distance-angle chamfers, and donor refusals.
+`judgements.json` records other differences and the cases where the same
+construction and operation justify carrying a closed-form volume. A donor's
+`analytic` label alone cannot establish either equivalence or a closed form.
+Cases with numerical volumes need their own value and error bound.
 
-The picks show shared end points but not tangency, so a tangent join also gets
-`corner`. The curved-face test reads words, so it can miss a curved face;
-`judgements.json` adds the ones found by reading the cases.
+Shell judgements account for the inner rounds at concave kept edges and the
+rims at open faces under RECIPE 4.7. Thicken judgements account for how the
+face-normal sweeps meet at seams under RECIPE 4.9. Offset Face, Replace Face,
+Move Face and Delete Face belong to 6.7.
 
-## Shell and extent judgements
+## Extent tests
 
-Every shell, offset and thicken case and every extent test has a hand
-judgement in `judgements.json`.
-
-A shell case is proposed only where its kept faces have no concave edge or
-vertex and every open face meets the kept faces at 90 degrees or less inside
-the material. Elsewhere Catallax's distance shell (RECIPE 4.7) differs from the
-mitred offset the derivations use. Offset Face, Replace Face, Move Face and
-Delete Face are direct edits for 6.7.
-
-An extent test is proposed when RECIPE 4.1.2 gives its outcome: a solid as the
-test computes it, or a refusal. RECIPE 4.1.2 stops each ray at the first hit on
-the trimmed To face. Where SolidCraft ends a profile on the face's plane or on
-its surface carried on, Catallax refuses, and the entry says so. Tests of
-picks, saving, undo, construction geometry and old designs belong to
-SolidDraft.
+The 6.9 proposal includes all 100 test names from
+`crates/engine/src/extent_tests.rs`. The evidence page puts any suggestion
+to drop a name beside that name for the owner to consider.
 
 ## Moving the pin
 
-Change `SOLIDCRAFT_COMMIT` and, if the collections grew, `COUNTS`. Then run the
-script, read every new or changed case, and add judgements. The script stops
-when a shell case or extent test has no judgement, or when a judgement names a
-case the pin does not have. `tools/checks/test_p2_case_lists.py` checks that the
-page matches its data.
+Update `SOLIDCRAFT_COMMIT`, review the input changes, and update the
+judgements and counts as needed before running the generator. A judgement
+must name a case at the pin, and each shell case needs a judgement.
+`tools/checks/test_p2_case_lists.py` checks the proposal sizes, a worked
+chamfer, and the generated output.
 
 ## Licences
 
 solidcore's corpus is Apache-2.0. SolidCraft offers its tests under MIT OR
 Apache-2.0, and Catallax uses the MIT terms. See
-[docs/THIRD-PARTY.md](../../docs/THIRD-PARTY.md).
+[third-party attribution](../../docs/THIRD-PARTY.md).

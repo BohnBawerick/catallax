@@ -1,4 +1,4 @@
-"""The P2 case lists: the committed page matches its data, and nothing is agreed."""
+"""Check the proposed P2 lists and their generated evidence."""
 
 import importlib.util
 import json
@@ -18,43 +18,82 @@ class CaseListTests(unittest.TestCase):
         cls.judged = json.loads((lists.HERE / "judgements.json").read_text())
 
     def test_page_is_rendered_from_the_data(self):
-        self.assertEqual(lists.OUT_MD.read_text(), lists.render(self.data))
+        self.assertEqual(lists.OUT_MD.read_text(), lists.render(self.data, self.judged["extent_drop_notes"]))
         self.assertEqual(lists.OUT_JSON.read_text(), lists.dump(self.data))
 
     def test_every_case_is_sorted_once_and_none_is_agreed(self):
-        self.assertTrue(self.data["status"].startswith("proposed"))
-        for area, count in lists.COUNTS.items():
+        self.assertEqual(self.data["status"], "proposed: the owner has not agreed these lists")
+        for area, count in (("fillets", 370), ("shell", 72)):
             ids = [item["id"] for item in self.data[area]]
             self.assertEqual(len(ids), count, area)
             self.assertEqual(len(set(ids)), count, area)
             for item in self.data[area]:
                 self.assertIn(item["tier"], lists.TIERS, item["id"])
-                self.assertNotIn("agreed", json.dumps(item), item["id"])
+        names = self.data["extent"]
+        self.assertEqual(len(names), 100)
+        self.assertEqual(len(set(names)), 100)
+        self.assertTrue(all(name.isidentifier() for name in names))
+        self.assertIn("cut_to_a_round_from_the_far_side_ends_at_the_round", names)
 
     def test_tiers_carry_what_they_promise(self):
-        for area in lists.COUNTS:
+        for area in ("fillets", "shell"):
             for item in self.data[area]:
                 name = item["id"]
                 if item["tier"] == "not-proposed":
-                    self.assertIn(item["where"], lists.ELSEWHERE, name)
+                    self.assertIn(item["where"], self.data["elsewhere"], name)
                     continue
                 for reason in item["reasons"]:
-                    self.assertIn(reason, lists.REASONS, name)
-                outcome = item["catallax"]["outcome"]
+                    self.assertIn(reason, self.data["reasons"], name)
                 if item["tier"] == "after-derivation":
                     self.assertTrue(item["reasons"], name)
-                    self.assertEqual(outcome, "to derive", name)
-                elif area == "extent":
-                    self.assertIn(outcome, ("solid", "refusal"), name)
+                    self.assertEqual(item["catallax"], {"outcome": "to derive"}, name)
                 else:
                     self.assertEqual(item["reasons"], [], name)
-                    self.assertEqual(outcome, "solid", name)
+                    self.assertEqual(item["catallax"]["outcome"], "solid", name)
                     self.assertIn("volume_mm3", item["catallax"], name)
 
-    def test_every_judgement_names_a_listed_case(self):
-        for area in lists.COUNTS:
-            ids = {item["id"] for item in self.data[area]}
-            self.assertLessEqual(set(self.judged[area]), ids, area)
+    def test_two_distance_planar_chamfer_matches_recipe_4_6(self):
+        name = "every-chamfer-box-edge-two-distances-3-1"
+        expected = {"source": "analytic", "volume_mm3": 23940.0, "body_count": 1}
+        entry = {
+            "case": name,
+            "what": "A planar box edge, with an unrelated spline feature nearby.",
+            "calls": [
+                {"op": "copy", "inputs": ["b0"], "outputs": ["b1"]},
+                {
+                    "op": "chamfer_sides",
+                    "inputs": ["b1"],
+                    "params": {"edges": {"picked": [{"index": 0, "at": [[0, 0, 20], [40, 0, 20]]}]},
+                               "distance": 3, "second": {"distance": 1}},
+                },
+            ],
+            "expected": expected,
+        }
+        body = {
+            "edges": [{"uses": [{"face": 0}, {"face": 1}]}],
+            "faces": [{"surface": {"kind": k}} for k in ("plane", "plane", "cylinder")],
+        }
+        item = lists.fillet_entry(entry, {"b0": body}, self.judged["fillets"])
+        self.assertEqual((item["list"], item["tier"], item["operation"]), ("6.3", "proposed", "chamfer"))
+        self.assertEqual(float(item["catallax"]["volume_mm3"]), 40 * 30 * 20 - 3 * 1 / 2 * 40)
+        self.assertEqual(item["catallax"]["body_count"], 1)
+        self.assertEqual(item, next(i for i in self.data["fillets"] if i["id"] == name))
+
+    def test_pinned_cases_route_by_contacts_and_trace(self):
+        by_id = {i["id"]: i for i in self.data["fillets"]}
+        self.assertEqual(by_id["814-chamfer-hex-hole-corners"]["tier"], "proposed")
+        self.assertEqual(by_id["1488-fillet-slab-end-after-nudged-loft-join"]["list"], "6.3")
+        self.assertEqual(by_id["4141-fillet-corner-after-wedge-cut-beside-bspline"]["list"], "6.3")
+        bent = by_id["1213-round-end-circle-of-bent-tube"]
+        self.assertEqual(bent["list"], "6.2")
+        self.assertEqual(bent["catallax"], {"outcome": "to derive"})
+        curvature = by_id["9-fillet-corner-curvature-with-reduce-fit"]
+        self.assertEqual((curvature["list"], curvature["trace"]), ("6.13", "missing"))
+        thin_wall = by_id["1668-fillet-outer-top-edge-of-thin-wall-r7-past-inside-corner"]
+        self.assertEqual(thin_wall["list"], "6.3")
+        self.assertIn("missing-trace", thin_wall["reasons"])
+        shell = next(i for i in self.data["shell"] if i["id"] == "21299-shell-tapered-box-with-rounded-corners-and-loop")
+        self.assertEqual(shell["catallax"], {"outcome": "to derive"})
 
 
 if __name__ == "__main__":

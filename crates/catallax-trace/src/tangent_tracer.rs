@@ -361,7 +361,7 @@ impl<'a> TangentTracer<'a> {
         }))
     }
 
-    /// solidcore's (#18930): whether surface `s`'s parametrization is regular at
+    /// solidcore's: whether surface `s`'s parametrization is regular at
     /// `(u, v)`, its first partials as evaluated spanning the tangent plane by the test
     /// [`Self::eval`] makes. `false` where the surface cannot be evaluated.
     fn regular_at(&self, s: usize, u: f64, v: f64) -> Result<bool> {
@@ -875,7 +875,7 @@ impl<'a> TangentTracer<'a> {
     /// # Errors
     ///
     /// A cancelled trace.
-    /// at every step (not the fork's: the pass runs on every intersection, #18930).
+    /// at every step (not the fork's: the pass runs on every intersection, solidcore #18930).
     pub fn march(
         &self,
         p0: &TcPt,
@@ -1043,7 +1043,7 @@ impl<'a> TangentTracer<'a> {
     /// degrees) into `dirs`; their number, or -1 when the surfaces coincide around `p`.
     /// None at a degenerate point of either parametrization.
     ///
-    /// Not the fork's test (#18930): the surfaces coincide when three neighbouring
+    /// Not the fork's test (solidcore #18930): the surfaces coincide when three neighbouring
     /// directions each find the contact along themselves, within half the angle between
     /// two directions, measured in the tangent plane. A tangential curve gives a contact
     /// along a direction only where it runs within that half angle, so one direction on
@@ -1058,7 +1058,7 @@ impl<'a> TangentTracer<'a> {
     /// from 24 sampled directions, not from a certificate; the crossing mode
     /// (`tangent` false) uses the same test.
     ///
-    /// Not the fork's either (#18930): in the crossing mode a direction's solution counts
+    /// Not the fork's either (solidcore #18930): in the crossing mode a direction's solution counts
     /// only where the surfaces meet ([`Self::meets`]), not where they are only within
     /// tolerance of each other, as the fork's acceptance (a gap of a tenth of the
     /// tolerance) lets them. Two touching points closer than the probe's radius, with the
@@ -1075,7 +1075,7 @@ impl<'a> TangentTracer<'a> {
         dirs.clear();
         // at a degenerate point of either parametrization (a sphere's pole) the drop of a
         // direction into the parameters is not determined, so no direction can be judged
-        // there (#18930): the probe of a pole on two coincident spheres found the contact
+        // there (solidcore #18930): the probe of a pole on two coincident spheres found the contact
         // only along the one direction its parameters keep, and a tangential curve was
         // traced along the coincident region's boundary
         for s in 0..2 {

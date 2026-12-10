@@ -1,7 +1,7 @@
 #![allow(missing_docs)]
 //! The tracer fixes adapted from solidcore's port of the SolidCraft SMLib
-//! fork. The pinned SMLib fails both cases, so they have no fixture: each
-//! test states the candidate the fixed tracer must return.
+//! fork. The pinned SMLib fails every case here, so they have no fixture:
+//! each test states the candidate the fixed tracer must return.
 
 use catallax_trace::spline::{BSplineSurface, ControlPoint, NO_WEIGHT};
 use catallax_trace::surface_curves::CurveKind;

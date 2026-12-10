@@ -9,7 +9,14 @@ The short result: the fixes work on the tracer and change nothing in
 Catallax's answers. The tracer's own score on the public SSI corpus rises from
 35 to 57 of the 65 pairs it can trace. Catallax's score on the corpus stays at
 63 answered and 32 refused, because none of those 32 refusals starts in the
-tracer.
+tracer. Tracer fixes cannot lower that count.
+
+The owner accepted this measured result as done for P7: the tracer's
+candidates pass 57 of the 65 corpus pairs it traces, up from 35, no exact
+answer changes, and Catallax's callers stay on the default switches. The
+refusal drop that the plan expected moves to a later roadmap item on exact
+contact proof. That item is an addition to the roadmap and replaces no line
+of it.
 
 ## Licence check
 
@@ -81,7 +88,7 @@ same refusal code and the same work for every one of the 119 pairs in every
 pose.
 
 The plan expected the refusal count to drop. It cannot drop from tracer fixes,
-because no refusal on the corpus comes from the tracer. As given:
+because none of the 32 refusals on the corpus starts in the tracer. As given:
 
 | Refusal | Pairs | Where it is raised |
 | --- | ---: | --- |
@@ -102,7 +109,8 @@ The refusals that the fixes speak to are the contact ones: the 11
 `intersect.spline-pair-tangent` pairs include the touch points, tiny loops and
 tangent curves that WR-74, WR-79 and WR-75 now find as candidates. Turning
 those candidates into answers needs an exact contact proof in the cell
-search, which is a separate piece of work. A candidate cannot replace it.
+search, which is the later roadmap item on exact contact proof. A candidate
+cannot replace it.
 
 ## The tracer's candidates on the corpus
 
@@ -188,7 +196,7 @@ units. None reaches the tracer.
 | P8 spring and threaded boss | `sweep.requires-numerical-evaluation`: a nonalgebraic helix requires the numerical sweep evaluator and a stated tolerance | The helical sweep, at step `thread_path`. Checkpoint 3 recorded `intersect.parametric-surface` here. |
 | P9 lofted duct | `loft.admissibility-unproven`: whole-domain admissibility exceeded its finite proof cover | The outer loft's admissibility proof, at 4,793,088 units. |
 | Curved housing | `intersect.unsupported-pair`: rational atlas with Bezier extrusion spline | Pair coverage: a rational atlas against an extruded Bezier spline has no pair solver. |
-| ABC 00000173 | `boolean.no-rational-point` at checkpoint 3 | Not rebuilt here. The chain needs the private census source and the comparison tools. The code is raised in `catallax-boolean`'s point construction, which calls no tracer. |
+| ABC 00000173 | `boolean.no-rational-point` at checkpoint 3 | Not rebuilt here, because its chain needs the private census source and the comparison tools. This document cites the refusal recorded at checkpoint 3. The code is raised in `catallax-boolean`'s point construction, which calls no tracer. |
 
 So each of the six names a cause outside the tracer. The two P0 parts need
 an exact window and cover for their pair before a tracer candidate could

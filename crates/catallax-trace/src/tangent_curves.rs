@@ -127,7 +127,7 @@ fn covers(c: &Curve, rc: &[TcPt], tol: f64, cov_tol: f64) -> Result<bool> {
 }
 
 /// Whether the regular marcher's curve `c` covers the crossing branch `rc` (not the
-/// fork's; #2089): as [`covers`], except that a sample off `c` is passed over where the
+/// fork's; solidcore #2089): as [`covers`], except that a sample off `c` is passed over where the
 /// branch crosses at so small an angle that it lies in the band where the surfaces are
 /// within tolerance of each other, the band the replacement test below caps at
 /// `0.02 * size` (`20 tol / sin(angle) >= 0.02 size`). There the branch's course is
@@ -152,8 +152,7 @@ fn covers_crossing(c: &Curve, rc: &[TcPt], tol: f64, cov_tol: f64, size: f64) ->
 
 /// How far apart two contact points may lie and be one contact, and a contact from a
 /// curve and lie on it (the fork's `near_tol`): `100 tol` or `1e-4` of the model size
-/// `size`, the larger. Also the reach of a singular point from the curve that passes it
-/// (`singular_splits`).
+/// `size`, the larger.
 pub(super) fn node_reach(tol: f64, size: f64) -> f64 {
     smax(100.0 * tol, 1e-4 * size)
 }
@@ -198,7 +197,7 @@ struct NewCurve {
 /// Those of `FlushCurve` and of the evaluations upstream checks;
 /// A cancelled trace,
 /// polled for every seed, node and refinement pass and in the march (not the fork's: the
-/// pass runs on every intersection, #18930).
+/// pass runs on every intersection, solidcore #18930).
 #[allow(clippy::too_many_lines)] // one fork routine
 pub(crate) fn find_tangent_curves(
     si: &Intersector<'_>,
@@ -319,7 +318,7 @@ pub(crate) fn find_tangent_curves(
             // no tangential curve here: a touching point, or a point where crossing
             // branches meet (a saddle-like contact). A contact whose crossing directions
             // all lie along one line is a point of one curve passing through, not a node
-            // (#18930): along a round's rail, on the edge of the round's domain where it
+            // (solidcore #18930): along a round's rail, on the edge of the round's domain where it
             // touches its support face and the marcher already returns a tangent curve,
             // such contacts were reported as touching points, and the round failed.
             tr.tangent = false;
@@ -328,7 +327,7 @@ pub(crate) fn find_tangent_curves(
             tr.tangent = true;
             let node_known = nodes.iter().any(|n| len(n.p - p.p) < near_tol);
             // nor is a contact where the surfaces only come within tolerance of each
-            // other, between crossing branches that pass it (#18930)
+            // other, between crossing branches that pass it (solidcore #18930)
             if num_cross >= 2 && !node_known && !along_one_line(&cross_dirs) {
                 nodes.push(p);
                 node_dirs.push(cross_dirs);
@@ -605,7 +604,7 @@ pub(crate) fn find_tangent_curves(
 
     // a crossing branch an existing curve already covers is dropped (the regular
     // marcher's curve is kept), also when it runs on past that curve only inside the
-    // band where the surfaces are within tolerance (not the fork's; #2089); existing
+    // band where the surfaces are within tolerance (not the fork's; solidcore #2089); existing
     // curves lying along the remaining crossing branches are replaced by them
     let mut keep = vec![true; new_curves.len()];
     for (nc, kp) in new_curves.iter().zip(keep.iter_mut()) {

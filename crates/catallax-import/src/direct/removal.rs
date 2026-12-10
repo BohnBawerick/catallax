@@ -283,6 +283,9 @@ fn corner(
     Ok(Construction::Rational)
 }
 
+/// End and side positions on a four-sided boundary.
+type Assignment = ([usize; 2], [usize; 2]);
+
 /// The side and end assignment of a four-sided face whose side planes close the
 /// gap along one new edge, when the parallel-end rule finds no assignment. The new
 /// edge must run the same way as both side edges it replaces, and every corner
@@ -293,7 +296,7 @@ fn extension(
     boundary: &[crate::OrientedEdge],
     adjacent: &[usize],
     dec: &mut Decider,
-) -> Result<Option<([usize; 2], [usize; 2])>, ImportError> {
+) -> Result<Option<Assignment>, ImportError> {
     let mut found = None;
     'assignments: for start in 0..2 {
         let ends = [start, start + 2];

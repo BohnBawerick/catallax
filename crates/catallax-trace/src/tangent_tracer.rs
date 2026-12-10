@@ -857,7 +857,6 @@ impl<'a> TangentTracer<'a> {
         pts: &mut Vec<TcPt>,
         mut nodes: Option<&mut Vec<TcPt>>,
     ) -> Result<bool> {
-        crate::profile::profile_scope!("intersect::ssi::tangent_march");
         let h0 = 2e-3 * self.size;
         let h_max = 0.05 * self.size;
         let h_min = smax(1e-7 * self.size, 10.0 * self.tol);
@@ -871,7 +870,6 @@ impl<'a> TangentTracer<'a> {
         while iter < 20000 && pts.len() < 5000 {
             poll()?;
             iter += 1;
-            crate::profile::profile_count!(MarchSteps, 1);
             let (res, nxt) = self.step(&cur, t, h)?;
             if res == 3 {
                 return Ok(false);

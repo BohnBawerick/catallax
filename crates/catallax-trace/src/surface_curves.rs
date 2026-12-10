@@ -245,6 +245,51 @@ impl Intersector<'_> {
     }
 }
 
+impl Intersector<'_> {
+    /// Fix WR-76: `point` is within the tolerance of one of `curves`: of
+    /// the start of a degenerate curve, or of its drop onto another. These
+    /// are the first two tests of [`Intersector::is_point_on_curve`] at the
+    /// tolerance itself, without its acceptance at ten tolerances. A curve
+    /// that fails to evaluate or drop does not hold the point here.
+    pub fn is_point_near_found_curve(
+        &self,
+        point: Vector3,
+        curves: &[IntersectionCurve],
+    ) -> Result<bool, SolverRefusal> {
+        let tolerance = self.approx_tolerance;
+        for entry in curves {
+            crate::surface_work::checkpoint(crate::surface_work::Kind::Trace, 1)?;
+            let curve = &entry.curve;
+            let natural = curve.natural_interval();
+            if curve.is_degenerate(EFF_ZERO) {
+                if let Ok(start) = curve.evaluate_point(natural.min)
+                    && start.distance(point) < tolerance
+                {
+                    return Ok(true);
+                }
+                continue;
+            }
+            let dropped = match curve_global::drop_point(
+                curve,
+                natural,
+                point,
+                None,
+                tolerance * 10.0,
+                None,
+                SolverOperation::Intersect,
+            ) {
+                Ok(dropped) => dropped,
+                Err(SolverRefusal::Failed(_)) => continue,
+                Err(refusal) => return Err(refusal),
+            };
+            if dropped.success && dropped.distance < tolerance {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 impl Tracer {
     /// `ReverseCurveDirection`: the traced points in reverse order with
     /// their tangents negated and their parameters counted from the new
@@ -286,10 +331,17 @@ impl Tracer {
         curves: &mut Vec<IntersectionCurve>,
     ) -> Result<(), SolverRefusal> {
         let points = std::mem::take(&mut self.curve_points);
+        let lone_start_on_found_curve = std::mem::take(&mut self.lone_start_on_found_curve);
         let tolerance = intersector.approx_tolerance;
         let Some(first) = points.first() else {
             return Ok(());
         };
+        // Fix WR-76: a trace that stopped at its start because its first
+        // span lies on a found curve leaves a point of that curve, not a
+        // touch. `sm_IsPointUnique` reads only the found curves' ends.
+        if points.len() == 1 && lone_start_on_found_curve {
+            return Ok(());
+        }
         if points.len() == 1
             && (first.kind == PointKind::TangentPoint
                 || is_point_unique(first.curve_point, &self.start_points, curves, tolerance))
@@ -466,10 +518,7 @@ impl Tracer {
                 && !start.is_bounded()
                 && input_direction == self.trace_direction
             {
-                self.reverse_curve_direction()?;
-                self.trace_direction = -self.trace_direction;
-                self.trace_curve(intersector, &start, curves)?;
-                self.reverse_curve_direction()?;
+                self.trace_back(intersector, &start, curves)?;
             }
             self.flush_curve(intersector, curves)?;
             self.has_start_point = false;
@@ -830,11 +879,12 @@ impl Intersector<'_> {
                         && input_direction == tracer.trace_direction
                         && free_both_ways(&start)
                     {
-                        tracer.reverse_curve_direction()?;
-                        tracer.trace_direction = -tracer.trace_direction;
-                        tracer.trace_curve(self, &start, &curves)?;
-                        tracer.reverse_curve_direction()?;
+                        tracer.trace_back(self, &start, &curves)?;
                     }
+                    // Fix WR-76: a traced curve that ends on a side inside
+                    // a tangential contact uses up that contact's cluster
+                    // of side start points.
+                    tracer.remove_end_tangent_clusters(self);
                     tracer.flush_curve(self, &mut curves)?;
                 }
                 // SMLib keeps the points of a failed trace for the next one.

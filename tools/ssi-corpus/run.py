@@ -55,10 +55,10 @@ def clean_head():
     return git("rev-parse", "HEAD", cwd=ROOT)
 
 
-def build(target):
+def build(target, example="ssi_case"):
     args = [
         "cargo", "build", "--locked", "--release", "-p", "catallax-intersect",
-        "--example", "ssi_case", "--message-format=json-render-diagnostics",
+        "--example", example, "--message-format=json-render-diagnostics",
         "--target-dir", str(target),
     ]
     result = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
@@ -66,11 +66,11 @@ def build(target):
         artifact["executable"]
         for artifact in map(json.loads, result.stdout.splitlines())
         if artifact["reason"] == "compiler-artifact" and artifact.get("executable")
-        and artifact["target"]["name"] == "ssi_case"
+        and artifact["target"]["name"] == example
         and artifact["target"]["kind"] == ["example"]
     ]
     if len(executables) != 1:
-        sys.exit("Cargo did not report one ssi_case example executable")
+        sys.exit(f"Cargo did not report one {example} example executable")
     return (ROOT / executables[0]).resolve()
 
 

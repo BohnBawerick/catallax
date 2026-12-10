@@ -1,5 +1,5 @@
 //! Hidden-line views: every edge and contour generator of a solid, cut where
-//! visibility can change and marked visible or hidden.
+//! visibility can change and marked visible, hidden or uncertain.
 //!
 //! The method is OpenCASCADE's `HLRBRep_Algo`, which SMLib's `SmHCR` shares:
 //! add the contour generators to the edges, cut every curve where its

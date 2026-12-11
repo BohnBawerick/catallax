@@ -288,19 +288,19 @@ fn overlapping_arc_lenses_preserve_the_surface_admission_budget() {
         tolerance_mm: q("0.001"),
         ..NumericalOptions::default()
     };
-    for _ in 0..2 {
+    for main_allowance in [22_074, 22_074] {
         let admit = |limit| {
             with_operation_budget(limit, || {
                 build_surface(definition.clone(), options.clone(), &mut Decider::default())
             })
         };
-        let (result, baseline) = admit(u64::MAX);
-        assert!(result.is_ok());
-        assert!(baseline.refunded > 0);
-        assert!(!baseline.exhausted);
-        let (result, work) = admit(baseline.used);
-        assert!(result.is_ok());
-        assert_eq!(work.used, baseline.used);
+        let (result, uncapped) = admit(u64::MAX);
+        result.unwrap();
+        assert!(uncapped.refunded > 0);
+        assert!(!uncapped.exhausted);
+        let (result, work) = admit(main_allowance);
+        result.unwrap();
+        assert_eq!(work.used, main_allowance);
         assert!(!work.exhausted);
         definition.faces[0].loops.swap(1, 2);
     }

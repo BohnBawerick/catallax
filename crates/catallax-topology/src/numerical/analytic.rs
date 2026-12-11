@@ -411,7 +411,7 @@ impl<'a> ClearedCircles<'a> {
         let Some(arcs) = self.cleared.get(&(circle, boundary)) else {
             return Ok(false);
         };
-        match refund_on_refusal(|| {
+        match refund_on_refusal(|| -> Result<(), Option<Refusal>> {
             let nested = self
                 .arc_nesting_parity(boundary, sampled, point, arcs, dec)
                 .map_err(Some)?;

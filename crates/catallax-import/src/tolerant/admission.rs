@@ -1121,14 +1121,10 @@ fn admit_rounds(
 #[cfg(test)]
 #[path = "../../tests/common/topped_tube.rs"]
 mod topped_tube;
-
-#[cfg(test)]
-#[path = "../../tests/common/mod.rs"]
-mod common;
-
 #[cfg(test)]
 mod round_tests {
     use super::*;
+    use crate::incidence_features::common;
     use catallax_topology::numerical::gap::{EDGE_WORK, WORK_CAP};
 
     const AS_WRITTEN: Round = Round::Measured {

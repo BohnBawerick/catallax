@@ -119,6 +119,8 @@ These items add to the steps above. None replaces a step or its done-when line. 
 **6.5 Pipes, springs and threads**
 
 - **P15 Exact sweep net along line-and-arc paths and a screw sweep for the P8 spring and threaded boss in 6.5.** P15 is done when curved and spline profiles sweep in SolidDraft and both parts build.
+- **P15 follow-up: the spring through the plate.** The screw sweep and the P8 thread on its boss build ([evidence](docs/evidence/p15-screw-sweep.md)). The last union of P8 does not: the plate's top face cuts 16 wall patches of the spring at an angle, along implicit curves on rational patches of degree 2 by 2. At 0.01 mm the intersect stage of that union completes in 78M work. The imprint stage then exhausts the fixed 4096-cell sampling allowance on the plate's top face; with the allowance raised in a scratch build one cell of that face took 43M work and 14 s, and the next reserved more than 1.8G work in a two-equation solve. Done when: the whole P8 recipe and its edit (spring rise 15 to 17.5) build and admit inside the application allowance.
+- **P15 follow-up: properties of screw-swept walls.** Property integration has a fast path only for walls whose weights depend on the profile parameter alone. A screw-swept wall has weights in both parameters, and properties of the P8 thread (288 wall faces) or of the threaded boss exhaust a 400M allowance after about two minutes. Display takes 143M work for the thread and 68M for the threaded boss. Done when: properties of the P8 thread and of the threaded boss return inside the 100M request allowance, and display of the thread fits it too.
 
 **6.6 Measure and check**
 

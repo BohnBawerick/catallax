@@ -1,7 +1,13 @@
 //! Cached hardware-interval exclusions; no decisions, refinement or geometry writes.
 
 use catallax_numbers::Interval;
-use catallax_shapes::{Curve, CurveId, GeomStore, Point3, Surface, Vector3};
+use catallax_shapes::{Curve, CurveId, GeomStore, Point3, SplineSupport, Surface, Vector3};
+
+mod patch_net;
+pub(crate) use patch_net::{
+    Fraction, line_crosses_patch_once, patch_centre, patch_misses_surface, point_misses_patch,
+    ray_misses_patch,
+};
 
 type Box3 = [Interval; 3];
 fn zero() -> Interval {
@@ -17,6 +23,27 @@ pub(crate) fn excludes_point(bounds: &Box3, query: &Point3) -> bool {
         .iter()
         .zip(point(query))
         .any(|(a, b)| a.hi() < b.lo() || b.hi() < a.lo())
+}
+/// The box of a positive-weight control net, which holds its curve or patch.
+fn hull<'a>(controls: impl Iterator<Item = &'a Point3>) -> Option<Box3> {
+    let mut result: Option<Box3> = None;
+    for control in controls {
+        let next = point(control);
+        result = Some(match result {
+            Some(old) => {
+                let mut joined = old;
+                for axis in 0..3 {
+                    joined[axis] = Interval::new(
+                        old[axis].lo().min(next[axis].lo()),
+                        old[axis].hi().max(next[axis].hi()),
+                    )?;
+                }
+                joined
+            }
+            None => next,
+        });
+    }
+    result
 }
 fn vector(v: &Vector3) -> Box3 {
     [v.x.approx(), v.y.approx(), v.z.approx()]
@@ -118,12 +145,47 @@ pub(crate) fn enclosure(geom: &GeomStore, curve: CurveId) -> Option<Box3> {
                 (None, None) => None,
             }
         }
+        Curve::BSpline(curve) => hull(curve.controls()),
+        Curve::PatchSection(branch) => {
+            // The branch lies on its charts and in its cutting surface.
+            let mut charts: Option<Box3> = None;
+            for chart in branch.charts() {
+                let next = hull(chart.carrier().controls().iter())?;
+                charts = Some(match charts {
+                    Some(old) => {
+                        let mut joined = old;
+                        for axis in 0..3 {
+                            joined[axis] = old[axis].hull(&next[axis]);
+                        }
+                        joined
+                    }
+                    None => next,
+                });
+            }
+            let charts = charts?;
+            match surface_bounds(&branch.surface().surface()) {
+                Some(cut) => {
+                    let mut result = charts;
+                    for axis in 0..3 {
+                        result[axis] = Interval::new(
+                            charts[axis].lo().max(cut[axis].lo()),
+                            charts[axis].hi().min(cut[axis].hi()),
+                        )?;
+                    }
+                    Some(result)
+                }
+                None => Some(charts),
+            }
+        }
         _ => None,
     }
 }
 
 /// Strict exclusion only. Zero, tangency, overflow and unsupported supports fall through.
 pub(crate) fn excludes(bounds: &Box3, surface: &Surface) -> bool {
+    if matches!(surface, Surface::BSpline(SplineSupport::RationalPatch(_))) {
+        return patch_net::box_misses_patch(bounds, surface);
+    }
     let value = match surface {
         Surface::Plane(p) => {
             let origin = point(&p.origin);

@@ -408,6 +408,29 @@ impl GeomRemap {
     }
 }
 
+/// Whether a corner of `a`, a point of it, lies strictly outside the box of
+/// the controls of `b`, which holds `b` because its weights are positive.
+/// Hardware intervals: no decision is made and no work is charged.
+fn corner_outside(a: &crate::RationalPatch, b: &crate::RationalPatch) -> bool {
+    let coordinates = |p: &Point3| [p.x.approx(), p.y.approx(), p.z.approx()];
+    let [nu, nv] = a.carrier().control_count();
+    let corners = a.carrier().controls();
+    let controls = b.carrier().controls();
+    [0, nv - 1, (nu - 1) * nv, nu * nv - 1]
+        .into_iter()
+        .any(|corner| {
+            let at = coordinates(&corners[corner]);
+            (0..3).any(|axis| {
+                controls
+                    .iter()
+                    .all(|control| coordinates(control)[axis].hi() < at[axis].lo())
+                    || controls
+                        .iter()
+                        .all(|control| coordinates(control)[axis].lo() > at[axis].hi())
+            })
+        })
+}
+
 impl GeomStore {
     /// An empty store.
     pub fn new() -> Self {
@@ -1117,17 +1140,59 @@ impl GeomStore {
                 ) => a.same_patch(b, dec)?,
                 (Surface::BSpline(a), Surface::BSpline(b)) => {
                     dec.check_deadline()?;
-                    if !a.carrier().same_definition(b.carrier()) {
+                    if a.carrier().same_definition(b.carrier()) {
+                        true
+                    } else if let (
+                        crate::SplineSupport::RationalPatch(first),
+                        crate::SplineSupport::RationalPatch(second),
+                    ) = (a, b)
+                        && (corner_outside(first, second) || corner_outside(second, first))
+                    {
+                        // One patch has a point the other cannot hold.
+                        false
+                    } else {
                         return Err(Refusal::new(
                             "shapes.parametric-query",
                             "unrelated spline supports need a certified equality solver",
                         ));
                     }
-                    true
                 }
                 (Surface::BSpline(spline), Surface::Plane(plane))
                 | (Surface::Plane(plane), Surface::BSpline(spline)) => {
                     if !spline.proves_off_plane(plane, dec)? {
+                        return Err(Refusal::new(
+                            "shapes.parametric-query",
+                            "cross-kind spline support equality is not covered",
+                        ));
+                    }
+                    false
+                }
+                (Surface::BSpline(crate::SplineSupport::RationalPatch(patch)), other)
+                | (other, Surface::BSpline(crate::SplineSupport::RationalPatch(patch)))
+                    if !matches!(other, Surface::BSpline(_)) =>
+                {
+                    // A corner of the patch is a point of it. One corner
+                    // strictly off the other support separates the two.
+                    let equation = other.implicit().ok_or_else(|| {
+                        Refusal::new(
+                            "shapes.parametric-query",
+                            "cross-kind spline support equality is not covered",
+                        )
+                    })?;
+                    let [nu, nv] = patch.carrier().control_count();
+                    let controls = patch.carrier().controls();
+                    let mut apart = false;
+                    for corner in [0, nv - 1, (nu - 1) * nv, nu * nv - 1] {
+                        let at = &controls[corner];
+                        if !zero(
+                            equation.eval_real(&[at.x.clone(), at.y.clone(), at.z.clone()]),
+                            dec,
+                        )? {
+                            apart = true;
+                            break;
+                        }
+                    }
+                    if !apart {
                         return Err(Refusal::new(
                             "shapes.parametric-query",
                             "cross-kind spline support equality is not covered",

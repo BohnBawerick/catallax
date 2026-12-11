@@ -161,6 +161,19 @@ declare `MIT AND Apache-2.0`.
 | `crates/catallax-features/src/loft_proposal.rs` | The idea of [solidcore `solidcore-sweep/src/sweep/loft_sections.rs`](https://github.com/tangency-labs/solidcraft/blob/5c447c9e92b9d217998f01f8001d4bdfdc79b4e9/solidcore/crates/solidcore-sweep/src/sweep/loft_sections.rs) (`match_loft_sections`) | Idea only, no code carried: pairs loops and picks starts under Catallax's own chart law |
 | `crates/catallax-app/tests/guided_lofts.rs` | Case names and set-ups of [solidcore `tests/loft_rails.rs`](https://github.com/tangency-labs/solidcraft/blob/5c447c9e92b9d217998f01f8001d4bdfdc79b4e9/solidcore/crates/solidcore/tests/loft_rails.rs) | Closed into solid profiles, with Catallax's own closed-form volumes |
 
+## solidcore screw sweep
+
+The screw sweep in `catallax-features` adapts the wall span of solidcore's
+screw sweep and the closed form of its rise error. solidcore is Apache-2.0
+([licence](../licenses/solidcore-APACHE-2.0.txt)); the unit ports the screw
+sweep of the SolidCraft fork of SMLib (`capi/src/smlib_sweeps.cpp`). The
+adapted file names its donor and the solidcore copyright. The
+`catallax-features` manifest declares `MIT AND Apache-2.0`.
+
+| Catallax file | Donor unit | Adaptation |
+| --- | --- | --- |
+| `crates/catallax-features/src/general_sweep/screw.rs` (`Net::new` spans, the rise error in `Net::bound`) | [solidcore `solidcore-sweep/src/sweep/screw.rs`](https://github.com/tangency-labs/solidcraft/blob/fa961941203541412a870b17e5c72b2e594794ad/solidcore/crates/solidcore-sweep/src/sweep/screw.rs) (the arc span with weights 1, cos, 1 whose rise follows the same quadratic, and its error extreme) | Stations with rational sines and cosines in place of binary64 angles, in a pattern that repeats each turn. The rise bound is enclosed in rational interval arithmetic instead of sampled. The profile, the embedding proofs and the topology are Catallax's own. No radial law, no overlap handling and no code from solidcore's `overlap.rs` |
+
 ## solidcore curve fitting
 
 The least-squares curve fit in `catallax-trace` adapts solidcore's Rust port of

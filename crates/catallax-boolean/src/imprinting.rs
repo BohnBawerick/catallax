@@ -437,6 +437,29 @@ fn clear_of_singular(model: &Model, edge: EdgeId, singular: &BTreeSet<PointId>) 
     })
 }
 
+/// Whether every section edge on `face` is a part of its own split boundary.
+fn cuts_follow_boundary(
+    model: &Model,
+    face: FaceId,
+    boundary: &BTreeMap<EdgeId, Vec<(EdgeId, Sense)>>,
+    sections: Option<&Vec<(EdgeId, Sense)>>,
+) -> bool {
+    let Some(sections) = sections else {
+        return true;
+    };
+    let mut parts = BTreeSet::new();
+    for &lp in &model.face(face).loops {
+        if let Loop::Coedges(coedges) = model.loop_(lp) {
+            for &coedge in coedges {
+                if let Some(split) = boundary.get(&model.coedge(coedge).edge) {
+                    parts.extend(split.iter().map(|part| part.0));
+                }
+            }
+        }
+    }
+    sections.iter().all(|(edge, _)| parts.contains(edge))
+}
+
 /// Reuse the split boundary of a fitted face without probing its winding.
 /// A repeated vertex can change the walk successors; use the arrangement then.
 fn unsectioned_piece(
@@ -926,6 +949,20 @@ fn imprint_groups(
     for &(_, faces) in groups {
         let mut group_pieces = Vec::new();
         for &face in faces {
+            // A wall patch cut only along its own rows keeps its boundary,
+            // so no cell of it needs a probe.
+            if crate::curve_pair::PatchWalls::records(model, model.face(face).surface)
+                && cuts_follow_boundary(model, face, &boundary, sections.get(&face))
+                && let Some(piece) = unsectioned_piece(model, face, &boundary)
+            {
+                if graph.outside.contains(&face) {
+                    outside.insert(piece);
+                }
+                visit(face, &[piece]);
+                group_pieces.push(piece);
+                index += 1;
+                continue;
+            }
             // A fitted trim's boundary may not have the equations needed by
             // the ordinary winding probe. A face without cuts needs no probe.
             if fitted {

@@ -188,6 +188,7 @@ pub(super) fn section(
         patch: patch.clone(),
         surface: surface.clone(),
         curves,
+        middles: Vec::new(),
         points: Vec::new(),
         branches: Vec::new(),
         search: None,

@@ -1222,6 +1222,7 @@ pub(super) fn definition(
         max_sample_error_mm: 0.0,
         max_profile_sample_error_mm: profile_error,
         max_motion_endpoint_error_mm: None,
+        proved_wall_bound_mm: None,
         rail_bounds_mm: Vec::new(),
     };
     let mut rail_squared = vec![q(0); guided.rails.len()];

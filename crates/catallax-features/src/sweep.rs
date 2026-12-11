@@ -379,6 +379,12 @@ impl Path {
         orientation: SweepOrientation,
         dec: &mut Decider,
     ) -> Result<BodyId, Refusal> {
+        if orientation == SweepOrientation::Screw {
+            return Err(Refusal::new(
+                "sweep.screw-path",
+                "a screw sweep needs a path of one helix segment",
+            ));
+        }
         if self
             .0
             .segments

@@ -1,5 +1,5 @@
 {
-  "format": "catallax-recipe/5",
+  "format": "catallax-recipe/6",
   "name": "P8 helical spring and threaded boss",
   "steps": [
     {
@@ -112,7 +112,7 @@
       "op": "sweep",
       "profile": "thread_profile",
       "path": "thread_path",
-      "orientation": "rotation_minimising"
+      "orientation": "screw"
     },
     {
       "id": "threaded",
@@ -183,7 +183,7 @@
       "op": "sweep",
       "profile": "spring_profile",
       "path": "spring_path",
-      "orientation": "rotation_minimising"
+      "orientation": "screw"
     },
     {
       "id": "part",

@@ -31,6 +31,10 @@ fn on_face(
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
     let surface = model.face(face).surface;
+    // A point outside a patch's control nets is not on the patch.
+    if crate::carrier_bounds::point_misses_patch(model.geom().surface(surface), point) {
+        return Ok(false);
+    }
     if matches!(
         model.geom().surface(surface),
         Surface::BSpline(
@@ -93,6 +97,9 @@ fn classify(
     drop(ahead);
     #[cfg(feature = "work-span")]
     drop(span_tasks);
+    if let Some(found) = wall_parity(model, faces, point, dec)? {
+        return Ok(Some(found));
+    }
     // An exact cap normal avoids unnecessary high-height side intersections.
     let normal = faces.iter().find_map(|&face| {
         let surface = model.face(face).surface;
@@ -143,6 +150,151 @@ fn classify(
         "no rational ray avoided the face boundaries",
     ))
 }
+/// Whole wall patches tried, nearest first, for an aimed ray.
+const AIMED_PATCHES: usize = 8;
+/// Where on a wall patch an aimed ray is sent, as fractions of its span. The
+/// odd denominators keep each target off every halving of the span.
+const AIMED_TARGETS: [[crate::carrier_bounds::Fraction; 2]; 6] = [
+    [(3, 7), (1, 3)],
+    [(3, 7), (2, 3)],
+    [(1, 7), (1, 3)],
+    [(1, 7), (2, 3)],
+    [(5, 7), (1, 3)],
+    [(5, 7), (2, 3)],
+];
+
+/// Primitive directions with small whole coordinates, shortest first.
+fn clear_directions() -> Vec<RVector3> {
+    fn common(a: i64, b: i64) -> i64 {
+        if b == 0 { a.abs() } else { common(b, a % b) }
+    }
+    let mut all = Vec::new();
+    for x in -3i64..=3 {
+        for y in -3i64..=3 {
+            for z in -3i64..=3 {
+                if common(common(x, y), z) == 1 {
+                    all.push((x * x + y * y + z * z, x, y, z));
+                }
+            }
+        }
+    }
+    all.sort_unstable();
+    all.into_iter()
+        .map(|(_, x, y, z)| RVector3::new(r(x), r(y), r(z)))
+        .collect()
+}
+
+/// Containment in a body with embedded wall patches, with no ray solved
+/// against a patch.
+///
+/// A ray that control nets prove clear of every wall patch crosses only the
+/// other faces, which are counted as usual. Failing that, a ray aimed at a
+/// known point of one whole wall patch, proved to cross that patch once
+/// there and to clear the others, adds that one crossing. `None` when the
+/// body has no such wall or no such ray is found.
+fn wall_parity(
+    model: &mut Model,
+    faces: &[FaceId],
+    point: &Point3,
+    dec: &mut Decider,
+) -> Result<Option<Containment>, Refusal> {
+    use crate::curve_pair::PatchWalls;
+    let patch_of =
+        |model: &Model, face: FaceId| match model.geom().surface(model.face(face).surface) {
+            Surface::BSpline(SplineSupport::RationalPatch(patch)) => Some(patch.clone()),
+            _ => None,
+        };
+    if !faces.iter().any(|&face| patch_of(model, face).is_some()) {
+        return Ok(None);
+    }
+    let rows = PatchWalls::recorded_rows(model);
+    let (walls, others): (Vec<FaceId>, Vec<FaceId>) = faces
+        .iter()
+        .copied()
+        .partition(|&face| rows.contains_key(&model.face(face).surface));
+    if walls.is_empty() {
+        return Ok(None);
+    }
+    let answer = |inside: bool| {
+        if inside {
+            Containment::Inside
+        } else {
+            Containment::Outside
+        }
+    };
+    let clears = |model: &Model, aimed: Option<FaceId>, direction: &Vector3| {
+        walls.iter().all(|&face| {
+            Some(face) == aimed
+                || crate::carrier_bounds::ray_misses_patch(
+                    model.geom().surface(model.face(face).surface),
+                    point,
+                    direction,
+                )
+        })
+    };
+    for direction in clear_directions() {
+        let direction = direction.to_real();
+        if !clears(model, None, &direction) {
+            continue;
+        }
+        dec.charge_work(1)?;
+        if let Some(inside) = ray_parity_owned(model, &others, point, direction, dec)? {
+            return Ok(Some(answer(inside)));
+        }
+    }
+    let here = [&point.x, &point.y, &point.z].map(|x| x.approx().mid());
+    let mut near: Vec<(f64, FaceId)> = walls
+        .iter()
+        .filter_map(|&face| {
+            let surface = model.face(face).surface;
+            if !PatchWalls::whole(model, face, &rows[&surface]) {
+                return None;
+            }
+            let centre = crate::carrier_bounds::patch_centre(model.geom().surface(surface))?;
+            let distance: f64 = (0..3).map(|i| (centre[i] - here[i]).powi(2)).sum();
+            distance.is_finite().then_some((distance, face))
+        })
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    for &(_, face) in near.iter().take(AIMED_PATCHES) {
+        let Some(patch) = patch_of(model, face) else {
+            continue;
+        };
+        let carrier = patch.carrier();
+        let Some(span) = carrier.span_indices().next() else {
+            continue;
+        };
+        let domain = patch.domain();
+        for target in AIMED_TARGETS {
+            dec.charge_work(1)?;
+            let at: [catallax_numbers::Rational; 2] = std::array::from_fn(|axis| {
+                let [lo, hi] = &domain[axis];
+                let (numerator, denominator) = target[axis];
+                lo.clone()
+                    + (hi.clone() - lo.clone())
+                        * catallax_numbers::Rational::from_ratio(
+                            numerator as i64,
+                            denominator as i64,
+                        )
+                        .expect("fixed denominator")
+            });
+            let [x, y, z] = carrier.rational_point_on_span(span, [&at[0], &at[1]], dec)?;
+            let direction = Point3::new(x.into(), y.into(), z.into()).minus(point);
+            let surface = model.geom().surface(model.face(face).surface);
+            if !crate::carrier_bounds::line_crosses_patch_once(surface, point, &direction, target)
+                || !clears(model, Some(face), &direction)
+            {
+                continue;
+            }
+            if let Some(inside) = ray_parity_owned(model, &others, point, direction, dec)? {
+                // The aimed patch adds one crossing.
+                return Ok(Some(answer(!inside)));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// How many times the ray on line `curve` crosses the inside of `face`, or
 /// `None` when the ray lies in the face's surface or meets its boundary.
 fn ray_crossings(
@@ -152,6 +304,16 @@ fn ray_crossings(
     dec: &mut Decider,
 ) -> Result<Option<usize>, Refusal> {
     let surface = model.face(face).surface;
+    // A ray clear of a patch's control nets does not cross the patch.
+    if let Curve::Line(line) = model.geom().curve(curve)
+        && crate::carrier_bounds::ray_misses_patch(
+            model.geom().surface(surface),
+            &line.origin,
+            &line.dir,
+        )
+    {
+        return Ok(Some(0));
+    }
     let answer = intersect_curve_surface(model.geom_mut(), curve, surface, dec)?;
     if !answer.marks.is_empty() {
         return Err(refusal(

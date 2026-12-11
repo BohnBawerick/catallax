@@ -849,17 +849,35 @@ impl Clearance<'_> {
             }
         }
         let conic_contact = model.geom().has_conic_incidence(edge.curve, source);
-        let mut equations: Vec<_> = model.geom().curve_equations(edge.curve).ok_or_else(|| catallax_numbers::Refusal::new("boolean.parametric-query", "curve equation unavailable; this boolean path needs a finite parametric solver"))?
+        // A spline edge that is one rational conic has a plane and a quadric
+        // for equations. They are formed only where none are stored.
+        let conic;
+        let stored = match model.geom().curve_equations(edge.curve) {
+            Some(stored) => stored,
+            None => {
+                conic = crate::geometry::conic_equations(curve, dec)?.ok_or_else(|| catallax_numbers::Refusal::new("boolean.parametric-query", "curve equation unavailable; this boolean path needs a finite parametric solver"))?;
+                conic.as_slice()
+            }
+        };
+        let mut equations: Vec<_> = stored
             .iter()
             .enumerate()
             .map(|(index, e)| -> Result<BarrierPolynomial, Refusal> {
                 let contact = equation_is_source_contact(
-                    model, source, source_curve, edge.curve, index, e, source_equations,
+                    model,
+                    source,
+                    source_curve,
+                    edge.curve,
+                    index,
+                    e,
+                    source_equations,
                 );
                 let contact = if !contact && conic_contact {
                     dec.note_fact_decision();
                     true
-                } else { contact };
+                } else {
+                    contact
+                };
                 // Every path parametrises this carrier, so its defining
                 // equation is identically zero without reconstruction.
                 let mut polynomial =

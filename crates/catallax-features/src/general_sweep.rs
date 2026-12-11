@@ -18,7 +18,9 @@ use catallax_topology::{
 use serde::{Deserialize, Serialize};
 
 mod guided_loft;
+mod meridians;
 mod recipe;
+mod screw;
 #[cfg(test)]
 mod tests;
 pub(crate) use recipe::{Context, path_needs_numerical};
@@ -153,6 +155,10 @@ pub struct SweepChecks {
     /// Outward displacement bound at authored line-spine/guide endpoints.
     /// `None` when neither path is a line. This is not an interior law bound.
     pub max_motion_endpoint_error_mm: Option<f64>,
+    /// Proved bound on the distance between every wall point and the authored
+    /// screw surface at the same angle. `None` for a sampled fit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proved_wall_bound_mm: Option<f64>,
     /// For a loft with rails, per rail, an exact bound on the distance
     /// between the rail and the fitted edge it guides (RECIPE.md section
     /// 4.12.1). Empty for sweeps.
@@ -564,6 +570,14 @@ impl FrameLaw<'_> {
                 "a spline needs a guide or fixed orientation; unguided rotation-minimising transport is implemented for lines and circular helices",
             ));
         }
+        if orientation == catallax_recipe::SweepOrientation::Screw
+            && (guide.is_some() || twist != 0.0 || !matches!(path, Path::Helix { .. }))
+        {
+            return Err(Refusal::new(
+                "sweep.screw-path",
+                "a screw sweep needs a path of one helix segment, no guide and no twist",
+            ));
+        }
         let base = |t: f64, dec: &mut Decider| -> Result<[V; 3], Refusal> {
             let (origin, tangent) = path.at(t, dec)?;
             let tangent = unit(tangent)?;
@@ -582,7 +596,14 @@ impl FrameLaw<'_> {
                 let binormal = unit(cross(tangent, radial))?;
                 let rise = pitch * turns;
                 let speed = libm::sqrt(radius * radius * omega * omega + rise * rise);
-                let (spin_s, spin_c) = libm::sincos(-omega * rise / speed * t);
+                // The screw frame keeps its place about the axis; the
+                // rotation-minimising one turns back about the tangent.
+                let spin = if orientation == catallax_recipe::SweepOrientation::Screw {
+                    0.0
+                } else {
+                    -omega * rise / speed * t
+                };
+                let (spin_s, spin_c) = libm::sincos(spin);
                 let x = add(mul(radial, spin_c), mul(binormal, spin_s));
                 return Ok([x, cross(tangent, x), tangent]);
             }
@@ -934,6 +955,7 @@ fn definition(
             max_sample_error_mm: 0.0,
             max_profile_sample_error_mm: profile_error,
             max_motion_endpoint_error_mm: motion_error,
+            proved_wall_bound_mm: None,
             rail_bounds_mm: Vec::new(),
         };
         for i in 0..n {

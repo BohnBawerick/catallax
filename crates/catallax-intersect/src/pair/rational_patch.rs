@@ -35,6 +35,7 @@ pub(super) fn section(
         surface,
         &Surface::BSpline(patch.clone().into()),
         section.curves(),
+        Some((patch, section.curve_middles())),
         swap,
         dec,
     )
@@ -45,16 +46,27 @@ fn rational_curves<'a>(
     surface: &SectionSurface,
     patch: &Surface,
     curves: impl Iterator<Item = (&'a BSplineCurve, bool)>,
+    // The chart and, per curve, the chart parameters of its middle point
+    // where the section knows them: its normal then needs no point inverse.
+    known: Option<(&RationalPatch, &[Option<[Real; 2]>])>,
     swap: bool,
     dec: &mut Decider,
 ) -> Result<Plan, Refusal> {
     let carrier = surface.surface();
-    for (curve, crossing) in curves {
+    for (index, (curve, crossing)) in curves.enumerate() {
         let [lo, hi] = curve.domain();
         let middle = Real::from_rational((lo + hi).mul_pow2(-1));
         let reverse = if crossing {
             let point = curve.point_at(&middle, dec)?;
-            let normal = patch.normal_at(&point, dec)?;
+            let normal = match known.and_then(|(chart, middles)| {
+                middles
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .map(|at| (chart, at))
+            }) {
+                Some((chart, at)) => chart.normal_at_parameters(at, dec)?,
+                None => patch.normal_at(&point, dec)?,
+            };
             let analytic = carrier.normal_at(&point, dec)?;
             let along = if swap {
                 normal.cross(&analytic)
@@ -138,6 +150,7 @@ pub(super) fn atlas(
         surface,
         &Surface::BSpline(atlas.clone().into()),
         section.curves(),
+        None,
         swap,
         dec,
     )

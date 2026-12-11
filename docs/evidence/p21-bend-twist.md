@@ -146,12 +146,46 @@ OpenCASCADE has no bend or twist to compare with. It reads the results. `tools/s
 
 The rod found a fault in the STEP writer. A closed spline face has a seam, and OpenCASCADE reads a seam's two parameter curves by the orientation of the seam's last use in its loop. The writer already rotated the loop for analytic cylinders, spheres and tori. It now does so for a spline face whose loop uses an edge twice, and for no other, so no earlier export changes.
 
+### Live runs at main and at this branch
+
+Both revisions were built in release mode on a cloud build host and given the same six scenarios. Main is `f9b61a1a9`.
+
+**The verification CLI.** `catallax-verify` was built at both revisions and given the six recipes through the driver's `run --source recipe`, and the second scenario again inside a `catallax-numerical-step/1` wrapper. Every request is refused with `deform.requires-numerical-evaluation` at both revisions. The CLI builds a recipe through the exact evaluator and has no route to the numerical outcome that bend and twist build through. This change does not add one.
+
+**The application's build.** The scenarios were therefore driven through `catallax_app::build_incremental_with_files_without_display`, the entry the application calls, then through the numerical STEP writer and its check of the written bytes. The driver is a scratch program of about sixty lines. It reads a recipe file, makes those calls under a 100M allowance each and prints the outcome. It is not part of the change.
+
+| Scenario | At main | At this branch |
+| --- | --- | --- |
+| 1. Plate 30 by 2 by 20 bent round 400 mm, a turn of 4.3 degrees | Builds in 389,109 work. 24 edge uses, each measured at samples. Largest tolerance 1.0e-7 mm. | Builds in 386,881 work. 24 edge uses, each with a proved bound. Largest tolerance 3.6e-7 mm. |
+| 2. Bar 10 by 10 by 100 twisted 90 degrees | Builds in 4,060,120 work. 24 uses measured. 1.0e-7 mm. | Builds in 4,036,612 work. 24 uses proved. 3.0e-7 mm. |
+| 3a. Rod of radius 3, 8 mm off the axis, twisted 15 degrees | Refuses `deform.unsupported-edge`. | Builds in 43,642,361 work, exports in 66,243,918. 6 uses proved. 3.7e-7 mm. |
+| 3b. Plate 30 by 20 by 2 with a hole of radius 3, bent round 20 mm across the hole | Refuses `deform.unsupported-edge`. | Builds in 10,650,488 work, exports in 12,884,840. 30 uses proved. 4.1e-7 mm. |
+| 4. The bar of scenario 2, then bent round 60 mm | Refuses `features.tolerant-input`. | Builds in 14,859,097 work for both steps, exports in 10,221,790. 24 uses proved. 1.2e-6 mm. |
+| 6. Rod standing on the bend axis, bent | Refuses `deform.bend-axis` after 959 work. | The same refusal after the same work. |
+
+For scenario 1 the closed-form judge ran at this branch and gave the table under "The first step" above. The test does not exist at main; its first commit, on main's build, fails with "a bend states what its refit proved".
+
+For scenarios 1 and 2 the STEP files of the two revisions have the same length and differ in one line, the tolerance the file records: 1.0e-7 mm at main, and 3.6e-7 mm and 3.0e-7 mm at this branch. The export work is the same at both, 388,187 and 4,038,923.
+
+Scenario 5 is OpenCASCADE 8.0.1 reading each written file raw, with healing off. A probe is a point that must classify inside or outside.
+
+| File | Valid | Solids | Faces | Volume read (mm^3) | Expected | Probes right |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Scenario 1, main | yes | 1 | 6 | 1200.00000004 | 1200 | 5 of 5 |
+| Scenario 1, this branch | yes | 1 | 6 | 1200.00000004 | 1200 | 5 of 5 |
+| Scenario 2, main | yes | 1 | 6 | 9999.999993 | 10000 | 5 of 5 |
+| Scenario 2, this branch | yes | 1 | 6 | 9999.999993 | 10000 | 5 of 5 |
+| Scenario 3a, this branch | yes | 1 | 3 | 1130.973353 | 1130.973355 | 5 of 5 |
+| Scenario 3b, this branch | yes | 1 | 7 | 1143.451332 | 1143.451332 | 6 of 6 |
+| Scenario 4, this branch | yes | 1 | 6 | 9999.999987 | 10000 | 4 of 4 |
+
 ## Limits
 
 - A full turn of a curved wall takes about 200 cubic spans, and its admission is expensive. A 60 degree twist of a rod is outside the ordinary 100M allowance.
 - A use on an exact spline face gets the kernel prover's bound, which is loose (just under its limit) and slow on long curved uses.
 - A Boolean, a fillet and a chamfer cannot read a bent or twisted body yet; a later bend or twist can.
 - The bend's domain rules are decided on a face's parameter box, so a face whose box reaches the axis refuses even where the trimmed face stays clear.
+- `catallax-verify` refuses a recipe with a bend or a twist (`deform.requires-numerical-evaluation`), as it did before this change. The live runs above went through the application's build.
 
 ## Rerunning
 

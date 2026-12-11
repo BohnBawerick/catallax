@@ -760,10 +760,29 @@ pub(super) fn edge_work_cap(error: &Error) -> bool {
         if refusal.code == catallax_topology::numerical::gap::WORK_CAP)
 }
 
-/// Runs the rounds over the source bodies. `attempt` builds and checks one
-/// body in one round. `needed`, where given, says which bodies are tried at
-/// all. A round is not started once `exhausted` says the request's allowance
-/// is spent.
+/// How many times the allowance a round starts with it may give back
+/// before it tries the rest of its bodies as before ([`over_rounds`]).
+const GIVE_BACK: u64 = 4;
+
+/// What one try of one body in one round ended in.
+enum Tried<T> {
+    Admitted(T),
+    /// Refused by its source, its edges' caps or the request's allowance.
+    Refused(NativeBodyFailure),
+    /// It ran out of its share of the request's allowance, or of all of it.
+    /// The try gave back the `given_back` units it charged and left no
+    /// evidence behind.
+    Stopped {
+        failure: NativeBodyFailure,
+        given_back: u64,
+    },
+}
+
+/// Runs the rounds over the source bodies. `attempt` tries one body in one
+/// round, under a share of the request's allowance where one is given.
+/// `needed`, where given, says which bodies are tried at all. `left` is what
+/// the request's allowance has left, if it has one. A round is not started
+/// once `exhausted` says the request's allowance is spent.
 ///
 /// A body one round admits is not tried again, and a body one round refuses
 /// is tried by the next, with one exception. An edge has one work allowance
@@ -773,35 +792,123 @@ pub(super) fn edge_work_cap(error: &Error) -> bool {
 /// carrier. The cap is hard, so that refusal ends the body: it is not tried
 /// again and its refusal stands. Other bodies are not affected.
 ///
+/// A round shares the request's allowance between its bodies, so that one
+/// body cannot spend what a later body needs (ROADMAP 6.1). It tries them
+/// in passes, in source order. In a pass each body may spend an even share
+/// of what the pass has left: what the request has left, less what bodies
+/// stopped earlier in the pass gave back, over the bodies still to try in
+/// the pass. A body that runs out of its share gives back what it charged
+/// and is tried again in the next pass, with the other bodies that ran out.
+/// A pass that ends no body is followed by a last one, in which each body
+/// may spend all the request has left, and a body that runs out of that
+/// gives it back too and is refused for want of work. So a body that never
+/// finishes leaves the next body the allowance it found. When a later round
+/// remains and another body could still be admitted in it, a body that would
+/// run in a shared pass with all the request has left and no share runs
+/// under `shared_attempt` with all of it and gives it back if it runs out,
+/// so the request is not exhausted and the later round still runs. A pass
+/// in which no body got less than the request had left is not followed by a
+/// last one.
+///
+/// A body takes at most its share, so the share of each body after it is
+/// no smaller: every body a pass tries may spend at least what the pass
+/// started with over the number of bodies it tries. A pass charges and
+/// gives back at most what it started with, and the last pass at most that
+/// for each of its bodies. Once a round has given back [`GIVE_BACK`] times
+/// the allowance it started with, it tries the rest of its bodies as
+/// before, one after another with no share. A try gives back at most what
+/// was left when it began, so a round does at most `GIVE_BACK + 2` times
+/// that allowance's work. A shared pass sets a share of all the request
+/// has left only for a try that protects a later round, and such a body is
+/// not tried again in that round. Otherwise it sets no share at or above
+/// what is left. So a file of one body, a request with no allowance and a
+/// body that never reaches its share are read as before.
+///
 /// Returns the admitted bodies in the order they were admitted and, by
 /// source index, the last refusal of each body that was not.
 fn over_rounds<T>(
     bodies: usize,
     rounds: &[Round],
     needed: Option<&[bool]>,
-    mut attempt: impl FnMut(Round, usize) -> Result<T, NativeBodyFailure>,
+    mut attempt: impl FnMut(Round, usize, Option<u64>) -> Tried<T>,
+    left: impl Fn() -> Option<u64>,
     exhausted: impl Fn() -> bool,
 ) -> (Vec<T>, Vec<Option<NativeBodyFailure>>) {
     let mut admitted = Vec::with_capacity(bodies);
     let mut refusals: Vec<Option<NativeBodyFailure>> = (0..bodies).map(|_| None).collect();
     // Admitted, or refused for good.
     let mut ended = vec![false; bodies];
-    for round in rounds {
-        for index in 0..bodies {
-            if ended[index] || needed.is_some_and(|needed| !needed[index]) {
-                continue;
-            }
-            match attempt(*round, index) {
-                Ok(body) => {
-                    ended[index] = true;
-                    refusals[index] = None;
-                    admitted.push(body);
+    for (number, round) in rounds.iter().enumerate() {
+        let later_rounds_remain = number + 1 < rounds.len();
+        let mut waiting: Vec<usize> = (0..bodies)
+            .filter(|&index| !ended[index] && !needed.is_some_and(|needed| !needed[index]))
+            .collect();
+        // What this round may still give back.
+        let mut to_give_back = left().map(|left| left.saturating_mul(GIVE_BACK));
+        // Whether this pass shares the allowance; the last does not.
+        let mut shared = true;
+        while !waiting.is_empty() {
+            let mut stopped = Vec::new();
+            let mut given_back = 0u64;
+            // Whether a try in this pass got less than the request had left.
+            let mut cut = false;
+            for (place, &index) in waiting.iter().enumerate() {
+                // Whether this try runs with all the request has left only
+                // because a later round must still run.
+                let mut whole = false;
+                let protect = later_rounds_remain
+                    && (0..bodies).any(|other| {
+                        other != index
+                            && !ended[other]
+                            && !needed.is_some_and(|needed| !needed[other])
+                    });
+                let share = if to_give_back == Some(0) {
+                    None
+                } else if shared {
+                    left().and_then(|left| {
+                        let share =
+                            left.saturating_sub(given_back) / (waiting.len() - place) as u64;
+                        if share < left {
+                            cut = true;
+                            Some(share)
+                        } else {
+                            whole = protect;
+                            protect.then_some(left)
+                        }
+                    })
+                } else {
+                    left()
+                };
+                match attempt(*round, index, share) {
+                    Tried::Admitted(body) => {
+                        ended[index] = true;
+                        refusals[index] = None;
+                        admitted.push(body);
+                    }
+                    Tried::Refused(failure) => {
+                        ended[index] = edge_work_cap(&failure.error);
+                        refusals[index] = Some(failure);
+                    }
+                    Tried::Stopped {
+                        failure,
+                        given_back: units,
+                    } => {
+                        given_back = given_back.saturating_add(units);
+                        to_give_back = to_give_back.map(|rest| rest.saturating_sub(units));
+                        refusals[index] = Some(failure);
+                        // A body that ran out of all there was is not tried
+                        // again in this round.
+                        if !whole {
+                            stopped.push(index);
+                        }
+                    }
                 }
-                Err(failure) => {
-                    ended[index] = edge_work_cap(&failure.error);
-                    refusals[index] = Some(failure);
-                }
             }
+            if !shared || !cut {
+                break;
+            }
+            shared = stopped.len() < waiting.len();
+            waiting = stopped;
         }
         if exhausted() {
             break;
@@ -898,8 +1005,11 @@ fn admit_rounds(
     // allowances so far, by `EDGE_CURVE` name. A body's rounds share it.
     let mut spent: Vec<BTreeMap<String, u64>> = vec![BTreeMap::new(); source.bodies.len()];
     // One source body in one round: its topology repair, then its check.
-    let attempt = |round: Round, source_index: usize| -> Result<TolerantSolid, NativeBodyFailure> {
+    // Under a share, a try the share stops leaves the evidence and its
+    // edges' ledger as it found them.
+    let attempt = |round: Round, source_index: usize, share: Option<u64>| -> Tried<TolerantSolid> {
         let original = &source.bodies[source_index];
+        let ledger = share.map(|_| spent[source_index].clone());
         fits.edge_spent = std::mem::take(&mut spent[source_index]);
         // A recorded pass reads the written source parameters, as the first
         // measured pass of the main-first policy does.
@@ -917,13 +1027,14 @@ fn admit_rounds(
         let before = catallax_numbers::current_operation_work().used;
         fits.stage = NativeStage::BodyBuild;
         if catallax_numbers::current_operation_work().exhausted {
-            return Err(NativeBodyFailure {
+            spent[source_index] = std::mem::take(&mut fits.edge_spent);
+            return Tried::Refused(NativeBodyFailure {
                 stage: NativeStage::RequestLimit,
                 error: ImportRefusal::ResourceLimit.into(),
                 work_used: 0,
             });
         }
-        let candidate = (|| {
+        let mut candidate = || {
             let repaired = healing::repair_native_topology(
                 original,
                 &parsed,
@@ -988,9 +1099,25 @@ fn admit_rounds(
                 source_index,
                 recorded_mm: recorded.cloned(),
             })
-        })();
+        };
+        let (candidate, given_back) = match share {
+            Some(units) => catallax_numbers::shared_attempt(units, candidate),
+            None => (candidate(), None),
+        };
         spent[source_index] = std::mem::take(&mut fits.edge_spent);
-        candidate.map_err(|error| {
+        if let Some(given_back) = given_back {
+            evidence.rollback(checkpoint);
+            spent[source_index] = ledger.unwrap_or_default();
+            return Tried::Stopped {
+                failure: NativeBodyFailure {
+                    stage: fits.stage,
+                    error: ImportRefusal::ResourceLimit.into(),
+                    work_used: given_back,
+                },
+                given_back,
+            };
+        }
+        let candidate = candidate.map_err(|error| {
             evidence.rollback(checkpoint);
             if recorded.is_some() && !super::native::control(&error) {
                 // The measured passes follow. This says why the file's
@@ -1012,12 +1139,20 @@ fn admit_rounds(
                     .used
                     .saturating_sub(before),
             }
-        })
-    };
-    let (mut bodies, body_errors) =
-        over_rounds(source.bodies.len(), rounds, incomplete, attempt, || {
-            catallax_numbers::current_operation_work().exhausted
         });
+        match candidate {
+            Ok(body) => Tried::Admitted(body),
+            Err(failure) => Tried::Refused(failure),
+        }
+    };
+    let (mut bodies, body_errors) = over_rounds(
+        source.bodies.len(),
+        rounds,
+        incomplete,
+        attempt,
+        catallax_numbers::operation_work_left,
+        || catallax_numbers::current_operation_work().exhausted,
+    );
     bodies.sort_unstable_by_key(TolerantSolid::source_index);
     evidence.warnings.push(NativeWarning {
         body: None,
@@ -1039,10 +1174,10 @@ fn admit_rounds(
 #[cfg(test)]
 #[path = "../../tests/common/topped_tube.rs"]
 mod topped_tube;
-
 #[cfg(test)]
 mod round_tests {
     use super::*;
+    use crate::incidence_features::common;
     use catallax_topology::numerical::gap::{EDGE_WORK, WORK_CAP};
 
     const AS_WRITTEN: Round = Round::Measured {
@@ -1071,15 +1206,17 @@ mod round_tests {
             3,
             &[AS_WRITTEN, REPAIRED],
             None,
-            |round, body| {
+            |round, body, share| {
+                assert_eq!(share, None);
                 let repaired = round == REPAIRED;
                 tried.push((repaired, body));
                 match (body, repaired) {
-                    (0, _) => Err(refused(WORK_CAP)),
-                    (1, false) => Err(refused("import.tolerant-fit")),
-                    _ => Ok(body),
+                    (0, _) => Tried::Refused(refused(WORK_CAP)),
+                    (1, false) => Tried::Refused(refused("import.tolerant-fit")),
+                    _ => Tried::Admitted(body),
                 }
             },
+            || None,
             || false,
         );
         // The repair round does not give the capped body's edges a second
@@ -1108,15 +1245,145 @@ mod round_tests {
             2,
             &[AS_WRITTEN, REPAIRED],
             Some(&[false, true]),
-            |round, body| {
+            |round, body, _| {
                 tried.push((round == REPAIRED, body));
-                Err::<usize, _>(refused("import.tolerant-fit"))
+                Tried::<usize>::Refused(refused("import.tolerant-fit"))
             },
+            || Some(0),
             || true,
         );
         assert_eq!(tried, [(false, 1)]);
         assert!(admitted.is_empty());
         assert!(refusals[0].is_none() && refusals[1].is_some());
+    }
+
+    #[test]
+    fn bodies_that_ran_out_are_tried_again_and_after_a_pass_that_ends_none_each_may_spend_all() {
+        // The request has 30 units left throughout: the stopped tries give
+        // back what they charged and the admitted body charges nothing. The
+        // first two bodies need 20 units, the third needs none.
+        let mut tried = Vec::new();
+        let (admitted, refusals) = over_rounds(
+            3,
+            &[AS_WRITTEN],
+            None,
+            |_, body, share| {
+                tried.push((body, share));
+                match share {
+                    Some(units) if body < 2 && units < 20 => Tried::Stopped {
+                        failure: refused("a share stop"),
+                        given_back: units,
+                    },
+                    _ => Tried::Admitted(body),
+                }
+            },
+            || Some(30),
+            || false,
+        );
+        assert_eq!(
+            tried,
+            [
+                // Even shares of what the pass has left.
+                (0, Some(10)),
+                (1, Some(10)),
+                (2, Some(10)),
+                // The stopped bodies again: the pass ended a body.
+                (0, Some(15)),
+                (1, Some(15)),
+                // That pass ended none, so in the last each may spend all.
+                (0, Some(30)),
+                (1, Some(30)),
+            ]
+        );
+        assert_eq!(admitted, [2, 0, 1]);
+        assert!(refusals.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_round_gives_back_at_most_four_times_its_allowance() {
+        // Four bodies that never finish, with 10 units left throughout. The
+        // first pass gives back 10 and the last 10 a body, until the round
+        // has given back 40. The last body is then tried as before.
+        let mut tried = Vec::new();
+        let (admitted, refusals) = over_rounds(
+            4,
+            &[AS_WRITTEN],
+            None,
+            |_, body, share| {
+                tried.push((body, share));
+                match share {
+                    Some(units) => Tried::Stopped {
+                        failure: refused("a share stop"),
+                        given_back: units,
+                    },
+                    None => Tried::<usize>::Refused(refused("the allowance ran out")),
+                }
+            },
+            || Some(10),
+            || false,
+        );
+        assert_eq!(
+            tried,
+            [
+                (0, Some(2)),
+                (1, Some(2)),
+                (2, Some(3)),
+                (3, Some(3)),
+                (0, Some(10)),
+                (1, Some(10)),
+                (2, Some(10)),
+                (3, None),
+            ]
+        );
+        assert!(admitted.is_empty());
+        assert!(refusals.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn a_body_that_runs_out_does_not_cost_another_body_its_repaired_round() {
+        // The first body never finishes. The second fails on its geometry as
+        // written and is admitted once repaired. Without the give-back, the
+        // first body's retry in the first round runs with no share, exhausts
+        // the request, and the repaired round never runs, so the second body
+        // stays refused.
+        let spent = std::cell::Cell::new(false);
+        let mut tried = Vec::new();
+        let (admitted, refusals) = over_rounds(
+            2,
+            &[AS_WRITTEN, REPAIRED],
+            None,
+            |round, body, share| {
+                let repaired = round == REPAIRED;
+                tried.push((repaired, body, share));
+                match (body, share) {
+                    (0, Some(units)) => Tried::Stopped {
+                        failure: refused("a share stop"),
+                        given_back: units,
+                    },
+                    (0, None) => {
+                        spent.set(true);
+                        Tried::Refused(refused("the allowance ran out"))
+                    }
+                    _ if repaired => Tried::Admitted(body),
+                    _ => Tried::Refused(refused("import.tolerant-fit")),
+                }
+            },
+            || Some(10),
+            || spent.get(),
+        );
+        assert_eq!(
+            tried,
+            [
+                (false, 0, Some(5)),
+                (false, 1, Some(5)),
+                (false, 0, Some(10)),
+                (true, 0, Some(5)),
+                (true, 1, Some(5)),
+                (true, 0, None),
+            ]
+        );
+        assert_eq!(admitted, [1]);
+        assert!(refusals[0].is_some() && refusals[1].is_none());
     }
 
     /// `second` appended to `first` as one file of two bodies: the entities
@@ -1160,6 +1427,73 @@ mod round_tests {
             &first[end..]
         )
         .into_bytes()
+    }
+
+    /// ROADMAP 6.1, fair sharing of the native admission allowance: a body
+    /// that works on until the request's allowance runs out must not starve
+    /// the bodies after it. One file of two bodies, read through the rounds
+    /// a reopen runs: first the spline-topped tube, then a box. Each is
+    /// measured alone first, as the only body the rounds need, which gives
+    /// the work of reading the file and of each body.
+    ///
+    /// The allowance is the reading and twice what the box takes, and the
+    /// tube takes more than that. Read one after the other on one allowance,
+    /// the tube runs until the allowance is spent and the box is never tried.
+    /// With the allowance shared, the box is admitted and the tube is refused
+    /// for want of work.
+    #[test]
+    fn a_body_that_spends_the_allowance_does_not_starve_the_next() {
+        let tube = String::from_utf8(topped_tube::unstamped(
+            &topped_tube::written(&topped_tube::spline_topped_tube()).0,
+        ))
+        .unwrap();
+        let cube = common::box_step(common::BoxFixture::new(["3", "3", "3"]));
+        let bytes = one_file(&tube, &cube);
+        let sha = crate::sha256_hex(&bytes);
+        let (read, _) = catallax_numbers::with_operation_budget(u64::MAX, || {
+            prepare(
+                &bytes,
+                &sha,
+                ToleranceOptions::default(),
+                &mut Decider::default(),
+            )
+            .unwrap();
+            catallax_numbers::current_operation_work().used
+        });
+        let admit_under = |allowance: u64, needed: [bool; 2]| {
+            catallax_numbers::with_operation_budget(allowance, || {
+                let mut dec = Decider::default();
+                let (parsed, source, angles) =
+                    prepare(&bytes, &sha, ToleranceOptions::default(), &mut dec).unwrap();
+                admit(
+                    parsed,
+                    source,
+                    angles,
+                    AdmissionPolicy::MainFirst(&needed),
+                    None,
+                    &mut dec,
+                )
+                .unwrap()
+            })
+        };
+        let alone = |needed: [bool; 2]| {
+            let (import, work) = admit_under(u64::MAX, needed);
+            assert_eq!(import.bodies.len(), 1, "{:?}", import.body_errors);
+            work.used - read
+        };
+        let (tube_work, cube_work) = (alone([true, false]), alone([false, true]));
+        let allowance = read + 2 * cube_work;
+        assert!(tube_work > 2 * cube_work, "{tube_work} {cube_work}");
+
+        let (import, work) = admit_under(allowance, [true, true]);
+        let admitted: Vec<usize> = import.bodies.iter().map(|body| body.source_index).collect();
+        assert_eq!(admitted, [1], "{:?}", import.body_errors);
+        let tube = import.body_errors[0].as_ref().expect("the tube is refused");
+        assert!(tube.resource_limited(), "{tube:?}");
+        println!(
+            "reading {read}, tube {tube_work}, box {cube_work}; under {allowance} the box is admitted with {} used",
+            work.used
+        );
     }
 
     /// Section 4.2 step 8: "A hard per-edge work cap refuses by name." A file

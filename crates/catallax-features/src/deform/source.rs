@@ -776,3 +776,216 @@ impl CurveSource {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deform::jet::{between, point};
+    use catallax_shapes::{Cone, Cylinder, EllipticCylinder, Sphere, Torus, TorusSheet};
+
+    fn real(value: f64) -> Real {
+        Rational::from_f64_exact(value).unwrap().into()
+    }
+
+    fn ball(value: f64) -> Ball {
+        Ball::from_rational(&Rational::from_f64_exact(value).unwrap(), BITS)
+    }
+
+    /// The interval is tight and holds the ball's middle.
+    fn holds(found: I, want: &Ball) -> bool {
+        let want = want.mid().to_f64_nearest();
+        found.lo() <= want + 1e-12 && want - 1e-12 <= found.hi() && found.width() <= 1e-9
+    }
+
+    /// Every analytic chart is written out here from the kernel's
+    /// evaluator. This holds each against it: the binary64 point, and the
+    /// value and both first derivatives of the series.
+    #[test]
+    fn every_chart_agrees_with_the_kernels_evaluator() {
+        let dec = &mut Decider::default();
+        let at = |x: f64, y: f64, z: f64| Point3::new(real(x), real(y), real(z));
+        let along = |x: f64, y: f64, z: f64| Vector3::new(real(x), real(y), real(z));
+        // An oblique frame whose directions are not unit: the axis and the
+        // reference are orthogonal and three long.
+        let axis = || along(1.0, 2.0, 2.0);
+        let reference = || along(2.0, -2.0, 1.0);
+        let origin = || at(1.5, -2.0, 0.75);
+        let surfaces = [
+            Surface::Plane(Plane {
+                origin: origin(),
+                normal: axis(),
+                ref_dir: reference(),
+            }),
+            Surface::Cylinder(Cylinder {
+                origin: origin(),
+                axis: axis(),
+                radius_sq: real(6.25),
+                ref_dir: reference(),
+            }),
+            Surface::EllipticCylinder(EllipticCylinder {
+                origin: origin(),
+                axis: axis(),
+                major_dir: reference(),
+                major_sq: real(9.0),
+                minor_sq: real(4.0),
+            }),
+            Surface::Cone(Cone {
+                apex: origin(),
+                axis: axis(),
+                slope: real(0.5),
+                ref_dir: reference(),
+            }),
+            Surface::Sphere(Sphere {
+                center: origin(),
+                radius: real(4.0),
+                axis: axis(),
+                ref_dir: reference(),
+            }),
+            Surface::Torus(Torus {
+                center: origin(),
+                axis: axis(),
+                major: real(5.0),
+                minor: real(1.5),
+                ref_dir: reference(),
+            }),
+            Surface::TorusSheet(TorusSheet {
+                center: origin(),
+                axis: axis(),
+                major: real(1.0),
+                minor: real(3.0),
+                ref_dir: reference(),
+            }),
+        ];
+        let shape = Shape { u: 1, v: 1 };
+        for surface in &surfaces {
+            let source = SurfaceSource::new(surface, dec).unwrap();
+            for uv in [[0.3, 0.7], [2.1, 0.4], [-1.2, 1.1], [5.0, 0.25]] {
+                let (u, v) = (ball(uv[0]), ball(uv[1]));
+                let want = surface.evaluate(&u, &v, dec).unwrap();
+                let [du, dv] = surface.derivatives(&u, &v, dec).unwrap();
+                let found = source.point(uv);
+                let jet = source
+                    .jet(
+                        &Jet::variable(shape, 0, point(uv[0])),
+                        &Jet::variable(shape, 1, point(uv[1])),
+                        uv,
+                    )
+                    .unwrap();
+                for c in 0..3 {
+                    let value = want[c].mid().to_f64_nearest();
+                    assert!(
+                        (found[c] - value).abs() <= 1e-12,
+                        "{:?} at {uv:?}",
+                        surface.kind()
+                    );
+                    assert!(
+                        holds(jet[c].coefficient(0, 0), &want[c]),
+                        "{:?}",
+                        surface.kind()
+                    );
+                    assert!(
+                        holds(jet[c].coefficient(1, 0), &du[c]),
+                        "{:?} du",
+                        surface.kind()
+                    );
+                    assert!(
+                        holds(jet[c].coefficient(0, 1), &dv[c]),
+                        "{:?} dv",
+                        surface.kind()
+                    );
+                }
+            }
+        }
+    }
+
+    /// A rational spline piece read at its centre agrees with the kernel's
+    /// evaluator, and read over a cell it holds the series at every point
+    /// of the cell.
+    #[test]
+    fn a_spline_piece_is_enclosed_over_a_cell() {
+        let dec = &mut Decider::default();
+        let knots = |values: &[i64]| {
+            values
+                .iter()
+                .map(|k| Rational::from_i64(*k))
+                .collect::<Vec<_>>()
+        };
+        let count = [4, 5];
+        let mut controls = Vec::new();
+        let mut weights = Vec::new();
+        for i in 0..count[0] {
+            for j in 0..count[1] {
+                let (x, y) = (i as f64, j as f64);
+                controls.push(Point3::new(
+                    real(2.0 * x + 0.25 * y * y),
+                    real(1.5 * y - 0.125 * x * x),
+                    real(0.5 * x * y - 0.75 * x),
+                ));
+                weights.push(real(1.0 + 0.125 * ((i + 2 * j) % 3) as f64));
+            }
+        }
+        let surface = BSplineSurface::new(
+            [2, 3],
+            [
+                knots(&[0, 0, 0, 1, 2, 2, 2]),
+                knots(&[0, 0, 0, 0, 1, 2, 2, 2, 2]),
+            ],
+            count,
+            controls,
+            weights,
+            dec,
+        )
+        .unwrap();
+        let bounds = SplineSurface::of(&surface, dec).unwrap();
+        let shape = Shape { u: 2, v: 2 };
+        let seeded = |u: I, v: I, piece: [f64; 2]| {
+            bounds
+                .jet(
+                    &Jet::variable(shape, 0, u),
+                    &Jet::variable(shape, 1, v),
+                    piece,
+                )
+                .unwrap()
+        };
+        for cell in [[[0.0, 0.5], [1.0, 1.5]], [[1.25, 2.0], [0.0, 0.75]]] {
+            let piece = [
+                cell[0][0] / 2.0 + cell[0][1] / 2.0,
+                cell[1][0] / 2.0 + cell[1][1] / 2.0,
+            ];
+            let over = seeded(
+                between(cell[0][0], cell[0][1]),
+                between(cell[1][0], cell[1][1]),
+                piece,
+            );
+            for (s, t) in [(0.0, 0.0), (0.3, 0.9), (1.0, 0.45), (0.5, 0.5)] {
+                let uv = [
+                    cell[0][0] + s * (cell[0][1] - cell[0][0]),
+                    cell[1][0] + t * (cell[1][1] - cell[1][0]),
+                ];
+                let here = seeded(point(uv[0]), point(uv[1]), piece);
+                let want = surface.evaluate(&ball(uv[0]), &ball(uv[1]), dec).unwrap();
+                let [du, dv] = surface
+                    .derivatives(&ball(uv[0]), &ball(uv[1]), dec)
+                    .unwrap();
+                for c in 0..3 {
+                    assert!(
+                        holds(here[c].coefficient(0, 0), &want[c]),
+                        "value at {uv:?}"
+                    );
+                    assert!(holds(here[c].coefficient(1, 0), &du[c]), "du at {uv:?}");
+                    assert!(holds(here[c].coefficient(0, 1), &dv[c]), "dv at {uv:?}");
+                    for i in 0..=2 {
+                        for j in 0..=2 {
+                            let (wide, tight) =
+                                (over[c].coefficient(i, j), here[c].coefficient(i, j));
+                            assert!(
+                                wide.lo() <= tight.lo() && tight.hi() <= wide.hi(),
+                                "{i} {j} at {uv:?}: {wide:?} does not hold {tight:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

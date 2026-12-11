@@ -447,18 +447,22 @@ fn every_refitted_face_of_a_gently_bent_box_stays_within_its_enclosed_bound() {
     }
 }
 
-/// Curved input: a rod beside the twist axis. Its caps are planes with
-/// circular rims, and its wall is a cylinder closed by a seam.
-#[test]
-fn a_twisted_rod_builds_with_proved_bounds_and_exports() {
-    let rod = recipe(
+/// A rod of radius 3 and height 40, 8 from the z axis, twisted about it.
+fn twisted_rod(angle: &str) -> Recipe {
+    recipe(
         json!({"id": "rod", "op": "cylinder", "radius": "3", "height": "40",
             "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["8", "0", "0"]}}),
         json!({"id": "twisted", "op": "twist", "body": "rod",
             "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
-            "angle": "60", "length": "40"}),
-    );
-    let (body, step, _) = built(&rod);
+            "angle": angle, "length": "40"}),
+    )
+}
+
+/// Curved input: a rod beside the twist axis. Its caps are planes with
+/// circular rims, and its wall is a cylinder closed by a seam.
+#[test]
+fn a_twisted_rod_builds_with_proved_bounds_and_exports() {
+    let (body, step, _) = built(&twisted_rod("15"));
     assert_eq!(body.definition().faces.len(), 3);
     assert!(
         body.definition()
@@ -516,4 +520,105 @@ fn a_twisted_bar_bends() {
     assert_eq!(body.definition().faces.len(), 6);
     assert_eq!(body.definition().edges.len(), 12);
     keep("twisted-bent.step", &step);
+}
+
+/// An exact spline face: a prism under a Bezier arch. Its arched wall is a
+/// spline surface, its arch edges are splines, and its caps are planes with
+/// a spline rim. The gaps of the uses on the spline face come from the
+/// kernel's edge prover.
+#[test]
+fn a_prism_under_a_bezier_arch_twists_and_bends() {
+    let warped = |warp: Value| {
+        let mut text: Value =
+            serde_json::from_str(include_str!("fixtures/spline-face-offset.json")).unwrap();
+        text["format"] = json!("catallax-recipe/5");
+        let steps = text["steps"].as_array_mut().unwrap();
+        steps.pop();
+        steps.push(warp);
+        Recipe::parse(&text.to_string()).unwrap()
+    };
+    let (twisted, step, _) = built(&warped(
+        json!({"id": "result", "op": "twist", "body": "stock",
+        "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
+        "angle": "30", "length": "4"}),
+    ));
+    assert_eq!(twisted.definition().faces.len(), 4);
+    keep("twisted-arch.step", &step);
+    let (bent, step, _) = built(&warped(
+        json!({"id": "result", "op": "bend", "body": "stock",
+        "axis": {"point": ["0", "-20", "0"], "direction": ["0", "0", "1"]},
+        "toward": ["0", "1", "0"], "radius": "22"}),
+    ));
+    assert_eq!(bent.definition().faces.len(), 4);
+    keep("bent-arch.step", &step);
+}
+
+/// The work of a build that is too large for the application's allowance,
+/// printed for docs/evidence/p21-bend-twist.md.
+fn measured(name: &str, recipe: &Recipe) {
+    let (outcome, work) = with_operation_budget(2_000_000_000, || {
+        evaluate_incremental_outcome(recipe, None, &Default::default(), &mut Decider::default())
+    });
+    let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
+        panic!("bend and twist build only as numerical geometry");
+    };
+    let body = result.body();
+    let (step, export) = with_operation_budget(2_000_000_000, || {
+        catallax_step::numerical::build(body, &Default::default(), &mut Decider::default())
+    });
+    let step = step.unwrap();
+    step.check_written(step.bytes(), &mut Decider::default())
+        .unwrap();
+    println!(
+        "{name}: {} faces, build work {}, export work {}, largest tolerance {:e} mm",
+        body.definition().faces.len(),
+        work.used,
+        export.used,
+        body.tolerances().largest_mm().to_f64_nearest(),
+    );
+    assert!(body.tolerances().largest_mm() <= body.tolerances().cap_mm);
+}
+
+/// A full turn of a cylinder wall under a sixty degree twist: about 12,800
+/// cubic cells, whose chart admission takes most of the work.
+#[test]
+#[ignore = "about 190M work to build and 290M to export; run by hand for the evidence"]
+fn a_rod_twisted_sixty_degrees_builds_outside_the_allowance() {
+    measured("rod twisted 60 degrees", &twisted_rod("60"));
+}
+
+/// A numerical source with fitted faces: the pocket with its rim rounded by
+/// the rolling ball, twisted. Every edge use takes the gap its source
+/// states.
+#[test]
+#[ignore = "about 270M work to build and 330M to export; run by hand for the evidence"]
+fn a_filleted_pocket_twists_outside_the_allowance() {
+    let side =
+        |step: &str, segment: &str| json!({"step": step, "role": {"side": {"segment": segment}}});
+    let mut text: Value =
+        serde_json::from_str(include_str!("fixtures/owner-curved-pocket.json")).unwrap();
+    let rim: Vec<Value> = [
+        ("top", "near"),
+        ("top", "left"),
+        ("top", "far"),
+        ("right-round", "near"),
+        ("right-round", "right"),
+        ("right-round", "far"),
+    ]
+    .into_iter()
+    .map(|(blank, tool)| json!({"between": [side("blank", blank), side("pocket-tool", tool)]}))
+    .collect();
+    text["format"] = json!("catallax-recipe/5");
+    let steps = text["steps"].as_array_mut().unwrap();
+    steps.push(
+        json!({"id": "round", "op": "fillet", "body": "pocket", "radius": "1", "edges": rim}),
+    );
+    steps.push(json!({"id": "twisted", "op": "twist", "body": "round",
+        "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]},
+        "angle": "10", "length": "50"}));
+    text["result"] = json!("twisted");
+    measured(
+        "filleted pocket twisted",
+        &Recipe::parse(&text.to_string()).unwrap(),
+    );
 }

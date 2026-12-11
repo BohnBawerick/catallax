@@ -157,7 +157,7 @@ fn complete_circle_between_an_arc_and_its_chord_cannot_hide_a_nested_hole() {
                     )
                     .unwrap()
             );
-            dec.charge_work(2)
+            dec.charge_work(1)
         });
         result.unwrap();
         assert_eq!(work.used, 2);

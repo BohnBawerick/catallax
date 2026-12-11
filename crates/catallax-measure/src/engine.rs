@@ -752,25 +752,25 @@ pub(crate) fn measure_with_work(
                     } else {
                         0.
                     };
-                    if !refine_panels(
+                    match next_grouped(
                         &work,
                         width,
+                        native_area,
                         working_precision == policy.max_precision_bits,
                         &mut depth,
                         &mut tensor_depth,
                     ) {
-                        if native_area && !work.tensor_quadrature_dominates {
-                            // Binary64 has reached its rounding floor. The ball
-                            // integrator can still answer tighter requests.
+                        Next::Panels => {}
+                        Next::Ball => {
                             native_area = false;
                             depth = tensor_depth[0].max(tensor_depth[1]);
-                        } else if working_precision < policy.max_precision_bits {
+                        }
+                        Next::Precision if working_precision < policy.max_precision_bits => {
                             working_precision = working_precision
                                 .saturating_mul(2)
                                 .min(policy.max_precision_bits);
-                        } else {
-                            break;
                         }
+                        Next::Precision => break,
                     }
                 }
             }
@@ -865,6 +865,37 @@ fn finish(
         })
         .collect();
     Ok(Answer::exact(result))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Next {
+    Panels,
+    Ball,
+    Precision,
+}
+
+fn next_grouped(
+    work: &Work,
+    width: f64,
+    native_area: bool,
+    at_precision_limit: bool,
+    depth: &mut u32,
+    tensor_depth: &mut [u32; 2],
+) -> Next {
+    let floor = native_area && !work.native_quadrature_dominates;
+    if refine_panels(
+        work,
+        width,
+        at_precision_limit && !floor,
+        depth,
+        tensor_depth,
+    ) {
+        Next::Panels
+    } else if floor {
+        Next::Ball
+    } else {
+        Next::Precision
+    }
 }
 
 fn refine_panels(
@@ -1742,5 +1773,32 @@ mod refinement_tests {
             &mut tensor_depth
         ));
         assert_eq!((depth, tensor_depth), (1, [1, 2]));
+    }
+
+    #[test]
+    fn a_ball_wall_panel_does_not_hold_binary64_walls_past_their_floor() {
+        let dec = Decider::default();
+        let mut work = Work::new(dec.policy(), 64, 1_000, &dec).unwrap();
+        work.tensor_quadrature_dominates = true;
+        work.tensor_error = [1e-12, 1e-12];
+        let (mut depth, mut tensor_depth) = (0, [3, 3]);
+        for at_precision_limit in [false, true] {
+            let next = next_grouped(
+                &work,
+                1e-4,
+                true,
+                at_precision_limit,
+                &mut depth,
+                &mut tensor_depth,
+            );
+            assert_eq!(next, Next::Ball);
+            assert_eq!((depth, tensor_depth), (0, [3, 3]));
+        }
+        work.native_quadrature_dominates = true;
+        let next = next_grouped(&work, 1e-4, true, false, &mut depth, &mut tensor_depth);
+        assert_eq!(next, Next::Precision);
+        let next = next_grouped(&work, 1e-4, true, true, &mut depth, &mut tensor_depth);
+        assert_eq!(next, Next::Panels);
+        assert_eq!((depth, tensor_depth), (0, [4, 3]));
     }
 }

@@ -226,13 +226,12 @@ fn a_closed_patch_section_trims_the_bowl_with_the_same_work_on_workers() {
     use std::num::NonZeroUsize;
 
     let mut baseline = None;
-    for (threads, limits, needs_exact, allowance) in [
-        (1, None, false, 20_000_000),
-        (4, None, false, 20_000_000),
-        (1, Some([0, 8]), false, 20_000_000),
-        (1, Some([-1, 15]), false, 20_000_000),
-        (1, None, true, 100_000_000),
-        (1, None, true, 20_000_000),
+    for (threads, limits, needs_exact) in [
+        (1, None, false),
+        (4, None, false),
+        (1, Some([0, 8]), false),
+        (1, Some([-1, 15]), false),
+        (1, None, true),
     ] {
         let mut m = Model::new();
         let mut dec = Decider::default();
@@ -304,7 +303,7 @@ fn a_closed_patch_section_trims_the_bowl_with_the_same_work_on_workers() {
 
         set_threads(NonZeroUsize::new(threads));
         set_run_ahead_wait(threads > 1);
-        let (answer, work) = with_operation_budget(allowance, || {
+        let (answer, work) = with_operation_budget(20_000_000, || {
             trim_patch(
                 &mut m,
                 clip,
@@ -332,7 +331,7 @@ fn a_closed_patch_section_trims_the_bowl_with_the_same_work_on_workers() {
         set_run_ahead_wait(false);
         set_threads(None);
         let answer = answer.unwrap_or_else(|error| {
-            panic!("knot limits {limits:?}, threads {threads}, exact {needs_exact}, allowance {allowance}: {error:?}")
+            panic!("knot limits {limits:?}, threads {threads}, exact {needs_exact}: {error:?}")
         });
         assert!(answer.marks.is_empty(), "{:?}", answer.marks);
         let faces = answer.value;

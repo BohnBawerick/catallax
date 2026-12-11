@@ -16,7 +16,7 @@ pub(crate) enum ChartProbe {
     /// The exact probe must decide.
     Declined,
     /// The chart rejected this step. The exact probe takes another path and
-    /// is asked only where no step gives a witness.
+    /// is asked next, at the same step.
     Blocked,
     /// A rational point of the patch strictly left of the source arc.
     Found(Point3),

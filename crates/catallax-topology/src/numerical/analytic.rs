@@ -187,9 +187,11 @@ pub(super) fn check_loops(
             }
         }
     }
-    if complete && face.loops.len() > 1 {
-        circle_clearance(face, edges, tolerance, dec)?;
-    }
+    let cleared = if complete && face.loops.len() > 1 {
+        circle_clearance(face, edges, tolerance, dec)?
+    } else {
+        Vec::new()
+    };
     let mut sampled = face.clone();
     sampled.loops.clear();
     for boundary in &face.loops {
@@ -226,7 +228,15 @@ pub(super) fn check_loops(
         }
         sampled.loops.push(polygon);
     }
-    super::check_loops(&sampled, Some((face, edges)), dec)
+    super::check_loops(
+        &sampled,
+        Some(ClearedCircles {
+            face,
+            edges,
+            cleared,
+        }),
+        dec,
+    )
 }
 
 fn period() -> Rational {
@@ -350,12 +360,119 @@ fn segment_distance_squared(
     Ok(residual[0].square() + residual[1].square())
 }
 
+pub(super) struct ClearedCircles<'a> {
+    face: &'a NumericalFace,
+    edges: &'a [NumericalEdge],
+    cleared: Vec<ArcNesting>,
+}
+
+struct ArcNesting {
+    circle: usize,
+    boundary: usize,
+    center: [Rational; 2],
+    arcs: Vec<usize>,
+}
+
+impl ClearedCircles<'_> {
+    pub(super) fn is_complete(&self, index: usize) -> bool {
+        complete_circle(&self.face.loops[index], self.edges).is_some()
+    }
+
+    pub(super) fn nests(
+        &self,
+        circle: usize,
+        boundary: usize,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let Some(proof) = self
+            .cleared
+            .iter()
+            .find(|proof| proof.circle == circle && proof.boundary == boundary)
+        else {
+            return Ok(false);
+        };
+        let loop_ = &self.face.loops[boundary];
+        let point = &proof.center;
+        let mut inside = super::inside_loop(point, loop_, dec)?;
+        for &index in &proof.arcs {
+            let trim = &loop_[index];
+            let edge = &self.edges[trim.edge];
+            let mut range = edge.parameters.each_ref();
+            if trim.sense == Sense::Reversed {
+                range.swap(0, 1);
+            }
+            // Substitute the true arc's parity for that of the endpoint chord.
+            let [a, b] = trim.uv.each_ref();
+            inside ^= super::crosses_right_ray(point, a, b)
+                ^ arc_ray_parity(
+                    &self.face.surface,
+                    &edge.curve,
+                    point,
+                    range,
+                    [a, b],
+                    0,
+                    dec,
+                )?;
+        }
+        Ok(inside)
+    }
+}
+
+// A box missing the witness lets us deform the arc to its chord without
+// crossing the witness. Bisect only the spans whose boxes cannot prove this.
+fn arc_ray_parity(
+    surface: &Surface,
+    curve: &Curve,
+    point: &[Rational; 2],
+    range: [&Rational; 2],
+    ends: [&[Rational; 2]; 2],
+    depth: u32,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    dec.charge_work(1)?;
+    let at = |parameter: &Ball| {
+        let xyz = curve
+            .evaluate(parameter, dec)?
+            .expect("circular arc evaluates");
+        surface
+            .parameters_of(&xyz, dec)?
+            .ok_or_else(|| bad("trim", "planar arc projection is unresolved"))
+    };
+    let [a, b] = range;
+    let interval = Ball::from_rational(a, BITS).hull(&Ball::from_rational(b, BITS));
+    let bounds = at(&interval)?;
+    let [start, end] = ends;
+    if (0..2).any(|axis| {
+        let p = &point[axis];
+        (bounds[axis].hi() < *p && start[axis] < *p && end[axis] < *p)
+            || (bounds[axis].lo() > *p && start[axis] > *p && end[axis] > *p)
+    }) {
+        return Ok(super::crosses_right_ray(point, start, end));
+    }
+    if depth == BITS {
+        return Err(bad("trim", "circular arc nesting is unresolved"));
+    }
+    let mid = (a + b) * Rational::from_ratio(1, 2).unwrap();
+    let uv = at(&Ball::from_rational(&mid, BITS))?
+        .each_ref()
+        .map(Ball::mid);
+    Ok(arc_ray_parity(
+        surface,
+        curve,
+        point,
+        [a, &mid],
+        [start, &uv],
+        depth + 1,
+        dec,
+    )? ^ arc_ray_parity(surface, curve, point, [&mid, b], [&uv, end], depth + 1, dec)?)
+}
+
 fn circle_clearance(
     face: &NumericalFace,
     edges: &[NumericalEdge],
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<(), Refusal> {
+) -> Result<Vec<ArcNesting>, Refusal> {
     let mut circles = Vec::with_capacity(face.loops.len());
     for (index, boundary) in face.loops.iter().enumerate() {
         circles.push(
@@ -364,6 +481,7 @@ fn circle_clearance(
                 .transpose()?,
         );
     }
+    let mut cleared = Vec::new();
     for (i, circle) in circles.iter().enumerate() {
         let Some(circle) = circle else { continue };
         for (j, boundary) in face.loops.iter().enumerate() {
@@ -402,7 +520,8 @@ fn circle_clearance(
                 }
                 continue;
             }
-            for trim in boundary {
+            let mut arcs = Vec::new();
+            for (index, trim) in boundary.iter().enumerate() {
                 let edge = edges
                     .get(trim.edge)
                     .ok_or_else(|| bad("trim", "trim names an unknown edge"))?;
@@ -415,16 +534,23 @@ fn circle_clearance(
                         + (&circle.center[1] - &other.center[1]).square())
                     .sqrt()
                     .ok_or_else(|| bad("trim", "circle/arc separation is unresolved"))?;
+                    let inside_arc = circle.interior_radius.is_none()
+                        && other.interior_radius.as_ref().is_some_and(|radius| {
+                            &distance.hi() + &circle.enclosing_radius < *radius
+                        });
                     let clear = if let Some(radius) = &circle.interior_radius {
                         &distance.hi() + &other.enclosing_radius < *radius
                     } else {
-                        distance.lo() > &circle.enclosing_radius + &other.enclosing_radius
-                            || other.interior_radius.as_ref().is_some_and(|radius| {
-                                &distance.hi() + &circle.enclosing_radius < *radius
-                            })
+                        inside_arc
+                            || distance.lo() > &circle.enclosing_radius + &other.enclosing_radius
                     };
                     if !clear {
                         return Err(bad("trim", "circular arc lacks continuous rim clearance"));
+                    }
+                    // A separated carrier cannot change the witness's winding.
+                    // Only arcs on carriers enclosing a complete interior rim can.
+                    if j != 0 && inside_arc {
+                        arcs.push(index);
                     }
                     continue;
                 }

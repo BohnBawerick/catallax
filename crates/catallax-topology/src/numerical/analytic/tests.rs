@@ -126,9 +126,29 @@ fn complete_circle_between_an_arc_and_its_chord_cannot_hide_a_nested_hole() {
         vertices: [4, 4],
     });
 
-    let error = check_loops(&face, &edges, &q("1/1000"), &mut Decider::default()).unwrap_err();
-    assert_eq!(error.code, "numerical.invalid-trim");
-    assert!(error.to_string().contains("interior holes overlap or nest"));
+    let tolerance = q("1/1000");
+    for _ in 0..2 {
+        let error = check_loops(&face, &edges, &tolerance, &mut Decider::default()).unwrap_err();
+        assert_eq!(error.code, "numerical.invalid-trim");
+        assert!(error.to_string().contains("interior holes overlap or nest"));
+        face.loops.swap(1, 2);
+    }
+
+    // Replace the right semicircle with its diameter. The complete circle
+    // stays inside the left arc's carrier disk but is outside the D-shaped hole.
+    let diameter = &mut edges[3];
+    diameter.curve = Curve::Line(catallax_shapes::Line {
+        origin: RPoint3::new(q("1"), q("1"), q("0")).to_real(),
+        dir: RVector3::new(q("0"), q("-1"), q("0")).to_real(),
+    });
+    diameter.parameters = [q("0"), q("2")];
+    diameter.vertices.swap(0, 1);
+    face.loops[1][0].sense = Sense::Same;
+
+    for _ in 0..2 {
+        check_loops(&face, &edges, &tolerance, &mut Decider::default()).unwrap();
+        face.loops.swap(1, 2);
+    }
 }
 
 #[test]

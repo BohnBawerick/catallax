@@ -2467,6 +2467,11 @@ fn check_distinct_boundary_vertices(
     Ok(())
 }
 
+fn crosses_right_ray(point: &[Rational; 2], a: &[Rational; 2], b: &[Rational; 2]) -> bool {
+    (a[1] > point[1]) != (b[1] > point[1])
+        && (orient(a, b, point).sign() == Sign::Positive) == (b[1] > a[1])
+}
+
 fn inside_loop(
     point: &[Rational; 2],
     boundary: &[NumericalTrim],
@@ -2476,18 +2481,14 @@ fn inside_loop(
     for edge in boundary {
         dec.charge_work(1)?;
         let [a, b] = &edge.uv;
-        if (a[1] > point[1]) != (b[1] > point[1])
-            && (orient(a, b, point).sign() == Sign::Positive) == (b[1] > a[1])
-        {
-            inside = !inside;
-        }
+        inside ^= crosses_right_ray(point, a, b);
     }
     Ok(inside)
 }
 
 fn check_loops(
     face: &NumericalFace,
-    cleared_circles: Option<(&NumericalFace, &[NumericalEdge])>,
+    cleared_circles: Option<analytic::ClearedCircles<'_>>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     check_boundaries(face, &face.loops, cleared_circles, dec)
@@ -2496,20 +2497,20 @@ fn check_loops(
 fn check_boundaries(
     face: &NumericalFace,
     boundaries: &[Vec<NumericalTrim>],
-    cleared_circles: Option<(&NumericalFace, &[NumericalEdge])>,
+    cleared_circles: Option<analytic::ClearedCircles<'_>>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     for (i, boundary) in boundaries.iter().enumerate() {
         check_loop(face, boundary, i != 0, dec)?;
     }
     for (i, hole) in boundaries.iter().enumerate().skip(1) {
-        let hole_circle = cleared_circles.is_some_and(|(source, edges)| {
-            analytic::complete_circle(&source.loops[i], edges).is_some()
-        });
+        let hole_circle = cleared_circles
+            .as_ref()
+            .is_some_and(|rims| rims.is_complete(i));
         for (j, other) in boundaries[..i].iter().enumerate() {
-            let other_circle = cleared_circles.is_some_and(|(source, edges)| {
-                analytic::complete_circle(&source.loops[j], edges).is_some()
-            });
+            let other_circle = cleared_circles
+                .as_ref()
+                .is_some_and(|rims| rims.is_complete(j));
             if !hole_circle && !other_circle {
                 for a in other {
                     for b in hole {
@@ -2531,7 +2532,14 @@ fn check_boundaries(
                 if !contained {
                     return Err(bad("trim", "hole is not strictly inside the outer loop"));
                 }
-            } else if contained || inside_loop(&other[0].uv[0], hole, dec)? {
+            } else if contained
+                || inside_loop(&other[0].uv[0], hole, dec)?
+                || match &cleared_circles {
+                    Some(rims) if hole_circle => rims.nests(i, j, dec)?,
+                    Some(rims) if other_circle => rims.nests(j, i, dec)?,
+                    _ => false,
+                }
+            {
                 return Err(bad("trim", "interior holes overlap or nest"));
             }
         }

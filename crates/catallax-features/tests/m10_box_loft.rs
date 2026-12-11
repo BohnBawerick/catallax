@@ -363,18 +363,6 @@ fn assert_boolean_matrix(mut check: impl FnMut(&str, &str, &str, u64)) {
 }
 
 #[test]
-fn box_loft_retained_trace_progress_is_identical_on_every_worker_count() {
-    assert_boolean_matrix(|kind, case, answer, _| {
-        let expected = match case {
-            "top" => "numbers.operation-budget",
-            "side" => "solid",
-            _ => unreachable!(),
-        };
-        assert_eq!(answer, expected, "{kind} {case}: {answer}");
-    });
-}
-
-#[test]
 fn isolated_roof_contact_preserves_the_subtracted_solid() {
     for height in ["3", "3000001/1000000"] {
         for reverse in [false, true] {
@@ -470,8 +458,9 @@ fn through_all_cut_keeps_one_solid_with_two_openings() {
     );
 }
 
+// The top cut fits the 20M proof allowance since the P15 third batch: its
+// sections are read through certified boxes. Main refused it there.
 #[test]
-#[ignore = "target: top cut must fit the unchanged 20M proof allowance"]
 fn box_loft_booleans_build_with_same_answers_on_every_worker_count() {
     assert_boolean_matrix(|kind, case, answer, _| {
         assert_eq!(answer, "solid", "{kind} {case}: {answer}");

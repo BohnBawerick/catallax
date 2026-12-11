@@ -790,8 +790,7 @@ impl Band {
             }
             return Ok(kept.values.clone());
         }
-        let (depths, dominated, errors) =
-            (plan.depths, work.quadrature_dominates, work.tensor_error);
+        let depths = plan.depths;
         let rule = if rectangle || self.marginal {
             None
         } else {
@@ -815,6 +814,12 @@ impl Band {
         // contribution does not turn an exhausted request into an answer.
         let before = (cache.is_some() && catallax_numbers::operation_budget_active())
             .then(catallax_numbers::current_operation_work);
+        let prefix = grouped.then(|| {
+            (
+                std::mem::take(&mut work.quadrature_dominates),
+                std::mem::take(&mut work.tensor_error),
+            )
+        });
         let sums = match recorded {
             Some(recorded)
                 if work.adopt_panels(
@@ -823,20 +828,28 @@ impl Band {
                     &recorded.charges,
                 ) =>
             {
-                recorded.values
+                Ok(recorded.values)
             }
-            _ => self.integrate_panels(plan, rule.as_deref(), rectangle, work)?,
+            _ => self.integrate_panels(plan, rule.as_deref(), rectangle, work),
         };
-        if grouped {
-            // What these panels alone added to the attempt's flags.
-            self.kept = Some(Kept {
-                depths,
-                precision: work.precision,
-                values: sums.clone(),
-                quadrature_dominates: work.quadrature_dominates && !dominated,
-                tensor_error: std::array::from_fn(|axis| work.tensor_error[axis] - errors[axis]),
-            });
+        if let Some((prior_dominates, prior_error)) = prefix {
+            let quadrature_dominates = work.quadrature_dominates;
+            let tensor_error = work.tensor_error;
+            work.quadrature_dominates |= prior_dominates;
+            for (total, error) in work.tensor_error.iter_mut().zip(prior_error) {
+                *total += error;
+            }
+            if let Ok(values) = &sums {
+                self.kept = Some(Kept {
+                    depths,
+                    precision: work.precision,
+                    values: values.clone(),
+                    quadrature_dominates,
+                    tensor_error,
+                });
+            }
         }
+        let sums = sums?;
         if !self.fitted && !rectangle {
             let values = Arc::from(sums.as_slice());
             if let Some(face) = cache {

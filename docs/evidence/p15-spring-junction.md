@@ -54,8 +54,8 @@ line against one.
 - [imprinting.rs](../../crates/catallax-boolean/src/imprinting.rs): where two
   halfedges leave a vertex the way on needs no radial order. Elsewhere the
   order is found once for the vertex, and a curvature is computed only when
-  two tangents agree. A face that no section edge lies on keeps its split
-  boundary as its one piece.
+  two tangents agree. A face bounded by a spline curve that no section
+  edge lies on keeps its split boundary as its one piece.
 - [probe_path/bezier.rs](../../crates/catallax-boolean/src/probe_path/bezier.rs):
   whether a straight probe path on a plane face meets a section edge is
   settled by certified boxes of the edge: clear, crossed, or undecided. Only
@@ -81,10 +81,34 @@ line against one.
 
 Sections on other surfaces go through the same code, so their work can
 change. Each new proof is another route to the old answer, and where it
-does not settle a question the old path still runs. Eight work counts
-that [clash_assembly.rs](../../crates/catallax-app/tests/clash_assembly.rs)
-pins for exact clash pairs fall, by 220 to 485,741 units, with the same
-answers.
+does not settle a question the old path still runs. What moved on cases
+that built before:
+
+- Eight work counts that
+  [clash_assembly.rs](../../crates/catallax-app/tests/clash_assembly.rs)
+  pins for exact clash pairs fall by 220 to 736 units, and 19 build work
+  counts in
+  [end-condition-baseline.txt](../../crates/catallax-features/tests/fixtures/end-condition-baseline.txt)
+  fall by 512 to 6,788. The answers, face signatures and STEP bytes are
+  main's.
+- The top cut of the box loft
+  ([m10_box_loft.rs](../../crates/catallax-features/tests/m10_box_loft.rs))
+  fits its 20M allowance: 16.4M to 17.5M work, where main refuses at 20M
+  and needs 24.4M to 25.7M. The side cut takes 1.7M against 4.0M. The
+  face, edge and vertex counts of all six Booleans are those main builds
+  with a larger allowance. The test that waited for the top cut,
+  `box_loft_booleans_build_with_same_answers_on_every_worker_count`, now
+  runs.
+- STEP export of the partial oblique rim
+  ([partial_oblique.rs](../../crates/catallax-features/tests/partial_oblique.rs)),
+  whose fillet face is bounded by two section arcs, takes 14.2M work after
+  a 5.6M build, against 19.8M on main, and its file has other bytes: 444 kB
+  against 576 kB. A 20M request now succeeds, so the test of a refused
+  export asks at 15M.
+- A face bounded by analytic curves alone still goes through the
+  arrangement. Its probe adds a temporary face to the model, which numbers
+  every later face, so analytic parts keep that numbering, their display
+  digests and their STEP bytes.
 
 ## Properties of screw walls
 

@@ -226,7 +226,7 @@ fn a_closed_patch_section_trims_the_bowl_with_the_same_work_on_workers() {
     use std::num::NonZeroUsize;
 
     let mut baseline = None;
-    for threads in [1, 4] {
+    for (threads, narrow) in [(1, false), (4, false), (1, true)] {
         let mut m = Model::new();
         let mut dec = Decider::default();
         let height = Rational::from_ratio(3, 8).unwrap();
@@ -243,7 +243,12 @@ fn a_closed_patch_section_trims_the_bowl_with_the_same_work_on_workers() {
                     .map(|(y, yy)| Point3::new(x.into(), y.into(), (xx + yy).into()))
             })
             .collect();
-        let knots = vec![r(-1), r(-1), r(-1), r(1), r(1), r(1)];
+        let [lo, hi] = if narrow {
+            [Rational::zero(), Rational::one().mul_pow2(-100)]
+        } else {
+            [r(-1), r(1)]
+        };
+        let knots = [vec![lo; 3], vec![hi; 3]].concat();
         let patch = RationalPatch::new(
             BSplineSurface::new(
                 [2, 2],
@@ -333,10 +338,10 @@ fn a_closed_patch_section_trims_the_bowl_with_the_same_work_on_workers() {
         assert!(
             matches!(m.geom().curve(edge.curve), Curve::PatchSection(section) if section.is_closed())
         );
-        if let Some(serial) = baseline {
-            assert_eq!(work.used, serial);
-        } else {
-            baseline = Some(work.used);
+        match (narrow, baseline) {
+            (false, Some(serial)) => assert_eq!(work.used, serial),
+            (false, None) => baseline = Some(work.used),
+            (true, _) => {}
         }
     }
 }

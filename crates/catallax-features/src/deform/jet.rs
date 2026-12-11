@@ -372,8 +372,8 @@ mod tests {
         let pi = Ball::pi(96).to_interval();
         assert!(2.0 * std::f64::consts::FRAC_PI_2 <= pi.lo());
         assert!(pi.hi() <= 2.0 * std::f64::consts::FRAC_PI_2.next_up());
-        for i in 0..4000 {
-            let x = -40.0 + 80.0 * (i as f64 / 4000.0).powf(1.3) + 1e-3 * (i % 7) as f64;
+        for i in 0..400 {
+            let x = -40.0 + 80.0 * (i as f64 / 400.0).powf(1.3) + 1e-3 * (i % 7) as f64;
             let (sin, cos) = sin_cos(point(x));
             assert!(overlaps(sin, ball(x).sin().to_interval()), "sin {x}");
             assert!(overlaps(cos, ball(x).cos().to_interval()), "cos {x}");

@@ -157,3 +157,16 @@ NVIDIA and solidcore copyright lines and says what changed. The
 | Catallax file | Donor unit | Adaptation |
 | --- | --- | --- |
 | `crates/catallax-trace/src/curve_fit.rs` (`BSplineCurve::approximating_curve`, `approximate_within`) | [solidcore `solidcore-kernel/src/nurbs/crv_fit/p4.rs`](https://github.com/tangency-labs/solidcraft/blob/fa961941203541412a870b17e5c72b2e594794ad/solidcore/crates/solidcore-kernel/src/nurbs/crv_fit/p4.rs) (`approx_end_derivs` and `knots_end_derivs`, its ports of SMLib `N_FitCrvApproxDerivs` and `N_FitCalcKnotsEndDerivs`); the search idea of [`crv_fit/within.rs`](https://github.com/tangency-labs/solidcraft/blob/fa961941203541412a870b17e5c72b2e594794ad/solidcore/crates/solidcore-kernel/src/nurbs/crv_fit/within.rs) (`refit_within`) | Rebuilt on this file's SMLib basis, band and parameter routines and checked against the SMLib source. `SmBSplineCurve::CreateApproximatingCurve` wraps it, gated bit for bit against the pinned SMLib. The tolerance search runs over the control-point count, with a bound at the data points, instead of halving spans against a source curve |
+
+## solidcore deformation refit
+
+General bend and twist in `catallax-features` adapts the refit and
+certification loops of solidcore's deformation layer. solidcore is Apache-2.0
+([licence](../licenses/solidcore-APACHE-2.0.txt)), and this layer is its own
+work, not a port of SMLib. The adapted file keeps the solidcore copyright line
+and says what changed. The `catallax-features` manifest declares
+`MIT AND Apache-2.0`.
+
+| Catallax file | Donor unit | Adaptation |
+| --- | --- | --- |
+| `crates/catallax-features/src/deform/fit.rs` (`fit_curve`, `fit_surface`, `certify_curve`, `certify_surface`) | [solidcore `solidcore-deform/src/deform/brep.rs`](https://github.com/tangency-labs/solidcraft/blob/5c447c9e92b9d217998f01f8001d4bdfdc79b4e9/solidcore/crates/solidcore-deform/src/deform/brep.rs) (`refit_surface`, `certify_surface_fit`, `refit_curve`, `certify_curve_fit`, `push_quarters`) | The loop that refits until a certificate holds, and the certificate's work stack of cells that are cut in two along each variable where a bound fails. The bound of a cell is not solidcore's mean-value or second-order form. It is a Taylor polynomial of the fit's degree with a remainder of the next order, on interval power series, which holds at a 1e-6 mm target with one cell a span. Knots are exact rationals, a fit follows the knots of a spline source, each cell charges work, and the fits are Catallax's interpolations. solidcore's surface-to-surface map, its topology edits and its volume check are not carried: the maps are Barr's twist and bend, and their Jacobians keep orientation on the domain the build checks |

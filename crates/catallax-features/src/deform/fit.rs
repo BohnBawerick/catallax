@@ -1,4 +1,17 @@
-//! Cubic fits of warped curves and surfaces, and the proof of each fit
+// SPDX-FileCopyrightText: Copyright (c) 2026 The solidcore contributors
+// SPDX-License-Identifier: Apache-2.0
+// Modified for Catallax. The refit loops (`fit_curve`, `fit_surface`) and
+// the cell-by-cell certificates with a work stack and subdivision
+// (`certify_curve`, `certify_surface`) are adapted from solidcore
+// `solidcore-deform/src/deform/brep.rs` (`refit_surface`,
+// `certify_surface_fit`, `refit_curve`, `certify_curve_fit`,
+// `push_quarters`) at SolidCraft commit
+// 5c447c9e92b9d217998f01f8001d4bdfdc79b4e9. The certificate itself is not
+// solidcore's: a Taylor polynomial of the fit's degree with a remainder of
+// the next order, on interval power series, replaces its mean-value and
+// second-order forms. Knots are exact, a fit follows its source's knots,
+// work is charged per cell, and the fits are Catallax's interpolations.
+//! Fits of warped curves and surfaces, and the proof of each fit
 //! (docs/evidence/p21-bend-twist.md).
 //!
 //! A fit interpolates the warped source at the nodes of a [`Layout`] and is

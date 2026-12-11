@@ -239,9 +239,12 @@ pub(super) fn separated(sides: &[Side; 2], dec: &mut Decider) -> bool {
     }
     catallax_numbers::capped_attempt(|| {
         catallax_numbers::cap_attempt(200_000);
-        if one_map(&sides[0].spans, dec)?
+        let single_span_pair = sides.iter().all(|side| side.spans.len() == 1);
+        let boxes_separate = single_span_pair && net::disjoint(&a.root.bbox, &b.root.bbox, dec)?;
+        if !boxes_separate
+            && one_map(&sides[0].spans, dec)?
             && one_map(&sides[1].spans, dec)?
-            && (root_boxes_separate(sides, dec)? || strictly_separated(sides, dec)?)
+            && strictly_separated(sides, dec)?
         {
             Ok(())
         } else {
@@ -260,17 +263,6 @@ fn one_map(spans: &[SideSpan], dec: &mut Decider) -> Result<bool, Refusal> {
         dec.charge_traversal(1)?;
         if !std::ptr::eq(first, &span.homogeneous) {
             return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-fn root_boxes_separate(sides: &[Side; 2], dec: &mut Decider) -> Result<bool, Refusal> {
-    for a in &sides[0].spans {
-        for b in &sides[1].spans {
-            if !net::disjoint(&a.root.bbox, &b.root.bbox, dec)? {
-                return Ok(false);
-            }
         }
     }
     Ok(true)

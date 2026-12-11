@@ -90,7 +90,7 @@ pose.
 The plan expected the refusal count to drop. It cannot drop from tracer fixes,
 because none of the 32 refusals on the corpus starts in the tracer. As given:
 
-| Refusal | P7 baseline | After [exact contact proof](#exact-contact-proof-follow-up) | Where it is raised |
+| Refusal | P7 baseline | [Initial graph-gap replay](#exact-contact-proof-follow-up) | Where it is raised |
 | --- | ---: | ---: | --- |
 | `work-limit` | 15 | 14 | The exact section and pair searches in `catallax-shapes` spend the allowance. |
 | `intersect.rational-patch-section` | 11 | 11 | The exact cell search of a spline patch against an analytic surface, in `catallax-shapes`. |
@@ -126,9 +126,10 @@ expects exact disjointness. The scorer still expects contact from the nominal
 formula and grades the exact answer as `wrong`.
 
 With a request work allowance and one stored polynomial map per cover, the
-kernel checks the root boxes first. If any overlap, it can still prove a
-strictly signed gap when the covers share an invertible affine projection.
-If neither check proves separation, the cell search keeps its original allowance.
+kernel can prove a strictly signed gap when the covers share an invertible
+affine projection. A pair with one span on each side and disjoint root boxes
+goes straight to the cell search. An unsuccessful gap proof also leaves the
+cell search its original allowance.
 
 The initial graph-gap replay covered all 119 pinned pairs in each pose, using
 the 100,000,000-unit allowance. `y23_fig1d_two_quads` timed out once in the
@@ -143,10 +144,11 @@ the turned baseline below uses that result.
 | turned | 34 | 33 | 99,999,974 | 866,534 |
 | scaled | 32 | 31 | 99,999,987 | 114,983 |
 
-All 249 previously passing case/pose outputs retained their answer kind,
-exactness flag and sampled geometry. No previously answered pair refused.
-No untouched case used more than 10% extra work, even counting refunded
-proof work against the new runner.
+In that replay, all 249 previously passing case/pose outputs retained their
+answer kind, exactness flag and sampled geometry. No previously answered pair
+refused. No untouched case used more than 10% extra work, including refunded
+proof work. The refusal counts, answer preservation and work changes for the
+current implementation await the final corpus replay.
 
 ## The tracer's candidates on the corpus
 

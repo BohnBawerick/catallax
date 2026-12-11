@@ -5,8 +5,8 @@
 //! The meeting is that of the closed patches, borders included. The search
 //! splits the first patch's parameter domain into cells. Each cell keeps a
 //! cover: the second patch's cells, split to its size, that exclusion has not
-//! removed. Before that search, polynomial graphs may be excluded by disjoint
-//! root boxes or a strictly signed height difference in a common affine projection.
+//! removed. Before that search, polynomial graphs with a common affine
+//! projection may be excluded by a strictly signed height difference.
 //! Otherwise the boxes round the two control nets are
 //! disjoint, or their slabs along either cell's normal direction are. Boxes
 //! that touch exactly drop a pair only when every meeting point in it lies on
@@ -213,7 +213,7 @@ impl PatchPairBranch {
 }
 
 /// Counts and work of one complete search. The cell counts are zero when a
-/// whole-cover proof establishes separation without a cell search.
+/// whole-cover graph certificate proves separation without a cell search.
 #[derive(Clone, Debug, Default, PartialEq, Eq, catallax_numbers::Transfer)]
 pub struct PatchPairSearch {
     /// First-patch cells examined.

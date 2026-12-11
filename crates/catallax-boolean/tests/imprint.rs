@@ -226,7 +226,13 @@ fn a_closed_patch_section_trims_the_bowl_with_the_same_work_on_workers() {
     use std::num::NonZeroUsize;
 
     let mut baseline = None;
-    for (threads, limits) in [(1, None), (4, None), (1, Some([0, 8])), (1, Some([-1, 15]))] {
+    for (threads, limits, needs_exact) in [
+        (1, None, false),
+        (4, None, false),
+        (1, Some([0, 8]), false),
+        (1, Some([-1, 15]), false),
+        (1, None, true),
+    ] {
         let mut m = Model::new();
         let mut dec = Decider::default();
         let height = Rational::from_ratio(3, 8).unwrap();
@@ -297,12 +303,22 @@ fn a_closed_patch_section_trims_the_bowl_with_the_same_work_on_workers() {
 
         set_threads(NonZeroUsize::new(threads));
         set_run_ahead_wait(threads > 1);
-        let (answer, work) = with_operation_budget(20_000_000, || {
+        let allowance = if needs_exact { 100_000_000 } else { 20_000_000 };
+        let (answer, work) = with_operation_budget(allowance, || {
             trim_patch(
                 &mut m,
                 clip,
                 face,
                 |p, dec| match dec.sign(&(&p.z - &Real::from(height.clone()))) {
+                    Outcome::Proven(catallax_numbers::StrictSign::Negative) if needs_exact => {
+                        let cutoff = Real::from(&height - &Rational::one().mul_pow2(-10));
+                        Ok((p.as_rational().is_none()
+                            && matches!(
+                                dec.sign(&(&p.z - &cutoff)),
+                                Outcome::Proven(catallax_numbers::StrictSign::Negative)
+                            ))
+                        .then_some(true))
+                    }
                     Outcome::Proven(side) => {
                         Ok(Some(side == catallax_numbers::StrictSign::Negative))
                     }
@@ -315,8 +331,9 @@ fn a_closed_patch_section_trims_the_bowl_with_the_same_work_on_workers() {
         });
         set_run_ahead_wait(false);
         set_threads(None);
-        let answer = answer
-            .unwrap_or_else(|error| panic!("knot limits {limits:?}, threads {threads}: {error:?}"));
+        let answer = answer.unwrap_or_else(|error| {
+            panic!("knot limits {limits:?}, threads {threads}, exact {needs_exact}: {error:?}")
+        });
         assert!(answer.marks.is_empty(), "{:?}", answer.marks);
         let faces = answer.value;
         assert!(!work.exhausted, "{work:?}");
@@ -337,7 +354,7 @@ fn a_closed_patch_section_trims_the_bowl_with_the_same_work_on_workers() {
         assert!(
             matches!(m.geom().curve(edge.curve), Curve::PatchSection(section) if section.is_closed())
         );
-        match (limits.is_some(), baseline) {
+        match (limits.is_some() || needs_exact, baseline) {
             (false, Some(serial)) => assert_eq!(work.used, serial),
             (false, None) => baseline = Some(work.used),
             (true, _) => {}

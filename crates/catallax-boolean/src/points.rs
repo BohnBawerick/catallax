@@ -866,9 +866,15 @@ fn search<T>(
             });
             let step = (depth, Step::Chart);
             match probe_at(model, &f, &surface, &start, step, &mut order, dec)? {
-                Probed::Witness(query, candidate) => {
+                Probed::Witness(query, candidate, charted) => {
                     if let Some(result) = accept(model, query, &candidate, dec)? {
                         return Ok(result);
+                    }
+                    // The caller may decline a witness and ask for another.
+                    // The chart's witness is not the exact probe's, which
+                    // keeps its turn at this step.
+                    if charted {
+                        deferred.push((start.clone(), depth));
                     }
                 }
                 Probed::Nothing => {}
@@ -881,7 +887,7 @@ fn search<T>(
     // takes its own path at each step the chart rejected.
     for (start, depth) in deferred {
         let step = (depth, Step::Exact);
-        if let Probed::Witness(query, candidate) =
+        if let Probed::Witness(query, candidate, _) =
             probe_at(model, &f, &surface, &start, step, &mut order, dec)?
             && let Some(result) = accept(model, query, &candidate, dec)?
         {
@@ -1015,8 +1021,8 @@ enum Step {
 
 /// What the probe at one depth found.
 enum Probed {
-    /// A witness and where it lies.
-    Witness(PointId, Point3),
+    /// A witness, where it lies, and whether the chart's own step gave it.
+    Witness(PointId, Point3, bool),
     /// No witness at this depth.
     Nothing,
     /// The chart rejected its own step. The exact probe takes another path
@@ -1060,6 +1066,7 @@ fn probe_at(
             ),
             Step::Exact => Ok(crate::probe_path::ChartProbe::Declined),
         };
+        let charted = matches!(stepped, Ok(crate::probe_path::ChartProbe::Found(_)));
         let candidate = match stepped {
             Ok(crate::probe_path::ChartProbe::Found(candidate)) => Ok(Some(candidate)),
             Ok(crate::probe_path::ChartProbe::Blocked) => return Ok(Probed::Deferred),
@@ -1086,7 +1093,7 @@ fn probe_at(
             at: None,
             origin: FactOrigin::Construction("boolean.spline-interior-path"),
         });
-        return Ok(Probed::Witness(query, candidate));
+        return Ok(Probed::Witness(query, candidate, charted));
     }
     let target = p.plus(&inward.scaled(&Real::from(&step / upper)));
     let width = step.mul_pow2(-8);
@@ -1127,7 +1134,7 @@ fn probe_at(
         }
         Err(e) => return Err(e),
     }
-    Ok(Probed::Witness(query, candidate))
+    Ok(Probed::Witness(query, candidate, false))
 }
 
 pub(crate) fn find<T>(

@@ -48,9 +48,10 @@ line against one.
   the face ran out of its 4096.
 - [rational_patch.rs](../../crates/catallax-shapes/src/rational_patch.rs),
   [section/branch.rs](../../crates/catallax-shapes/src/rational_patch/section/branch.rs):
-  a patch and a section branch keep the points they have placed, with their
-  parameters. Asking again for the same point solves nothing. On main each
-  question about a sample point cost about 0.6M work.
+  a section branch keeps the witnesses it locates and the points it finds
+  between them. The patch keeps the parameters of those between-witness
+  points and the chart probe's endpoints. On main each question about a
+  sample point cost about 0.6M work.
 - [imprinting.rs](../../crates/catallax-boolean/src/imprinting.rs): where two
   halfedges leave a vertex the way on needs no radial order. Elsewhere the
   order is found once for the vertex, and a curvature is computed only when

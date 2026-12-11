@@ -296,6 +296,97 @@ fn atlas(
     Ok(Surface::BSpline(SplineSupport::RationalAtlas(atlas)))
 }
 
+/// A whole non-G1 knot line disconnects the nonperiodic atlas. Checking
+/// its joins before fitting any body trims avoids building a rational chart
+/// cover for a source face that would need to be split.
+pub(super) fn preflight_join(face: &crate::Face, dec: &mut Decider) -> Result<(), ImportError> {
+    let crate::Surface::BSpline(source) = &face.surface else {
+        return Ok(());
+    };
+    let source = &source.geometry;
+    let degrees = source.degrees();
+    let knots = source.knots();
+    let [nu, nv] = source.control_count();
+    let counts = [nu, nv];
+    if !(0..2).any(|axis| {
+        let d = degrees[axis];
+        // A simple cubic knot (or a double one) is at least C1.
+        (d + 1..counts[axis]).any(|k| {
+            knots[axis][k] == knots[axis][k + d - 1]
+                && knots[axis][k] > knots[axis][d]
+                && knots[axis][k] < knots[axis][counts[axis]]
+        })
+    }) {
+        return Ok(());
+    }
+    match catallax_numbers::capped_attempt(|| {
+        catallax_numbers::cap_attempt(1_000_000);
+        has_non_g1_line(source, dec)
+    }) {
+        Ok(true) => Err(refused(
+            face,
+            "a full nonsmooth knot line requires the source face to be split",
+        )),
+        Ok(false) => Ok(()),
+        Err(error) if error.code == catallax_numbers::ATTEMPT_CAP => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn has_non_g1_line(source: &RationalSplineSurface, dec: &mut Decider) -> Result<bool, Refusal> {
+    let cross = |a: &Vec3, b: &Vec3, dec: &mut Decider| -> Result<Vec3, Refusal> {
+        let mut component = |i, j| {
+            let left = dec.exact_mul(&a[i], &b[j])?;
+            let right = dec.exact_mul(&a[j], &b[i])?;
+            dec.exact_sub(&left, &right)
+        };
+        Ok([component(1, 2)?, component(2, 0)?, component(0, 1)?])
+    };
+    let source = source.clone().into_clamped(dec)?;
+    let knots = source.knots();
+    let degree = source.degrees();
+    let count = source.control_count();
+    let spans: [Vec<usize>; 2] = std::array::from_fn(|axis| {
+        (degree[axis]..count[axis])
+            .filter(|&i| knots[axis][i] < knots[axis][i + 1])
+            .collect()
+    });
+    let support = source.to_surface(dec)?;
+    for axis in 0..2 {
+        let transverse = 1 - axis;
+        for pair in spans[axis].windows(2) {
+            if pair[1] - pair[0] < degree[axis] {
+                continue;
+            }
+            let seam = &knots[axis][pair[1]];
+            let mut disconnected = true;
+            for &s in &spans[transverse] {
+                let t =
+                    &(&knots[transverse][s] + &knots[transverse][s + 1]) / &Rational::from_i64(2);
+                let uv = if axis == 0 { [seam, &t] } else { [&t, seam] };
+                let span = |k| if axis == 0 { [k, s] } else { [s, k] };
+                let (p, [pu, pv]) = support.rational_first_on_span(span(pair[0]), uv, dec)?;
+                let (q, [qu, qv]) = support.rational_first_on_span(span(pair[1]), uv, dec)?;
+                if p != q {
+                    continue;
+                }
+                let n = cross(&pu, &pv, dec)?;
+                let m = cross(&qu, &qv, dec)?;
+                if cross(&n, &m, dec)?.iter().all(Rational::is_zero) {
+                    disconnected = false;
+                    break;
+                }
+                // Rational seam jets cannot agree on any open subinterval
+                // when this span has a witness of different tangent planes.
+            }
+            if disconnected {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Whether the first and last control rows of each parameter coincide.
 fn closed_axes(source: &RationalSplineSurface) -> [bool; 2] {
     let [nu, nv] = source.control_count();
@@ -841,5 +932,36 @@ impl Carrier {
             weights,
             dec,
         )?)
+    }
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+
+    #[test]
+    fn a_partial_knot_line_does_not_disconnect_the_chart() {
+        let mut dec = Decider::default();
+        let knots = [0, 0, 1, 2, 2].map(Rational::from_i64).to_vec();
+        let make = |partial| {
+            let points = (0..3)
+                .flat_map(|x| {
+                    (0..3).map(move |y| {
+                        [x, y, i64::from(x == 2 && (!partial || y == 2))].map(Rational::from_i64)
+                    })
+                })
+                .collect();
+            RationalSplineSurface::new(
+                [1; 2],
+                [knots.clone(), knots.clone()],
+                [3; 2],
+                points,
+                vec![Rational::one(); 9],
+                &Decider::default(),
+            )
+            .unwrap()
+        };
+        assert!(has_non_g1_line(&make(false), &mut dec).unwrap());
+        assert!(!has_non_g1_line(&make(true), &mut dec).unwrap());
     }
 }

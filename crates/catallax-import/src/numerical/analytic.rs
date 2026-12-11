@@ -1018,6 +1018,7 @@ fn outside_family(
                 ));
             }
         }
+        spline::preflight_join(face, dec)?;
     }
     Ok(())
 }

@@ -177,6 +177,58 @@ fn angular_direction(
     Ok(dot(tangent, du) * (&edge.parameters[1] - &edge.parameters[0]).to_f64_nearest() * travel)
 }
 
+/// The rim of a band whose usual seam would meet that rim again, if there
+/// is one: the index of the rim's loop.
+///
+/// [`close_band`] runs the seam of a band with one complete ring down the
+/// meridian of the rim's first vertex. Admission lets the rim meet that
+/// meridian only where the seam ends. A rim edge along the axis, such as the
+/// line where a block's side meets a cylinder's wall, puts a second rim
+/// vertex on it, and then the seam would run along that edge or through that
+/// vertex. Two u values count as one meridian within 2^-40 of a turn's
+/// angle: rule T1's floor is 1e-11 of the body's size at least, so admission
+/// refuses a seam that passes a vertex that closely.
+pub(super) fn seam_meets_rim(face: &NumericalFace, edges: &[NumericalEdge]) -> Option<usize> {
+    if !matches!(face.surface, Surface::Cylinder(_) | Surface::Cone(_)) {
+        return None;
+    }
+    let closed = |trim: &NumericalTrim| {
+        let edge = &edges[trim.edge];
+        edge.vertices[0] == edge.vertices[1] && matches!(edge.curve, Curve::Circle(_))
+    };
+    let [first, second] = face.loops.as_slice() else {
+        return None;
+    };
+    let rim = match (first.as_slice(), second.as_slice()) {
+        ([a], other) if closed(a) && !other.iter().any(closed) => 1,
+        (other, [a]) if closed(a) && !other.iter().any(closed) => 0,
+        _ => return None,
+    };
+    let row = &face.loops[rim];
+    let seam = &row.first()?.uv[0][0];
+    let last = row.len() - 1;
+    row.iter()
+        .enumerate()
+        .any(|(index, trim)| {
+            (0..2).any(|end| {
+                // The seam itself ends at the rim's first and last points.
+                if (index, end) == (0, 0) || (index, end) == (last, 1) {
+                    return false;
+                }
+                turn_gap((&trim.uv[end][0] - seam).to_f64_nearest()) <= SAME_MERIDIAN
+            })
+        })
+        .then_some(rim)
+}
+
+/// The angle between two meridians whose u values differ by `delta`.
+pub(super) fn turn_gap(delta: f64) -> f64 {
+    (delta - (delta / std::f64::consts::TAU).round() * std::f64::consts::TAU).abs()
+}
+
+/// See [`seam_meets_rim`].
+const SAME_MERIDIAN: f64 = 1.0 / (1u64 << 40) as f64;
+
 pub(super) fn close_band(
     face: &mut NumericalFace,
     vertices: &[NumericalVertex],

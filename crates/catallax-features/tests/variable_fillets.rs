@@ -462,8 +462,7 @@ fn two_spellings_of_one_edge_refuse_as_conflicting_laws() {
             "radius":{"kind":"linear","start":"3","end":"5"}
         }));
     let recipe = Recipe::parse(&doc.to_string()).unwrap();
-    let outcome =
-        evaluate_incremental_outcome(&recipe, None, &Default::default(), &mut decider());
+    let outcome = evaluate_incremental_outcome(&recipe, None, &Default::default(), &mut decider());
     let Err(catallax_features::BuildError::Geometry { refusal, .. }) = outcome else {
         panic!("two laws on one edge must refuse");
     };

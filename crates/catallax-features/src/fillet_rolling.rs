@@ -99,6 +99,9 @@ pub(crate) struct Profile<'a> {
     pub laws: Option<&'a Laws>,
     /// The strips' cross-section.
     pub section: NumericalFilletSection,
+    /// Where each closed ring's strip starts: the ring's vertex in the
+    /// numerical body, where the periodic faces beside it have their seams.
+    pub ring_starts: Option<&'a BTreeMap<EdgeId, [Rational; 3]>>,
 }
 
 /// Builds candidate strips and their two contact rails. Real face-domain trims
@@ -117,6 +120,7 @@ pub(crate) fn construct(
         radius: radius.clone(),
         laws: None,
         section: NumericalFilletSection::Circular,
+        ring_starts: None,
     };
     construct_profile(model, body, selected, &profile, tolerance, dec)
 }
@@ -174,7 +178,17 @@ pub(crate) fn construct_profile(
         };
         for source in chain.edges {
             dec.charge_work(1)?;
+            let is_ring = model.edge(source.edge).start == model.edge(source.edge).end;
             let guide = numerical_embedding::fillet_guide(model, source.edge, tolerance, dec)?;
+            let guide = match profile
+                .ring_starts
+                .and_then(|starts| starts.get(&source.edge))
+            {
+                Some(start) if is_ring => {
+                    numerical_embedding::guide_started_at(guide, start, tolerance, dec)?
+                }
+                _ => guide,
+            };
             let surfaces = source
                 .faces
                 .map(|face| model.geom().surface(model.face(face).surface).clone());
@@ -199,7 +213,6 @@ pub(crate) fn construct_profile(
             if speed.sign() != Sign::Positive {
                 return Err(bad("the selected edge has a singular guide endpoint"));
             }
-            let is_ring = model.edge(source.edge).start == model.edge(source.edge).end;
             let law = match profile.laws {
                 None => None,
                 Some(laws) => {
@@ -374,7 +387,13 @@ pub(crate) fn construct_profile(
                     shortest.2.to_f64_nearest(),
                 );
             }
-            let fillet = NumericalSplineFillet::fit_section(spine, &profile.section, dec).map_err(|error| {
+            // A ring's strip closes exactly where it started.
+            let fitted = if is_ring && profile.ring_starts.is_some() {
+                NumericalSplineFillet::fit_closed_section(spine, &profile.section, dec)
+            } else {
+                NumericalSplineFillet::fit_section(spine, &profile.section, dec)
+            };
+            let fillet = fitted.map_err(|error| {
                 super::at_stage(
                     &format!(
                         "general strip and contact rails for edge {:?}, supports {:?}, name {:?}, guide margin {:.6e}",

@@ -393,6 +393,34 @@ fn candidate<const N: usize>(
         data,
     })
 }
+/// Sets the last packed section to the first, the same station of a closed
+/// strip walked once round. The contact parameters stay: on a periodic
+/// support the last station's are a whole turn on.
+fn close_ring<const N: usize>(
+    values: &mut [[Rational; N]],
+    tolerance: &Rational,
+) -> Result<(), Refusal> {
+    let rows = rows(N);
+    let [first, .., last] = values else {
+        return Err(bad("a closed strip needs two stations"));
+    };
+    let half = tolerance.mul_pow2(-1);
+    for row in 0..rows {
+        let at = |values: &[Rational; N], i: usize| &values[4 * row + i] / &values[4 * row + 3];
+        let gap = (0..3).fold(Rational::zero(), |sum, i| {
+            sum + (at(first, i) - at(last, i)).abs()
+        });
+        if gap > half {
+            return Err(bad(format!(
+                "a closed strip's last section misses its first by {:.3e} mm",
+                gap.to_f64_nearest()
+            )));
+        }
+    }
+    last[..4 * rows].clone_from_slice(&first[..4 * rows]);
+    Ok(())
+}
+
 /// The section of one packed station at `parameter` across it.
 fn section<const N: usize>(row: &[Rational; N], parameter: &Rational) -> [Rational; 3] {
     let degree = rows(N) - 1;
@@ -453,8 +481,30 @@ impl NumericalSplineFillet {
         section: &NumericalFilletSection,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        Self::fit_closing(spine, section, false, dec)
+    }
+
+    /// [`Self::fit_section`] for a strip walked once round a closed edge,
+    /// whose last station is its first. The last section is set to the first
+    /// before each fit, so the carrier closes exactly: its two rails are
+    /// closed curves and its first and last sections are one curve. The
+    /// stations must agree to half the spine's tolerance.
+    pub fn fit_closed_section(
+        spine: NumericalFilletSpine,
+        section: &NumericalFilletSection,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        Self::fit_closing(spine, section, true, dec)
+    }
+
+    fn fit_closing(
+        spine: NumericalFilletSpine,
+        section: &NumericalFilletSection,
+        closed: bool,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         match section {
-            NumericalFilletSection::Circular => Self::fit_rows(spine, packed, dec),
+            NumericalFilletSection::Circular => Self::fit_rows(spine, packed, closed, dec),
             NumericalFilletSection::Curvature { fullness } => {
                 let fullness = fullness.to_f64_nearest();
                 if !(fullness > 0.0 && fullness <= 1.25) {
@@ -463,6 +513,7 @@ impl NumericalSplineFillet {
                 Self::fit_rows(
                     spine,
                     |problem, node, dec| smooth_packed(problem, node, fullness, dec),
+                    closed,
                     dec,
                 )
             }
@@ -472,6 +523,7 @@ impl NumericalSplineFillet {
     fn fit_rows<const N: usize>(
         mut spine: NumericalFilletSpine,
         pack: impl Fn(&Problem, &NumericalSpineNode, &mut Decider) -> Result<[Rational; N], Refusal>,
+        closed: bool,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let radius = spine.problem.supports[0].distance.abs();
@@ -483,11 +535,14 @@ impl NumericalSplineFillet {
         let mut samples = 0;
         let basis = validation::Basis::new(rows(N) - 1);
         for round in 0..=MAX_DEPTH {
-            let values = spine
+            let mut values = spine
                 .nodes
                 .iter()
                 .map(|node| pack(&spine.problem, node, dec))
                 .collect::<Result<Vec<_>, _>>()?;
+            if closed {
+                close_ring(&mut values, &spine.tolerance_mm)?;
+            }
             let fitted = candidate(&spine.nodes, &values, dec)?;
             let mut inserted = Vec::new();
             let mut upper = Rational::zero();

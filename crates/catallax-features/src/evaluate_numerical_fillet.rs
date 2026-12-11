@@ -474,19 +474,23 @@ impl Context {
                 });
             }
             let laws = rounding.laws(model, target.body, legacy, earlier, dec)?;
-            // A law or a curvature-continuous section builds one open strip
-            // only: a closed ring needs a band publication and strips that
-            // meet need a junction. Refuse those before the walk, which
-            // costs millions of work units.
+            // A law or a curvature-continuous section builds one open strip,
+            // or separate closed rings of one edge each: strips that meet
+            // need a junction. Refuse those before the walk, which costs
+            // millions of work units.
             let one_open_strip = matches!(
                 grouped.as_slice(),
                 [chain] if chain.edges.len() == 1 && !chain.closed
             );
-            if !ball && !one_open_strip {
+            let rings = !grouped.is_empty()
+                && grouped
+                    .iter()
+                    .all(|chain| chain.closed && chain.edges.len() == 1);
+            if !ball && !one_open_strip && !rings {
                 return Err(if grouped.iter().any(|chain| chain.closed) {
                     Refusal::new(
                         "fillet.unsupported-topology",
-                        "a fitted curvature-continuous ring needs a band publication split at its supports' seams",
+                        "a fitted variable or curvature-continuous ring of several edges, or a ring beside other strips, needs a junction construction",
                     )
                 } else {
                     Refusal::new(
@@ -495,10 +499,25 @@ impl Context {
                     )
                 });
             }
+            // Each ring's strip starts at the ring's vertex in the embedded
+            // body, where the periodic faces beside it have their seams.
+            let ring_starts = if !ball && rings {
+                Some(crate::numerical_embedding::ring_vertex_positions(
+                    model,
+                    target.body,
+                    dec,
+                )?)
+            } else {
+                None
+            };
+            if !ball && one_open_strip {
+                continues_tangentially(model, target.body, &grouped[0].edges[0], dec)?;
+            }
             let profile = crate::fillet::numerical::rolling::Profile {
                 radius: radius.clone(),
                 laws: laws.as_ref(),
                 section: rounding.section(),
+                ring_starts: ring_starts.as_ref(),
             };
             let chains = crate::fillet::numerical::rolling::construct_profile(
                 model,
@@ -539,7 +558,19 @@ impl Context {
                     }],
                 );
             }
-            let body = if chains.len() == 1 && chains[0].strips.len() == 1 && !chains[0].closed {
+            let body = if ring_starts.is_some() {
+                let mut body = source;
+                for chain in &chains {
+                    body = crate::fillet::numerical::ring::cap_ring(
+                        &body,
+                        &chain.strips[0],
+                        step.as_str(),
+                        &tolerance,
+                        dec,
+                    )?;
+                }
+                body
+            } else if chains.len() == 1 && chains[0].strips.len() == 1 && !chains[0].closed {
                 crate::fillet::numerical::body::cap_strip(
                     &source,
                     &chains[0].strips[0],
@@ -787,6 +818,71 @@ impl Context {
         );
         Ok(())
     }
+}
+
+/// Refuses a strip whose edge runs on tangentially at an end into an edge it
+/// is not blended with: a face there is tangent to one of the strip's
+/// supports, so it cannot cut the strip off.
+fn continues_tangentially(
+    model: &Model,
+    body: BodyId,
+    source: &crate::fillet_build::chains::ChainEdge,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let edge = model.edge(source.edge);
+    for vertex in [edge.start, edge.end].into_iter().flatten() {
+        let point = model.geom().position(model.vertex(vertex).point);
+        for face in model.faces_of_body(body) {
+            if source.faces.contains(&face) {
+                continue;
+            }
+            let meets = model.face(face).loops.iter().any(|boundary| {
+                matches!(model.loop_(*boundary), catallax_topology::Loop::Coedges(uses)
+                if uses.iter().any(|coedge| {
+                    let other = model.edge(model.coedge(*coedge).edge);
+                    other.start == Some(vertex) || other.end == Some(vertex)
+                }))
+            });
+            if !meets {
+                continue;
+            }
+            dec.charge_work(1)?;
+            let surface = |face| model.geom().surface(model.face(face).surface);
+            // A normal that cannot be read here decides nothing.
+            let Ok(normal) = surface(face).normal_at(&point, dec) else {
+                continue;
+            };
+            for support in source.faces {
+                let Ok(other) = surface(support).normal_at(&point, dec) else {
+                    continue;
+                };
+                let cross = normal.cross(&other);
+                let mut parallel = true;
+                for value in [&cross.x, &cross.y, &cross.z] {
+                    let enclosure = dec.enclose_budgeted_at(value, 128)?;
+                    if enclosure.lo().sign() == catallax_numbers::Sign::Positive
+                        || enclosure.hi().sign() == catallax_numbers::Sign::Negative
+                    {
+                        parallel = false;
+                    }
+                }
+                if parallel {
+                    let mut at = [0.0; 3];
+                    for (slot, value) in at.iter_mut().zip([&point.x, &point.y, &point.z]) {
+                        *slot = dec.enclose_budgeted_at(value, 64)?.mid().to_f64_nearest();
+                    }
+                    let [x, y, z] = at;
+                    return Err(Refusal::new(
+                        "fillet.unsupported-end",
+                        format!(
+                            "the edge continues tangentially at ({x:.3}, {y:.3}, {z:.3}) into an edge it is not blended with, so no face cuts its strip off there"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether both faces of an edge are retained rational spline atlases.

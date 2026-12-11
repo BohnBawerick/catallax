@@ -12,7 +12,7 @@ use catallax_intersect::{
     tangent_at,
 };
 use catallax_numbers::{
-    Decider, Fact, FactKind, FactOrigin, Outcome, Refusal, Sign, StrictOrder, ZeroProof,
+    Decider, Fact, FactBook, FactKind, FactOrigin, Outcome, Refusal, Sign, StrictOrder, ZeroProof,
 };
 use catallax_shapes::{
     Curve, CurveId, GeomKey, MeetOf, Plane, Point3, PointDef, PointId, RVector3, SplineSupport,
@@ -47,34 +47,31 @@ fn plane_through(
     });
     Ok(Some(surface))
 }
-fn auxiliary_geometry(model: &Model) -> (BTreeSet<SurfaceId>, BTreeSet<CurveId>) {
-    let facts = model.geom().facts();
-    let mut planes = BTreeSet::new();
-    let mut inputs = BTreeSet::new();
-    for fact in facts.iter() {
-        if fact.origin == FactOrigin::Construction(PROBE_CONSTRUCTION) {
-            if let GeomKey::Surface(surface) = fact.b {
-                planes.insert(surface);
-            }
-            if let GeomKey::Curve(curve) = fact.a {
-                inputs.insert(curve);
-            }
-        }
-    }
-    // Curves used to construct probe planes remain inputs. Only sections
-    // constructed from those planes are auxiliary probe geometry.
-    let curves = facts
+// Probe geometry: the planes a probe constructs, and the sections those
+// planes cut. Curves a plane was constructed through stay inputs. Each test
+// reads only the facts that name its subject.
+fn probe_plane(facts: &FactBook<GeomKey>, surface: SurfaceId) -> bool {
+    facts
+        .facts_about(GeomKey::Surface(surface))
         .iter()
-        .filter_map(|fact| match (fact.kind, fact.a, fact.b) {
-            (FactKind::Incident, GeomKey::Curve(curve), GeomKey::Surface(surface))
-                if planes.contains(&surface) && !inputs.contains(&curve) =>
-            {
-                Some(curve)
-            }
-            _ => None,
+        .any(|fact| {
+            fact.origin == FactOrigin::Construction(PROBE_CONSTRUCTION)
+                && fact.b == GeomKey::Surface(surface)
         })
-        .collect();
-    (planes, curves)
+}
+fn probe_section(facts: &FactBook<GeomKey>, curve: CurveId) -> bool {
+    let about = facts.facts_about(GeomKey::Curve(curve));
+    let input = about.iter().any(|fact| {
+        fact.origin == FactOrigin::Construction(PROBE_CONSTRUCTION)
+            && fact.a == GeomKey::Curve(curve)
+    });
+    !input
+        && about.iter().any(|fact| match (fact.kind, fact.a, fact.b) {
+            (FactKind::Incident, GeomKey::Curve(c), GeomKey::Surface(surface)) => {
+                c == curve && probe_plane(facts, surface)
+            }
+            _ => false,
+        })
 }
 fn boundary(model: &Model, face: FaceId) -> Vec<(EdgeId, Sense)> {
     let mut uses: BTreeMap<EdgeId, i32> = BTreeMap::new();
@@ -329,7 +326,7 @@ fn try_surface(
     Ok(None)
 }
 fn known(model: &Model, point: PointId) -> (Vec<SurfaceId>, Vec<CurveId>) {
-    let (auxiliary_planes, auxiliary_curves) = auxiliary_geometry(model);
+    let facts = model.geom().facts();
     let mut surfaces = Vec::new();
     let mut curves = Vec::new();
     if let PointDef::Meet(m) = model.geom().point(point) {
@@ -353,7 +350,7 @@ fn known(model: &Model, point: PointId) -> (Vec<SurfaceId>, Vec<CurveId>) {
     }
     // Keep proof facts, but do not feed derived probe geometry back into the
     // next query's seed set. Its field can be more expensive than the carrier's.
-    curves.retain(|curve| !auxiliary_curves.contains(curve));
+    curves.retain(|&curve| !probe_section(facts, curve));
     let mut seen = BTreeSet::new();
     let mut index = 0;
     while index < curves.len() {
@@ -380,14 +377,14 @@ fn known(model: &Model, point: PointId) -> (Vec<SurfaceId>, Vec<CurveId>) {
                 };
                 if let GeomKey::Curve(c) = other
                     && !seen.contains(&c)
-                    && !auxiliary_curves.contains(&c)
+                    && !probe_section(facts, c)
                 {
                     curves.push(c);
                 }
             }
         }
     }
-    surfaces.retain(|surface| !auxiliary_planes.contains(surface));
+    surfaces.retain(|&surface| !probe_plane(facts, surface));
     surfaces.sort();
     surfaces.dedup();
     curves.sort();

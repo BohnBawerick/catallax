@@ -163,7 +163,7 @@ fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
     use catallax_import::tolerant::opened::{self, BodyView};
     use catallax_shapes::Surface;
 
-    let original = String::from_utf8(source("0.")).unwrap();
+    let original = String::from_utf8(source("-1.99999999")).unwrap();
     let max = original
         .lines()
         .filter_map(|line| {

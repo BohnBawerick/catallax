@@ -415,12 +415,6 @@ impl SectionTracePiece {
                 let mut at = [value.clone(), value.clone()];
                 at[cell.solved] = root;
                 let point = span.point(&at);
-                let fraction =
-                    (&value - &cell.ends[0][free]) / (&cell.ends[1][free] - &cell.ends[0][free]);
-                self.branch.charts[cell.chart].data.placed.keep(&point, &at);
-                self.branch
-                    .placed
-                    .keep(&point, &(self.cell, fraction, Some(at)));
                 found = Some(point);
             }
         }

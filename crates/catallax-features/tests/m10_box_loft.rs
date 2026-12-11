@@ -4,7 +4,8 @@
 use catallax_numbers::{Decider, Rational, Real, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_shapes::{
-    Plane, Point3, RationalAtlas, SectionHits, SectionSurface, SplineSupport, Surface, Vector3,
+    Plane, Point3, RPoint3, RationalAtlas, SectionHits, SectionSurface, SplineSupport, Surface,
+    Vector3,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -291,7 +292,7 @@ fn boolean(kind: &str, case: &str) -> ((usize, usize, usize), u64) {
     let (result, work) = with_operation_budget(20_000_000, || {
         catallax_features::evaluate(&recipe, &mut Decider::default())
     });
-    let built = result.unwrap_or_else(|error| panic!("{kind} {case} {work:?}: {error:?}"));
+    let mut built = result.unwrap_or_else(|error| panic!("{kind} {case} {work:?}: {error:?}"));
     assert!(!work.exhausted, "{kind} {case}: {work:?}");
     let body = built.model.body(built.result);
     assert_eq!(
@@ -312,6 +313,24 @@ fn boolean(kind: &str, case: &str) -> ((usize, usize, usize), u64) {
             [edge.start, edge.end].into_iter().flatten()
         })
         .collect();
+    if case == "side" {
+        let above_roof_in_box = RPoint3::new(2.into(), 5.into(), 1.into());
+        let expected = if kind == "union" {
+            catallax_boolean::Containment::Inside
+        } else {
+            catallax_boolean::Containment::Outside
+        };
+        let actual = catallax_boolean::classify_point(
+            &mut built.model,
+            built.result,
+            &above_roof_in_box,
+            &mut Decider::default(),
+        );
+        assert!(
+            matches!(actual, catallax_numbers::Outcome::Proven(found) if found == expected),
+            "{kind} {case} at {above_roof_in_box:?}: expected {expected:?}, got {actual:?}"
+        );
+    }
     ((faces.len(), edges.len(), vertices.len()), work.used)
 }
 

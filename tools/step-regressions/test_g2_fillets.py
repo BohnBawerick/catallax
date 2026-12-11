@@ -26,8 +26,9 @@ from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
 from OCP.GeomAbs import GeomAbs_BSplineSurface, GeomAbs_Cylinder
-from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepLProp import BRepLProp_SLProps
+from OCP.ShapeAnalysis import ShapeAnalysis_Surface
 from OCP.GProp import GProp_GProps
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_IN, TopAbs_OUT, TopAbs_SOLID
 from OCP.TopExp import TopExp, TopExp_Explorer
@@ -112,6 +113,146 @@ RINGS = {
     'g2-hole-rim.step': ((20, 20), 5.0, ring_volume(16000 - 250 * math.pi, 5.0, 1.0, -1)),
     'g2-boss-root.step': ((30, 20), 8.0, ring_volume(24000 + 640 * math.pi, 8.0, 2.0, 1)),
 }
+
+
+def section_integral(s, length, steps=20000):
+    """The integral of `length(y)` over the region a right-angle section of
+    contact distance `s` removes, with `y` the distance from the first face:
+    Simpson's rule along the section."""
+    f = step_fraction(1)
+    y = power_basis([s, s * (1 - f), s * (1 - 2 * f), 0.0, 0.0, 0.0])
+    z = power_basis([0.0, 0.0, 0.0, s * (1 - 2 * f), s * (1 - f), s])
+    dy = [k * c for k, c in enumerate(y)][1:]
+
+    def value(poly, t):
+        out = 0.0
+        for c in reversed(poly):
+            out = out * t + c
+        return out
+
+    total = 0.0
+    for i in range(steps + 1):
+        t = i / steps
+        weight = 1 if i in (0, steps) else 4 if i % 2 else 2
+        total += weight * value(z, t) * length(value(y, t)) * abs(value(dy, t))
+    return total / (3 * steps)
+
+
+# A block 40 x 10 x 15 joined to a rod of radius 10: the round on the block's
+# top edge y = 5 runs from x = 40 to the rod's wall. A bar 40 x 16 x 10 with a
+# half disc end and a peg of radius 8 on it: the round on its front top edge
+# runs to the peg's wall. Faces and volume.
+BLOCK_AND_ROD = (3000 * math.pi + 6000
+                 - 15 * (5 * math.sqrt(75) + 100 * math.asin(0.5)))
+BAR_AND_PEG = 6400 + 960 * math.pi
+TO_THE_ROD = section_integral(2, lambda y: 40 - math.sqrt(100 - (5 - y) ** 2))
+TO_THE_PEG = section_integral(2, lambda y: 40 - math.sqrt(64 - (8 - y) ** 2))
+ENDS = {
+    'g2-block-into-cylinder.step': (8, BLOCK_AND_ROD - TO_THE_ROD),
+    'g2-peg-front.step': (8, BAR_AND_PEG - TO_THE_PEG),
+}
+
+# Corners of three rounds: faces, the rounds' radius, and the volume if each
+# round ran whole to the vertex. A fitted patch has no closed form: it lies in
+# the cube of side r at the vertex, so the volume is within r^3 of that.
+BALL = 1 - math.pi / 4
+CORNERS = {
+    'g2-box-corner.step': (10, 3.0, 24000 - 90 * removed_area(3, 1)),
+    'g2-pocket-corner.step': (15, 2.0, 21000 + 55 * removed_area(2, 1)),
+    'g2-bar-corner.step': (11, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1)),
+    'rolling-corner-curvature.step': (10, 5.0, 48000 - 120 * BALL * 25),
+    'rolling-corner-tight.step': (10, 3.0, 24000 - 90 * BALL * 9),
+}
+
+
+def read_step(path):
+    """The standard reader: the raw builder's 1e-7 mm drops the pcurves of
+    fitted faces farther than that."""
+    reader = STEPControl_Reader()
+    assert reader.ReadFile(str(path)) == IFSelect_RetDone, path
+    assert reader.TransferRoots() > 0
+    return reader.OneShape()
+
+
+def volume_of(shape):
+    properties = GProp_GProps()
+    BRepGProp.VolumePropertiesGK_s(shape, properties, Eps=1e-10, OnlyClosed=True)
+    return properties.Mass()
+
+
+def normal_and_curvature(face, point, direction):
+    """The surface normal at `point` and the normal curvature along
+    `direction`, or across it in the tangent plane when `direction` is
+    None."""
+    surface = BRep_Tool.Surface_s(face)
+    uv = ShapeAnalysis_Surface(surface).ValueOfUV(point, 1e-7)
+    props = BRepLProp_SLProps(BRepAdaptor_Surface(face), uv.X(), uv.Y(), 2, 1e-9)
+    du, dv = props.D1U(), props.D1V()
+    normal = du.Crossed(dv)
+    normal.Normalize()
+    across = normal.Crossed(direction)
+    e, f, g = du.Dot(du), du.Dot(dv), dv.Dot(dv)
+    l, m, n = props.D2U().Dot(normal), props.DUV().Dot(normal), props.D2V().Dot(normal)
+    a = (across.Dot(du) * g - across.Dot(dv) * f) / (e * g - f * f)
+    b = (across.Dot(dv) * e - across.Dot(du) * f) / (e * g - f * f)
+    curvature = (l * a * a + 2 * m * a * b + n * b * b) / (e * a * a + 2 * f * a * b + g * b * b)
+    return normal, curvature
+
+
+def patch_seams(shape):
+    """The corner patch, the spline face of three edges, and for each of its
+    edges the largest angle between the normals of the patch and the round
+    beside it and the largest step in normal curvature across the edge."""
+    faces = [TopoDS.Face(f) for f in items(shape, TopAbs_FACE)]
+    splines = [f for f in faces
+               if BRepAdaptor_Surface(f).GetType() == GeomAbs_BSplineSurface]
+    patches = [f for f in splines if len(list(items(f, TopAbs_EDGE))) == 3]
+    assert len(patches) == 1, len(patches)
+    patch = patches[0]
+    found = []
+    for edge in items(patch, TopAbs_EDGE):
+        beside = [f for f in splines if not f.IsSame(patch)
+                  and any(e.IsSame(edge) for e in items(f, TopAbs_EDGE))]
+        assert len(beside) == 1, len(beside)
+        curve = BRepAdaptor_Curve(TopoDS.Edge(edge))
+        first, last = curve.FirstParameter(), curve.LastParameter()
+        angle = step = 0.0
+        for k in range(1, 24):
+            t = first + (last - first) * k / 24
+            point = curve.Value(t)
+            tangent = curve.DN(t, 1)
+            tangent.Normalize()
+            n0, k0 = normal_and_curvature(patch, point, tangent)
+            n1, k1 = normal_and_curvature(beside[0], point, tangent)
+            angle = max(angle, math.acos(min(1.0, abs(n0.Dot(n1)))))
+            step = max(step, abs(abs(k0) - abs(k1)))
+        found.append((angle, step))
+    return found
+
+
+def check_end(case, path, faces, volume):
+    shape = read_step(path)
+    case.assertTrue(BRepCheck_Analyzer(shape).IsValid())
+    case.assertEqual(len(list(items(shape, TopAbs_SOLID))), 1)
+    case.assertEqual(len(list(items(shape, TopAbs_FACE))), faces)
+    found = volume_of(shape)
+    print(f'{path.name}: volume {found!r} mm^3, expected {volume!r}')
+    case.assertAlmostEqual(found, volume, delta=1e-5)
+
+
+def check_corner(case, path, faces, radius, whole):
+    shape = read_step(path)
+    case.assertTrue(BRepCheck_Analyzer(shape).IsValid())
+    case.assertEqual(len(list(items(shape, TopAbs_SOLID))), 1)
+    case.assertEqual(len(list(items(shape, TopAbs_FACE))), faces)
+    found = volume_of(shape)
+    print(f'{path.name}: volume {found!r} mm^3, {found - whole:+.6f} from whole rounds')
+    case.assertLess(abs(found - whole), radius ** 3)
+    # The agreed bound on a patch's seams: 0.5% of 1 / r.
+    for angle, step in patch_seams(shape):
+        print(f'{path.name}: seam normals {angle:.3e} rad apart, curvature step {step:.3e} / mm')
+        case.assertLess(angle, 1e-4)
+        case.assertLess(step, 0.005 / radius)
 
 
 CASES = {
@@ -243,6 +384,23 @@ class G2FilletOracles(unittest.TestCase):
                     print(f'{name}: rail curvature off its support\'s by {worst}')
                     self.assertLess(worst['plane'], 1e-6)
                     self.assertLess(worst['wall'], 5e-4)
+
+    def test_fitted_ends_and_corners_read_as_valid_with_curvature_continuous_seams(self):
+        with tempfile.TemporaryDirectory(prefix='catallax-g2-corners-') as directory:
+            proof = Path(directory)
+            environment = dict(os.environ)
+            environment['CATALLAX_G2_PROOF'] = str(proof)
+            subprocess.run([
+                'cargo', 'test', '--release', '-p', 'catallax-features', '--test', 'g2_fillets',
+                '--', '--nocapture', 'a_block_edge', 'a_bar_edge', 'three_g2_edges',
+                'a_pockets', 'a_bars_corner', 'rolling_rounds',
+            ], cwd=ROOT, env=environment, check=True, timeout=2400)
+            for name, (faces, volume) in ENDS.items():
+                with self.subTest(file=name):
+                    check_end(self, proof / name, faces, volume)
+            for name, (faces, radius, whole) in CORNERS.items():
+                with self.subTest(file=name):
+                    check_corner(self, proof / name, faces, radius, whole)
 
     def test_opencascade_circular_fillet_jumps_in_curvature_at_its_rail(self):
         box = BRepPrimAPI_MakeBox(20, 20, 10).Shape()

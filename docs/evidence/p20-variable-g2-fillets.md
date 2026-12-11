@@ -175,3 +175,121 @@ fillet, and the corner and setback cases remain.
 - **Corners and setbacks.** The 19 corner and setback cases need G2 corner
   patches, and several need a setback option `fillet_g2` does not have yet.
   They are the next batch.
+
+## Third batch: seams, tangent ends and corners
+
+This batch builds the two source bodies the embedding refused and adds
+corner patches. The exact builders are unchanged, and so is every exact
+answer of `fillet`, `fillet_variable` and `fillet_g2`.
+
+### Construction
+
+- **A seam vertex on a rim arc.** A cylinder or cone face with one closed
+  rim gets its seam from that rim's vertex down the meridian of the other
+  rim's first vertex. Where that meridian holds another vertex of the rim,
+  admission refuses the seam. The embedding now sees this before it draws
+  the seam (`rings::seam_meets_rim`), cuts the rim's longest clear circle
+  arc at its middle in a scratch copy of the model, and embeds that copy
+  (`crates/catallax-features/src/numerical_embedding/seams.rs`). The faces
+  keep their keys, and the new vertex is keyed `<edge>:seam-vertex`. A body
+  whose seam was admitted before takes the old path, with no added work.
+- **A tangent face that cuts the strip.** The peg's wall is tangent to the
+  bar's front face along the line where the rolled edge ends, and no edge
+  runs on from there. The check of the second batch now refuses only where
+  an edge does run on (`runs_on` in `evaluate_numerical_fillet.rs`). The
+  strip's rail on the front face touches the wall at one point, where the
+  cut's first station is singular, so the cut is marched from that rail
+  (`trace_touching`, `solve_touching` and `solve_leaving` in
+  `crates/catallax-shapes/src/spline_fillet/numerical.rs`). The march is
+  tried only after the ordinary cut refuses.
+- **Corner patches.** RECIPE.md section 4.5.3 defines the patch that closes
+  three strips at a corner of plane faces square to each other. Its carrier
+  is fitted in `numerical_corner_patch.rs`: a quintic spline graph on
+  whole-number knots, with the three sections weighted 100 to 1 in the fit.
+  `fillet_numerical_vertex.rs` builds the corner's ball and sections as it
+  does for a sphere corner, and `fillet_rolling_corner_body.rs` publishes
+  strips that end on a patch at some ends and on a face at the others. A
+  strip that ends on a plane square to its edge ends on its own section
+  there, with no march.
+- **Rounds that pass into the corner.** With `"corner": "curvature"` the
+  rolling ball's rounds pass from their arc to the corner's section within
+  the setback (`NumericalRadiusLaw::into_corners`,
+  `NumericalFilletSection::IntoCorner`). The step between them is made of
+  three cubics on stations at binary fractions of the edge's parameter, so
+  along a straight edge the fitted strip's cubic spans reproduce it from 13
+  stations. `station_slopes` takes the stations where the pieces meet and
+  keeps each slope's interpolant on one side of them.
+
+### Agreed cases
+
+| Case | Result |
+| --- | --- |
+| `every-block-cylinder-crease-block-top-edge-r2-curvature` | builds |
+| `report-peg-front-curvature-round-r2` | builds |
+| `report-fillet-curvature-three-edges-at-bar-corner` and its two `solver-residues` variants' corner | builds: the bar corner beside its peg |
+| `cov-fillet-g2-pocket-corner` | builds |
+| `9-fillet-corner-r5-curvature-default-setback` | builds |
+| `every-box-corner-three-edges-r3-curvature-setback-3-5` | builds |
+| `9-fillet-corner-curvature-with-reduce-fit`, `-with-taper-fit` | the same corner at radius 2; the fit options are SolidCraft's and have no recipe field |
+| `9-fillet-corner-setback-1-5-not-past-r2-curvature`, `-setback-2-`, `every-box-corner-three-edges-r3-curvature-setback-3-refused` | refuse, naming the radius and the corner |
+| `cov-fillet-g2-corner-beside-a-cylinder`, `cov-fillet-g2-oblique-three-edge-corner` | refuse: the corner's faces are not three planes square to each other |
+| `cov-fillet-g2-four-edge-apex-corner`, `cov-fillet-g2-five-edge-apex-corner` | refuse: more than three edges at the vertex |
+| `cov-fillet-g2-mixed-corner` | refuses: convex and concave edges at one vertex |
+| `report-fillet-g2-corner-of-bar-running-into-cylinder` | refuses: the cut of a rolling-ball round by the tangent wall is not built |
+| the two `outside-setback` cases | refuse: a Boolean after a fitted corner has no construction |
+
+### Checks
+
+`crates/catallax-features/tests/g2_fillets.rs` builds each through
+`evaluate_incremental_outcome` under the 100M allowance and checks the
+carriers against the sections and the patch's definition. The STEP files
+were read with OpenCASCADE through cadquery-ocp 8.0.1.1
+(`tools/step-regressions/test_g2_fillets.py`). All read as one valid solid.
+
+| Body | Faces | OpenCASCADE volume (mm³) | Closed form (mm³) | Build work | STEP export work |
+| --- | --- | --- | --- | --- | --- |
+| Block into a cylinder, G2 2 | 8 | 13972.999521 | 13972.999529 | 10.1M | 0.6M |
+| Peg front, G2 2 | 8 | 9395.419890 | 9395.419890 | 36.6M | 0.8M |
+| Box corner, G2 3 | 10 | 23892.808994 | none | 8.4M | 8.1M |
+| Pocket corner, G2 2 | 15 | 21029.053701 | none | 8.4M | 8.4M |
+| Bar corner beside its peg, G2 2 | 11 | 9382.064450 | none | 39.1M | 10.1M |
+| Box corner, ball 5, curvature corner | 10 | 47406.635213 | none | 50.0M | 65.4M |
+| Box corner, ball 3, setback 3.5 | 10 | 23835.743395 | none | 49.8M | 63.9M |
+
+The closed forms integrate the section over the strip's length to the wall.
+A corner has none. The box corner leaves 2.43 mm³ more than three rounds
+run whole to the vertex would, and the pocket corner 0.72 mm³ less, both
+inside the cube of side `r` at the vertex.
+
+OpenCASCADE's surface normals and normal curvatures were compared across
+every seam between a patch and its strips, at 40 stations a seam:
+
+| Body | Largest angle between normals (rad) | Largest curvature step across the seam (1/mm) | Agreed bound, 0.5% of 1/r |
+| --- | --- | --- | --- |
+| Box corner, G2 3 | 9.6e-6 | 2.5e-4 | 1.7e-3 |
+| Pocket corner, G2 2 | 9.6e-6 | 3.8e-4 | 2.5e-3 |
+| Bar corner, G2 2 | 9.3e-6 | 3.7e-4 | 2.5e-3 |
+| Box corner, ball 5 | 3.0e-6 | 5.0e-5 | 1.0e-3 |
+| Box corner, ball 3, setback 3.5 | 9.6e-6 | 2.5e-4 | 1.7e-3 |
+
+### Work
+
+Every case of this batch refused before, so all of its work is on paths
+that returned a refusal. The untouched cases of `g2_fillets` keep their
+work to the unit: the box edge 8,371, two edges 14,578, the pipe root
+8,202,241, the hole rim 33,422,310 and the boss root 37,656,468.
+
+### Limits
+
+- A patch's carrier is measured against its definition within half the class
+  cap away from its three sections, not half the fit target. A patch at the
+  target everywhere costs more than twice the work.
+- Beside a patch its carrier runs on past the corner's faces by up to about
+  2% of the radius. The face is trimmed to the patch, but a bounding box
+  taken from the carrier's parameter rectangle, as OpenCASCADE's is, is that
+  much too large.
+- A corner of rolling-ball rounds costs 50M to build and 65M to export, most
+  of it in the three rounds' strips, whose sections are rational and whose
+  stations are many. Two such corners in one step would pass the 100M
+  allowance.
+

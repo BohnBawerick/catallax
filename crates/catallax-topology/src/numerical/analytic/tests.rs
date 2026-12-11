@@ -325,8 +325,8 @@ fn recorded_half_annulus_admits_a_circle_close_to_the_inner_arc() {
         tolerance_mm: radius.clone(),
         ..NumericalOptions::default()
     };
-    for _ in 0..2 {
-        let (result, work) = with_operation_budget(DEFAULT_WORK, || {
+    for main_allowance in [13_730, 13_730] {
+        let (result, work) = with_operation_budget(main_allowance, || {
             admit_recorded(
                 BodyKind::Surface,
                 definition.clone(),
@@ -337,6 +337,7 @@ fn recorded_half_annulus_admits_a_circle_close_to_the_inner_arc() {
             )
         });
         result.unwrap();
+        assert_eq!(work.used, main_allowance);
         assert!(work.refunded > 0);
         assert!(!work.exhausted);
         definition.faces[0].loops.swap(1, 2);

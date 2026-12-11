@@ -175,36 +175,25 @@ pub(super) fn meeting_cached(
     dec: &mut Decider,
 ) -> Result<PatchPairIntersection, Refusal> {
     let (context, work) = cached_context(patches, dec)?;
-    finish(
-        patches,
-        [None, None],
-        context,
-        work,
-        |_| None,
-        std::convert::identity,
-        dec,
-    )
+    finish(patches, [None, None], context, work, dec)
 }
 
+/// The straight border proof first, on the faces' original tensor spans.
+/// When it declines, the cached-span cell search runs as it always did.
 pub(super) fn meeting_with_border(
     first: &RationalAtlas,
     second: &RationalAtlas,
     dec: &mut Decider,
 ) -> Result<AtlasPairMeeting, Refusal> {
-    let patches = [Source::Atlas(first), Source::Atlas(second)];
-    let (context, work) = cached_context(patches, dec)?;
-    finish(
-        patches,
-        [None, None],
-        context,
-        work,
-        |dec| border::prove([first, second], dec),
-        AtlasPairMeeting::Cells,
-        dec,
-    )
+    if let Some(curve) = border::prove([first, second], dec) {
+        return Ok(AtlasPairMeeting::StraightBorder(curve));
+    }
+    meeting_cached([Source::Atlas(first), Source::Atlas(second)], dec).map(AtlasPairMeeting::Cells)
 }
 
-fn cached_context(
+/// The search context with cached span polynomials, and the work counter's
+/// kind and start.
+pub(super) fn cached_context(
     patches: [Source<'_>; 2],
     dec: &mut Decider,
 ) -> Result<(Context, (bool, u64)), Refusal> {

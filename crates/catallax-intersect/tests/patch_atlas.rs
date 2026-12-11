@@ -184,11 +184,18 @@ fn atlas_pairs_answer_queries_and_identify_their_branches() {
 
 #[test]
 fn atlas_pair_shared_straight_border_has_exact_contact_and_orientation() {
-    fn extrusion(rows: [[&str; 2]; 3], dec: &mut Decider) -> Surface {
+    fn extrusion(rows: [[&str; 2]; 3], shift: &[Rational; 3], dec: &mut Decider) -> Surface {
         let points = rows
             .iter()
             .flat_map(|[x, y]| {
-                [0, 2].map(|z| Point3::new(r(x).into(), r(y).into(), Real::from_i64(z)))
+                [0, 2].map(|z| {
+                    let [x, y, z] = [r(x), r(y), Rational::from_i64(z)];
+                    Point3::new(
+                        (&x + &shift[0]).into(),
+                        (&y + &shift[1]).into(),
+                        (&z + &shift[2]).into(),
+                    )
+                })
             })
             .collect();
         let bezier_knots = |degree: usize| {
@@ -217,12 +224,19 @@ fn atlas_pair_shared_straight_border_has_exact_contact_and_orientation() {
 
     let mut dec = Decider::default();
     let mut geom = GeomStore::new();
-    let a = geom.add_surface(extrusion(
-        [["1", "0"], ["1", "99/100"], ["0", "1"]],
-        &mut dec,
-    ));
-    let b = geom.add_surface(extrusion([["0", "1"], ["-1", "1"], ["-1", "0"]], &mut dec));
-    for (first, second, heights) in [(a, b, [0, 2]), (b, a, [2, 0])] {
+    let origin = [Rational::zero(), Rational::zero(), Rational::zero()];
+    let moved = [r("627/5"), r("-401/5"), r("203/5")];
+    // Chart admission cuts the shifted faces far finer. The proof reads the
+    // original spans, so both poses answer inside the same allowance.
+    let mut cases = Vec::new();
+    for shift in [origin, moved] {
+        let a = extrusion([["1", "0"], ["1", "99/100"], ["0", "1"]], &shift, &mut dec);
+        let b = extrusion([["0", "1"], ["-1", "1"], ["-1", "0"]], &shift, &mut dec);
+        let [a, b] = [a, b].map(|surface| geom.add_surface(surface));
+        cases.push((a, b, [0, 2], shift.clone()));
+        cases.push((b, a, [2, 0], shift));
+    }
+    for (first, second, heights, shift) in cases {
         let (answer, work) = with_operation_budget(3_000_000, || {
             intersect_surfaces(&mut geom, first, second, &mut dec)
         });
@@ -241,10 +255,12 @@ fn atlas_pair_shared_straight_border_has_exact_contact_and_orientation() {
         assert_eq!(curve.degree(), 1);
         assert_eq!(curve.control_count(), 2);
         for (point, z) in curve.controls().zip(heights) {
-            assert_eq!(
-                point.rational_components().unwrap(),
-                [&Rational::zero(), &Rational::one(), &Rational::from_i64(z)],
-            );
+            let [x, y, z] = [
+                shift[0].clone(),
+                &Rational::one() + &shift[1],
+                &Rational::from_i64(z) + &shift[2],
+            ];
+            assert_eq!(point.rational_components().unwrap(), [&x, &y, &z]);
         }
         assert!(!work.exhausted);
     }

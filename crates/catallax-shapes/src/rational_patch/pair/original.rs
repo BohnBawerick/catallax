@@ -29,7 +29,7 @@ fn failure(detail: &'static str) -> Refusal {
 }
 
 impl OriginalAtlas {
-    fn new(atlas: &RationalAtlas, dec: &mut Decider) -> Result<Arc<Self>, Refusal> {
+    pub(super) fn new(atlas: &RationalAtlas, dec: &mut Decider) -> Result<Arc<Self>, Refusal> {
         let source = atlas.source();
         let knots = source.knots();
         let mut covers: BTreeMap<[usize; 2], Vec<usize>> = BTreeMap::new();

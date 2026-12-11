@@ -1,5 +1,6 @@
 //! Complete border meetings of a narrow class of rational extrusions.
 
+use super::original::OriginalAtlas;
 use super::*;
 use net::{add, cross, mul, sub};
 
@@ -12,7 +13,19 @@ fn declined() -> Refusal {
     )
 }
 
-pub(super) fn prove(atlases: [&RationalAtlas; 2], dec: &Decider) -> Option<AtlasPairMeeting> {
+/// Most work one attempt may charge: the two source spans' cells, their
+/// root exclusion and the border proof.
+const BORDER_WORK: u64 = 250_000;
+
+/// The shared straight border of two single-span rational extrusions, when
+/// it is their whole meeting and they cross along it.
+///
+/// The attempt reads the faces as their original tensor spans, one cell
+/// each, so it does not depend on how many charts admission cut them into.
+/// It asks the existing root exclusion about that one pair first and proves
+/// the border only if the pair survives. Every charge of a declined attempt
+/// goes back, and the caller's search starts with the allowance it had.
+pub(super) fn prove(atlases: [&RationalAtlas; 2], dec: &mut Decider) -> Option<BSplineCurve> {
     let sources = atlases.map(RationalAtlas::source);
     if !catallax_numbers::operation_budget_active()
         || atlases
@@ -25,10 +38,21 @@ pub(super) fn prove(atlases: [&RationalAtlas; 2], dec: &Decider) -> Option<Atlas
         return None;
     }
     catallax_numbers::capped_attempt(|| {
-        catallax_numbers::cap_attempt(100_000);
-        let mut proof = Decider::new(*dec.policy());
-        proof.set_deadline(dec.deadline());
-        certify(sources, &mut proof).map(AtlasPairMeeting::StraightBorder)
+        catallax_numbers::cap_attempt(BORDER_WORK);
+        // Each proves that its charts cover the whole tensor rectangle.
+        let originals = [
+            OriginalAtlas::new(atlases[0], dec)?,
+            OriginalAtlas::new(atlases[1], dec)?,
+        ];
+        let (context, _) =
+            prepared::cached_context(originals.each_ref().map(Source::Original), dec)?;
+        let ([first], [second]) = (&context.sides[0].spans[..], &context.sides[1].spans[..]) else {
+            return Err(declined());
+        };
+        if face::excluded(&context, &first.root, &second.root, dec)? {
+            return Err(declined());
+        }
+        certify(sources, dec)
     })
     .ok()
 }
@@ -71,8 +95,8 @@ fn extrusion(source: &BSplineSurface, dec: &mut Decider) -> Result<V3, Refusal> 
 }
 
 fn certify(sources: [&BSplineSurface; 2], dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
-    // One clamped span per direction, so this logical atlas covers the
-    // entire tensor rectangle even if admission needed several charts.
+    // One clamped span per direction, and the caller proved that each face
+    // covers its whole tensor rectangle, whatever charts admission cut.
     let [a, b] = sources.map(BSplineSurface::controls);
     for (i, j) in [(0, 4), (4, 0)] {
         if !same(&a[i], &b[j], dec)? || !same(&a[i + 1], &b[j + 1], dec)? {

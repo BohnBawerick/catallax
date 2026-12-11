@@ -248,7 +248,8 @@ pub struct PatchPairSearch {
 pub enum AtlasPairMeeting {
     /// The unchanged cell search result.
     Cells(PatchPairIntersection),
-    /// Both faces cross along one straight border, oriented by their normals.
+    /// The faces cross along one shared straight border and meet nowhere
+    /// else. The segment runs along the first normal cross the second.
     StraightBorder(BSplineCurve),
 }
 
@@ -891,35 +892,28 @@ fn meeting(
         distances,
         Context::new(sides, rotation),
         (budget, start),
-        |_| None,
-        std::convert::identity,
         dec,
     )
 }
 
-fn finish<T>(
+fn finish(
     patches: [Source<'_>; 2],
     distances: [Option<Rational>; 2],
     context: Context,
     (budget, start): (bool, u64),
-    prove_border: impl FnOnce(&Decider) -> Option<T>,
-    from_cells: impl FnOnce(PatchPairIntersection) -> T,
     dec: &mut Decider,
-) -> Result<T, Refusal> {
+) -> Result<PatchPairIntersection, Refusal> {
     let reuse = patches
         .iter()
         .any(|source| matches!(source, Source::Original(_)));
-    let (arcs, mut search) = match run::search(&context, reuse, prove_border, dec)? {
-        run::Search::Cells(arcs, search) => (arcs, search),
-        run::Search::Proved(result) => return Ok(result),
-    };
+    let (arcs, mut search) = run::search(&context, reuse, dec)?;
     let branches = join::branches(&context, arcs, dec)?;
     search.work = if budget {
         catallax_numbers::current_operation_work().used
     } else {
         dec.stats().work
     } - start;
-    Ok(from_cells(PatchPairIntersection {
+    Ok(PatchPairIntersection {
         first: patches[0].retained(),
         distance: distances[0].clone(),
         second: patches[1].retained(),
@@ -927,5 +921,5 @@ fn finish<T>(
         rotation: context.rotation,
         branches,
         search,
-    }))
+    })
 }

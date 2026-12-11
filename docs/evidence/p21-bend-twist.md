@@ -124,7 +124,7 @@ The work falls by under one percent: the proofs cost less than the gap search ad
 | The same, twisted 60 degrees | 3 | 200 by 64 | 190,925,270 | 287,625,943 | 3.9e-7 |
 | Prism under a Bezier arch, twisted 30 degrees | 4 | 16 by 4 | 3,891,751 | 636,051 | 1.9e-6 |
 | The same prism, bent | 4 | 104 by 4 | 7,015,354 | 4,711,382 | 1.4e-6 |
-| The twisted bar, then bent (both steps) | 6 | 126 by 4 | 14,859,097 | 10,221,785 | 1.2e-6 |
+| The twisted bar, then bent (both steps) | 6 | 124 by 4 | 14,859,097 | 10,221,785 | 1.2e-6 |
 | Pocket with its rim rounded by the rolling ball (19 faces), twisted 10 degrees | 19 | 64 by 64 | 270,856,028 | 326,602,244 | 8.9e-7 |
 
 Every result is inside rule T2's cap of 1e-5 mm, and all but the three with spline sources are inside its 1e-6 mm target. The two prism rows carry the kernel prover's bound for the arch's uses, 9.96e-7 mm against its limit of 1e-6 mm, which is why they sit just above the target. The twisted bar that is then bent took its source gaps from what the twist stated and proved none again.

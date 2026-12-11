@@ -200,10 +200,14 @@ Independent normals certify a crossing and orient the finite segment.
 The proof has a 100,000-unit cap. On a decline, the cell search resumes
 with its original allowance.
 
-The recorded replay compared release `ssi_case` at `fec6609e0675` and
+### Replay before the proof changes
+
+This replay compared release `ssi_case` at `fec6609e0675` and
 `1c76216f5a22` on the same pinned corpus, scorer mode, tolerance and work
 allowance as the graph-gap replay. Each build ran all 119 pairs in all
-four poses.
+four poses. The results below predate the change to root exclusion ordering
+and the restriction to transverse borders with matching v endpoints.
+The final solver still needs a four-pose replay.
 
 | As-given work-limit subgroup | Before | After |
 | --- | ---: | ---: |
@@ -219,9 +223,9 @@ four poses.
 | `intersect.spline-pair-tangent` | 2 → 2 | 2 → 2 | 2 → 2 | 2 → 2 |
 | `shapes.rational-atlas-unproven` | 2 → 2 | 3 → 3 | 2 → 2 | 2 → 2 |
 
-Only `c5n_cylN_quilt_seam` changed: the kernel now returns the exact
-segment and the unmodified scorer moves it from `ERROR` to `PASS` in all
-four poses. The 257 previously delivered exact answers retained their
+Only `c5n_cylN_quilt_seam` changed. The tested build returned the exact
+segment and the unmodified scorer marked it `PASS` in all four poses,
+up from `ERROR`. The 257 previously delivered exact answers retained their
 exactness flag, answer kind and sampled geometry. No previously answered
 case refused or lost a scorer pass. No untouched case exceeded a 10% work
 increase, comparing charged plus refunded work on both builds.
@@ -232,6 +236,8 @@ increase, comparing charged plus refunded work on both builds.
 | Moved | 99,999,998 | 46,763,889 |
 | Turned | 99,999,988 | 404,432 |
 | Scaled | 99,999,913 | 83,177 |
+
+### Atlas regression
 
 The atlas SDK regression checks that the exact crossing is one straight
 segment and that swapping the arguments reverses its direction.

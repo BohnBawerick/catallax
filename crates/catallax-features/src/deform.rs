@@ -31,7 +31,21 @@ use catallax_topology::numerical::{
     CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim, NumericalTrim,
     NumericalVertex,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What the refit of one bend or twist proved (RECIPE.md section 4.20).
+///
+/// Each number is an upper bound, in millimetres, on the distance between a
+/// refitted spline and the exact warp of the source geometry at the same
+/// parameters, over the whole fitted range: a face's parameter box or an
+/// edge's parameter range.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeformBounds {
+    /// By stable face key.
+    pub faces: BTreeMap<String, Rational>,
+    /// By stable edge key.
+    pub edges: BTreeMap<String, Rational>,
+}
 
 const BITS: u32 = 128;
 type V = [f64; 3];

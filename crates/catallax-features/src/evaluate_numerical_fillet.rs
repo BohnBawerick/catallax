@@ -57,6 +57,7 @@ pub struct NumericalFilletEvaluation {
     recipe: Arc<Recipe>,
     body: NumericalBody,
     origins: BTreeMap<String, Vec<Origin>>,
+    deformation: Option<Arc<crate::deform::DeformBounds>>,
 }
 impl NumericalFilletEvaluation {
     /// Numerical geometry, native trims, declared tolerance and edit history.
@@ -70,6 +71,12 @@ impl NumericalFilletEvaluation {
     /// Canonical origins keyed by the numerical definition's stable face keys.
     pub fn face_origins(&self) -> &BTreeMap<String, Vec<Origin>> {
         &self.origins
+    }
+    /// What the refit proved, where this body is the result of a bend or a
+    /// twist: for every face and edge, an upper bound on its distance from
+    /// the exact warp of the source geometry.
+    pub fn deform_bounds(&self) -> Option<&crate::deform::DeformBounds> {
+        self.deformation.as_deref()
     }
     /// Consumes the result into its admitted geometry, authored controls and origins.
     pub fn into_parts(self) -> (NumericalBody, Arc<Recipe>, BTreeMap<String, Vec<Origin>>) {
@@ -217,6 +224,7 @@ impl Context {
                 recipe: Arc::new(recipe.clone()),
                 body,
                 origins,
+                deformation: None,
             }),
         );
         Ok(())
@@ -257,6 +265,7 @@ impl Context {
                 recipe: Arc::new(recipe.clone()),
                 body: built.body,
                 origins: built.origins,
+                deformation: None,
             }),
         );
         Ok(())
@@ -291,6 +300,7 @@ impl Context {
                 recipe: Arc::new(recipe.clone()),
                 body: built.body,
                 origins: built.origins,
+                deformation: None,
             }),
         );
         Ok(())
@@ -422,6 +432,7 @@ impl Context {
                     recipe: Arc::new(recipe.clone()),
                     body,
                     origins,
+                    deformation: None,
                 });
             }
             // A radius no ball can roll at is refused before anything is built.
@@ -456,6 +467,7 @@ impl Context {
                     recipe: Arc::new(recipe.clone()),
                     body,
                     origins,
+                    deformation: None,
                 });
             }
             let chains = crate::fillet::numerical::rolling::construct(
@@ -559,6 +571,7 @@ impl Context {
                 recipe: Arc::new(recipe.clone()),
                 body,
                 origins,
+                deformation: None,
             })
         })()
         .map_err(|refusal: Refusal| both_refusals(exact_refusal, refusal))?;
@@ -645,6 +658,7 @@ impl Context {
                 recipe: Arc::new(recipe.clone()),
                 body,
                 origins,
+                deformation: None,
             }),
         );
         Ok(())

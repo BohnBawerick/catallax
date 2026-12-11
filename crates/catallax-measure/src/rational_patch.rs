@@ -309,7 +309,9 @@ fn forms(coordinates: &[RealPoly; 4], property: Property, sense: Sense) -> Progr
         .map(|p| polynomial(&k, p, parameters) / denominator);
     let position = || std::array::from_fn(|i| polynomial(&k, &coordinates[i], parameters) / weight);
     let outputs = match property {
-        Property::Volume => vec![oriented_flux(&k, position(), normal, sense) / k.k(3)],
+        Property::Volume => {
+            vec![oriented_flux(&k, position(), normal, sense) / k.k(moment_divisor(0))]
+        }
         Property::Area | Property::FaceCentroid => {
             let area = normal.iter().fold(zero, |sum, x| sum + x.square()).sqrt();
             if matches!(property, Property::Area) {
@@ -328,10 +330,10 @@ fn forms(coordinates: &[RealPoly; 4], property: Property, sense: Sense) -> Progr
             let position = position();
             let orientation = k.k(if sense == Sense::Same { 1 } else { -1 });
             vec![
-                oriented_flux(&k, position, normal, sense) / k.k(3),
-                position[0].square() * normal[0] * orientation / k.k(2),
-                position[1].square() * normal[1] * orientation / k.k(2),
-                position[2].square() * normal[2] * orientation / k.k(2),
+                oriented_flux(&k, position, normal, sense) / k.k(moment_divisor(0)),
+                position[0].square() * normal[0] * orientation / k.k(moment_divisor(1)),
+                position[1].square() * normal[1] * orientation / k.k(moment_divisor(2)),
+                position[2].square() * normal[2] * orientation / k.k(moment_divisor(3)),
             ]
         }
         Property::SecondMoment(i, j) => {
@@ -340,6 +342,20 @@ fn forms(coordinates: &[RealPoly; 4], property: Property, sense: Sense) -> Progr
         }
     };
     k.finish(&outputs)
+}
+
+fn moment_divisor(index: usize) -> i64 {
+    if index == 0 { 3 } else { 2 }
+}
+
+fn over_weight<'a>(
+    numerator: Expr<'a>,
+    index: usize,
+    inv4: Expr<'a>,
+    inverse: Expr<'a>,
+) -> Expr<'a> {
+    let form = numerator * inv4;
+    if index == 0 { form } else { form * inverse }
 }
 
 fn horner<'a>(k: &'a Builder, p: &RealPoly, parameters: [Expr<'a>; 2]) -> Expr<'a> {
@@ -564,12 +580,8 @@ impl Marginals {
                     .iter()
                     .enumerate()
                     .map(|(i, numerator)| {
-                        let form = horner(&k, numerator, parameters) * inv4;
-                        if i == 0 {
-                            form / k.k(3)
-                        } else {
-                            form * inverse / k.k(2)
-                        }
+                        let numerator = horner(&k, numerator, parameters);
+                        over_weight(numerator, i, inv4, inverse) / k.k(moment_divisor(i))
                     })
                     .collect();
                 PatchProgram::Marginal(k.finish(&outputs))
@@ -594,13 +606,8 @@ impl Marginals {
                         .push((vec![exponents[0], 0], coefficient));
                 }
                 for terms in by_power.values() {
-                    let form =
-                        horner(&k, &RealPoly::from_terms(2, terms.clone()), parameters) * inv4;
-                    outputs.push(if i == 0 {
-                        form / k.k(3)
-                    } else {
-                        form * inverse / k.k(2)
-                    });
+                    let numerator = horner(&k, &RealPoly::from_terms(2, terms.clone()), parameters);
+                    outputs.push(over_weight(numerator, i, inv4, inverse) / k.k(moment_divisor(i)));
                 }
                 powers.push(by_power.into_keys().collect::<Vec<_>>());
             }
@@ -613,8 +620,8 @@ impl Marginals {
             let mut outputs = Vec::new();
             for (i, powers) in powers.iter().enumerate() {
                 for &exponent in powers {
-                    let form = power(travel, exponent, k.k(1)) * inv4;
-                    outputs.push(if i == 0 { form } else { form * inverse });
+                    let numerator = power(travel, exponent, k.k(1));
+                    outputs.push(over_weight(numerator, i, inv4, inverse));
                 }
             }
             let across = k.finish(&outputs);

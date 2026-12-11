@@ -506,24 +506,32 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
     assert!(plain["work"]["used"].as_u64().unwrap() > 0);
     assert!(plain["work"]["refunded"].as_u64().unwrap() > 0);
 
-    let zero = collar_with_skew_hole("0");
-    let used = answer_recipe(zero.clone(), &dir, 100_000_000)["work"]["used"]
-        .as_u64()
-        .unwrap();
-    for limit in [100_000_000, used + 2] {
-        let response = answer_recipe(zero.clone(), &dir, limit);
-        assert_eq!(
-            response["manifest"]["refusal"]["code"],
-            "hole.non-positive-diameter"
-        );
-        assert_eq!(response["work"]["refunded"], 0);
-        assert_eq!(
-            response["operation_log"]["operations"]
-                .as_array()
-                .unwrap()
-                .len(),
-            4
-        );
+    let mut zero_direction = collar_with_skew_hole("2");
+    zero_direction["steps"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap()["at"][0]["direction"] = json!(["0", "0", "0"]);
+    for (invalid_hole, code) in [
+        (collar_with_skew_hole("0"), "hole.non-positive-diameter"),
+        (zero_direction, "hole.zero-direction"),
+    ] {
+        let used = answer_recipe(invalid_hole.clone(), &dir, 100_000_000)["work"]["used"]
+            .as_u64()
+            .unwrap();
+        for problem in [invalid_hole.clone(), seamed(&invalid_hole)] {
+            let response = answer_recipe(problem, &dir, used + 2);
+            assert_eq!(response["manifest"]["refusal"]["code"], code);
+            assert_eq!(response["work"]["used"], used);
+            assert_eq!(response["work"]["refunded"], 0);
+            assert_eq!(
+                response["operation_log"]["operations"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                4
+            );
+        }
     }
 
     let skew = collar_with_skew_hole("2");
@@ -544,7 +552,7 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
 }
 
 #[test]
-fn exhausted_fillet_retry_reports_whole_request_exhaustion() {
+fn optional_fillet_preserves_work_and_refusal_until_step_answers() {
     let dir = std::env::temp_dir().join(format!(
         "catallax-verify-fillet-budget-{}",
         std::process::id()
@@ -585,6 +593,52 @@ fn exhausted_fillet_retry_reports_whole_request_exhaustion() {
             response["manifest"]["refusal"]["code"],
             "numbers.operation-budget"
         );
+        assert!(!dir.join("answer.step").exists());
+    }
+    let strict = answer_recipe(
+        json!({"format":"catallax-numerical-step/1","recipe":recipe,"tolerance_mm":"1e-30"}),
+        &dir,
+        100_000_000,
+    );
+    assert_eq!(
+        strict["manifest"]["refusal"]["code"],
+        "fillet.unsupported-topology"
+    );
+    assert_eq!(strict["manifest"]["refusal"]["step"], "rim");
+    assert_eq!(strict["work"]["used"], 281_146);
+    assert!(strict["work"]["refunded"].as_u64().unwrap() > 0);
+    assert!(!dir.join("answer.step").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
+    let dir = std::env::temp_dir().join(format!(
+        "catallax-verify-loft-prefix-{}",
+        std::process::id()
+    ));
+    let mut recipe = recipe();
+    let steps = recipe["steps"].as_array_mut().unwrap();
+    steps.insert(
+        steps.len() - 1,
+        json!({
+            "id":"unused-bend","op":"bend","body":"box","radius":"400",
+            "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"toward":["0","1","0"]
+        }),
+    );
+    for problem in [
+        recipe.clone(),
+        json!({"format":"catallax-step/1","recipe":recipe}),
+    ] {
+        let response = answer_recipe(problem, &dir, 20_000_000);
+        let manifest = &response["manifest"];
+        assert_eq!(manifest["format"], "catallax-manifest/5");
+        assert_eq!(
+            manifest["refusal"]["code"],
+            "deform.requires-numerical-evaluation"
+        );
+        assert_eq!(manifest["refusal"]["step"], "unused-bend");
+        assert_eq!(manifest["refusal"]["stage"], "source-build");
         assert!(!dir.join("answer.step").exists());
     }
     fs::remove_dir_all(dir).unwrap();
@@ -905,7 +959,7 @@ fn numerical_hole_fallback_reuses_the_prefix() {
         {"id":"stock","op":"block","size":["8","8","6"],"pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}},
         {"id":"hole","op":"hole","target":"stock","diameter":"2","depth":"through","tip":"flat","at":[{"id":"miss","point":["20","20","6"],"direction":["0","0","-1"]}]}
     ],"result":"hole"});
-    let (row, dir, temporary) = numerical_hole_review_request(recipe, "unsupported-stock");
+    let (row, dir, temporary) = numerical_hole_review_request(recipe.clone(), "unsupported-stock");
     assert_eq!(row["manifest"]["status"], "answered", "{row}");
     assert_eq!(row["manifest"]["result"]["faces"], 6);
     let operations = row["operation_log"]["operations"].as_array().unwrap();
@@ -918,6 +972,26 @@ fn numerical_hole_fallback_reuses_the_prefix() {
         "{operations:?}"
     );
     assert!(dir.join("answer.step").exists());
+    let mut stock = recipe.clone();
+    stock["steps"].as_array_mut().unwrap().pop();
+    stock["result"] = json!("stock");
+    let attached_dir = dir.join("unused-attachment");
+    let stock_answer = answer_recipe(stock, &attached_dir, 20_000_000);
+    assert_eq!(stock_answer["manifest"]["status"], "answered");
+    let source = fs::read_to_string(attached_dir.join("answer.step")).unwrap();
+    let hash = format!("{:x}", Sha256::digest(source.as_bytes()));
+    let attached = answer_recipe(
+        json!({"format":"catallax-numerical-step/1","tolerance_mm":"1e-7",
+            "recipe":{"format":"catallax-import-recipe/1","recipe":recipe,"files":{(hash):source}}}),
+        &attached_dir,
+        23_070,
+    );
+    assert_eq!(attached["manifest"]["status"], "answered", "{attached}");
+    assert_eq!(attached["manifest"]["result"]["faces"], 6);
+    assert_eq!(attached["work"]["used"], 23_070);
+    assert!(
+        catallax_step::check_seams(&fs::read(attached_dir.join("answer.step")).unwrap()).is_ok()
+    );
     if temporary {
         fs::remove_dir_all(dir).unwrap();
     }

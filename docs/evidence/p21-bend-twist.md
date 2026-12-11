@@ -229,7 +229,7 @@ for the explicit numerical block. Revision `fc5e5c4f` later added
 ## Consolidated route compatibility
 
 The build station ran the same 45-case debug probe on base `83a3d271` and
-on the fixes applied to `25b0245b`. The probe made 42 verifier requests and
+on the fixes applied to `79bac19f`. The probe made 42 verifier requests and
 three application builds. The base answered nine verifier requests. Eight
 still answer with identical STEP file SHA-256 hashes, including all three
 exact answers. The remaining case is the intentional export refusal below.
@@ -268,9 +268,19 @@ hash and 6,468,432 charged units. The probe's increases above 10%
 occurred on requests entering a new numerical route or attempting a
 new fallback, as shown in the table.
 
+Additional regressions checked the optional fallback boundary. The explicit
+missed Hole with a valid, unused STEP attachment answered at 23,070 charged
+units on both the base and candidate. The pocket rim with an explicit
+`1e-30 mm` tolerance kept the exact `fillet.unsupported-topology` refusal
+and its 281,146 charged units after a successful fit failed the export cap.
+Plain and seamed zero-direction Holes kept `hole.zero-direction` at an
+allowance two units above the exact refusal's charge. An unrelated bend
+before the final original-loft and original-block Boolean kept the legacy
+`catallax-manifest/5` source-build refusal in both request forms.
+
 ### Parts scoreboard at 1M
 
-Release builds of both revisions completed all 18 parts with the recipe,
+Release builds of `83a3d271` and `79bac19f` completed all 18 parts with the recipe,
 field and comparison columns enabled. The 54 adapter rows and five
 configured name-edit rows kept their statuses, refusal codes, charged work
 and refunded work. There were no changed work or refusal rows and no

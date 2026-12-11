@@ -543,18 +543,16 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
             }
             let built = if checks.is_none() {
                 use crate::numerical_step::RecipeBuild;
-                match crate::numerical_step::build_recipe(&recipe, files, &mut dec, |dec| {
-                    catallax_features::evaluate_with_files(&recipe, files, dec)
-                }) {
+                match crate::numerical_step::build_recipe(
+                    &recipe,
+                    files,
+                    &mut dec,
+                    &request.out,
+                    None,
+                    |dec| catallax_features::evaluate_with_files(&recipe, files, dec),
+                ) {
                     RecipeBuild::Standard(built) => built,
-                    RecipeBuild::Retained(built) => {
-                        return crate::numerical_step::publish_recipe(
-                            built,
-                            &recipe,
-                            &request.out,
-                            &mut dec,
-                        );
-                    }
+                    RecipeBuild::Numerical(response) => return response,
                 }
             } else {
                 catallax_features::evaluate_with_files(&recipe, files, &mut dec)
@@ -564,10 +562,10 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
                 Err(catallax_features::BuildError::Geometry { step, refusal }) => {
                     if checks.is_none()
                         && !uses_files
-                        && let Some(manifest) =
-                            crate::numerical_step::try_publish_hole(&recipe, &step, &request.out)?
+                        && let Some(response) =
+                            crate::numerical_step::try_publish_hole(&recipe, &step, &request.out)
                     {
-                        return Ok(manifest);
+                        return response;
                     }
                     let mut value = refused(refusal.code, refusal.detail);
                     value["refusal"]["step"] = json!(step.to_string());

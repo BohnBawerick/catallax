@@ -144,6 +144,16 @@ fn slope(angle: &Rational, dec: &mut Decider) -> Result<Real, Refusal> {
     Ok(sine / (Real::one() + cosine))
 }
 
+pub(crate) fn validate_direction(at: &HolePlacement) -> Result<(), Refusal> {
+    if at.direction.0.iter().all(|value| value.value().is_zero()) {
+        return Err(Refusal::new(
+            "hole.zero-direction",
+            "drilling direction must not be zero",
+        ));
+    }
+    Ok(())
+}
+
 impl HoleTool {
     /// Compiles the recipe definition without constructing topology.
     pub fn new(
@@ -194,22 +204,13 @@ impl HoleTool {
                 (entry, h, Some(k))
             }
         };
+        validate_direction(at)?;
         let [x, y, z] = at
             .direction
             .0
             .each_ref()
             .map(|n| Real::from(n.value().clone()));
         let direction = Vector3::new(x, y, z);
-        if direction
-            .norm_squared()
-            .rational_ref()
-            .is_some_and(Rational::is_zero)
-        {
-            return Err(Refusal::new(
-                "hole.zero-direction",
-                "drilling direction must not be zero",
-            ));
-        }
         let length = direction.norm_squared().sqrt();
         // Preserve rational Pythagorean frames as rational expressions.
         let length = direction

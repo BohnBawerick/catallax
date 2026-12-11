@@ -19,13 +19,15 @@ pub(crate) const MANIFEST: &str = "catallax-numerical-manifest/1";
 
 pub(crate) enum RecipeBuild<T> {
     Standard(Result<T, BuildError>),
-    Retained(Result<Arc<NumericalFilletEvaluation>, BuildError>),
+    Numerical(io::Result<Value>),
 }
 
 pub(crate) fn build_recipe<T>(
     recipe: &Recipe,
     files: &ImportFiles<'_>,
     dec: &mut Decider,
+    out: &Path,
+    export_tolerance: Option<&Rational>,
     exact: impl FnOnce(&mut Decider) -> Result<T, BuildError>,
 ) -> RecipeBuild<T> {
     let numerical = |dec: &mut Decider| {
@@ -36,12 +38,13 @@ pub(crate) fn build_recipe<T>(
         .iter()
         .any(|step| matches!(step.op, Operation::Bend { .. } | Operation::Twist { .. }))
     {
-        return RecipeBuild::Retained(numerical(dec).map(|outcome| {
+        let built = numerical(dec).map(|outcome| {
             let EvaluationOutcome::Numerical(body) = outcome else {
                 unreachable!("a deformation cannot enter an exact checkpoint");
             };
             body
-        }));
+        });
+        return RecipeBuild::Numerical(publish_recipe(built, recipe, out, export_tolerance, dec));
     }
     let original = match exact(dec) {
         Err(error)
@@ -54,24 +57,31 @@ pub(crate) fn build_recipe<T>(
         result => return RecipeBuild::Standard(result),
     };
     *dec = Decider::default();
-    let retry = refund_completed_refusal(|| match numerical(dec) {
-        Ok(EvaluationOutcome::Numerical(body)) => Some(body),
+    let retry = optional_publication(|| match numerical(dec) {
+        Ok(EvaluationOutcome::Numerical(body)) => {
+            Some(publish_recipe(Ok(body), recipe, out, export_tolerance, dec))
+        }
         _ => None,
     });
     match retry {
-        Some(body) => RecipeBuild::Retained(Ok(body)),
-        None if current_operation_work().exhausted => RecipeBuild::Retained(Err(original)),
+        Some(response) => RecipeBuild::Numerical(response),
         None => RecipeBuild::Standard(Err(original)),
     }
 }
 
-fn refund_completed_refusal<T>(attempt: impl FnOnce() -> Option<T>) -> Option<T> {
+fn optional_publication(
+    attempt: impl FnOnce() -> Option<io::Result<Value>>,
+) -> Option<io::Result<Value>> {
     catallax_numbers::refund_on_refusal(|| match attempt() {
-        None if !current_operation_work().exhausted => Err(()),
-        result => Ok(result),
+        Some(Err(error)) => Ok(Err(error)),
+        _ if current_operation_work().exhausted => Ok(Ok(refused(
+            "numbers.operation-budget",
+            "operation work allowance exhausted",
+        ))),
+        Some(Ok(manifest)) if manifest["status"] == "answered" => Ok(Ok(manifest)),
+        _ => Err(()),
     })
     .ok()
-    .flatten()
 }
 
 #[derive(Deserialize)]
@@ -135,11 +145,7 @@ pub(crate) fn evaluate(value: &Value, source: &str, out: &Path) -> io::Result<Va
             return Ok(manifest);
         }
     };
-    let admitted = match admit(&recipe, files, &tolerance, &mut dec) {
-        Ok(admitted) => admitted,
-        Err(manifest) => return Ok(manifest),
-    };
-    publish(admitted, recipe.result.as_str(), &tolerance, out, &mut dec)
+    publish_explicit_recipe(&recipe, files, &tolerance, out, &mut dec)
 }
 
 pub(crate) fn evaluate_definition(
@@ -225,10 +231,11 @@ fn publish_saved_recipe(
     publish(admitted, &result, &tolerance, out, &mut dec)
 }
 
-pub(crate) fn publish_recipe(
+fn publish_recipe(
     built: Result<Arc<NumericalFilletEvaluation>, BuildError>,
     recipe: &Recipe,
     out: &Path,
+    export_tolerance: Option<&Rational>,
     dec: &mut Decider,
 ) -> io::Result<Value> {
     let admitted = match built {
@@ -238,7 +245,15 @@ pub(crate) fn publish_recipe(
         },
         Err(error) => return Ok(build_refusal(error)),
     };
-    let tolerance = admitted.body.evidence().tolerance_mm().clone();
+    let tolerance = match export_tolerance {
+        Some(tolerance) => {
+            if let Err(manifest) = check_entity_tolerance(&admitted.body, tolerance) {
+                return Ok(manifest);
+            }
+            tolerance.clone()
+        }
+        None => admitted.body.evidence().tolerance_mm().clone(),
+    };
     publish(admitted, recipe.result.as_str(), &tolerance, out, dec)
 }
 
@@ -541,36 +556,28 @@ pub(crate) fn try_publish_hole(
     recipe: &Recipe,
     step: &catallax_recipe::StepId,
     out: &Path,
-) -> io::Result<Option<Value>> {
+) -> Option<io::Result<Value>> {
     if current_operation_work().exhausted
         || *step != recipe.result
         || !catallax_features::numerical_hole_eligible(recipe)
     {
-        return Ok(None);
+        return None;
     }
     let options = NumericalOptions::default();
     let tolerance = options.tolerance_mm.clone();
     let mut dec = Decider::default();
-    let attempt = refund_completed_refusal(|| {
-        catallax_features::evaluate_numerical_hole(recipe, options, &mut dec)
+    optional_publication(|| {
+        let built = catallax_features::evaluate_numerical_hole(recipe, options, &mut dec)
             .ok()
-            .flatten()
-    });
-    match attempt {
-        Some(built) => publish(
+            .flatten()?;
+        Some(publish(
             Admitted::hole(built),
             recipe.result.as_str(),
             &tolerance,
             out,
             &mut dec,
-        )
-        .map(Some),
-        None if current_operation_work().exhausted => Ok(Some(refused(
-            "numbers.operation-budget",
-            "operation work allowance exhausted",
-        ))),
-        None => Ok(None),
-    }
+        ))
+    })
 }
 
 fn admit_sweep(
@@ -618,19 +625,24 @@ fn admit_sweep(
     })
 }
 
-fn admit(
-    recipe: &catallax_recipe::Recipe,
-    files: &catallax_features::ImportFiles<'_>,
+fn publish_explicit_recipe(
+    recipe: &Recipe,
+    files: &ImportFiles<'_>,
     tolerance: &Rational,
+    out: &Path,
     dec: &mut Decider,
-) -> Result<Admitted, Value> {
-    let uses_files = crate::import_recipe::uses_files(recipe);
-    if catallax_features::general_sweep::requires_numerical(recipe) && !uses_files {
-        return admit_sweep(recipe, tolerance, dec);
+) -> io::Result<Value> {
+    if catallax_features::general_sweep::requires_numerical(recipe)
+        && !crate::import_recipe::uses_files(recipe)
+    {
+        return match admit_sweep(recipe, tolerance, dec) {
+            Ok(admitted) => publish(admitted, recipe.result.as_str(), tolerance, out, dec),
+            Err(manifest) => Ok(manifest),
+        };
     }
     use catallax_features::HoleEvaluation;
-    let built = match build_recipe(recipe, files, dec, |dec| {
-        if !uses_files {
+    let built = match build_recipe(recipe, files, dec, out, Some(tolerance), |dec| {
+        if files.is_empty() {
             catallax_features::evaluate_with_numerical_hole(
                 recipe,
                 NumericalOptions {
@@ -644,16 +656,31 @@ fn admit(
                 .map(|built| HoleEvaluation::Standard(Box::new(built)))
         }
     }) {
-        RecipeBuild::Standard(built) => match built.map_err(build_refusal)? {
-            HoleEvaluation::Numerical(built) => return Ok(Admitted::hole(*built)),
-            HoleEvaluation::Standard(built) => *built,
-        },
-        RecipeBuild::Retained(built) => {
-            let admitted = Admitted::retained(built.map_err(build_refusal)?)?;
-            check_entity_tolerance(&admitted.body, tolerance)?;
-            return Ok(admitted);
+        RecipeBuild::Standard(Ok(HoleEvaluation::Standard(built))) => built,
+        RecipeBuild::Standard(Ok(HoleEvaluation::Numerical(built))) => {
+            return publish(
+                Admitted::hole(*built),
+                recipe.result.as_str(),
+                tolerance,
+                out,
+                dec,
+            );
         }
+        RecipeBuild::Standard(Err(error)) => return Ok(build_refusal(error)),
+        RecipeBuild::Numerical(response) => return response,
     };
+    match admit_exact(recipe, *built, tolerance, dec) {
+        Ok(admitted) => publish(admitted, recipe.result.as_str(), tolerance, out, dec),
+        Err(manifest) => Ok(manifest),
+    }
+}
+
+fn admit_exact(
+    recipe: &Recipe,
+    built: catallax_features::Built,
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Result<Admitted, Value> {
     if !built.stand_ins.is_empty() {
         return Err(stand_in_refusal());
     }

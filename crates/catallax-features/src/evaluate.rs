@@ -512,12 +512,16 @@ fn terminal_through_hole(recipe: &Recipe) -> Option<&catallax_recipe::Step> {
 pub fn numerical_hole_eligible(recipe: &Recipe) -> bool {
     terminal_through_hole(recipe).is_some_and(|step| match &step.op {
         Operation::Hole {
+            at,
             diameter,
             depth,
             tip,
             head,
             ..
-        } => crate::hole::validate(diameter.value(), depth, tip, head.as_ref()).is_ok(),
+        } => {
+            crate::hole::validate(diameter.value(), depth, tip, head.as_ref()).is_ok()
+                && crate::hole::validate_direction(&at[0]).is_ok()
+        }
         _ => false,
     })
 }

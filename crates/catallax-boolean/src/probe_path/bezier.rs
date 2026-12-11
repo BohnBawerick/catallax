@@ -190,8 +190,15 @@ pub(super) fn swept<const N: usize>(
 
 /// A refusal that ends a search, as against one that only says a piece
 /// cannot enclose what was asked over so wide a range.
-pub(super) fn ends_search(refusal: &Refusal) -> bool {
-    refusal.code.starts_with("numbers.")
+pub(crate) fn ends_search(refusal: &Refusal) -> bool {
+    matches!(
+        refusal.code,
+        "numbers.deadline"
+            | "numbers.operation-budget"
+            | "numbers.attempt-cap"
+            | "numbers.budget-exhausted"
+            | "numbers.precision-limit"
+    )
 }
 
 /// [`swept`] for a section barrier on a plane face, in space coordinates.
@@ -337,7 +344,8 @@ pub(super) fn adjacent(
         // A section barrier is settled by its trace boxes where they can
         // settle it. Its complete meeting with the path's line is a pair of
         // equations in the patch's parameters, at algebraic coefficients.
-        if let Curve::PatchSection(branch) = fork.geom().curve(edge.curve) {
+        let barrier = fork.geom().curve(edge.curve);
+        if matches!(barrier, Curve::PatchSection(_)) {
             // The barrier lies in the hull of its patch's controls. A path
             // whose own box is clear of that hull never meets it. These are
             // hardware intervals and cost no work.
@@ -353,17 +361,15 @@ pub(super) fn adjacent(
                 continue;
             }
             let on_source = edge.curve == source_curve
-                || matches!(
-                    fork.geom().curve(source_curve),
-                    Curve::PatchSection(source) if source.same_branch(branch)
-                );
-            match enclosed(&fork, &plane.normal, p, &delta, edge_id, on_source, dec)? {
-                Some(false) => continue,
-                Some(true) => {
+                || barrier.same_definition(fork.geom().curve(source_curve));
+            match enclosed(&fork, &plane.normal, p, &delta, edge_id, on_source, dec) {
+                Ok(Some(false)) => continue,
+                Ok(Some(true)) => {
                     blocked_index = Some(index);
                     break;
                 }
-                None => {}
+                Err(refusal) if ends_search(&refusal) => return Err(refusal),
+                Ok(None) | Err(_) => {}
             }
         }
         let station = |point: &Point3| point.minus(p).dot(&delta) / squared.clone();

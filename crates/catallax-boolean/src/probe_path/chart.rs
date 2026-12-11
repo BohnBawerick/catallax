@@ -13,9 +13,9 @@ use catallax_topology::{EdgeId, Model};
 
 /// What a step from a section arc found.
 pub(crate) enum ChartProbe {
-    /// The face or its boundary is not of the kind this step reads.
+    /// The exact probe must decide.
     Declined,
-    /// The step is not certified clear at this length.
+    /// The step cannot serve as an interior witness.
     Blocked,
     /// A rational point of the patch strictly left of the source arc.
     Found(Point3),
@@ -44,7 +44,8 @@ pub(crate) fn probe(
     let Surface::BSpline(SplineSupport::RationalPatch(patch)) = surface else {
         return Ok(ChartProbe::Declined);
     };
-    let Curve::PatchSection(branch) = model.geom().curve(source) else {
+    let source_curve = model.geom().curve(source);
+    let Curve::PatchSection(branch) = source_curve else {
         return Ok(ChartProbe::Declined);
     };
     if !on_patch(branch, patch) {
@@ -109,7 +110,7 @@ pub(crate) fn probe(
             let Some(quotient) =
                 (&(&slope * &weight) - &(&value * &weight_slope)).checked_div(&(&weight * &weight))
             else {
-                return Ok(ChartProbe::Blocked);
+                return Ok(ChartProbe::Declined);
             };
             derivative.push(quotient);
         }
@@ -129,13 +130,13 @@ pub(crate) fn probe(
         (&(&(&c * &u) - &(&b * &v)) * &step).checked_div(&determinant),
         (&(&(&a * &v) - &(&b * &u)) * &step).checked_div(&determinant),
     ) else {
-        return Ok(ChartProbe::Blocked);
+        return Ok(ChartProbe::Declined);
     };
     // The end is a dyadic point near the step's own, fine against the step.
     let moves = [first.mid(), second.mid()];
     let reach = moves[0].abs().max(moves[1].abs());
     if reach.is_zero() {
-        return Ok(ChartProbe::Blocked);
+        return Ok(ChartProbe::Declined);
     }
     let mut digits = 8_i64;
     while digits < 96 && Rational::one().mul_pow2(-digits) > reach.mul_pow2(-6) {
@@ -158,8 +159,10 @@ pub(crate) fn probe(
     let velocity: Vec<Ball> = (0..3)
         .map(|axis| &(&du[axis] * &along[0]) + &(&dv[axis] * &along[1]))
         .collect();
-    if dot(&velocity, &left).sign() != Some(StrictSign::Positive) {
-        return Ok(ChartProbe::Blocked);
+    match dot(&velocity, &left).sign() {
+        Some(StrictSign::Positive) => {}
+        Some(StrictSign::Negative) => return Ok(ChartProbe::Blocked),
+        None => return Ok(ChartProbe::Declined),
     }
     let path = Straight {
         origin: at,
@@ -168,12 +171,11 @@ pub(crate) fn probe(
     };
     for edge in sections {
         let curve = model.edge(edge).curve;
-        let on_source = curve == source
-            || matches!(model.geom().curve(curve), Curve::PatchSection(other) if other.same_branch(branch));
+        let on_source = curve == source || model.geom().curve(curve).same_definition(source_curve);
         let (from, to) = natural_ends(model, edge);
         let traced = catallax_intersect::trace(model.geom(), curve, from, to, dec)?;
         if !traced.marks.is_empty() {
-            return Ok(ChartProbe::Blocked);
+            return Ok(ChartProbe::Declined);
         }
         let clear = swept(
             traced.value.pieces(),
@@ -193,8 +195,10 @@ pub(crate) fn probe(
             },
             dec,
         )?;
-        if clear != Some(false) {
-            return Ok(ChartProbe::Blocked);
+        match clear {
+            Some(false) => {}
+            Some(true) => return Ok(ChartProbe::Blocked),
+            None => return Ok(ChartProbe::Declined),
         }
     }
     // The patch keeps the end with its parameters, so that placing it on the

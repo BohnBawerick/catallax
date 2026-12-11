@@ -1008,6 +1008,7 @@ fn probe_at(
     } = start;
     let step = scale.mul_pow2(-i64::from(depth));
     if matches!(surface, Surface::BSpline(_)) {
+        let step = Real::from(&step / upper);
         // From a section arc of a rational patch, a step in the patch's own
         // parameters ends at a rational point and solves nothing.
         let stepped = crate::probe_path::chart_probe(
@@ -1015,22 +1016,17 @@ fn probe_at(
             (f.surface, surface),
             (p, *curve),
             inward,
-            &Real::from(&step / upper),
+            &step,
             order,
             dec,
-        )?;
+        );
         let candidate = match stepped {
-            crate::probe_path::ChartProbe::Found(candidate) => Ok(Some(candidate)),
-            crate::probe_path::ChartProbe::Blocked => return Ok(None),
-            crate::probe_path::ChartProbe::Declined => crate::probe_path::spline_probe(
-                model,
-                surface,
-                p,
-                inward,
-                &Real::from(&step / upper),
-                order,
-                dec,
-            ),
+            Ok(crate::probe_path::ChartProbe::Found(candidate)) => Ok(Some(candidate)),
+            Ok(crate::probe_path::ChartProbe::Blocked) => return Ok(None),
+            Err(refusal) if crate::probe_path::ends_search(&refusal) => return Err(refusal),
+            Ok(crate::probe_path::ChartProbe::Declined) | Err(_) => {
+                crate::probe_path::spline_probe(model, surface, p, inward, &step, order, dec)
+            }
         };
         let candidate = match candidate {
             Ok(candidate) => candidate,

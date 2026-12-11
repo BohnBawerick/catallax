@@ -73,11 +73,6 @@ impl PatchSectionBranch {
         };
         Ok(Some((cell.chart, at)))
     }
-    /// Whether both are the same retained component in the same traversal:
-    /// one search's cells, not only equal point sets.
-    pub fn same_branch(&self, other: &Self) -> bool {
-        self.same_definition(other)
-    }
     /// Exact carrier charts retained beside the branch selector. A single
     /// patch is one chart; a joined atlas keeps every chart of its face, in
     /// the source's own parameters.

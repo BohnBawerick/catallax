@@ -127,9 +127,14 @@ impl NumericalSplineFillet {
         let tolerance = self.spine().tolerance_mm().mul_pow2(-1);
         let mut spine = match touching {
             None => NumericalFilletSpine::trace(supports, 1, range, seed, tolerance, dec)?,
-            Some(from_end) => NumericalFilletSpine::trace_touching(
-                supports, 1, range, seed, tolerance, from_end, dec,
-            )?,
+            Some(from_end) => {
+                // The cut runs from the touching rail into the strip.
+                let [low, high] = self.surface().source().domain()[0];
+                let middle = (low + high).mul_pow2(-1);
+                NumericalFilletSpine::trace_touching(
+                    supports, 1, range, seed, tolerance, from_end, middle, dec,
+                )?
+            }
         };
         // The curves run from the first rail to the second, whichever way
         // the spine was marched.
@@ -224,7 +229,10 @@ impl NumericalSplineFillet {
                         .mul_pow2(-1)
                         .to_f64_nearest()
                 });
-                let node = spine.problem.solve(&across, seed, dec)?;
+                let node =
+                    spine
+                        .problem
+                        .solve_in_span(index, &spine.nodes[0], &across, seed, dec)?;
                 spine.nodes.insert(index + 1, node);
             }
             spine.centre_curve = centre_fit(&spine.nodes, dec)?;

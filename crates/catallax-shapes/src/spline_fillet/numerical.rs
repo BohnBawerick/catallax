@@ -115,9 +115,11 @@ struct Problem {
     /// of the range's ends, so that station `tau` is at `sum - tau` of the
     /// first support's coordinate.
     flip: Option<Rational>,
-    /// Whether the first station is where the first support's line touches
-    /// the second support ([`Problem::solve_touching`]).
-    touching_start: bool,
+    /// Set where the first station is the one at which the first support's
+    /// line touches the second support ([`Problem::solve_touching`]): the
+    /// value of the first support's other coordinate that the spine runs
+    /// towards from there.
+    touching: Option<Rational>,
 }
 impl Problem {
     /// The station's offsets over the supports' signed distances.
@@ -378,6 +380,142 @@ impl Problem {
         }
         Err(bad("touching-station iteration limit reached"))
     }
+    /// [`Self::solve`] for a station in span `span` of a spine whose first
+    /// station is `first`. Beside a touching first station the ordinary
+    /// solve can refuse for want of a regular seed; that span then takes
+    /// [`Self::solve_leaving`].
+    fn solve_in_span(
+        &self,
+        span: usize,
+        first: &NumericalSpineNode,
+        tau: &Rational,
+        seed: [f64; 4],
+        dec: &mut Decider,
+    ) -> Result<NumericalSpineNode, Refusal> {
+        match self.solve(tau, seed, dec) {
+            Err(refusal)
+                if span == 0
+                    && self.touching.is_some()
+                    && refusal.code == "fillet.numerical-spine" =>
+            {
+                self.solve_leaving(tau, first, dec).map_err(|_| refusal)
+            }
+            other => other,
+        }
+    }
+
+    /// The foot on the second support of the first support's centre at
+    /// `x0`, from the seed `uv`, and the gap from the foot to that centre
+    /// along the second support's normal: zero where the two meet.
+    fn foot_gap(
+        &self,
+        t: f64,
+        x0: f64,
+        uv: &mut [f64; 2],
+        dec: &mut Decider,
+    ) -> Result<f64, Refusal> {
+        let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+        let first = self.params(self.across64(t), &[x0, uv[0], uv[1]])[0];
+        let a = self.supports[0].centre(first, dec)?;
+        for _ in 0..60 {
+            dec.check_deadline()?;
+            let b = self.supports[1].centre(*uv, dec)?;
+            let gap: [f64; 3] = std::array::from_fn(|i| a[i] - b[i]);
+            let at = *uv;
+            let slope = |axis: usize, dec: &mut Decider| {
+                let h = 1e-6 * at[axis].abs().max(1.0);
+                let (mut up, mut down) = (at, at);
+                up[axis] += h;
+                down[axis] -= h;
+                let (p, m) = (
+                    self.supports[1].centre(up, dec)?,
+                    self.supports[1].centre(down, dec)?,
+                );
+                Ok::<[f64; 3], Refusal>(std::array::from_fn(|i| (p[i] - m[i]) / (2.0 * h)))
+            };
+            let (bu, bv) = (slope(0, dec)?, slope(1, dec)?);
+            dec.charge_work(16)?;
+            let (e, f, g) = (dot(bu, bu), dot(bu, bv), dot(bv, bv));
+            let (p, q) = (dot(gap, bu), dot(gap, bv));
+            let determinant = e * g - f * f;
+            if !determinant.is_finite() || determinant <= 0.0 {
+                return Err(bad("singular support chart beside a touching station"));
+            }
+            let step = [(g * p - f * q) / determinant, (e * q - f * p) / determinant];
+            uv[0] += step[0];
+            uv[1] += step[1];
+            if step[0].abs() <= 1e-13 * uv[0].abs().max(1.0)
+                && step[1].abs() <= 1e-13 * uv[1].abs().max(1.0)
+            {
+                let b = self.supports[1].centre(*uv, dec)?;
+                let (_, normal) = self.supports[1].contact_f64(*uv, dec)?;
+                return Ok(dot(std::array::from_fn(|i| a[i] - b[i]), normal));
+            }
+        }
+        Err(bad("no foot on the support beside a touching station"))
+    }
+
+    /// The station at `tau` beside the touching station `from`.
+    ///
+    /// The first support's line at `tau` passes the second support twice
+    /// near the touching point, once on each branch of the intersection, and
+    /// the touching station is a singular seed for both. This walks the line
+    /// from the touching station's coordinate towards the side the spine runs
+    /// to, in doubling steps, until the gap to the second support changes
+    /// sign, and bisects there.
+    fn solve_leaving(
+        &self,
+        tau: &Rational,
+        from: &NumericalSpineNode,
+        dec: &mut Decider,
+    ) -> Result<NumericalSpineNode, Refusal> {
+        let (SpineGuide::Coordinate(axis), Some(toward)) = (&self.guide, &self.touching) else {
+            return Err(bad(
+                "a station beside a touching one needs a touching start",
+            ));
+        };
+        let t = tau.to_f64_nearest();
+        let start = from.parameters[0][1 - axis].to_f64_nearest();
+        let reach = toward.to_f64_nearest() - start;
+        if !reach.is_finite() || reach == 0.0 {
+            return Err(bad("a touching station leaves the spine no side to run to"));
+        }
+        let mut uv = from.parameters[1].each_ref().map(Rational::to_f64_nearest);
+        let mut low = (start, self.foot_gap(t, start, &mut uv, dec)?, uv);
+        if low.1.abs() <= self.tolerance / 256.0 {
+            return self.station(tau, [low.0, low.2[0], low.2[1]], dec);
+        }
+        let mut high = None;
+        for power in (0..=40).rev() {
+            let x0 = start + reach * 2f64.powi(-power);
+            let gap = self.foot_gap(t, x0, &mut uv, dec)?;
+            if (gap < 0.0) != (low.1 < 0.0) || gap == 0.0 {
+                high = Some((x0, gap, uv));
+                break;
+            }
+            low = (x0, gap, uv);
+        }
+        let mut high = high
+            .ok_or_else(|| bad("the support does not cross the strip beside a touching station"))?;
+        for _ in 0..200 {
+            dec.check_deadline()?;
+            let middle = 0.5 * (low.0 + high.0);
+            let mut uv = low.2;
+            let gap = self.foot_gap(t, middle, &mut uv, dec)?;
+            // The bracket has closed to adjacent binary64 values.
+            #[allow(clippy::float_cmp)]
+            let closed = middle == low.0 || middle == high.0;
+            if gap.abs() <= self.tolerance / 256.0 || closed {
+                return self.station(tau, [middle, uv[0], uv[1]], dec);
+            }
+            if (gap < 0.0) == (low.1 < 0.0) {
+                low = (middle, gap, uv);
+            } else {
+                high = (middle, gap, uv);
+            }
+        }
+        Err(bad("bisection beside a touching station did not close"))
+    }
     fn guess(&self, a: &NumericalSpineNode, b: &NumericalSpineNode, share: f64) -> [f64; 4] {
         let extract = |n: &NumericalSpineNode| {
             std::array::from_fn::<_, 4, _>(|i| n.parameters[i / 2][i % 2].to_f64_nearest())
@@ -445,7 +583,7 @@ impl NumericalFilletSpine {
             tolerance,
             law: None,
             flip: None,
-            touching_start: false,
+            touching: None,
         };
         let parameters = problem.params(range[0].clone(), &seed);
         Self::trace_problem(
@@ -462,7 +600,10 @@ impl NumericalFilletSpine {
     /// ordinary first station has no regular solution. With `from_end` that
     /// is the range's end: the spine is marched down the axis, and station
     /// `tau` is at `range[0] + range[1] - tau` of it. The seed is for the
-    /// touching station.
+    /// touching station. Two branches of the intersection leave a touching
+    /// station; the spine takes the one on which the first support's other
+    /// coordinate runs towards `toward`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn trace_touching(
         supports: [NumericalFilletSupport; 2],
         axis: usize,
@@ -470,6 +611,7 @@ impl NumericalFilletSpine {
         seed: [Rational; 3],
         tolerance_mm: Rational,
         from_end: bool,
+        toward: Rational,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let tolerance = tolerance_mm.to_f64_nearest();
@@ -489,7 +631,7 @@ impl NumericalFilletSpine {
             tolerance,
             law: None,
             flip: from_end.then(|| &range[0] + &range[1]),
-            touching_start: true,
+            touching: Some(toward),
         };
         let parameters = problem.params(problem.across(&range[0]), &seed);
         Self::trace_problem(
@@ -531,7 +673,7 @@ impl NumericalFilletSpine {
                 tolerance,
                 law: None,
                 flip: None,
-                touching_start: false,
+                touching: None,
             },
             range,
             std::array::from_fn(|i| seed[i / 2][i % 2].to_f64_nearest()),
@@ -576,7 +718,7 @@ impl NumericalFilletSpine {
                 tolerance,
                 law: Some(law),
                 flip: None,
-                touching_start: false,
+                touching: None,
             },
             range,
             std::array::from_fn(|i| seed[i / 2][i % 2].to_f64_nearest()),
@@ -620,7 +762,7 @@ impl NumericalFilletSpine {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let first = match &problem.guide {
-            SpineGuide::Coordinate(axis) if problem.touching_start => {
+            SpineGuide::Coordinate(axis) if problem.touching.is_some() => {
                 problem.solve_touching(&range[0], [seed[1 - axis], seed[2], seed[3]], dec)
             }
             _ => problem.solve(&range[0], seed, dec),
@@ -639,7 +781,13 @@ impl NumericalFilletSpine {
             let i = nodes.len();
             let previous = nodes.last().expect("first station");
             let guess = problem.guess(previous, previous, 0.0);
-            nodes.push(problem.solve(&tau, guess, dec).map_err(|mut refusal| {
+            let solved = if i == 1 && problem.touching.is_some() {
+                // The touching station is a singular seed for its neighbour.
+                problem.solve_leaving(&tau, previous, dec)
+            } else {
+                problem.solve(&tau, guess, dec)
+            };
+            nodes.push(solved.map_err(|mut refusal| {
                 refusal.detail.push_str(&format!(
                     "; coarse offset station {i}, tau approx {:.9e}, seed {:?}",
                     tau.to_f64_nearest(),
@@ -668,7 +816,9 @@ impl NumericalFilletSpine {
                     let tau = &pair[0].tau + &(&(&pair[1].tau - &pair[0].tau) * &share);
                     let checked = spine
                         .problem
-                        .solve(
+                        .solve_in_span(
+                            index,
+                            &spine.nodes[0],
                             &tau,
                             spine.problem.guess(&pair[0], &pair[1], i as f64 / 4.0),
                             dec,

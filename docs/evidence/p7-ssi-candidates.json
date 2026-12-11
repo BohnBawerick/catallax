@@ -1,0 +1,3125 @@
+{
+ "corpus": {
+  "url": "https://github.com/jyviko/ssi-corpus.git",
+  "commit": "b04c8a6093a8b3505d865d1dd874ec3879ccb1f9",
+  "mode": "gsi",
+  "approximation_tolerance": "1e-6"
+ },
+ "catallax": "dc5d52f8d0bf175791e416d18b895c392c4aa989",
+ "traced_pairs": 65,
+ "not_traced_pairs": 54,
+ "counts": {
+  "none": {
+   "PASS": 35,
+   "INACCURATE": 0,
+   "WRONG TOPOLOGY": 9,
+   "INCOMPLETE": 19,
+   "ERROR": 2,
+   "CRASH": 0
+  },
+  "all": {
+   "PASS": 57,
+   "INACCURATE": 0,
+   "WRONG TOPOLOGY": 1,
+   "INCOMPLETE": 5,
+   "ERROR": 2,
+   "CRASH": 0
+  },
+  "wr74": {
+   "PASS": 41,
+   "INACCURATE": 0,
+   "WRONG TOPOLOGY": 9,
+   "INCOMPLETE": 13,
+   "ERROR": 2,
+   "CRASH": 0
+  },
+  "wr75": {
+   "PASS": 41,
+   "INACCURATE": 0,
+   "WRONG TOPOLOGY": 9,
+   "INCOMPLETE": 13,
+   "ERROR": 2,
+   "CRASH": 0
+  },
+  "wr76": {
+   "PASS": 39,
+   "INACCURATE": 0,
+   "WRONG TOPOLOGY": 5,
+   "INCOMPLETE": 19,
+   "ERROR": 2,
+   "CRASH": 0
+  },
+  "wr77": {
+   "PASS": 39,
+   "INACCURATE": 0,
+   "WRONG TOPOLOGY": 5,
+   "INCOMPLETE": 19,
+   "ERROR": 2,
+   "CRASH": 0
+  },
+  "wr79": {
+   "PASS": 37,
+   "INACCURATE": 0,
+   "WRONG TOPOLOGY": 10,
+   "INCOMPLETE": 16,
+   "ERROR": 2,
+   "CRASH": 0
+  }
+ },
+ "cases": [
+  {
+   "id": "c1_cone_plane_ellipse",
+   "class": "1 transversal",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c1_cone_plane_hyperbola",
+   "class": "1 transversal",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c1_cyl_cyl_two_loops",
+   "class": "1 transversal",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c1_plane_cyl_ellipse",
+   "class": "1 transversal",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c1_plane_halfcyl_arc",
+   "class": "1 transversal",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c1_plane_sphere_circle",
+   "class": "1 transversal",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c1_sphere_cyl_two_loops",
+   "class": "1 transversal",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c1_torus_plane_nested",
+   "class": "1 transversal",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c1n_cylN_plane_ellipse",
+   "class": "1 transversal",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 27.04382
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 29.017845
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 27.222786
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 27.172199000000003
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 27.327056
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 27.969277
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 27.280065
+    }
+   }
+  },
+  {
+   "id": "c1n_parab_parab_circle",
+   "class": "1 transversal",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 334.335373
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 326.64943
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 313.572783
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 311.913005
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 317.82714699999997
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 319.23203700000005
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 312.60142
+    }
+   }
+  },
+  {
+   "id": "c1n_parab_plane_circle",
+   "class": "1 transversal",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 52.768328000000004
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 57.098199
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 52.257712
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 52.438919
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 53.636808
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 57.761696
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 52.735796
+    }
+   }
+  },
+  {
+   "id": "c1n_saddle_plane_hyperbola",
+   "class": "1 transversal",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 5.604946
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 5.907609
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 5.663435
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 5.582822999999999
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 5.645748
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 5.999728999999999
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 5.612729000000001
+    }
+   }
+  },
+  {
+   "id": "c1n_sphereN_cylN_two_loops",
+   "class": "1 transversal",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 213.06666299999998
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 214.804834
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 212.781943
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 215.834797
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 212.114962
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 214.844742
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 211.605413
+    }
+   }
+  },
+  {
+   "id": "c1n_torusN_planeN_nested",
+   "class": "1 transversal",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 170.275195
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 204.300869
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 170.551419
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 171.638742
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 169.938168
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 203.519955
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 169.531633
+    }
+   }
+  },
+  {
+   "id": "c2_cones_tangent_ruling",
+   "class": "2 tangent curve",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c2_cyl_cyl_external",
+   "class": "2 tangent curve",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c2_cyl_on_plane",
+   "class": "2 tangent curve",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c2_sphere_in_cyl",
+   "class": "2 tangent curve",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c2_sphere_in_torus",
+   "class": "2 tangent curve",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c2n_cylN_on_planeN",
+   "class": "2 tangent curve",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 3.7798100000000003
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 5.9361809999999995
+    },
+    "wr74": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 3.624793
+    },
+    "wr75": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 5.685179000000001
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 3.596219
+    },
+    "wr77": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 3.562548
+    },
+    "wr79": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 3.510719
+    }
+   }
+  },
+  {
+   "id": "c2n_parabcyl_plane",
+   "class": "2 tangent curve",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.589415
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 3.325166
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.6175689999999998
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 3.1015740000000003
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.57259
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.5986399999999998
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.615245
+    }
+   }
+  },
+  {
+   "id": "c2n_quartic_circle",
+   "class": "2 tangent curve",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 9.522555
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 36.154788
+    },
+    "wr74": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 23.315782
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 16.588914
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 9.621989
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 9.645214
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 10.803953
+    }
+   }
+  },
+  {
+   "id": "c2n_quartic_contact_parabola",
+   "class": "2 tangent curve",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 172.487582
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 4646.886678
+    },
+    "wr74": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 187.412418
+    },
+    "wr75": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 4383.906964000001
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 77.436549
+    },
+    "wr77": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 172.03508100000002
+    },
+    "wr79": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 181.67265799999998
+    }
+   }
+  },
+  {
+   "id": "c2n_sphereN_in_cyl",
+   "class": "2 tangent curve",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c3_sphere_on_plane",
+   "class": "3 isolated point",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c3_sphere_torus_outer",
+   "class": "3 isolated point",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c3_spheres_external",
+   "class": "3 isolated point",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c3_spheres_internal",
+   "class": "3 isolated point",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c3n_four_points",
+   "class": "3 isolated point",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 11.508557000000001
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 28.131141
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 13.629365
+    },
+    "wr75": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 25.44935
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 11.518825
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 11.504452
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 11.434927
+    }
+   }
+  },
+  {
+   "id": "c3n_parab_apex",
+   "class": "3 isolated point",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 0.557522
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.455168
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.855425
+    },
+    "wr75": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 2.197835
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 0.63495
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 0.551381
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 0.557961
+    }
+   }
+  },
+  {
+   "id": "c3n_parab_parab_apex",
+   "class": "3 isolated point",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 3.788932
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 25.408365
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 7.111426
+    },
+    "wr75": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 5.90879
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 3.753639
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 3.750075
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 18.925902
+    }
+   }
+  },
+  {
+   "id": "c4_cone_apex_plane",
+   "class": "4 singular",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c4_steinmetz",
+   "class": "4 singular",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c4_viviani_figure8",
+   "class": "4 singular",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c4n_cusp",
+   "class": "4 singular",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 22.945415
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 27.122291999999998
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 23.532362000000003
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 25.643335
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 22.941511000000002
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 24.095333
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 22.913339
+    }
+   }
+  },
+  {
+   "id": "c4n_saddle_tangent_plane",
+   "class": "4 singular",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 1.00e+00)",
+     "time_ms": 3.0402810000000002
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 3.1428979999999997
+    },
+    "wr74": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 1.00e+00)",
+     "time_ms": 3.04581
+    },
+    "wr75": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 1.00e+00)",
+     "time_ms": 3.08562
+    },
+    "wr76": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 1.00e+00)",
+     "time_ms": 3.078199
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 3.157511
+    },
+    "wr79": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 1.00e+00)",
+     "time_ms": 3.046161
+    }
+   }
+  },
+  {
+   "id": "c4n_viviani_nurbs",
+   "class": "4 singular",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 2.00e+00)",
+     "time_ms": 219.410046
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 196.070876
+    },
+    "wr74": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 2.00e+00)",
+     "time_ms": 203.197023
+    },
+    "wr75": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 2.00e+00)",
+     "time_ms": 194.027589
+    },
+    "wr76": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 2.00e+00)",
+     "time_ms": 197.56654300000002
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 196.661285
+    },
+    "wr79": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 2.00e+00)",
+     "time_ms": 194.91082600000001
+    }
+   }
+  },
+  {
+   "id": "c5_corner_to_corner",
+   "class": "5 boundary",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.213697
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.253987
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.213124
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.25516
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.21529900000000002
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.287629
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.213537
+    }
+   }
+  },
+  {
+   "id": "c5_curve_on_edge",
+   "class": "5 boundary",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.567636
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.559805
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.559494
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.543659
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.595009
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.564701
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.552494
+    }
+   }
+  },
+  {
+   "id": "c5_cyl_end_circle",
+   "class": "5 boundary",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c5_cyl_quilt_seam",
+   "class": "5 boundary",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c5_hemisphere_equator",
+   "class": "5 boundary",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c5_shared_border_L",
+   "class": "5 boundary",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.581919
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.594477
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.578893
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.57046
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.572784
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.600437
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.5945170000000001
+    }
+   }
+  },
+  {
+   "id": "c5n_curve_on_edge",
+   "class": "5 boundary",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.787544
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.8088369999999996
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.671458
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.748536
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 4.739415999999999
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.753905
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.778061
+    }
+   }
+  },
+  {
+   "id": "c5n_cylN_quilt_seam",
+   "class": "5 boundary",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.182318
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.208338
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.18004499999999998
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.226897
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.310835
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.166824
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.22425099999999998
+    }
+   }
+  },
+  {
+   "id": "c6_cyl_overlap",
+   "class": "6 coincident",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c6_planes_identical",
+   "class": "6 coincident",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.732314
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 5.876990999999999
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.59847
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 5.738421
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.583887
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.542295
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.555966
+    }
+   }
+  },
+  {
+   "id": "c6_planes_overlap",
+   "class": "6 coincident",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.390493
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 10.158396999999999
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.379686
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 9.933273
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.3724819999999998
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.373948
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.4246750000000001
+    }
+   }
+  },
+  {
+   "id": "c6_spheres_overlap",
+   "class": "6 coincident",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c6n_cyl_vs_nurbscyl",
+   "class": "6 coincident",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c6n_plane_vs_nurbsplane",
+   "class": "6 coincident",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 8.258415999999999
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 22.734454
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 8.293930999999999
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 22.773144
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 8.099625
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 8.085644
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 8.154729
+    }
+   }
+  },
+  {
+   "id": "c6n_sphere_vs_nurbssphere",
+   "class": "6 coincident",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c7_angle_planes_1e-3",
+   "class": "7 near-degenerate",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.521075
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.7100529999999999
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.546894
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.519604
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.518052
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.58959
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.580646
+    }
+   }
+  },
+  {
+   "id": "c7_angle_planes_1e-4",
+   "class": "7 near-degenerate",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.613286
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.737205
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.580496
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.59575
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.5993250000000001
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.659427
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.653347
+    }
+   }
+  },
+  {
+   "id": "c7_angle_planes_1e-5",
+   "class": "7 near-degenerate",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.782535
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.875857
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.754142
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.834394
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.3377919999999999
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.81172
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.782926
+    }
+   }
+  },
+  {
+   "id": "c7_angle_planes_1e-6",
+   "class": "7 near-degenerate",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 2.928651
+    },
+    "all": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 3.6103609999999997
+    },
+    "wr74": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 3.005978
+    },
+    "wr75": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 3.3471
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 4.973842
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 2.896331
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 3.0807819999999997
+    }
+   }
+  },
+  {
+   "id": "c7_angle_planes_1e-7",
+   "class": "7 near-degenerate",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 2.8552069999999996
+    },
+    "all": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 4.54664
+    },
+    "wr74": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 2.891515
+    },
+    "wr75": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 4.424354
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 2.927198
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 2.940649
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 3.10501
+    }
+   }
+  },
+  {
+   "id": "c7_angle_planes_1e-8",
+   "class": "7 near-degenerate",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 2.907758
+    },
+    "all": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 22.023758
+    },
+    "wr74": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 2.965948
+    },
+    "wr75": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 21.982657999999997
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 5.007634
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 2.920769
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 50% (max gap 1.00e+00)",
+     "time_ms": 2.9246250000000003
+    }
+   }
+  },
+  {
+   "id": "c7_offset_planes_1e-3",
+   "class": "7 near-degenerate",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.135116
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.141486
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.139934
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.13390400000000002
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.187386
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.14255800000000002
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.132162
+    }
+   }
+  },
+  {
+   "id": "c7_offset_planes_1e-5",
+   "class": "7 near-degenerate",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.906173
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.790583
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1.324703
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.924652
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.9597549999999999
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.906934
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 0.91028
+    }
+   }
+  },
+  {
+   "id": "c7_offset_planes_1e-7",
+   "class": "7 near-degenerate",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curve 0 off the true intersection by up to inf (100% of it)",
+     "time_ms": 9.206482
+    },
+    "all": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curve 0 off the true intersection by up to inf (100% of it)",
+     "time_ms": 17.755123
+    },
+    "wr74": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curve 0 off the true intersection by up to inf (100% of it)",
+     "time_ms": 9.719808
+    },
+    "wr75": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curve 0 off the true intersection by up to inf (100% of it)",
+     "time_ms": 16.842611
+    },
+    "wr76": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curve 0 off the true intersection by up to inf (100% of it)",
+     "time_ms": 9.302331
+    },
+    "wr77": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curve 0 off the true intersection by up to inf (100% of it)",
+     "time_ms": 9.245394000000001
+    },
+    "wr79": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curve 0 off the true intersection by up to inf (100% of it)",
+     "time_ms": 9.233686
+    }
+   }
+  },
+  {
+   "id": "c7_offset_spheres_1e-3",
+   "class": "7 near-degenerate",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c7_offset_spheres_1e-5",
+   "class": "7 near-degenerate",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c7_offset_spheres_1e-7",
+   "class": "7 near-degenerate",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c7_sunk_cyl_1e-3",
+   "class": "7 near-degenerate",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c7_sunk_cyl_1e-4",
+   "class": "7 near-degenerate",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c7_sunk_cyl_1e-5",
+   "class": "7 near-degenerate",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c7_sunk_cyl_1e-6",
+   "class": "7 near-degenerate",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c7_tiny_loop_parab_1e-4",
+   "class": "7 near-degenerate",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.947837
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 6.32863
+    },
+    "wr74": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 1.194583
+    },
+    "wr75": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 2.40422
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.944092
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.946224
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 3.903028
+    }
+   }
+  },
+  {
+   "id": "c7_tiny_loop_parab_1e-5",
+   "class": "7 near-degenerate",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.711516
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 7.492838
+    },
+    "wr74": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.892463
+    },
+    "wr75": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 2.0210150000000002
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.692798
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.666308
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 5.151965
+    }
+   }
+  },
+  {
+   "id": "c7_tiny_loop_parab_1e-6",
+   "class": "7 near-degenerate",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.42397799999999997
+    },
+    "all": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 4.157335
+    },
+    "wr74": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.656852
+    },
+    "wr75": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 1.86019
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.419551
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.423477
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 2.486546
+    }
+   }
+  },
+  {
+   "id": "c7_tiny_loop_parab_1e-7",
+   "class": "7 near-degenerate",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.4589
+    },
+    "all": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap 1.00e-07)",
+     "time_ms": 2.073175
+    },
+    "wr74": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap 1.00e-07)",
+     "time_ms": 0.7040040000000001
+    },
+    "wr75": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 1.761058
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.646016
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.393681
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 0% (max gap inf)",
+     "time_ms": 0.423556
+    }
+   }
+  },
+  {
+   "id": "c7_tiny_loop_sphere_1e-4",
+   "class": "7 near-degenerate",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c7_tiny_loop_sphere_1e-5",
+   "class": "7 near-degenerate",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c7_tiny_loop_sphere_1e-6",
+   "class": "7 near-degenerate",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c7_tiny_loop_sphere_1e-7",
+   "class": "7 near-degenerate",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c8_cone_plane_seam",
+   "class": "8 periodic/seam/pole",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c8_cyl_plane_seam_line",
+   "class": "8 periodic/seam/pole",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c8_sphere_cyl_through_poles",
+   "class": "8 periodic/seam/pole",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c8_sphere_plane_poles",
+   "class": "8 periodic/seam/pole",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c8_sphere_plane_poles_seam",
+   "class": "8 periodic/seam/pole",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c8_sphere_polar_cap",
+   "class": "8 periodic/seam/pole",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c8_torus_axis_plane_seam",
+   "class": "8 periodic/seam/pole",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c8_torus_equator_seam",
+   "class": "8 periodic/seam/pole",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c8n_cylN_seam_line",
+   "class": "8 periodic/seam/pole",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.648593
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.702956
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.612028
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.855108
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.634401
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.638858
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.635574
+    }
+   }
+  },
+  {
+   "id": "c8n_sphereN_polar_cap",
+   "class": "8 periodic/seam/pole",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 24.754497
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 33.091093
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 25.222633000000002
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 24.792156
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 24.864757
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 33.438376
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 24.743382
+    }
+   }
+  },
+  {
+   "id": "c8n_sphereN_poles",
+   "class": "8 periodic/seam/pole",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 68.960775
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 70.29915000000001
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 68.763358
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 69.47586799999999
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 69.141767
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 69.528639
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 72.472436
+    }
+   }
+  },
+  {
+   "id": "c8n_torusN_equator_seam",
+   "class": "8 periodic/seam/pole",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 145.59861800000002
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 157.50901100000002
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 145.95388
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 145.927743
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 145.68804899999998
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 147.983185
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 145.44923
+    }
+   }
+  },
+  {
+   "id": "c9n_deg6_circle",
+   "class": "9 high degree/rational",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 110.960955
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 120.27099
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 111.28202399999999
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 110.96051399999999
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 179.26940299999998
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 125.12807600000001
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 111.703794
+    }
+   }
+  },
+  {
+   "id": "c9n_elevated_paraboloids",
+   "class": "9 high degree/rational",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 216.934888
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 216.59704900000003
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 205.482191
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 201.977644
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 204.072296
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 215.79916
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 203.1208
+    }
+   }
+  },
+  {
+   "id": "c9n_many_spans_plane_sphere",
+   "class": "9 high degree/rational",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "c9n_rational_deg5_cyl_arc",
+   "class": "9 high degree/rational",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 4.250877999999999
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 4.459017
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 4.2386
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 4.260114
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 6.618053
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 4.497055
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 4.409011
+    }
+   }
+  },
+  {
+   "id": "c9n_rational_deg5_sphere_arc",
+   "class": "9 high degree/rational",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 6.449384
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 10.538487
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 6.538131
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 6.514615
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 6.493523000000001
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 10.728107000000001
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 6.562358
+    }
+   }
+  },
+  {
+   "id": "c9n_refined_torus_sphere",
+   "class": "9 high degree/rational",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "y23_appendix_ex2",
+   "class": "Y23 published parameters",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 271.810924
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 278.14387800000003
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 274.343119
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 271.15785
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 470.619382
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 276.67832599999997
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 271.94208199999997
+    }
+   }
+  },
+  {
+   "id": "y23_fig1a_two_loops_cross",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 3.75e-01)",
+     "time_ms": 591.823395
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 615.441984
+    },
+    "wr74": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 3.75e-01)",
+     "time_ms": 611.487705
+    },
+    "wr75": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 3.75e-01)",
+     "time_ms": 568.807642
+    },
+    "wr76": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 3.75e-01)",
+     "time_ms": 573.789126
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 575.514106
+    },
+    "wr79": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 3.75e-01)",
+     "time_ms": 573.9938970000001
+    }
+   }
+  },
+  {
+   "id": "y23_fig1b_two_arcs_and_point",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 111.786286
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 138.00247800000002
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 120.727232
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 124.747501
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 112.460295
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 118.001837
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 111.561598
+    }
+   }
+  },
+  {
+   "id": "y23_fig1c_boundary_triangle",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 87.230953
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 119.812801
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 86.142478
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 117.02794800000001
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 86.92871000000001
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 85.603098
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 86.188694
+    }
+   }
+  },
+  {
+   "id": "y23_fig1d_two_quads",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 6 covered 1% (max gap 6.77e-01)",
+     "time_ms": 853.853691
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2421.238911
+    },
+    "wr74": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 6 covered 1% (max gap 6.77e-01)",
+     "time_ms": 1189.844693
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1387.969507
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 6 covered 1% (max gap 6.77e-01)",
+     "time_ms": 1000.19988
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 6 covered 1% (max gap 6.77e-01)",
+     "time_ms": 853.683368
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 6 covered 1% (max gap 6.77e-01)",
+     "time_ms": 1555.274941
+    }
+   }
+  },
+  {
+   "id": "y23_fig1e_loops_touching",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 763.6138129999999
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 957.176762
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 780.5594540000001
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 832.2257079999999
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 968.185038
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 768.643829
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 880.820182
+    }
+   }
+  },
+  {
+   "id": "y23_fig1f_high_order_contact",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 1% (max gap 1.25e+00)",
+     "time_ms": 9.109986000000001
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 23.872028999999998
+    },
+    "wr74": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 1% (max gap 1.25e+00)",
+     "time_ms": 9.748702
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 22.457903
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 1% (max gap 1.25e+00)",
+     "time_ms": 15.712996
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 1% (max gap 1.25e+00)",
+     "time_ms": 9.080181
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 1% (max gap 1.25e+00)",
+     "time_ms": 9.209759
+    }
+   }
+  },
+  {
+   "id": "y23_fig1g_three_points",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output 1.98e+00)",
+     "time_ms": 379.42717500000003
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 610.947102
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 530.543972
+    },
+    "wr75": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output 1.98e+00)",
+     "time_ms": 412.112823
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output 1.98e+00)",
+     "time_ms": 602.4518410000001
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output 1.98e+00)",
+     "time_ms": 379.16473699999995
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output 1.98e+00)",
+     "time_ms": 402.562584
+    }
+   }
+  },
+  {
+   "id": "y23_t2_ex1_tangent_line",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "ERROR",
+     "detail": "ERROR status trace.failed",
+     "time_ms": 30.563875
+    },
+    "all": {
+     "verdict": "ERROR",
+     "detail": "ERROR status trace.failed",
+     "time_ms": 30.702026
+    },
+    "wr74": {
+     "verdict": "ERROR",
+     "detail": "ERROR status trace.failed",
+     "time_ms": 30.573251
+    },
+    "wr75": {
+     "verdict": "ERROR",
+     "detail": "ERROR status trace.failed",
+     "time_ms": 30.768589
+    },
+    "wr76": {
+     "verdict": "ERROR",
+     "detail": "ERROR status trace.failed",
+     "time_ms": 53.132648999999994
+    },
+    "wr77": {
+     "verdict": "ERROR",
+     "detail": "ERROR status trace.failed",
+     "time_ms": 30.426788
+    },
+    "wr79": {
+     "verdict": "ERROR",
+     "detail": "ERROR status trace.failed",
+     "time_ms": 31.292651
+    }
+   }
+  },
+  {
+   "id": "y23_t2_ex2_tangential_curve",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 23% (max gap 4.43e-01)",
+     "time_ms": 68.90284700000001
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 448.274008
+    },
+    "wr74": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 23% (max gap 4.43e-01)",
+     "time_ms": 100.902991
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 379.400976
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 23% (max gap 4.43e-01)",
+     "time_ms": 75.28846
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 23% (max gap 4.43e-01)",
+     "time_ms": 68.974663
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 23% (max gap 4.43e-01)",
+     "time_ms": 89.199691
+    }
+   }
+  },
+  {
+   "id": "y23_t2_ex3_loop_two_curves",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 8% (max gap 1.67e-01)",
+     "time_ms": 190.8809
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 1237.7056710000002
+    },
+    "wr74": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 8% (max gap 1.67e-01)",
+     "time_ms": 296.17796899999996
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 801.2591060000001
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 8% (max gap 1.67e-01)",
+     "time_ms": 314.26234600000004
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 0 covered 8% (max gap 1.67e-01)",
+     "time_ms": 197.743467
+    },
+    "wr79": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 5.0e-03; nearest 2.77e-02)",
+     "time_ms": 455.69243
+    }
+   }
+  },
+  {
+   "id": "y23_t2_ex4_tangential_curve_saddle",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (58% of one lies on the other)",
+     "time_ms": 60.163656
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 164.664966
+    },
+    "wr74": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (58% of one lies on the other)",
+     "time_ms": 69.056115
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 124.18346
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 96.509286
+    },
+    "wr77": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (58% of one lies on the other)",
+     "time_ms": 59.28998
+    },
+    "wr79": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (58% of one lies on the other)",
+     "time_ms": 64.978195
+    }
+   }
+  },
+  {
+   "id": "y23_t2_ex5_two_loops",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 1 covered 2% (max gap 3.38e-01)",
+     "time_ms": 387.453005
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 636.182473
+    },
+    "wr74": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 1 covered 2% (max gap 3.38e-01)",
+     "time_ms": 458.753714
+    },
+    "wr75": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 5.0e-03; nearest 5.06e-01)",
+     "time_ms": 481.30564799999996
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 1 covered 2% (max gap 3.38e-01)",
+     "time_ms": 378.523524
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 1 covered 2% (max gap 3.38e-01)",
+     "time_ms": 378.21331499999997
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "branch 1 covered 2% (max gap 3.38e-01)",
+     "time_ms": 430.39961
+    }
+   }
+  },
+  {
+   "id": "y23_t2_ex6_loop_and_point",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output 4.13e-01)",
+     "time_ms": 31.952824999999997
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 63.251532
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 37.996772
+    },
+    "wr75": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output 4.13e-01)",
+     "time_ms": 35.711825000000005
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output 4.13e-01)",
+     "time_ms": 31.908921
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output 4.13e-01)",
+     "time_ms": 32.456306
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output 4.13e-01)",
+     "time_ms": 52.157613
+    }
+   }
+  },
+  {
+   "id": "y23_t3_ex1_torus_ellipsoid",
+   "class": "Y23 published parameters",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "y23_t3_ex2_torus_ellipsoid",
+   "class": "Y23 published parameters",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "y23_t3_ex3_torus_ellipsoid",
+   "class": "Y23 published parameters",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "y23_t3_ex4_torus_ellipsoid",
+   "class": "Y23 published parameters",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "y23_t3_ex5_torus_ellipsoid",
+   "class": "Y23 published parameters",
+   "traced": false,
+   "fixes": {}
+  },
+  {
+   "id": "y23_t6_ex1_tangent_line",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 11.815275
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 24.817013
+    },
+    "wr74": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 12.0542
+    },
+    "wr75": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 78.818549
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 9.110326
+    },
+    "wr77": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 11.506304
+    },
+    "wr79": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "output curves 0 and 1 overlap (100% of one lies on the other)",
+     "time_ms": 12.32223
+    }
+   }
+  },
+  {
+   "id": "y23_t6_ex2_tangential_arc",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 8.821766
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 53.205997999999994
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 15.421061
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 46.683273
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 8.809999000000001
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 8.759803
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 8.79077
+    }
+   }
+  },
+  {
+   "id": "y23_t6_ex3_two_crossing_curves",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 8.70e-01)",
+     "time_ms": 9.832748
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 10.366484
+    },
+    "wr74": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 8.70e-01)",
+     "time_ms": 10.050763
+    },
+    "wr75": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 8.70e-01)",
+     "time_ms": 10.038154
+    },
+    "wr76": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 8.70e-01)",
+     "time_ms": 9.868734
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 10.430653999999999
+    },
+    "wr79": {
+     "verdict": "WRONG TOPOLOGY",
+     "detail": "singular point 0 not identified (no curve end/point within 1.0e-03; nearest 8.70e-01)",
+     "time_ms": 9.927004
+    }
+   }
+  },
+  {
+   "id": "y23_t6_ex4_tangential_point",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 1.559289
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 6.703172
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 2.451973
+    },
+    "wr75": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 5.382787
+    },
+    "wr76": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 1.551308
+    },
+    "wr77": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 1.585531
+    },
+    "wr79": {
+     "verdict": "INCOMPLETE",
+     "detail": "isolated point 0 not found (nearest output inf)",
+     "time_ms": 1.651341
+    }
+   }
+  },
+  {
+   "id": "y23_t6_ex5_four_boundary_curves",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 68.17164000000001
+    },
+    "all": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 171.99721000000002
+    },
+    "wr74": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 74.523472
+    },
+    "wr75": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 156.98642500000003
+    },
+    "wr76": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 68.277519
+    },
+    "wr77": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 68.116834
+    },
+    "wr79": {
+     "verdict": "PASS",
+     "detail": "",
+     "time_ms": 69.26582
+    }
+   }
+  },
+  {
+   "id": "y23_t6_ex6_four_boundary_curves",
+   "class": "Y23 reconstruction",
+   "traced": true,
+   "fixes": {
+    "none": {
+     "verdict": "ERROR",
+     "detail": "ERROR status trace.failed",
+     "time_ms": 11.635361
+    },
+    "all": {
+     "verdict": "ERROR",
+     "detail": "ERROR status trace.failed",
+     "time_ms": 11.753712
+    },
+    "wr74": {
+     "verdict": "ERROR",
+     "detail": "ERROR status trace.failed",
+     "time_ms": 11.737488
+    },
+    "wr75": {
+     "verdict": "ERROR",
+     "detail": "ERROR status trace.failed",
+     "time_ms": 11.909829
+    },
+    "wr76": {
+     "verdict": "ERROR",
+     "detail": "ERROR status trace.failed",
+     "time_ms": 11.735224
+    },
+    "wr77": {
+     "verdict": "ERROR",
+     "detail": "ERROR status trace.failed",
+     "time_ms": 11.827976
+    },
+    "wr79": {
+     "verdict": "ERROR",
+     "detail": "ERROR status trace.failed",
+     "time_ms": 11.677926
+    }
+   }
+  }
+ ]
+}

@@ -29,7 +29,7 @@ use crate::scalar::{EFF_ZERO, EFF_ZERO_SQ, EFF_ZERO_SQRT, PI, ZONE_TOL_3D, max, 
 use crate::spline::BSplineCurve;
 use crate::surface_curves::IntersectionCurve;
 use crate::surface_eval::{evaluate, evaluate_normal};
-use crate::surface_intersector::Intersector;
+use crate::surface_intersector::{Intersector, TraceFixes};
 use crate::surface_surface::local_surface_solve;
 use crate::vector::{Vector2, Vector3};
 
@@ -52,6 +52,17 @@ pub enum PointKind {
     Coincidence,
     /// `SM_IP_TOUCHING`.
     Touching,
+}
+
+impl PointKind {
+    /// A tangent point, a tangent curve point or a coincidence point (the
+    /// fork's `sm_IsTangentType`, fix WR-76).
+    pub fn is_tangent_type(self) -> bool {
+        matches!(
+            self,
+            Self::TangentPoint | Self::TangentCurve | Self::Coincidence
+        )
+    }
 }
 
 /// `SmTsectPnt`.
@@ -1414,6 +1425,21 @@ pub trait TraceSteps {
         curves: &[IntersectionCurve],
         skip: Option<usize>,
     ) -> Result<bool, SolverRefusal>;
+    /// The fork fixes the trace runs. An intersector that traces a single
+    /// curve runs none.
+    fn fixes(&self) -> TraceFixes {
+        TraceFixes::default()
+    }
+    /// Whether `point` lies within the tolerance of one of `curves` (fix
+    /// WR-76). An intersector that traces a single curve has no found
+    /// curves to run onto and keeps this default.
+    fn is_point_near_found_curve(
+        &self,
+        _point: Vector3,
+        _curves: &[IntersectionCurve],
+    ) -> Result<bool, SolverRefusal> {
+        Ok(false)
+    }
 }
 
 impl TraceSteps for Intersector<'_> {
@@ -1476,6 +1502,18 @@ impl TraceSteps for Intersector<'_> {
     ) -> Result<bool, SolverRefusal> {
         Intersector::is_point_on_curve(self, point, curves, skip)
     }
+
+    fn fixes(&self) -> TraceFixes {
+        self.fixes
+    }
+
+    fn is_point_near_found_curve(
+        &self,
+        point: Vector3,
+        curves: &[IntersectionCurve],
+    ) -> Result<bool, SolverRefusal> {
+        Intersector::is_point_near_found_curve(self, point, curves)
+    }
 }
 
 /// The tracing state of `SmSurfaceIntersector`: the curve being traced, the
@@ -1508,6 +1546,13 @@ pub struct Tracer {
     /// the points were reached. SMLib writes it into the caller's point
     /// through a pointer; the port's list holds copies.
     pub through_parameters: Vec<f64>,
+    /// Fix WR-76: the trace stopped at its only point because its first
+    /// span lies on a found curve, so `flush_curve` must not report that
+    /// point as a touch. solidcore's addition to the fork's fix.
+    pub lone_start_on_found_curve: bool,
+    /// Fix WR-75: the parameter pairs `FindInteriorCurves` skipped for
+    /// parallel normals, which seed the tangential curve pass.
+    pub tangent_curve_seeds: Vec<[Vector2; 2]>,
 }
 
 /// Which list `sm_UpdateTsectPoint` snaps to.
@@ -1737,6 +1782,8 @@ impl Tracer {
             EFF_ZERO * (1.0 + max(d.min.max_dimension(), d.max.max_dimension()))
         };
         if self.curve_points.is_empty() {
+            // A new curve (fix WR-76).
+            self.lone_start_on_found_curve = false;
             let mut first = *start;
             if first.kind == PointKind::TangentPoint || first.kind == PointKind::Coincidence {
                 if !intersector.is_point_on_curve(first.curve_point, curves, None)? {
@@ -1765,6 +1812,7 @@ impl Tracer {
             }
         }
         self.curve_is_closed = false;
+        let once = intersector.fixes().tangent_curves_once;
         let mut count = 0usize;
         let mut step = 0.0;
         // SMLib's `dDeviation` lives across the whole trace and keeps its
@@ -1779,6 +1827,20 @@ impl Tracer {
             Ok(())
         };
         loop {
+            // Fix WR-76: a tangent curve traced from its other end that has
+            // run onto the free end of a found curve is that same curve,
+            // whose earlier trace stopped part way. The two traces meet
+            // here; the second does not retrace the first.
+            if once
+                && self.stop_at_found_curve_end(
+                    intersector,
+                    start,
+                    curves,
+                    [uv_tol(0), uv_tol(1)],
+                )?
+            {
+                break;
+            }
             let mut last = *self.curve_points.last().ok_or(Fault::Degenerate)?;
             step = intersector.compute_step_size(step);
             let mut next = TsectPoint::default();
@@ -1824,6 +1886,12 @@ impl Tracer {
             let last_parameter = next.curve_parameter;
             let done = self.test_point(intersector, &mut next)?;
             if done || next.curve_parameter != last_parameter {
+                // Fix WR-76: SMLib adds a snapped second point without its
+                // "already traced" test.
+                if once && count == 0 && span_on_found_curve(intersector, &last, &next, curves)? {
+                    self.lone_start_on_found_curve = self.curve_points.len() == 1;
+                    break;
+                }
                 self.curve_points.push(next);
                 if done {
                     break;
@@ -1861,6 +1929,14 @@ impl Tracer {
                     let done = self.test_point(intersector, &mut next)?;
                     if done || next.curve_parameter != last_parameter {
                         if done {
+                            // Fix WR-76, as above.
+                            if once
+                                && count == 0
+                                && span_on_found_curve(intersector, &last, &next, curves)?
+                            {
+                                self.lone_start_on_found_curve = self.curve_points.len() == 1;
+                                return Ok(());
+                            }
                             self.curve_points.push(next);
                             return Ok(());
                         }
@@ -1920,6 +1996,224 @@ impl Tracer {
     }
 }
 
+/// The secant corrections `stop_at_found_curve_end` makes to the step that
+/// ends a shortened span at a found curve's end. The first-order step lands
+/// within a few percent of the end, so two or three suffice.
+const END_STEP_CORRECTIONS: usize = 4;
+
+/// Fix WR-76 (`bSpanOnFoundCurve` of the fork's `TraceCurve`): the span from
+/// `from` to `to` already lies on a found curve. Both ends and three points
+/// of the chord-length Hermite span between them must be within the
+/// tolerance of a found curve. As in solidcore, the span's start is tested
+/// too and every test uses the tolerance itself, so a span that starts
+/// beyond a found curve and snaps onto it is kept.
+///
+/// These tests only stop a duplicate trace. No candidate point is chosen
+/// by them: every traced point comes from the Newton corrector.
+fn span_on_found_curve(
+    intersector: &impl TraceSteps,
+    from: &TsectPoint,
+    to: &TsectPoint,
+    curves: &[IntersectionCurve],
+) -> Result<bool, SolverRefusal> {
+    if curves.is_empty() || to.kind == PointKind::Singularity {
+        return Ok(false);
+    }
+    if !intersector.is_point_near_found_curve(to.curve_point, curves)?
+        || !intersector.is_point_near_found_curve(from.curve_point, curves)?
+    {
+        return Ok(false);
+    }
+    let chord = to.curve_point.distance(from.curve_point);
+    let scaled = |tangent: Vector3| {
+        let length = tangent.length();
+        if length > EFF_ZERO {
+            tangent * (chord / length)
+        } else {
+            tangent
+        }
+    };
+    let span = crate::hermite::Hermite::new(
+        from.curve_point,
+        scaled(from.curve_tangent),
+        to.curve_point,
+        scaled(to.curve_tangent),
+    );
+    for quarter in 1..=3 {
+        let middle = span.evaluate_point(0.25 * f64::from(quarter));
+        if !intersector.is_point_near_found_curve(middle, curves)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Fix WR-76 (`bReachesFoundCurveEnd` of the fork's `TraceCurve`): a free
+/// end of a found curve, away from the trace's `start`, that the span from
+/// `from` to `to` of a near-tangent trace (normals within one degree at
+/// both ends) has gone past, with the fraction of the span where it passes.
+/// An end ahead of the span may be a true junction and is left alone.
+fn reaches_found_curve_end(
+    tolerance: f64,
+    start: &TsectPoint,
+    from: &TsectPoint,
+    to: &TsectPoint,
+    curves: &[IntersectionCurve],
+) -> Option<(f64, Vector3)> {
+    let one_degree = PI / 180.0;
+    if to.tangent_plane_angle > one_degree || from.tangent_plane_angle > one_degree {
+        return None;
+    }
+    let reach = max(
+        10.0 * tolerance,
+        (tolerance * (1.0 + to.curve_point.max_dimension())).sqrt(),
+    );
+    let segment = to.curve_point - from.curve_point;
+    let length_squared = segment.length_squared();
+    for entry in curves {
+        if entry.curve.is_degenerate(EFF_ZERO) {
+            continue;
+        }
+        let natural = entry.curve.natural_interval();
+        for parameter in [natural.min, natural.max] {
+            let Ok(end) = entry.curve.evaluate_point(parameter) else {
+                continue;
+            };
+            if end.distance(start.curve_point) < reach {
+                continue;
+            }
+            let t = if length_squared > 0.0 {
+                (end - from.curve_point).dot(segment) / length_squared
+            } else {
+                1.0
+            };
+            if !(0.0..=0.95).contains(&t) {
+                continue;
+            }
+            let near = from.curve_point + t * segment;
+            if near.distance(end) < reach {
+                return Some((t, end));
+            }
+        }
+    }
+    None
+}
+
+impl Tracer {
+    /// The loop-top test of fix WR-76 in `TraceCurve`: when the last span
+    /// of a near-tangent trace has gone past a free end of a found curve,
+    /// the span is shortened to end there and the trace stops (`true`). The
+    /// last point is dropped when the one before is already at that end.
+    /// Otherwise it is replaced by a point a shorter step from the one
+    /// before, with solidcore's secant corrections until the step ends
+    /// within the tolerance of the curve end along the span.
+    fn stop_at_found_curve_end(
+        &mut self,
+        intersector: &impl TraceSteps,
+        start: &TsectPoint,
+        curves: &[IntersectionCurve],
+        uv_tol: [f64; 2],
+    ) -> Result<bool, SolverRefusal> {
+        let count = self.curve_points.len();
+        if count < 2 || curves.is_empty() {
+            return Ok(false);
+        }
+        let previous = self.curve_points[count - 2];
+        let last = self.curve_points[count - 1];
+        let tolerance = intersector.approx_tolerance();
+        let Some((end_t, curve_end)) =
+            reaches_found_curve_end(tolerance, start, &previous, &last, curves)
+        else {
+            return Ok(false);
+        };
+        let derivative = previous.uv_deriv[0].length();
+        if end_t <= 0.05 && count > 2 {
+            self.curve_points.pop();
+        } else if end_t < 0.95 && derivative > EFF_ZERO {
+            let mut short_step = end_t * last.uv[0].distance(previous.uv[0]) / derivative;
+            let domains = intersector.domains();
+            let mut accepted: Option<TsectPoint> = None;
+            for _ in 0..=END_STEP_CORRECTIONS {
+                let mut from = previous;
+                let mut end = TsectPoint::default();
+                let outcome = match intersector.compute_next_point(
+                    &mut from,
+                    short_step,
+                    &mut end,
+                    Some(last.curve_tangent),
+                    self.state(),
+                ) {
+                    Ok(outcome) => outcome,
+                    Err(SolverRefusal::Failed(_)) => break,
+                    Err(other) => return Err(other),
+                };
+                if !(outcome.good
+                    && domains[0].contains_point(end.uv[0], uv_tol[0])
+                    && domains[1].contains_point(end.uv[1], uv_tol[1]))
+                {
+                    break;
+                }
+                end.deviation = if outcome.deviation_written {
+                    outcome.deviation
+                } else {
+                    0.0
+                };
+                accepted = Some(end);
+                let span = end.curve_point - previous.curve_point;
+                let span_squared = span.length_squared();
+                if span_squared <= 0.0 {
+                    break;
+                }
+                let t = (curve_end - previous.curve_point).dot(span) / span_squared;
+                if (t - 1.0).abs() * span_squared.sqrt() <= tolerance || !(t > 0.0 && t < 2.0) {
+                    break;
+                }
+                short_step *= t;
+            }
+            // The last step that gave a good point in both domains.
+            if let Some(good) = accepted {
+                self.curve_points.pop();
+                self.curve_points.push(good);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Fix WR-80: traces the curve the other way from `start`, as the
+    /// reverse, trace, reverse blocks of `DoIntersection` and
+    /// `FindInteriorCurves` do. A trace that produced no points is not
+    /// traced back: its start already lies on a found curve. SMLib reverses
+    /// the empty curve there, and `ReverseCurveDirection` fails the whole
+    /// intersection with `SM_ERR_NULL_POINTER`.
+    pub fn trace_back(
+        &mut self,
+        intersector: &impl TraceSteps,
+        start: &TsectPoint,
+        curves: &[IntersectionCurve],
+    ) -> Result<(), SolverRefusal> {
+        if self.curve_points.is_empty() {
+            return Ok(());
+        }
+        self.reverse_curve_direction()?;
+        self.trace_direction = -self.trace_direction;
+        self.trace_curve(intersector, start, curves)?;
+        self.reverse_curve_direction()?;
+        Ok(())
+    }
+}
+
+/// The rank of a tangent start point as its cluster's representative, lower
+/// is better: a traceable tangent-curve point first, then the smallest
+/// deviation (the fork's `sm_TangentStartRank`, fix WR-76).
+fn tangent_start_rank(point: &TsectPoint) -> f64 {
+    let kind = if point.kind == PointKind::TangentCurve {
+        0.0
+    } else {
+        1.0
+    };
+    kind + min(point.deviation, 0.5)
+}
+
 /// Whether the point lies on a side of both domains with a positive
 /// deviation, as `AddStartPoint` classifies start points.
 fn bounded(point: &TsectPoint, scaled_zero: f64) -> bool {
@@ -1963,6 +2257,31 @@ impl Tracer {
         let tolerance = intersector.approx_tolerance;
         let scaled_zero = EFF_ZERO * 100.0 * (1.0 + start.position(0).max_dimension());
         let bounded_start = bounded(&start, scaled_zero);
+        // Fix WR-76: keep one start point per tangent cluster, the
+        // tangent-curve point with the smallest deviation. SMLib keeps
+        // every start point of the cluster and traces the contact once
+        // from each.
+        if intersector.fixes.tangent_curves_once && start.kind.is_tangent_type() {
+            for i in 0..self.start_points.len() {
+                let target = self.start_points[i];
+                if !intersector.is_same_tangent_cluster(&start, &target, false) {
+                    continue;
+                }
+                if tangent_start_rank(&start) < tangent_start_rank(&target) {
+                    // The better representative takes the target's place
+                    // and keeps its direction. The sign of a tangent
+                    // sample's direction depends only on the side that
+                    // produced it, and `TestPoint` snaps a trace onto a
+                    // start point whose direction opposes the trace.
+                    if start.curve_tangent.dot(target.curve_tangent) < 0.0 {
+                        start.curve_tangent = -start.curve_tangent;
+                        start.uv_deriv = [-start.uv_deriv[0], -start.uv_deriv[1]];
+                    }
+                    self.start_points[i] = start;
+                }
+                return Ok(());
+            }
+        }
         let mut matched = false;
         for i in 0..self.start_points.len() {
             let target = self.start_points[i];
@@ -2022,6 +2341,85 @@ impl Tracer {
             }
         }
         Ok(())
+    }
+
+    /// Fix WR-76 (the fork's `DoIntersection` block before `FlushCurve`):
+    /// removes the start points in a tangent cluster with the first or the
+    /// last curve point, when the curve has more than one point. The trace
+    /// reaches the side within tolerance but not always at the cluster's
+    /// representative, which SMLib then traces again from that end.
+    pub fn remove_end_tangent_clusters(&mut self, intersector: &Intersector<'_>) {
+        if self.curve_points.len() < 2 {
+            return;
+        }
+        let ends = [
+            self.curve_points[0],
+            self.curve_points[self.curve_points.len() - 1],
+        ];
+        for end in ends {
+            self.start_points
+                .retain(|candidate| !intersector.is_same_tangent_cluster(&end, candidate, true));
+        }
+    }
+}
+
+impl Intersector<'_> {
+    /// Fix WR-76 (`IsSameTangentCluster` of the fork): two side start
+    /// points are two samples of one tangential contact crossing a side,
+    /// not two branches. Both must be tangent-type (`any_type_a` lets `a`
+    /// be the end of a traced curve), lie on a common side of each surface
+    /// and be within `10 sqrt(tolerance (1 + size))` of each other, and the
+    /// surfaces must stay within the tolerance of each other at three
+    /// points of the side between them. A failed evaluation or drop reads
+    /// as `false`, which leaves SMLib's behaviour.
+    ///
+    /// The test only merges start points that the side searches found.
+    pub fn is_same_tangent_cluster(
+        &self,
+        a: &TsectPoint,
+        b: &TsectPoint,
+        any_type_a: bool,
+    ) -> bool {
+        if (!a.kind.is_tangent_type() && !any_type_a) || !b.kind.is_tangent_type() {
+            return false;
+        }
+        for s in 0..2 {
+            let same = |axis: usize, x: f64, y: f64| {
+                a.param_types[s][axis] != PointType::Inside
+                    && a.param_types[s][axis] == b.param_types[s][axis]
+                    && (x - y).abs() < EFF_ZERO_SQRT
+            };
+            if !same(0, a.uv[s].x, b.uv[s].x) && !same(1, a.uv[s].y, b.uv[s].y) {
+                return false;
+            }
+        }
+        // A contact of order n smears the side solution over about
+        // tolerance^(1/n); stay within a few sqrt(tolerance).
+        let size = 1.0 + a.position(0).max_dimension();
+        let radius = 10.0 * (self.approx_tolerance * size).sqrt();
+        if a.position(0).distance(b.position(0)) > radius {
+            return false;
+        }
+        for quarter in 1..4 {
+            let t = 0.25 * f64::from(quarter);
+            let uv0 = a.uv[0] + t * (b.uv[0] - a.uv[0]);
+            let uv1 = a.uv[1] + t * (b.uv[1] - a.uv[1]);
+            let Ok(point) = crate::surface_eval::evaluate_point(self.surfaces[0], uv0) else {
+                return false;
+            };
+            let dropped = crate::surface_drop::drop_point(
+                self.surfaces[1],
+                self.domains[1],
+                point,
+                Some(uv1),
+                SolverOperation::Minimize,
+            );
+            match dropped {
+                Ok(drop) if drop.success && drop.gap <= self.approx_tolerance => {}
+                _ => return false,
+            }
+        }
+        true
     }
 }
 

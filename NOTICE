@@ -13,6 +13,21 @@ SMLib, commit c9c5979f04cea8c38213004d4f04df0dcfb40d05, under the same
 Apache-2.0 licence, where rust-brep has not ported the unit. Those files
 identify the SMLib routine and the modification.
 
+Catallax also includes tracer fixes adapted from solidcore, a Rust port of
+SMLib, as vendored in SolidCraft's solidcore/ directory.
+Donor revision: 5c447c9e92b9d217998f01f8001d4bdfdc79b4e9
+Donor repository: https://github.com/tangency-labs/solidcraft
+Copyright (c) 2026 The solidcore contributors
+The adapted portions remain Apache-2.0 licensed. See
+licenses/solidcore-APACHE-2.0.txt. They port changes that the SolidCraft fork
+of SMLib (https://github.com/tangency-labs/smlib, Apache-2.0) made to
+SmSurfaceIntersector.cpp, SmAdvSurfaceIntersector.cpp and its new
+SmTangentCurveTracer.cpp. Each adapted source file identifies its solidcore
+path, the fork commits and the modification. docs/THIRD-PARTY.md lists them.
+The upstream solidcore NOTICE is reproduced at the end of this file.
+Catallax does not include solidcore's kernel state, topology, error types,
+interval certificates or profiling.
+
 Upstream rust-brep NOTICE:
 
 rust-brep

@@ -85,6 +85,35 @@ the [search gate fixtures](../crates/catallax-trace/tests/fixtures/search/README
 for the general search solver and the solution array. Cargo reads the saved
 data and never builds or links SMLib.
 
+## solidcore tracer fixes
+
+solidcore is Apache-2.0 licensed. Its licence text is in
+[licenses/solidcore-APACHE-2.0.txt](../licenses/solidcore-APACHE-2.0.txt) and the
+repository [NOTICE](../NOTICE) carries its notice. The
+donor is the `solidcore/` directory of
+[SolidCraft](https://github.com/tangency-labs/solidcraft) at commit
+`5c447c9e92b9d217998f01f8001d4bdfdc79b4e9`. These files port changes of the
+SolidCraft fork of SMLib, <https://github.com/tangency-labs/smlib>. The fork's
+`LICENSE` was checked on 10 December 2026 at commit
+`8eac63c439b2670ecffcc2d7beaf2242849463bf`: it is the Apache License 2.0,
+the same file as USD BRep's (git blob `6f461b24eea363327136f7594b59cdce0a8e06ad`
+in both repositories), and the fork's changed and added intersector sources
+carry `SPDX-License-Identifier: Apache-2.0`. `catallax-trace` already declares
+`MIT AND Apache-2.0`.
+
+| Catallax file | Donor unit | Adaptation |
+| --- | --- | --- |
+| `crates/catallax-trace/src/surface_trace.rs` (`trace_back`, `span_on_found_curve`, `reaches_found_curve_end`, `stop_at_found_curve_end`, `tangent_start_rank`, `is_same_tangent_cluster`, `remove_end_tangent_clusters`, the cluster branch of `add_start_point`), `surface_curves.rs` (`is_point_near_found_curve`, the probation branch of `find_interior_curves`, `probation_loop_is_large`) and `surface_intersector.rs` (`TraceFixes`) | solidcore `intersect/surface_intersector/p1.rs`, `p2.rs`, `p4.rs`, `p5.rs` and `intersect/adv_surface_intersector.rs`: fixes WR-76 (fork `0ce09f2`), WR-80 (fork `0dbe681`) and WR-79 part 2 (fork `30d25bf`) | Written into the existing port's copied points instead of solidcore's point arena. WR-76 and WR-79 are switches that are off by default. A failed probation trace is a rejected one. The cluster test reads a failed evaluation or drop as "not one cluster". |
+| `crates/catallax-trace/src/tangent_contacts.rs` | solidcore `intersect/adv_surface_intersector/tangent_contacts.rs`: fix WR-74 (fork `c26edbc`, `sm_FindTangentContactPoints`) | Plain binary64 vectors, statuses become skipped candidates, contacts told apart by distance only, without solidcore's interval identity certificate. |
+| `crates/catallax-trace/src/singular_splits.rs` | solidcore `intersect/surface_intersector/singular_splits.rs` (`split_curves_at_singular_points`, `singular_sine`): fix WR-77 (fork `3c9d1d3`) | The fork's split only. The pieces end where the traced curve passes the singular point and keep its deviation. solidcore's moves onto a solved singular point, branch turns and domain proofs are not carried. |
+| `crates/catallax-trace/src/tangent_tracer.rs`, `tangent_curves.rs` | solidcore `intersect/surface_intersector/tangent_tracer.rs`, `tangent_curves.rs`: fix WR-75 (fork `ef4ab25`, `e9fde8f`, `d8c61db`, `1693c9d`, `SmTangentCurveTracer.cpp`) | The port's surfaces, curves, `Intersector` and `Tracer`; one list of curves instead of five arrays; `libm` trigonometry; only a cancelled trace stops the pass, which then leaves the curves as they were. solidcore's counted-rounding tests for self intersections are not carried. |
+
+These units produce unproved candidates, like the rest of `catallax-trace`.
+No fix chooses a candidate point by a distance threshold at sample points:
+every point is a Newton or Levenberg-Marquardt root, and the distance tests
+only drop a duplicate trace, start point or curve. [The tracer evidence](evidence/p7-tracer-fixes.md)
+records the licence check and the scores.
+
 ## SSI corpus
 
 The SSI corpus offers its source under MIT OR Apache-2.0. Catallax uses the

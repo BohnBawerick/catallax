@@ -226,7 +226,7 @@ pub(super) fn check_loops(
             }
         }
     }
-    if complete && face.loops.len() > 1 {
+    if face.loops.len() > 1 && (complete || has_ellipse(face, edges)) {
         circle_clearance(face, edges, tolerance, dec)?;
     }
     let mut sampled = face.clone();
@@ -326,6 +326,14 @@ pub(super) fn complete_conic<'a>(
     (edge.vertices[0] == edge.vertices[1])
         .then(|| Conic::from_curve(&edge.curve))
         .flatten()
+}
+
+pub(super) fn has_ellipse(face: &NumericalFace, edges: &[NumericalEdge]) -> bool {
+    face.loops.iter().flatten().any(|trim| {
+        edges
+            .get(trim.edge)
+            .is_some_and(|edge| matches!(edge.curve, Curve::Ellipse(_)))
+    })
 }
 
 struct ProjectedCircle {
@@ -433,6 +441,22 @@ fn circle_clearance(
     tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
+    let elliptic = has_ellipse(face, edges);
+    if elliptic
+        && face.loops.iter().any(|boundary| {
+            complete_conic(boundary, edges).is_none()
+                && boundary.iter().any(|trim| {
+                    !edges
+                        .get(trim.edge)
+                        .is_some_and(|edge| matches!(edge.curve, Curve::Line(_)))
+                })
+        })
+    {
+        return Err(bad(
+            "trim",
+            "elliptic clearance needs complete conics or straight boundaries",
+        ));
+    }
     let mut circles = Vec::with_capacity(face.loops.len());
     for (index, boundary) in face.loops.iter().enumerate() {
         circles.push(

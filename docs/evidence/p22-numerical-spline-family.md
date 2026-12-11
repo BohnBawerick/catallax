@@ -158,3 +158,9 @@ An interleaved repeat after the ruled-fit change measured 11.56 s against
 the same tiers, work and output. Before the crease preflight, the
 `00009391` candidate took 56.90 s against 14.69 s at the same charged
 work in a separate paired run.
+
+These Batch 2 measurements predate the separate legacy and extended passes
+and the stricter elliptic clearance check. The counts, timings and raw
+builder result above are historical. A census of the revised importer,
+paired timings for the two controls, and a fresh raw builder check of the
+bore are pending. The revised count of clearance refusals is unknown.

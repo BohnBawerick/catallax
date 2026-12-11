@@ -180,7 +180,7 @@ fn add_vertex(
 
 fn curve(
     edge: &crate::OrientedEdge,
-    spline: bool,
+    spline: Option<SplineFamily>,
     dec: &mut Decider,
 ) -> Result<(Curve, [Rational; 2]), ImportError> {
     use crate::planar_arithmetic as a;
@@ -231,8 +231,10 @@ fn curve(
                 ts.try_into().unwrap(),
             ))
         }
-        crate::Curve::Ellipse(..) if spline => ellipses::curve(edge, dec),
-        crate::Curve::BSpline(_) if spline => spline::curve(edge, dec),
+        crate::Curve::Ellipse(..) if spline == Some(SplineFamily::Extended) => {
+            ellipses::curve(edge, dec)
+        }
+        crate::Curve::BSpline(_) if spline.is_some() => spline::curve(edge, dec),
         _ => Err(unsupported(
             "the retained analytic source family requires finite lines and circular arcs",
         )),
@@ -247,12 +249,18 @@ struct SplineParts {
     tolerances: Vec<crate::FaceTolerance>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SplineFamily {
+    Legacy,
+    Extended,
+}
+
 fn definition(
     solid: &Solid,
     repairs: &mut Vec<NumericalTopologyRepair>,
     parts: &mut SplineParts,
     options: &n::NumericalOptions,
-    spline: bool,
+    spline: Option<SplineFamily>,
     dec: &mut Decider,
 ) -> Result<n::NumericalDefinition, ImportError> {
     let mut result = n::NumericalDefinition {
@@ -270,13 +278,14 @@ fn definition(
         if let crate::Surface::Retained(source) = &face.surface {
             toroids::retained_refusal(source, dec)?;
         }
-        let elliptic = if spline {
+        let extended = spline == Some(SplineFamily::Extended);
+        let elliptic = if extended {
             ellipses::Extrusion::read(face, dec)?
         } else {
             None
         };
-        let spline_carrier = if spline && elliptic.is_none() {
-            spline::carrier(solid, face, options, &mut parts.tolerances, dec)?
+        let spline_carrier = if spline.is_some() && elliptic.is_none() {
+            spline::carrier(solid, face, options, &mut parts.tolerances, extended, dec)?
         } else {
             None
         };
@@ -960,6 +969,21 @@ pub(crate) fn has_ellipse_extrusion(file: &crate::StepFile) -> bool {
         })
 }
 
+pub(crate) fn extended_spline_parts(file: &crate::StepFile) -> bool {
+    file.solids
+        .iter()
+        .flat_map(|solid| &solid.faces)
+        .any(|face| {
+            matches!(&face.surface, crate::Surface::Retained(source)
+            if source.is_ellipse_extrusion() || source.is_offset_surface())
+                || face
+                    .loops
+                    .iter()
+                    .flat_map(|bound| &bound.edges)
+                    .any(|edge| matches!(edge.curve, crate::Curve::Ellipse(..)))
+        })
+}
+
 /// The refusal `definition` would reach for a face or edge kind outside
 /// both families, found before any carrier is built. A spline face whose
 /// file gives its edges u/v curves is left to the native admission, which
@@ -967,8 +991,10 @@ pub(crate) fn has_ellipse_extrusion(file: &crate::StepFile) -> bool {
 fn outside_family(
     file: &crate::StepFile,
     parsed: &crate::geometry_source::ParsedStep,
+    family: SplineFamily,
     dec: &mut Decider,
 ) -> Result<(), ImportError> {
+    let extended = family == SplineFamily::Extended;
     for face in file.solids.iter().flat_map(|solid| &solid.faces) {
         if matches!(
             face.surface,
@@ -980,10 +1006,8 @@ fn outside_family(
         }
         let curved = !matches!(face.surface, crate::Surface::Plane(_)) && !spline_face(face);
         for edge in face.loops.iter().flat_map(|bound| &bound.edges) {
-            let spline = matches!(
-                edge.curve,
-                crate::Curve::BSpline(_) | crate::Curve::Ellipse(..)
-            );
+            let spline = matches!(edge.curve, crate::Curve::BSpline(_))
+                || (extended && matches!(edge.curve, crate::Curve::Ellipse(..)));
             if !(spline
                 || matches!(
                     edge.curve,
@@ -1005,7 +1029,7 @@ fn outside_family(
     {
         // An axial extrusion has an exact analytic chart. Only fits to a
         // spline carrier defer to the file's native parameter curves.
-        if ellipses::Extrusion::read(face, dec)?.is_some() {
+        if extended && ellipses::Extrusion::read(face, dec)?.is_some() {
             continue;
         }
         for edge in face.loops.iter().flat_map(|bound| &bound.edges) {
@@ -1028,7 +1052,7 @@ fn outside_family(
 pub(super) fn admit_definition(
     cap: &mut super::EdgeCap,
     file: &crate::StepFile,
-    family: Option<&crate::geometry_source::ParsedStep>,
+    family: Option<(&crate::geometry_source::ParsedStep, SplineFamily)>,
     verified_sha256: &str,
     refusal: ImportRefusal,
     options: &n::NumericalOptions,
@@ -1036,9 +1060,9 @@ pub(super) fn admit_definition(
     recorded: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
-    if let Some(parsed) = family.filter(|_| spline_parts(file)) {
+    if let Some((parsed, family)) = family.filter(|_| spline_parts(file)) {
         return catallax_numbers::refund_on_refusal(|| {
-            outside_family(file, parsed, dec)?;
+            outside_family(file, parsed, family, dec)?;
             admit_definition_inner(
                 cap,
                 file,
@@ -1047,7 +1071,7 @@ pub(super) fn admit_definition(
                 options,
                 permit_planar,
                 recorded,
-                true,
+                Some(family),
                 dec,
             )
         });
@@ -1060,7 +1084,7 @@ pub(super) fn admit_definition(
         options,
         permit_planar,
         recorded,
-        false,
+        None,
         dec,
     )
 }
@@ -1074,7 +1098,7 @@ fn admit_definition_inner(
     options: &n::NumericalOptions,
     permit_planar: bool,
     recorded: Option<&Rational>,
-    spline: bool,
+    spline: Option<SplineFamily>,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
     if !file.surface_models.is_empty() {

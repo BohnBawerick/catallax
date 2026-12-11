@@ -666,6 +666,26 @@ pub fn certified_offset(
     tolerance_mm: &Rational,
     dec: &mut Decider,
 ) -> Result<CertifiedSplineOffset, Refusal> {
+    certified_offset_using(source, distance_mm, tolerance_mm, true, dec)
+}
+
+/// Fits an offset with the global strategy only.
+pub fn certified_global_offset(
+    source: &RationalSplineSurface,
+    distance_mm: Rational,
+    tolerance_mm: &Rational,
+    dec: &mut Decider,
+) -> Result<CertifiedSplineOffset, Refusal> {
+    certified_offset_using(source, distance_mm, tolerance_mm, false, dec)
+}
+
+fn certified_offset_using(
+    source: &RationalSplineSurface,
+    distance_mm: Rational,
+    tolerance_mm: &Rational,
+    adaptive: bool,
+    dec: &mut Decider,
+) -> Result<CertifiedSplineOffset, Refusal> {
     guarded(|| {
         if tolerance_mm.sign() != Sign::Positive {
             return Err(failure("offset tolerance must be positive"));
@@ -677,6 +697,7 @@ pub fn certified_offset(
             tolerance_mm,
             |dec| Ok(Cow::Owned(source.to_surface(dec)?)),
             Some(NET_DIGITS),
+            adaptive,
             dec,
         )
     })
@@ -705,6 +726,7 @@ impl SplineSurfaceBody {
                     Ok(Cow::Borrowed(patch.carrier()))
                 },
                 None,
+                false,
                 dec,
             )
         })
@@ -719,6 +741,7 @@ fn offset_within<'a>(
     tolerance: &Rational,
     carrier: impl FnOnce(&mut Decider) -> Result<Cow<'a, BSplineSurface>, Refusal>,
     digits: Option<u32>,
+    adaptive: bool,
     dec: &mut Decider,
 ) -> Result<CertifiedSplineOffset, Refusal> {
     if distance_mm.is_zero() {
@@ -755,7 +778,8 @@ fn offset_within<'a>(
         ));
     }
     let normal = planar_normal(source, dec)?;
-    if let Some(decimal_digits) = digits
+    if adaptive
+        && let Some(decimal_digits) = digits
         && normal.is_none()
         && source
             .degrees()

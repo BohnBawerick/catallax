@@ -385,6 +385,13 @@ impl RetainedGeometry {
             .is_some_and(|profile| profile.part("ELLIPSE").is_some())
     }
 
+    pub(crate) fn is_offset_surface(&self) -> bool {
+        self.source
+            .graph
+            .get(&self.entity)
+            .is_some_and(|entity| entity.part("OFFSET_SURFACE").is_some())
+    }
+
     pub(crate) fn elliptic_extrusion(
         &self,
         dec: &Decider,
@@ -405,6 +412,7 @@ impl RetainedGeometry {
     pub(crate) fn offset_basis(
         &self,
         loops: &[crate::FaceLoop],
+        meridian: bool,
         dec: &mut Decider,
     ) -> Result<Option<(OffsetBasis, catallax_numbers::Rational)>, ImportRefusal> {
         let Geometry::Surface(Surface::Offset(basis, distance, _)) =
@@ -412,11 +420,11 @@ impl RetainedGeometry {
         else {
             return Ok(None);
         };
-        let distance = &distance * &self.length_mm;
-        if self
-            .source
-            .entity_types(basis)?
-            .contains(&"SURFACE_OF_REVOLUTION")
+        if meridian
+            && self
+                .source
+                .entity_types(basis)?
+                .contains(&"SURFACE_OF_REVOLUTION")
         {
             let source = crate::recognize::source_revolution(
                 &self.source.graph,
@@ -424,7 +432,10 @@ impl RetainedGeometry {
                 &self.length_mm,
                 dec,
             )?;
-            return Ok(Some((OffsetBasis::Revolution(source), distance)));
+            return Ok(Some((
+                OffsetBasis::Revolution(source),
+                &distance * &self.length_mm,
+            )));
         }
         let surface = crate::recognize::source_surface(
             &self.source.graph,
@@ -434,7 +445,10 @@ impl RetainedGeometry {
             self.body,
             dec,
         )?;
-        Ok(Some((OffsetBasis::Surface(surface), distance)))
+        Ok(Some((
+            OffsetBasis::Surface(surface),
+            &distance * &self.length_mm,
+        )))
     }
     pub(crate) fn recognized_line(
         &self,

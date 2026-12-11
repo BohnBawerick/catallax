@@ -2521,6 +2521,8 @@ fn check_boundaries(
     cleared_circles: Option<(&NumericalFace, &[NumericalEdge])>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
+    let cleared_circles =
+        cleared_circles.filter(|(source, edges)| !analytic::has_ellipse(source, edges));
     for (i, boundary) in boundaries.iter().enumerate() {
         check_loop(face, boundary, i != 0, dec)?;
     }

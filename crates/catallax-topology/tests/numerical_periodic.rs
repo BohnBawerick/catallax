@@ -159,6 +159,79 @@ fn continuous_circle_clearance_respects_the_requested_tolerance() {
 }
 
 #[test]
+fn a_split_circular_hole_cannot_hide_a_nested_elliptic_hole() {
+    use catallax_numbers::Ball;
+    use catallax_shapes::{Curve, Ellipse, Point3, Vector3};
+    use fixture::q;
+
+    let mut definition = fixture::bore();
+    definition.faces.truncate(1);
+    let mut rim = definition.edges[definition.faces[0].loops[1][0].edge].clone();
+    let trim = definition.faces[0].loops[1][0].clone();
+    definition.vertices.truncate(4);
+    definition.edges.truncate(4);
+    let minus = [q("-1"), q("0")];
+    let plus = [q("1"), q("0")];
+    let center = [&q("99/100") * &q("99/101"), &q("99/100") * &q("20/101")];
+    let major = q("3/2000");
+    let minor = q("1/1000");
+    let anchor = [&center[0] + &major, center[1].clone()];
+    for (index, [x, y]) in [plus.clone(), minus.clone(), anchor.clone()]
+        .into_iter()
+        .enumerate()
+    {
+        definition.vertices.push(n::NumericalVertex {
+            key: format!("rim-anchor-{index}"),
+            position: [x, y, 0.into()],
+        });
+    }
+    let pi = Ball::pi(128).mid();
+    let period = &pi * &q("2");
+    rim.vertices = [4, 5];
+    rim.parameters = [0.into(), pi.clone()];
+    definition.edges.push(rim.clone());
+    rim.key = "second semicircle".into();
+    rim.vertices = [5, 4];
+    rim.parameters = [pi, period.clone()];
+    definition.edges.push(rim);
+    definition.edges.push(n::NumericalEdge {
+        key: "nested ellipse".into(),
+        curve: Curve::Ellipse(Ellipse {
+            center: Point3::new(center[0].clone().into(), center[1].clone().into(), 0.into()),
+            normal: Vector3::new(0.into(), 0.into(), 1.into()),
+            major_dir: Vector3::new(1.into(), 0.into(), 0.into()),
+            major_sq: (&major * &major).into(),
+            minor_sq: (&minor * &minor).into(),
+        }),
+        vertices: [6, 6],
+        parameters: [0.into(), period],
+    });
+    let boundary = |edge, uv| n::NumericalTrim {
+        edge,
+        uv,
+        ..trim.clone()
+    };
+    definition.faces[0].loops[1] = vec![
+        boundary(4, [plus.clone(), minus.clone()]),
+        boundary(5, [minus, plus]),
+    ];
+    definition.faces[0]
+        .loops
+        .push(vec![boundary(6, [anchor.clone(), anchor])]);
+    let error = n::build_surface(
+        definition,
+        NumericalOptions {
+            tolerance_mm: q("1/10000"),
+            vertex_tolerance_mm: None,
+        },
+        &mut Decider::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "numerical.invalid-trim");
+    assert!(error.detail.contains("elliptic clearance"), "{error:?}");
+}
+
+#[test]
 fn multiple_bores_require_pairwise_clearance_under_the_requested_tolerance() {
     let body = n::build(
         fixture::bores(&["-0.5", "0.5"], "0.4"),

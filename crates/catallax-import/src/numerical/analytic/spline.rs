@@ -135,12 +135,13 @@ pub(super) fn carrier(
     face: &crate::Face,
     options: &n::NumericalOptions,
     tolerances: &mut Vec<FaceTolerance>,
+    extended: bool,
     dec: &mut Decider,
 ) -> Result<Option<Carrier>, ImportError> {
     let (source, deviation) = match &face.surface {
         crate::Surface::BSpline(spline) => (spline.geometry.clone(), None),
         crate::Surface::Retained(retained) => {
-            let Some((basis, distance)) = retained.offset_basis(&face.loops, dec)? else {
+            let Some((basis, distance)) = retained.offset_basis(&face.loops, extended, dec)? else {
                 return match retained.recognized_surface(&face.loops, dec) {
                     Ok(crate::Surface::BSpline(spline)) => {
                         Ok(Some(binary64_carrier(spline.geometry, dec)?))
@@ -164,9 +165,14 @@ pub(super) fn carrier(
             };
             let target = &options.tolerance_mm / &Rational::from_i64(OFFSET_SHARE);
             let basis = decimal_parameters(basis, dec)?;
+            let fitter = if extended {
+                n::surface::certified_offset
+            } else {
+                n::surface::certified_global_offset
+            };
             let fit = catallax_numbers::capped_attempt(|| {
                 catallax_numbers::cap_attempt(OFFSET_WORK);
-                n::surface::certified_offset(&basis, distance, &target, dec)
+                fitter(&basis, distance, &target, dec)
             })
             .map_err(|refusal| {
                 refused(
@@ -315,16 +321,27 @@ pub(super) fn preflight_join(face: &crate::Face, dec: &mut Decider) -> Result<()
     }) {
         return Ok(());
     }
-    match catallax_numbers::capped_attempt(|| {
-        catallax_numbers::cap_attempt(1_000_000);
-        has_non_g1_line(source, dec)
-    }) {
+    let probe = catallax_numbers::refund_on_refusal(|| {
+        Err::<(), _>(catallax_numbers::capped_attempt(|| {
+            catallax_numbers::cap_attempt(1_000_000);
+            has_non_g1_line(source, dec)
+        }))
+    })
+    .unwrap_err();
+    match probe {
         Ok(true) => Err(refused(
             face,
             "a full nonsmooth knot line requires the source face to be split",
         )),
         Ok(false) => Ok(()),
-        Err(error) if error.code == catallax_numbers::ATTEMPT_CAP => Ok(()),
+        Err(error)
+            if matches!(
+                error.code,
+                catallax_numbers::ATTEMPT_CAP | "numbers.operation-budget"
+            ) =>
+        {
+            Ok(())
+        }
         Err(error) => Err(error.into()),
     }
 }

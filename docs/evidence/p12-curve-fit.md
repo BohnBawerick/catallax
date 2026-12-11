@@ -60,6 +60,8 @@ The test `a_body_that_spends_the_allowance_does_not_starve_the_next` reproduces 
 
 The ROADMAP line is not done yet. Its done-when asks for the edge-sample fix to ship, and the fix still waits, for the reason under [no work cap](#no-work-cap) below. The sharing ships on its own, and the fix stays on the `fm/p6-p12-edge-sample-clamp` branch.
 
+Later: the fix has shipped. The [native surface fit evidence](p6-native-surface-fit.md) has the measurements with it.
+
 Measured against main `f9b61a1a9` on the same 413 files and on the 822 census controls, with sharing alone (what ships) and with sharing and the edge-sample fix together. The sharing figures at the default allowance, and the controls at both allowances, were measured on the final code of this change, after both review fixes to the give-back that protects later rounds. With no cap no share binds and no try runs out, so sharing reads as main there. The no-cap survey of the 399 files ran on the code before those fixes, which no try reaches without a cap.
 
 ### Default 20M allowance

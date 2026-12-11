@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::exact::{cross, dot, sub};
+use catallax_trace::vector::Vector3;
 
 fn include(range: &mut Option<[Rational; 2]>, value: Rational) {
     *range = Some(match range.take() {
@@ -146,6 +147,77 @@ impl Revolution {
         revolved(self.profile, &self.origin, &self.axis, dec)
     }
 
+    /// Move the chart seam off a trim that crosses the original seam. Only
+    /// reorder exact, complete angular Bezier spans. Endpoint angles choose a
+    /// candidate; all projected trims must still pass numerical admission.
+    pub(crate) fn offset_chart(
+        &self,
+        surface: RationalSplineSurface,
+        loops: &[FaceLoop],
+        dec: &mut Decider,
+    ) -> Result<RationalSplineSurface, ImportRefusal> {
+        if loops.is_empty() {
+            return Ok(surface);
+        }
+        let vec = |p: &Vec3| {
+            let [x, y, z] = p.each_ref().map(Rational::to_f64_nearest);
+            Vector3::new(x, y, z)
+        };
+        let axis = vec(&self.axis);
+        let origin = vec(&self.origin);
+        let [_, nv] = surface.control_count();
+        let radial = |p: &Vec3| axis.cross(vec(p) - origin);
+        let first = &surface.controls()[..nv];
+        let Some((column, base)) = first
+            .iter()
+            .enumerate()
+            .map(|(j, p)| (j, radial(p)))
+            .max_by(|(_, a), (_, b)| a.length().total_cmp(&b.length()))
+        else {
+            return Ok(surface);
+        };
+        let length = base.length();
+        if length == 0.0 || !length.is_finite() {
+            return Ok(surface);
+        }
+        let x = base / length;
+        let y = (axis / axis.length()).cross(x);
+        let angle = |p| {
+            let r = radial(p);
+            (r.length() > length * 1e-10).then(|| r.dot(y).atan2(r.dot(x)))
+        };
+        let seams: [f64; 4] = std::array::from_fn(|i| {
+            angle(&surface.controls()[2 * i * nv + column]).unwrap_or_default()
+        });
+        let mut clearance = [f64::INFINITY; 4];
+        let mut crossed = [false; 4];
+        for edge in loops.iter().flat_map(|boundary| &boundary.edges) {
+            dec.charge_work(4).map_err(spline::source_error)?;
+            if let (Some(a), Some(b)) = (angle(&edge.start.point), angle(&edge.end.point)) {
+                let sweep = signed_turn(b - a);
+                for (i, seam) in seams.iter().enumerate() {
+                    let turn = signed_turn(seam - a);
+                    clearance[i] = clearance[i]
+                        .min(turn.abs())
+                        .min(signed_turn(seam - b).abs());
+                    crossed[i] |= turn.signum() == sweep.signum()
+                        && turn.abs() > 1e-9
+                        && turn.abs() < sweep.abs() - 1e-9;
+                }
+            }
+        }
+        if !crossed[0] {
+            return Ok(surface);
+        }
+        let Some(phase) = (1..4)
+            .filter(|i| !crossed[*i])
+            .max_by(|a, b| clearance[*a].total_cmp(&clearance[*b]))
+        else {
+            return Ok(surface);
+        };
+        rephase_revolution(surface, phase, dec)
+    }
+
     /// A strip whose normal at its first row is the revolution's starting
     /// normal. A pole at a profile end uses the continuous limit of that
     /// normal from the same meridian half-plane.
@@ -213,12 +285,12 @@ impl Revolution {
     /// The same rotations preserve the distance from the certified offset of
     /// the strip's first row. The order of the surface parameters is unchanged.
     pub(crate) fn sweep_fit(
-        mut self,
+        &self,
         strip: &RationalSplineSurface,
         dec: &Decider,
     ) -> Result<RationalSplineSurface, ImportRefusal> {
         let length = strip.control_count()[1];
-        self.profile.geometry = RationalSplineCurve::new(
+        let geometry = RationalSplineCurve::new(
             strip.degrees()[1],
             strip.knots()[1].to_vec(),
             strip.controls()[..length].to_vec(),
@@ -226,8 +298,44 @@ impl Revolution {
             dec,
         )
         .map_err(spline::source_error)?;
-        Ok(self.surface(dec)?.geometry)
+        let profile = StepSplineCurve {
+            geometry,
+            closed: self.profile.closed,
+            self_intersect: self.profile.self_intersect,
+        };
+        Ok(revolved(profile, &self.origin, &self.axis, dec)?.geometry)
     }
+}
+
+fn signed_turn(angle: f64) -> f64 {
+    let pi = std::f64::consts::PI;
+    (angle + pi).rem_euclid(2.0 * pi) - pi
+}
+
+fn rephase_revolution(
+    surface: RationalSplineSurface,
+    phase: usize,
+    dec: &mut Decider,
+) -> Result<RationalSplineSurface, ImportRefusal> {
+    let [nu, nv] = surface.control_count();
+    let mut points = Vec::with_capacity(nu * nv);
+    let mut weights = Vec::with_capacity(nu * nv);
+    for i in 0..nu {
+        let row = (i + phase * 2) % (nu - 1);
+        let range = row * nv..(row + 1) * nv;
+        dec.charge_work(nv as u64).map_err(spline::source_error)?;
+        points.extend_from_slice(&surface.controls()[range.clone()]);
+        weights.extend_from_slice(&surface.weights()[range]);
+    }
+    RationalSplineSurface::new(
+        surface.degrees(),
+        surface.knots().map(<[Rational]>::to_vec),
+        [nu, nv],
+        points,
+        weights,
+        dec,
+    )
+    .map_err(spline::source_error)
 }
 
 /// The exact source frame of an axial ellipse extrusion, before any
@@ -477,6 +585,39 @@ mod tests {
                 let error = sub(&actual, &[x, zero.clone(), quarter.clone()]);
                 assert!(dot(&error, &error) <= bound * bound);
             }
+        }
+    }
+
+    #[test]
+    fn rotating_a_revolution_chart_preserves_the_exact_surface() {
+        let mut dec = Decider::default();
+        let zero = Rational::zero();
+        let original = revolved(
+            meridian(),
+            &[zero.clone(), zero.clone(), zero.clone()],
+            &[zero.clone(), zero, Rational::one()],
+            &dec,
+        )
+        .unwrap()
+        .geometry;
+        let moved = rephase_revolution(original.clone(), 1, &mut dec)
+            .unwrap()
+            .to_surface(&mut dec)
+            .unwrap();
+        let original = original.to_surface(&mut dec).unwrap();
+        let half = Rational::from_ratio(1, 2).unwrap();
+        for span in 0..4 {
+            let prior = (span + 1) % 4;
+            let u = &Rational::from_i64(span as i64) + &half;
+            let v = &Rational::from_i64(prior as i64) + &half;
+            assert_eq!(
+                moved
+                    .rational_point_on_span([2 + 2 * span, 1], [&u, &half], &mut dec)
+                    .unwrap(),
+                original
+                    .rational_point_on_span([2 + 2 * prior, 1], [&v, &half], &mut dec)
+                    .unwrap(),
+            );
         }
     }
 

@@ -607,17 +607,6 @@ impl SurfaceSource {
         matches!(self, Self::Chart(_))
     }
 
-    /// The degree of the fit of this surface's warp. A chart that curves is
-    /// fitted with quintics, which follow a turn of a circle in an eighth of
-    /// the spans a cubic needs; a plane and a spline keep the first build's
-    /// cubics.
-    pub(super) fn fit_degree(&self) -> usize {
-        match self {
-            Self::Chart(chart) if chart.kind != ChartKind::Plane => 5,
-            _ => 3,
-        }
-    }
-
     /// The series of an analytic chart along a curve in its parameters,
     /// given as the series `u` and `v` of the curve's own variable.
     /// `None` for a spline, whose pieces a curve can cross.
@@ -745,7 +734,10 @@ impl CurveSource {
     }
 
     /// The degree of the fit of this curve's warp: quintic for a circle,
-    /// cubic for a line and for a spline ([`SurfaceSource::fit_degree`]).
+    /// which follows a turn in an eighth of the spans a cubic needs, and
+    /// cubic for a line and for a spline, as in the first build. Faces stay
+    /// cubic: the chart admission and the STEP writer cost about forty times
+    /// more for a quintic cell, which is more than the cells it saves.
     pub(super) fn fit_degree(&self) -> usize {
         match self {
             Self::Circle { .. } => 5,

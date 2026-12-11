@@ -22,6 +22,9 @@ use catallax_numbers::{Decider, Rational, Refusal};
 /// `MAX_SPANS`).
 pub(super) const FIRST_SPANS: usize = 4;
 pub(super) const MAX_SPANS: usize = 256;
+/// The spans from which a fit without source knots stops doubling
+/// ([`Layout::refined_parts`]).
+const FINE_SPANS: usize = 64;
 /// Each fit is checked at the eighths of every span, as the numerical
 /// embedding's fits are; admission checks at its own, different locations.
 const CHECKS_PER_SPAN: usize = 8;
@@ -195,13 +198,34 @@ impl Layout {
         self.nodes.len() - 1
     }
 
-    /// The spans the next refinement would have.
-    fn refined_spans(&self) -> usize {
-        2 * self.spans()
+    /// How many parts the next refinement cuts each interval into, given
+    /// how far over its goal the fit's sampled error is, where that is
+    /// known.
+    ///
+    /// The parts double, as in the first build. Past [`FINE_SPANS`] spans
+    /// a fit without source knots grows only as far as its order of
+    /// convergence says it must, with a tenth to spare and rounded up to a
+    /// multiple of eight, so a fit that just misses at 128 spans does not go
+    /// to 256.
+    fn refined_parts(&self, over: Option<f64>) -> usize {
+        let double = 2 * self.parts;
+        match over {
+            Some(over) if self.plain() && self.parts >= FINE_SPANS && over.is_finite() => {
+                let growth = 1.1 * over.max(1.0).powf(1.0 / (self.degree + 1) as f64);
+                let parts = (self.parts as f64 * growth / 8.0).ceil() as usize * 8;
+                parts.clamp(self.parts + 8, double)
+            }
+            _ => double,
+        }
     }
 
-    fn refine(&mut self, dec: &mut Decider) -> Result<(), Refusal> {
-        self.parts *= 2;
+    /// The spans the next refinement would have.
+    fn refined_spans(&self, over: Option<f64>) -> usize {
+        self.spans() / self.parts * self.refined_parts(over)
+    }
+
+    fn refine(&mut self, over: Option<f64>, dec: &mut Decider) -> Result<(), Refusal> {
+        self.parts = self.refined_parts(over);
         self.place(dec)
     }
 
@@ -607,10 +631,12 @@ pub(super) fn fit_curve(
                 });
             }
         }
-        if layout.refined_spans() > MAX_SPANS {
+        // A fit the proof turned down is within its sampled goal already.
+        let over = (error > goal).then_some(error / goal);
+        if layout.refined_spans(over) > MAX_SPANS {
             return Err(too_many());
         }
-        layout.refine(dec)?;
+        layout.refine(over, dec)?;
     }
 }
 
@@ -827,10 +853,9 @@ pub(super) fn fit_surface(
             "the face's spline is only C0 across a knot inside the face, and a fitted face must be smooth there",
         ));
     }
-    let degree = source.fit_degree();
     let mut layouts = [
-        Layout::new(u_range, u_breaks, degree, dec)?,
-        Layout::new(v_range, v_breaks, degree, dec)?,
+        Layout::new(u_range, u_breaks, 3, dec)?,
+        Layout::new(v_range, v_breaks, 3, dec)?,
     ];
     let too_many = || {
         fit_failure(format!(
@@ -897,6 +922,7 @@ pub(super) fn fit_surface(
         if !whole.is_finite() {
             return Err(fit_failure("a warped face is not finite"));
         }
+        let sampled = whole > goal;
         let refine = if whole <= goal {
             let spline = SplineSurface::fitted([lu.knots.clone(), lv.knots.clone()], &controls);
             match certify_surface(source, &spline, &layouts, bounds, 2.0 * goal, dec)? {
@@ -919,10 +945,12 @@ pub(super) fn fit_surface(
         };
         for axis in 0..2 {
             if refine[axis] {
-                if layouts[axis].refined_spans() > MAX_SPANS {
+                // Each direction aims at half the goal, as it is judged.
+                let over = sampled.then_some(along[axis] / (goal / 2.0));
+                if layouts[axis].refined_spans(over) > MAX_SPANS {
                     return Err(too_many());
                 }
-                layouts[axis].refine(dec)?;
+                layouts[axis].refine(over, dec)?;
             }
         }
     }

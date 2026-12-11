@@ -161,6 +161,7 @@ impl Shape {
     }
 
     /// Two variables, each to the given power.
+    #[cfg(test)]
     pub(super) fn square(power: usize) -> Self {
         Self { u: power, v: power }
     }

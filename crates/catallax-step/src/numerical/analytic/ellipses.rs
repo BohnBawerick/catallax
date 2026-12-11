@@ -123,7 +123,7 @@ pub(in crate::numerical) fn rounded_ellipse(
         minor_sq,
     };
     let axes = radii(&output.major_sq, &output.minor_sq)?;
-    let p = |i: usize, reference, dec: &mut Decider| {
+    let p = |i: usize, reference: &Rational, dec: &mut Decider| {
         let [x, y, _] = local(
             &output.center,
             &output.normal,

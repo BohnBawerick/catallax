@@ -12,6 +12,49 @@ fn q(n: i64, d: i64) -> Real {
     Real::from_rational(Rational::from_ratio(n, d).unwrap())
 }
 
+#[test]
+fn disjoint_multispan_graphs_use_box_exclusion() {
+    let mut dec = Decider::default();
+    let mut graph = |lift| {
+        let controls = [1, -1, 1]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(u, z)| {
+                (0..3).map(move |v| Point3::new(q(u as i64, 2), q(v, 2), q(z + lift, 4)))
+            })
+            .collect();
+        let surface = BSplineSurface::new(
+            [2, 1],
+            [
+                [0, 0, 0, 1, 1, 1].map(Rational::from_i64).to_vec(),
+                [0, 0, 1, 2, 2]
+                    .map(|v| Rational::from_ratio(v, 2).unwrap())
+                    .to_vec(),
+            ],
+            [3, 3],
+            controls,
+            vec![Real::one(); 9],
+            &mut dec,
+        )
+        .unwrap();
+        let mut atlases = RationalAtlas::partition(surface, [false, false], &mut dec).unwrap();
+        assert_eq!(atlases.len(), 1);
+        atlases.pop().unwrap()
+    };
+    let a = graph(0);
+    let b = graph(4);
+    for meet in [
+        RationalAtlas::patch_meeting_with_cached_spans,
+        RationalAtlas::patch_meeting_with_original_spans,
+    ] {
+        let (answer, work) = with_operation_budget(20_000_000, || meet(&a, &b, &mut dec));
+        assert!(!work.exhausted);
+        let answer = answer.unwrap();
+        assert!(answer.branches().is_empty());
+        assert!(answer.search().excluded > 0);
+    }
+}
+
 fn split_vertical_plane(first: bool, dec: &mut Decider) -> RationalAtlas {
     let controls = [-1, 1]
         .into_iter()

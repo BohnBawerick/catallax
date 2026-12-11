@@ -230,7 +230,7 @@ pub(super) fn separated(sides: &[Side; 2], dec: &mut Decider) -> bool {
     }) {
         return false;
     }
-    if [a, b].iter().all(|span| {
+    if [a, b].iter().any(|span| {
         span.homogeneous[..3]
             .iter()
             .all(|p| p.total_degree().is_none_or(|degree| degree < 2))
@@ -239,11 +239,13 @@ pub(super) fn separated(sides: &[Side; 2], dec: &mut Decider) -> bool {
     }
     catallax_numbers::capped_attempt(|| {
         catallax_numbers::cap_attempt(200_000);
-        let single_span_pair = sides.iter().all(|side| side.spans.len() == 1);
-        let boxes_separate = single_span_pair && net::disjoint(&a.root.bbox, &b.root.bbox, dec)?;
-        if !boxes_separate
-            && one_map(&sides[0].spans, dec)?
+        if one_map(&sides[0].spans, dec)?
             && one_map(&sides[1].spans, dec)?
+            && !net::disjoint(
+                &cover_box(&sides[0], dec)?,
+                &cover_box(&sides[1], dec)?,
+                dec,
+            )?
             && strictly_separated(sides, dec)?
         {
             Ok(())
@@ -266,6 +268,21 @@ fn one_map(spans: &[SideSpan], dec: &mut Decider) -> Result<bool, Refusal> {
         }
     }
     Ok(true)
+}
+
+fn cover_box(side: &Side, dec: &mut Decider) -> Result<net::Bounds3, Refusal> {
+    let mut bounds = side.spans[0].root.bbox.clone();
+    for span in &side.spans[1..] {
+        for ([min, max], [lo, hi]) in bounds.iter_mut().zip(&span.root.bbox) {
+            if net::less(lo, min, dec)? {
+                *min = lo.clone();
+            }
+            if net::less(max, hi, dec)? {
+                *max = hi.clone();
+            }
+        }
+    }
+    Ok(bounds)
 }
 
 fn strictly_separated(sides: &[Side; 2], dec: &mut Decider) -> Result<bool, Refusal> {

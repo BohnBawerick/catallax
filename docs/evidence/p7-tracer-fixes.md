@@ -125,11 +125,11 @@ strictly disjoint. The regression test uses the literal control nets and
 expects exact disjointness. The scorer still expects contact from the nominal
 formula and grades the exact answer as `wrong`.
 
-With a request work allowance and one stored polynomial map per cover, the
-kernel can prove a strictly signed gap when the covers share an invertible
-affine projection. A pair with one span on each side and disjoint root boxes
-goes straight to the cell search. An unsuccessful gap proof also leaves the
-cell search its original allowance.
+The gap proof requires a request work allowance, one stored polynomial map per
+cover, a nonlinear coordinate on each side and a common invertible affine
+projection. The proof first compares the bounds of the two covers. If the
+bounds are disjoint or the proof otherwise declines, the cell search keeps
+its original allowance.
 
 The initial graph-gap replay covered all 119 pinned pairs in each pose, using
 the 100,000,000-unit allowance. `y23_fig1d_two_quads` timed out once in the

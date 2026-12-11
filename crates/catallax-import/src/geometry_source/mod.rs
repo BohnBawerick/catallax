@@ -373,6 +373,34 @@ impl RetainedGeometry {
         )
     }
 
+    pub(crate) fn offset_revolution(
+        &self,
+        dec: &mut Decider,
+    ) -> Result<Option<crate::recognize::Revolution>, ImportRefusal> {
+        let Geometry::Surface(Surface::Offset(basis, _, _)) =
+            self.source.geometry(self.entity, dec)?
+        else {
+            return Ok(None);
+        };
+        self.revolution_basis(basis, dec)
+    }
+
+    fn revolution_basis(
+        &self,
+        basis: EntityId,
+        dec: &mut Decider,
+    ) -> Result<Option<crate::recognize::Revolution>, ImportRefusal> {
+        if !self
+            .source
+            .entity_types(basis)?
+            .contains(&"SURFACE_OF_REVOLUTION")
+        {
+            return Ok(None);
+        }
+        crate::recognize::source_revolution(&self.source.graph, basis, &self.length_mm, dec)
+            .map(Some)
+    }
+
     /// An `OFFSET_SURFACE`'s exact basis and signed distance in millimetres.
     /// A revolution keeps its profile and axis for a meridian certificate.
     pub(crate) fn offset_basis(
@@ -386,18 +414,7 @@ impl RetainedGeometry {
         else {
             return Ok(None);
         };
-        if meridian
-            && self
-                .source
-                .entity_types(basis)?
-                .contains(&"SURFACE_OF_REVOLUTION")
-        {
-            let source = crate::recognize::source_revolution(
-                &self.source.graph,
-                basis,
-                &self.length_mm,
-                dec,
-            )?;
+        if meridian && let Some(source) = self.revolution_basis(basis, dec)? {
             return Ok(Some((
                 OffsetBasis::Revolution(Box::new(source)),
                 &distance * &self.length_mm,

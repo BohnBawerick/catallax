@@ -318,7 +318,7 @@ fn certified_offsets_bound_both_sides_of_rational_saddles() {
 }
 
 #[test]
-fn imported_nonplanar_offset_bounds_signed_position_after_refinement() {
+fn p22_imported_nonplanar_offset_bounds_signed_position_after_refinement() {
     let target = q("1/400");
     let ((fit, source), work) = with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();
@@ -386,6 +386,12 @@ fn imported_nonplanar_offset_bounds_signed_position_after_refinement() {
     });
     let retry = retry.unwrap();
     assert!(!limited.exhausted && retry.error_upper_mm() <= &target);
+    assert_offset_point(
+        &retry,
+        [&q("1/2"), &q("1/8")],
+        ["35/72", "5/72", "25/144"].map(q),
+        &dec,
+    );
 }
 
 #[test]

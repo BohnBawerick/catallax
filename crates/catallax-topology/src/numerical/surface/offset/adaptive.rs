@@ -400,6 +400,15 @@ impl Fit<'_> {
     }
 }
 
+pub(super) fn fit_kind(degrees: [usize; 2], initial: &[Vec<OffsetInterval>; 2]) -> (bool, bool) {
+    let ruled = degrees.contains(&1) && initial.iter().any(|axis| axis.len() > 1);
+    let kinked = initial.iter().zip(degrees).any(|(axis, degree)| {
+        axis.windows(2)
+            .any(|pair| pair[1].source_span - pair[0].source_span + 1 >= degree)
+    });
+    (ruled, kinked)
+}
+
 pub(super) fn fit(
     source: &RationalSplineSurface,
     carrier: &BSplineSurface,
@@ -409,12 +418,7 @@ pub(super) fn fit(
     digits: u32,
     dec: &mut Decider,
 ) -> Result<Option<CertifiedSplineOffset>, Refusal> {
-    let degrees = source.degrees();
-    let ruled = degrees.contains(&1) && initial.iter().any(|axis| axis.len() > 1);
-    let kinked = initial.iter().zip(degrees).any(|(axis, degree)| {
-        axis.windows(2)
-            .any(|pair| pair[1].source_span - pair[0].source_span + 1 >= degree)
-    });
+    let (ruled, kinked) = fit_kind(source.degrees(), initial);
     if !kinked && !ruled {
         return Ok(None);
     }

@@ -131,28 +131,57 @@ fn curve64(source: &RationalSplineCurve) -> Result<Curve64, ImportError> {
 /// The family's carrier for `face`, or `None` when the face is not a spline
 /// face. An offset face's deviation joins `tolerances`.
 #[derive(Default)]
-pub(crate) struct OffsetFits(
-    BTreeMap<String, Result<(n::surface::CertifiedSplineOffset, u64), Refusal>>,
-);
+pub(crate) struct OffsetFits(BTreeMap<String, OffsetFit>);
+
+enum OffsetFit {
+    Certified(n::surface::CertifiedSplineOffset, u64),
+    Refused { adaptive_eligible: bool },
+}
 
 impl OffsetFits {
     pub(crate) fn has_refusal(&self) -> bool {
-        self.0.values().any(Result::is_err)
+        self.0
+            .values()
+            .any(|fit| matches!(fit, OffsetFit::Refused { .. }))
+    }
+
+    pub(super) fn can_retry(
+        &self,
+        file: &crate::StepFile,
+        dec: &mut Decider,
+    ) -> Result<bool, ImportError> {
+        if catallax_numbers::operation_work_left() == Some(0) {
+            return Ok(false);
+        }
+        for face in file.solids.iter().flat_map(|solid| &solid.faces) {
+            let Some(OffsetFit::Refused { adaptive_eligible }) = self.0.get(&face.name) else {
+                continue;
+            };
+            let crate::Surface::Retained(retained) = &face.surface else {
+                continue;
+            };
+            let eligible = match retained.offset_revolution(dec)? {
+                Some(revolution) => revolution.meridian_strip(dec)?.is_some(),
+                None => *adaptive_eligible,
+            };
+            if eligible {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
-
-type OffsetFitter = fn(
-    &RationalSplineSurface,
-    Rational,
-    &Rational,
-    &mut Decider,
-) -> Result<n::surface::CertifiedSplineOffset, Refusal>;
 
 fn fit_offset(
     basis: &RationalSplineSurface,
     distance: &Rational,
     target: &Rational,
-    fitter: OffsetFitter,
+    fitter: impl FnOnce(
+        &RationalSplineSurface,
+        Rational,
+        &Rational,
+        &mut Decider,
+    ) -> Result<n::surface::CertifiedSplineOffset, Refusal>,
     dec: &mut Decider,
 ) -> Result<n::surface::CertifiedSplineOffset, Refusal> {
     catallax_numbers::capped_attempt(|| {
@@ -174,7 +203,7 @@ pub(super) fn carrier(
         crate::Surface::BSpline(spline) => (spline.geometry.clone(), None),
         crate::Surface::Retained(retained) => {
             let previous = offsets.0.get(&face.name);
-            if let Some(Ok((fit, work))) = previous {
+            if let Some(OffsetFit::Certified(fit, work)) = previous {
                 dec.charge_work(*work)?;
                 (fit.net().clone(), Some(fit.error_upper_mm().clone()))
             } else {
@@ -198,30 +227,53 @@ pub(super) fn carrier(
                 match basis {
                     OffsetBasis::Spline(basis) => {
                         let basis = decimal_parameters(basis, dec)?;
-                        let fitter = if !extended {
-                            n::surface::certified_global_offset
-                        } else if previous.is_some() {
-                            n::surface::certified_adaptive_offset
-                        } else {
-                            n::surface::certified_offset
-                        };
                         let before = catallax_numbers::current_operation_work().used;
-                        let fit = fit_offset(&basis, &distance, &target, fitter, dec);
-                        let work = catallax_numbers::current_operation_work()
-                            .used
-                            .saturating_sub(before);
-                        let fit = if extended {
-                            fit.as_ref()
-                        } else {
+                        let mut adaptive_eligible = false;
+                        let fit = fit_offset(
+                            &basis,
+                            &distance,
+                            &target,
+                            |basis, distance, target, dec| {
+                                if !extended {
+                                    n::surface::certified_global_offset(
+                                        basis,
+                                        distance,
+                                        target,
+                                        &mut adaptive_eligible,
+                                        dec,
+                                    )
+                                } else if previous.is_some() {
+                                    n::surface::certified_adaptive_offset(
+                                        basis, distance, target, dec,
+                                    )
+                                } else {
+                                    n::surface::certified_offset(basis, distance, target, dec)
+                                }
+                            },
+                            dec,
+                        );
+                        let fit = match fit {
+                            Ok(fit) => fit,
+                            Err(error) => {
+                                if !extended {
+                                    offsets.0.insert(
+                                        face.name.clone(),
+                                        OffsetFit::Refused { adaptive_eligible },
+                                    );
+                                }
+                                return Err(fit_error(&error));
+                            }
+                        };
+                        let result = (fit.net().clone(), Some(fit.error_upper_mm().clone()));
+                        if !extended {
+                            let work = catallax_numbers::current_operation_work()
+                                .used
+                                .saturating_sub(before);
                             offsets
                                 .0
-                                .entry(face.name.clone())
-                                .or_insert_with(|| fit.map(|fit| (fit, work)))
-                                .as_ref()
-                                .map(|(fit, _)| fit)
+                                .insert(face.name.clone(), OffsetFit::Certified(fit, work));
                         }
-                        .map_err(fit_error)?;
-                        (fit.net().clone(), Some(fit.error_upper_mm().clone()))
+                        result
                     }
                     OffsetBasis::Revolution(revolution) => {
                         dec.check_deadline()?;
@@ -808,6 +860,7 @@ impl Carrier {
         vertex_uv: [[f64; 2]; 2],
         sense: Sense,
         options: &n::NumericalOptions,
+        extended: bool,
         native: &mut Vec<NumericalNativeTrim>,
         dec: &mut Decider,
     ) -> Result<[[Rational; 2]; 2], ImportError> {
@@ -861,13 +914,15 @@ impl Carrier {
                 Some(gap) => gap,
                 None => {
                     let mut gap = 0.0f64;
-                    for (slot, t) in range.into_iter().enumerate() {
+                    for (slot, t) in [ts[0], ts[ts.len() - 1]].into_iter().enumerate() {
                         let p = edge_point(&edge.curve, binary64.as_ref(), t, dec)?;
                         if let Some((dropped, _)) = self.drop(p, Some(ends[slot])) {
                             gap = gap.max(distance(self.point(dropped)?, self.point(ends[slot])?));
                         }
                     }
-                    end_gap = Some(gap);
+                    if extended {
+                        end_gap = Some(gap);
+                    }
                     gap
                 }
             };
@@ -883,11 +938,15 @@ impl Carrier {
                 let Ok(fit) = approximate_within_at(&data, &ts, 3, share * scale, ts.len()) else {
                     continue;
                 };
-                if midpoint_drops.is_empty() {
-                    midpoint_drops =
-                        self.midpoint_drops(face, edge, binary64.as_ref(), &ts, &uvs, dec)?;
-                }
-                let worst = self.fit_error(&fit.curve, &midpoint_drops)?;
+                let worst = if extended {
+                    if midpoint_drops.is_empty() {
+                        midpoint_drops =
+                            self.midpoint_drops(face, edge, binary64.as_ref(), &ts, &uvs, dec)?;
+                    }
+                    self.cached_fit_error(&fit.curve, &midpoint_drops)?
+                } else {
+                    self.fit_error(face, edge, binary64.as_ref(), &fit.curve, &ts, &uvs, dec)?
+                };
                 if worst <= fit_limit + end_gap {
                     chosen = Some(fit);
                     break;
@@ -928,6 +987,38 @@ impl Carrier {
         Err(refused(face, failure))
     }
 
+    /// The largest distance, between the samples, from where `fit` puts the
+    /// edge on the carrier to where the edge drops there.
+    #[allow(clippy::too_many_arguments)]
+    fn fit_error(
+        &self,
+        face: &crate::Face,
+        edge: &n::NumericalEdge,
+        binary64: Option<&Curve64>,
+        fit: &Curve64,
+        ts: &[f64],
+        uvs: &[[f64; 2]],
+        dec: &mut Decider,
+    ) -> Result<f64, ImportError> {
+        let mut worst = 0.0f64;
+        for (i, pair) in ts.windows(2).enumerate() {
+            let t = 0.5 * (pair[0] + pair[1]);
+            let uv = fit
+                .evaluate_point(t)
+                .map_err(|_| unsupported("a u/v fit does not evaluate"))?;
+            let uv = self.inside([uv.x, uv.y]);
+            let on_edge = edge_point(&edge.curve, binary64, t, dec)?;
+            let Some((dropped, _)) = self.drop(on_edge, Some(uvs[i])) else {
+                return Err(refused(
+                    face,
+                    format!("edge {} has no point drop", edge.key),
+                ));
+            };
+            worst = worst.max(distance(self.point(uv)?, self.point(dropped)?));
+        }
+        Ok(worst)
+    }
+
     /// The carrier points used to compare candidate u/v fits at one density.
     /// Point projection is independent of the candidate curve.
     fn midpoint_drops(
@@ -935,7 +1026,6 @@ impl Carrier {
         face: &crate::Face,
         edge: &n::NumericalEdge,
         binary64: Option<&Curve64>,
-
         ts: &[f64],
         uvs: &[[f64; 2]],
         dec: &mut Decider,
@@ -955,7 +1045,11 @@ impl Carrier {
         Ok(result)
     }
 
-    fn fit_error(&self, fit: &Curve64, reference: &[(f64, [f64; 3])]) -> Result<f64, ImportError> {
+    fn cached_fit_error(
+        &self,
+        fit: &Curve64,
+        reference: &[(f64, [f64; 3])],
+    ) -> Result<f64, ImportError> {
         let mut worst = 0.0f64;
         for (t, point) in reference {
             let uv = fit

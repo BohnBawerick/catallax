@@ -713,8 +713,13 @@ fn admit_spline_family<'a>(
         if !matches!(outcome.storage, Storage::Source | Storage::Tolerant(_)) {
             continue;
         }
-        if family == SplineFamily::Extended && !offsets.has_refusal() {
-            continue;
+        if family == SplineFamily::Extended {
+            if catallax_numbers::operation_work_left() == Some(0) {
+                return false;
+            }
+            if !offsets.has_refusal() {
+                continue;
+            }
         }
         match numerical::admit_retained_definition(
             definition,

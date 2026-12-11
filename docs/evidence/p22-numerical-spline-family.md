@@ -127,7 +127,8 @@ need a proof of the one-sided normal limit.
 
 ### Whole files and work
 
-The paired observer ran on main `fec6609e0` and the batch 2 head with the
+At the measured checkpoint, the paired observer ran on main `fec6609e0` and
+batch 2 with the
 35 frozen P22 inputs and the first 40 P1 checked passes by model ID outside
 that set. Both revisions used the default 20M and uncapped allowances,
 one solver thread and a 600 s observer deadline per file. Export checks used
@@ -145,6 +146,16 @@ The same three uncapped inputs stopped at the deadline on both revisions:
 open outcomes, body tiers and refusals, charged work, STEP digests and raw
 builder outcomes. No completed case gained or lost a checked whole-file
 export. There was no charged-work increase on a completed untouched case.
+The counts below are the same on both revisions for the completed pairs.
+Raw captures count individual builder results separately from the
+whole-file totals above.
+
+| Allowance | Cohort | Valid solid | Repaired solid | Tolerant solid | Surface body | Valid raw captures | Invalid raw captures |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Default | P22 inputs | 0 | 5 | 1 | 267 | 5 | 1 |
+| Uncapped | P22 inputs | 29 | 52 | 101 | 75 | 77 | 107 |
+| Default | Controls | 11 | 69 | 3 | 67 | 36 | 0 |
+| Uncapped | Controls | 11 | 136 | 3 | 0 | 40 | 0 |
 
 The named files ran separately on one machine, in release mode with one
 thread, outside the census. The table shows the mean of two interleaved
@@ -158,8 +169,12 @@ elapsed-time samples per revision at the uncapped allowance.
 For `00009391`, the failed body attempt used to build several chart covers
 before reaching the authored crease on `#117`. The exact crease preflight
 detects a fully disconnected carrier before fitting the body trims. Both
-files are within the 10% wall-time bound. `00009391` emitted the same STEP
-bytes; `00009712` emitted no body at either head.
+timings fall outside the 10% band. Elapsed time fell by 25% on `00009391`
+and by 38% on `00009712`, with the same charged work. `00009391` emitted the
+same STEP bytes. `00009712` emitted no body on either revision.
+
+The paired census, work comparison, raw builder checks and release timings
+for the final head are pending.
 
 ### Deferred
 

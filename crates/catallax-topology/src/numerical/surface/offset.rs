@@ -675,18 +675,21 @@ pub fn certified_offset(
     )
 }
 
-/// Fits an offset with the global strategy only.
+/// Fits an offset with the global strategy only and reports whether the
+/// prepared carrier supports an adaptive attempt.
 pub fn certified_global_offset(
     source: &RationalSplineSurface,
     distance_mm: Rational,
     tolerance_mm: &Rational,
+    adaptive_eligible: &mut bool,
     dec: &mut Decider,
 ) -> Result<CertifiedSplineOffset, Refusal> {
+    *adaptive_eligible = false;
     certified_offset_using(
         source,
         distance_mm,
         tolerance_mm,
-        OffsetStrategy::Global,
+        OffsetStrategy::Global(Some(adaptive_eligible)),
         dec,
     )
 }
@@ -707,9 +710,8 @@ pub fn certified_adaptive_offset(
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OffsetStrategy {
-    Global,
+enum OffsetStrategy<'a> {
+    Global(Option<&'a mut bool>),
     GlobalThenAdaptive,
     Adaptive,
 }
@@ -718,7 +720,7 @@ fn certified_offset_using(
     source: &RationalSplineSurface,
     distance_mm: Rational,
     tolerance_mm: &Rational,
-    strategy: OffsetStrategy,
+    strategy: OffsetStrategy<'_>,
     dec: &mut Decider,
 ) -> Result<CertifiedSplineOffset, Refusal> {
     guarded(|| {
@@ -761,7 +763,7 @@ impl SplineSurfaceBody {
                     Ok(Cow::Borrowed(patch.carrier()))
                 },
                 None,
-                OffsetStrategy::Global,
+                OffsetStrategy::Global(None),
                 dec,
             )
         })
@@ -776,13 +778,13 @@ fn offset_within<'a>(
     tolerance: &Rational,
     carrier: impl FnOnce(&mut Decider) -> Result<Cow<'a, BSplineSurface>, Refusal>,
     digits: Option<u32>,
-    strategy: OffsetStrategy,
+    mut strategy: OffsetStrategy<'_>,
     dec: &mut Decider,
 ) -> Result<CertifiedSplineOffset, Refusal> {
     if distance_mm.is_zero() {
         return Err(failure("offset distance must be nonzero"));
     }
-    let adaptive_only = strategy == OffsetStrategy::Adaptive;
+    let adaptive_only = matches!(strategy, OffsetStrategy::Adaptive);
     if !adaptive_only && let Some(directions) = affine_directions(source, dec)? {
         return affine_offset(source, directions, &distance_mm, tolerance, dec);
     }
@@ -814,13 +816,20 @@ fn offset_within<'a>(
         ));
     }
     let normal = planar_normal(source, dec)?;
-    if strategy != OffsetStrategy::Global
+    let adaptive_degree = source
+        .degrees()
+        .iter()
+        .all(|degree| (1..=3).contains(degree));
+    if let OffsetStrategy::Global(Some(eligible)) = &mut strategy {
+        **eligible = digits.is_some()
+            && normal.is_none()
+            && adaptive_degree
+            && adaptive::fit_kind(source.degrees(), &intervals) != (false, false);
+    }
+    if !matches!(strategy, OffsetStrategy::Global(_))
         && let Some(decimal_digits) = digits
         && normal.is_none()
-        && source
-            .degrees()
-            .iter()
-            .all(|degree| (1..=3).contains(degree))
+        && adaptive_degree
         && catallax_numbers::operation_work_left().is_some_and(|left| left > 0)
     {
         let refusal = if adaptive_only {

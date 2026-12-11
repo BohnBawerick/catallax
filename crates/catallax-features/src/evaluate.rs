@@ -508,7 +508,10 @@ fn terminal_through_hole(recipe: &Recipe) -> Option<&catallax_recipe::Step> {
     .then_some(step)
 }
 
-/// Whether a terminal Hole has supported controls and valid dimensions.
+/// Whether the numerical Hole construction may build the recipe's last
+/// step: the selected result, one flat through placement with no head,
+/// valid dimensions and a direction, in a recipe with no field step, which
+/// the construction refuses wherever it stands.
 pub fn numerical_hole_eligible(recipe: &Recipe) -> bool {
     !recipe.steps.iter().any(|step| {
         matches!(
@@ -525,7 +528,7 @@ pub fn numerical_hole_eligible(recipe: &Recipe) -> bool {
             ..
         } => {
             crate::hole::validate(diameter.value(), depth, tip, head.as_ref()).is_ok()
-                && crate::hole::validate_direction(&at[0]).is_ok()
+                && !crate::hole::zero_direction(&at[0])
         }
         _ => false,
     })

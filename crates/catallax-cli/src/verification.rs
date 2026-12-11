@@ -526,19 +526,18 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
                 return Ok(manifest);
             }
             let mut dec = Decider::default();
-            let uses_files = crate::import_recipe::uses_files(&recipe);
             if request.source == "recipe"
                 && checks.is_none()
                 && let Some(manifest) =
                     crate::numerical_loft_step::evaluate(&recipe, files, &request.out, &mut dec)?
             {
-                return Ok(manifest);
-            }
-            if checks.is_none()
-                && !uses_files
-                && catallax_features::general_sweep::requires_numerical(&recipe)
-            {
-                return crate::numerical_step::publish_sweep(&recipe, &request.out, &mut dec);
+                return crate::numerical_step::after_loft_preflight(
+                    &recipe,
+                    &manifest,
+                    &request.out,
+                    &mut dec,
+                )
+                .unwrap_or(Ok(manifest));
             }
             let built = if checks.is_none() {
                 use crate::numerical_step::RecipeBuild;
@@ -559,13 +558,6 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
             let mut built = match built {
                 Ok(built) => built,
                 Err(catallax_features::BuildError::Geometry { step, refusal }) => {
-                    if checks.is_none()
-                        && !uses_files
-                        && let Some(response) =
-                            crate::numerical_step::try_publish_hole(&recipe, &step, &request.out)
-                    {
-                        return response;
-                    }
                     let mut value = refused(refusal.code, refusal.detail);
                     value["refusal"]["step"] = json!(step.to_string());
                     return Ok(value);

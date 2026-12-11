@@ -930,31 +930,41 @@ pub(super) fn rolls(overflow: Option<&FilletOverflow>, corner: Option<FilletCorn
         && !matches!(corner, Some(FilletCorner::Smooth))
 }
 
-/// Whether a validated fillet operation can use the fitted construction.
+/// Whether the fitted construction may still build a fillet the exact
+/// builders refused with `refusal`.
+///
+/// It cannot where the refusal comes from resolving the selection or its
+/// radius laws, which both constructions do alike. Those are a reference
+/// that names no edge or no single nearest one, a law that names several
+/// edges or neither end of its edge, and laws that share an edge or
+/// disagree at a shared end. It also cannot where the fitted construction
+/// refuses the operation before it builds anything. Those are a radius
+/// that is not positive, station limits on the neighbours, a smooth
+/// corner, and a radius law without two positive ends.
 pub fn fitted_fillet_eligible(op: &Operation, refusal: &Refusal) -> bool {
     if matches!(
         refusal.code,
         "fillet.lost-edge"
-            | "fillet.conflicting-radius-laws"
+            | "recipe.ambiguous-reference"
             | "fillet.ambiguous-edge"
             | "fillet.invalid-law-endpoint"
+            | "fillet.conflicting-radius-laws"
+            | "fillet.incompatible-radius-laws"
     ) {
         return false;
     }
+    let positive = |radius: &Rational| radius.sign() == catallax_numbers::Sign::Positive;
     match op {
         Operation::Fillet {
             radius,
             overflow,
             corner,
             ..
-        } => {
-            radius.value().sign() == catallax_numbers::Sign::Positive
-                && rolls(overflow.as_ref(), *corner)
-        }
+        } => positive(radius.value()) && rolls(overflow.as_ref(), *corner),
         Operation::FilletVariable { edges, .. } => edges
             .iter()
             .all(|edge| fitted_end_radii(&edge.radius).is_ok()),
-        Operation::FilletG2 { .. } => true,
+        Operation::FilletG2 { radius, .. } => positive(radius.value()),
         _ => false,
     }
 }

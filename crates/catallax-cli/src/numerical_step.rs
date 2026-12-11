@@ -1,13 +1,13 @@
 //! Explicit numerical recipe admission and approximate STEP delivery.
 
-use std::{fs, io, path::Path, sync::Arc};
+use std::{collections::BTreeSet, fs, io, path::Path, sync::Arc};
 
 use catallax_features::{
     BuildError, EvaluationOutcome, ImportFiles, NumericalFilletEvaluation, NumericalHoleBuilt,
     StandIn, fitted_fillet_eligible,
 };
 use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
-use catallax_recipe::{Operation, Recipe};
+use catallax_recipe::{Operation, Recipe, StepId};
 use catallax_step::numerical::{self as step, NumericalStepOptions};
 use catallax_topology::numerical::{self, NumericalOptions};
 use serde::Deserialize;
@@ -22,6 +22,73 @@ pub(crate) enum RecipeBuild<T> {
     Numerical(io::Result<Value>),
 }
 
+/// The numerical evaluator a refusal of the exact evaluation leaves a
+/// request to.
+#[derive(Clone, Copy)]
+enum Route {
+    /// The kernel named the evaluator the refused step needs. The request
+    /// is a numerical one, answered or refused by that evaluator.
+    Sweep,
+    Retained,
+    /// The exact builders gave a verdict of their own, and a construction
+    /// on tolerant geometry may still build the step. Its answer replaces
+    /// the verdict; a refusal of its own restores it.
+    Fitted,
+    Hole,
+}
+
+const SWEEP_REFUSALS: [&str; 2] = [
+    "sweep.requires-numerical-evaluation",
+    "loft.requires-numerical-evaluation",
+];
+
+/// The one decision every request form shares. A numerical evaluator runs
+/// only after the evaluation that predates these routes has refused. The
+/// refusal must name the evaluator, or be one a fitted construction may
+/// still answer, and the evaluator must be able to publish the selected
+/// result. A request that evaluation answered, or refused for a reason of
+/// its own, never reaches a numerical evaluator.
+fn route(recipe: &Recipe, step: &StepId, refusal: &Refusal, plain: bool) -> Option<Route> {
+    let attached = crate::import_recipe::uses_files(recipe);
+    if SWEEP_REFUSALS.contains(&refusal.code) {
+        return (!attached).then_some(Route::Sweep);
+    }
+    // The steps the selected result is built from, itself included. A
+    // retained body publishes only as that result. One the result does not
+    // read leaves an exact result beside a numerical branch.
+    let mut read = BTreeSet::from([&recipe.result]);
+    for entry in recipe.steps.iter().rev() {
+        if read.contains(&entry.id) {
+            read.extend(entry.op.inputs().into_iter().map(|(id, _)| id));
+        }
+    }
+    let reads = |wanted: fn(&Operation) -> bool| {
+        recipe
+            .steps
+            .iter()
+            .any(|entry| read.contains(&entry.id) && wanted(&entry.op))
+    };
+    if refusal.code == "deform.requires-numerical-evaluation" {
+        return reads(|op| matches!(op, Operation::Bend { .. } | Operation::Twist { .. }))
+            .then_some(Route::Retained);
+    }
+    let entry = recipe.step(step)?;
+    // A fitted fillet over a field envelope always meets the export guard.
+    if fitted_fillet_eligible(&entry.op, refusal)
+        && read.contains(step)
+        && !reads(|op| matches!(op, Operation::Lattice { .. } | Operation::Gyroid { .. }))
+    {
+        return Some(Route::Fitted);
+    }
+    (plain
+        && *step == recipe.result
+        && !attached
+        && catallax_features::numerical_hole_eligible(recipe))
+    .then_some(Route::Hole)
+}
+
+/// Runs the exact evaluation, charged in full, and follows the route its
+/// refusal opens.
 pub(crate) fn build_recipe<T>(
     recipe: &Recipe,
     files: &ImportFiles<'_>,
@@ -30,45 +97,94 @@ pub(crate) fn build_recipe<T>(
     export_tolerance: Option<&Rational>,
     exact: impl FnOnce(&mut Decider) -> Result<T, BuildError>,
 ) -> RecipeBuild<T> {
-    let numerical = |dec: &mut Decider| {
-        catallax_features::evaluate_incremental_outcome(recipe, None, files, dec)
-    };
-    if recipe
-        .steps
-        .iter()
-        .any(|step| matches!(step.op, Operation::Bend { .. } | Operation::Twist { .. }))
-    {
-        let built = numerical(dec).map(|outcome| {
-            let EvaluationOutcome::Numerical(body) = outcome else {
-                unreachable!("a deformation cannot enter an exact checkpoint");
-            };
-            body
-        });
-        return RecipeBuild::Numerical(publish_recipe(built, recipe, out, export_tolerance, dec));
-    }
     let original = match exact(dec) {
-        Err(error)
-            if !current_operation_work().exhausted
-                && matches!(&error, BuildError::Geometry { step, refusal }
-                    if recipe.step(step).is_some_and(|entry| fitted_fillet_eligible(&entry.op, refusal))) =>
-        {
-            error
-        }
-        result => return RecipeBuild::Standard(result),
+        Ok(built) => return RecipeBuild::Standard(Ok(built)),
+        Err(error) => error,
     };
-    *dec = Decider::default();
-    let retry = optional_publication(|| match numerical(dec) {
-        Ok(EvaluationOutcome::Numerical(body)) => {
-            Some(publish_recipe(Ok(body), recipe, out, export_tolerance, dec))
+    let opened = match &original {
+        BuildError::Geometry { step, refusal } if !current_operation_work().exhausted => {
+            route(recipe, step, refusal, export_tolerance.is_none())
         }
         _ => None,
-    });
-    match retry {
+    };
+    match opened.and_then(|route| follow(route, recipe, files, out, export_tolerance, dec)) {
         Some(response) => RecipeBuild::Numerical(response),
         None => RecipeBuild::Standard(Err(original)),
     }
 }
 
+/// The sweep evaluator's answer to a loft cut whose exact prefix stopped
+/// for want of it. Any other answer of the preflight stands.
+pub(crate) fn after_loft_preflight(
+    recipe: &Recipe,
+    preflight: &Value,
+    out: &Path,
+    dec: &mut Decider,
+) -> Option<io::Result<Value>> {
+    let refusal = &preflight["refusal"];
+    let code = SWEEP_REFUSALS
+        .into_iter()
+        .find(|code| refusal["code"] == *code)?;
+    if refusal["stage"] != "source-build" || current_operation_work().exhausted {
+        return None;
+    }
+    let step = StepId::new(refusal["step"].as_str()?).ok()?;
+    let opened = route(recipe, &step, &Refusal::new(code, ""), true)?;
+    follow(opened, recipe, &ImportFiles::new(), out, None, dec)
+}
+
+/// The response of the evaluator `route` chose, or `None` where the exact
+/// verdict stands.
+fn follow(
+    route: Route,
+    recipe: &Recipe,
+    files: &ImportFiles<'_>,
+    out: &Path,
+    export_tolerance: Option<&Rational>,
+    dec: &mut Decider,
+) -> Option<io::Result<Value>> {
+    *dec = Decider::default();
+    let retained = |dec: &mut Decider| {
+        let built = catallax_features::evaluate_incremental_outcome(recipe, None, files, dec).map(
+            |outcome| match outcome {
+                EvaluationOutcome::Numerical(body) => body,
+                EvaluationOutcome::Exact(_) => {
+                    unreachable!("the exact evaluation refused this recipe")
+                }
+            },
+        );
+        publish_recipe(built, recipe, out, export_tolerance, dec)
+    };
+    match route {
+        Route::Sweep => Some(publish_sweep(
+            recipe,
+            export_tolerance,
+            out,
+            dec,
+            Publication::New,
+        )),
+        Route::Retained => Some(retained(dec)),
+        Route::Fitted => optional_publication(|| Some(retained(dec))),
+        Route::Hole => optional_publication(|| {
+            let options = NumericalOptions::default();
+            let tolerance = options.tolerance_mm.clone();
+            let built = catallax_features::evaluate_numerical_hole(recipe, options, dec)
+                .ok()
+                .flatten()?;
+            Some(publish(
+                Admitted::hole(built),
+                recipe.result.as_str(),
+                &tolerance,
+                out,
+                dec,
+                Publication::New,
+            ))
+        }),
+    }
+}
+
+/// An optional retry: its answer, the spent allowance, or `None` with its
+/// charges returned, which restores the verdict it retried.
 fn optional_publication(
     attempt: impl FnOnce() -> Option<io::Result<Value>>,
 ) -> Option<io::Result<Value>> {
@@ -283,6 +399,9 @@ fn publish_recipe(
     )
 }
 
+/// Whether the explicit wrapper published this answer before the numerical
+/// routes existed. Such a manifest keeps its fields. One a newer route
+/// publishes also states its admission.
 enum Publication {
     Legacy,
     New,
@@ -584,8 +703,18 @@ fn stand_in_refusal() -> Refusal {
     )
 }
 
-pub(crate) fn publish_sweep(recipe: &Recipe, out: &Path, dec: &mut Decider) -> io::Result<Value> {
-    let tolerance = NumericalOptions::default().tolerance_mm;
+/// Sweep admission of a recipe at the stated tolerance, or at the numerical
+/// default where the request states none.
+fn publish_sweep(
+    recipe: &Recipe,
+    tolerance: Option<&Rational>,
+    out: &Path,
+    dec: &mut Decider,
+    publication: Publication,
+) -> io::Result<Value> {
+    let tolerance = tolerance
+        .cloned()
+        .unwrap_or_else(|| NumericalOptions::default().tolerance_mm);
     match admit_sweep(recipe, &tolerance, dec) {
         Ok(admitted) => publish(
             admitted,
@@ -593,39 +722,10 @@ pub(crate) fn publish_sweep(recipe: &Recipe, out: &Path, dec: &mut Decider) -> i
             &tolerance,
             out,
             dec,
-            Publication::New,
+            publication,
         ),
         Err(manifest) => Ok(manifest),
     }
-}
-
-pub(crate) fn try_publish_hole(
-    recipe: &Recipe,
-    step: &catallax_recipe::StepId,
-    out: &Path,
-) -> Option<io::Result<Value>> {
-    if current_operation_work().exhausted
-        || *step != recipe.result
-        || !catallax_features::numerical_hole_eligible(recipe)
-    {
-        return None;
-    }
-    let options = NumericalOptions::default();
-    let tolerance = options.tolerance_mm.clone();
-    let mut dec = Decider::default();
-    optional_publication(|| {
-        let built = catallax_features::evaluate_numerical_hole(recipe, options, &mut dec)
-            .ok()
-            .flatten()?;
-        Some(publish(
-            Admitted::hole(built),
-            recipe.result.as_str(),
-            &tolerance,
-            out,
-            &mut dec,
-            Publication::New,
-        ))
-    })
 }
 
 fn admit_sweep(
@@ -681,20 +781,10 @@ fn publish_explicit_recipe(
     out: &Path,
     dec: &mut Decider,
 ) -> io::Result<Value> {
-    if catallax_features::general_sweep::requires_numerical(recipe)
-        && !crate::import_recipe::uses_files(recipe)
-    {
-        return match admit_sweep(recipe, tolerance, dec) {
-            Ok(admitted) => publish(
-                admitted,
-                recipe.result.as_str(),
-                tolerance,
-                out,
-                dec,
-                Publication::Legacy,
-            ),
-            Err(manifest) => Ok(manifest),
-        };
+    // The wrapper has always sent a sweep recipe with no attachment to
+    // sweep admission by its text, before any exact evaluation.
+    if files.is_empty() && catallax_features::general_sweep::requires_numerical(recipe) {
+        return publish_sweep(recipe, Some(tolerance), out, dec, Publication::Legacy);
     }
     use catallax_features::HoleEvaluation;
     let built = match build_recipe(recipe, files, dec, out, Some(tolerance), |dec| {

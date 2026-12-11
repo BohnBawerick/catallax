@@ -193,122 +193,176 @@ The bend integration test first failed at `"status": "answered"` with
 `deform.requires-numerical-evaluation`. It now checks admission, a proved upper
 bound for each of the six faces and twelve edges, and the hash and seams of
 the actual STEP file. It also checks a twist, the explicit numerical
-wrapper, and that a tight tolerance, a bend across the axis and a spent work
-allowance leave no STEP artifact.
+wrapper, and that a tight tolerance, a bend across the axis, a spent work
+allowance and a bent lattice envelope leave no STEP artifact.
 
 ```sh
 cargo test -p catallax-cli --test numerical_step bend_recipe_builds_through_catallax_verify
 ```
 
-A separate `catallax-verify stream` run built the recipes below at the default
-100M allowance. The pocket's six rim edges use the rolling-ball fallback
-without a deformation step. Replaying the bend's `question.json` reproduced
-its manifest and STEP bytes; the seamed wrapper wrote the same bytes.
+### Revisions measured
 
-| Recipe | Build work | STEP and reread work | STEP bytes |
-| --- | ---: | ---: | ---: |
-| Plate bent round 400 mm | 203,395 | 217,941 | 38,967 |
-| Bar twisted 90 degrees | 4,036,612 | 4,125,155 | 162,565 |
-| Twisted bar then bent round 60 mm | 14,859,097 | 10,422,743 | 330,856 |
-| Rounded pocket rim | 2,441,171 | 331,990 | 98,138 |
+Every number in this section compares two source trees on one build host.
+The base is main at `fec6609e`, whose `crates/` tree is `dd8388bce08f`.
+The candidate is the `crates/` tree `850c30e408da`, which
+`git rev-parse HEAD:crates` prints at the commit that recorded this section.
+A later commit that changes only documents keeps that tree, so the numbers
+still describe it.
 
-The rim also recorded 282,057 refunded work for its refused exact attempts.
+### Builds through the verifier
+
+A `catallax-verify stream` run of the candidate's release binary built the
+recipes below at the default 100M allowance. The exact evaluation runs first
+and stops at the step that needs the numerical evaluator. That costs no
+measurable work for the three deformations and 281,146 units for the pocket,
+whose six rim edges then use the rolling-ball construction without a
+deformation step. Replaying the bend's `question.json` reproduced its manifest
+and STEP bytes, and the seamed wrapper wrote the same bytes.
+
+| Recipe | Recipe work | STEP and reread work | Refunded work | STEP bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Plate bent round 400 mm | 203,395 | 217,941 | 0 | 38,967 |
+| Bar twisted 90 degrees | 4,036,612 | 4,125,155 | 0 | 162,565 |
+| Twisted bar then bent round 60 mm | 14,859,097 | 10,422,743 | 0 | 330,856 |
+| Rounded pocket rim | 2,722,317 | 331,990 | 911 | 98,138 |
+
 The deformation bound covers the last refit against the warp of the geometry
 supplied to that step. An exact body's embedding can replace traced edges
 with fitted cubics before the warp. The reported bound excludes the earlier
 embedding error.
 
-At baseline `83a3d271` and verifier revision `896574c6`, an exact block
-(plain and seamed), the exact rational loft prism and the explicit numerical
-STEP block gave matching STEP bytes, manifests and operation logs after
-excluding the kernel revision and wall times. Every work counter matched.
-Charged work was 645 for either exact block, 9,689 for the loft and 18,466
-for the explicit numerical block. Revision `fc5e5c4f` later added
-`numerical.admission` to the explicit numerical block's manifest.
-
 ## Consolidated route compatibility
 
-The 45-case debug probe reported at `f5ee10df` compared main `fec6609e`
-with that revision's recovery patch. It made 42 verifier requests and
-three application builds.
-Main answered nine verifier requests. Eight still answer with identical
-STEP file SHA-256 hashes. All three exact answers also have matching
-manifests (excluding the kernel revision) and identical work counters.
-The ninth answer is the intentional export refusal below. The candidate
-answered 17 requests. All three application sweeps built 10 faces at
-406,992 work units each, including the selected lattice envelope.
+The verifier runs the evaluation main ran first, charged in full. One
+decision, `route` in `crates/catallax-cli/src/numerical_step.rs`, then opens a
+numerical route from what that evaluation refused. Plain, seamed and explicit
+requests and the loft cut preflight all ask it. A request main answered, or
+refused for a reason of its own, never reaches a numerical evaluator.
 
-| Probe request | Base outcome | Candidate outcome | Charged work, base to candidate | Refunded work, base to candidate |
+A scratch test sent the same 45 requests through `verification::answer` on
+both trees: 42 verifier requests and three application sweep builds. For
+each request it recorded the manifest without the kernel revision, the
+SHA-256 of the STEP file on disk, every operation log entry, and the whole
+work record. Debug and release builds gave the same records.
+
+### Requests with an identical response
+
+27 of the 45 requests match in all four records. They include eight of the
+nine requests main answers and every refusal main gives for a reason of its
+own.
+
+| Request | Forms | Outcome on both trees | Charged work | Requests |
 | --- | --- | --- | ---: | ---: |
-| Quarter helix, plain, with or without an unrelated lattice | `sweep.requires-numerical-evaluation` | answered | 355 to 610,904 | 0 to 0 |
-| Quarter helix with an unrelated lattice, seamed | `sweep.requires-numerical-evaluation` | answered | 355 to 610,904 | 0 to 0 |
-| Quarter helix with the lattice selected, plain and seamed | `sweep.requires-numerical-evaluation` | `field.stand-in-export` | 355 to 145,941 | 0 to 0 |
-| Quarter helix with the lattice selected, explicit | answered | `field.stand-in-export` | 610,904 to 145,941 | 0 to 0 |
-| Standalone sweep definition, plain | `cli.invalid-recipe` | answered | 0 to 95,369 | 0 to 0 |
-| Recipe/3 block fillet R50, plain and explicit | `fillet.radius-too-large` | same refusal | 6,285 to 6,285 | 0 to 16,150 |
-| Pocket rim at 1M, plain and explicit | `fillet.unsupported-topology` | `numbers.operation-budget` | 281,146 to 1,000,000 | 0 to 911 |
-| Pocket rim at 100M, plain | `fillet.unsupported-topology` | answered | 281,146 to 3,054,307 | 0 to 911 |
-| Skew through hole at 20M, plain | `intersect.trace-native-cover` | answered | 60,089 to 6,572,926 | 0 to 0 |
-| Skew through hole at 1M, plain | `intersect.trace-native-cover` | `numbers.operation-budget` | 60,089 to 999,985 | 0 to 0 |
-| Skew through hole with an unrelated lattice, plain | `intersect.trace-native-cover` | same refusal | 60,089 to 60,089 | 0 to 1,271 |
-| Bend after an invalid hole, plain | `hole.non-positive-diameter` | same refusal in a numerical manifest | 0 to 0 | 0 to 0 |
-| Bend beside the selected exact plate, plain | `deform.requires-numerical-evaluation` | `features.numerical-mixed-checkpoint` | 0 to 203,395 | 0 to 0 |
-| Bend, plain, with or without an unrelated lattice, and explicit with an unrelated lattice | `deform.requires-numerical-evaluation` | answered | 0 to 421,304 | 0 to 0 |
-| Bend of the selected lattice, plain | `deform.requires-numerical-evaluation` | `field.stand-in-export` | 0 to 203,395 | 0 to 0 |
+| Exact block | plain | answered, exact | 645 | 1 |
+| Exact block beside a lattice the result does not read | plain, seamed, explicit | `field.stand-in-export` | 0 | 3 |
+| Lattice over a block, selected | plain, explicit | `field.stand-in-export` | 0 | 2 |
+| Quarter helix sweep | explicit | answered, numerical | 610,904 | 1 |
+| Quarter helix sweep beside a lattice the result does not read | explicit | answered, numerical | 610,904 | 1 |
+| Quarter helix sweep | application build | built, 10 faces | 406,992 | 1 |
+| Quarter helix sweep beside a lattice the result does not read | application build | built, 10 faces | 406,992 | 1 |
+| Lattice over the quarter helix sweep, selected | application build | built, 10 faces | 406,992 | 1 |
+| Standalone sweep envelope | explicit | answered, numerical | 95,369 | 1 |
+| Standalone sweep envelope with an extra key | explicit | answered, numerical | 95,369 | 1 |
+| Fillet of radius 50 on a block, recipe/5 | plain | answered, exact | 45,210 | 1 |
+| Fillet of radius 50 on a block, recipe/5 | explicit | `numerical.unsupported-carrier` | 43,603 | 1 |
+| Fillet of radius 1 on a block | plain | answered, exact | 3,877 | 1 |
+| Hole of zero diameter on the collar at 100M | plain, explicit | `hole.non-positive-diameter` | 1,345 | 2 |
+| Hole of zero diameter on the collar at 1.5 times its charge | plain | `hole.non-positive-diameter` | 1,345 | 1 |
+| Hole of zero diameter on the collar at its charge plus 2 | plain | `hole.non-positive-diameter` | 1,345 | 1 |
+| Skew through Hole on the collar at 20M | explicit | answered, numerical | 6,468,432 | 1 |
+| Skew through Hole beside a lattice the result does not read | plain | `intersect.trace-native-cover` | 60,089 | 1 |
+| Skew through Hole beside a lattice the result does not read | explicit | `field.stand-in-export` | 1,345 | 1 |
+| Bend after a Hole of zero diameter | plain | `hole.non-positive-diameter` | 0 | 1 |
+| Bend the selected exact plate does not read | plain | `deform.requires-numerical-evaluation` | 0 | 1 |
+| Fillet with incompatible setbacks | plain, explicit | `fillet.incompatible-setbacks` | 20 | 2 |
 
-The earlier exact-answer comparison between `83a3d271` and `896574c6`
-recorded the individual results below. The manifest and operation log
-comparison excluded the kernel revision and wall times.
+### Requests whose response changed
 
-| Exact request | STEP bytes | Manifest and operation log | Charged work, base to candidate |
-| --- | --- | --- | ---: |
-| Block, plain | matched | matched | 645 to 645 |
-| Block, seamed | matched | matched | 645 to 645 |
-| Rational loft prism | matched | matched | 9,689 to 9,689 |
+The other 18 changed. Main refused 17 of them for lack of a numerical route,
+or refused a fillet or a Hole that a fitted construction may still build.
+The 18th is the deliberate change below.
 
-The full request-by-request table against the current review patch is pending.
+| Request | Forms | Main | Candidate | Charged work, main to candidate | Refunded work, main to candidate | Requests |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| Quarter helix sweep | plain | `sweep.requires-numerical-evaluation` | answered, numerical | 355 to 611,259 | 0 to 0 | 1 |
+| Quarter helix sweep beside a lattice the result does not read | plain, seamed | `sweep.requires-numerical-evaluation` | answered, numerical | 355 to 611,259 | 0 to 0 | 2 |
+| Lattice over the quarter helix sweep, selected | plain, seamed | `sweep.requires-numerical-evaluation` | `field.stand-in-export`, numerical manifest | 355 to 146,296 | 0 to 0 | 2 |
+| Lattice over the quarter helix sweep, selected | explicit | answered, numerical | `field.stand-in-export` | 610,904 to 145,941 | 0 to 0 | 1 |
+| Standalone sweep envelope | plain | `cli.invalid-recipe` | answered, numerical | 0 to 95,369 | 0 to 0 | 1 |
+| Fillet of radius 50 on a block, recipe/3 | plain | `fillet.radius-too-large` | `fillet.radius-too-large` | 6,285 to 6,285 | 0 to 16,150 | 1 |
+| Fillet of radius 50 on a block, recipe/3 | explicit | `fillet.radius-too-large` | `fillet.radius-too-large` | 6,285 to 6,285 | 0 to 16,150 | 1 |
+| Rounded pocket rim at 1M | plain, explicit | `fillet.unsupported-topology` | `numbers.operation-budget`, numerical manifest | 281,146 to 1,000,000 | 0 to 911 | 2 |
+| Rounded pocket rim at 100M | plain | `fillet.unsupported-topology` | answered, numerical | 281,146 to 3,054,307 | 0 to 911 | 1 |
+| Skew through Hole on the collar at 20M | plain | `intersect.trace-native-cover` | answered, numerical | 60,089 to 6,572,926 | 0 to 0 | 1 |
+| Skew through Hole on the collar at 1M | plain | `intersect.trace-native-cover` | `numbers.operation-budget`, numerical manifest | 60,089 to 999,985 | 0 to 0 | 1 |
+| Bent plate | plain | `deform.requires-numerical-evaluation` | answered, numerical | 0 to 421,304 | 0 to 0 | 1 |
+| Bent plate beside a lattice the result does not read | plain, explicit | `deform.requires-numerical-evaluation` | answered, numerical | 0 to 421,304 | 0 to 0 | 2 |
+| Bend of the selected lattice | plain | `deform.requires-numerical-evaluation` | `field.stand-in-export`, numerical manifest | 0 to 203,395 | 0 to 0 | 1 |
 
-The explicit sweep wrapper now refuses a selected lattice because the
-swept solid is only its envelope. Exporting that solid would publish
-different geometry from what the recipe selected. Application builds
-still admit the envelope.
+The explicit sweep wrapper now refuses a selected lattice because the swept
+solid is only its envelope. Exporting that solid would publish different
+geometry from what the recipe selected. Application builds still admit the
+envelope, as the three application rows above show.
 
-The exact block with an unread lattice kept its base refusal in all
-three request forms. The explicit standalone sweep with an extra
-envelope key kept its answer and used 95,369 work units on both runs.
-The zero-diameter Hole kept its dimension refusal and 1,345 charged
-units at every probed allowance. The explicit skew Hole kept its STEP
-hash and 6,468,432 charged units. The probe's increases above 10%
-occurred on requests entering a new numerical route or attempting a
-new fallback, as shown in the table.
+The radius 50 fillet keeps main's refusal, manifest format, step and charged
+work. Its operation log gains the two operations of the fitted retry, and
+the work record shows the 16,150 units the retry returned. Every increase of
+charged work above 10% is on a request that enters a numerical route or
+spends its allowance in a retry. No request with an identical response
+changed its work.
 
-Additional regressions checked the optional fallback boundary. The explicit
-missed Hole with a valid, unused STEP attachment answered at 23,070 charged
-units on both the base and candidate. The pocket rim with an explicit
-`1e-30 mm` tolerance kept the exact `fillet.unsupported-topology` refusal
-and its 281,146 charged units after a successful fit failed the export cap.
-Plain and seamed zero-direction Holes kept `hole.zero-direction` at an
-allowance two units above the exact refusal's charge. An unrelated bend
-before the final original-loft and original-block Boolean kept the legacy
-`catallax-manifest/5` source-build refusal in both request forms. A fillet
-selecting opposite faces after a STEP import kept `fillet.lost-edge` at its
-exact allowance of 1,516 units, with no replay or budget refusal. At metadata
-publication failure the new numerical route removes its STEP file; the
-legacy numerical embedding still leaves the original file unchanged.
+### Main's nine answers
 
-### Earlier parts scoreboard at 1M
+| Request | Proof | STEP bytes | Manifest | Operation log | Charged work, main to candidate |
+| --- | --- | --- | --- | --- | ---: |
+| Exact block, plain | exact | same | same | same | 645 to 645 |
+| Quarter helix sweep, explicit | numerical | same | same | same | 610,904 to 610,904 |
+| Quarter helix sweep beside a lattice the result does not read, explicit | numerical | same | same | same | 610,904 to 610,904 |
+| Lattice over the quarter helix sweep, selected, explicit | numerical | refused | refused | refused | 610,904 to 145,941 |
+| Standalone sweep envelope, explicit | numerical | same | same | same | 95,369 to 95,369 |
+| Standalone sweep envelope with an extra key, explicit | numerical | same | same | same | 95,369 to 95,369 |
+| Fillet of radius 50 on a block, recipe/5, plain | exact | same | same | same | 45,210 to 45,210 |
+| Fillet of radius 1 on a block, plain | exact | same | same | same | 3,877 to 3,877 |
+| Skew through Hole on the collar at 20M, explicit | numerical | same | same | same | 6,468,432 to 6,468,432 |
 
-Release builds of `83a3d271` and `79bac19f` completed all 18 parts with the recipe,
-field and comparison columns enabled. The 54 adapter rows and five
-configured name-edit rows kept their statuses, refusal codes, charged work
-and refunded work. There were no changed work or refusal rows and no
-comparison disagreements. All nine exported STEP files matched their
-base hashes. The only field manifest differences after excluding revision
-and display telemetry were first-mesh wall times. The OpenCASCADE Python
-binding was unavailable, so the scoreboard recorded the independent STEP
-import checks as not run.
+The three exact answers keep their STEP bytes, manifests, operation logs and
+whole work records. So do the five numerical answers of the explicit
+wrapper that still answer, whose manifests gain no field.
 
-The 1M comparison against the current review patch is pending.
+### Regressions for the review findings
+
+`crates/catallax-cli/tests/numerical_step.rs` holds one regression for each
+finding of the last review. Each refusal case runs once at 100M and again at
+exactly the work its refusal charged, in all three request forms. A retry
+that should not run would spend that allowance and change the refusal.
+
+- Six refusals of the fillet selection or its radius laws, two of them also
+  ahead of a bend, keep their code, step, format and work.
+- A pocket rim the selected result does not read, and one rounded over a
+  lattice envelope, keep `fillet.unsupported-topology` with nothing refunded.
+- A bend the selected result does not read keeps the exact refusal. An
+  unrelated bend ahead of a loft cut keeps the preflight's
+  `catallax-manifest/5` refusal, with or without a helix path after it.
+- A cut of a loft guided by a rail answers in all three forms.
+- The refused tolerance check of a fitted rim and the refused export of a
+  bent lattice envelope are in the operation log.
+
+### Parts scoreboard at 1M
+
+Release builds of both trees ran the parts scoreboard at 1,000,000 units
+with the recipe, field and comparison columns:
+`control-catallax.py parts parts --max-work 1000000 --compare`. All 18 parts
+completed on both, with no crash and no comparison disagreement.
+
+The comparison covers 77 rows. They are the 54 adapter responses, the 18
+STEP rows and the five configured name-edit checks. For an adapter response
+it compares the status, refusal code, comparison verdict, charged work,
+refunded work, exhaustion and operation count. No row differs. The nine
+exported STEP files have the same hashes on both trees, and no adapter row
+refunded work on either.
+
+The OpenCASCADE Python binding was not installed on the build host, so the
+scoreboard recorded the independent STEP import checks as not run.
 
 ## Rerunning
 

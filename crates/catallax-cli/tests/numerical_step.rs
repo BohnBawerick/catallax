@@ -220,6 +220,16 @@ fn bend_recipe_builds_through_catallax_verify() {
         }
         assert_eq!(rows[4]["manifest"]["refusal"]["step"], "bent");
         assert_eq!(rows[5]["work"]["exhausted"], true);
+        assert!(
+            rows[6]["operation_log"]["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(
+                    |operation| operation["operation"] == "numerical-step-preflight"
+                        && operation["refusal"]["code"] == "field.stand-in-export"
+                )
+        );
 
         let blocked = dir.join("blocked");
         fs::create_dir_all(blocked.join("operations.json")).unwrap();
@@ -582,18 +592,86 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
              "radius":{"kind":"linear","start":"3","end":"5"}}
         ]
     });
+    // Refusals of the selection or its radius laws, which the fitted
+    // construction resolves alike. Each also stands before a bend.
+    let law = |edge: Value, from: Value, radii: [&str; 2]| {
+        json!({"edge":edge,"from":{"faces":from},
+            "radius":{"kind":"linear","start":radii[0],"end":radii[1]}})
+    };
+    let corner = json!([top, side("x_max"), side("y_min")]);
+    let laws = |edges: Value| {
+        json!({"format":"catallax-recipe/5","name":"radius laws","result":"round","steps":[
+            block("a"), {"id":"round","op":"fillet_variable","body":"a","edges":edges}]})
+    };
+    let wall = |step: &str| json!({"step":step,"role":{"side":{"segment":"wall"}}});
+    let cylinders = |format: &str, round: Value| {
+        let cylinder = |id: &str, x: &str| {
+            json!({"id":id,"op":"cylinder","radius":"5","height":"12",
+            "pose":{"rotation":["1","0","0","0"],"translation":[x,"0","0"]}})
+        };
+        json!({"format":format,"name":"generator pair","result":"round","steps":[
+            cylinder("a", "-3"), cylinder("b", "3"),
+            {"id":"joined","op":"boolean","kind":"intersect","target":"a","tool":"b"}, round]})
+    };
+    let generators = json!({"between":[wall("a"), wall("b")]});
+    let bent = |mut recipe: Value| {
+        let body = recipe["steps"].as_array().unwrap().last().unwrap()["body"].clone();
+        recipe["steps"].as_array_mut().unwrap().push(json!({
+            "id":"bent","op":"bend","body":body,"radius":"400",
+            "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"toward":["0","1","0"]}));
+        recipe["format"] = json!("catallax-recipe/5");
+        recipe["result"] = json!("bent");
+        recipe
+    };
+    let incompatible_laws = laws(json!([
+        law(
+            json!({"between":[top, side("x_max")]}),
+            corner.clone(),
+            ["1", "2"]
+        ),
+        law(json!({"between":[top, side("y_min")]}), corner, ["3", "4"]),
+    ]));
+    let tied_reference = cylinders(
+        "catallax-recipe/3",
+        json!({"id":"round","op":"fillet","body":"joined","radius":"5/4",
+            "edges":[{"between":[wall("a"), wall("b")],"near":["0","0","6"]}]}),
+    );
     for (recipe, code) in [
         (unresolved_edge, "fillet.lost-edge"),
         (conflicting_laws, "fillet.conflicting-radius-laws"),
+        (
+            cylinders(
+                "catallax-recipe/5",
+                json!({"id":"round","op":"fillet_variable","body":"joined","edges":[
+                    law(generators, json!([wall("a"), wall("b"), top]), ["1", "2"])]}),
+            ),
+            "fillet.ambiguous-edge",
+        ),
+        (
+            laws(json!([law(
+                json!({"between":[top, side("x_max")]}),
+                json!([{"step":"a","role":"start"}, side("x_min"), side("y_min")]),
+                ["1", "2"],
+            )])),
+            "fillet.invalid-law-endpoint",
+        ),
+        (
+            bent(incompatible_laws.clone()),
+            "fillet.incompatible-radius-laws",
+        ),
+        (incompatible_laws, "fillet.incompatible-radius-laws"),
+        (bent(tied_reference.clone()), "recipe.ambiguous-reference"),
+        (tied_reference, "recipe.ambiguous-reference"),
     ] {
         let high = answer_recipe(recipe.clone(), &dir, 100_000_000);
+        assert_eq!(high["manifest"]["format"], "catallax-manifest/3", "{code}");
         assert_eq!(high["manifest"]["refusal"]["code"], code);
         let used = high["work"]["used"].as_u64().unwrap();
         for problem in forms(&recipe) {
             let low = answer_recipe(problem, &dir, used);
             assert_eq!(low["manifest"]["refusal"], high["manifest"]["refusal"]);
-            assert_eq!(low["work"]["used"], used);
-            assert_eq!(low["work"]["refunded"], 0);
+            assert_eq!(low["work"]["used"], used, "{code}");
+            assert_eq!(low["work"]["refunded"], high["work"]["refunded"]);
             assert_eq!(low["work"]["exhausted"], false);
             assert!(!dir.join("answer.step").exists());
         }
@@ -726,6 +804,40 @@ fn optional_fillet_preserves_work_and_refusal_until_step_answers() {
                 && operation["refusal"]["code"] == "numbers.numerical-tolerance-exceeded")
     );
     assert!(!dir.join("answer.step").exists());
+
+    // No fit starts where it could not be published: the selected result
+    // does not read the rim, or reads it over a field envelope.
+    let mut unread = recipe.clone();
+    unread["result"] = json!("pocket");
+    let mut enveloped = recipe.clone();
+    let steps = enveloped["steps"].as_array_mut().unwrap();
+    let rim = steps.len() - 1;
+    steps[rim]["body"] = json!("infill");
+    steps.insert(
+        rim,
+        json!({"id":"infill","op":"lattice","region":"pocket","cell":"cubic","size":"2",
+            "frame":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},
+            "radius":{"constant":"0.3"}}),
+    );
+    for recipe in [unread, enveloped] {
+        let high = answer_recipe(recipe.clone(), &dir, 100_000_000);
+        let refusal = &high["manifest"]["refusal"];
+        assert_eq!(refusal["code"], "fillet.unsupported-topology", "{high}");
+        assert_eq!(high["work"]["refunded"], 0);
+        let used = high["work"]["used"].as_u64().unwrap();
+        for problem in [
+            recipe.clone(),
+            json!({"format":"catallax-step/1","recipe":recipe}),
+            json!({"format":"catallax-numerical-step/1","recipe":recipe,"tolerance_mm":"0.01"}),
+        ] {
+            let low = answer_recipe(problem, &dir, used);
+            assert_eq!(low["manifest"]["refusal"], *refusal);
+            assert_eq!(low["work"]["used"], used);
+            assert_eq!(low["work"]["refunded"], 0);
+            assert_eq!(low["work"]["exhausted"], false);
+            assert!(!dir.join("answer.step").exists());
+        }
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -765,6 +877,63 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
         assert_eq!(manifest["refusal"]["step"], "unused-bend");
         assert_eq!(manifest["refusal"]["stage"], "source-build");
         assert!(!dir.join("answer.step").exists());
+    }
+
+    // A bend the selected result does not read keeps the exact refusal too.
+    let unread = json!({"format":"catallax-recipe/5","name":"unread bend","result":"plate","steps":[
+        {"id":"plate","op":"block","size":["30","2","20"],
+            "pose":{"rotation":["1","0","0","0"],"translation":["-15","19","0"]}},
+        {"id":"bent","op":"bend","body":"plate","radius":"400",
+            "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"toward":["0","1","0"]}]});
+    let response = answer_recipe(unread, &dir, 20_000_000);
+    assert_eq!(response["manifest"]["format"], "catallax-manifest/3");
+    assert_eq!(
+        response["manifest"]["refusal"]["code"],
+        "deform.requires-numerical-evaluation"
+    );
+    assert_eq!(response["work"]["refunded"], 0);
+
+    // The same cut of a loft guided by a rail stops its exact prefix at the
+    // loft, for want of the sweep evaluator, and goes on to sweep admission.
+    let square = |prefix: &str, half: &str, z: &str| {
+        let minus = format!("-{half}");
+        let line =
+            |i: u8, to: [&str; 2]| json!({"kind":"line","id":format!("{prefix}_{i}"),"to":to});
+        json!({"id":prefix,"op":"sketch",
+            "plane":{"rotation":["1","0","0","0"],"translation":["0","0",z]},
+            "loops":[[line(0, [half, &minus]), line(1, [half, half]),
+                line(2, [&minus, half]), line(3, [&minus, &minus])]]})
+    };
+    let guided = json!({"format":"catallax-recipe/6","name":"guided loft cut","result":"cut","steps":[
+        square("a", "1", "0"), square("b", "2", "10"),
+        {"id":"rail","op":"path","start":["1","-1","0"],
+            "segments":[{"kind":"line","id":"rail_line","to":["2","-2","10"]}]},
+        {"id":"loft","op":"loft","shape":"ruled","rails":["rail"],"sections":[
+            {"profile":"a","start":["a_0"]},{"profile":"b","start":["b_0"]}]},
+        {"id":"far","op":"block","size":["1","1","1"],
+            "pose":{"rotation":["1","0","0","0"],"translation":["100","100","100"]}},
+        {"id":"cut","op":"boolean","kind":"subtract","target":"loft","tool":"far"}]});
+    for (i, problem) in [
+        guided.clone(),
+        json!({"format":"catallax-step/1","recipe":guided}),
+        json!({"format":"catallax-numerical-step/1","recipe":guided,"tolerance_mm":"0.01"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let response = answer_recipe(problem, &dir, 100_000_000);
+        let manifest = &response["manifest"];
+        assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
+        assert_eq!(manifest["status"], "answered", "{manifest}");
+        assert_eq!(manifest["result"]["faces"], 6);
+        assert_eq!(
+            manifest["numerical"]
+                .as_object()
+                .unwrap()
+                .contains_key("admission"),
+            i != 2
+        );
+        assert!(catallax_step::check_seams(&fs::read(dir.join("answer.step")).unwrap()).is_ok());
     }
     fs::remove_dir_all(dir).unwrap();
 }

@@ -3,7 +3,8 @@
 use im::{OrdMap, OrdSet, Vector};
 use std::collections::{BTreeSet, VecDeque};
 
-use crate::{Watch, ZeroProof};
+use crate::transfer::{Codec, Reader, Registry, Writer};
+use crate::{Refusal, Watch, ZeroProof};
 
 /// Kinds of recorded relation.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, catallax_numbers::Transfer)]
@@ -76,27 +77,61 @@ pub enum FactRead<K> {
 }
 
 /// Append-only, deterministic store of facts.
-#[derive(Clone, Debug, catallax_numbers::Transfer)]
+#[derive(Clone, Debug)]
 pub struct FactBook<K: Clone + Ord> {
     facts: Vector<Fact<K>>,
     keys: OrdSet<(FactKind, K, K, Option<K>)>,
     edges: OrdMap<(FactKind, K), OrdSet<K>>,
     classes: OrdMap<(FactKind, K), usize>,
     components: Vector<Component>,
+    // Each subject with the position in `facts` of every fact that names
+    // it, rebuilt from `facts` when a book is read back. It keeps
+    // `facts_about` from walking the whole list, which in a model of many
+    // parts holds every part's facts.
+    about: OrdSet<(K, usize)>,
     // What this book and its copies have been asked since `watch`.
-    #[transfer(skip)]
     watch: Watch<FactRead<K>>,
     // Work-span observation only: a dense number for each recorded subject,
     // so tangent and per-subject reads have their own dependency keys.
     #[cfg(feature = "work-span")]
-    #[transfer(skip)]
     subjects: OrdMap<K, u64>,
     #[cfg(feature = "work-span")]
-    #[transfer(skip)]
     span_nodes: crate::work_span::Entries,
     #[cfg(feature = "work-span")]
-    #[transfer(skip)]
     span_subjects: crate::work_span::Entries,
+}
+
+// The handover keeps the recorded fields only, as it did before the index;
+// reading a book back rebuilds it, and the watch and work-span fields start
+// empty.
+impl<K: Copy + Ord + Codec> Codec for FactBook<K> {
+    fn write(&self, writer: &mut Writer) -> Result<(), Refusal> {
+        self.facts.write(writer)?;
+        self.keys.write(writer)?;
+        self.edges.write(writer)?;
+        self.classes.write(writer)?;
+        self.components.write(writer)
+    }
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
+        let mut book = Self::new();
+        let facts: Vector<Fact<K>> = Codec::read(reader)?;
+        for (at, fact) in facts.iter().enumerate() {
+            book.index(at, fact);
+        }
+        book.facts = facts;
+        book.keys = Codec::read(reader)?;
+        book.edges = Codec::read(reader)?;
+        book.classes = Codec::read(reader)?;
+        book.components = Codec::read(reader)?;
+        Ok(book)
+    }
+    fn register(registry: &mut Registry) {
+        registry.add::<Vector<Fact<K>>>();
+        registry.add::<OrdSet<(FactKind, K, K, Option<K>)>>();
+        registry.add::<OrdMap<(FactKind, K), OrdSet<K>>>();
+        registry.add::<OrdMap<(FactKind, K), usize>>();
+        registry.add::<Vector<Component>>();
+    }
 }
 
 // Union by size bounds the read-only root walk. Incidence edges name roots,
@@ -153,6 +188,7 @@ impl<K: Copy + Ord> FactBook<K> {
             edges: OrdMap::new(),
             classes: OrdMap::new(),
             components: Vector::new(),
+            about: OrdSet::new(),
             watch: Watch::default(),
             #[cfg(feature = "work-span")]
             subjects: OrdMap::new(),
@@ -216,10 +252,18 @@ impl<K: Copy + Ord> FactBook<K> {
                 self.unite(a, b);
             }
         }
+        self.index(self.facts.len(), &fact);
         self.facts.push_back(fact);
         #[cfg(feature = "work-span")]
         self.span_subjects.write("fact list", u64::MAX);
         true
+    }
+
+    // Enters the fact at position `at` under each subject it names.
+    fn index(&mut self, at: usize, fact: &Fact<K>) {
+        for subject in [Some(fact.a), Some(fact.b), fact.at].into_iter().flatten() {
+            self.about.insert((subject, at));
+        }
     }
 
     /// Whether the relation holds, with the closure rules in the piece description.
@@ -384,9 +428,9 @@ impl<K: Copy + Ord> FactBook<K> {
             self.span_subjects.read("fact list", 2 * id);
         }
         self.note(|| FactRead::About(key));
-        self.facts
-            .iter()
-            .filter(|fact| fact.a == key || fact.b == key || fact.at == Some(key))
+        self.about
+            .range((key, 0)..=(key, usize::MAX))
+            .map(|&(_, at)| &self.facts[at])
             .collect()
     }
 
@@ -603,6 +647,26 @@ mod watch_tests {
         elsewhere.record(fact(FactKind::Incident, 11, 3));
         assert!(elsewhere.unchanged_where_read(&base, &listed, old));
         assert!(!elsewhere.unchanged_where_read(&base, &counted, old));
+    }
+
+    #[test]
+    fn a_book_read_back_finds_the_facts_about_each_subject() {
+        let mut book = base();
+        book.record(Fact {
+            at: Some(2),
+            ..fact(FactKind::Tangent, 2, 8)
+        });
+        let bytes = crate::transfer::encode(&book, &mut crate::Decider::default()).unwrap();
+        let read: FactBook<u32> =
+            crate::transfer::decode(&bytes, &mut crate::Decider::default()).unwrap();
+        for key in 0..10 {
+            assert_eq!(read.facts_about(key), book.facts_about(key), "{key}");
+        }
+        assert_eq!(read.facts_about(2).len(), 3);
+        assert_eq!(
+            crate::transfer::encode(&read, &mut crate::Decider::default()).unwrap(),
+            bytes
+        );
     }
 
     #[test]

@@ -166,6 +166,71 @@ status, from `work-limit` to exact disjoint in all four poses. It refunded no
 work. No untouched case exceeded a 10% work increase when the final build's
 charged and refunded work were added and compared with baseline charged work.
 
+## Shared straight border follow-up
+
+The 14 remaining as-given `work-limit` refusals fell into three groups:
+
+- Eight spent their allowance in the pair cell search:
+  `c5n_cylN_quilt_seam`, `y23_fig1f_high_order_contact`,
+  `y23_t2_ex1_tangent_line`, `y23_t2_ex2_tangential_curve`,
+  `y23_t2_ex3_loop_two_curves`, `y23_t2_ex4_tangential_curve_saddle`,
+  `y23_t2_ex6_loop_and_point`, and `y23_t6_ex1_tangent_line`.
+- Three Y23 pairs stopped in exact proof arithmetic without a named pair
+  cell: `y23_appendix_ex2`, `y23_fig1c_boundary_triangle`, and
+  `y23_fig1d_two_quads`. The refusal does not identify a finer stage.
+- Three high-degree cases exhausted the operation allowance without naming
+  a cell: `c9n_elevated_paraboloids`, `c9n_many_spans_plane_sphere`, and
+  `c9n_rational_deg5_sphere_arc`.
+
+The station work profiles sampled `c5n_cylN_quilt_seam`,
+`y23_t2_ex2_tangential_curve`, and `c9n_rational_deg5_sphere_arc`. The quilt
+stopped after 12 pair-cell splits. The Y23 case stopped after six splits and
+spent 245,658 units inside nine face-root certificate calls. In the
+high-degree arc, the four spline-coordinate enclosure sites alone accounted
+for over 93 million units. The profiles report work inside the logged
+decider calls, not every charge in the solver.
+
+For the quilt seam, both single-span rational extrusions have the same
+straight border. The proof checks the existing closed boxes at the matching
+endpoint, then proves the other control rows lie strictly on opposite sides
+of a plane through the border. Positive weights preserve that strict
+separation off the border. The exact normals decide contact and, for a
+crossing, the direction of the finite segment. The attempt has a
+100,000-unit cap; a decline leaves the original cell search and its allowance
+unchanged. The moved input needed enough atlas charts that scanning the
+product of the chart covers spent the cap before reaching the shared
+corner. The endpoint lookup avoids that scan.
+
+The final replay compared release `ssi_case` at `fec6609e0675` and
+`1c76216f5a22` on the same pinned corpus, scorer mode, tolerance and work
+allowance as the graph-gap replay. Each build ran all 119 pairs in all
+four poses.
+
+| Refusal code | As given | Moved | Turned | Scaled |
+| --- | ---: | ---: | ---: | ---: |
+| `work-limit` | 14 → 13 | 14 → 13 | 18 → 17 | 14 → 13 |
+| `intersect.rational-patch-section` | 11 → 11 | 11 → 11 | 9 → 9 | 11 → 11 |
+| `intersect.traced-pair-required` | 2 → 2 | 2 → 2 | 2 → 2 | 2 → 2 |
+| `intersect.spline-pair-tangent` | 2 → 2 | 2 → 2 | 2 → 2 | 2 → 2 |
+| `shapes.rational-atlas-unproven` | 2 → 2 | 3 → 3 | 2 → 2 | 2 → 2 |
+
+Only `c5n_cylN_quilt_seam` changed: the kernel now returns the exact
+segment and the unmodified scorer moves it from `ERROR` to `PASS` in all
+four poses. The 257 previously delivered exact answers retained their
+exactness flag, answer kind and sampled geometry. No previously answered
+case refused or lost a scorer pass. No untouched case exceeded a 10% work
+increase, comparing charged plus refunded work on both builds.
+
+| Pose | Quilt charged work before | Quilt charged work after |
+| --- | ---: | ---: |
+| As given | 99,999,918 | 82,542 |
+| Moved | 99,999,998 | 46,763,889 |
+| Turned | 99,999,988 | 404,432 |
+| Scaled | 99,999,913 | 83,177 |
+
+The atlas SDK regression also checks exact tangent contact, the crossing
+direction under argument swaps, and a reversed ruling parameter.
+
 ## The tracer's candidates on the corpus
 
 `tools/ssi-corpus/candidates.py` grades the tracer alone, the way the corpus

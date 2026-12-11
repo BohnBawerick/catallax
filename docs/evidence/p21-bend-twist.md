@@ -185,7 +185,7 @@ Scenario 5 is OpenCASCADE 8.0.1 reading each written file raw, with healing off.
 - A use on an exact spline face gets the kernel prover's bound, which is loose (just under its limit) and slow on long curved uses.
 - A Boolean, a fillet and a chamfer cannot read a bent or twisted body yet; a later bend or twist can.
 - The bend's domain rules are decided on a face's parameter box, so a face whose box reaches the axis refuses even where the trimmed face stays clear.
-- `catallax-verify` refuses a recipe with a bend or a twist (`deform.requires-numerical-evaluation`), as it did before this change. The live runs above went through the application's build.
+- At the revisions measured above, `catallax-verify` refused bend and twist with `deform.requires-numerical-evaluation`. The live runs used the application's build. For the verifier's current numerical route, see [Numerical STEP output](../VERIFY-INTERFACE.md#numerical-step-output).
 
 ## Rerunning
 

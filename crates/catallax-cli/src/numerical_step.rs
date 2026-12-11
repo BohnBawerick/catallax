@@ -1,8 +1,12 @@
 //! Explicit numerical recipe admission and approximate STEP delivery.
 
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, sync::Arc};
 
+use catallax_features::{
+    BuildError, Built, EvaluationOutcome, ImportFiles, NumericalFilletEvaluation,
+};
 use catallax_numbers::{Decider, OperationSpan, Rational, Sign, current_operation_work};
+use catallax_recipe::{Operation, Recipe};
 use catallax_step::numerical::{self as step, NumericalStepOptions};
 use catallax_topology::numerical::{self, NumericalOptions};
 use serde::Deserialize;
@@ -10,7 +14,61 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub(crate) const FORMAT: &str = "catallax-numerical-step/1";
-const MANIFEST: &str = "catallax-numerical-manifest/1";
+pub(crate) const MANIFEST: &str = "catallax-numerical-manifest/1";
+
+pub(crate) enum RecipeBuild<T> {
+    Standard(Result<T, BuildError>),
+    Retained(Result<Arc<NumericalFilletEvaluation>, BuildError>),
+}
+
+pub(crate) fn requires_deformation(recipe: &Recipe) -> bool {
+    recipe
+        .steps
+        .iter()
+        .any(|step| matches!(step.op, Operation::Bend { .. } | Operation::Twist { .. }))
+}
+
+pub(crate) fn build_recipe<T>(
+    recipe: &Recipe,
+    files: &ImportFiles<'_>,
+    dec: &mut Decider,
+    exact: impl FnOnce(&mut Decider) -> Result<T, BuildError>,
+    standard: impl FnOnce(Built) -> T,
+) -> RecipeBuild<T> {
+    if !requires_deformation(recipe) {
+        // The legacy exact build takes priority even where the application
+        // would stop the exact fillet early. Refund only a refusal we retry.
+        let attempt = catallax_numbers::refund_on_refusal(|| match exact(dec) {
+            Err(error @ BuildError::Geometry { ref step, .. })
+                if recipe
+                    .steps
+                    .iter()
+                    .any(|entry| entry.id == *step && can_fit(&entry.op)) =>
+            {
+                Err(error)
+            }
+            result => Ok(result),
+        });
+        if let Ok(result) = attempt {
+            return RecipeBuild::Standard(result);
+        }
+        *dec = Decider::default();
+    }
+    match catallax_features::evaluate_incremental_outcome(recipe, None, files, dec) {
+        Ok(EvaluationOutcome::Exact(checkpoint)) => {
+            RecipeBuild::Standard(Ok(standard(checkpoint.into_built())))
+        }
+        Ok(EvaluationOutcome::Numerical(body)) => RecipeBuild::Retained(Ok(body)),
+        Err(error) => RecipeBuild::Retained(Err(error)),
+    }
+}
+
+fn can_fit(op: &Operation) -> bool {
+    matches!(
+        op,
+        Operation::Fillet { .. } | Operation::FilletVariable { .. } | Operation::FilletG2 { .. }
+    )
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +128,7 @@ pub(crate) fn evaluate(value: &Value, source: &str, out: &Path) -> io::Result<Va
                 body: swept.into_body(),
                 recipe_work: current_operation_work().used,
                 sweep_checks: checks,
+                retained: None,
             },
             definition.name,
         )
@@ -98,19 +157,43 @@ pub(crate) fn evaluate(value: &Value, source: &str, out: &Path) -> io::Result<Va
         };
         (admitted, recipe.result.to_string())
     };
-    let body = admitted.body;
-    let recipe_work = admitted.recipe_work;
-    let sweep_checks = admitted.sweep_checks;
-    let admitted_work = current_operation_work().used;
-    let options = NumericalStepOptions {
-        max_scalar_rounding_error_mm: tolerance
-            .clone()
-            .min(NumericalStepOptions::default().max_scalar_rounding_error_mm),
-        ..Default::default()
+    publish(admitted, &result, &tolerance, out, &mut dec)
+}
+
+pub(crate) fn publish_recipe(
+    built: Result<Arc<NumericalFilletEvaluation>, BuildError>,
+    recipe: &Recipe,
+    out: &Path,
+    dec: &mut Decider,
+) -> io::Result<Value> {
+    let admitted = match built {
+        Ok(built) => {
+            let largest = built.body().tolerances().largest_mm();
+            Admitted::retained(built, largest)
+        }
+        Err(error) => return Ok(build_refusal(error)),
     };
-    let span = OperationSpan::begin("brep", &result, "numerical-step", &dec);
-    let artifact = step::build(&body, &options, &mut dec);
-    span.finish(&dec, artifact.as_ref().err(), None);
+    let tolerance = admitted.body.evidence().tolerance_mm().clone();
+    publish(admitted, recipe.result.as_str(), &tolerance, out, dec)
+}
+
+fn publish(
+    admitted: Admitted,
+    result: &str,
+    tolerance: &Rational,
+    out: &Path,
+    dec: &mut Decider,
+) -> io::Result<Value> {
+    let Admitted {
+        body,
+        recipe_work,
+        sweep_checks,
+        retained,
+    } = admitted;
+    let admitted_work = current_operation_work().used;
+    let span = OperationSpan::begin("brep", result, "numerical-step", dec);
+    let artifact = step::build(&body, &embedding_step_options(tolerance.clone()), dec);
+    span.finish(dec, artifact.as_ref().err(), None);
     let artifact = match artifact {
         Ok(artifact) => artifact,
         Err(error) => return Ok(refused(error.code, error.detail)),
@@ -123,10 +206,11 @@ pub(crate) fn evaluate(value: &Value, source: &str, out: &Path) -> io::Result<Va
             return Err(error);
         }
     };
-    let span = OperationSpan::begin("brep", &result, "numerical-step-reread", &dec);
-    let checked = artifact.check_written(&reread, &mut dec);
-    span.finish(&dec, checked.as_ref().err(), None);
+    let span = OperationSpan::begin("brep", result, "numerical-step-reread", dec);
+    let checked = artifact.check_written(&reread, dec);
+    span.finish(dec, checked.as_ref().err(), None);
     if let Err(error) = checked {
+        fs::remove_file(path)?;
         return Ok(refused(error.code, error.detail));
     }
     let report = artifact.report();
@@ -137,26 +221,34 @@ pub(crate) fn evaluate(value: &Value, source: &str, out: &Path) -> io::Result<Va
         })
     });
     let counts = body.counts();
-    Ok(
-        json!({"format":MANIFEST,"status":"answered","proof":"numerical","exact":false,
-            "category":"approximate","marks":[],"refusal":null,
-            "result":{"lumps":counts.lumps,"shells":counts.shells,"faces":counts.faces,"edges":counts.edges,"vertices":counts.vertices},
-            "numerical":{"source":crate::numerical_evidence_summary(&report.source_evidence),
-                "written":written_summary(report),
-                "sweep_fitting":sweep_checks,
-                "complete_body_bound":"unestablished"},
-            "step":{"file":"answer.step","category":"approximate","seams":"required",
-                "sha256":format!("{:x}",Sha256::digest(&reread)),"bytes":reread.len(),
-                "checks":report.checks,"tolerance_mm":tolerance.to_string(),
-                "complete_body_bound":"unestablished",
-                "scalar_rounding_limit_mm":report.scalar_rounding_limit_mm.to_string(),
-                "max_scalar_rounding_error_mm":report.max_scalar_rounding_error_mm.to_string(),
-                "max_direction_ratio_rounding_error":report.max_direction_ratio_rounding_error.to_string(),
-                "spline_rounding":spline},
-            "work_stages":{"recipe":recipe_work,"numerical_admission":admitted_work-recipe_work,
-                "step_and_reread":current_operation_work().used-admitted_work}
-        }),
-    )
+    let mut manifest = json!({"format":MANIFEST,"status":"answered","proof":"numerical","exact":false,
+        "category":"approximate","marks":[],"refusal":null,
+        "result":{"lumps":counts.lumps,"shells":counts.shells,"faces":counts.faces,"edges":counts.edges,"vertices":counts.vertices},
+        "numerical":{"source":crate::numerical_evidence_summary(&report.source_evidence),
+            "written":written_summary(report),
+            "sweep_fitting":sweep_checks,
+            "complete_body_bound":"unestablished"},
+        "step":{"file":"answer.step","category":"approximate","seams":"required",
+            "sha256":format!("{:x}",Sha256::digest(&reread)),"bytes":reread.len(),
+            "checks":report.checks,"tolerance_mm":tolerance.to_string(),
+            "complete_body_bound":"unestablished",
+            "scalar_rounding_limit_mm":report.scalar_rounding_limit_mm.to_string(),
+            "max_scalar_rounding_error_mm":report.max_scalar_rounding_error_mm.to_string(),
+            "max_direction_ratio_rounding_error":report.max_direction_ratio_rounding_error.to_string(),
+            "spline_rounding":spline},
+        "work_stages":{"recipe":recipe_work,"numerical_admission":admitted_work-recipe_work,
+            "step_and_reread":current_operation_work().used-admitted_work}
+    });
+    if let Some(retained) = retained {
+        manifest["numerical"]["admission"] = json!({
+            "verdict": "admitted",
+            "largest_entity_tolerance_mm": retained.largest_tolerance.to_string()
+        });
+        if let Some(deformation) = retained.deformation {
+            manifest["numerical"]["deformation"] = deformation;
+        }
+    }
+    Ok(manifest)
 }
 
 /// Whether the numerical STEP writers have a form for every surface of
@@ -329,6 +421,37 @@ struct Admitted {
     body: numerical::NumericalBody,
     recipe_work: u64,
     sweep_checks: Value,
+    retained: Option<RetainedEvidence>,
+}
+
+struct RetainedEvidence {
+    largest_tolerance: Rational,
+    deformation: Option<Value>,
+}
+
+impl Admitted {
+    fn retained(built: Arc<NumericalFilletEvaluation>, largest_tolerance: Rational) -> Self {
+        let deformation = built.deform_bounds().map(|bounds| {
+            let upper_mm = |bounds: &std::collections::BTreeMap<String, Rational>| {
+                bounds
+                    .iter()
+                    .map(|(key, value)| (key.clone(), json!(value.to_string())))
+                    .collect::<serde_json::Map<_, _>>()
+            };
+            json!({"scope":"refit-to-warped-source",
+                "face_upper_mm":upper_mm(&bounds.faces), "edge_upper_mm":upper_mm(&bounds.edges)})
+        });
+        let (body, _, _) = Arc::unwrap_or_clone(built).into_parts();
+        Self {
+            body,
+            recipe_work: current_operation_work().used,
+            sweep_checks: Value::Null,
+            retained: Some(RetainedEvidence {
+                largest_tolerance,
+                deformation,
+            }),
+        }
+    }
 }
 fn admit(
     recipe: &catallax_recipe::Recipe,
@@ -374,32 +497,55 @@ fn admit(
             body: built.body,
             recipe_work,
             sweep_checks: serde_json::to_value(built.checks).expect("finite sweep checks"),
+            retained: None,
         });
     }
-    let built = if files.is_empty() {
-        match catallax_features::evaluate_with_numerical_hole(
-            recipe,
-            NumericalOptions {
-                tolerance_mm: tolerance.clone(),
-                vertex_tolerance_mm: None,
-            },
-            dec,
-        )
-        .map_err(build_refusal)?
-        {
-            catallax_features::HoleEvaluation::Numerical(built) => {
+    use catallax_features::HoleEvaluation;
+    let built = match build_recipe(
+        recipe,
+        files,
+        dec,
+        |dec| {
+            if files.is_empty() {
+                catallax_features::evaluate_with_numerical_hole(
+                    recipe,
+                    NumericalOptions {
+                        tolerance_mm: tolerance.clone(),
+                        vertex_tolerance_mm: None,
+                    },
+                    dec,
+                )
+            } else {
+                catallax_features::evaluate_with_files(recipe, files, dec)
+                    .map(|built| HoleEvaluation::Standard(Box::new(built)))
+            }
+        },
+        |built| HoleEvaluation::Standard(Box::new(built)),
+    ) {
+        RecipeBuild::Standard(built) => match built.map_err(build_refusal)? {
+            HoleEvaluation::Numerical(built) => {
                 let assembly = built.work_stages()[1];
                 let recipe_work = current_operation_work().used - assembly;
                 return Ok(Admitted {
                     body: (*built).into_hole().into_body(),
                     recipe_work,
                     sweep_checks: Value::Null,
+                    retained: None,
                 });
             }
-            catallax_features::HoleEvaluation::Standard(built) => *built,
+            HoleEvaluation::Standard(built) => *built,
+        },
+        RecipeBuild::Retained(built) => {
+            let built = built.map_err(build_refusal)?;
+            let largest = built.body().tolerances().largest_mm();
+            if &largest > tolerance {
+                return Err(refused(
+                    "numbers.numerical-tolerance-exceeded",
+                    format!("retained entity tolerance {largest} mm exceeds {tolerance} mm"),
+                ));
+            }
+            return Ok(Admitted::retained(built, largest));
         }
-    } else {
-        catallax_features::evaluate_with_files(recipe, files, dec).map_err(build_refusal)?
     };
     if !built.stand_ins.is_empty() {
         return Err(refused(
@@ -430,6 +576,7 @@ fn admit(
         body,
         recipe_work,
         sweep_checks: Value::Null,
+        retained: None,
     })
 }
 

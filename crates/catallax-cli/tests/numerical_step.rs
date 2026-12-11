@@ -34,27 +34,107 @@ fn bend_recipe_builds_through_catallax_verify() {
                 "toward":["0","1","0"]}
         ]
     });
+    let mut twist = problem.clone();
+    twist["steps"][1] = json!({"id":"bent", "op":"twist", "body":"plate",
+        "axis":{"point":["0","0","0"], "direction":["0","0","1"]},
+        "angle":"5", "length":"20"});
+    let mut outside = problem.clone();
+    outside["steps"][1]["toward"] = json!(["0", "-1", "0"]);
+    let wrapper = |tolerance: &str| {
+        json!({"format":"catallax-numerical-step/1",
+        "recipe":problem,"tolerance_mm":tolerance})
+    };
+    let requests = [
+        ("bend", problem.clone(), 100_000_000),
+        ("twist", twist, 100_000_000),
+        ("explicit", wrapper("1/100000"), 100_000_000),
+        ("tight", wrapper("1/10000000"), 100_000_000),
+        ("outside", outside, 100_000_000),
+        ("budget", problem, 500_000),
+    ];
     let mut child = bin_command!("catallax-verify")
         .arg("stream")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    writeln!(
-        child.stdin.take().unwrap(),
-        "{}",
-        json!({"format":"catallax-request/1","source":"recipe","problem":problem,"out":dir})
-    )
-    .unwrap();
-    let output = child.wait_with_output().unwrap();
-    let step = fs::read(dir.join("answer.step"));
-    fs::remove_dir_all(dir).unwrap();
-    assert!(output.status.success());
-    let row: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let manifest = &row["manifest"];
-    assert_eq!(manifest["status"], "answered", "{manifest}");
-    assert_eq!(manifest["exact"], false);
-    assert!(step.unwrap().starts_with(b"ISO-10303-21;"));
+    std::thread::scope(|scope| {
+        let mut input = child.stdin.take().unwrap();
+        let dir = &dir;
+        scope.spawn(move || {
+            for (name, problem, limit) in requests {
+                let out = dir.join(name);
+                fs::create_dir_all(&out).unwrap();
+                fs::write(out.join("answer.step"), b"STALE").unwrap();
+                writeln!(
+                    input,
+                    "{}",
+                    json!({"format":"catallax-request/1","source":"recipe",
+                    "problem":problem,"out":out,"max_work":limit})
+                )
+                .unwrap();
+            }
+        });
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let rows: Vec<Value> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let files = ["bend", "twist", "explicit", "tight", "outside", "budget"]
+            .map(|name| fs::read(dir.join(name).join("answer.step")));
+        fs::remove_dir_all(dir).unwrap();
+
+        assert_eq!(rows.len(), files.len());
+        for (row, file) in rows[..3].iter().zip(&files[..3]) {
+            let manifest = &row["manifest"];
+            assert_eq!(manifest["status"], "answered", "{manifest}");
+            assert_eq!(manifest["proof"], "numerical");
+            assert_eq!(manifest["exact"], false);
+            assert_eq!(manifest["result"]["faces"], 6);
+            let numerical = &manifest["numerical"];
+            assert_eq!(numerical["admission"]["verdict"], "admitted");
+            assert_eq!(numerical["complete_body_bound"], "unestablished");
+            let proof = &numerical["deformation"];
+            assert_eq!(proof["scope"], "refit-to-warped-source");
+            let cap = catallax_numbers::Rational::from_ratio(1, 2_000_000).unwrap();
+            for (key, count) in [("face_upper_mm", 6), ("edge_upper_mm", 12)] {
+                let bounds = proof[key].as_object().unwrap();
+                assert_eq!(bounds.len(), count);
+                for bound in bounds.values() {
+                    let bound = catallax_numbers::Rational::parse(bound.as_str().unwrap()).unwrap();
+                    assert!(bound >= catallax_numbers::Rational::zero() && bound <= cap);
+                }
+            }
+            let file = file.as_ref().unwrap();
+            assert!(file.starts_with(b"ISO-10303-21;"));
+            assert_eq!(
+                manifest["step"]["sha256"],
+                format!("{:x}", Sha256::digest(file))
+            );
+            assert!(catallax_step::check_seams(file).is_ok());
+        }
+        assert_eq!(files[0].as_ref().unwrap(), files[2].as_ref().unwrap());
+        for ((row, file), code) in rows[3..].iter().zip(&files[3..]).zip([
+            "numbers.numerical-tolerance-exceeded",
+            "deform.bend-axis",
+            "numbers.operation-budget",
+        ]) {
+            let manifest = &row["manifest"];
+            assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
+            assert_eq!(manifest["status"], "refused");
+            assert_eq!(manifest["refusal"]["code"], code, "{manifest}");
+            assert!(manifest["step"].is_null());
+            assert!(manifest["numerical"].is_null());
+            assert_eq!(
+                file.as_ref().unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
+        assert_eq!(rows[4]["manifest"]["refusal"]["step"], "bent");
+        assert_eq!(rows[5]["work"]["exhausted"], true);
+    });
 }
 
 #[test]

@@ -53,7 +53,7 @@ pub(crate) fn evaluate(
         .steps
         .iter()
         .any(|step| step.id == *tool && matches!(step.op, Operation::Block { .. }));
-    if !original_loft || !original_stock {
+    if !original_loft || !original_stock || crate::numerical_step::requires_deformation(recipe) {
         return Ok(None);
     }
     let mut prefix = recipe.clone();

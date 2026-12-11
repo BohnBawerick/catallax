@@ -201,11 +201,12 @@ fn answer_isolated(request: &Request) -> std::io::Result<Value> {
     if work.exhausted && manifest["status"] != "internal-error" {
         let display_diagnostics = manifest.get("display_diagnostics").cloned();
         let printing = manifest.get("printing").cloned();
-        manifest = request_refused(
-            request,
-            "numbers.operation-budget",
-            "operation work allowance exhausted",
-        );
+        const DETAIL: &str = "operation work allowance exhausted";
+        manifest = if manifest["format"] == crate::numerical_step::MANIFEST {
+            crate::numerical_step::refused("numbers.operation-budget", DETAIL)
+        } else {
+            request_refused(request, "numbers.operation-budget", DETAIL)
+        };
         if let Some(diagnostics) = display_diagnostics {
             manifest["display_diagnostics"] = diagnostics;
         }
@@ -522,7 +523,29 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
             {
                 return Ok(manifest);
             }
-            let mut built = match catallax_features::evaluate_with_files(&recipe, files, &mut dec) {
+            let built = if checks.is_none() {
+                use crate::numerical_step::RecipeBuild;
+                match crate::numerical_step::build_recipe(
+                    &recipe,
+                    files,
+                    &mut dec,
+                    |dec| catallax_features::evaluate_with_files(&recipe, files, dec),
+                    std::convert::identity,
+                ) {
+                    RecipeBuild::Standard(built) => built,
+                    RecipeBuild::Retained(built) => {
+                        return crate::numerical_step::publish_recipe(
+                            built,
+                            &recipe,
+                            &request.out,
+                            &mut dec,
+                        );
+                    }
+                }
+            } else {
+                catallax_features::evaluate_with_files(&recipe, files, &mut dec)
+            };
+            let mut built = match built {
                 Ok(built) => built,
                 Err(catallax_features::BuildError::Geometry { step, refusal }) => {
                     let mut value = refused(refusal.code, refusal.detail);

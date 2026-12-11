@@ -696,7 +696,11 @@ mod watch_tests {
         ];
         for (key, facts) in (0..).zip(expected) {
             assert_eq!(book.facts_about(key).as_slice(), facts, "live key {key}");
-            assert_eq!(read.facts_about(key).as_slice(), facts, "restored key {key}");
+            assert_eq!(
+                read.facts_about(key).as_slice(),
+                facts,
+                "restored key {key}"
+            );
         }
         assert_eq!(
             crate::transfer::encode(&read, &mut crate::Decider::default()).unwrap(),

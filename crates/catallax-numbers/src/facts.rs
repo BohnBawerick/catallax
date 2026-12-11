@@ -651,18 +651,53 @@ mod watch_tests {
 
     #[test]
     fn a_book_read_back_finds_the_facts_about_each_subject() {
-        let mut book = base();
-        book.record(Fact {
-            at: Some(2),
+        let incident_12 = fact(FactKind::Incident, 1, 2);
+        let incident_23 = fact(FactKind::Incident, 2, 3);
+        let coincident = fact(FactKind::Coincident, 4, 5);
+        let tangent_67 = Fact {
+            at: Some(6),
+            ..fact(FactKind::Tangent, 6, 7)
+        };
+        let tangent_28 = Fact {
+            at: Some(9),
             ..fact(FactKind::Tangent, 2, 8)
-        });
+        };
+        let mut book = FactBook::new();
+        for recorded in [incident_12, incident_23, coincident, tangent_67, tangent_28] {
+            assert!(book.record(recorded));
+        }
+
+        let mut decider = crate::Decider::default();
+        let mut legacy = Writer::new(&mut decider);
+        book.facts.write(&mut legacy).unwrap();
+        book.keys.write(&mut legacy).unwrap();
+        book.edges.write(&mut legacy).unwrap();
+        book.classes.write(&mut legacy).unwrap();
+        book.components.write(&mut legacy).unwrap();
+        let mut decider = crate::Decider::default();
+        let mut current = Writer::new(&mut decider);
+        book.write(&mut current).unwrap();
+        assert_eq!(current.written_bytes(), legacy.written_bytes());
+
         let bytes = crate::transfer::encode(&book, &mut crate::Decider::default()).unwrap();
         let read: FactBook<u32> =
             crate::transfer::decode(&bytes, &mut crate::Decider::default()).unwrap();
-        for key in 0..10 {
-            assert_eq!(read.facts_about(key), book.facts_about(key), "{key}");
+        let expected: [&[&Fact<u32>]; 10] = [
+            &[],
+            &[&incident_12],
+            &[&incident_12, &incident_23, &tangent_28],
+            &[&incident_23],
+            &[&coincident],
+            &[&coincident],
+            &[&tangent_67],
+            &[&tangent_67],
+            &[&tangent_28],
+            &[&tangent_28],
+        ];
+        for (key, facts) in (0..).zip(expected) {
+            assert_eq!(book.facts_about(key).as_slice(), facts, "live key {key}");
+            assert_eq!(read.facts_about(key).as_slice(), facts, "restored key {key}");
         }
-        assert_eq!(read.facts_about(2).len(), 3);
         assert_eq!(
             crate::transfer::encode(&read, &mut crate::Decider::default()).unwrap(),
             bytes

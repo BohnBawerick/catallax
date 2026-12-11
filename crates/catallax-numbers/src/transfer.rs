@@ -116,6 +116,11 @@ impl<'a> Writer<'a> {
         self.bytes.len()
     }
 
+    #[cfg(test)]
+    pub(super) fn written_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     fn shared<T: 'static>(
         &mut self,
         pointer: usize,

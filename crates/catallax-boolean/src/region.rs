@@ -28,6 +28,21 @@ struct Segment {
     end: Box2,
 }
 
+fn certified(
+    projection: &Projection,
+    piece: &TracePiece,
+    parameter: &Ball,
+    tight: bool,
+    dec: &mut Decider,
+) -> Result<Option<Box2>, Refusal> {
+    let at = if tight {
+        piece.enclose(parameter, dec)?
+    } else {
+        piece.evaluate(parameter, dec)?
+    };
+    projection.project_certified(&at, dec)
+}
+
 fn clears(
     entire: &mut Box2,
     ends: [&Box2; 2],
@@ -178,14 +193,7 @@ impl<const CACHE: bool> Sampling<'_, CACHE> {
         tight: bool,
     ) -> Result<Option<Box2>, Refusal> {
         if !CACHE {
-            return self.projection.project_certified(
-                &if tight {
-                    self.piece.enclose(&parameter, self.dec)?
-                } else {
-                    self.piece.evaluate(&parameter, self.dec)?
-                },
-                self.dec,
-            );
+            return certified(self.projection, self.piece, &parameter, tight, self.dec);
         }
         self.dec.check_deadline()?;
         let room = self.enclosures.len() < MAX_TRACE_BOXES;
@@ -213,14 +221,7 @@ impl<const CACHE: bool> Sampling<'_, CACHE> {
             std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.get().clone()),
             std::collections::btree_map::Entry::Vacant(entry) => {
                 count(self.missed);
-                let value = self.projection.project_certified(
-                    &if tight {
-                        self.piece.enclose(&parameter, self.dec)?
-                    } else {
-                        self.piece.evaluate(&parameter, self.dec)?
-                    },
-                    self.dec,
-                )?;
+                let value = certified(self.projection, self.piece, &parameter, tight, self.dec)?;
                 if room {
                     #[cfg(feature = "work-span")]
                     catallax_numbers::work_span::write_at(

@@ -1002,18 +1002,9 @@ fn imprint_groups(
         for &face in faces {
             // A wall patch cut only along its own rows keeps its boundary,
             // so no cell of it needs a probe.
-            if crate::curve_pair::PatchWalls::records(model, model.face(face).surface)
-                && cuts_follow_boundary(model, face, &boundary, sections.get(&face))
-                && let Some(piece) = unsectioned_piece(model, face, &boundary)
-            {
-                if graph.outside.contains(&face) {
-                    outside.insert(piece);
-                }
-                visit(face, &[piece]);
-                group_pieces.push(piece);
-                index += 1;
-                continue;
-            }
+            let follows_rows =
+                crate::curve_pair::PatchWalls::records(model, model.face(face).surface)
+                    && cuts_follow_boundary(model, face, &boundary, sections.get(&face));
             // A face that no section edge lies on keeps its region whole,
             // whatever cuts its boundary took, so its split boundary is its
             // one piece and no cell of it needs a probe. Only a face bounded
@@ -1021,39 +1012,28 @@ fn imprint_groups(
             // screw sweep's caps and the wall its thread winds round do.
             // Every other face keeps the arrangement, whose probe adds the
             // entities that number every later one.
-            if local
-                && !sections.contains_key(&face)
+            let uncut = local && !sections.contains_key(&face);
+            let wall_bounded = uncut
                 && bounded_by_wall_row(model, face)
                 && model
                     .face(face)
                     .loops
                     .iter()
-                    .all(|&lp| matches!(model.loop_(lp), Loop::Coedges(_)))
+                    .all(|&lp| matches!(model.loop_(lp), Loop::Coedges(_)));
+            // A fitted trim's boundary may not have the equations needed by
+            // the ordinary winding probe. A face without cuts needs no probe.
+            let face_outside = graph.outside.contains(&face);
+            let fitted_whole = fitted && (face_outside || uncut);
+            if (follows_rows || wall_bounded || fitted_whole)
                 && let Some(piece) = unsectioned_piece(model, face, &boundary)
             {
-                if graph.outside.contains(&face) {
+                if face_outside {
                     outside.insert(piece);
                 }
                 visit(face, &[piece]);
                 group_pieces.push(piece);
                 index += 1;
                 continue;
-            }
-            // A fitted trim's boundary may not have the equations needed by
-            // the ordinary winding probe. A face without cuts needs no probe.
-            if fitted {
-                let face_outside = graph.outside.contains(&face);
-                if (face_outside || (local && !sections.contains_key(&face)))
-                    && let Some(piece) = unsectioned_piece(model, face, &boundary)
-                {
-                    if face_outside {
-                        outside.insert(piece);
-                    }
-                    visit(face, &[piece]);
-                    group_pieces.push(piece);
-                    index += 1;
-                    continue;
-                }
             }
             #[cfg(feature = "work-span")]
             let _span_task = span_tasks.task();

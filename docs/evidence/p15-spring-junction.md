@@ -168,6 +168,10 @@ encloses 10000 + 1282.304 pi + 23.04 pi^2.
 - Properties of the whole part refuse `numbers.geometric-gap-unproven`: a
   wall patch cut by the plate is no whole patch, and the measure reads only
   whole ones.
+- Area requests below binary64's rounding floor can spend their allowance
+  refining panels before switching arithmetic. The ball integrator uses
+  one panel depth for every face. These requests can return valid
+  enclosures wider than requested.
 
 ROADMAP lists these as follow-ups of P15. The head-to-head harness
 ([general_sweeps.rs](../../crates/catallax-cli/examples/head_to_head/general_sweeps.rs))

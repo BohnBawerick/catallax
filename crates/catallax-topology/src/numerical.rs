@@ -1621,6 +1621,19 @@ fn build_inner_kind_on(
                 "numerical admission needs a supported finite analytic chart or retained regular spline carrier",
             ));
         }
+        if matches!(face.surface, Surface::EllipticCylinder(_))
+            && !face.loops.iter().flatten().any(|trim| {
+                definition
+                    .edges
+                    .get(trim.edge)
+                    .is_some_and(|edge| matches!(edge.curve, Curve::Ellipse(_)))
+            })
+        {
+            return Err(bad(
+                "unsupported",
+                "an elliptic cylinder needs a complete elliptic rim",
+            ));
+        }
         analytic::validate_surface(&face.surface, dec)?;
         if let Surface::Plane(plane) = &face.surface {
             catallax_shapes::Plane::new(
@@ -1671,6 +1684,17 @@ fn build_inner_kind_on(
             dec.charge_work(1)?;
             if trim.edge >= curves.len() {
                 return Err(bad("definition", "trim names an invalid edge index"));
+            }
+            if matches!(definition.edges[trim.edge].curve, Curve::Ellipse(_))
+                && !matches!(
+                    face.surface,
+                    Surface::Plane(_) | Surface::EllipticCylinder(_)
+                )
+            {
+                return Err(bad(
+                    "trim",
+                    "elliptic rims need a plane or elliptic cylinder",
+                ));
             }
         }
         surfaces.push(geometry.geom_mut().add_surface(face.surface.clone()));

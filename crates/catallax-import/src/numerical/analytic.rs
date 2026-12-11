@@ -6,6 +6,7 @@ use catallax_shapes::{Circle, Cylinder};
 pub(super) mod constructed;
 mod ellipses;
 mod spline;
+pub(crate) use spline::OffsetFits;
 mod toroids;
 
 const BITS: u32 = 128;
@@ -260,7 +261,7 @@ fn definition(
     repairs: &mut Vec<NumericalTopologyRepair>,
     parts: &mut SplineParts,
     options: &n::NumericalOptions,
-    spline: Option<SplineFamily>,
+    mut spline: Option<(SplineFamily, &mut OffsetFits)>,
     dec: &mut Decider,
 ) -> Result<n::NumericalDefinition, ImportError> {
     let mut result = n::NumericalDefinition {
@@ -278,16 +279,24 @@ fn definition(
         if let crate::Surface::Retained(source) = &face.surface {
             toroids::retained_refusal(source, dec)?;
         }
-        let extended = spline == Some(SplineFamily::Extended);
+        let family = spline.as_ref().map(|(family, _)| *family);
+        let extended = family == Some(SplineFamily::Extended);
         let elliptic = if extended {
             ellipses::Extrusion::read(face, dec)?
         } else {
             None
         };
-        let spline_carrier = if spline.is_some() && elliptic.is_none() {
-            spline::carrier(solid, face, options, &mut parts.tolerances, extended, dec)?
-        } else {
-            None
+        let spline_carrier = match spline.as_mut() {
+            Some((_, offsets)) if elliptic.is_none() => spline::carrier(
+                solid,
+                face,
+                options,
+                &mut parts.tolerances,
+                extended,
+                offsets,
+                dec,
+            )?,
+            _ => None,
         };
         let analytic = if let Some(elliptic) = &elliptic {
             Some(elliptic.surface())
@@ -321,7 +330,7 @@ fn definition(
                         add_vertex(&mut result, &mut vertices, &source.start, dec)?,
                         add_vertex(&mut result, &mut vertices, &source.end, dec)?,
                     ];
-                    let (curve, ts) = curve(source, spline, dec)?;
+                    let (curve, ts) = curve(source, family, dec)?;
                     let index = if let Some(index) = edges.get(&source.edge) {
                         let prior = &result.edges[*index];
                         if prior.vertices != ends
@@ -969,21 +978,6 @@ pub(crate) fn has_ellipse_extrusion(file: &crate::StepFile) -> bool {
         })
 }
 
-pub(crate) fn extended_spline_parts(file: &crate::StepFile) -> bool {
-    file.solids
-        .iter()
-        .flat_map(|solid| &solid.faces)
-        .any(|face| {
-            matches!(&face.surface, crate::Surface::Retained(source)
-            if source.is_ellipse_extrusion() || source.is_offset_surface())
-                || face
-                    .loops
-                    .iter()
-                    .flat_map(|bound| &bound.edges)
-                    .any(|edge| matches!(edge.curve, crate::Curve::Ellipse(..)))
-        })
-}
-
 /// The refusal `definition` would reach for a face or edge kind outside
 /// both families, found before any carrier is built. A spline face whose
 /// file gives its edges u/v curves is left to the native admission, which
@@ -1006,8 +1000,24 @@ fn outside_family(
         }
         let curved = !matches!(face.surface, crate::Surface::Plane(_)) && !spline_face(face);
         for edge in face.loops.iter().flat_map(|bound| &bound.edges) {
-            let spline = matches!(edge.curve, crate::Curve::BSpline(_))
-                || (extended && matches!(edge.curve, crate::Curve::Ellipse(..)));
+            if extended && matches!(edge.curve, crate::Curve::Ellipse(..)) {
+                if edge.start.name != edge.end.name || edge.start.point != edge.end.point {
+                    return Err(unsupported(&format!(
+                        "ellipse edge {} must be a complete rim",
+                        edge.edge
+                    )));
+                }
+                if matches!(face.surface, crate::Surface::Plane(_))
+                    || ellipses::Extrusion::read(face, dec)?.is_some()
+                {
+                    continue;
+                }
+                return Err(unsupported(&format!(
+                    "ellipse edge {} needs a plane or elliptic cylinder",
+                    edge.edge
+                )));
+            }
+            let spline = matches!(edge.curve, crate::Curve::BSpline(_));
             if !(spline
                 || matches!(
                     edge.curve,
@@ -1052,7 +1062,11 @@ fn outside_family(
 pub(super) fn admit_definition(
     cap: &mut super::EdgeCap,
     file: &crate::StepFile,
-    family: Option<(&crate::geometry_source::ParsedStep, SplineFamily)>,
+    family: Option<(
+        &crate::geometry_source::ParsedStep,
+        SplineFamily,
+        &mut OffsetFits,
+    )>,
     verified_sha256: &str,
     refusal: ImportRefusal,
     options: &n::NumericalOptions,
@@ -1060,7 +1074,7 @@ pub(super) fn admit_definition(
     recorded: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
-    if let Some((parsed, family)) = family.filter(|_| spline_parts(file)) {
+    if let Some((parsed, family, offsets)) = family.filter(|_| spline_parts(file)) {
         return catallax_numbers::refund_on_refusal(|| {
             outside_family(file, parsed, family, dec)?;
             admit_definition_inner(
@@ -1071,7 +1085,7 @@ pub(super) fn admit_definition(
                 options,
                 permit_planar,
                 recorded,
-                Some(family),
+                Some((family, offsets)),
                 dec,
             )
         });
@@ -1098,7 +1112,7 @@ fn admit_definition_inner(
     options: &n::NumericalOptions,
     permit_planar: bool,
     recorded: Option<&Rational>,
-    spline: Option<SplineFamily>,
+    mut spline: Option<(SplineFamily, &mut OffsetFits)>,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
     if !file.surface_models.is_empty() {
@@ -1159,7 +1173,9 @@ fn admit_definition_inner(
             &mut topology_repairs,
             &mut parts,
             &continuation_options,
-            spline,
+            spline
+                .as_mut()
+                .map(|(family, offsets)| (*family, &mut **offsets)),
             dec,
         )?;
         // The recorded tolerance is that of the file's own entities. A cone

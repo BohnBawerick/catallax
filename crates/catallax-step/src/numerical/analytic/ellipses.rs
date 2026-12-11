@@ -102,7 +102,7 @@ pub(in crate::numerical) fn rounded_ellipse(
     source: &Ellipse,
     edge: &n::NumericalEdge,
     vertices: &[n::NumericalVertex],
-) -> Result<(Id, Ellipse, [Rational; 2]), Refusal> {
+) -> Result<(Id, Ellipse, [Rational; 2], Rational), Refusal> {
     let WrittenFrame {
         entity,
         origin,
@@ -123,40 +123,26 @@ pub(in crate::numerical) fn rounded_ellipse(
         minor_sq,
     };
     let axes = radii(&output.major_sq, &output.minor_sq)?;
-    let p = |i: usize, reference: &Rational, dec: &mut Decider| {
-        let [x, y, _] = local(
-            &output.center,
-            &output.normal,
-            &output.major_dir,
-            &vertices[edge.vertices[i]].position,
-        )?;
-        phase([&x, &y], &axes, reference, dec)
-    };
+    let [x, y, _] = local(
+        &output.center,
+        &output.normal,
+        &output.major_dir,
+        &vertices[edge.vertices[0]].position,
+    )?;
     let reverse = edge.parameters[1] < edge.parameters[0];
-    let anchor = usize::from(reverse);
+    let old = &edge.parameters[usize::from(reverse)];
+    let anchored = phase([&x, &y], &axes, old, w.dec)?;
+    let shift = (&anchored - old).abs();
+    let mut start = near(anchored, &Rational::zero(), w.dec)?;
     let period = Ball::pi(BITS).mid() * Rational::from_i64(2);
-    let mut start = p(anchor, &Rational::zero(), w.dec)?;
-    // Unlike a circle, an ellipse cannot rotate its frame to move an
-    // arbitrary anchor to phase zero. Keep the written major direction.
     if start.sign() == Sign::Negative {
         start = &start + &period;
     }
-    let end = if edge.vertices[0] == edge.vertices[1] {
-        &start + &period
-    } else {
-        let extent = (&edge.parameters[1] - &edge.parameters[0]).abs();
-        let end = p(1 - anchor, &(&start + &extent), w.dec)?;
-        if end <= start || &end - &start >= period {
-            return Err(bad(
-                "rounding-topology",
-                "written ellipse does not select an open arc",
-            ));
-        }
-        end
-    };
+    let end = &start + &period;
     Ok((
         id,
         output,
         if reverse { [end, start] } else { [start, end] },
+        shift,
     ))
 }

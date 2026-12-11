@@ -130,61 +130,97 @@ fn curve64(source: &RationalSplineCurve) -> Result<Curve64, ImportError> {
 
 /// The family's carrier for `face`, or `None` when the face is not a spline
 /// face. An offset face's deviation joins `tolerances`.
+#[derive(Default)]
+pub(crate) struct OffsetFits(
+    BTreeMap<String, Result<(n::surface::CertifiedSplineOffset, u64), Refusal>>,
+);
+
+impl OffsetFits {
+    pub(crate) fn has_refusal(&self) -> bool {
+        self.0.values().any(Result::is_err)
+    }
+}
+
 pub(super) fn carrier(
     solid: &Solid,
     face: &crate::Face,
     options: &n::NumericalOptions,
     tolerances: &mut Vec<FaceTolerance>,
     extended: bool,
+    offsets: &mut OffsetFits,
     dec: &mut Decider,
 ) -> Result<Option<Carrier>, ImportError> {
     let (source, deviation) = match &face.surface {
         crate::Surface::BSpline(spline) => (spline.geometry.clone(), None),
         crate::Surface::Retained(retained) => {
-            let Some((basis, distance)) = retained.offset_basis(&face.loops, extended, dec)? else {
-                return match retained.recognized_surface(&face.loops, dec) {
-                    Ok(crate::Surface::BSpline(spline)) => {
-                        Ok(Some(binary64_carrier(spline.geometry, dec)?))
-                    }
-                    _ => Ok(None),
-                };
-            };
-            use crate::geometry_source::OffsetBasis;
-            let (basis, revolution) = match basis {
-                OffsetBasis::Surface(crate::Surface::BSpline(basis)) => (basis.geometry, None),
-                OffsetBasis::Surface(_) => {
-                    return Err(refused(
-                        face,
-                        "an offset of an analytic surface is outside this family",
-                    ));
-                }
-                OffsetBasis::Revolution(revolution) => match revolution.meridian_strip(dec)? {
-                    Some(strip) => (strip, Some(revolution)),
-                    None => (revolution.surface(dec)?.geometry, None),
-                },
-            };
-            let target = &options.tolerance_mm / &Rational::from_i64(OFFSET_SHARE);
-            let basis = decimal_parameters(basis, dec)?;
-            let fitter = if extended {
-                n::surface::certified_offset
+            let previous = offsets.0.get(&face.name);
+            if let Some(Ok((fit, work))) = previous {
+                dec.charge_work(*work)?;
+                (fit.net().clone(), Some(fit.error_upper_mm().clone()))
             } else {
-                n::surface::certified_global_offset
-            };
-            let fit = catallax_numbers::capped_attempt(|| {
-                catallax_numbers::cap_attempt(OFFSET_WORK);
-                fitter(&basis, distance, &target, dec)
-            })
-            .map_err(|refusal| {
-                refused(
-                    face,
-                    format!("the offset fit did not certify: {}", refusal.detail),
-                )
-            })?;
-            let net = match revolution {
-                Some(revolution) => revolution.sweep_fit(fit.net(), dec)?,
-                None => fit.net().clone(),
-            };
-            (net, Some(fit.error_upper_mm().clone()))
+                let Some((basis, distance)) =
+                    retained.offset_basis(&face.loops, extended && previous.is_some(), dec)?
+                else {
+                    return match retained.recognized_surface(&face.loops, dec) {
+                        Ok(crate::Surface::BSpline(spline)) => {
+                            Ok(Some(binary64_carrier(spline.geometry, dec)?))
+                        }
+                        _ => Ok(None),
+                    };
+                };
+                use crate::geometry_source::OffsetBasis;
+                let (basis, revolution) = match basis {
+                    OffsetBasis::Surface(crate::Surface::BSpline(basis)) => (basis.geometry, None),
+                    OffsetBasis::Surface(_) => {
+                        return Err(refused(
+                            face,
+                            "an offset of an analytic surface is outside this family",
+                        ));
+                    }
+                    OffsetBasis::Revolution(revolution) => match revolution.meridian_strip(dec)? {
+                        Some(strip) => (strip, Some(revolution)),
+                        None => (revolution.surface(dec)?.geometry, None),
+                    },
+                };
+                let target = &options.tolerance_mm / &Rational::from_i64(OFFSET_SHARE);
+                let basis = decimal_parameters(basis, dec)?;
+                let fitter = if !extended {
+                    n::surface::certified_global_offset
+                } else if previous.is_some() && revolution.is_none() {
+                    n::surface::certified_adaptive_offset
+                } else {
+                    n::surface::certified_offset
+                };
+                let before = catallax_numbers::current_operation_work().used;
+                let fit = catallax_numbers::capped_attempt(|| {
+                    catallax_numbers::cap_attempt(OFFSET_WORK);
+                    fitter(&basis, distance, &target, dec)
+                });
+                let work = catallax_numbers::current_operation_work()
+                    .used
+                    .saturating_sub(before);
+                let fit = if extended {
+                    fit.as_ref()
+                } else {
+                    offsets
+                        .0
+                        .entry(face.name.clone())
+                        .or_insert_with(|| fit.map(|fit| (fit, work)))
+                        .as_ref()
+                        .map(|(fit, _)| fit)
+                }
+                .map_err(|refusal| {
+                    refused(
+                        face,
+                        format!("the offset fit did not certify: {}", refusal.detail),
+                    )
+                })?;
+                let net = match revolution {
+                    Some(revolution) => revolution.sweep_fit(fit.net(), dec)?,
+                    None => fit.net().clone(),
+                };
+                (net, Some(fit.error_upper_mm().clone()))
+            }
         }
         _ => return Ok(None),
     };

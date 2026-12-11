@@ -256,8 +256,7 @@ fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
 }
 
 #[test]
-fn oblique_ellipse_wall_cannot_inherit_recorded_trim_tolerance() {
-    use catallax_import::tolerant::opened::{self, BodyView};
+fn oblique_ellipse_wall_with_open_rims_is_refused() {
     use catallax_numbers::{Ball, Rational};
     use catallax_shapes::{
         Curve, Ellipse, EllipticCylinder, Line, Plane, Point3, Surface, Vector3,
@@ -366,7 +365,7 @@ fn oblique_ellipse_wall_cannot_inherit_recorded_trim_tolerance() {
         });
     }
     let mut dec = Decider::default();
-    let source = n::admit_recorded(
+    let refusal = n::admit_recorded(
         BodyKind::Solid,
         definition,
         Vec::new(),
@@ -374,18 +373,11 @@ fn oblique_ellipse_wall_cannot_inherit_recorded_trim_tolerance() {
         &q("1/1000"),
         &mut dec,
     )
-    .unwrap();
-    let file = output::build(&source, &NumericalStepOptions::default(), &mut dec).unwrap();
-    let opened = opened::open_checked_step(
-        file.bytes(),
-        &sha256_hex(file.bytes()),
-        &StepId::new("oblique-ellipse-source").unwrap(),
-        Default::default(),
-        &mut dec,
-    )
-    .unwrap();
-    assert!(matches!(opened.body(0), Some(BodyView::Surfaces { .. })));
+    .unwrap_err();
+    assert_eq!(refusal.code, "numerical.invalid-trim");
+    assert!(refusal.detail.contains("complete rim"), "{refusal:?}");
 }
+
 #[test]
 fn over_cap_source_incidence_and_exhausted_requests_return_no_body() {
     assert!(import(&source("-1.98")).is_err());

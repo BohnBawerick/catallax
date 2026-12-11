@@ -146,18 +146,18 @@ pub(super) fn curve(
     let crate::Curve::Ellipse(frame, first, second) = &edge.curve else {
         unreachable!("only ellipse edges use this parameterization");
     };
-    if edge.start.point == edge.end.point && edge.start.name != edge.end.name {
-        return Err(unsupported(
-            "coincident ellipse endpoints need the same explicit source vertex",
-        ));
+    if edge.start.name != edge.end.name || edge.start.point != edge.end.point {
+        return Err(unsupported(&format!(
+            "ellipse edge {} must be a complete rim",
+            edge.edge
+        )));
     }
     let profile = Profile::new(frame.clone(), [first.clone(), second.clone()], dec)?;
     let [start, _] = profile.parameters(&edge.start.point, dec)?;
-    let [mut end, _] = profile.parameters(&edge.end.point, dec)?;
-    if edge.curve_same_sense && end <= start {
-        end = &end + &turn();
-    } else if !edge.curve_same_sense && end >= start {
-        end = &end - &turn();
-    }
+    let end = if edge.curve_same_sense {
+        &start + &turn()
+    } else {
+        &start - &turn()
+    };
     Ok((profile.curve(), [start, end]))
 }

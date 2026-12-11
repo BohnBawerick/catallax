@@ -15,7 +15,7 @@ use crate::build::BuildRefusal;
 use crate::{
     ImportRefusal,
     geometry_source::ParsedStep,
-    numerical::{self, SplineFamily, StepImport},
+    numerical::{self, OffsetFits, SplineFamily, StepImport},
 };
 
 mod repair;
@@ -466,9 +466,9 @@ fn open_prepared(
     if !current_operation_work().exhausted {
         let before = current_operation_work().used;
         let upgrade = || {
-            let native_spline = upgrade_native(&mut result, step, &mut spline, dec);
+            let mut native_spline = upgrade_native(&mut result, step, &mut spline, dec);
             repair_refused(&parsed, &mut result, repairs, step, dec);
-            admit_spline_candidates(&parsed, &mut result, &spline, &native_spline, dec);
+            admit_spline_candidates(&parsed, &mut result, &mut spline, &mut native_spline, dec);
         };
         if operation_budget_active() {
             upgrade();
@@ -538,6 +538,7 @@ fn upgrade_native(
                     candidates.push((
                         index,
                         SplineCandidate {
+                            offsets: OffsetFits::default(),
                             definition: definition.clone(),
                             refusal: strict_refusal.clone(),
                             recorded: body.recorded_tolerance_mm().cloned(),
@@ -632,7 +633,7 @@ pub fn open_checked_step(
         dec,
     );
     repair_refused(&parsed, &mut result, repairs, step, dec);
-    admit_spline_candidates(&parsed, &mut result, &spline, &[], dec);
+    admit_spline_candidates(&parsed, &mut result, &mut spline, &mut [], dec);
     Ok(result)
 }
 
@@ -656,6 +657,7 @@ struct RepairCandidate {
 /// A body with spline parts the analytic family refused, for the spline
 /// family to try once every exact repair has had its turn.
 struct SplineCandidate {
+    offsets: OffsetFits,
     definition: crate::StepFile,
     refusal: ImportRefusal,
     recorded: Option<catallax_numbers::Rational>,
@@ -670,22 +672,26 @@ struct PendingSplines {
 fn admit_spline_candidates(
     parsed: &ParsedStep,
     result: &mut OpenedStep,
-    spline: &PendingSplines,
-    native: &[(usize, SplineCandidate)],
+    spline: &mut PendingSplines,
+    native: &mut [(usize, SplineCandidate)],
     dec: &mut Decider,
 ) {
-    let legacy = spline
-        .checked
-        .iter()
-        .chain(native.iter().map(|(index, candidate)| (index, candidate)));
-    if admit_spline_family(parsed, result, legacy.clone(), SplineFamily::Legacy, dec) {
-        admit_spline_family(
-            parsed,
-            result,
-            legacy.chain(&spline.original),
-            SplineFamily::Extended,
-            dec,
-        );
+    let checked = spline.checked.iter_mut().chain(
+        native
+            .iter_mut()
+            .map(|(index, candidate)| (&*index, candidate)),
+    );
+    if admit_spline_family(parsed, result, checked, SplineFamily::Legacy, dec) {
+        let extended = spline
+            .checked
+            .iter_mut()
+            .chain(
+                native
+                    .iter_mut()
+                    .map(|(index, candidate)| (&*index, candidate)),
+            )
+            .chain(&mut spline.original);
+        admit_spline_family(parsed, result, extended, SplineFamily::Extended, dec);
     }
 }
 
@@ -695,7 +701,7 @@ fn admit_spline_candidates(
 fn admit_spline_family<'a>(
     parsed: &ParsedStep,
     result: &mut OpenedStep,
-    candidates: impl IntoIterator<Item = (&'a usize, &'a SplineCandidate)>,
+    candidates: impl IntoIterator<Item = (&'a usize, &'a mut SplineCandidate)>,
     family: SplineFamily,
     dec: &mut Decider,
 ) -> bool {
@@ -706,6 +712,7 @@ fn admit_spline_family<'a>(
             definition,
             refusal,
             recorded,
+            offsets,
         },
     ) in candidates
     {
@@ -716,12 +723,15 @@ fn admit_spline_family<'a>(
         if !matches!(outcome.storage, Storage::Source | Storage::Tolerant(_)) {
             continue;
         }
-        if family == SplineFamily::Extended && !numerical::extended_spline_parts(definition) {
+        if family == SplineFamily::Extended
+            && !offsets.has_refusal()
+            && !numerical::has_ellipse_extrusion(definition)
+        {
             continue;
         }
         match numerical::admit_retained_definition(
             definition,
-            Some((parsed, family)),
+            Some((parsed, family, offsets)),
             parsed.source_sha256(),
             refusal.clone(),
             &options,
@@ -888,6 +898,7 @@ fn checked_admit_under(
             spline.original.insert(
                 index,
                 SplineCandidate {
+                    offsets: OffsetFits::default(),
                     definition: definition.clone(),
                     refusal: error.clone(),
                     recorded: recorded.as_ref().map(|record| record.tolerance_mm.clone()),
@@ -967,6 +978,7 @@ fn checked_admit_under(
                         spline.checked.insert(
                             index,
                             SplineCandidate {
+                                offsets: OffsetFits::default(),
                                 definition: definition.clone(),
                                 refusal: error.clone(),
                                 recorded: recorded.cloned(),

@@ -666,7 +666,13 @@ pub fn certified_offset(
     tolerance_mm: &Rational,
     dec: &mut Decider,
 ) -> Result<CertifiedSplineOffset, Refusal> {
-    certified_offset_using(source, distance_mm, tolerance_mm, true, dec)
+    certified_offset_using(
+        source,
+        distance_mm,
+        tolerance_mm,
+        OffsetStrategy::GlobalThenAdaptive,
+        dec,
+    )
 }
 
 /// Fits an offset with the global strategy only.
@@ -676,14 +682,43 @@ pub fn certified_global_offset(
     tolerance_mm: &Rational,
     dec: &mut Decider,
 ) -> Result<CertifiedSplineOffset, Refusal> {
-    certified_offset_using(source, distance_mm, tolerance_mm, false, dec)
+    certified_offset_using(
+        source,
+        distance_mm,
+        tolerance_mm,
+        OffsetStrategy::Global,
+        dec,
+    )
+}
+
+/// Tries adaptation after the global fit has already refused the same input.
+pub fn certified_adaptive_offset(
+    source: &RationalSplineSurface,
+    distance_mm: Rational,
+    tolerance_mm: &Rational,
+    dec: &mut Decider,
+) -> Result<CertifiedSplineOffset, Refusal> {
+    certified_offset_using(
+        source,
+        distance_mm,
+        tolerance_mm,
+        OffsetStrategy::Adaptive,
+        dec,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OffsetStrategy {
+    Global,
+    GlobalThenAdaptive,
+    Adaptive,
 }
 
 fn certified_offset_using(
     source: &RationalSplineSurface,
     distance_mm: Rational,
     tolerance_mm: &Rational,
-    adaptive: bool,
+    strategy: OffsetStrategy,
     dec: &mut Decider,
 ) -> Result<CertifiedSplineOffset, Refusal> {
     guarded(|| {
@@ -697,7 +732,7 @@ fn certified_offset_using(
             tolerance_mm,
             |dec| Ok(Cow::Owned(source.to_surface(dec)?)),
             Some(NET_DIGITS),
-            adaptive,
+            strategy,
             dec,
         )
     })
@@ -726,7 +761,7 @@ impl SplineSurfaceBody {
                     Ok(Cow::Borrowed(patch.carrier()))
                 },
                 None,
-                false,
+                OffsetStrategy::Global,
                 dec,
             )
         })
@@ -741,13 +776,14 @@ fn offset_within<'a>(
     tolerance: &Rational,
     carrier: impl FnOnce(&mut Decider) -> Result<Cow<'a, BSplineSurface>, Refusal>,
     digits: Option<u32>,
-    adaptive: bool,
+    strategy: OffsetStrategy,
     dec: &mut Decider,
 ) -> Result<CertifiedSplineOffset, Refusal> {
     if distance_mm.is_zero() {
         return Err(failure("offset distance must be nonzero"));
     }
-    if let Some(directions) = affine_directions(source, dec)? {
+    let adaptive_only = strategy == OffsetStrategy::Adaptive;
+    if !adaptive_only && let Some(directions) = affine_directions(source, dec)? {
         return affine_offset(source, directions, &distance_mm, tolerance, dec);
     }
     let carrier = carrier(dec)?;
@@ -778,7 +814,7 @@ fn offset_within<'a>(
         ));
     }
     let normal = planar_normal(source, dec)?;
-    if adaptive
+    if strategy != OffsetStrategy::Global
         && let Some(decimal_digits) = digits
         && normal.is_none()
         && source
@@ -787,19 +823,23 @@ fn offset_within<'a>(
             .all(|degree| (1..=3).contains(degree))
         && catallax_numbers::operation_work_left().is_some_and(|left| left >= ADAPTIVE_WORK)
     {
-        let refusal = match catallax_numbers::refund_on_refusal(|| {
-            global_fit(
-                carrier,
-                intervals.clone(),
-                &distance_mm,
-                tolerance,
-                normal,
-                digits,
-                dec,
-            )
-        }) {
-            Ok(fit) => return Ok(fit),
-            Err(refusal) => refusal,
+        let refusal = if adaptive_only {
+            failure("adaptive offset did not certify")
+        } else {
+            match catallax_numbers::refund_on_refusal(|| {
+                global_fit(
+                    carrier,
+                    intervals.clone(),
+                    &distance_mm,
+                    tolerance,
+                    normal,
+                    digits,
+                    dec,
+                )
+            }) {
+                Ok(fit) => return Ok(fit),
+                Err(refusal) => refusal,
+            }
         };
         dec.check_deadline()?;
         let fit = catallax_numbers::capped_attempt(|| {
@@ -819,6 +859,11 @@ fn offset_within<'a>(
             dec.check_deadline()?;
         }
         return fit.map_err(|_| refusal);
+    }
+    if adaptive_only {
+        return Err(failure(
+            "adaptive offset is outside the supported fit conditions",
+        ));
     }
     global_fit(
         carrier,
@@ -932,10 +977,6 @@ fn global_fit(
         let mut maximum = Rational::zero();
         for (i, u) in intervals[0].iter().enumerate() {
             for (j, v) in intervals[1].iter().enumerate() {
-                if splits[0][i] && splits[1][j] {
-                    // This cell cannot change the next grid or certify this one.
-                    continue;
-                }
                 // Open clamped cubics with simple internal knots: the
                 // first nonempty knot span in either axis has index 3.
                 match fit.normal_offset_span_error(

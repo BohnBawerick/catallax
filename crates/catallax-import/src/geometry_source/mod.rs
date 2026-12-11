@@ -385,13 +385,6 @@ impl RetainedGeometry {
             .is_some_and(|profile| profile.part("ELLIPSE").is_some())
     }
 
-    pub(crate) fn is_offset_surface(&self) -> bool {
-        self.source
-            .graph
-            .get(&self.entity)
-            .is_some_and(|entity| entity.part("OFFSET_SURFACE").is_some())
-    }
-
     pub(crate) fn elliptic_extrusion(
         &self,
         dec: &Decider,

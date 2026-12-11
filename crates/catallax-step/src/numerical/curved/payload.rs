@@ -158,6 +158,7 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
     }
     let mut curves = Vec::with_capacity(definition.edges.len());
     let mut phase_checks = Vec::new();
+    let mut ellipse_phase_error = Rational::zero();
     for edge in &mut definition.edges {
         if let Curve::Circle(source) = &edge.curve {
             let written =
@@ -174,21 +175,10 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
             continue;
         }
         if let Curve::Ellipse(source) = &edge.curve {
-            let (entity, written, parameters) =
+            let (entity, written, parameters, shift) =
                 super::super::analytic::rounded_ellipse(w, source, edge, &definition.vertices)?;
             edge.parameters = parameters;
-            if edge.vertices[0] != edge.vertices[1] {
-                for value in &mut edge.parameters {
-                    *value = parameter(value, &mut errors, options, w.dec)?;
-                }
-                let extent = (&edge.parameters[1] - &edge.parameters[0]).abs();
-                if extent.is_zero() || extent >= Ball::pi(128).lo() * Rational::from_i64(2) {
-                    return Err(bad(
-                        "rounding-topology",
-                        "written ellipse does not select an open arc",
-                    ));
-                }
-            }
+            ellipse_phase_error = ellipse_phase_error.max(shift);
             edge.curve = Curve::Ellipse(written);
             curves.push(CurveValues::Native(entity));
             continue;
@@ -303,12 +293,19 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                         [edge.vertices[1], edge.vertices[0]]
                     };
                     for (slot, vertex) in vertices.into_iter().enumerate() {
-                        trim.uv[slot] = super::super::analytic::uv(
+                        let written = super::super::analytic::uv(
                             &face.surface,
                             &definition.vertices[vertex].position,
                             &trim.uv[slot],
                             w.dec,
                         )?;
+                        if matches!(face.surface, Surface::EllipticCylinder(_)) {
+                            for (after, before) in written.iter().zip(&trim.uv[slot]) {
+                                ellipse_phase_error =
+                                    ellipse_phase_error.max((after - before).abs());
+                            }
+                        }
+                        trim.uv[slot] = written;
                     }
                 }
                 super::super::analytic::normalize_cylinder_cell(face, w.dec)?;
@@ -385,6 +382,7 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
             )?;
         }
     }
+    errors.spline.max_parameter_error = &errors.spline.max_parameter_error + &ellipse_phase_error;
     Ok(Payload {
         definition,
         native_trims,

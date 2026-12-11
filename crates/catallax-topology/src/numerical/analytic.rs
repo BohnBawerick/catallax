@@ -29,6 +29,9 @@ pub(super) fn validate_ellipse(
     closed: bool,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
+    if !closed {
+        return Err(bad("trim", "an ellipse edge must be a complete rim"));
+    }
     catallax_shapes::Ellipse::new(
         ellipse.center.clone(),
         ellipse.normal.clone(),
@@ -507,11 +510,22 @@ fn circle_clearance(
                 let edge = edges
                     .get(trim.edge)
                     .ok_or_else(|| bad("trim", "trim names an unknown edge"))?;
-                if let Some(arc) = Conic::from_curve(&edge.curve) {
+                if let Curve::Circle(arc) = &edge.curve {
                     // The complete projected ellipse bounds every retained arc.
                     // Its enclosing and inscribed disks certify both nesting
                     // directions without trusting the arc's endpoint chords.
-                    let other = projected_circle(face, arc, true, tolerance, dec)?;
+                    let other = projected_circle(
+                        face,
+                        Conic {
+                            center: &arc.center,
+                            normal: &arc.normal,
+                            enclosing_squared: &arc.radius_sq,
+                            inscribed_squared: None,
+                        },
+                        true,
+                        tolerance,
+                        dec,
+                    )?;
                     let distance = ((&circle.center[0] - &other.center[0]).square()
                         + (&circle.center[1] - &other.center[1]).square())
                     .sqrt()

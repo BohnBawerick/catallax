@@ -581,14 +581,17 @@ impl Context {
 
     /// Bends or twists an exact body (RECIPE.md section 4.20). Both build
     /// only as fitted geometry: the exact body is embedded, every face and
-    /// edge is refitted through the warp, and admission measures every gap.
+    /// edge is refitted through the warp with a proved bound, and the edge
+    /// tolerances of the admitted body are proved.
     /// The tolerances are the rolling ball's: rule T2's target for the fits
     /// and its cap for admission, over rule T1's floor.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn deform(
         &mut self,
         model: &Model,
         target: &BodyValue,
         warp: &crate::deform::Warp,
+        bounds: &crate::deform::WarpBounds,
         step: &StepId,
         recipe: &Recipe,
         dec: &mut Decider,
@@ -609,33 +612,105 @@ impl Context {
             &fitted.target_mm,
             dec,
         )?;
-        let (definition, trims, sampled) = crate::deform::warp(
-            &source,
-            &trims,
-            warp,
-            fitted.target_mm.to_f64_nearest(),
-            dec,
-        )?;
-        // T1's floor is set by the frame the operation runs in; a warp moves
-        // the body, so the floor covers the warped vertices as well.
-        let moved: Vec<_> = definition
-            .vertices
-            .iter()
-            .map(|v| v.position.clone())
-            .collect();
-        let eps = eps.max(tolerance::BodyFrame::of_points(&moved).floor_mm());
-        let cap = NumericalOptions {
-            tolerance_mm: tolerance::own_fitted(&eps, None).cap_mm,
-            vertex_tolerance_mm: None,
-        };
-        let body = catallax_topology::numerical::build_with_sampled_carriers(
-            definition, trims, sampled, cap, dec,
-        )?;
         let origins: BTreeMap<_, _> = model
             .faces_of_body(target.body)
             .into_iter()
             .map(|face| (format!("{face:?}"), model.face_origins(face).to_vec()))
             .collect();
+        self.admit_warp(
+            &source,
+            &trims,
+            (warp, bounds),
+            (&eps, None),
+            &origins,
+            step,
+            recipe,
+            dec,
+        )
+    }
+
+    /// Bends or twists a body with tolerant entities: the body's own
+    /// definition is the source of the refit, and its faces keep their keys
+    /// and origins.
+    pub(super) fn deform_numerical(
+        &mut self,
+        target: &StepId,
+        warp: &crate::deform::Warp,
+        bounds: &crate::deform::WarpBounds,
+        step: &StepId,
+        recipe: &Recipe,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let source = Arc::clone(&self.bodies[target]);
+        self.admit_warp(
+            source.body.definition(),
+            source.body.native_trims(),
+            (warp, bounds),
+            (
+                &source.body.tolerances().floor_mm,
+                Some(source.body.options()),
+            ),
+            &source.origins,
+            step,
+            recipe,
+            dec,
+        )
+    }
+
+    /// Refits a definition through a warp, admits it, proves its edge
+    /// tolerances and stores the result under `step`.
+    ///
+    /// `floor` is rule T1's floor of the source and, for a numerical
+    /// source, the limits it was admitted under: the result's cap is never
+    /// under the source's.
+    #[allow(clippy::too_many_arguments)]
+    fn admit_warp(
+        &mut self,
+        source: &catallax_topology::numerical::NumericalDefinition,
+        trims: &[catallax_topology::numerical::NumericalNativeTrim],
+        (warp, bounds): (&crate::deform::Warp, &crate::deform::WarpBounds),
+        (eps, limits): (&Rational, Option<&NumericalOptions>),
+        origins: &BTreeMap<String, Vec<Origin>>,
+        step: &StepId,
+        recipe: &Recipe,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let fitted = tolerance::own_fitted(eps, None);
+        let warped = crate::deform::warp(
+            source,
+            trims,
+            warp,
+            bounds,
+            fitted.target_mm.to_f64_nearest(),
+            dec,
+        )?;
+        // T1's floor is set by the frame the operation runs in; a warp moves
+        // the body, so the floor covers the warped vertices as well.
+        let moved: Vec<_> = warped
+            .definition
+            .vertices
+            .iter()
+            .map(|v| v.position.clone())
+            .collect();
+        let eps = eps
+            .clone()
+            .max(tolerance::BodyFrame::of_points(&moved).floor_mm());
+        let own = tolerance::own_fitted(&eps, None).cap_mm;
+        let cap = NumericalOptions {
+            tolerance_mm: match limits {
+                Some(limits) => own.max(limits.tolerance_mm.clone()),
+                None => own,
+            },
+            vertex_tolerance_mm: limits.and_then(|limits| limits.vertex_tolerance_mm.clone()),
+        };
+        let body = catallax_topology::numerical::build_with_sampled_carriers(
+            warped.definition,
+            warped.native_trims,
+            warped.sampled,
+            cap,
+            dec,
+        )?;
+        let body = crate::deform::prove_edges(body, dec)?;
         let origins = body
             .definition()
             .faces
@@ -658,7 +733,7 @@ impl Context {
                 recipe: Arc::new(recipe.clone()),
                 body,
                 origins,
-                deformation: None,
+                deformation: Some(Arc::new(warped.bounds)),
             }),
         );
         Ok(())

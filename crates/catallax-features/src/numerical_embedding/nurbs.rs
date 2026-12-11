@@ -11,7 +11,7 @@ fn real(value: &Real, dec: &Decider) -> Result<f64, Refusal> {
     Ok(super::scalar(value, dec)?.to_f64_nearest())
 }
 
-fn span(knots: &[f64], degree: usize, count: usize, t: f64) -> usize {
+pub(crate) fn span(knots: &[f64], degree: usize, count: usize, t: f64) -> usize {
     if t >= knots[count] {
         let mut index = count - 1;
         while index > degree && knots[index] >= knots[count] {
@@ -28,7 +28,7 @@ fn span(knots: &[f64], degree: usize, count: usize, t: f64) -> usize {
 
 // Values and first derivatives of the nonzero basis functions at `t`
 // (The NURBS Book, A2.3, first derivatives only).
-fn basis(knots: &[f64], degree: usize, index: usize, t: f64) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn basis(knots: &[f64], degree: usize, index: usize, t: f64) -> (Vec<f64>, Vec<f64>) {
     let p = degree;
     let mut ndu = vec![vec![0.0; p + 1]; p + 1];
     let mut left = vec![0.0; p + 1];
@@ -64,7 +64,7 @@ fn basis(knots: &[f64], degree: usize, index: usize, t: f64) -> (Vec<f64>, Vec<f
 }
 
 /// A binary64 copy of a finite rational B-spline surface.
-pub(super) struct Surface64 {
+pub(crate) struct Surface64 {
     degrees: [usize; 2],
     knots: [Vec<f64>; 2],
     count: [usize; 2],

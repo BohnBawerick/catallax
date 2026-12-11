@@ -1,0 +1,664 @@
+//! The geometry a warp reads: every surface and curve a numerical definition
+//! can hold, as a binary64 copy that proposes fits and as interval power
+//! series that enclose it for the proof.
+//!
+//! The analytic charts are written out from `Surface::evaluate`:
+//! `origin + c1 e1 + c2 e2 + c3 e3` in the frame of the reference
+//! direction, the axis crossed with it and the axis, with the coefficients
+//! each kind gives. A spline is read through de Boor's recurrence on its
+//! exact knots, one polynomial piece at a time.
+
+use super::jet::{I, Jet, Jet3, one, rational, zero};
+use super::{BITS, V, add, scale};
+use crate::numerical_embedding::Circle64;
+use crate::numerical_embedding::nurbs::{Curve64, Surface64};
+use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
+use catallax_shapes::{BSplineCurve, BSplineSurface, Curve, Plane, Point3, Surface, Vector3};
+
+/// A vector as the binary64 value that proposes and the intervals that hold it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Pair3 {
+    pub mid: V,
+    pub bound: [I; 3],
+}
+
+impl Pair3 {
+    fn of(balls: &[Ball; 3]) -> Self {
+        Self {
+            mid: balls.each_ref().map(|b| b.mid().to_f64_nearest()),
+            bound: balls.each_ref().map(Ball::to_interval),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pair {
+    mid: f64,
+    bound: I,
+}
+
+fn enclose(value: &Real, dec: &Decider) -> Result<Ball, Refusal> {
+    dec.enclose_at(value, BITS)
+}
+
+fn pair(value: &Real, dec: &Decider) -> Result<Pair, Refusal> {
+    let ball = enclose(value, dec)?;
+    Ok(Pair {
+        mid: ball.mid().to_f64_nearest(),
+        bound: ball.to_interval(),
+    })
+}
+
+fn point_balls(p: &Point3, dec: &Decider) -> Result<[Ball; 3], Refusal> {
+    Ok([
+        enclose(&p.x, dec)?,
+        enclose(&p.y, dec)?,
+        enclose(&p.z, dec)?,
+    ])
+}
+
+fn unit(v: &Vector3, dec: &Decider) -> Result<[Ball; 3], Refusal> {
+    let length = v.norm_squared().sqrt();
+    Ok([
+        enclose(&(&v.x / &length), dec)?,
+        enclose(&(&v.y / &length), dec)?,
+        enclose(&(&v.z / &length), dec)?,
+    ])
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChartKind {
+    /// `[u, v, 0]`.
+    Plane,
+    /// `[a cos u, b sin u, v]`: a circular cylinder has `a = b`.
+    Cylinder,
+    /// `[a v cos u, a v sin u, v]`.
+    Cone,
+    /// `[a cos v cos u, a cos v sin u, a sin v]`.
+    Sphere,
+    /// `[(a + b cos v) cos u, (a + b cos v) sin u, b sin v]`.
+    Torus,
+}
+
+/// An analytic chart.
+#[derive(Clone, Debug)]
+pub(super) struct Chart {
+    kind: ChartKind,
+    origin: Pair3,
+    frame: [Pair3; 3],
+    scalars: [Pair; 2],
+}
+
+impl Chart {
+    /// The chart of an analytic surface, or `None` for a spline.
+    fn new(surface: &Surface, dec: &mut Decider) -> Result<Option<Self>, Refusal> {
+        if let Surface::Plane(_) = surface {
+            // The plane's own evaluator, as the first build read it, so a
+            // planar face keeps the samples it had.
+            let at = Ball::from_rational(&Rational::zero(), BITS);
+            let origin = Pair3::of(&surface.evaluate(&at, &at, dec)?);
+            let [x, y] = surface.derivatives(&at, &at, dec)?;
+            let none = Pair3 {
+                mid: [0.0; 3],
+                bound: [zero(); 3],
+            };
+            let unused = Pair {
+                mid: 0.0,
+                bound: zero(),
+            };
+            return Ok(Some(Self {
+                kind: ChartKind::Plane,
+                origin,
+                frame: [Pair3::of(&x), Pair3::of(&y), none],
+                scalars: [unused; 2],
+            }));
+        }
+        let (kind, origin, axis, reference, scalars) = match surface {
+            Surface::Cylinder(s) => {
+                let radius = s.radius();
+                (
+                    ChartKind::Cylinder,
+                    &s.origin,
+                    &s.axis,
+                    &s.ref_dir,
+                    [radius.clone(), radius],
+                )
+            }
+            Surface::EllipticCylinder(s) => (
+                ChartKind::Cylinder,
+                &s.origin,
+                &s.axis,
+                &s.major_dir,
+                [s.major_sq.sqrt(), s.minor_sq.sqrt()],
+            ),
+            Surface::Cone(s) => (
+                ChartKind::Cone,
+                &s.apex,
+                &s.axis,
+                &s.ref_dir,
+                [s.slope.clone(), s.slope.clone()],
+            ),
+            Surface::Sphere(s) => (
+                ChartKind::Sphere,
+                &s.center,
+                &s.axis,
+                &s.ref_dir,
+                [s.radius.clone(), s.radius.clone()],
+            ),
+            Surface::Torus(s) => (
+                ChartKind::Torus,
+                &s.center,
+                &s.axis,
+                &s.ref_dir,
+                [s.major.clone(), s.minor.clone()],
+            ),
+            Surface::TorusSheet(s) => (
+                ChartKind::Torus,
+                &s.center,
+                &s.axis,
+                &s.ref_dir,
+                [s.major.clone(), s.minor.clone()],
+            ),
+            _ => return Ok(None),
+        };
+        dec.charge_work(16)?;
+        Ok(Some(Self {
+            kind,
+            origin: Pair3::of(&point_balls(origin, dec)?),
+            frame: [
+                Pair3::of(&unit(reference, dec)?),
+                Pair3::of(&unit(&axis.cross(reference), dec)?),
+                Pair3::of(&unit(axis, dec)?),
+            ],
+            scalars: [pair(&scalars[0], dec)?, pair(&scalars[1], dec)?],
+        }))
+    }
+
+    fn point(&self, [u, v]: [f64; 2]) -> V {
+        let [a, b] = self.scalars.map(|k| k.mid);
+        let c = match self.kind {
+            ChartKind::Plane => {
+                return add(
+                    self.origin.mid,
+                    add(scale(self.frame[0].mid, u), scale(self.frame[1].mid, v)),
+                );
+            }
+            ChartKind::Cylinder => {
+                let (sin, cos) = libm::sincos(u);
+                [a * cos, b * sin, v]
+            }
+            ChartKind::Cone => {
+                let (sin, cos) = libm::sincos(u);
+                [a * v * cos, a * v * sin, v]
+            }
+            ChartKind::Sphere => {
+                let (sin, cos) = libm::sincos(u);
+                let (sin_v, cos_v) = libm::sincos(v);
+                [a * cos_v * cos, a * cos_v * sin, a * sin_v]
+            }
+            ChartKind::Torus => {
+                let (sin, cos) = libm::sincos(u);
+                let (sin_v, cos_v) = libm::sincos(v);
+                let radial = a + b * cos_v;
+                [radial * cos, radial * sin, b * sin_v]
+            }
+        };
+        std::array::from_fn(|i| {
+            self.origin.mid[i]
+                + c[0] * self.frame[0].mid[i]
+                + c[1] * self.frame[1].mid[i]
+                + c[2] * self.frame[2].mid[i]
+        })
+    }
+
+    fn jet(&self, u: &Jet, v: &Jet) -> Jet3 {
+        let [a, b] = self.scalars.map(|k| k.bound);
+        let c: Jet3 = match self.kind {
+            ChartKind::Plane => [u.clone(), v.clone(), Jet::constant(u.shape(), zero())],
+            ChartKind::Cylinder => {
+                let (sin, cos) = u.sin_cos();
+                [cos.scale(a), sin.scale(b), v.clone()]
+            }
+            ChartKind::Cone => {
+                let (sin, cos) = u.sin_cos();
+                let radial = v.scale(a);
+                [radial.mul(&cos), radial.mul(&sin), v.clone()]
+            }
+            ChartKind::Sphere => {
+                let (sin, cos) = u.sin_cos();
+                let (sin_v, cos_v) = v.sin_cos();
+                let radial = cos_v.scale(a);
+                [radial.mul(&cos), radial.mul(&sin), sin_v.scale(a)]
+            }
+            ChartKind::Torus => {
+                let (sin, cos) = u.sin_cos();
+                let (sin_v, cos_v) = v.sin_cos();
+                let radial = cos_v.scale(b).offset(a);
+                [radial.mul(&cos), radial.mul(&sin), sin_v.scale(b)]
+            }
+        };
+        std::array::from_fn(|i| {
+            c[0].scale(self.frame[0].bound[i])
+                .add(&c[1].scale(self.frame[1].bound[i]))
+                .add(&c[2].scale(self.frame[2].bound[i]))
+                .offset(self.origin.bound[i])
+        })
+    }
+
+    /// The plane coordinates of a point, for a plane chart: its frame is
+    /// orthonormal, so these are the chart's own u and v.
+    fn plane_coordinates(&self, p: V) -> [f64; 2] {
+        let d = super::sub(p, self.origin.mid);
+        [
+            super::dot(d, self.frame[0].mid),
+            super::dot(d, self.frame[1].mid),
+        ]
+    }
+}
+
+/// How smooth a spline source is across one of its interior knots, which
+/// decides the knot the fit gets there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Join {
+    /// C2 or better: a single knot.
+    Smooth,
+    /// C1: a double knot, and the first derivative interpolated.
+    Hermite,
+    /// C0: separate pieces.
+    Break,
+}
+
+fn join(degree: usize, multiplicity: usize) -> Join {
+    match degree.saturating_sub(multiplicity) {
+        0 => Join::Break,
+        1 => Join::Hermite,
+        _ => Join::Smooth,
+    }
+}
+
+/// The distinct knots strictly inside `range`, each with its join.
+fn breaks(degree: usize, knots: &[Rational], range: [&Rational; 2]) -> Vec<(Rational, Join)> {
+    let mut out: Vec<(Rational, usize)> = Vec::new();
+    for knot in knots {
+        if knot <= range[0] || knot >= range[1] {
+            continue;
+        }
+        match out.last_mut() {
+            Some((last, count)) if last == knot => *count += 1,
+            _ => out.push((knot.clone(), 1)),
+        }
+    }
+    out.into_iter()
+        .map(|(knot, count)| (knot, join(degree, count)))
+        .collect()
+}
+
+/// The index `k` of the nonempty span `knots[k] <= at < knots[k + 1]`, or
+/// the last one for the end of the domain.
+fn span(degree: usize, count: usize, knots: &[Rational], at: f64) -> usize {
+    let at = Rational::from_f64_exact(at).unwrap_or_else(Rational::zero);
+    let mut index = degree;
+    while index + 1 < count && knots[index + 1] <= at {
+        index += 1;
+    }
+    index
+}
+
+/// De Boor's recurrence at span `k` on series: `d` holds the `degree + 1`
+/// controls of the span and `t` the parameter. On a series seeded with a box
+/// inside the span this encloses the span's polynomial and its derivatives.
+fn de_boor<const D: usize>(
+    degree: usize,
+    knots: &[I],
+    k: usize,
+    t: &Jet,
+    mut d: Vec<[Jet; D]>,
+) -> [Jet; D] {
+    for r in 1..=degree {
+        for j in (r..=degree).rev() {
+            let low = knots[j + k - degree];
+            let high = knots[j + 1 + k - r];
+            let alpha = t.offset(-low).scale(one() / (high - low));
+            let before = d[j - 1].clone();
+            for c in 0..D {
+                let step = alpha.mul(&d[j][c].sub(&before[c]));
+                d[j][c] = before[c].add(&step);
+            }
+        }
+    }
+    d.pop().expect("a span has a control")
+}
+
+/// A tensor-product spline as intervals: homogeneous controls, u-major.
+#[derive(Debug)]
+pub(super) struct SplineSurface {
+    degrees: [usize; 2],
+    knots: [Vec<Rational>; 2],
+    bounds: [Vec<I>; 2],
+    count: [usize; 2],
+    controls: Vec<[I; 4]>,
+    rational: bool,
+}
+
+impl SplineSurface {
+    fn of(source: &BSplineSurface, dec: &mut Decider) -> Result<Self, Refusal> {
+        let unit = Rational::one();
+        let mut rational_weights = false;
+        let mut controls = Vec::with_capacity(source.controls().len());
+        dec.charge_work(4 * source.controls().len() as u64)?;
+        for (p, w) in source.controls().iter().zip(source.weights()) {
+            rational_weights |= w.rational_ref() != Some(&unit);
+            let w = enclose(w, dec)?.to_interval();
+            let [x, y, z] = point_balls(p, dec)?.each_ref().map(Ball::to_interval);
+            controls.push([x * w, y * w, z * w, w]);
+        }
+        let knots = source.knots().map(<[Rational]>::to_vec);
+        Ok(Self {
+            degrees: source.degrees(),
+            bounds: knots
+                .each_ref()
+                .map(|row| row.iter().map(rational).collect()),
+            knots,
+            count: source.control_count(),
+            controls,
+            rational: rational_weights,
+        })
+    }
+
+    /// A fitted bicubic from its knots and its rows of controls.
+    pub(super) fn fitted(knots: [Vec<Rational>; 2], controls: &[Vec<V>]) -> Self {
+        let count = [controls.len(), controls[0].len()];
+        Self {
+            degrees: std::array::from_fn(|axis| knots[axis].len() - count[axis] - 1),
+            bounds: knots
+                .each_ref()
+                .map(|row| row.iter().map(rational).collect()),
+            knots,
+            count,
+            controls: controls
+                .iter()
+                .flatten()
+                .map(|p| {
+                    [
+                        super::jet::point(p[0]),
+                        super::jet::point(p[1]),
+                        super::jet::point(p[2]),
+                        one(),
+                    ]
+                })
+                .collect(),
+            rational: false,
+        }
+    }
+
+    /// The series of the piece that holds `at`, or `None` where the weight
+    /// is not known to keep off zero.
+    pub(super) fn jet(&self, u: &Jet, v: &Jet, at: [f64; 2]) -> Option<Jet3> {
+        let [p, q] = self.degrees;
+        let ku = span(p, self.count[0], &self.knots[0], at[0]);
+        let kv = span(q, self.count[1], &self.knots[1], at[1]);
+        let shape = u.shape();
+        let mut columns = Vec::with_capacity(q + 1);
+        for j in 0..=q {
+            let rows = (0..=p)
+                .map(|i| {
+                    self.controls[(ku - p + i) * self.count[1] + (kv - q + j)]
+                        .map(|x| Jet::constant(shape, x))
+                })
+                .collect();
+            columns.push(de_boor(p, &self.bounds[0], ku, u, rows));
+        }
+        let [x, y, z, w] = de_boor(q, &self.bounds[1], kv, v, columns);
+        if !self.rational {
+            return Some([x, y, z]);
+        }
+        let inverse = w.recip()?;
+        Some([x.mul(&inverse), y.mul(&inverse), z.mul(&inverse)])
+    }
+}
+
+/// A spline curve as intervals: homogeneous controls.
+#[derive(Debug)]
+pub(super) struct SplineCurve {
+    degree: usize,
+    knots: Vec<Rational>,
+    bounds: Vec<I>,
+    controls: Vec<[I; 4]>,
+    rational: bool,
+}
+
+impl SplineCurve {
+    fn of(source: &BSplineCurve, dec: &mut Decider) -> Result<Self, Refusal> {
+        let unit = Rational::one();
+        let mut rational_weights = false;
+        let mut controls = Vec::with_capacity(source.control_count());
+        dec.charge_work(4 * source.control_count() as u64)?;
+        for (p, w) in source.controls().zip(source.weights()) {
+            rational_weights |= w.rational_ref() != Some(&unit);
+            let w = enclose(w, dec)?.to_interval();
+            let [x, y, z] = point_balls(p, dec)?.each_ref().map(Ball::to_interval);
+            controls.push([x * w, y * w, z * w, w]);
+        }
+        Ok(Self {
+            degree: source.degree(),
+            knots: source.knots().to_vec(),
+            bounds: source.knots().iter().map(rational).collect(),
+            controls,
+            rational: rational_weights,
+        })
+    }
+
+    /// A fitted cubic from its knots and controls.
+    pub(super) fn fitted(knots: Vec<Rational>, controls: &[V]) -> Self {
+        Self {
+            degree: knots.len() - controls.len() - 1,
+            bounds: knots.iter().map(rational).collect(),
+            knots,
+            controls: controls
+                .iter()
+                .map(|p| {
+                    [
+                        super::jet::point(p[0]),
+                        super::jet::point(p[1]),
+                        super::jet::point(p[2]),
+                        one(),
+                    ]
+                })
+                .collect(),
+            rational: false,
+        }
+    }
+
+    pub(super) fn jet(&self, t: &Jet, at: f64) -> Option<Jet3> {
+        let k = span(self.degree, self.controls.len(), &self.knots, at);
+        let shape = t.shape();
+        let d = (0..=self.degree)
+            .map(|i| self.controls[k - self.degree + i].map(|x| Jet::constant(shape, x)))
+            .collect();
+        let [x, y, z, w] = de_boor(self.degree, &self.bounds, k, t, d);
+        if !self.rational {
+            return Some([x, y, z]);
+        }
+        let inverse = w.recip()?;
+        Some([x.mul(&inverse), y.mul(&inverse), z.mul(&inverse)])
+    }
+}
+
+/// A source face's surface.
+pub(super) enum SurfaceSource {
+    Chart(Chart),
+    Spline {
+        bounds: Box<SplineSurface>,
+        copy: Box<Surface64>,
+    },
+}
+
+impl SurfaceSource {
+    pub(super) fn new(surface: &Surface, dec: &mut Decider) -> Result<Self, Refusal> {
+        if let Some(chart) = Chart::new(surface, dec)? {
+            return Ok(Self::Chart(chart));
+        }
+        let Surface::BSpline(support) = surface else {
+            return Err(Refusal::new(
+                "deform.unsupported-face",
+                "the surface has neither an analytic chart nor a spline carrier",
+            ));
+        };
+        let carrier = support.carrier();
+        Ok(Self::Spline {
+            bounds: Box::new(SplineSurface::of(carrier, dec)?),
+            copy: Box::new(Surface64::new(carrier, dec)?),
+        })
+    }
+
+    pub(super) fn is_plane(&self) -> bool {
+        matches!(self, Self::Chart(chart) if chart.kind == ChartKind::Plane)
+    }
+
+    /// The plane coordinates of a point on a planar source.
+    pub(super) fn plane_coordinates(&self, p: V) -> Option<[f64; 2]> {
+        match self {
+            Self::Chart(chart) if chart.kind == ChartKind::Plane => {
+                Some(chart.plane_coordinates(p))
+            }
+            _ => None,
+        }
+    }
+
+    /// The exact parameter domain of a spline source.
+    pub(super) fn domain(&self) -> Option<[[Rational; 2]; 2]> {
+        let Self::Spline { bounds, .. } = self else {
+            return None;
+        };
+        Some(std::array::from_fn(|axis| {
+            let knots = &bounds.knots[axis];
+            [
+                knots[bounds.degrees[axis]].clone(),
+                knots[bounds.count[axis]].clone(),
+            ]
+        }))
+    }
+
+    /// The source's knots strictly inside a range of one parameter.
+    pub(super) fn breaks(&self, axis: usize, range: [&Rational; 2]) -> Vec<(Rational, Join)> {
+        match self {
+            Self::Chart(_) => Vec::new(),
+            Self::Spline { bounds, .. } => breaks(bounds.degrees[axis], &bounds.knots[axis], range),
+        }
+    }
+
+    pub(super) fn point(&self, uv: [f64; 2]) -> V {
+        match self {
+            Self::Chart(chart) => chart.point(uv),
+            Self::Spline { copy, .. } => copy.point(uv),
+        }
+    }
+
+    /// The series of the source at `u` and `v`; `at` names the polynomial
+    /// piece of a spline.
+    pub(super) fn jet(&self, u: &Jet, v: &Jet, at: [f64; 2]) -> Option<Jet3> {
+        match self {
+            Self::Chart(chart) => Some(chart.jet(u, v)),
+            Self::Spline { bounds, .. } => bounds.jet(u, v, at),
+        }
+    }
+}
+
+/// A source edge's curve.
+pub(super) enum CurveSource {
+    Line {
+        origin: Pair3,
+        dir: Pair3,
+    },
+    Circle {
+        center: [I; 3],
+        /// The two radius vectors, a quarter turn apart.
+        x: [I; 3],
+        y: [I; 3],
+        copy: Circle64,
+    },
+    Spline {
+        bounds: SplineCurve,
+        copy: Curve64,
+    },
+}
+
+impl CurveSource {
+    /// The source of a retained edge curve, or `None` for a kind a
+    /// numerical definition does not hold.
+    pub(super) fn new(curve: &Curve, dec: &mut Decider) -> Result<Option<Self>, Refusal> {
+        Ok(Some(match curve {
+            Curve::Line(line) => {
+                let dir = [
+                    enclose(&line.dir.x, dec)?,
+                    enclose(&line.dir.y, dec)?,
+                    enclose(&line.dir.z, dec)?,
+                ];
+                Self::Line {
+                    origin: Pair3::of(&point_balls(&line.origin, dec)?),
+                    dir: Pair3::of(&dir),
+                }
+            }
+            Curve::Circle(circle) => {
+                // The circle's frame is the frame of its plane, as the
+                // embedding reads it.
+                let plane = Surface::Plane(Plane {
+                    origin: circle.center.clone(),
+                    normal: circle.normal.clone(),
+                    ref_dir: circle.ref_dir.clone(),
+                });
+                let at = Ball::from_rational(&Rational::zero(), BITS);
+                let [x, y] = plane.derivatives(&at, &at, dec)?;
+                let radius = enclose(&circle.radius_sq.sqrt(), dec)?.to_interval();
+                Self::Circle {
+                    center: point_balls(&circle.center, dec)?
+                        .each_ref()
+                        .map(Ball::to_interval),
+                    x: x.each_ref().map(|b| b.to_interval() * radius),
+                    y: y.each_ref().map(|b| b.to_interval() * radius),
+                    copy: Circle64::new(circle, dec)?,
+                }
+            }
+            Curve::BSpline(spline) => Self::Spline {
+                bounds: SplineCurve::of(spline, dec)?,
+                copy: Curve64::new(spline, dec)?,
+            },
+            _ => return Ok(None),
+        }))
+    }
+
+    pub(super) fn is_line(&self) -> bool {
+        matches!(self, Self::Line { .. })
+    }
+
+    /// The source's knots strictly inside a parameter range.
+    pub(super) fn breaks(&self, range: [&Rational; 2]) -> Vec<(Rational, Join)> {
+        match self {
+            Self::Spline { bounds, .. } => breaks(bounds.degree, &bounds.knots, range),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn point(&self, t: f64) -> V {
+        match self {
+            Self::Line { origin, dir } => add(origin.mid, scale(dir.mid, t)),
+            Self::Circle { copy, .. } => copy.point(t),
+            Self::Spline { copy, .. } => copy.point(t),
+        }
+    }
+
+    pub(super) fn jet(&self, t: &Jet, at: f64) -> Option<Jet3> {
+        match self {
+            Self::Line { origin, dir } => Some(std::array::from_fn(|i| {
+                t.scale(dir.bound[i]).offset(origin.bound[i])
+            })),
+            Self::Circle { center, x, y, .. } => {
+                let (sin, cos) = t.sin_cos();
+                Some(std::array::from_fn(|i| {
+                    cos.scale(x[i]).add(&sin.scale(y[i])).offset(center[i])
+                }))
+            }
+            Self::Spline { bounds, .. } => bounds.jet(t, at),
+        }
+    }
+}

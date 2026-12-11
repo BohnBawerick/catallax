@@ -111,6 +111,13 @@ struct Problem {
     /// A radius that changes along the guide; none keeps the supports'
     /// constant offsets.
     law: Option<NumericalRadiusLaw>,
+    /// For a coordinate guide marched from the far end of its range: the sum
+    /// of the range's ends, so that station `tau` is at `sum - tau` of the
+    /// first support's coordinate.
+    flip: Option<Rational>,
+    /// Whether the first station is where the first support's line touches
+    /// the second support ([`Problem::solve_touching`]).
+    touching_start: bool,
 }
 impl Problem {
     /// The station's offsets over the supports' signed distances.
@@ -158,6 +165,19 @@ impl Problem {
         }
         Ok(stations)
     }
+    /// The first support's guide coordinate at station `tau`.
+    fn across(&self, tau: &Rational) -> Rational {
+        match &self.flip {
+            None => tau.clone(),
+            Some(sum) => sum - tau,
+        }
+    }
+    fn across64(&self, tau: f64) -> f64 {
+        match &self.flip {
+            None => tau,
+            Some(sum) => sum.to_f64_nearest() - tau,
+        }
+    }
     fn params<T: Clone>(&self, tau: T, x: &[T; 3]) -> [[T; 2]; 2] {
         let SpineGuide::Coordinate(axis) = self.guide else {
             unreachable!("coordinate solver needs a coordinate guide")
@@ -170,7 +190,7 @@ impl Problem {
         [first, [x[1].clone(), x[2].clone()]]
     }
     fn residual(&self, tau: f64, x: [f64; 3], dec: &mut Decider) -> Result<[f64; 3], Refusal> {
-        let at = self.params(tau, &x);
+        let at = self.params(self.across64(tau), &x);
         let a = self.supports[0].centre(at[0], dec)?;
         let b = self.supports[1].centre(at[1], dec)?;
         Ok(std::array::from_fn(|i| a[i] - b[i]))
@@ -267,7 +287,7 @@ impl Problem {
         dec: &mut Decider,
     ) -> Result<NumericalSpineNode, Refusal> {
         let unknowns = [rational(x[0])?, rational(x[1])?, rational(x[2])?];
-        let parameters = self.params(tau.clone(), &unknowns);
+        let parameters = self.params(self.across(tau), &unknowns);
         let (ca, a) = self.supports[0].checked(&parameters[0], dec)?;
         let (cb, b) = self.supports[1].checked(&parameters[1], dec)?;
         let centre = std::array::from_fn(|i| (&a[i].mid() + &b[i].mid()).mul_pow2(-1));
@@ -307,7 +327,7 @@ impl Problem {
         // from the tangent plane, as a sine.
         let equations = |x: [f64; 3], dec: &mut Decider| -> Result<([f64; 3], f64, f64), Refusal> {
             let centres = |x: [f64; 3], dec: &mut Decider| {
-                let at = self.params(t, &x);
+                let at = self.params(self.across64(t), &x);
                 Ok::<_, Refusal>([
                     self.supports[0].centre(at[0], dec)?,
                     self.supports[1].centre(at[1], dec)?,
@@ -325,7 +345,8 @@ impl Problem {
             let gap: [f64; 3] = std::array::from_fn(|i| a[i] - b[i]);
             let along = slope(0, 0, dec)?;
             let (bu, bv) = (slope(1, 1, dec)?, slope(2, 1, dec)?);
-            let (_, normal) = self.supports[1].contact_f64(self.params(t, &x)[1], dec)?;
+            let (_, normal) =
+                self.supports[1].contact_f64(self.params(self.across64(t), &x)[1], dec)?;
             let speed = norm(along);
             if !speed.is_finite() || speed <= 0.0 {
                 return Err(bad("a support line has no direction at a touching station"));
@@ -423,8 +444,54 @@ impl NumericalFilletSpine {
             guide: SpineGuide::Coordinate(axis),
             tolerance,
             law: None,
+            flip: None,
+            touching_start: false,
         };
         let parameters = problem.params(range[0].clone(), &seed);
+        Self::trace_problem(
+            problem,
+            range,
+            std::array::from_fn(|i| parameters[i / 2][i % 2].to_f64_nearest()),
+            tolerance_mm,
+            dec,
+        )
+    }
+
+    /// [`Self::trace`] started where the first support's line at one end of
+    /// the range touches the second support instead of crossing it, where the
+    /// ordinary first station has no regular solution. With `from_end` that
+    /// is the range's end: the spine is marched down the axis, and station
+    /// `tau` is at `range[0] + range[1] - tau` of it. The seed is for the
+    /// touching station.
+    pub(super) fn trace_touching(
+        supports: [NumericalFilletSupport; 2],
+        axis: usize,
+        range: [Rational; 2],
+        seed: [Rational; 3],
+        tolerance_mm: Rational,
+        from_end: bool,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let tolerance = tolerance_mm.to_f64_nearest();
+        if axis > 1
+            || range[0] >= range[1]
+            || tolerance_mm.sign() != Sign::Positive
+            || !tolerance.is_finite()
+            || tolerance <= 0.0
+        {
+            return Err(bad(
+                "spine needs a valid axis, increasing range and positive tolerance",
+            ));
+        }
+        let problem = Problem {
+            supports,
+            guide: SpineGuide::Coordinate(axis),
+            tolerance,
+            law: None,
+            flip: from_end.then(|| &range[0] + &range[1]),
+            touching_start: true,
+        };
+        let parameters = problem.params(problem.across(&range[0]), &seed);
         Self::trace_problem(
             problem,
             range,
@@ -463,6 +530,8 @@ impl NumericalFilletSpine {
                 guide: SpineGuide::Curve(guide),
                 tolerance,
                 law: None,
+                flip: None,
+                touching_start: false,
             },
             range,
             std::array::from_fn(|i| seed[i / 2][i % 2].to_f64_nearest()),
@@ -506,6 +575,8 @@ impl NumericalFilletSpine {
                 guide: SpineGuide::Curve(guide),
                 tolerance,
                 law: Some(law),
+                flip: None,
+                touching_start: false,
             },
             range,
             std::array::from_fn(|i| seed[i / 2][i % 2].to_f64_nearest()),
@@ -548,7 +619,13 @@ impl NumericalFilletSpine {
         tolerance_mm: Rational,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let first = problem.solve(&range[0], seed, dec).map_err(|mut refusal| {
+        let first = match &problem.guide {
+            SpineGuide::Coordinate(axis) if problem.touching_start => {
+                problem.solve_touching(&range[0], [seed[1 - axis], seed[2], seed[3]], dec)
+            }
+            _ => problem.solve(&range[0], seed, dec),
+        }
+        .map_err(|mut refusal| {
             refusal.detail.push_str(&format!(
                 "; initial offset station tau approx {:.9e}, seed {:?}, signed offsets approx [{:.9e},{:.9e}]",
                 range[0].to_f64_nearest(), seed,

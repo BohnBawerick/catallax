@@ -62,16 +62,58 @@ fn composition_error(a: &[Ball; 3], b: &[Ball; 3]) -> Rational {
     })
 }
 
+/// The stations in the other order, for a spine marched from the range's
+/// end: station `tau` of the march is at `1 - tau` across the strip.
+fn turned(nodes: &[NumericalSpineNode]) -> Vec<NumericalSpineNode> {
+    nodes
+        .iter()
+        .rev()
+        .map(|node| NumericalSpineNode {
+            tau: &Rational::one() - &node.tau,
+            ..node.clone()
+        })
+        .collect()
+}
+
 impl NumericalSplineFillet {
     /// Intersects a neighbour as one selected graph `tau(s)` across the strip.
     /// `seed` gives longitudinal fillet tau and both neighbour parameters at
     /// the first rail. All regular support adapters use the same zero-offset
     /// intersection equations. Tangencies, missing charts and failed solves
     /// retain their typed causes; no exact intersection certificate is required.
+    ///
+    /// A neighbour that is tangent to one of the strip's supports at the seed
+    /// leaves the cut no regular first station: that support's rail touches
+    /// the neighbour there. Where the ordinary march refuses, the cut is
+    /// marched again from the rail that touches, first taking it for the
+    /// first rail and then for the second.
     pub fn surface_cut(
         &self,
         neighbour: Surface,
         seed: [Rational; 3],
+        dec: &mut Decider,
+    ) -> Result<NumericalSurfaceCut, Refusal> {
+        let refused = match self.cut_from(neighbour.clone(), seed.clone(), None, dec) {
+            Err(refusal) if refusal.code == "fillet.numerical-spine" => refusal,
+            other => return other,
+        };
+        for from_end in [false, true] {
+            match self.cut_from(neighbour.clone(), seed.clone(), Some(from_end), dec) {
+                Err(refusal) if refusal.code == "fillet.numerical-spine" => {}
+                other => return other,
+            }
+        }
+        Err(refused)
+    }
+
+    /// [`Self::surface_cut`] by the ordinary march, or with `touching` from
+    /// the rail that touches the neighbour: the first, or with `true` the
+    /// second.
+    fn cut_from(
+        &self,
+        neighbour: Surface,
+        seed: [Rational; 3],
+        touching: Option<bool>,
         dec: &mut Decider,
     ) -> Result<NumericalSurfaceCut, Refusal> {
         let fillet = Surface::BSpline(SplineSupport::RationalAtlas(self.surface().clone()));
@@ -81,23 +123,34 @@ impl NumericalSplineFillet {
             NumericalFilletSupport::new(surfaces[1].clone(), Rational::zero(), dec)?,
         ];
         let limit = self.spine().tolerance_mm().mul_pow2(-2);
-        let mut spine = NumericalFilletSpine::trace(
-            supports,
-            1,
-            [Rational::zero(), Rational::one()],
-            seed,
-            self.spine().tolerance_mm().mul_pow2(-1),
-            dec,
-        )?;
+        let range = [Rational::zero(), Rational::one()];
+        let tolerance = self.spine().tolerance_mm().mul_pow2(-1);
+        let mut spine = match touching {
+            None => NumericalFilletSpine::trace(supports, 1, range, seed, tolerance, dec)?,
+            Some(from_end) => NumericalFilletSpine::trace_touching(
+                supports, 1, range, seed, tolerance, from_end, dec,
+            )?,
+        };
+        // The curves run from the first rail to the second, whichever way
+        // the spine was marched.
+        let turn = touching == Some(true);
         for depth in 0..=MAX_DEPTH {
-            let parameters = [
-                native_curve(&spine.nodes, 0, dec)?,
-                native_curve(&spine.nodes, 1, dec)?,
-            ];
+            let across_strip = if turn {
+                let nodes = turned(&spine.nodes);
+                let centre = centre_fit(&nodes, dec)?;
+                Some((nodes, centre))
+            } else {
+                None
+            };
+            let (nodes, centre) = match &across_strip {
+                Some((nodes, centre)) => (nodes.as_slice(), centre),
+                None => (spine.nodes.as_slice(), &spine.centre_curve),
+            };
+            let parameters = [native_curve(nodes, 0, dec)?, native_curve(nodes, 1, dec)?];
             let mut upper = Rational::zero();
-            let mut samples = Vec::with_capacity((spine.nodes.len() - 1) * 8 + 1);
+            let mut samples = Vec::with_capacity((nodes.len() - 1) * 8 + 1);
             let mut refine = Vec::new();
-            for (index, pair) in spine.nodes.windows(2).enumerate() {
+            for (index, pair) in nodes.windows(2).enumerate() {
                 let mut misses = false;
                 for j in 0..=8 {
                     if index != 0 && j == 0 {
@@ -106,9 +159,7 @@ impl NumericalSplineFillet {
                     dec.charge_work(1)?;
                     let share = Rational::from_ratio(j, 8).expect("nonzero denominator");
                     let across = &pair[0].tau + &((&pair[1].tau - &pair[0].tau) * share);
-                    let point = spine
-                        .centre_curve
-                        .evaluate_box([&across, &across], 128, dec)?;
+                    let point = centre.evaluate_box([&across, &across], 128, dec)?;
                     let mut error = Rational::zero();
                     for side in 0..2 {
                         let uv = parameters[side].evaluate_box([&across, &across], 128, dec)?;
@@ -127,12 +178,16 @@ impl NumericalSplineFillet {
                 }
             }
             if upper <= limit {
+                let tau_ends = [
+                    nodes[0].parameters[0][0].clone(),
+                    nodes.last().expect("marched nodes").parameters[0][0].clone(),
+                ];
                 return Ok(NumericalSurfaceCut {
-                    tau_ends: [
-                        spine.nodes[0].parameters[0][0].clone(),
-                        spine.nodes.last().expect("marched nodes").parameters[0][0].clone(),
-                    ],
-                    curve: spine.centre_curve,
+                    tau_ends,
+                    curve: match across_strip {
+                        Some((_, centre)) => centre,
+                        None => spine.centre_curve,
+                    },
                     parameters,
                     sampled_error_mm: upper,
                     check: NumericalCheck::Samples {
@@ -149,6 +204,16 @@ impl NumericalSplineFillet {
                 return Err(bad(format!(
                     "neighbour cut reaches sampled world/native residual {upper} mm against {limit} mm"
                 )));
+            }
+            // Spans of the march, last first, so that each insertion leaves
+            // the earlier indices as they are.
+            let spans = spine.nodes.len() - 1;
+            if turn {
+                refine = refine
+                    .into_iter()
+                    .rev()
+                    .map(|index| spans - 1 - index)
+                    .collect();
             }
             for index in refine.into_iter().rev() {
                 let a = &spine.nodes[index];

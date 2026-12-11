@@ -104,7 +104,14 @@ pub(crate) fn sew_with_reconstruction(
     let source_checks = intersection_checks(&file, OPTIONAL_EXACT_WORK, dec)?;
     let mut topology_repairs = Vec::new();
     let body = n::admit_import(
-        definition(&file.solids[0], &mut topology_repairs, dec)?,
+        definition(
+            &file.solids[0],
+            &mut topology_repairs,
+            &mut SplineParts::default(),
+            &options,
+            false,
+            dec,
+        )?,
         Vec::new(),
         options,
         dec,

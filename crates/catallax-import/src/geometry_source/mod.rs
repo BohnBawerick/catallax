@@ -141,6 +141,51 @@ impl ParsedStep {
         topology::read(e, id)
     }
 
+    /// Whether the file gives the edge a u/v curve on the face's surface: a
+    /// `PCURVE` on that surface in the edge's `SURFACE_CURVE` or
+    /// `SEAM_CURVE`. Both are named as the recognised definition names them.
+    pub(crate) fn gives_uv_curve(
+        &self,
+        face: &str,
+        edge: &str,
+        dec: &mut Decider,
+    ) -> Result<bool, ImportRefusal> {
+        let id = |name: &str| name.strip_prefix('#')?.parse::<EntityId>().ok();
+        let (Some(face), Some(edge)) = (id(face), id(edge)) else {
+            return Ok(false);
+        };
+        let Topology::Face {
+            surface: Some(surface),
+            ..
+        } = self.topology(face, dec)?
+        else {
+            return Ok(false);
+        };
+        let Topology::Edge {
+            curve: Some(mut curve),
+            ..
+        } = self.topology(edge, dec)?
+        else {
+            return Ok(false);
+        };
+        for _ in 0..32 {
+            let Geometry::Curve(Curve::SurfaceCurve(parent, associated, ..)) =
+                self.geometry(curve, dec)?
+            else {
+                return Ok(false);
+            };
+            for entity in associated {
+                if let Geometry::Curve(Curve::Pcurve(basis, _)) = self.geometry(entity, dec)?
+                    && basis == surface
+                {
+                    return Ok(true);
+                }
+            }
+            curve = parent;
+        }
+        Ok(false)
+    }
+
     /// Read representation maps and transformation relationships.
     pub fn placement_link(
         &self,
@@ -320,6 +365,29 @@ impl RetainedGeometry {
             self.body,
             dec,
         )
+    }
+    /// An `OFFSET_SURFACE`'s basis, read exactly as `recognized_surface`
+    /// reads a surface of a face bounded by `loops`, and its signed distance
+    /// in millimetres. `None` for any other surface.
+    pub(crate) fn offset_basis(
+        &self,
+        loops: &[crate::FaceLoop],
+        dec: &mut Decider,
+    ) -> Result<Option<(crate::Surface, catallax_numbers::Rational)>, ImportRefusal> {
+        let Geometry::Surface(Surface::Offset(basis, distance, _)) =
+            self.source.geometry(self.entity, dec)?
+        else {
+            return Ok(None);
+        };
+        let surface = crate::recognize::source_surface(
+            &self.source.graph,
+            basis,
+            loops,
+            &self.length_mm,
+            self.body,
+            dec,
+        )?;
+        Ok(Some((surface, &distance * &self.length_mm)))
     }
     pub(crate) fn recognized_line(
         &self,

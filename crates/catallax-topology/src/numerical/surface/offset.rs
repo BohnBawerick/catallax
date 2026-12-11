@@ -1,6 +1,7 @@
 use super::*;
 use catallax_numbers::{MPoly, UPoly};
 use catallax_shapes::{SplineSupport, spline_tools::BicubicGrid};
+use std::borrow::Cow;
 
 /// A fitted spline and its proved whole-face position error bound.
 /// This certificate makes no claim about offset regularity or solid topology.
@@ -560,6 +561,123 @@ fn affine_offset(
     })
 }
 
+/// Significant decimal digits of the net controls [`certified_offset`]
+/// returns: fewer than a 17-digit decimal writer keeps, so the written net is
+/// the admitted one.
+const NET_DIGITS: u32 = 15;
+
+/// `q` rounded to `digits` significant decimal digits.
+fn round_decimal(q: &Rational, digits: u32, dec: &mut Decider) -> Result<Rational, Refusal> {
+    if q.is_zero() {
+        return Ok(Rational::zero());
+    }
+    let ten = Rational::from_i64(10);
+    let mut low = Rational::one();
+    for _ in 1..digits {
+        low = &low * &ten;
+    }
+    let high = &low * &ten;
+    let mut scaled = q.abs();
+    let mut scale = Rational::one();
+    while scaled < low {
+        dec.charge_work(1)?;
+        scaled = &scaled * &ten;
+        scale = &scale * &ten;
+    }
+    while scaled >= high {
+        dec.charge_work(1)?;
+        scaled = &scaled / &ten;
+        scale = &scale / &ten;
+    }
+    let half = Rational::from_ratio(1, 2).expect("constant");
+    let rounded = &Rational::from_integer((&scaled + &half).floor()) / &scale;
+    Ok(if q.sign() == Sign::Negative {
+        -rounded
+    } else {
+        rounded
+    })
+}
+
+/// The shortest decimal within a quarter of the width of the middle of
+/// `(lo, hi)`: a split there keeps the net's knots, and so its chart
+/// boundaries, writable as they are.
+fn decimal_between(lo: &Rational, hi: &Rational, dec: &mut Decider) -> Result<Rational, Refusal> {
+    let width = hi - lo;
+    let quarter = &width / &Rational::from_i64(4);
+    let middle = &(lo + hi) / &Rational::from_i64(2);
+    let ten = Rational::from_i64(10);
+    let half = Rational::from_ratio(1, 2).expect("constant");
+    let mut scale = Rational::one();
+    // The step 1/scale is at most a quarter of the width.
+    while &Rational::one() / &scale > quarter {
+        dec.charge_work(1)?;
+        scale = &scale * &ten;
+    }
+    while &(&Rational::one() / &scale) * &ten <= quarter {
+        dec.charge_work(1)?;
+        scale = &scale / &ten;
+    }
+    let rounded = &Rational::from_integer((&(&middle * &scale) + &half).floor()) / &scale;
+    Ok(rounded)
+}
+
+/// `net` with each control rounded to `digits` significant decimal digits.
+fn decimal_net(
+    net: RationalSplineSurface,
+    digits: u32,
+    dec: &mut Decider,
+) -> Result<RationalSplineSurface, Refusal> {
+    let controls = net
+        .controls()
+        .iter()
+        .map(|point| {
+            Ok([
+                round_decimal(&point[0], digits, dec)?,
+                round_decimal(&point[1], digits, dec)?,
+                round_decimal(&point[2], digits, dec)?,
+            ])
+        })
+        .collect::<Result<Vec<_>, Refusal>>()?;
+    RationalSplineSurface::new(
+        net.degrees(),
+        net.knots().map(<[Rational]>::to_vec),
+        net.control_count(),
+        controls,
+        net.weights().to_vec(),
+        dec,
+    )
+}
+
+/// Fits a signed offset of `source` within `tolerance_mm`, as
+/// [`SplineSurfaceBody::certified_offset`] does for a sheet, without
+/// building the sheet: for a caller that holds only the spline, such as an
+/// imported `OFFSET_SURFACE` whose basis is read exactly. The offset is
+/// along the unit normal `S_u x S_v`, and the net is evaluated in the
+/// source's parameters. Every closed knot rectangle must certify; only the
+/// positions are certified. The net's controls are decimals of
+/// fifteen significant digits, and the bound holds for them as they are.
+pub fn certified_offset(
+    source: &RationalSplineSurface,
+    distance_mm: Rational,
+    tolerance_mm: &Rational,
+    dec: &mut Decider,
+) -> Result<CertifiedSplineOffset, Refusal> {
+    guarded(|| {
+        if tolerance_mm.sign() != Sign::Positive {
+            return Err(failure("offset tolerance must be positive"));
+        }
+        let source = source.clone().into_clamped(dec)?;
+        offset_within(
+            &source,
+            distance_mm,
+            tolerance_mm,
+            |dec| Ok(Cow::Owned(source.to_surface(dec)?)),
+            Some(NET_DIGITS),
+            dec,
+        )
+    })
+}
+
 impl SplineSurfaceBody {
     /// Fits a signed offset to the sheet's stated tolerance. Every closed knot
     /// rectangle, including its one-sided boundary values, must certify. Only
@@ -570,210 +688,234 @@ impl SplineSurfaceBody {
         dec: &mut Decider,
     ) -> Result<CertifiedSplineOffset, Refusal> {
         guarded(|| {
-            if distance_mm.is_zero() {
-                return Err(failure("offset distance must be nonzero"));
-            }
-            let source = &self.source;
-            let tolerance = &self.body.options.tolerance_mm;
-            if let Some(directions) = affine_directions(source, dec)? {
-                return affine_offset(source, directions, &distance_mm, tolerance, dec);
-            }
-            let Surface::BSpline(SplineSupport::RationalPatch(patch)) =
-                &self.body.definition().faces[0].surface
-            else {
-                return Err(failure("sheet has no rational spline carrier"));
-            };
-            let carrier = patch.carrier();
-            let divisions = source.degrees().map(|d| d.div_ceil(3).max(1));
-            let mut intervals = [
-                offset_intervals_with(
-                    source,
-                    0,
-                    divisions[0],
-                    dec,
-                    exact_parameter,
-                    Decider::exact_eq,
-                )?,
-                offset_intervals_with(
-                    source,
-                    1,
-                    divisions[1],
-                    dec,
-                    exact_parameter,
-                    Decider::exact_eq,
-                )?,
-            ];
-            if product(intervals[0].len(), intervals[1].len())? > 2048 {
-                return Err(Refusal::new(
-                    "surface-body.offset-not-certified",
-                    "initial offset fit exceeds 2048 cells",
-                ));
-            }
-            let normal = planar_normal(source, dec)?;
-            let classify = if normal.is_some() {
-                cubic_planar_direction
-            } else {
-                cubic_translation
-            };
-            let mut refine = None;
-            let displacement = if let Some(normal) = normal {
-                let corner = carrier.domain().map(|axis| axis[0]);
-                let span = certified_span_at(carrier, corner, dec)?;
-                let (_, first) = carrier.rational_first_on_span(span, corner, dec)?;
-                let corner_normal = certified_normal(first.each_ref(), dec)?;
-                if normal.iter().filter(|x| !x.is_zero()).count() == 1 {
-                    let axis = normal.iter().position(|x| !x.is_zero()).unwrap();
-                    let mut step = [(); 3].map(|_| Rational::zero());
-                    step[axis] = match corner_normal[axis].sign() {
-                        Sign::Positive => dec.exact_clone(&distance_mm)?,
-                        Sign::Negative => dec.exact_sub(&Rational::zero(), &distance_mm)?,
-                        Sign::Zero => return Err(failure("surface normal may vanish")),
+            offset_within(
+                &self.source,
+                distance_mm,
+                &self.body.options.tolerance_mm,
+                |_| {
+                    let Surface::BSpline(SplineSupport::RationalPatch(patch)) =
+                        &self.body.definition().faces[0].surface
+                    else {
+                        return Err(failure("sheet has no rational spline carrier"));
                     };
-                    Some(step)
-                } else {
-                    Some(certified_displacement(corner_normal, &distance_mm, tolerance, dec)?.0)
-                }
-            } else {
-                None
-            };
-            for _ in 0..14 {
-                let [nu, nv] = intervals.each_ref().map(Vec::len);
-                if product(nu, nv)? > 2048 {
-                    break;
-                }
-                let grid = BicubicGrid::prepare(
-                    [
-                        offset_knots_with(&intervals[0], dec, |dec, knot| dec.exact_clone(knot))?,
-                        offset_knots_with(&intervals[1], dec, |dec, knot| dec.exact_clone(knot))?,
-                    ],
-                    dec,
-                )?;
-                let sample = |u: &Rational,
-                              v: &Rational,
-                              dec: &mut Decider|
-                 -> Result<RationalPoint, Refusal> {
-                    let uv = [u, v];
-                    let span = certified_span_at(carrier, uv, dec)?;
-                    if let Some(step) = &displacement {
-                        // Rounding the position before interpolation introduces spurious
-                        // high-degree terms along directions already represented exactly.
-                        let point = carrier.rational_point_on_span(span, uv, dec)?;
-                        Ok([
-                            dec.exact_add(&point[0], &step[0])?,
-                            dec.exact_add(&point[1], &step[1])?,
-                            dec.exact_add(&point[2], &step[2])?,
-                        ])
-                    } else {
-                        let (mut point, first) = carrier.rational_first_on_span(span, uv, dec)?;
-                        let normal = certified_normal(first.each_ref(), dec)?;
-                        let (step, approximate) =
-                            certified_displacement(normal, &distance_mm, tolerance, dec)?;
-                        for (coordinate, displacement) in point.iter_mut().zip(&step) {
-                            *coordinate = if approximate && !displacement.is_zero() {
-                                let precision = sampling_precision(displacement, tolerance, dec);
-                                let rounded = dec.exact_ball(displacement, precision)?;
-                                let rounded = dec.exact_ball_mid(&rounded)?;
-                                dec.exact_add(coordinate, &rounded)?
-                            } else {
-                                dec.exact_add(coordinate, displacement)?
-                            };
-                        }
-                        Ok(point)
-                    }
-                };
-                let [u_nodes, v_nodes] = grid.nodes();
-                let mut samples = Vec::new();
-                samples
-                    .try_reserve_exact(product(u_nodes.len(), v_nodes.len())?)
-                    .map_err(|err| failure(err.to_string()))?;
-                for u in u_nodes {
-                    for v in v_nodes {
-                        samples.push(sample(u, v, dec)?);
-                    }
-                }
-                let net = grid.interpolate(samples, dec)?;
-                let fit = net.to_offset_fit(dec)?;
-                dec.reserve_exact_steps((nu as u64).saturating_add(nv as u64))?;
-                let mut splits = [vec![false; nu], vec![false; nv]];
-                let mut maximum = Rational::zero();
-                for (i, u) in intervals[0].iter().enumerate() {
-                    for (j, v) in intervals[1].iter().enumerate() {
-                        // Open clamped cubics with simple internal knots: the
-                        // first nonempty knot span in either axis has index 3.
-                        match fit.normal_offset_span_error(
-                            carrier,
-                            [u.source_span, v.source_span],
-                            [3 + i, 3 + j],
-                            &distance_mm,
-                            &self.body.options.tolerance_mm,
-                            dec,
-                        )? {
-                            Some(bound)
-                                if !dec
-                                    .exact_cmp(&bound, &self.body.options.tolerance_mm)?
-                                    .is_gt() =>
-                            {
-                                if dec.exact_cmp(&bound, &maximum)?.is_gt() {
-                                    maximum = bound;
-                                }
-                            }
-                            Some(_) => {
-                                let directions = match refine {
-                                    Some(directions) => directions,
-                                    None => {
-                                        let directions = match [
-                                            classify(carrier, 0, dec)?,
-                                            classify(carrier, 1, dec)?,
-                                        ] {
-                                            [true, false] => [false, true],
-                                            [false, true] => [true, false],
-                                            _ => [true, true],
-                                        };
-                                        refine = Some(directions);
-                                        directions
-                                    }
-                                };
-                                splits[0][i] |= directions[0];
-                                splits[1][j] |= directions[1];
-                            }
-                            None => {
-                                splits[0][i] = true;
-                                splits[1][j] = true;
-                            }
-                        }
-                    }
-                }
-                if splits.iter().all(|flags| !flags.contains(&true)) {
-                    return Ok(CertifiedSplineOffset {
-                        net,
-                        error_upper_mm: maximum,
-                    });
-                }
-                for (axis, flags) in intervals.iter_mut().zip(splits) {
-                    let mut next = reserve(axis.len() + flags.iter().filter(|x| **x).count(), dec)?;
-                    for (interval, split) in axis.drain(..).zip(flags) {
-                        if split {
-                            let [lo, hi] = interval.bounds;
-                            let mid = exact_parameter(&lo, &hi, 1, 2, dec)?;
-                            for bounds in [[lo, dec.exact_clone(&mid)?], [mid, hi]] {
-                                next.push(OffsetInterval {
-                                    source_span: interval.source_span,
-                                    bounds,
-                                });
-                            }
-                        } else {
-                            next.push(interval);
-                        }
-                    }
-                    *axis = next;
-                }
-            }
-            Err(Refusal::new(
-                "surface-body.offset-not-certified",
-                "could not prove the whole-face offset tolerance within 14 fits and 2048 cells per fit",
-            ))
+                    Ok(Cow::Borrowed(patch.carrier()))
+                },
+                None,
+                dec,
+            )
         })
     }
+}
+
+/// The certified offset of a clamped `source`, with `carrier` its B-spline
+/// form, asked for only when the offset is not affine.
+fn offset_within<'a>(
+    source: &RationalSplineSurface,
+    distance_mm: Rational,
+    tolerance: &Rational,
+    carrier: impl FnOnce(&mut Decider) -> Result<Cow<'a, BSplineSurface>, Refusal>,
+    digits: Option<u32>,
+    dec: &mut Decider,
+) -> Result<CertifiedSplineOffset, Refusal> {
+    if distance_mm.is_zero() {
+        return Err(failure("offset distance must be nonzero"));
+    }
+    if let Some(directions) = affine_directions(source, dec)? {
+        return affine_offset(source, directions, &distance_mm, tolerance, dec);
+    }
+    let carrier = carrier(dec)?;
+    let carrier = carrier.as_ref();
+    let divisions = source.degrees().map(|d| d.div_ceil(3).max(1));
+    let mut intervals = [
+        offset_intervals_with(
+            source,
+            0,
+            divisions[0],
+            dec,
+            exact_parameter,
+            Decider::exact_eq,
+        )?,
+        offset_intervals_with(
+            source,
+            1,
+            divisions[1],
+            dec,
+            exact_parameter,
+            Decider::exact_eq,
+        )?,
+    ];
+    if product(intervals[0].len(), intervals[1].len())? > 2048 {
+        return Err(Refusal::new(
+            "surface-body.offset-not-certified",
+            "initial offset fit exceeds 2048 cells",
+        ));
+    }
+    let normal = planar_normal(source, dec)?;
+    let classify = if normal.is_some() {
+        cubic_planar_direction
+    } else {
+        cubic_translation
+    };
+    let mut refine = None;
+    let displacement = if let Some(normal) = normal {
+        let corner = carrier.domain().map(|axis| axis[0]);
+        let span = certified_span_at(carrier, corner, dec)?;
+        let (_, first) = carrier.rational_first_on_span(span, corner, dec)?;
+        let corner_normal = certified_normal(first.each_ref(), dec)?;
+        if normal.iter().filter(|x| !x.is_zero()).count() == 1 {
+            let axis = normal.iter().position(|x| !x.is_zero()).unwrap();
+            let mut step = [(); 3].map(|_| Rational::zero());
+            step[axis] = match corner_normal[axis].sign() {
+                Sign::Positive => dec.exact_clone(&distance_mm)?,
+                Sign::Negative => dec.exact_sub(&Rational::zero(), &distance_mm)?,
+                Sign::Zero => return Err(failure("surface normal may vanish")),
+            };
+            Some(step)
+        } else {
+            Some(certified_displacement(corner_normal, &distance_mm, tolerance, dec)?.0)
+        }
+    } else {
+        None
+    };
+    for _ in 0..14 {
+        let [nu, nv] = intervals.each_ref().map(Vec::len);
+        if product(nu, nv)? > 2048 {
+            break;
+        }
+        let grid = BicubicGrid::prepare(
+            [
+                offset_knots_with(&intervals[0], dec, |dec, knot| dec.exact_clone(knot))?,
+                offset_knots_with(&intervals[1], dec, |dec, knot| dec.exact_clone(knot))?,
+            ],
+            dec,
+        )?;
+        let sample =
+            |u: &Rational, v: &Rational, dec: &mut Decider| -> Result<RationalPoint, Refusal> {
+                let uv = [u, v];
+                let span = certified_span_at(carrier, uv, dec)?;
+                if let Some(step) = &displacement {
+                    // Rounding the position before interpolation introduces spurious
+                    // high-degree terms along directions already represented exactly.
+                    let point = carrier.rational_point_on_span(span, uv, dec)?;
+                    Ok([
+                        dec.exact_add(&point[0], &step[0])?,
+                        dec.exact_add(&point[1], &step[1])?,
+                        dec.exact_add(&point[2], &step[2])?,
+                    ])
+                } else {
+                    let (mut point, first) = carrier.rational_first_on_span(span, uv, dec)?;
+                    let normal = certified_normal(first.each_ref(), dec)?;
+                    let (step, approximate) =
+                        certified_displacement(normal, &distance_mm, tolerance, dec)?;
+                    for (coordinate, displacement) in point.iter_mut().zip(&step) {
+                        *coordinate = if approximate && !displacement.is_zero() {
+                            let precision = sampling_precision(displacement, tolerance, dec);
+                            let rounded = dec.exact_ball(displacement, precision)?;
+                            let rounded = dec.exact_ball_mid(&rounded)?;
+                            dec.exact_add(coordinate, &rounded)?
+                        } else {
+                            dec.exact_add(coordinate, displacement)?
+                        };
+                    }
+                    Ok(point)
+                }
+            };
+        let [u_nodes, v_nodes] = grid.nodes();
+        let mut samples = Vec::new();
+        samples
+            .try_reserve_exact(product(u_nodes.len(), v_nodes.len())?)
+            .map_err(|err| failure(err.to_string()))?;
+        for u in u_nodes {
+            for v in v_nodes {
+                samples.push(sample(u, v, dec)?);
+            }
+        }
+        let net = grid.interpolate(samples, dec)?;
+        // The bound below is proved for the net as returned, so rounding
+        // its controls first costs only the rounding's share of the bound.
+        let net = match digits {
+            Some(digits) => decimal_net(net, digits, dec)?,
+            None => net,
+        };
+        let fit = net.to_offset_fit(dec)?;
+        dec.reserve_exact_steps((nu as u64).saturating_add(nv as u64))?;
+        let mut splits = [vec![false; nu], vec![false; nv]];
+        let mut maximum = Rational::zero();
+        for (i, u) in intervals[0].iter().enumerate() {
+            for (j, v) in intervals[1].iter().enumerate() {
+                // Open clamped cubics with simple internal knots: the
+                // first nonempty knot span in either axis has index 3.
+                match fit.normal_offset_span_error(
+                    carrier,
+                    [u.source_span, v.source_span],
+                    [3 + i, 3 + j],
+                    &distance_mm,
+                    tolerance,
+                    dec,
+                )? {
+                    Some(bound) if !dec.exact_cmp(&bound, tolerance)?.is_gt() => {
+                        if dec.exact_cmp(&bound, &maximum)?.is_gt() {
+                            maximum = bound;
+                        }
+                    }
+                    Some(_) => {
+                        let directions = match refine {
+                            Some(directions) => directions,
+                            None => {
+                                let directions = match [
+                                    classify(carrier, 0, dec)?,
+                                    classify(carrier, 1, dec)?,
+                                ] {
+                                    [true, false] => [false, true],
+                                    [false, true] => [true, false],
+                                    _ => [true, true],
+                                };
+                                refine = Some(directions);
+                                directions
+                            }
+                        };
+                        splits[0][i] |= directions[0];
+                        splits[1][j] |= directions[1];
+                    }
+                    None => {
+                        splits[0][i] = true;
+                        splits[1][j] = true;
+                    }
+                }
+            }
+        }
+        if splits.iter().all(|flags| !flags.contains(&true)) {
+            return Ok(CertifiedSplineOffset {
+                net,
+                error_upper_mm: maximum,
+            });
+        }
+        for (axis, flags) in intervals.iter_mut().zip(splits) {
+            let mut next = reserve(axis.len() + flags.iter().filter(|x| **x).count(), dec)?;
+            for (interval, split) in axis.drain(..).zip(flags) {
+                if split {
+                    let [lo, hi] = interval.bounds;
+                    let mid = match digits {
+                        Some(_) => decimal_between(&lo, &hi, dec)?,
+                        None => exact_parameter(&lo, &hi, 1, 2, dec)?,
+                    };
+                    for bounds in [[lo, dec.exact_clone(&mid)?], [mid, hi]] {
+                        next.push(OffsetInterval {
+                            source_span: interval.source_span,
+                            bounds,
+                        });
+                    }
+                } else {
+                    next.push(interval);
+                }
+            }
+            *axis = next;
+        }
+    }
+    Err(Refusal::new(
+        "surface-body.offset-not-certified",
+        "could not prove the whole-face offset tolerance within 14 fits and 2048 cells per fit",
+    ))
 }
 
 #[cfg(test)]

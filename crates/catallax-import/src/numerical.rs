@@ -13,6 +13,7 @@ use catallax_topology::{BodyId, Model, Sense, numerical as n};
 use crate::{ImportRefusal, RepairRecord, Solid, Vec3, geometry_source::ParsedStep};
 
 mod analytic;
+pub(crate) use analytic::spline_parts;
 mod cones;
 
 pub(crate) use analytic::constructed::sew_with_reconstruction;
@@ -372,7 +373,15 @@ fn import_document(
         let definition = planar_definition(solid, dec)?;
         bodies.push((
             solid.name.clone(),
-            admit(&solid.name, definition, options, recorded, cap, dec)?,
+            admit(
+                &solid.name,
+                definition,
+                Vec::new(),
+                options,
+                recorded,
+                cap,
+                dec,
+            )?,
         ));
     }
     Ok(StepImport::Numerical(Box::new(NumericalImport {
@@ -392,6 +401,7 @@ fn import_document(
 fn admit(
     solid: &str,
     definition: n::NumericalDefinition,
+    native_trims: Vec<n::NumericalNativeTrim>,
     options: &n::NumericalOptions,
     recorded: Option<&Rational>,
     cap: &mut EdgeCap,
@@ -401,7 +411,7 @@ fn admit(
         Some(recorded) => n::admit_recorded(
             catallax_topology::BodyKind::Solid,
             definition,
-            Vec::new(),
+            native_trims,
             options.clone(),
             recorded,
             dec,
@@ -409,7 +419,7 @@ fn admit(
         None => n::admit_import_under(
             n::gap::Limits { work: cap.work },
             definition,
-            Vec::new(),
+            native_trims,
             options.clone(),
             dec,
         )
@@ -424,9 +434,12 @@ fn admit(
 // Only verified, retained source definitions from the opened-file transaction
 // enter here. The existing byte entry and its planar-only policy are unchanged.
 // `recorded` is the tolerance the file recorded for a definition that is the
-// file's own, with no healing between.
+// file's own, with no healing between. `family`, the file's source, lets
+// spline parts go to the spline family.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn admit_retained_definition(
     file: &crate::StepFile,
+    family: Option<&crate::geometry_source::ParsedStep>,
     verified_sha256: &str,
     strict_refusal: ImportRefusal,
     options: &n::NumericalOptions,
@@ -444,6 +457,7 @@ pub(crate) fn admit_retained_definition(
     analytic::admit_definition(
         cap,
         file,
+        family,
         verified_sha256,
         strict_refusal,
         options,

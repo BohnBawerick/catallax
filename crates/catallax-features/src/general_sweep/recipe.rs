@@ -83,6 +83,7 @@ pub fn requires_numerical(recipe: &Recipe) -> bool {
         Operation::Sweep { guide, twist, .. } => {
             guide.is_some() || twist.as_ref().is_some_and(|n| !n.value().is_zero())
         }
+        Operation::Loft { rails, .. } => !rails.is_empty(),
         _ => false,
     })
 }
@@ -96,6 +97,9 @@ pub(crate) fn path_needs_numerical(recipe: &Recipe, path: &StepId) -> bool {
     }
     let mut numerical = false;
     for step in &recipe.steps {
+        if let Operation::Loft { rails, .. } = &step.op {
+            numerical |= rails.contains(path);
+        }
         if let Operation::Sweep {
             path: spine,
             guide,
@@ -154,7 +158,25 @@ impl Context {
         dec: &mut Decider,
     ) -> Result<(BodyId, Rational), Refusal> {
         let (id, definition) = authored_definition(recipe, step, &self.tolerance)?;
-        let (body, radius, checks) = append(model, &definition, &step.id, Some(&id), dec)?;
+        let (definition, checks, roles) = super::definition(&definition, dec)?;
+        let (body, radius) = insert(model, definition, roles, &step.id, Some(&id), dec)?;
+        self.checks.insert(step.id.clone(), checks);
+        Ok((body, radius))
+    }
+
+    /// A loft with rails (RECIPE.md section 4.12.1), fitted under the
+    /// context's tolerance.
+    pub fn guided_loft(
+        &mut self,
+        model: &mut Model,
+        recipe: &Recipe,
+        step: &Step,
+        profiles: &im::OrdMap<StepId, crate::Profile>,
+        dec: &mut Decider,
+    ) -> Result<(BodyId, Rational), Refusal> {
+        let (definition, checks, roles) =
+            super::guided_loft::definition(recipe, step, profiles, &self.tolerance, dec)?;
+        let (body, radius) = insert(model, definition, roles, &step.id, None, dec)?;
         self.checks.insert(step.id.clone(), checks);
         Ok((body, radius))
     }
@@ -206,14 +228,14 @@ pub fn authored_definition(
     Ok((id, definition))
 }
 
-fn append(
+fn insert(
     model: &mut Model,
-    recipe: &SweepRecipe,
+    definition: NumericalDefinition,
+    roles: Vec<Role>,
     step: &StepId,
     path: Option<&ElementId>,
     dec: &mut Decider,
-) -> Result<(BodyId, Rational, SweepChecks), Refusal> {
-    let (definition, checks, roles) = super::definition(recipe, dec)?;
+) -> Result<(BodyId, Rational), Refusal> {
     let mut radius = q(0);
     for face in &definition.faces {
         if let Surface::BSpline(support) = &face.surface {
@@ -291,10 +313,13 @@ fn append(
         wires: Vec::new(),
         marks: Default::default(),
     });
-    Ok((body, radius, checks))
+    Ok((body, radius))
 }
 
-fn recipe_path(recipe: &Recipe, path: &StepId) -> Result<(ElementId, SweepPath), Refusal> {
+pub(super) fn recipe_path(
+    recipe: &Recipe,
+    path: &StepId,
+) -> Result<(ElementId, SweepPath), Refusal> {
     let rail = recipe.step(path).ok_or_else(|| bad("missing sweep path"))?;
     let Operation::Path { start, segments } = &rail.op else {
         return Err(bad("a sweep input must be a path"));

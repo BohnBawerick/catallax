@@ -612,9 +612,22 @@ fn build(
                         .fold(Rational::zero(), |sum, n| sum + n.value().abs()),
             }
         }
-        Operation::Loft { sections, shape } => {
-            let (body, radius) =
-                crate::loft::build(model, recipe, sections, *shape, &step.id, profiles, dec)?;
+        Operation::Loft {
+            sections,
+            shape,
+            rails,
+        } => {
+            let (body, radius) = if rails.is_empty() {
+                crate::loft::build(model, recipe, sections, *shape, &step.id, profiles, dec)?
+            } else {
+                let context = numerical_sweep.as_deref_mut().ok_or_else(|| {
+                    Refusal::new(
+                        "loft.requires-numerical-evaluation",
+                        "lofts guided by rails require numerical admission under a stated tolerance",
+                    )
+                })?;
+                context.guided_loft(model, recipe, step, profiles, dec)?
+            };
             BodyValue { body, radius }
         }
         Operation::Sweep {

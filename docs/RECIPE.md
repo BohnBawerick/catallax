@@ -1121,6 +1121,7 @@ The guide/twist 90° → 180° and helical-twist 30° → 45° cases likewise bu
 |---|---|
 | `sections` | at least two, each a sketch step `profile` and a `start` segment for each of its loops |
 | `shape` | `"ruled"` or `"smooth"` |
+| `rails` | optional path steps the side faces follow (section 4.12.1), each named once; versions 4 and later |
 
 **Definition.** Loops correspond by their place in each section's `start` list, which must cover every loop once. All sections have the same number of loops. Walk each loop from its designated segment in stored order. Version 4 uses the following rational charts instead of fraction of arc length.
 
@@ -1144,6 +1145,31 @@ Orient the first cap inward against increasing station, the last outward, and th
 Explicit start segments keep correspondence independent of geometric nearest-point guesses. Automatic chart refinement accepts different counts while making every split derivable from the input. The trade-off is that adding an authored segment changes its loop's uniform parameter allocation and can change the loft; editors must treat that as a geometry edit. Exact rational spline carriers and joined logical chart faces support this construction; general patch intersections remain a coverage gap, not a consequence of algebraic coefficients alone.
 
 The Rust schema retains `sections`, their ordered per-loop `start` ids and `shape` without adding inferred correspondence. `Recipe::loft_parameterization()` distinguishes legacy version 3 arc length from version 4/5 rational charts. The version 4/5 structural check rejects unequal loop counts with `recipe.loft-loops`, but accepts unequal segment counts. Parsing and canonical writing preserve the saved format. The B-rep application entry evaluates version 4/5 rational lofts with certified whole-body admission, physical names, display, requested properties and STEP. See [the loft case inventory](LOFT-CASES.md) for sufficient admission conditions and remaining typed coverage refusals. The [field loft compiler](FIELD.md) admits its own certified subset of rational-chart recipes. Legacy arc-length lofts retain a typed refusal.
+
+#### 4.12.1 Guide rails
+
+A loft with `rails` is a different solid from the plain loft above. Its stations follow the rails. It is built only as a numerical body, by `catallax_app::numerical_sweeps::build` under the caller's stated tolerance `T`, and admitted like a numerical sweep (section 4.11.2). The exact application entry refuses it with `loft.requires-numerical-evaluation`.
+
+**Rails.** A rail is a path step with one segment: a line, a spline, or an arc of less than a half turn. One or two rails are built. A rail crosses the plane of every section once, in section order. Where it crosses the first section's plane it meets a point of one loop of the first section, at the common loop parameter `u*` of section 4.12. At every other section the rail must pass within `T/4` of that section's point at the same `u*`. A rail therefore never pairs points differently from the authored starts.
+
+**Stations.** Let the sections stand at station parameter `s = 0, 1, ..., n-1`. The plain loft at `s` is the section 4.12 interpolation of every chart control at `s`: linear for `"ruled"`, the natural cubic for `"smooth"`. At a section the station is the section itself. Between sections `i` and `i+1`, each rail's guided point `g` is the plain station's point at `u*`. Its target is where the rail crosses the plane through `g` whose normal blends the two sections' normals linearly in `s`. The station is the plain station moved by a map that puts every guided point on its target:
+
+- With one rail, let `c` be the mean of the plain station's points at the common chart breakpoints, and `d` the unit direction of the derivative of `c` in `s`. The map keeps each point's component along `d`, shifts it along `d` by the difference between the target and `g` in that direction, and turns and sizes its part across `d` about `c` so that `g` lands on its target.
+- With two rails, the map is `x -> r1 + k R (x - g1)`. `R` is the smallest rotation that takes the direction of `g2 - g1` to that of `r2 - r1`, and `k = |r2 - r1| / |g2 - g1|`.
+
+These maps adapt the station maps of solidcore's guided loft ([THIRD-PARTY](THIRD-PARTY.md#solidcore-guided-lofts)). solidcore lets a rail guide a different section point at each section. Here the explicit correspondence fixes `u*`, so the guided edge is one curve of the skin.
+
+**Fit and certificate.** Stations start at the sections. Each span between neighbouring stations is one cubic in `s` through the stations at its ends and its thirds, as in the numerical sweep. The edge a rail guides is the fit's curve at `u*`. Its weight does not vary along the span, so it is a polynomial cubic. The rail's parameter is carried by the cubic through the rail's parameters at the same four stations, composed exactly with the rail's Bezier form within one knot span, and linearly otherwise. The largest Bernstein coefficient of the difference, in exact rationals and divided by the rail's least composed weight, bounds the distance between the two curves both ways: every point of either lies within it of the other. A span is split at its middle while a rail's bound exceeds `T` or the fit misses its stations by more than `T/4` at seven sampled points. At 4096 spans the loft refuses with `loft.rail-station-cap` and names the bound reached. No tolerance is enlarged. `SweepChecks::rail_bounds_mm` reports each rail's largest bound.
+
+An arc rail of angle `theta` below a half turn is the exact rational quadratic from its start through `c + (a + b) / (1 + cos theta)` to its end, where `a` and `b` run from the centre `c` to the ends, with weights `(1, k, k)` and `k = (1 + cos theta) / 2`. This is the common Mobius form of section 4.12. Its parameter at angle fraction `t` follows in binary64 from the symmetric form's half-angle tangents, and the certificate holds for any parameter map.
+
+**Names.** As section 4.12: `start`, `end` and `side.segment` of the first section. Each span is a separate face with the same origin.
+
+**Refusals.** `loft.rails-unsupported` for three or more rails; a warped station map is not built. `loft.rail-kind` for a helix or an arc of a half turn or more, and `sweep.numerical-definition` for a rail of several segments. `loft.rail-crossing` when a rail does not cross each section's plane once and in order, or misses a station's plane between two sections. `loft.rail-off-section` when a rail misses a section's point at `u*`. `loft.rail-centre` when one rail passes through the loft's middle. `loft.rails-meet` when two rails start at one point or close a station to nothing. `loft.rails-empty` for empty sections. Rails in version 3 and a rail named twice are recipe errors.
+
+#### 4.12.2 Section matching proposal
+
+`catallax_features::loft_proposal::propose` proposes the `start` ids an editor writes for a list of section sketches. It does not change the recipe's meaning: the saved recipe keeps explicit starts. The first section keeps each loop's first segment. Each later loop pairs with a first-section loop of the same nesting depth whose centre sits at the nearest offset from its section's centre. For a paired loop the proposal tries every segment as the start. It takes 48 points at equal steps of the common loop parameter of section 4.12, centres them on the loop's mean and divides them by the loop's root-mean-square radius. It keeps the start whose points lie closest to the first loop's in least squares. Loops whose winding opposes the first section's are listed in `LoftProposal::reversed`. The loft refuses such a correspondence until the editor reverses the loop. The idea follows solidcore's section matching; no code is carried.
 
 ### 4.13 Pattern
 

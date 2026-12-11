@@ -130,7 +130,7 @@ fn curve64(source: &RationalSplineCurve) -> Result<Curve64, ImportError> {
 
 #[derive(Default)]
 pub(crate) struct OffsetFits {
-    legacy: BTreeMap<String, OffsetFit>,
+    fits: BTreeMap<String, (OffsetInput, OffsetFit)>,
     meridian: Option<(String, PreparedMeridian)>,
 }
 
@@ -185,16 +185,26 @@ fn offset_fit_error(face: &crate::Face, error: &Refusal) -> ImportError {
     )
 }
 
+#[derive(PartialEq, Eq)]
+struct OffsetInput {
+    basis: RationalSplineSurface,
+    distance: Rational,
+    target: Rational,
+}
+
 enum OffsetFit {
     Certified(n::surface::CertifiedSplineOffset, u64),
-    Refused { adaptive_eligible: bool },
+    Refused {
+        error: Refusal,
+        adaptive_eligible: bool,
+    },
 }
 
 impl OffsetFits {
     pub(crate) fn has_refusal(&self) -> bool {
-        self.legacy
+        self.fits
             .values()
-            .any(|fit| matches!(fit, OffsetFit::Refused { .. }))
+            .any(|(_, fit)| matches!(fit, OffsetFit::Refused { .. }))
     }
 
     pub(super) fn prepare_retry(
@@ -206,7 +216,13 @@ impl OffsetFits {
             return Ok(false);
         }
         for face in file.solids.iter().flat_map(|solid| &solid.faces) {
-            let Some(OffsetFit::Refused { adaptive_eligible }) = self.legacy.get(&face.name) else {
+            let Some((
+                _,
+                OffsetFit::Refused {
+                    adaptive_eligible, ..
+                },
+            )) = self.fits.get(&face.name)
+            else {
                 continue;
             };
             let crate::Surface::Retained(retained) = &face.surface else {
@@ -226,6 +242,86 @@ impl OffsetFits {
             }
         }
         Ok(false)
+    }
+
+    fn spline_fit(
+        &mut self,
+        face: &crate::Face,
+        input: OffsetInput,
+        extended: bool,
+        dec: &mut Decider,
+    ) -> Result<(RationalSplineSurface, Option<Rational>), ImportError> {
+        let mut previous_refusal = None;
+        if extended {
+            for (_, fit) in self.fits.values().filter(|(key, _)| key == &input) {
+                match fit {
+                    OffsetFit::Certified(fit, work) => {
+                        dec.charge_work(*work)?;
+                        return Ok((fit.net().clone(), Some(fit.error_upper_mm().clone())));
+                    }
+                    OffsetFit::Refused {
+                        error,
+                        adaptive_eligible,
+                    } => {
+                        previous_refusal = Some((error, *adaptive_eligible));
+                    }
+                }
+            }
+            if let Some((error, false)) = previous_refusal {
+                return Err(offset_fit_error(face, error));
+            }
+        }
+
+        let before = catallax_numbers::current_operation_work().used;
+        let mut adaptive_eligible = false;
+        let fit = fit_offset(
+            &input.basis,
+            &input.distance,
+            &input.target,
+            |basis, distance, target, dec| {
+                if !extended {
+                    n::surface::certified_global_offset(
+                        basis,
+                        distance,
+                        target,
+                        &mut adaptive_eligible,
+                        dec,
+                    )
+                } else if previous_refusal.is_some() {
+                    n::surface::certified_adaptive_offset(basis, distance, target, dec)
+                } else {
+                    n::surface::certified_offset(basis, distance, target, dec)
+                }
+            },
+            dec,
+        );
+        match fit {
+            Ok(fit) => {
+                let result = (fit.net().clone(), Some(fit.error_upper_mm().clone()));
+                let work = catallax_numbers::current_operation_work()
+                    .used
+                    .saturating_sub(before);
+                self.fits
+                    .insert(face.name.clone(), (input, OffsetFit::Certified(fit, work)));
+                Ok(result)
+            }
+            Err(error) => {
+                let refusal = offset_fit_error(face, &error);
+                if !extended {
+                    self.fits.insert(
+                        face.name.clone(),
+                        (
+                            input,
+                            OffsetFit::Refused {
+                                error,
+                                adaptive_eligible,
+                            },
+                        ),
+                    );
+                }
+                Err(refusal)
+            }
+        }
     }
 
     fn take_meridian(&mut self, face: &str) -> Option<PreparedMeridian> {
@@ -269,10 +365,12 @@ pub(super) fn carrier(
         crate::Surface::Retained(retained) => {
             let target = &options.tolerance_mm / &Rational::from_i64(OFFSET_SHARE);
             let prepared = offsets.take_meridian(&face.name);
-            let previous = offsets.legacy.get(&face.name);
             if let Some(prepared) = prepared {
                 prepared.fit(face, &target, dec)?
-            } else if let Some(OffsetFit::Certified(fit, work)) = previous {
+            } else if extended
+                && let Some((input, OffsetFit::Certified(fit, work))) = offsets.fits.get(&face.name)
+                && input.target == target
+            {
                 dec.charge_work(*work)?;
                 (fit.net().clone(), Some(fit.error_upper_mm().clone()))
             } else {
@@ -288,54 +386,12 @@ pub(super) fn carrier(
                 use crate::geometry_source::OffsetBasis;
                 match basis {
                     OffsetBasis::Spline(basis) => {
-                        let basis = decimal_parameters(basis, dec)?;
-                        let before = catallax_numbers::current_operation_work().used;
-                        let mut adaptive_eligible = false;
-                        let fit = fit_offset(
-                            &basis,
-                            &distance,
-                            &target,
-                            |basis, distance, target, dec| {
-                                if !extended {
-                                    n::surface::certified_global_offset(
-                                        basis,
-                                        distance,
-                                        target,
-                                        &mut adaptive_eligible,
-                                        dec,
-                                    )
-                                } else if previous.is_some() {
-                                    n::surface::certified_adaptive_offset(
-                                        basis, distance, target, dec,
-                                    )
-                                } else {
-                                    n::surface::certified_offset(basis, distance, target, dec)
-                                }
-                            },
-                            dec,
-                        );
-                        let fit = match fit {
-                            Ok(fit) => fit,
-                            Err(error) => {
-                                if !extended {
-                                    offsets.legacy.insert(
-                                        face.name.clone(),
-                                        OffsetFit::Refused { adaptive_eligible },
-                                    );
-                                }
-                                return Err(offset_fit_error(face, &error));
-                            }
+                        let input = OffsetInput {
+                            basis: decimal_parameters(basis, dec)?,
+                            distance,
+                            target,
                         };
-                        let result = (fit.net().clone(), Some(fit.error_upper_mm().clone()));
-                        if !extended {
-                            let work = catallax_numbers::current_operation_work()
-                                .used
-                                .saturating_sub(before);
-                            offsets
-                                .legacy
-                                .insert(face.name.clone(), OffsetFit::Certified(fit, work));
-                        }
-                        result
+                        offsets.spline_fit(face, input, extended, dec)?
                     }
                     OffsetBasis::Revolution(revolution) => {
                         let prepared = PreparedMeridian::new(revolution, distance, dec)?
@@ -1054,4 +1110,83 @@ impl Carrier {
             dec,
         )?)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn p22_offset_carrier_reuses_fit_across_distinct_face_trims() {
+    use catallax_numbers::with_operation_budget;
+
+    let ridge = include_str!("../../../tests/fixtures/offset-spline-ridge.step");
+    let mut spline = String::new();
+    let rows = [0, 2, 4, 8, 10, 12]
+        .into_iter()
+        .zip([0, 0, 0, 0, 1, 3])
+        .enumerate()
+        .map(|(i, (u, crease))| {
+            let ids = [0, 4, 8, 12].map(|v| {
+                let id = 200 + 4 * i + v / 4;
+                let z = u * (v / 4) + 3 * crease;
+                let (u, v) = (3 * u, 3 * v);
+                spline.push_str(&format!("#{id}=CARTESIAN_POINT('',({u}.,{v}.,{z}.));\n"));
+                format!("#{id}")
+            });
+            format!("({})", ids.join(","))
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    spline.push_str(&format!(
+        "#83=B_SPLINE_SURFACE_WITH_KNOTS('',3,3,({rows}),.UNSPECIFIED.,.F.,.F.,.F.,(4,2,4),(4,4),(0.,0.5,1.),(0.,1.),.UNSPECIFIED.);"
+    ));
+    let ridge = ridge
+        .lines()
+        .find(|line| line.starts_with("#83="))
+        .map(|line| {
+            ridge
+                .replace(line, &spline)
+                .replace("#83,1.,.F.", "#83,4.5,.F.")
+                .replace(
+                    "#144=ADVANCED_FACE('right',(#138),#143",
+                    "#144=ADVANCED_FACE('right',(#138),#84",
+                )
+        })
+        .unwrap();
+    let mut dec = Decider::default();
+    let bytes = ridge.as_bytes();
+    let source = crate::tolerant::read_step(
+        bytes,
+        &crate::sha256_hex(bytes),
+        Default::default(),
+        &mut dec,
+    )
+    .unwrap();
+    let file = source.definition(&mut dec).unwrap();
+    let solid = &file.solids[0];
+    let first = solid.faces.iter().find(|face| face.name == "#151").unwrap();
+    let second = solid.faces.iter().find(|face| face.name == "#144").unwrap();
+    assert_ne!(first.loops, second.loops);
+
+    let options = n::NumericalOptions {
+        tolerance_mm: Rational::from_ratio(9, 25).unwrap(),
+        vertex_tolerance_mm: None,
+    };
+    let mut offsets = OffsetFits::default();
+    let mut fit = |face, extended, budget| {
+        with_operation_budget(budget, || {
+            carrier(
+                solid,
+                face,
+                &options,
+                &mut Vec::new(),
+                extended,
+                &mut offsets,
+                &mut Decider::default(),
+            )
+        })
+    };
+    assert!(fit(first, false, 10_000_000).0.is_err());
+    let first = fit(first, true, 100_000_000).0.unwrap().unwrap();
+    let (second, work) = fit(second, true, 100_000_000);
+    assert_eq!(second.unwrap().unwrap().source, first.source);
+    assert_eq!(work.refunded, 0);
 }

@@ -954,3 +954,50 @@ fn certified_offset_preserves_the_coupled_planar_direction() {
         );
     }
 }
+
+#[test]
+fn p22_collapsed_ruled_offset_skips_adaptive_fit() {
+    use catallax_topology::numerical::surface::{certified_global_offset, certified_offset};
+
+    let mut dec = Decider::default();
+    let controls = ["0"; 4]
+        .into_iter()
+        .map(|_| ["0"; 3].map(q))
+        .chain(
+            [
+                ["1", "0", "0"],
+                ["1", "1/4", "0"],
+                ["1", "3/4", "1/2"],
+                ["1", "1", "1"],
+            ]
+            .map(|point| point.map(q)),
+        )
+        .collect();
+    let source = RationalSplineSurface::new(
+        [1, 2],
+        [
+            ["0", "0", "1", "1"].map(q).to_vec(),
+            ["0", "0", "0", "1/2", "1", "1", "1"].map(q).to_vec(),
+        ],
+        [2, 4],
+        controls,
+        vec![q("1"); 8],
+        &dec,
+    )
+    .unwrap();
+
+    let mut eligible = true;
+    let (global, global_work) = with_operation_budget(20_000_000, || {
+        certified_global_offset(&source, q("1/8"), &q("1/400"), &mut eligible, &mut dec)
+    });
+    let (combined, combined_work) = with_operation_budget(20_000_000, || {
+        certified_offset(&source, q("1/8"), &q("1/400"), &mut Decider::default())
+    });
+
+    assert_eq!(global.err().unwrap(), combined.err().unwrap());
+    assert!(!eligible, "S_v is identically zero along u = 0");
+    assert_eq!(
+        combined_work.used + combined_work.refunded,
+        global_work.used + global_work.refunded,
+    );
+}

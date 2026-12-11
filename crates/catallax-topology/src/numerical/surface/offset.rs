@@ -469,6 +469,12 @@ fn certified_squared_length(point: &RationalPoint, dec: &mut Decider) -> Result<
     Ok(squared)
 }
 
+const ZERO_NORMAL: &str = "surface-body.offset-zero-normal";
+
+fn zero_normal() -> Refusal {
+    Refusal::new(ZERO_NORMAL, "surface normal may vanish")
+}
+
 fn certified_displacement(
     mut normal: RationalPoint,
     distance: &Rational,
@@ -477,7 +483,7 @@ fn certified_displacement(
 ) -> Result<(RationalPoint, bool), Refusal> {
     let squared = certified_squared_length(&normal, dec)?;
     if squared.is_zero() {
-        return Err(failure("surface normal may vanish"));
+        return Err(zero_normal());
     }
     let exact = dec.exact_rational_sqrt(&squared)?;
     let approximate = exact.is_none();
@@ -847,6 +853,7 @@ fn offset_within<'a>(
                 )
             }) {
                 Ok(fit) => return Ok(fit),
+                Err(refusal) if refusal.code == ZERO_NORMAL => return Err(refusal),
                 Err(refusal) => refusal,
             }
         };
@@ -874,7 +881,7 @@ fn offset_within<'a>(
             "adaptive offset is outside the supported fit conditions",
         ));
     }
-    global_fit(
+    let fit = global_fit(
         carrier,
         intervals,
         &distance_mm,
@@ -882,7 +889,15 @@ fn offset_within<'a>(
         normal,
         digits,
         dec,
-    )
+    );
+    if let OffsetStrategy::Global(Some(eligible)) = strategy
+        && fit
+            .as_ref()
+            .is_err_and(|refusal| refusal.code == ZERO_NORMAL)
+    {
+        *eligible = false;
+    }
+    fit
 }
 
 fn global_fit(
@@ -911,7 +926,7 @@ fn global_fit(
             step[axis] = match corner_normal[axis].sign() {
                 Sign::Positive => dec.exact_clone(distance_mm)?,
                 Sign::Negative => dec.exact_sub(&Rational::zero(), distance_mm)?,
-                Sign::Zero => return Err(failure("surface normal may vanish")),
+                Sign::Zero => return Err(zero_normal()),
             };
             Some(step)
         } else {

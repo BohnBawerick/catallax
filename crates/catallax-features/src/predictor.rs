@@ -1,8 +1,10 @@
 //! Exact or fitted for one operation: the quick look and the cap tiers.
 //!
-//! Checkpoint 2 decisions, section 4.5, the predictor. An exact attempt that
-//! has a fitted construction behind it runs under a work cap
-//! (`catallax_numbers::capped_attempt`). The cap is one of two tiers, chosen
+//! Checkpoint 2 decisions, section 4.5, the predictor. An exact `fillet`
+//! attempt that has a fitted construction behind it runs under a work cap
+//! (`catallax_numbers::capped_attempt`). The exact `fillet_variable` and
+//! `fillet_g2` attempts run uncapped, so their answers and refusals stay
+//! those of the exact builders. The cap is one of two tiers, chosen
 //! by a quick look at the attempt's inputs. A wrong tier costs at most the
 //! cap, because the construction that takes over is the one that follows any
 //! refusal of the attempt.

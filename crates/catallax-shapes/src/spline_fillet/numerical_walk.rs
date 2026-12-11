@@ -92,6 +92,16 @@ impl SectionPlane {
     }
 }
 
+/// The guide's unit tangent at `tau`, continued past its ends as the
+/// section planes are.
+pub(super) fn guide_direction(
+    guide: &BSplineCurve,
+    tau: &Rational,
+    dec: &mut Decider,
+) -> Result<[f64; 3], Refusal> {
+    Ok(SectionPlane::new(guide, tau, dec)?.normal64)
+}
+
 fn residual_norm<const N: usize>(values: [f64; N]) -> f64 {
     values.iter().map(|value| value * value).sum::<f64>().sqrt()
 }
@@ -173,12 +183,21 @@ impl Problem {
         dec: &mut Decider,
     ) -> Result<NumericalSpineNode, Refusal> {
         let plane = SectionPlane::new(guide, tau, dec)?;
+        let scale = self.scale(tau, dec)?;
         let x = newton(
             seed,
             self.tolerance,
             |x, dec| {
-                let a = self.supports[0].centre([x[0], x[1]], dec)?;
-                let b = self.supports[1].centre([x[2], x[3]], dec)?;
+                let (a, b) = match &scale {
+                    None => (
+                        self.supports[0].centre([x[0], x[1]], dec)?,
+                        self.supports[1].centre([x[2], x[3]], dec)?,
+                    ),
+                    Some((scale, _)) => (
+                        self.supports[0].centre_scaled([x[0], x[1]], *scale, dec)?,
+                        self.supports[1].centre_scaled([x[2], x[3]], *scale, dec)?,
+                    ),
+                };
                 Ok([a[0] - b[0], a[1] - b[1], a[2] - b[2], plane.residual(a)])
             },
             dec,
@@ -187,8 +206,16 @@ impl Problem {
             [rational(x[0])?, rational(x[1])?],
             [rational(x[2])?, rational(x[3])?],
         ];
-        let (ca, a) = self.supports[0].checked(&parameters[0], dec)?;
-        let (cb, b) = self.supports[1].checked(&parameters[1], dec)?;
+        let ((ca, a), (cb, b)) = match &scale {
+            None => (
+                self.supports[0].checked(&parameters[0], dec)?,
+                self.supports[1].checked(&parameters[1], dec)?,
+            ),
+            Some((_, scale)) => (
+                self.supports[0].checked_scaled(&parameters[0], scale, dec)?,
+                self.supports[1].checked_scaled(&parameters[1], scale, dec)?,
+            ),
+        };
         let centre = std::array::from_fn(|i| (&a[i].mid() + &b[i].mid()).mul_pow2(-1));
         let offset = offset_error(&centre, [&a, &b]);
         let section = plane.checked_error(&centre, dec)?;

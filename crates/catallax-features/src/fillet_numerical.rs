@@ -59,8 +59,12 @@ fn point_at(curve: &Curve, t: &Rational, dec: &Decider) -> Result<[Rational; 3],
                 .plus(&line.dir.scaled(&Real::from_rational(t.clone())));
             Ok([scalar(&p.x, dec)?, scalar(&p.y, dec)?, scalar(&p.z, dec)?])
         }
+        Curve::Circle(_) | Curve::Ellipse(_) => Ok(curve
+            .evaluate(&Ball::from_rational(t, 128), dec)?
+            .ok_or_else(|| bad("a conic border has no chart"))?
+            .map(|v| v.mid())),
         _ => Err(bad(
-            "a numerical spline fillet needs native line or spline border curves",
+            "a numerical spline fillet needs native line, conic or spline border curves",
         )),
     }
 }
@@ -265,7 +269,21 @@ fn project(
                     line.dir.z.to_f64(),
                 ],
             ),
-            _ => return Err(bad("a fillet border is not a native line or spline")),
+            Curve::Circle(_) | Curve::Ellipse(_) => {
+                let step = 1e-7 * t.abs().max(1.0);
+                let near = |offset: f64| -> Result<[f64; 3], Refusal> {
+                    Ok(point_at(&edge.curve, &rational(t + offset)?, dec)?
+                        .map(|v| v.to_f64_nearest()))
+                };
+                let (ahead, behind) = (near(step)?, near(-step)?);
+                (
+                    near(0.0)?,
+                    std::array::from_fn(|i| (ahead[i] - behind[i]) / (2.0 * step)),
+                )
+            }
+            _ => {
+                return Err(bad("a fillet border is not a native line, conic or spline"));
+            }
         };
         dec.charge_work(32)?;
         let squared = tangent.iter().map(|v| v * v).sum::<f64>();

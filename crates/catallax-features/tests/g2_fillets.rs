@@ -410,7 +410,8 @@ fn unsupported_and_invalid_g2_fillets_refuse_by_name() {
     );
     // A band wider than the side face reaches the bottom face.
     assert!(refusal(&rounded(&["x_max"], "12", None)).starts_with("fillet.unsupported-overflow"));
-    // Curved faces are coverage follow-on item 3, not this first build.
+    // A rod's rims are closed rings: a fitted ring strip has no band
+    // publication yet, so the exact refusal stays the outward one.
     let rod = json!({"format": "catallax-recipe/5", "name": "rod", "result": "round", "steps": [
         {"id": "b", "op": "cylinder", "radius": "5", "height": "10",
          "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}},
@@ -428,4 +429,224 @@ fn unsupported_and_invalid_g2_fillets_refuse_by_name() {
     assert!(parse(&rounded(&["x_max"], "0", None)).is_err());
     assert!(parse(&rounded(&["x_max"], "2", Some("3/2"))).is_err());
     assert!(parse(&rounded(&["x_max"], "2", Some("0"))).is_err());
+}
+
+/// The fitted outcome of a G2 fillet the exact builders refuse, and its one
+/// blend face's carrier.
+fn fitted(
+    recipe: &Recipe,
+) -> (
+    std::sync::Arc<catallax_features::NumericalFilletEvaluation>,
+    usize,
+) {
+    let (outcome, work) = build(recipe);
+    println!("{}: build work {}", recipe.name, work.used);
+    assert!(!work.exhausted, "{work:?}");
+    let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
+        panic!("a G2 fillet on a curved face is fitted");
+    };
+    let blends: Vec<_> = result
+        .body()
+        .definition()
+        .faces
+        .iter()
+        .enumerate()
+        .filter(|(_, face)| {
+            result.face_origins()[&face.key]
+                .iter()
+                .any(|o| o.step.as_str() == "round" && matches!(o.role, Role::Blend { .. }))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let [blend] = blends[..] else {
+        panic!("one blend face, found {}", blends.len());
+    };
+    (result, blend)
+}
+
+/// Points of a quintic Bezier section, densely, for distance checks.
+fn quintic_points(controls: &[[f64; 2]; 6]) -> Vec<[f64; 2]> {
+    let binomial = [1.0, 5.0, 10.0, 10.0, 5.0, 1.0];
+    (0..=4000)
+        .map(|k| {
+            let t = f64::from(k) / 4000.0;
+            let mut p = [0.0; 2];
+            for (j, control) in controls.iter().enumerate() {
+                let basis = binomial[j] * t.powi(j as i32) * (1.0 - t).powi(5 - j as i32);
+                p[0] += basis * control[0];
+                p[1] += basis * control[1];
+            }
+            p
+        })
+        .collect()
+}
+
+/// The distance from `p` to the polyline through `points`.
+fn distance_to(points: &[[f64; 2]], p: [f64; 2]) -> f64 {
+    points
+        .windows(2)
+        .map(|pair| {
+            let d = [pair[1][0] - pair[0][0], pair[1][1] - pair[0][1]];
+            let to = [p[0] - pair[0][0], p[1] - pair[0][1]];
+            let length = d[0] * d[0] + d[1] * d[1];
+            let s = if length > 0.0 {
+                ((to[0] * d[0] + to[1] * d[1]) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (to[0] - s * d[0]).hypot(to[1] - s * d[1])
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Samples of the blend face's carrier and of its boundary curves, in world
+/// coordinates. The carrier's samples include its runs past the trims.
+fn carrier_and_boundary(
+    result: &catallax_features::NumericalFilletEvaluation,
+    blend: usize,
+) -> (Vec<[f64; 3]>, Vec<Vec<[f64; 3]>>) {
+    let face = &result.body().definition().faces[blend];
+    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &face.surface else {
+        panic!("the band is a fitted spline");
+    };
+    let mut dec = Decider::default();
+    let mut carrier = Vec::new();
+    for chart in atlas.charts() {
+        let domain = chart.patch().domain();
+        let at = |axis: usize, i: i64| {
+            let share = Rational::from_ratio(i, 6).unwrap();
+            &domain[axis][0] + &(&(&domain[axis][1] - &domain[axis][0]) * &share)
+        };
+        for i in 0..=6 {
+            for j in 0..=6 {
+                let uv = [at(0, i), at(1, j)].map(Real::from_rational);
+                let p = chart.patch().point_at(&uv, &mut dec).unwrap();
+                carrier.push(
+                    [&p.x, &p.y, &p.z]
+                        .map(|v| dec.enclose_at(v, 128).unwrap().mid().to_f64_nearest()),
+                );
+            }
+        }
+    }
+    let definition = result.body().definition();
+    let boundary = face
+        .loops
+        .iter()
+        .flatten()
+        .map(|trim| {
+            let edge = &definition.edges[trim.edge];
+            (0..=16)
+                .map(|i| {
+                    let share = Rational::from_ratio(i, 16).unwrap();
+                    let t = &edge.parameters[0]
+                        + &(&(&edge.parameters[1] - &edge.parameters[0]) * &share);
+                    let catallax_shapes::Curve::BSpline(curve) = &edge.curve else {
+                        panic!("band edge {} is not a fitted curve", edge.key);
+                    };
+                    curve
+                        .evaluate_box([&t, &t], 128, &dec)
+                        .unwrap()
+                        .map(|v| v.mid().to_f64_nearest())
+                })
+                .collect()
+        })
+        .collect();
+    (carrier, boundary)
+}
+
+/// SMLib's section from RECIPE.md section 4.5.3, from its two contacts, the
+/// centre of the ball touching both and the second derivative at the second
+/// contact: the Bezier controls in the section plane.
+fn smlib_section(a: [f64; 2], b: [f64; 2], centre: [f64; 2], bend_at_b: [f64; 2]) -> [[f64; 2]; 6] {
+    let unit = |v: [f64; 2]| {
+        let l = v[0].hypot(v[1]);
+        [v[0] / l, v[1] / l]
+    };
+    let dot = |u: [f64; 2], v: [f64; 2]| u[0] * v[0] + u[1] * v[1];
+    let chord = [b[0] - a[0], b[1] - a[1]];
+    let tangent = |foot: [f64; 2]| {
+        let d = unit([foot[0] - centre[0], foot[1] - centre[1]]);
+        let along = dot(chord, d);
+        unit([chord[0] - along * d[0], chord[1] - along * d[1]])
+    };
+    let (ta, tb) = (tangent(a), tangent(b));
+    // The smallest positive root of |a + t ta - (b - t tb)| = t.
+    let gap = [a[0] - b[0], a[1] - b[1]];
+    let sum = [ta[0] + tb[0], ta[1] + tb[1]];
+    let (qa, qb, qc) = (dot(sum, sum) - 1.0, 2.0 * dot(gap, sum), dot(gap, gap));
+    let root = (qb * qb - 4.0 * qa * qc).sqrt();
+    let t = [(-qb - root) / (2.0 * qa), (-qb + root) / (2.0 * qa)]
+        .into_iter()
+        .filter(|t| *t > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    let m = 3.0 * t;
+    let p1 = [a[0] + m / 5.0 * ta[0], a[1] + m / 5.0 * ta[1]];
+    let p2 = [2.0 * p1[0] - a[0], 2.0 * p1[1] - a[1]];
+    let p4 = [b[0] - m / 5.0 * tb[0], b[1] - m / 5.0 * tb[1]];
+    let p3 = [
+        2.0 * p4[0] - b[0] + m * m / 20.0 * bend_at_b[0],
+        2.0 * p4[1] - b[1] + m * m / 20.0 * bend_at_b[1],
+    ];
+    [a, p1, p2, p3, p4, b]
+}
+
+#[test]
+fn a_pipe_root_takes_the_pipe_curvature_at_its_contact() {
+    // The agreed case cov-fillet-section-curvature-pipe-on-plate-r2: a pipe of
+    // radius 10 along x, its axis at (y, z) = (20, 16), dips 4 into a 60 x 40
+    // x 10 plate. The concave edge y = 28 is rounded G2 at 2. The section
+    // leaves the plate straight, and the pipe with the pipe's own curvature:
+    // its second derivative there is m^2 / 10 towards the axis.
+    let recipe = parse(
+        &json!({"format": "catallax-recipe/5", "name": "g2 pipe root", "result": "round", "steps": [
+        {"id": "plate", "op": "block", "size": ["60", "40", "10"],
+         "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}},
+        {"id": "pipe", "op": "cylinder", "radius": "10", "height": "60",
+         "pose": {"rotation": ["1", "0", "1", "0"], "translation": ["0", "20", "16"]}},
+        {"id": "joined", "op": "boolean", "kind": "union", "target": "plate", "tool": "pipe"},
+        {"id": "round", "op": "fillet_g2", "body": "joined", "radius": "2", "edges": [
+            {"between": [{"step": "plate", "role": "end"}, {"step": "pipe", "role": {"side": {"segment": "wall"}}}],
+             "near": ["30", "28", "10"]}]}]}),
+    )
+    .unwrap();
+    let (result, blend) = fitted(&recipe);
+    // In a plane x = const, with (y, z): the ball of radius 2 touching the
+    // plate's top and the pipe from outside.
+    let g = 128f64.sqrt();
+    let a = [20.0 + g, 10.0];
+    let centre = [20.0 + g, 12.0];
+    let b = [20.0 + 10.0 * g / 12.0, 26.0 - 160.0 / 12.0];
+    let axis = [20.0 - b[0], 16.0 - b[1]];
+    let length = axis[0].hypot(axis[1]);
+    let bend = [axis[0] / length / 10.0, axis[1] / length / 10.0];
+    let section = quintic_points(&smlib_section(a, b, centre, bend));
+    let (carrier, boundary) = carrier_and_boundary(&result, blend);
+    for p in carrier.iter().filter(|p| p[0] > 1e-6 && p[0] < 60.0 - 1e-6) {
+        let gap = distance_to(&section, [p[1], p[2]]);
+        assert!(gap <= 1e-6, "{p:?} is {gap} from the section");
+    }
+    // Two rails along x, and the end sections in the planes x = 0 and 60.
+    let mut kinds: Vec<_> = boundary
+        .iter()
+        .map(|curve| {
+            let on = |q: [f64; 2]| {
+                curve
+                    .iter()
+                    .all(|p| (p[1] - q[0]).hypot(p[2] - q[1]) <= 1e-6)
+            };
+            if on(a) {
+                "plate rail"
+            } else if on(b) {
+                "pipe rail"
+            } else if curve.iter().all(|p| p[0].abs() <= 1e-6) {
+                "start"
+            } else if curve.iter().all(|p| (p[0] - 60.0).abs() <= 1e-6) {
+                "end"
+            } else {
+                panic!("a band edge is no rail or end section: {curve:?}")
+            }
+        })
+        .collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["end", "pipe rail", "plate rail", "start"]);
 }

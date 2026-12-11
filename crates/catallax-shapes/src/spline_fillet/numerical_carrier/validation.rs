@@ -1,19 +1,25 @@
 //! Evaluate one homogeneous cubic row once for every section and native rail.
 
-use super::{Packed, ROWS, bad};
+use super::bad;
 use catallax_numbers::{Ball, Rational, Refusal};
 
 const BITS: u32 = 128;
+
+pub(super) fn binomial(n: usize, k: usize) -> i64 {
+    (0..k).fold(1i64, |value, i| value * (n - i) as i64 / (i as i64 + 1))
+}
 
 pub(super) struct Basis {
     pub shares: [Rational; 3],
     pub section_shares: [Rational; 5],
     longitudinal: [[Ball; 4]; 3],
-    transverse: [[Ball; 3]; 3],
+    /// Bernstein weights of the section's rows at its three interior shares.
+    transverse: [Vec<Ball>; 3],
 }
 
 impl Basis {
-    pub fn new() -> Self {
+    /// The bases for sections of `degree` across the strip.
+    pub fn new(degree: usize) -> Self {
         Self {
             shares: std::array::from_fn(|i| Rational::from_ratio(i as i64 + 1, 4).unwrap()),
             section_shares: std::array::from_fn(|i| Rational::from_ratio(i as i64, 4).unwrap()),
@@ -22,17 +28,24 @@ impl Basis {
                     Ball::from_rational(&Rational::from_ratio(value, 64).unwrap(), BITS)
                 })
             }),
-            transverse: [[9, 6, 1], [4, 8, 4], [1, 6, 9]].map(|row| {
-                row.map(|value| {
-                    Ball::from_rational(&Rational::from_ratio(value, 16).unwrap(), BITS)
-                })
+            transverse: std::array::from_fn(|i| {
+                let quarter = i as i64 + 1;
+                let whole = 4i64.pow(degree as u32);
+                (0..=degree)
+                    .map(|j| {
+                        let value = binomial(degree, j)
+                            * quarter.pow(j as u32)
+                            * (4 - quarter).pow((degree - j) as u32);
+                        Ball::from_rational(&Rational::from_ratio(value, whole).unwrap(), BITS)
+                    })
+                    .collect()
             }),
         }
     }
 }
 
-pub(super) struct Span {
-    controls: [[Ball; ROWS]; 4],
+pub(super) struct Span<const N: usize> {
+    controls: [[Ball; N]; 4],
 }
 
 pub(super) struct Sample {
@@ -49,8 +62,8 @@ fn cartesian(row: &[Ball; 4]) -> Result<[Ball; 3], Refusal> {
     Ok([coordinate(0)?, coordinate(1)?, coordinate(2)?])
 }
 
-impl Span {
-    pub fn new(controls: &[Packed; 4]) -> Self {
+impl<const N: usize> Span<N> {
+    pub fn new(controls: &[[Rational; N]; 4]) -> Self {
         Self {
             controls: controls
                 .each_ref()
@@ -60,44 +73,30 @@ impl Span {
 
     pub fn at(&self, quarter: usize, basis: &Basis) -> Result<Sample, Refusal> {
         let weights = &basis.longitudinal[quarter];
-        let packed: [Ball; ROWS] = std::array::from_fn(|axis| {
+        let packed: [Ball; N] = std::array::from_fn(|axis| {
             (1..4).fold(&self.controls[0][axis] * &weights[0], |sum, i| {
                 sum + &self.controls[i][axis] * &weights[i]
             })
         });
-        let [
-            x0,
-            y0,
-            z0,
-            w0,
-            x1,
-            y1,
-            z1,
-            w1,
-            x2,
-            y2,
-            z2,
-            w2,
-            u0,
-            v0,
-            u1,
-            v1,
-        ] = packed;
-        let rows = [[x0, y0, z0, w0], [x1, y1, z1, w1], [x2, y2, z2, w2]];
+        let count = (N - 4) / 4;
+        let rows: Vec<[Ball; 4]> = (0..count)
+            .map(|row| std::array::from_fn(|axis| packed[4 * row + axis].clone()))
+            .collect();
         let mut points: [Option<[Ball; 3]>; 5] = [const { None }; 5];
         points[0] = Some(cartesian(&rows[0])?);
-        points[4] = Some(cartesian(&rows[2])?);
+        points[4] = Some(cartesian(&rows[count - 1])?);
         for (i, weights) in basis.transverse.iter().enumerate() {
             let row = std::array::from_fn(|axis| {
-                let first = &rows[0][axis] * &weights[0];
-                let second = &rows[1][axis] * &weights[1];
-                first + second + &rows[2][axis] * &weights[2]
+                (1..count).fold(&rows[0][axis] * &weights[0], |sum, j| {
+                    sum + &rows[j][axis] * &weights[j]
+                })
             });
             points[i + 1] = Some(cartesian(&row)?);
         }
+        let parameter = |k: usize| packed[4 * count + k].mid();
         Ok(Sample {
             points: points.map(|point| point.expect("every section sample was assigned")),
-            parameters: [[u0.mid(), v0.mid()], [u1.mid(), v1.mid()]],
+            parameters: [[parameter(0), parameter(1)], [parameter(2), parameter(3)]],
         })
     }
 }

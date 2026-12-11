@@ -135,7 +135,6 @@ fn revolved(
     })
 }
 
-#[derive(Clone)]
 pub(crate) struct Revolution {
     profile: StepSplineCurve,
     origin: Vec3,
@@ -434,6 +433,31 @@ mod tests {
                 assert!(dot(&error, &error) <= bound * bound);
             }
         }
+    }
+
+    #[test]
+    fn a_skew_profile_does_not_have_a_meridian_certificate() {
+        let mut dec = Decider::default();
+        let zero = Rational::zero();
+        let one = Rational::one();
+        let mut profile = meridian();
+        profile.geometry = RationalSplineCurve::new(
+            1,
+            profile.geometry.knots().to_vec(),
+            vec![
+                [one.clone(), zero.clone(), zero.clone()],
+                [one.clone(), one.clone(), one.clone()],
+            ],
+            profile.geometry.weights().to_vec(),
+            &dec,
+        )
+        .unwrap();
+        let source = Revolution {
+            profile,
+            origin: [zero.clone(), zero.clone(), zero.clone()],
+            axis: [zero.clone(), zero, one],
+        };
+        assert!(source.meridian_strip(&mut dec).unwrap().is_none());
     }
 
     #[test]

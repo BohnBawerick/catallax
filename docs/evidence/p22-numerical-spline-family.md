@@ -84,89 +84,88 @@ The 822 P1 passes were checked at both revisions with the same settings. 816 of 
 
 The whole-file runs use `crates/catallax-import/examples/opened_import.rs` and `tools/research/opened_import_census.py` as the [P1 protocol](../research/step-census-phase-6/README.md#rerun-procedure) describes, at main and at the P22 head. The face table came from a scratch probe that does not ship: for each offset face it built a one-face definition through the family, admitted it with `build_surface_with_native_trims`, and wrote it with the numerical STEP writer.
 
-## Batch 2 checkpoints
+## Batch 2: bounded spline and meridian offsets
 
-On `00009391` face `#149`, the original fitter paid 661,394 work units to interpolate
-its initial grid, then exhausted the 100M allowance while proving that grid.
-At some authored knots the basis is C1 but its normal offset has different
-one-sided derivatives. A global smooth fit spreads the resulting error while
-the proof subdivides to try to separate it from the tolerance.
+The existing admission pass runs first for every body. The extended pass
+tries unresolved bodies with an offset fit refusal. It does not redo a
+failed global solve for the same face. Legacy fit work is kept as before;
+a declined extended attempt refunds its work.
 
-The local fitter uses the mean of the one-sided offset jets and narrow strips
-beside those knots. A sampled error chooses candidates, never certifies them.
-Outward-rounded Bernstein bounds certify the whole of each rectangle. The
-fitter extracts the corresponding patch from the assembled net and compares
-its controls exactly. A bound on the final control rounding is added to the
-largest patch bound.
+On `00009391` face `#149`, the global fitter paid 661,394 work units to
+interpolate its initial grid, then exhausted the 100M allowance proving
+that grid. At some authored knots the basis is C1 but its offset has
+different one-sided derivatives. The local fitter puts narrow strips next
+to those knots and averages the one-sided offset jets. Sampled error guides
+refinement; outward-rounded Bernstein bounds prove every rectangle. Exact
+control comparison ties each proof to the assembled net, and a control
+rounding bound is added to the largest rectangle bound.
 
-At the kink-fit checkpoint, the direct face probe reached 22 of the 23 offset
-files. Across those files 435 faces had a deviation bound and 395 also exported
-as individual faces. Of the 49 remaining cap refusals, 37 had a degree-one
-direction or an extrusion basis. The probe timed out in `00001868` and
-`00009206`, so these are partial counts, not a complete census. In previously
-unreached `00008543`, 107 faces exported, 12 more obtained a bound, and 6 did
-not read as individual definitions. The seven offsets examined in
-`00002449` still hit the cap at this checkpoint.
+### Single faces at the batch 2 head
 
-With the ruled-spline proof, all seven `00002449` carriers fit within
-0.002429 mm. Six of those faces exported; `#116` missed its u/v fit by
-145.7 mm. The third formerly unreached file, `00009991`, obtained a
-0.002348 mm bound on `#253`, but its u/v fit was 25.4 mm off.
-On `00009391`, the four remaining refused surfaces have a collapsed exact
-control row at `u = 0`: their normal vanishes there. A fit needs a proof of
-the one-sided normal limit, not a larger work cap.
+Each legacy fit below stopped at its 100M cap. The extended column counts
+work through the face definition, trim admission and export attempt, not
+just the fit. These six witnesses are not a complete face census.
 
-The fitted revolution uses a meridian strip. The exact same rotations act on
-the original and fitted meridian, so they preserve the strip's proved position
-bound. In `00004060` face `#49`, the full circular trim `#3088` has one
-3D vertex at both ends but needs two distinct chart parameters there.
-It still needs a winding proof on the rational chart. Moving the angular
-seam alone cannot unwrap the loop.
+| File | Face | Extended work | Deviation upper bound (mm) | Result |
+| --- | --- | ---: | ---: | --- |
+| `00009391` | `#149` | 15,268,006 | 0.002345804 | Exported |
+| `00009712` | `#78` | 22,380,476 | 0.002267083 | Trim refused |
+| `00009712` | `#104` | 37,422,660 | 0.001917325 | Exported |
+| `00002449` | `#96` | 6,358,185 | 0.002428172 | Exported |
+| `00009509` | `#1008` | 8,884,333 | 0.002172393 | Revolution offset exported |
+| `00004060` | `#49` | 62,754,166 | 0.002308287 | Revolution offset fit; trim refused |
 
-Axial ellipse extrusions are deferred to a later P22 batch. The review found
-nested-hole and open-arc clearance gaps, ellipse acceptance outside the axial
-import in shared topology, and a risk that new fallbacks could spend work
-needed by earlier imports. A body combining an elliptic bore and a conical face
-could also pass admission and then fail STEP export. Batch 2 keeps the
-legacy-first order and leaves ellipse behavior as on main.
+For revolution offsets the same exact rotations act on the original and
+fitted meridians, preserving the strip's proved position bound. An extended
+fit refuses if it cannot construct the meridian strip. `00004060` edge
+`#3088` has one 3D vertex at both ends and needs distinct chart parameters
+there; moving the seam did not solve this winding problem. `00008292`
+still needs B-spline pcurves on cylindrical neighbors for checked whole-body
+admission. Its earlier 13 individual face exports are not whole-file proof.
+Four other `00009391` bases have an exact collapsed first control row and
+need a proof of the one-sided normal limit.
 
-Batch 2 has no new checked whole-file export established by the census.
+### Whole files and work
 
-The whole-body probe for `00008292` did not export a solid even though all
-13 offset faces exported individually. Sending the original verified
-definition to the optional checked builder reaches a different refusal:
-its cylindrical faces have 20 B-spline edge uses. The checked family
-has no u/v reconstruction for those edges on analytic curved neighbors.
-The same restriction blocks `00005860` and `00003148`.
+The paired observer ran on main `fec6609e0` and the batch 2 head with the
+35 frozen P22 inputs and the first 40 P1 checked passes by model ID outside
+that set. Both revisions used the default 20M and uncapped allowances,
+one solver thread and a 600 s observer deadline per file. Export checks used
+the independent raw STEP builder (OCP 8.0.1.1).
 
-### Work on previously unchanged files
+| Allowance | Cohort | Completed pairs | Checked whole files on main | Checked whole files on batch 2 |
+| --- | --- | ---: | ---: | ---: |
+| Default | P22 inputs | 35 | 0 | 0 |
+| Uncapped | P22 inputs | 32 | 0 | 0 |
+| Default | Controls | 40 | 36 | 36 |
+| Uncapped | Controls | 40 | 40 | 40 |
 
-Profiling `00009391` showed that its failed optional attempt did not reach
-an offset fit. Instead it built multiple exact chart covers before finding
-an authored crease on `#117` that disconnects that carrier. The preflight
-checks for a complete nonsmooth knot line before the body fits any trims.
-A partial nonsmooth line does not prove disconnection.
+The same three uncapped inputs stopped at the deadline on both revisions:
+`00000449`, `00001881` and `00002449`. The 147 completed pairs had identical
+open outcomes, body tiers and refusals, charged work, STEP digests and raw
+builder outcomes. No completed case gained or lost a checked whole-file
+export. There was no charged-work increase on a completed untouched case.
 
-Two interleaved release runs per revision on one machine, one thread, with
-the P1 uncapped allowance. Values are the mean elapsed seconds of each pair.
+The named files ran separately on one machine, in release mode with one
+thread, outside the census. The table shows the mean of two interleaved
+elapsed-time samples per revision at the uncapped allowance.
 
-| File | Pre-batch-1 main | Batch-1 main | With crease preflight |
+| File | Main (s) | Batch 2 (s) | Charged open work, both revisions |
 | --- | ---: | ---: | ---: |
-| `00009391` | 12.25 | 15.92 | 11.70 |
-| `00009712` | 17.05 | 28.32 | 16.91 |
+| `00009391` | 14.59 | 10.95 | 1,037,453,218 |
+| `00009712` | 27.06 | 16.78 | 183,673,050 |
 
-Work and body tiers were unchanged in both files. The one STEP body exported
-by `00009391` was byte-identical; `00009712` exported no body at either head.
+For `00009391`, the failed body attempt used to build several chart covers
+before reaching the authored crease on `#117`. The exact crease preflight
+detects a fully disconnected carrier before fitting the body trims. Both
+files are within the 10% wall-time bound. `00009391` emitted the same STEP
+bytes; `00009712` emitted no body at either head.
 
-An interleaved repeat after the ruled-fit change measured 11.56 s against
-11.98 s on `00009391`, and 15.81 s against 15.92 s on `00009712`, with
-the same tiers, work and output. Before the crease preflight, the
-`00009391` candidate took 56.90 s against 14.69 s at the same charged
-work in a separate paired run.
+### Deferred
 
-These Batch 2 measurements predate the final retry and fit reuse changes.
-The earlier counts and timings describe partial checkpoints. Acceptance
-still requires the paired 35-file census and 40 controls at both allowances,
-work comparisons for untouched cases, and interleaved timings for
-`00009391` and `00009712` against main. The timing target is within 10%.
-Individual face exports do not establish checked whole-file export.
+Axial ellipse extrusion remains open. The review found nested-hole and
+open-arc clearance gaps, ellipse admission outside the axial use in shared
+topology, a risk to the work allowance for existing admissions, and a
+conical-plus-elliptic body that could admit but not export. This batch adds no
+ellipse admission or export path. The pre-existing circular nested-hole
+issue is separate.

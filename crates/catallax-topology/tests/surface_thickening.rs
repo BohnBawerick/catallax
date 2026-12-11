@@ -375,7 +375,8 @@ fn imported_nonplanar_offset_bounds_signed_position_after_refinement() {
     .unwrap();
     assert_eq!(atlas.len(), 1);
 
-    let (retry, limited) = with_operation_budget(50_000, || {
+    // A retry must produce a certificate below the default 20M import allowance.
+    let (retry, limited) = with_operation_budget(10_000_000, || {
         catallax_topology::numerical::surface::certified_adaptive_offset(
             &source,
             q("1/8"),
@@ -383,11 +384,8 @@ fn imported_nonplanar_offset_bounds_signed_position_after_refinement() {
             &mut Decider::default(),
         )
     });
-    assert!(!limited.exhausted);
-    match retry {
-        Ok(fit) => assert!(fit.error_upper_mm() <= &target),
-        Err(_) => assert!(limited.refunded > 0, "the adaptive fit must get a turn"),
-    }
+    let retry = retry.unwrap();
+    assert!(!limited.exhausted && retry.error_upper_mm() <= &target);
 }
 
 #[test]

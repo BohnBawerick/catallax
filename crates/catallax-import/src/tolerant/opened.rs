@@ -739,6 +739,9 @@ fn admit_spline_family<'a>(
                 outcome.storage = Storage::Numerical(Box::new(admitted));
             }
             Err(error) => {
+                if family == SplineFamily::Extended || !offsets.has_refusal() {
+                    *offsets = OffsetFits::default();
+                }
                 if control_refusal(&error) {
                     return false;
                 }

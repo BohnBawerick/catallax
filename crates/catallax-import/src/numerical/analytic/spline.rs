@@ -196,8 +196,8 @@ pub(super) fn carrier(
                 };
                 use crate::geometry_source::OffsetBasis;
                 match basis {
-                    OffsetBasis::Surface(crate::Surface::BSpline(basis)) => {
-                        let basis = decimal_parameters(basis.geometry, dec)?;
+                    OffsetBasis::Spline(basis) => {
+                        let basis = decimal_parameters(basis, dec)?;
                         let fitter = if !extended {
                             n::surface::certified_global_offset
                         } else if previous.is_some() {
@@ -224,45 +224,28 @@ pub(super) fn carrier(
                         (fit.net().clone(), Some(fit.error_upper_mm().clone()))
                     }
                     OffsetBasis::Revolution(revolution) => {
-                        let global = if previous.is_none() {
-                            let full =
-                                decimal_parameters(revolution.clone().surface(dec)?.geometry, dec)?;
-                            Some(fit_offset(
-                                &full,
-                                &distance,
-                                &target,
-                                n::surface::certified_global_offset,
-                                dec,
-                            ))
-                        } else {
-                            None
-                        };
-                        if let Some(Ok(fit)) = global {
-                            (fit.net().clone(), Some(fit.error_upper_mm().clone()))
-                        } else {
-                            dec.check_deadline()?;
-                            let strip = revolution.meridian_strip(dec)?.ok_or_else(|| {
-                                refused(
-                                    face,
-                                    "the revolution offset needs a certified meridian strip",
-                                )
-                            })?;
-                            let strip = decimal_parameters(strip, dec)?;
-                            let fit = fit_offset(
-                                &strip,
-                                &distance,
-                                &target,
-                                n::surface::certified_offset,
-                                dec,
+                        dec.check_deadline()?;
+                        let strip = revolution.meridian_strip(dec)?.ok_or_else(|| {
+                            refused(
+                                face,
+                                "the revolution offset needs a certified meridian strip",
                             )
-                            .map_err(|error| fit_error(&error))?;
-                            (
-                                revolution.sweep_fit(fit.net(), dec)?,
-                                Some(fit.error_upper_mm().clone()),
-                            )
-                        }
+                        })?;
+                        let strip = decimal_parameters(strip, dec)?;
+                        let fit = fit_offset(
+                            &strip,
+                            &distance,
+                            &target,
+                            n::surface::certified_offset,
+                            dec,
+                        )
+                        .map_err(|error| fit_error(&error))?;
+                        (
+                            revolution.sweep_fit(fit.net(), dec)?,
+                            Some(fit.error_upper_mm().clone()),
+                        )
                     }
-                    OffsetBasis::Surface(_) => {
+                    OffsetBasis::Other => {
                         return Err(refused(
                             face,
                             "an offset of an analytic surface is outside this family",

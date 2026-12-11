@@ -318,8 +318,9 @@ fn context_field(count: usize, id: EntityId) -> Result<usize, ImportRefusal> {
 }
 
 pub(crate) enum OffsetBasis {
-    Surface(crate::Surface),
-    Revolution(crate::recognize::Revolution),
+    Spline(catallax_shapes::spline_tools::RationalSplineSurface),
+    Revolution(Box<crate::recognize::Revolution>),
+    Other,
 }
 
 /// An unmapped or unresolved source reference, retaining its graph and length units.
@@ -398,7 +399,7 @@ impl RetainedGeometry {
                 dec,
             )?;
             return Ok(Some((
-                OffsetBasis::Revolution(source),
+                OffsetBasis::Revolution(Box::new(source)),
                 &distance * &self.length_mm,
             )));
         }
@@ -411,7 +412,10 @@ impl RetainedGeometry {
             dec,
         )?;
         Ok(Some((
-            OffsetBasis::Surface(surface),
+            match surface {
+                crate::Surface::BSpline(spline) => OffsetBasis::Spline(spline.geometry),
+                _ => OffsetBasis::Other,
+            },
             &distance * &self.length_mm,
         )))
     }

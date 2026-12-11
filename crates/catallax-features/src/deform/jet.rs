@@ -377,8 +377,11 @@ mod tests {
             let (sin, cos) = sin_cos(point(x));
             assert!(overlaps(sin, ball(x).sin().to_interval()), "sin {x}");
             assert!(overlaps(cos, ball(x).cos().to_interval()), "cos {x}");
+            // The reduction by quarter turns costs a rounding of pi over two
+            // for each.
+            let tight = 2e-15 * (1.0 + x.abs());
             assert!(
-                sin.width() <= 1e-14 && cos.width() <= 1e-14,
+                sin.width() <= tight && cos.width() <= tight,
                 "{x}: {sin:?} {cos:?}"
             );
             for width in [1e-9, 1e-3, 0.3, 0.9] {
@@ -395,8 +398,8 @@ mod tests {
                     );
                 }
                 // Not much wider than the interval itself.
-                assert!(sin.width() <= 3.0 * width + 1e-14, "{x} {width}: {sin:?}");
-                assert!(cos.width() <= 3.0 * width + 1e-14, "{x} {width}: {cos:?}");
+                assert!(sin.width() <= 3.0 * width + tight, "{x} {width}: {sin:?}");
+                assert!(cos.width() <= 3.0 * width + tight, "{x} {width}: {cos:?}");
             }
         }
     }

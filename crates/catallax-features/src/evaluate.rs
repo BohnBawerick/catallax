@@ -916,6 +916,15 @@ pub(crate) fn numerical_sweep_impl(
         None,
         dec,
     )?;
+    if !state.stand_ins.is_empty() {
+        return Err(BuildError::Geometry {
+            step: recipe.result.clone(),
+            refusal: Refusal::new(
+                "field.stand-in-export",
+                "numerical sweep requires retained boundary geometry",
+            ),
+        });
+    }
     let body = state.values.bodies[&recipe.result].body;
     Ok((state.values.model, body))
 }

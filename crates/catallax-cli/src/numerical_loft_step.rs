@@ -53,7 +53,7 @@ pub(crate) fn evaluate(
         .steps
         .iter()
         .any(|step| step.id == *tool && matches!(step.op, Operation::Block { .. }));
-    if !original_loft || !original_stock || crate::numerical_step::requires_deformation(recipe) {
+    if !original_loft || !original_stock {
         return Ok(None);
     }
     let mut prefix = recipe.clone();
@@ -73,6 +73,9 @@ pub(crate) fn evaluate(
             )));
         }
     };
+    if !built.stand_ins.is_empty() {
+        return Ok(None);
+    }
     let loft = built.bodies[target];
     let stock = built.bodies[tool];
     // Rule T2 for own fitted geometry (Checkpoint 2 decisions, section 4.3;

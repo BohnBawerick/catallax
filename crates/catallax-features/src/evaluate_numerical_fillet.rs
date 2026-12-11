@@ -58,6 +58,7 @@ pub struct NumericalFilletEvaluation {
     body: NumericalBody,
     origins: BTreeMap<String, Vec<Origin>>,
     deformation: Option<Arc<crate::deform::DeformBounds>>,
+    stand_ins: Vec<StandIn>,
 }
 impl NumericalFilletEvaluation {
     /// Numerical geometry, native trims, declared tolerance and edit history.
@@ -77,6 +78,10 @@ impl NumericalFilletEvaluation {
     /// the exact warp of the source geometry.
     pub fn deform_bounds(&self) -> Option<&crate::deform::DeformBounds> {
         self.deformation.as_deref()
+    }
+    /// Field steps represented by their region envelopes in this evaluation.
+    pub fn stand_ins(&self) -> &[StandIn] {
+        &self.stand_ins
     }
     /// Consumes the result into its admitted geometry, authored controls and origins.
     pub fn into_parts(self) -> (NumericalBody, Arc<Recipe>, BTreeMap<String, Vec<Origin>>) {
@@ -225,6 +230,7 @@ impl Context {
                 body,
                 origins,
                 deformation: None,
+                stand_ins: Vec::new(),
             }),
         );
         Ok(())
@@ -266,6 +272,7 @@ impl Context {
                 body: built.body,
                 origins: built.origins,
                 deformation: None,
+                stand_ins: Vec::new(),
             }),
         );
         Ok(())
@@ -301,6 +308,7 @@ impl Context {
                 body: built.body,
                 origins: built.origins,
                 deformation: None,
+                stand_ins: Vec::new(),
             }),
         );
         Ok(())
@@ -433,6 +441,7 @@ impl Context {
                     body,
                     origins,
                     deformation: None,
+                    stand_ins: Vec::new(),
                 });
             }
             // A radius no ball can roll at is refused before anything is built.
@@ -471,6 +480,7 @@ impl Context {
                     body,
                     origins,
                     deformation: None,
+                    stand_ins: Vec::new(),
                 });
             }
             let laws = rounding.laws(model, target.body, legacy, earlier, dec)?;
@@ -636,6 +646,7 @@ impl Context {
                 body,
                 origins,
                 deformation: None,
+                stand_ins: Vec::new(),
             })
         })()
         .map_err(|refusal: Refusal| both_refusals(exact_refusal, refusal))?;
@@ -814,6 +825,7 @@ impl Context {
                 body,
                 origins,
                 deformation: Some(Arc::new(warped.bounds)),
+                stand_ins: Vec::new(),
             }),
         );
         Ok(())
@@ -1094,7 +1106,10 @@ pub fn evaluate_incremental_outcome(
         Some(&mut context),
         dec,
     )?;
-    if let Some(result) = context.bodies.remove(&recipe.result) {
+    if let Some(mut result) = context.bodies.remove(&recipe.result) {
+        if !state.stand_ins.is_empty() {
+            Arc::make_mut(&mut result).stand_ins = state.stand_ins;
+        }
         return Ok(EvaluationOutcome::Numerical(result));
     }
     if !context.bodies.is_empty() {

@@ -2,6 +2,8 @@
 
 mod support;
 
+use catallax_features::{EvaluationOutcome, ImportFiles, evaluate_incremental_outcome};
+use catallax_numbers::{Decider, with_operation_budget};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, process::Stdio};
@@ -44,13 +46,51 @@ fn bend_recipe_builds_through_catallax_verify() {
         json!({"format":"catallax-numerical-step/1",
         "recipe":problem,"tolerance_mm":tolerance})
     };
+    let expected = [&problem, &twist].map(|input| {
+        let recipe = catallax_recipe::Recipe::parse(&input.to_string()).unwrap();
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                let (result, work) = with_operation_budget(100_000_000, || {
+                    evaluate_incremental_outcome(
+                        &recipe,
+                        None,
+                        &ImportFiles::new(),
+                        &mut Decider::default(),
+                    )
+                });
+                assert!(!work.exhausted);
+                let EvaluationOutcome::Numerical(body) = result.unwrap() else {
+                    panic!("deformation must produce an admitted body");
+                };
+                body.deform_bounds().unwrap().clone()
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    });
+    let mut lattice = problem.clone();
+    lattice["steps"][1]["body"] = json!("infill");
+    lattice["steps"].as_array_mut().unwrap().insert(
+        1,
+        json!({
+            "id":"infill","op":"lattice","region":"plate","cell":"cubic","size":"2",
+            "frame":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},
+            "radius":{"constant":"0.3"}
+        }),
+    );
     let requests = [
         ("bend", problem.clone(), 100_000_000),
-        ("twist", twist, 100_000_000),
+        (
+            "twist",
+            json!({"format":"catallax-step/1","recipe":twist}),
+            100_000_000,
+        ),
         ("explicit", wrapper("1/100000"), 100_000_000),
         ("tight", wrapper("1/10000000"), 100_000_000),
         ("outside", outside, 100_000_000),
         ("budget", problem, 300_000),
+        ("lattice", lattice, 100_000_000),
     ];
     let mut child = bin_command!("catallax-verify")
         .arg("stream")
@@ -82,12 +122,18 @@ fn bend_recipe_builds_through_catallax_verify() {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        let files = ["bend", "twist", "explicit", "tight", "outside", "budget"]
-            .map(|name| fs::read(dir.join(name).join("answer.step")));
-        fs::remove_dir_all(dir).unwrap();
+        let files = [
+            "bend", "twist", "explicit", "tight", "outside", "budget", "lattice",
+        ]
+        .map(|name| fs::read(dir.join(name).join("answer.step")));
 
         assert_eq!(rows.len(), files.len());
-        for (row, file) in rows[..3].iter().zip(&files[..3]) {
+        for ((row, file), bounds) in
+            rows[..3]
+                .iter()
+                .zip(&files[..3])
+                .zip([&expected[0], &expected[1], &expected[0]])
+        {
             let manifest = &row["manifest"];
             assert_eq!(manifest["status"], "answered", "{manifest}");
             assert_eq!(manifest["proof"], "numerical");
@@ -98,13 +144,16 @@ fn bend_recipe_builds_through_catallax_verify() {
             assert_eq!(numerical["complete_body_bound"], "unestablished");
             let proof = &numerical["deformation"];
             assert_eq!(proof["scope"], "refit-to-warped-source");
-            let cap = catallax_numbers::Rational::from_ratio(1, 2_000_000).unwrap();
-            for (key, count) in [("face_upper_mm", 6), ("edge_upper_mm", 12)] {
-                let bounds = proof[key].as_object().unwrap();
-                assert_eq!(bounds.len(), count);
-                for bound in bounds.values() {
-                    let bound = catallax_numbers::Rational::parse(bound.as_str().unwrap()).unwrap();
-                    assert!(bound >= catallax_numbers::Rational::zero() && bound <= cap);
+            for (key, expected) in [
+                ("face_upper_mm", &bounds.faces),
+                ("edge_upper_mm", &bounds.edges),
+            ] {
+                let actual = proof[key].as_object().unwrap();
+                assert_eq!(actual.len(), expected.len());
+                for (key, bound) in expected {
+                    let actual =
+                        catallax_numbers::Rational::parse(actual[key].as_str().unwrap()).unwrap();
+                    assert_eq!(&actual, bound, "{key}");
                 }
             }
             let file = file.as_ref().unwrap();
@@ -120,6 +169,7 @@ fn bend_recipe_builds_through_catallax_verify() {
             "numbers.numerical-tolerance-exceeded",
             "deform.bend-axis",
             "numbers.operation-budget",
+            "field.stand-in-export",
         ]) {
             let manifest = &row["manifest"];
             assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
@@ -134,7 +184,70 @@ fn bend_recipe_builds_through_catallax_verify() {
         }
         assert_eq!(rows[4]["manifest"]["refusal"]["step"], "bent");
         assert_eq!(rows[5]["work"]["exhausted"], true);
+
+        let blocked = dir.join("blocked");
+        fs::create_dir_all(blocked.join("operations.json")).unwrap();
+        let failed = bin_command!("catallax-verify")
+            .arg("replay")
+            .arg(dir.join("bend").join("question.json"))
+            .arg("--out")
+            .arg(&blocked)
+            .output()
+            .unwrap();
+        assert!(!failed.status.success());
+        assert!(failed.stdout.is_empty());
+        assert!(!blocked.join("answer.step").exists());
+        fs::remove_dir_all(dir).unwrap();
     });
+}
+
+#[test]
+fn seamed_threaded_boss_uses_numerical_sweep_admission() {
+    let dir = std::env::temp_dir().join(format!("catallax-verify-thread-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut recipe: Value = serde_json::from_str(include_str!(
+        "../../../tools/checkpoint/phase2/P8-spring-threaded-boss.json"
+    ))
+    .unwrap();
+    let steps = recipe["steps"].as_array_mut().unwrap();
+    steps.truncate(
+        steps
+            .iter()
+            .position(|step| step["id"] == "threaded")
+            .unwrap()
+            + 1,
+    );
+    recipe["result"] = json!("threaded");
+    let question = dir.join("input.json");
+    fs::write(
+        &question,
+        json!({"format":"catallax-question/1","source":"recipe",
+            "problem":{"format":"catallax-step/1","recipe":recipe},"max_work":200_000_000
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let output = bin_command!("catallax-verify")
+        .arg("replay")
+        .arg(&question)
+        .arg("--out")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let file = fs::read(dir.join("answer.step"));
+    fs::remove_dir_all(dir).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let row: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let manifest = &row["manifest"];
+    assert_eq!(manifest["status"], "answered", "{manifest}");
+    assert_eq!(manifest["result"]["faces"], 170);
+    assert_eq!(manifest["numerical"]["admission"]["verdict"], "admitted");
+    assert_eq!(manifest["step"]["seams"], "required");
+    assert!(catallax_step::check_seams(&file.unwrap()).is_ok());
 }
 
 #[test]

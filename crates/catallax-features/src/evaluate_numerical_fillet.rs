@@ -819,8 +819,8 @@ fn runs_on(
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
     // The direction from the vertex into an edge that ends there.
-    let mut into = |id: catallax_topology::EdgeId,
-                    dec: &mut Decider|
+    let into = |id: catallax_topology::EdgeId,
+                dec: &mut Decider|
      -> Result<Option<[catallax_numbers::Ball; 3]>, Refusal> {
         let ends = model.edge(id);
         if ends.start == ends.end {

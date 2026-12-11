@@ -201,23 +201,7 @@ impl Problem {
             let residual = self.residual(t, x, dec)?;
             let error = norm(residual);
             if error <= self.tolerance / 64.0 {
-                let unknowns = [rational(x[0])?, rational(x[1])?, rational(x[2])?];
-                let parameters = self.params(tau.clone(), &unknowns);
-                let (ca, a) = self.supports[0].checked(&parameters[0], dec)?;
-                let (cb, b) = self.supports[1].checked(&parameters[1], dec)?;
-                let centre = std::array::from_fn(|i| (&a[i].mid() + &b[i].mid()).mul_pow2(-1));
-                let upper = offset_error(&centre, [&a, &b]);
-                if upper.to_f64_nearest() > self.tolerance / 8.0 {
-                    return Err(bad(
-                        "offset residual enclosure exceeds the stated numerical tolerance",
-                    ));
-                }
-                return Ok(NumericalSpineNode {
-                    tau: tau.clone(),
-                    parameters,
-                    charts: [ca, cb],
-                    centre,
-                });
+                return self.station(tau, x, dec);
             }
             let mut jacobian = [[0.0; 3]; 3];
             for j in 0..3 {
@@ -243,8 +227,14 @@ impl Problem {
                 }
             }
             dec.charge_work(64)?;
-            let step = inverse(jacobian, residual)
-                .ok_or_else(|| bad("singular numerical offset-spine Jacobian"))?;
+            // Where the first support's line touches the second support the
+            // Jacobian is singular and no step reduces the residual: that
+            // station has its own equations.
+            let Some(step) = inverse(jacobian, residual) else {
+                return self
+                    .solve_touching(tau, x, dec)
+                    .map_err(|_| bad("singular numerical offset-spine Jacobian"));
+            };
             let mut accepted = None;
             for power in 0..16 {
                 let share = 2.0f64.powi(-power);
@@ -259,11 +249,113 @@ impl Problem {
                     Err(e) => return Err(e),
                 }
             }
-            x = accepted.ok_or_else(|| {
-                bad("numerical offset-spine Newton step did not reduce the residual")
-            })?;
+            let Some(next) = accepted else {
+                return self.solve_touching(tau, x, dec).map_err(|_| {
+                    bad("numerical offset-spine Newton step did not reduce the residual")
+                });
+            };
+            x = next;
         }
         Err(bad("numerical offset-spine Newton iteration limit reached"))
+    }
+
+    /// The checked station at the unknowns `x`.
+    fn station(
+        &self,
+        tau: &Rational,
+        x: [f64; 3],
+        dec: &mut Decider,
+    ) -> Result<NumericalSpineNode, Refusal> {
+        let unknowns = [rational(x[0])?, rational(x[1])?, rational(x[2])?];
+        let parameters = self.params(tau.clone(), &unknowns);
+        let (ca, a) = self.supports[0].checked(&parameters[0], dec)?;
+        let (cb, b) = self.supports[1].checked(&parameters[1], dec)?;
+        let centre = std::array::from_fn(|i| (&a[i].mid() + &b[i].mid()).mul_pow2(-1));
+        let upper = offset_error(&centre, [&a, &b]);
+        if upper.to_f64_nearest() > self.tolerance / 8.0 {
+            return Err(bad(
+                "offset residual enclosure exceeds the stated numerical tolerance",
+            ));
+        }
+        Ok(NumericalSpineNode {
+            tau: tau.clone(),
+            parameters,
+            charts: [ca, cb],
+            centre,
+        })
+    }
+
+    /// The station where the first support's parameter line at `tau` touches
+    /// the second support instead of crossing it: a strip's rail on a face
+    /// that runs tangent into the face cutting the strip.
+    ///
+    /// The line's direction lies in the second support's tangent plane there,
+    /// so the three centre equations have a double root. This solves for the
+    /// point of the line nearest the second support in place of them: the gap
+    /// between the centres has no part along the second support, and the
+    /// line's direction is square to that support's normal. The root is a
+    /// station only if the centres also meet there.
+    fn solve_touching(
+        &self,
+        tau: &Rational,
+        mut x: [f64; 3],
+        dec: &mut Decider,
+    ) -> Result<NumericalSpineNode, Refusal> {
+        let t = tau.to_f64_nearest();
+        let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+        // The equations, the centres' gap and how far the line's direction is
+        // from the tangent plane, as a sine.
+        let equations = |x: [f64; 3], dec: &mut Decider| -> Result<([f64; 3], f64, f64), Refusal> {
+            let centres = |x: [f64; 3], dec: &mut Decider| {
+                let at = self.params(t, &x);
+                Ok::<_, Refusal>([
+                    self.supports[0].centre(at[0], dec)?,
+                    self.supports[1].centre(at[1], dec)?,
+                ])
+            };
+            let slope = |axis: usize, side: usize, dec: &mut Decider| {
+                let h = 1e-6 * x[axis].abs().max(1.0);
+                let (mut up, mut down) = (x, x);
+                up[axis] += h;
+                down[axis] -= h;
+                let (a, b) = (centres(up, dec)?[side], centres(down, dec)?[side]);
+                Ok::<[f64; 3], Refusal>(std::array::from_fn(|i| (a[i] - b[i]) / (2.0 * h)))
+            };
+            let [a, b] = centres(x, dec)?;
+            let gap: [f64; 3] = std::array::from_fn(|i| a[i] - b[i]);
+            let along = slope(0, 0, dec)?;
+            let (bu, bv) = (slope(1, 1, dec)?, slope(2, 1, dec)?);
+            let (_, normal) = self.supports[1].contact_f64(self.params(t, &x)[1], dec)?;
+            let speed = norm(along);
+            if !speed.is_finite() || speed <= 0.0 {
+                return Err(bad("a support line has no direction at a touching station"));
+            }
+            let lean = dot(along, normal) / speed;
+            Ok(([dot(gap, bu), dot(gap, bv), lean], norm(gap), lean.abs()))
+        };
+        for _ in 0..40 {
+            dec.check_deadline()?;
+            let (value, gap, lean) = equations(x, dec)?;
+            if gap <= self.tolerance / 64.0 && lean <= 1e-9 {
+                return self.station(tau, x, dec);
+            }
+            let mut jacobian = [[0.0; 3]; 3];
+            for j in 0..3 {
+                let h = 1e-5 * x[j].abs().max(1.0);
+                let (mut up, mut down) = (x, x);
+                up[j] += h;
+                down[j] -= h;
+                let (plus, minus) = (equations(up, dec)?.0, equations(down, dec)?.0);
+                for i in 0..3 {
+                    jacobian[i][j] = (plus[i] - minus[i]) / (2.0 * h);
+                }
+            }
+            dec.charge_work(64)?;
+            let step = inverse(jacobian, value)
+                .ok_or_else(|| bad("singular touching-station Jacobian"))?;
+            x = std::array::from_fn(|i| x[i] - step[i]);
+        }
+        Err(bad("touching-station iteration limit reached"))
     }
     fn guess(&self, a: &NumericalSpineNode, b: &NumericalSpineNode, share: f64) -> [f64; 4] {
         let extract = |n: &NumericalSpineNode| {

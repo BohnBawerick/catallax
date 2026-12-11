@@ -15,7 +15,13 @@ pub(crate) struct Germ {
     pub(crate) curvature: Vector3,
     source: Source,
     point: PointId,
+    /// Whether the curvature is still to be computed: it orders two germs
+    /// only where their tangents agree.
+    pending: bool,
 }
+
+/// The refusal of an order that needs a curvature not yet computed.
+pub(crate) const CURVATURE_PENDING: &str = "boolean.germ-curvature-pending";
 
 #[derive(Clone, Copy)]
 enum Source {
@@ -402,7 +408,58 @@ pub(crate) fn outgoing(
         curvature,
         source: Source::Curve(e.curve),
         point,
+        pending: false,
     })
+}
+
+/// The shape of [`outgoing`] and [`outgoing_tangent`].
+pub(crate) type Outgoing =
+    fn(&Model, EdgeId, Sense, PointId, usize, &mut Decider, &mut Context) -> Result<Germ, Refusal>;
+
+/// [`outgoing`] with the curvature left for [`complete`]. An order that
+/// turns out to need it refuses with [`CURVATURE_PENDING`].
+pub(crate) fn outgoing_tangent(
+    model: &Model,
+    edge: EdgeId,
+    sense: Sense,
+    point: PointId,
+    key: usize,
+    dec: &mut Decider,
+    context: &mut Context,
+) -> Result<Germ, Refusal> {
+    let e = model.edge(edge);
+    let travel = product(e.sense, sense);
+    let ts = tangent_at(model.geom(), e.curve, point, dec)
+        .map_err(|refusal| fitted_budget(model, e.curve, context, refusal))?;
+    let tangent = if travel == Sense::Same {
+        ts[1].clone()
+    } else {
+        oriented(&ts[0], Sense::Reversed)
+    };
+    Ok(Germ {
+        key,
+        tangent,
+        curvature: Vector3::new(Real::zero(), Real::zero(), Real::zero()),
+        source: Source::Curve(e.curve),
+        point,
+        pending: true,
+    })
+}
+
+/// Computes a curvature that [`outgoing_tangent`] left out.
+pub(crate) fn complete(
+    model: &Model,
+    germ: &mut Germ,
+    dec: &mut Decider,
+    context: &mut Context,
+) -> Result<(), Refusal> {
+    if germ.pending
+        && let Source::Curve(curve) = germ.source
+    {
+        germ.curvature = curvature(model, curve, germ.point, &germ.tangent, dec, context)?;
+        germ.pending = false;
+    }
+    Ok(())
 }
 
 fn same_vector(a: &Vector3, b: &Vector3) -> bool {
@@ -452,6 +509,12 @@ pub(crate) fn compare(
         Sign::Zero => {
             if sign(&a.tangent.dot(&b.tangent), dec, code)? != Sign::Positive {
                 return Err(refusal(code, "radial germ has no strict tangent direction"));
+            }
+            if a.pending || b.pending {
+                return Err(refusal(
+                    CURVATURE_PENDING,
+                    "equal tangents are ordered by curvature",
+                ));
             }
             let difference = b
                 .curvature
@@ -537,6 +600,7 @@ pub(crate) fn surface_germ(
         curvature,
         source: Source::Surface(surface),
         point,
+        pending: false,
     })
 }
 
@@ -567,6 +631,7 @@ mod tests {
             curvature,
             source: Source::Curve(curve),
             point,
+            pending: false,
         }
     }
 

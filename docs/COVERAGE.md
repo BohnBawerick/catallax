@@ -64,7 +64,7 @@ The [Checkpoint 3 recount](archive/checkpoints/checkpoint-3-coverage.md) records
 | F4 | Extrude up to a face or to the next face | O | 0.5 | 0.5 | Up-to-face builds on line, arc, ellipse and spline profiles, up to any curved face. Change 7. |
 | F5 | Extrude with taper | B | 0 | 0.5 | Taper builds on line, arc, ellipse and spline profiles. Change 7. |
 | F6 | Sweep a profile along a path | B | 0.5 | 0.5 | Sweep any line, arc, ellipse or spline profile along any path. Change 7. |
-| F7 | Sweep with a guide, with twist or along a helix | B | 0 | 0.5 | Guide, twist and helix each build on line, arc, ellipse and spline profiles along any path. Change 7. A screw sweep builds a thread or a spring, and the P8 thread unites with its boss. P8 as a whole remains parked at the spring junction, not silently counted done. |
+| F7 | Sweep with a guide, with twist or along a helix | B | 0 | 0.5 | Guide, twist and helix each build on line, arc, ellipse and spline profiles along any path. Change 7. A screw sweep builds a thread or a spring. The whole P8 recipe and its edit build and admit in the kernel inside the application allowance; the SolidDraft half of P15 is still to do. |
 | F8 | Loft through sections | B | 0.5 | 0.5 | Lofts with guide curves build on a generated set without refusing possible geometry. Change 1. |
 | F9 | Pipe: a section along a 3D curve | B | 0.5 | 0.5 | A section along any 3D path, including guide, twist and helix, with line, arc, ellipse and spline profiles. Change 7. |
 | F10 | Imprint curves on faces and split faces | B | 0.5 | 0.5 | Imprint a curve on a face and split faces as a user operation. Change 6. |

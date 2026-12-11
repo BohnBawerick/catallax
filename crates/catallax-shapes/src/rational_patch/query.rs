@@ -673,6 +673,33 @@ impl RationalPatch {
         Ok(found)
     }
 
+    /// The point at rational parameters, kept with them: a later
+    /// [`Self::parameters_at`] of this point solves nothing.
+    pub fn point_kept(&self, at: &[Rational; 2], dec: &mut Decider) -> Result<Point3, Refusal> {
+        let carrier = self.carrier();
+        let knots = carrier.knots();
+        let span = carrier
+            .span_indices()
+            .find(|span| {
+                (0..2).all(|axis| {
+                    at[axis] >= knots[axis][span[axis]] && at[axis] <= knots[axis][span[axis] + 1]
+                })
+            })
+            .ok_or_else(|| {
+                Refusal::new(
+                    "shapes.rational-patch-domain",
+                    "a kept point needs parameters inside the patch",
+                )
+            })?;
+        // Rational coordinates: the point is known again by their values.
+        let [x, y, z] = carrier.rational_point_on_span(span, [&at[0], &at[1]], dec)?;
+        let point = Point3::new(x.into(), y.into(), z.into());
+        self.data
+            .placed
+            .keep(&point, &at.clone().map(Real::from_rational));
+        Ok(point)
+    }
+
     /// The unique exact finite preimage, or proven absence. Projection roots are
     /// checked against all three world coordinates, never accepted by distance.
     #[cfg_attr(feature = "work-span", track_caller)]
@@ -681,6 +708,9 @@ impl RationalPatch {
         point: &Point3,
         dec: &mut Decider,
     ) -> Result<Option<[Real; 2]>, Refusal> {
+        if let Some(at) = self.data.placed.get(point) {
+            return Ok(Some(at));
+        }
         // A rational point equal to a corner control is that corner. The
         // embedding makes the preimage unique, so no solve is needed.
         if let Some(rational) = point.as_rational() {

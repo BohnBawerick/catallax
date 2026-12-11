@@ -11,10 +11,25 @@ use std::sync::Arc;
 
 pub(crate) struct Band {
     spans: Vec<PatchProgram>,
+    /// How many congruent faces each span's forms stand for, where that is
+    /// not one each.
+    copies: Option<Vec<u64>>,
+    /// The grouped areas' last binary64 panels, with the panel depths they
+    /// were read at and what they told the attempt: a later attempt at the
+    /// same depths reads the same panels.
+    kept: Option<Kept>,
     marginal: bool,
     fitted: bool,
     best: Option<Arc<[Ball]>>,
     cache: Option<FaceKey>,
+}
+
+struct Kept {
+    depths: [u32; 2],
+    precision: u32,
+    values: Vec<Ball>,
+    quadrature_dominates: bool,
+    tensor_error: [f64; 2],
 }
 
 #[derive(Clone)]
@@ -117,6 +132,61 @@ impl FaceKey {
 enum PatchProgram {
     Tensor(Program, Option<NativeArea>),
     Marginal(Program),
+    /// Forms whose weight is a product of one factor in each parameter. Each
+    /// form is then a sum of products of one integral along the profile and
+    /// one along the travel: `terms` counts the products of each output,
+    /// and the two programs give their factors in the same order.
+    Separable {
+        along: Program,
+        across: Program,
+        terms: Vec<usize>,
+    },
+}
+
+/// Rational coefficients of one parameter's factor of a weight, by power.
+type Factor = Vec<(u32, Rational)>;
+
+/// The factors a(u) and b(v) of a weight that is their product, scaled so
+/// that the lowest term of b is one. `None` for any other weight.
+fn weight_factors(weight: &catallax_numbers::MPoly) -> Option<[Factor; 2]> {
+    let terms: BTreeMap<[u32; 2], Rational> = weight
+        .terms()
+        .into_iter()
+        .filter(|(_, coefficient)| !coefficient.is_zero())
+        .map(|(power, coefficient)| {
+            let exponents = power.exponents();
+            ([exponents[0], exponents[1]], coefficient)
+        })
+        .collect();
+    let (&[first, lowest], pivot) = terms.iter().next()?;
+    let a: Factor = terms
+        .iter()
+        .filter(|(at, _)| at[1] == lowest)
+        .map(|(at, coefficient)| (at[0], coefficient.clone()))
+        .collect();
+    let b: Factor = terms
+        .iter()
+        .filter(|(at, _)| at[0] == first)
+        .map(|(at, coefficient)| (at[1], coefficient / pivot))
+        .collect();
+    if a.len() * b.len() != terms.len() {
+        return None;
+    }
+    for (i, x) in &a {
+        for (j, y) in &b {
+            if terms.get(&[*i, *j]) != Some(&(x * y)) {
+                return None;
+            }
+        }
+    }
+    Some([a, b])
+}
+
+fn factor_expr<'a>(k: &'a Builder, factor: &Factor, variable: Expr<'a>) -> Expr<'a> {
+    let one = k.k(1);
+    factor.iter().fold(k.k(0), |sum, (exponent, coefficient)| {
+        sum + k.r(coefficient.clone()) * power(variable, *exponent, one)
+    })
 }
 
 fn power<'a>(mut value: Expr<'a>, mut exponent: u32, one: Expr<'a>) -> Expr<'a> {
@@ -312,9 +382,74 @@ fn integrate_travel(poly: RealPoly) -> RealPoly {
 // signed polynomial moments before quadrature so small centroid coordinates
 // retain the cancellation across faces.
 #[derive(Default)]
-pub(crate) struct Marginals(BTreeMap<Vec<(u32, Rational)>, Vec<RealPoly>>);
+pub(crate) struct Marginals(
+    BTreeMap<Vec<(u32, Rational)>, Vec<RealPoly>>,
+    /// Faces whose weight is a product of a profile factor and a travel
+    /// factor, as a screw sweep's is: their summed numerators, in both
+    /// parameters, by the two factors.
+    BTreeMap<[Factor; 2], Vec<RealPoly>>,
+    /// Area forms of such faces by the squared normal and the weight, with
+    /// how many faces share them and whether binary64 panels may read them.
+    /// A rigid motion keeps both polynomials, so the congruent spans of a
+    /// screw sweep are integrated once.
+    BTreeMap<[Terms; 2], (u64, bool)>,
+);
+
+/// Rational coefficients of a polynomial in both parameters, by powers.
+type Terms = Vec<(Vec<u32>, Rational)>;
+
+fn terms(poly: &RealPoly) -> Option<Terms> {
+    Some(
+        poly.rational()?
+            .terms()
+            .into_iter()
+            .filter(|(_, coefficient)| !coefficient.is_zero())
+            .map(|(power, coefficient)| (power.exponents().to_vec(), coefficient))
+            .collect(),
+    )
+}
+
+fn area_program(square: &RealPoly, weight: &RealPoly, native_supported: bool) -> PatchProgram {
+    let k = Builder::default();
+    let parameters = [k.input(0), k.input(1)];
+    let inverse = k.k(1) / horner(&k, weight, parameters);
+    let area = horner(&k, square, parameters).sqrt() * inverse.square() * inverse;
+    let native = if native_supported {
+        let cube = &(weight * weight) * weight;
+        NativeArea::new(square, &cube)
+    } else {
+        None
+    };
+    PatchProgram::Tensor(k.finish(&[area]), native)
+}
 
 impl Marginals {
+    /// Counts one face's area form with the faces congruent to it. `false`
+    /// for a weight that is not a product with a travel factor, or forms
+    /// that are not rational.
+    fn add_area(&mut self, weight: &RealPoly, square: &RealPoly, native_supported: bool) -> bool {
+        let Some(rational) = weight.rational() else {
+            return false;
+        };
+        if !rational
+            .terms()
+            .iter()
+            .any(|(power, coefficient)| power.exponents()[1] != 0 && !coefficient.is_zero())
+            || weight_factors(rational).is_none()
+        {
+            return false;
+        }
+        let (Some(square), Some(weight)) = (terms(square), terms(weight)) else {
+            return false;
+        };
+        let entry = self
+            .2
+            .entry([square, weight])
+            .or_insert((0, native_supported));
+        entry.0 += 1;
+        true
+    }
+
     fn add(
         &mut self,
         weight: &RealPoly,
@@ -326,6 +461,37 @@ impl Marginals {
         let Some(weight) = weight.rational() else {
             return false;
         };
+        let orientation = Real::from_i64(if sense == Sense::Same { 1 } else { -1 });
+        if weight
+            .terms()
+            .iter()
+            .any(|(power, coefficient)| power.exponents()[1] != 0 && !coefficient.is_zero())
+        {
+            let Some(factors) = weight_factors(weight) else {
+                return false;
+            };
+            let flux = (0..3).fold(RealPoly::constant(2, Real::zero()), |sum, i| {
+                sum + &coordinates[i] * &normal[i]
+            });
+            let mut numerators = vec![flux.scale(&orientation)];
+            if property == Property::Centroid {
+                for i in 0..3 {
+                    let square = &coordinates[i] * &coordinates[i];
+                    numerators.push((&square * &normal[i]).scale(&orientation));
+                }
+            }
+            match self.1.entry(factors) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(numerators);
+                }
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    for (sum, term) in entry.get_mut().iter_mut().zip(numerators) {
+                        *sum = &*sum + &term;
+                    }
+                }
+            }
+            return true;
+        }
         let mut key = Vec::new();
         for (power, coefficient) in weight.terms() {
             if power.exponents()[1] != 0 {
@@ -333,7 +499,6 @@ impl Marginals {
             }
             key.push((power.exponents()[0], coefficient));
         }
-        let orientation = Real::from_i64(if sense == Sense::Same { 1 } else { -1 });
         let flux = (0..3).fold(RealPoly::constant(2, Real::zero()), |sum, i| {
             sum + &coordinates[i] * &normal[i]
         });
@@ -357,8 +522,35 @@ impl Marginals {
         true
     }
 
-    pub(crate) fn finish(self) -> Option<Band> {
-        let spans: Vec<_> = self
+    pub(crate) fn finish(self) -> Vec<Band> {
+        let mut bands = Vec::new();
+        if !self.2.is_empty() {
+            let mut spans = Vec::with_capacity(self.2.len());
+            let mut copies = Vec::with_capacity(self.2.len());
+            for ([square, weight], (count, native_supported)) in self.2 {
+                let poly = |terms: Terms| {
+                    RealPoly::from_terms(
+                        2,
+                        terms
+                            .into_iter()
+                            .map(|(power, value)| (power, Real::from_rational(value)))
+                            .collect(),
+                    )
+                };
+                spans.push(area_program(&poly(square), &poly(weight), native_supported));
+                copies.push(count);
+            }
+            bands.push(Band {
+                spans,
+                copies: Some(copies),
+                kept: None,
+                marginal: false,
+                fitted: true,
+                best: None,
+                cache: None,
+            });
+        }
+        let mut spans: Vec<_> = self
             .0
             .into_iter()
             .map(|(key, numerators)| {
@@ -387,13 +579,67 @@ impl Marginals {
                 PatchProgram::Marginal(k.finish(&outputs))
             })
             .collect();
-        (!spans.is_empty()).then_some(Band {
-            spans,
-            marginal: true,
-            fitted: true,
-            best: None,
-            cache: None,
-        })
+        for ([a, b], numerators) in self.1 {
+            // Along the profile: each numerator's coefficient of one power
+            // of the travel, over the profile factor's power.
+            let k = Builder::default();
+            let parameters = [k.input(0), k.input(1)];
+            let inverse = k.k(1) / factor_expr(&k, &a, parameters[0]);
+            let inv4 = inverse.square().square();
+            let mut powers = Vec::with_capacity(numerators.len());
+            let mut outputs = Vec::new();
+            for (i, numerator) in numerators.iter().enumerate() {
+                let mut by_power = BTreeMap::<u32, Vec<(Vec<u32>, Real)>>::new();
+                for (power, coefficient) in numerator.terms() {
+                    let exponents = power.exponents();
+                    by_power
+                        .entry(exponents[1])
+                        .or_default()
+                        .push((vec![exponents[0], 0], coefficient));
+                }
+                for terms in by_power.values() {
+                    let form =
+                        horner(&k, &RealPoly::from_terms(2, terms.clone()), parameters) * inv4;
+                    outputs.push(if i == 0 {
+                        form / k.k(3)
+                    } else {
+                        form * inverse / k.k(2)
+                    });
+                }
+                powers.push(by_power.into_keys().collect::<Vec<_>>());
+            }
+            let along = k.finish(&outputs);
+            // Along the travel: that power over the travel factor's power.
+            let k = Builder::default();
+            let travel = k.input(0);
+            let inverse = k.k(1) / factor_expr(&k, &b, travel);
+            let inv4 = inverse.square().square();
+            let mut outputs = Vec::new();
+            for (i, powers) in powers.iter().enumerate() {
+                for &exponent in powers {
+                    let form = power(travel, exponent, k.k(1)) * inv4;
+                    outputs.push(if i == 0 { form } else { form * inverse });
+                }
+            }
+            let across = k.finish(&outputs);
+            spans.push(PatchProgram::Separable {
+                along,
+                across,
+                terms: powers.iter().map(Vec::len).collect(),
+            });
+        }
+        if !spans.is_empty() {
+            bands.push(Band {
+                spans,
+                copies: None,
+                kept: None,
+                marginal: true,
+                fitted: true,
+                best: None,
+                cache: None,
+            });
+        }
+        bands
     }
 }
 
@@ -417,20 +663,13 @@ fn fitted_forms(
             None,
         ));
     }
-    let k = Builder::default();
-    let parameters = [k.input(0), k.input(1)];
-    let inverse = k.k(1) / horner(&k, weight_poly, parameters);
     let square = normal
         .iter()
         .fold(RealPoly::constant(2, Real::zero()), |sum, n| sum + n * n);
-    let area = horner(&k, &square, parameters).sqrt() * inverse.square() * inverse;
-    let native = if native_supported {
-        let cube = &(weight_poly * weight_poly) * weight_poly;
-        NativeArea::new(&square, &cube)
-    } else {
-        None
-    };
-    Some(PatchProgram::Tensor(k.finish(&[area]), native))
+    if marginals.add_area(weight_poly, &square, native_supported) {
+        return None;
+    }
+    Some(area_program(&square, weight_poly, native_supported))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -500,6 +739,8 @@ pub(crate) fn prepare(
     });
     Ok((!spans.is_empty()).then_some(Band {
         spans,
+        copies: None,
+        kept: None,
         marginal: false,
         fitted,
         best: None,
@@ -508,6 +749,11 @@ pub(crate) fn prepare(
 }
 
 impl Band {
+    /// Whether the band stands for grouped congruent wall areas.
+    pub(crate) fn is_grouped(&self) -> bool {
+        self.copies.is_some()
+    }
+
     pub(crate) fn has_native_area(&self) -> bool {
         self.spans
             .iter()
@@ -532,6 +778,20 @@ impl Band {
             return Ok(best.to_vec());
         }
         let plan = self.panel_plan(depth, rectangle, work)?;
+        let grouped = self.copies.is_some() && plan.native && !rectangle;
+        if grouped
+            && let Some(kept) = &self.kept
+            && kept.depths == plan.depths
+            && kept.precision == work.precision
+        {
+            work.quadrature_dominates |= kept.quadrature_dominates;
+            for (total, error) in work.tensor_error.iter_mut().zip(kept.tensor_error) {
+                *total += error;
+            }
+            return Ok(kept.values.clone());
+        }
+        let (depths, dominated, errors) =
+            (plan.depths, work.quadrature_dominates, work.tensor_error);
         let rule = if rectangle || self.marginal {
             None
         } else {
@@ -567,6 +827,16 @@ impl Band {
             }
             _ => self.integrate_panels(plan, rule.as_deref(), rectangle, work)?,
         };
+        if grouped {
+            // What these panels alone added to the attempt's flags.
+            self.kept = Some(Kept {
+                depths,
+                precision: work.precision,
+                values: sums.clone(),
+                quadrature_dominates: work.quadrature_dominates && !dominated,
+                tensor_error: std::array::from_fn(|axis| work.tensor_error[axis] - errors[axis]),
+            });
+        }
         if !self.fitted && !rectangle {
             let values = Arc::from(sums.as_slice());
             if let Some(face) = cache {
@@ -689,25 +959,84 @@ impl Band {
         let travel = (depths[0] != depths[1]).then(|| axis(1));
         let travel = travel.as_ref().unwrap_or(&profile);
         let mut sums: Option<Vec<Ball>> = None;
-        for program in &self.spans {
+        for (index, program) in self.spans.iter().enumerate() {
+            let copies = self.copies.as_ref().map(|copies| copies[index]);
+            if let PatchProgram::Separable {
+                along,
+                across,
+                terms,
+            } = program
+            {
+                let (mut first, mut second) = (None, None);
+                for u in profile.windows(2) {
+                    let values = along.parameter_panel(&u[0], &u[1], rectangle, work)?;
+                    accumulate(&mut first, values, work)?;
+                    let values = across.parameter_panel(&u[0], &u[1], rectangle, work)?;
+                    accumulate(&mut second, values, work)?;
+                }
+                let mut values = Vec::with_capacity(terms.len());
+                let mut at = 0;
+                for &count in terms {
+                    let mut sum = work.rational(&Rational::zero())?;
+                    if let (Some(first), Some(second)) = (&first, &second) {
+                        for index in at..at + count {
+                            let product = work.mul(&first[index], &second[index])?;
+                            sum = work.add(&sum, &product)?;
+                        }
+                    }
+                    at += count;
+                    values.push(sum);
+                }
+                accumulate(&mut sums, values, work)?;
+                continue;
+            }
             for u in profile.windows(2) {
                 match program {
                     PatchProgram::Marginal(program) => {
                         let values = program.parameter_panel(&u[0], &u[1], rectangle, work)?;
                         accumulate(&mut sums, values, work)?;
                     }
+                    PatchProgram::Separable { .. } => unreachable!("handled above"),
                     PatchProgram::Tensor(program, area) => {
                         for v in travel.windows(2) {
                             let u = [&u[0], &u[1]];
                             let v = [&v[0], &v[1]];
                             let values = match (rule, area) {
                                 (Some(rule), Some(area)) if native => {
-                                    area.integrate(u, v, rule, work)?
+                                    let before = work.tensor_error;
+                                    let values = match area.integrate(u, v, rule, work) {
+                                        Err(Stop::Split) if copies.is_some() => {
+                                            work.tensor_split = true;
+                                            return Err(Stop::Split);
+                                        }
+                                        values => values?,
+                                    };
+                                    // Every congruent face has this panel's error.
+                                    if let Some(count) = copies {
+                                        for (total, before) in
+                                            work.tensor_error.iter_mut().zip(before)
+                                        {
+                                            *total = before + (*total - before) * count as f64;
+                                        }
+                                    }
+                                    values
                                 }
                                 (Some(rule), _) => {
                                     program.parameter_tensor_panel(u, v, rule, self.fitted, work)?
                                 }
                                 (None, _) => program.parameter_tensor_rectangle(u, v, work)?,
+                            };
+                            let values = match copies {
+                                Some(count) if count != 1 => {
+                                    let count = work.rational(&Rational::from_integer(
+                                        Integer::from_u64(count),
+                                    ))?;
+                                    values
+                                        .iter()
+                                        .map(|value| work.mul(value, &count))
+                                        .collect::<Result<Vec<_>, _>>()?
+                                }
+                                _ => values,
                             };
                             accumulate(&mut sums, values, work)?;
                         }

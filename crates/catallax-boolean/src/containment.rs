@@ -238,8 +238,14 @@ fn wall_parity(
             continue;
         }
         dec.charge_work(1)?;
-        if let Some(inside) = ray_parity_owned(model, &others, point, direction, dec)? {
-            return Ok(Some(answer(inside)));
+        // A face that cannot place this ray's hit leaves this ray undecided.
+        // Another ray may miss that face, so only the allowance and the
+        // deadline end the search.
+        match ray_parity_owned(model, &others, point, direction, dec) {
+            Ok(Some(inside)) => return Ok(Some(answer(inside))),
+            Ok(None) => {}
+            Err(refusal) if refusal.code.starts_with("numbers.") => return Err(refusal),
+            Err(_) => {}
         }
     }
     let here = [&point.x, &point.y, &point.z].map(|x| x.approx().mid());
@@ -286,9 +292,12 @@ fn wall_parity(
             {
                 continue;
             }
-            if let Some(inside) = ray_parity_owned(model, &others, point, direction, dec)? {
+            match ray_parity_owned(model, &others, point, direction, dec) {
                 // The aimed patch adds one crossing.
-                return Ok(Some(answer(!inside)));
+                Ok(Some(inside)) => return Ok(Some(answer(!inside))),
+                Ok(None) => {}
+                Err(refusal) if refusal.code.starts_with("numbers.") => return Err(refusal),
+                Err(_) => {}
             }
         }
     }

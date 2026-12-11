@@ -225,6 +225,18 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "ahead_beziers",
         Kind::Guarded,
     ),
+    // Points a patch or a section branch has placed in its parameters.
+    // Placing one is charged: the writer keeps one list, workers the other.
+    (
+        "catallax-shapes/src/rational_patch.rs",
+        "writer",
+        Kind::Guarded,
+    ),
+    (
+        "catallax-shapes/src/rational_patch.rs",
+        "ahead",
+        Kind::Guarded,
+    ),
     // A fitted strip's chart supports. Building one is charged: the writer
     // fills one cell, workers the other.
     (

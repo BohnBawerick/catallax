@@ -1,0 +1,143 @@
+# P15: the spring through the plate, and properties of screw walls
+
+Phase 6 item P15, kernel half, step 6.5, third batch. The whole P8 recipe
+and its edit now build and admit inside the 100M application allowance.
+Properties of a screw-swept wall have a path of one-variable integrals.
+The SolidDraft half of P15 is a later task. RECIPE section 4.11.2 states
+the rules.
+
+## What builds
+
+Measured at 0.01 mm in a release build on one thread. Each row is the whole
+recipe up to that step, built from nothing.
+
+| Step of P8 | Main | This change |
+| --- | --- | --- |
+| thread sweep | 6.8M work, 2 s | 6.8M work, 2 s |
+| threaded = base and thread | 35.4M work, 10 s | 19.6M work, 8 s, 170 faces |
+| part = threaded and spring | refuses `boolean.sampling-budget` at 155M work | 82.1M work, 22 s, 341 faces |
+| part after the edit, spring rise 17.5 | not reached | 87.2M work, 23 s, 343 faces |
+
+Numerical STEP of the part takes 31.9M work as its own request. Preview of
+the part works.
+
+The last union alone, by stage:
+
+| Stage | Before this change | After |
+| --- | --- | --- |
+| intersect | 78M, 20 s | 10.4M, 2 s |
+| imprint | refuses on the plate's top face | 29.9M, 6 s |
+| classify | not reached | 16.5M, 5 s |
+| sew | not reached | 0.7M |
+| numerical embedding | not reached | 2.4M, 3 s |
+
+## What the union needed
+
+The plate's top face cuts 16 wall patches of the spring along curves that
+are no rows. Each cut is an exact curve in its patch's parameters. On main
+the stages that followed asked exact questions of those curves one point at
+a time, and each answer inverted an algebraic point on a patch or solved a
+line against one.
+
+- [section/branch/trace.rs](../../crates/catallax-shapes/src/rational_patch/section/branch/trace.rs):
+  the box of a section arc over a parameter range. The root is enclosed at
+  the middle of the range first, where a sign at a point always narrows it,
+  then widened over the range by two lines the curve is proved not to reach.
+  A second box, the point at the middle plus the derivative over the range,
+  cuts the first down. On main one arc took up to 1181 sampling cells and
+  the face ran out of its 4096.
+- [rational_patch.rs](../../crates/catallax-shapes/src/rational_patch.rs),
+  [section/branch.rs](../../crates/catallax-shapes/src/rational_patch/section/branch.rs):
+  a patch and a section branch keep the points they have placed, with their
+  parameters. Asking again for the same point solves nothing. On main each
+  question about a sample point cost about 0.6M work.
+- [imprinting.rs](../../crates/catallax-boolean/src/imprinting.rs): where two
+  halfedges leave a vertex the way on needs no radial order. Elsewhere the
+  order is found once for the vertex, and a curvature is computed only when
+  two tangents agree. A face that no section edge lies on keeps its split
+  boundary as its one piece.
+- [probe_path/bezier.rs](../../crates/catallax-boolean/src/probe_path/bezier.rs):
+  whether a straight probe path on a plane face meets a section edge is
+  settled by certified boxes of the edge: clear, crossed, or undecided. Only
+  an undecided edge goes to the exact meeting, which on main reserved more
+  than 1.8G work.
+- [probe_path/chart.rs](../../crates/catallax-boolean/src/probe_path/chart.rs):
+  an interior point of a cut wall patch is reached from its section arc by
+  a straight step in the patch's own parameters, ending at a rational
+  point, with the same box proof in two dimensions.
+- [containment.rs](../../crates/catallax-boolean/src/containment.rs): a ray
+  whose hit a face cannot place leaves that ray undecided, and another
+  direction is tried. The boss wall, bounded by about 150 thread rows,
+  cannot place a hit.
+- [graph.rs](../../crates/catallax-boolean/src/graph.rs),
+  [bounds.rs](../../crates/catallax-boolean/src/bounds.rs): a patch face is
+  read by the hull of its controls when deciding whether a pair of faces can
+  matter, carriers whose boxes are apart are not compared, and a section
+  sample outside every face box of one body is not searched for in the
+  other. The order of the carriers is unchanged.
+- [region.rs](../../crates/catallax-boolean/src/region.rs): the sampler asks
+  a section arc for its plain box first and for the tighter one only where
+  the plain one reaches a query.
+
+Sections on other surfaces go through the same code, so their work can
+change. Each new proof is another route to the old answer, and where it
+does not settle a question the old path still runs. Eight work counts
+that [clash_assembly.rs](../../crates/catallax-app/tests/clash_assembly.rs)
+pins for exact clash pairs fall, by 220 to 485,741 units, with the same
+answers.
+
+## Properties of screw walls
+
+A screw wall's weight is a product of one factor in each parameter. On main
+only a weight in the profile parameter alone had a path of one-variable
+integrals, and a screw wall fell to two-variable panels in ball arithmetic.
+
+- [measure/rational_patch.rs](../../crates/catallax-measure/src/rational_patch.rs):
+  the volume and centroid forms of such a wall are sums of products of one
+  integral along the profile and one along the travel. Faces with the same
+  two factors are summed before any quadrature.
+- The area form is no such sum. A rigid motion keeps the squared normal and
+  the weight as polynomials, so the congruent spans of a sweep share one
+  area integral.
+- When the binary64 panels of those areas ask for a finer split, only they
+  are split. On main every such round also doubled the panels of every
+  other face.
+
+Measured as one request each, release build, one thread:
+
+| Request | Main | This change |
+| --- | --- | --- |
+| properties of the thread, accuracy 1e-12 | exhausts 400M (second batch's evidence) | 29.6M work, 10 s |
+| properties of the threaded boss, accuracy 1e-12 | exhausts 400M after 2 minutes | exhausts 100M on the centroid |
+| properties of the threaded boss, accuracy 1e-9 | not measured | 22.6M work, 10 s |
+
+The thread's volume encloses 46.08 pi^2, the closed form for a round
+section of radius 0.6 turned 16 pi at radius 8. The threaded boss's volume
+encloses 10000 + 1282.304 pi + 23.04 pi^2.
+
+## What is still open
+
+- At accuracy 1e-12 the centroid of the threaded boss exhausts 100M. Its
+  volume and area fit. The boss wall is a cylinder face bounded by about
+  150 wall rows, every refinement integrates each row again, and the last
+  rounds run at 128 bits.
+- Display of the thread alone takes 143M work, as before. Display of the
+  threaded boss takes 68M. Certified display of the whole part exhausts
+  400M.
+- Properties of the whole part refuse `numbers.geometric-gap-unproven`: a
+  wall patch cut by the plate is no whole patch, and the measure reads only
+  whole ones.
+
+ROADMAP lists these as follow-ups of P15.
+
+## Tests
+
+[p8_threaded_boss.rs](../../crates/catallax-app/tests/p8_threaded_boss.rs):
+
+- `the_spring_unites_through_the_plate`: the whole recipe builds and admits
+  inside 100M and writes numerical STEP. On main it refuses.
+- `the_checkpoint_edit_builds`: the head-to-head case's edit builds inside
+  100M.
+- `screw_wall_properties_fit_a_request`: properties of the thread and of the
+  threaded boss return inside 100M and enclose their closed forms. On main
+  both exhaust.

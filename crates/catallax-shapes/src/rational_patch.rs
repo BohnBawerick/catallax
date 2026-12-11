@@ -115,6 +115,65 @@ struct BezierSpan {
     controls: Vec<[Real; 4]>,
 }
 
+/// Points already placed in a patch's parameters or on a section branch,
+/// each with what placing it found. A point is known again by its very
+/// coordinate nodes, or by equal rational coordinates.
+///
+/// Placing a point is charged and a kept place skips the charge, so the
+/// request's own thread keeps one list and run-ahead workers another.
+#[derive(Debug)]
+pub(crate) struct Placed<T> {
+    writer: std::sync::Mutex<Vec<([Real; 3], T)>>,
+    ahead: std::sync::Mutex<Vec<([Real; 3], T)>>,
+}
+
+impl<T> Default for Placed<T> {
+    fn default() -> Self {
+        Self {
+            writer: std::sync::Mutex::new(Vec::new()),
+            ahead: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl<T: Clone> Placed<T> {
+    fn list(&self) -> std::sync::MutexGuard<'_, Vec<([Real; 3], T)>> {
+        let list = if catallax_numbers::shared_caches() {
+            &self.writer
+        } else {
+            &self.ahead
+        };
+        list.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn same(kept: &[Real; 3], point: &Point3) -> bool {
+        kept.iter()
+            .zip([&point.x, &point.y, &point.z])
+            .all(|(kept, asked)| {
+                kept.same_node(asked)
+                    || matches!(
+                        (kept.rational_ref(), asked.rational_ref()),
+                        (Some(kept), Some(asked)) if kept == asked
+                    )
+            })
+    }
+    pub(crate) fn get(&self, point: &Point3) -> Option<T> {
+        self.list()
+            .iter()
+            .find(|(kept, _)| Self::same(kept, point))
+            .map(|(_, place)| place.clone())
+    }
+    pub(crate) fn keep(&self, point: &Point3, place: &T) {
+        let mut list = self.list();
+        if !list.iter().any(|(kept, _)| Self::same(kept, point)) {
+            list.push((
+                [point.x.clone(), point.y.clone(), point.z.clone()],
+                place.clone(),
+            ));
+        }
+    }
+}
+
 #[derive(Debug, catallax_numbers::Transfer)]
 struct Data {
     carrier: BSplineSurface,
@@ -128,6 +187,9 @@ struct Data {
     // The same spans for run-ahead workers. Filling `beziers` is charged, so a
     // worker must not fill it for the writer; it fills this cell instead.
     ahead_beziers: OnceLock<Vec<BezierSpan>>,
+    /// Points whose parameters are already known.
+    #[transfer(skip)]
+    placed: Placed<[Real; 2]>,
 }
 
 /// An exact finite rational patch whose projected chart is strongly monotone.
@@ -448,6 +510,7 @@ impl RationalPatch {
                 lower: lower.expect("nonempty certified parameter cover"),
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
+                placed: Placed::default(),
             }),
         })
     }
@@ -498,6 +561,7 @@ impl RationalPatch {
                 lower: self.data.lower.clone(),
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
+                placed: Placed::default(),
             }),
         })
     }
@@ -930,6 +994,7 @@ impl RationalPatch {
                 lower: self.data.lower.clone(),
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
+                placed: Placed::default(),
             }),
         }
     }

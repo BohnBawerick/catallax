@@ -43,6 +43,9 @@ pub(crate) struct Work<'a> {
     pub(crate) tensor_error: [f64; 2],
     pub(crate) native_area: bool,
     pub(crate) tensor_depth: [u32; 2],
+    /// Whether a binary64 panel of grouped wall areas asked for a finer
+    /// split: only those panels need one, whatever the other faces' depth.
+    pub(crate) tensor_split: bool,
     gauss: Option<Arc<GaussRule>>,
 }
 
@@ -66,6 +69,7 @@ impl<'a> Work<'a> {
             tensor_error: [0.; 2],
             native_area: false,
             tensor_depth: [0; 2],
+            tensor_split: false,
             gauss: None,
         })
     }
@@ -124,6 +128,7 @@ impl<'a> Work<'a> {
             tensor_error: [0.; 2],
             native_area: self.native_area,
             tensor_depth: self.tensor_depth,
+            tensor_split: false,
             gauss: self.gauss.clone(),
         }
     }

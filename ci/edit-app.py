@@ -8,6 +8,7 @@ checkout of COMMIT from the pack is the released source or it fails.
 """
 import argparse
 from pathlib import Path
+import shutil
 import subprocess
 
 COMMIT = '04f45bf40c119d5387836173727a3905db094e4a'
@@ -47,8 +48,13 @@ def released(root, commit=COMMIT):
     return objects, files
 
 
-def unpack(out, pack=PACK, commit=COMMIT):
-    """Check out the released files from the pack, with HEAD at the released commit."""
+def unpack(out, pack=PACK, commit=COMMIT, replace=False):
+    """Check out the released files from the pack, with HEAD at the released commit.
+
+    An existing output folder is an error, unless replace removes it first.
+    """
+    if replace and out.exists():
+        shutil.rmtree(out)
     out.mkdir(parents=True)
     git(out, '-c', 'init.defaultBranch=main', 'init', '--quiet')
     with pack.open('rb') as data:
@@ -74,12 +80,14 @@ def pack(source, pack=PACK, commit=COMMIT):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('unpack', help='check the released source out of the pack') \
-        .add_argument('--out', type=Path, required=True)
+    unpacking = commands.add_parser('unpack', help='check the released source out of the pack')
+    unpacking.add_argument('--out', type=Path, required=True)
+    unpacking.add_argument('--replace', action='store_true',
+                           help='delete an existing output folder first')
     commands.add_parser('pack', help='write the pack from a SolidDraft checkout') \
         .add_argument('--source', type=Path, required=True)
     arguments = parser.parse_args()
     if arguments.command == 'unpack':
-        print(f'{len(unpack(arguments.out.resolve()))} released files at {COMMIT}')
+        print(f'{len(unpack(arguments.out.resolve(), replace=arguments.replace))} released files at {COMMIT}')
     else:
         print(f'{len(pack(arguments.source.resolve()))} objects in {PACK}')

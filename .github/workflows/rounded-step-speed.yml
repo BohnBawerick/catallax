@@ -157,6 +157,7 @@ jobs:
             crates/catallax-cli/examples/edit_display.rs
             tools/checks/edit_speed.py
             tools/checks/test_edit_speed.py
+            tools/checks/test_edit_app.py
             tools/checks/check_edit_date.py
             ci/install-edit-deps.py
             ci/edit-app.py
@@ -169,10 +170,9 @@ jobs:
       - name: Check out the released application from this repository's pack
         run: |
           # A self-hosted runner keeps its workspace between jobs.
-          rm -rf app
-          python3 -B workflow/ci/edit-app.py unpack --out app
+          python3 -B workflow/ci/edit-app.py unpack --replace --out app
       - name: Check exact-answer and non-increasing-work boundaries
-        run: python3 -m unittest discover -s workflow/tools/checks -p test_edit_speed.py
+        run: python3 -m unittest discover -s workflow/tools/checks -p 'test_edit_*.py'
       - uses: ./workflow/.github/actions/rust-toolchain
         with:
           toolchain: stable

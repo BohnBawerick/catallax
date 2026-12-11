@@ -26,6 +26,7 @@ the application revision.
 
 ```sh
 python3 ci/edit-app.py unpack --out "$scratch/app"      # check the source out
+python3 ci/edit-app.py unpack --replace --out app       # delete app first, then check out
 python3 ci/edit-app.py pack --source "$soliddraft"      # rewrite the pack
 ```
 

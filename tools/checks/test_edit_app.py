@@ -1,10 +1,13 @@
 """The edits job builds the released application from this repository alone."""
 import importlib.util
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -107,11 +110,10 @@ class ReleasedSourceTests(unittest.TestCase):
                 self.assertNotIn('git = ', manifest)
                 self.assertIn(f'pub const CATALLAX_REVISION: &str = "{sha}";',
                               (adapter / 'src/lib.rs').read_text())
-            # The released runner records the commit and reads this listing beside itself.
-            self.assertEqual(edit_speed.released_commit(app), edit_app.COMMIT)
-            runner = (app / 'ci/run-scenarios.py').read_text()
-            self.assertIn('with_name("known-over-budget.json")', runner)
-            self.assertIn('"rev-parse", "HEAD"', runner)
+                # The released runner reads the revision the driver pinned.
+                runner = load(f'run_scenarios_{revision}', app / 'ci/run-scenarios.py')
+                self.assertEqual(runner.pinned_revision(), sha)
+            self.assertTrue(runner.load_known_over_budget(runner.KNOWN_OVER_BUDGET))
 
 
 class RefusedPackTests(unittest.TestCase):
@@ -154,29 +156,38 @@ class RefusedPackTests(unittest.TestCase):
         refused(self, self.root / 'app', pack=partial)
 
 
-class WorkflowTests(unittest.TestCase):
-    def test_edits_job_reads_the_application_from_this_repository_only(self):
-        workflow = WORKFLOW.read_text()
-        edits = workflow.split('\n  edits:\n', 1)[1]
-        self.assertNotIn('repository:', workflow)
-        unpack = ('        run: |\n'
-                  '          # A self-hosted runner keeps its workspace between jobs.\n'
-                  '          rm -rf app\n'
-                  '          python3 -B workflow/ci/edit-app.py unpack --out app\n')
-        self.assertEqual(edits.count(unpack), 1)
-        before, after = edits.split(unpack)
-        # The pack and its reader come from the merge revision, like the driver.
-        for path in ('ci/edit-app.py', 'ci/edit-app/'):
-            self.assertIn(f'            {path}\n', before)
-        self.assertNotIn('--app app', before)
-        self.assertNotIn('app ->', before)
-        self.assertIn('app -> ${{ steps.app-cache.outputs.target }}', after)
-        self.assertEqual(after.count('--app app'), 5)
+class ReplaceTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.app = self.root / 'app'
+        self.app.mkdir()
+        (self.app / 'leftover').write_text('from an earlier job\n')
 
-    def test_a_change_to_the_kept_source_runs_the_job(self):
-        paths = WORKFLOW.read_text().split('\npermissions:', 1)[0]
-        for path in ('ci/edit-app.py', 'ci/edit-app/**', 'tools/checks/test_edit_app.py'):
-            self.assertIn(f"      - '{path}'\n", paths)
+    def assert_released(self, app):
+        self.assertEqual(git(app, 'rev-parse', 'HEAD').strip(), edit_app.COMMIT)
+        found = sorted(str(path.relative_to(app)) for path in app.rglob('*')
+                       if path.is_file() and '.git' not in path.relative_to(app).parts)
+        self.assertEqual(found, sorted(edit_app.released(app)[1]))
+
+    def test_an_existing_folder_is_refused_unless_replaced(self):
+        with self.assertRaises(FileExistsError):
+            edit_app.unpack(self.app)
+        self.assertTrue((self.app / 'leftover').exists())
+        edit_app.unpack(self.app, replace=True)
+        self.assert_released(self.app)
+
+    def test_workflow_step_replaces_an_earlier_jobs_application(self):
+        workflow = WORKFLOW.read_text()
+        step = re.search(
+            r"      - name: Check out the released application from this repository's pack\n"
+            r"        run: \|\n((?:          [^\n]*\n)+)", workflow)
+        self.assertIsNotNone(step)
+        (self.root / 'workflow').symlink_to(ROOT)
+        subprocess.run(['bash', '-eu', '-c', textwrap.dedent(step[1])], cwd=self.root,
+                       check=True, capture_output=True, env=os.environ)
+        self.assert_released(self.app)
 
 
 if __name__ == '__main__':

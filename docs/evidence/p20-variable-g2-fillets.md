@@ -81,3 +81,19 @@ controls, times the length between the end faces at each height.
 
 The pipe root (G2 2) builds with 8.2M work. All builds stay under the
 application's 100M allowance.
+
+## Work on refusals
+
+A fillet the exact constructor refuses now goes on to the fitted path. Rings
+and corners, which the fitted path does not build yet, refuse there by
+topology before the walk starts, with the exact constructor's code. Two
+untouched refusals still cost more than on `main`, above the sprint's 10%
+flag line in proportion but under 1 ms each:
+
+| Case | Work on `main` | Work now |
+| --- | --- | --- |
+| A rod's two rims, `fillet_g2` radius 1 | 1 | 94 |
+| Two spellings of one edge with different laws (`fillet.conflicting-radius-laws`) | 0 | 573 |
+
+The two-edge G2 corner fell from 5,791 to 707, and a hole's top rim from
+10,450 to 9,374.

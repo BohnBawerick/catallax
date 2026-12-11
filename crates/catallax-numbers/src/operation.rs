@@ -1280,6 +1280,20 @@ pub(crate) fn count_arithmetic(price: u64) {
     });
 }
 
+/// Counts `times` operations that cost `price` each, as that many calls of
+/// [`count_arithmetic`] do.
+pub(crate) fn count_arithmetic_times(price: u64, times: u64) {
+    ARITHMETIC.with(|count| {
+        let mut now = count.get();
+        if now.closed == 0 {
+            now.units = now
+                .units
+                .wrapping_add(price.saturating_add(1).wrapping_mul(times));
+            count.set(now);
+        }
+    });
+}
+
 /// Takes `units` off the count: the price a reservation charged for an
 /// operation that will count itself when it runs.
 pub(crate) fn reserved_arithmetic(units: u64) {

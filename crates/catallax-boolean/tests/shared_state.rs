@@ -45,6 +45,14 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "SERIES_RECIPROCALS",
         Kind::Uncharged,
     ),
+    // Reciprocals of series divisors in machine words, per thread. A
+    // reciprocal is the same ball whoever works it out, its fill is not
+    // counted, and each use counts a reciprocal whether it was kept or not.
+    (
+        "catallax-numbers/src/ball/small.rs",
+        "SMALL_RECIPROCALS",
+        Kind::Uncharged,
+    ),
     // Bounded diagnostic-code storage, never a geometric proof. Every read
     // charges its input bytes before lookup, whether the code is warm or cold.
     (

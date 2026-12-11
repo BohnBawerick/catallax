@@ -73,7 +73,7 @@ mod tests;
 
 pub use algebraic::{Algebraic, RealRoot};
 pub use angle::sin_cos_degrees;
-pub use ball::Ball;
+pub use ball::{Ball, SmallBall, SmallBalls};
 pub use bounded::{BoundedAnswer, BoundedEvidence, BoundedRule, OperationResult};
 pub use certificate::{
     CertificateIdentity, CertificateScope, DecisionBook, DecisionEvidence, EvidenceBook,

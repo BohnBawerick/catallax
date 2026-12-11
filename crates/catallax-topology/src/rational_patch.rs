@@ -7,6 +7,13 @@ use catallax_shapes::{BoundaryRow, Point3, RationalPatch, SplineBoundary, Spline
 
 use crate::{EdgeId, FaceId, Loop, Model, Sense};
 
+/// The construction named by the incidence facts of an embedded wall of
+/// rational patches. A builder that records a row as lying on its patches
+/// under this name guarantees more than the incidence: the patches joined
+/// through such rows form one embedded sheet, so two of them meet only along
+/// the rows and corners they share.
+pub const EMBEDDED_PATCH_ROWS: &str = "embedded patch rows";
+
 fn bad(detail: &str) -> Refusal {
     Refusal::new(GEOMETRIC_GAP_UNPROVEN, detail)
 }

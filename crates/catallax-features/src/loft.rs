@@ -8,7 +8,7 @@ use catallax_recipe::{LoftParameterization, LoftSection, LoftShape, Operation, R
 use catallax_topology::{BodyId, Model};
 
 pub(crate) mod charts;
-mod math;
+pub(crate) mod math;
 mod proof;
 pub(crate) mod topology;
 
@@ -31,15 +31,32 @@ fn sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
     }
 }
 
-pub(crate) fn build(
-    model: &mut Model,
+/// The sections of a rational-chart loft, refined to common parameter
+/// intervals (RECIPE.md section 4.12).
+pub(crate) struct Correspondence<'p> {
+    /// The validated profile of each section.
+    pub validated: Vec<&'p Profile>,
+    /// The first section's loops, in correspondence order.
+    pub infos: Vec<topology::LoopInfo>,
+    /// Per loop, the common intervals with every section's controls.
+    pub common: Vec<Vec<math::Interval>>,
+}
+
+/// What a loft's sections give before any surface is built.
+pub(crate) enum Sections<'p> {
+    /// Every section is empty: the loft is the empty body.
+    Empty,
+    /// Nonempty sections in exact correspondence.
+    Corresponding(Correspondence<'p>),
+}
+
+/// Validates the sections and refines their charts to common intervals.
+pub(crate) fn correspond<'p>(
     recipe: &Recipe,
     sections: &[LoftSection],
-    shape: LoftShape,
-    step: &StepId,
-    profiles: &im::OrdMap<StepId, Profile>,
+    profiles: &'p im::OrdMap<StepId, Profile>,
     dec: &mut Decider,
-) -> Result<(BodyId, Rational), Refusal> {
+) -> Result<Sections<'p>, Refusal> {
     if !matches!(
         recipe.loft_parameterization(),
         Ok(LoftParameterization::RationalCharts)
@@ -64,7 +81,7 @@ pub(crate) fn build(
         })
         .collect::<Result<Vec<_>, Refusal>>()?;
     if validated.iter().all(|p| p.is_empty()) {
-        return Ok((catallax_topology::empty(model), Rational::zero()));
+        return Ok(Sections::Empty);
     }
     if validated.iter().any(|p| p.is_empty()) {
         return Err(Refusal::new(
@@ -160,6 +177,30 @@ pub(crate) fn build(
         }
         common.push(intervals);
     }
+    Ok(Sections::Corresponding(Correspondence {
+        validated,
+        infos,
+        common,
+    }))
+}
+
+pub(crate) fn build(
+    model: &mut Model,
+    recipe: &Recipe,
+    sections: &[LoftSection],
+    shape: LoftShape,
+    step: &StepId,
+    profiles: &im::OrdMap<StepId, Profile>,
+    dec: &mut Decider,
+) -> Result<(BodyId, Rational), Refusal> {
+    let Sections::Corresponding(Correspondence {
+        validated,
+        infos,
+        common,
+    }) = correspond(recipe, sections, profiles, dec)?
+    else {
+        return Ok((catallax_topology::empty(model), Rational::zero()));
+    };
     if let Some(vector) = proof::prism(&common, validated[0], shape, dec)? {
         let bits = dec.policy().max_precision_bits.min(128);
         let mut radius = Rational::zero();

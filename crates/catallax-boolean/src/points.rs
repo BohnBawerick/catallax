@@ -756,6 +756,23 @@ fn search<T>(
             "no whole-face probe settled the query",
         ));
     }
+    // A wall patch its builder proved embedded, still bounded by its four
+    // rows, holds the middle of its parameters strictly inside.
+    if let Some(middle) = whole_patch_middle(model, face, dec)? {
+        let point = model
+            .geom_mut()
+            .add_point(PointDef::Explicit(middle.clone()));
+        model.geom_mut().record_fact(Fact {
+            kind: FactKind::Incident,
+            a: GeomKey::Point(point),
+            b: GeomKey::Surface(f.surface),
+            at: None,
+            origin: FactOrigin::Construction("boolean.patch-interior"),
+        });
+        if let Some(value) = accept(model, point, &middle, dec)? {
+            return Ok(value);
+        }
+    }
     let mut order = barriers.to_vec();
     let coedges: Vec<_> = f
         .loops
@@ -846,6 +863,38 @@ fn search<T>(
         "boolean.no-rational-point",
         "no rational probe was certified strictly inside the face",
     ))
+}
+
+/// The point at the middle of a rational patch's parameters, when the face
+/// is bounded by exactly the patch's four complete rows.
+fn whole_patch_middle(
+    model: &Model,
+    face: FaceId,
+    dec: &mut Decider,
+) -> Result<Option<Point3>, Refusal> {
+    // Only a patch whose builder recorded its rows as an embedded wall.
+    if !crate::curve_pair::PatchWalls::records(model, model.face(face).surface) {
+        return Ok(None);
+    }
+    // A trimmed patch fails the whole-patch check; that is no refusal here.
+    let whole = match catallax_topology::RationalPatchFace::of_face(model, face, dec) {
+        Ok(Some(whole)) => whole,
+        Ok(None) => return Ok(None),
+        Err(refusal) if refusal.code == catallax_numbers::GEOMETRIC_GAP_UNPROVEN => {
+            return Ok(None);
+        }
+        Err(refusal) => return Err(refusal),
+    };
+    let patch = whole.support();
+    let carrier = patch.carrier();
+    let mut spans = carrier.span_indices();
+    let (Some(span), None) = (spans.next(), spans.next()) else {
+        return Ok(None);
+    };
+    let domain = patch.domain();
+    let middle = [0, 1].map(|axis| (&domain[axis][0] + &domain[axis][1]).mul_pow2(-1));
+    let [x, y, z] = carrier.rational_point_on_span(span, [&middle[0], &middle[1]], dec)?;
+    Ok(Some(Point3::new(x.into(), y.into(), z.into())))
 }
 
 /// Where probes from one boundary arc start: a point of the arc, the inward

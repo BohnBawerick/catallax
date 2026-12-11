@@ -74,6 +74,16 @@ pub(super) fn sample(
             return Ok(point);
         }
     }
+    // A cut of the branch's own chart between the two ends needs no second
+    // surface.
+    if let (Some(from), Some(to)) = (from, to) {
+        let (a, b) = (model.geom().position(from), model.geom().position(to));
+        if let Some(position) = branch.between(&a, &b, dec)?
+            && let Some(point) = retain(model, curve, Some(from), Some(to), position, dec)?
+        {
+            return Ok(point);
+        }
+    }
     let (Some(from), Some(to)) = (from, to) else {
         return Err(unresolved(
             "the closed section has no interior cell witness",

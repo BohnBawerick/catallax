@@ -17,6 +17,8 @@ pub(super) fn finite_line_cover(
     finite_line::cover(model, a, b, dec)
 }
 mod spline;
+mod wall;
+pub(crate) use wall::PatchWalls;
 
 pub(super) fn native_line_meetings(
     model: &mut Model,
@@ -81,6 +83,27 @@ pub(crate) fn finite_surface_points(
         .geom()
         .implicit(surface)
         .ok_or_else(|| unresolved("the finite plane has no polynomial equation"))?;
+    Ok(Some(match spline::hits(spline, equation, dec)? {
+        None => FiniteSurfacePoints::Contained,
+        Some(points) => FiniteSurfacePoints::Points(points),
+    }))
+}
+
+/// The complete meeting of a spline curve with an analytic surface, by
+/// putting the curve's spans into the surface's equation. `None` when the
+/// curve is no spline or the surface has no equation.
+pub(crate) fn spline_implicit_points(
+    model: &Model,
+    curve: CurveId,
+    surface: SurfaceId,
+    dec: &mut Decider,
+) -> Result<Option<FiniteSurfacePoints>, Refusal> {
+    let Curve::BSpline(spline) = model.geom().curve(curve) else {
+        return Ok(None);
+    };
+    let Some(equation) = model.geom().implicit(surface) else {
+        return Ok(None);
+    };
     Ok(Some(match spline::hits(spline, equation, dec)? {
         None => FiniteSurfacePoints::Contained,
         Some(points) => FiniteSurfacePoints::Points(points),

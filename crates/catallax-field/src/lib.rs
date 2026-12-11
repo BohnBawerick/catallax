@@ -497,10 +497,14 @@ impl Plan {
                     let Operation::Loft {
                         sections,
                         shape: LoftShape::Ruled,
+                        rails,
                     } = &loft.op
                     else {
                         break;
                     };
+                    if !rails.is_empty() {
+                        break;
+                    }
                     let [first, last] = sections.as_slice() else {
                         break;
                     };
@@ -641,7 +645,18 @@ impl Plan {
                             dec,
                         )?
                     }
-                    Operation::Loft { sections, shape } => {
+                    Operation::Loft {
+                        sections,
+                        shape,
+                        rails,
+                    } => {
+                        if !rails.is_empty() {
+                            return Err(Refusal::new(
+                                "field.unfinished-operation",
+                                "lofts guided by rails are numerical B-reps; their field definitions remain in phase 4",
+                            )
+                            .into());
+                        }
                         if sections
                             .iter()
                             .any(|section| bezier_profiles.contains(&section.profile))

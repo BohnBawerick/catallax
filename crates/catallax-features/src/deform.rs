@@ -17,21 +17,38 @@
 //! cubic B-spline over the source's own parameters. A face therefore keeps
 //! its source u/v chart, and every trim of the source stays a valid face
 //! copy of the warped edge at the same edge parameter. The topology, keys and
-//! face origins carry over unchanged. Numerical admission then measures every
-//! edge gap, as for any other fitted body (rule T4); nothing here is a proof.
+//! face origins carry over unchanged.
+//!
+//! Every fit is proved. [`fit`] encloses the distance between each fitted
+//! spline and the exact warp of its source over the whole range, with
+//! interval power series ([`jet`]) on the recipe's own map ([`space`]) and
+//! on the source geometry ([`source`]); docs/evidence/p21-bend-twist.md has
+//! the argument. The order of work, the cell-by-cell certificate with
+//! subdivision and the rule that a tolerance grows only to a proved bound
+//! are adapted from solidcore's `deform_brep` (docs/THIRD-PARTY.md). Every
+//! edge use of the result states a proved gap bound made of those refit
+//! bounds and the source use's own proved gap ([`warp`]).
 
 use crate::numerical_embedding::nurbs;
-use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
+use catallax_numbers::{Ball, Decider, NumericalCheck, Rational, Real, Refusal};
 use catallax_recipe::{Axis, Number, Operation};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Curve, Point3, RationalAtlas, SplineSupport, Surface,
 };
 use catallax_topology::Sense;
 use catallax_topology::numerical::{
-    CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim, NumericalTrim,
-    NumericalVertex,
+    CopyRule, CopySource, CopyTag, NumericalBody, NumericalDefinition, NumericalEdge,
+    NumericalFace, NumericalNativeTrim, NumericalTrim, NumericalVertex, tolerance,
 };
-use std::collections::BTreeSet;
+use source::{CurveSource, SplineCurve, SurfaceSource};
+use std::collections::{BTreeMap, BTreeSet};
+
+mod fit;
+mod jet;
+mod source;
+mod space;
+
+pub(crate) use space::WarpBounds;
 
 const BITS: u32 = 128;
 type V = [f64; 3];
@@ -115,12 +132,8 @@ fn f64_of(value: &Real, dec: &Decider) -> Result<f64, Refusal> {
     Ok(dec.enclose_at(value, BITS)?.mid().to_f64_nearest())
 }
 
-fn ball_point(p: &[Ball; 3]) -> V {
-    p.each_ref().map(|v| v.mid().to_f64_nearest())
-}
-
 /// The largest binary64 value not above `value`.
-fn below(value: &Rational) -> f64 {
+pub(crate) fn below(value: &Rational) -> f64 {
     let x = value.to_f64_nearest();
     if Rational::from_f64_exact(x).is_some_and(|q| &q > value) {
         x.next_down()
@@ -280,7 +293,8 @@ impl Warp {
     /// side of the axis, and less than one turn along the binormal, beyond
     /// which the map folds the body onto itself (`SmBendVolume.h`, notes 1
     /// and 2). A twist is one-to-one everywhere. On a polyhedral body both
-    /// coordinates are linear, so the vertices hold their extremes.
+    /// coordinates are linear, so the vertices hold their extremes. A curved
+    /// body is read face by face as well ([`fit::bend_extent`]).
     fn check_domain(&self, vertices: &[V]) -> Result<(), Refusal> {
         let Self::Bend {
             origin,
@@ -316,212 +330,14 @@ impl Warp {
     }
 }
 
-/// A planar face chart in binary64: `origin + u x + v y`.
-struct PlaneChart {
-    origin: V,
-    x: V,
-    y: V,
-}
-
-impl PlaneChart {
-    fn new(surface: &Surface, dec: &mut Decider) -> Result<Self, Refusal> {
-        let zero = Ball::from_rational(&Rational::zero(), BITS);
-        let origin = ball_point(&surface.evaluate(&zero, &zero, dec)?);
-        let [x, y] = surface.derivatives(&zero, &zero, dec)?;
-        Ok(Self {
-            origin,
-            x: ball_point(&x),
-            y: ball_point(&y),
-        })
-    }
-    fn point(&self, uv: [f64; 2]) -> V {
-        add(self.origin, add(scale(self.x, uv[0]), scale(self.y, uv[1])))
-    }
-}
-
-/// A straight edge in binary64: `origin + t dir`.
-struct Line64 {
-    origin: V,
-    dir: V,
-}
-
-/// The spans of each fit, doubled from the first until the fit meets its
-/// goal. These are the numerical embedding's sample densities: four spans
-/// to start, and at most 256, because admission checks every span of every
-/// loop pairwise (`numerical_embedding::DENSITIES` and `MAX_SPANS`).
-const FIRST_SPANS: usize = 4;
-const MAX_SPANS: usize = 256;
-/// Each fit is checked at the eighths of every span, as the numerical
-/// embedding's fits are; admission checks at its own, different locations.
-const CHECKS_PER_SPAN: usize = 8;
-
-fn nodes(range: [f64; 2], spans: usize) -> Vec<f64> {
-    (0..=spans)
-        .map(|i| {
-            if i == spans {
-                range[1]
-            } else {
-                range[0] + (range[1] - range[0]) * i as f64 / spans as f64
-            }
-        })
-        .collect()
-}
-
-fn checks(range: [f64; 2], spans: usize) -> Vec<f64> {
-    nodes(range, spans * CHECKS_PER_SPAN)
-}
-
-/// Cubic not-a-knot interpolation of `f` at equally spaced nodes, the
-/// spans doubled until every check is within `goal`. Returns the knots, the
-/// controls and the largest checked error.
-fn fit_curve(
-    range: [f64; 2],
-    f: &impl Fn(f64) -> V,
-    goal: f64,
-    dec: &mut Decider,
-) -> Result<(Vec<f64>, Vec<V>, f64), Refusal> {
-    let mut spans = FIRST_SPANS;
-    loop {
-        let parameters = nodes(range, spans);
-        dec.charge_work(parameters.len() as u64)?;
-        let values: Vec<V> = parameters.iter().map(|t| f(*t)).collect();
-        let (knots, controls) = nurbs::interpolate(&parameters, &values, dec)?;
-        let mut error = 0.0_f64;
-        let locations = checks(range, spans);
-        dec.charge_work(locations.len() as u64)?;
-        for t in locations {
-            error = error.max(distance(nurbs::evaluate(&knots, &controls, t), f(t)));
-        }
-        if !error.is_finite() {
-            return Err(refusal("deform.fit", "a warped edge is not finite"));
-        }
-        if error <= goal {
-            return Ok((knots, controls, error));
-        }
-        spans *= 2;
-        if spans > MAX_SPANS {
-            return Err(refusal(
-                "deform.fit",
-                format!(
-                    "a warped edge needs more than {MAX_SPANS} spans to come within {goal:e} mm; no tolerance was enlarged"
-                ),
-            ));
-        }
-    }
-}
-
-/// A tensor-product cubic B-spline in binary64, u-major controls.
-struct Tensor {
-    knots: [Vec<f64>; 2],
-    controls: Vec<Vec<V>>,
-}
-
-impl Tensor {
-    fn point(&self, uv: [f64; 2]) -> V {
-        let column: Vec<V> = self
-            .controls
-            .iter()
-            .map(|row| nurbs::evaluate(&self.knots[1], row, uv[1]))
-            .collect();
-        nurbs::evaluate(&self.knots[0], &column, uv[0])
-    }
-}
-
-/// Tensor-product interpolation (The NURBS Book, A9.4): interpolate every
-/// row along u, then every control column along v. The spans of each
-/// direction double until its own error, measured where the other
-/// direction sits on its nodes, is within half the goal, and the whole grid
-/// of checks is within the goal.
-fn fit_surface(
-    region: [[f64; 2]; 2],
-    f: &impl Fn([f64; 2]) -> V,
-    goal: f64,
-    dec: &mut Decider,
-) -> Result<(Tensor, f64), Refusal> {
-    let mut spans = [FIRST_SPANS; 2];
-    loop {
-        let u = nodes(region[0], spans[0]);
-        let v = nodes(region[1], spans[1]);
-        dec.charge_work((u.len() * v.len()) as u64)?;
-        let mut columns = vec![Vec::with_capacity(u.len()); v.len()];
-        for uu in &u {
-            for (j, vv) in v.iter().enumerate() {
-                columns[j].push(f([*uu, *vv]));
-            }
-        }
-        // Along u for each v node: the controls of each v row.
-        let mut knots_u = Vec::new();
-        let mut rows: Vec<Vec<V>> = vec![Vec::with_capacity(v.len()); u.len()];
-        for column in &columns {
-            let (knots, controls) = nurbs::interpolate(&u, column, dec)?;
-            knots_u = knots;
-            for (i, control) in controls.into_iter().enumerate() {
-                rows[i].push(control);
-            }
-        }
-        // Along v for each u control.
-        let mut knots_v = Vec::new();
-        let mut controls = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let (knots, fitted) = nurbs::interpolate(&v, row, dec)?;
-            knots_v = knots;
-            controls.push(fitted);
-        }
-        let tensor = Tensor {
-            knots: [knots_u, knots_v],
-            controls,
-        };
-        let cu = checks(region[0], spans[0]);
-        let cv = checks(region[1], spans[1]);
-        dec.charge_work((cu.len() * cv.len()) as u64)?;
-        let mut along = [0.0_f64; 2];
-        let mut whole = 0.0_f64;
-        for (i, uu) in cu.iter().enumerate() {
-            for (j, vv) in cv.iter().enumerate() {
-                let error = distance(tensor.point([*uu, *vv]), f([*uu, *vv]));
-                whole = whole.max(error);
-                if j % CHECKS_PER_SPAN == 0 {
-                    along[0] = along[0].max(error);
-                }
-                if i % CHECKS_PER_SPAN == 0 {
-                    along[1] = along[1].max(error);
-                }
-            }
-        }
-        if !whole.is_finite() {
-            return Err(refusal("deform.fit", "a warped face is not finite"));
-        }
-        if whole <= goal {
-            return Ok((tensor, whole));
-        }
-        let mut refine = along.map(|error| error > goal / 2.0);
-        if refine == [false; 2] {
-            refine = [true; 2];
-        }
-        for axis in 0..2 {
-            if refine[axis] {
-                spans[axis] *= 2;
-            }
-        }
-        if spans.iter().any(|s| *s > MAX_SPANS) {
-            return Err(refusal(
-                "deform.fit",
-                format!(
-                    "a warped face needs more than {MAX_SPANS} spans a side to come within {goal:e} mm; no tolerance was enlarged"
-                ),
-            ));
-        }
-    }
-}
-
 fn exact_knots(knots: &[f64]) -> Result<Vec<Rational>, Refusal> {
     knots.iter().map(|k| exact(*k)).collect()
 }
 
-fn curve(knots: &[f64], controls: &[V], dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
+fn curve(knots: &[Rational], controls: &[V], dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
     BSplineCurve::new(
         knots.len() - controls.len() - 1,
-        exact_knots(knots)?,
+        knots.to_vec(),
         controls
             .iter()
             .map(|p| point(*p))
@@ -531,18 +347,14 @@ fn curve(knots: &[f64], controls: &[V], dec: &mut Decider) -> Result<BSplineCurv
     )
 }
 
-fn surface(tensor: &Tensor, dec: &mut Decider) -> Result<Surface, Refusal> {
-    let count = [tensor.controls.len(), tensor.controls[0].len()];
-    let degrees = std::array::from_fn(|axis| tensor.knots[axis].len() - count[axis] - 1);
+fn surface(fit: &fit::SurfaceFit, dec: &mut Decider) -> Result<Surface, Refusal> {
+    let count = [fit.controls.len(), fit.controls[0].len()];
+    let degrees = std::array::from_fn(|axis| fit.knots[axis].len() - count[axis] - 1);
     let carrier = BSplineSurface::new(
         degrees,
-        [
-            exact_knots(&tensor.knots[0])?,
-            exact_knots(&tensor.knots[1])?,
-        ],
+        fit.knots.clone(),
         count,
-        tensor
-            .controls
+        fit.controls
             .iter()
             .flatten()
             .map(|p| point(*p))
@@ -564,6 +376,12 @@ fn surface(tensor: &Tensor, dec: &mut Decider) -> Result<Surface, Refusal> {
         )
     })?;
     Ok(Surface::BSpline(SplineSupport::RationalAtlas(atlas)))
+}
+
+/// The edge's parameter range in ascending order.
+fn ascending(edge: &NumericalEdge) -> [&Rational; 2] {
+    let [t0, t1] = &edge.parameters;
+    if t0 < t1 { [t0, t1] } else { [t1, t0] }
 }
 
 /// The u/v line of a source trim at the edge's own parameter: the face copy
@@ -596,32 +414,266 @@ fn uv_line(
     )
 }
 
-/// Warps an embedded body. Every face of this first build is planar and
-/// every edge straight; curved input is coverage follow-on item 3
-/// (ROADMAP.md, "Widen 3.4 from a first build to general input").
+/// The plane coordinates of a circular edge over its own parameter, the
+/// angle, as a quintic through equally spaced angles. The spans double from
+/// eight until the eighths of every span are within `goal` millimetres; a
+/// plane's chart keeps lengths, so its parameters are millimetres. This is
+/// the face copy of the use, not a proved fit: its gap is what admission
+/// and the edge prover then bound.
+fn circle_in_plane(
+    edge: &NumericalEdge,
+    circle: &CurveSource,
+    plane: &SurfaceSource,
+    goal: f64,
+    dec: &mut Decider,
+) -> Result<BSplineCurve, Refusal> {
+    let [lo, hi] = ascending(edge);
+    let range = [below(lo), above(hi)];
+    let at = |t: f64| -> [f64; 2] {
+        plane
+            .plane_coordinates(circle.point(t))
+            .expect("a planar source")
+    };
+    let mut spans = 2 * fit::FIRST_SPANS;
+    loop {
+        let parameters = fit::nodes(range, spans);
+        dec.charge_work(parameters.len() as u64)?;
+        let values: Vec<[f64; 2]> = parameters.iter().map(|t| at(*t)).collect();
+        let (knots, controls) = nurbs::interpolate_quintic(&parameters, &values, dec)?;
+        let checks = fit::nodes(range, spans * 8);
+        dec.charge_work(checks.len() as u64)?;
+        let mut error = 0.0_f64;
+        for t in checks {
+            let [u, v] = nurbs::evaluate(&knots, &controls, t);
+            let [eu, ev] = at(t);
+            error = error.max(libm::hypot(u - eu, v - ev));
+        }
+        if !error.is_finite() {
+            return Err(refusal("deform.fit", "a circular trim is not finite"));
+        }
+        if error <= goal {
+            return BSplineCurve::new(
+                5,
+                exact_knots(&knots)?,
+                controls
+                    .iter()
+                    .map(|uv| {
+                        Ok(Point3::new(
+                            exact(uv[0])?.into(),
+                            exact(uv[1])?.into(),
+                            Real::zero(),
+                        ))
+                    })
+                    .collect::<Result<_, Refusal>>()?,
+                vec![Real::one(); controls.len()],
+                dec,
+            );
+        }
+        spans *= 2;
+        if spans > fit::MAX_SPANS {
+            return Err(refusal(
+                "deform.fit",
+                format!(
+                    "a circular trim needs more than {} spans to come within {goal:e} mm in its plane",
+                    fit::MAX_SPANS
+                ),
+            ));
+        }
+    }
+}
+
+/// The plane coordinates of a spline edge: the same knots and weights, with
+/// every control point's plane coordinates. The plane's chart is affine, so
+/// this is the spline's own image up to the rounding of the coordinates.
+fn spline_in_plane(
+    spline: &BSplineCurve,
+    plane: &SurfaceSource,
+    dec: &mut Decider,
+) -> Result<BSplineCurve, Refusal> {
+    dec.charge_work(spline.control_count() as u64)?;
+    let controls = spline
+        .controls()
+        .map(|p| {
+            let p = [f64_of(&p.x, dec)?, f64_of(&p.y, dec)?, f64_of(&p.z, dec)?];
+            let [u, v] = plane.plane_coordinates(p).expect("a planar source");
+            Ok(Point3::new(
+                exact(u)?.into(),
+                exact(v)?.into(),
+                Real::zero(),
+            ))
+        })
+        .collect::<Result<_, Refusal>>()?;
+    BSplineCurve::new(
+        spline.degree(),
+        spline.knots().to_vec(),
+        controls,
+        spline.weights().cloned().collect(),
+        dec,
+    )
+}
+
+/// Bounds of an exact value: itself, or the ends of its enclosure.
+fn value_bounds(value: &Real, dec: &Decider) -> Result<[Rational; 2], Refusal> {
+    if let Some(value) = value.rational_ref() {
+        return Ok([value.clone(), value.clone()]);
+    }
+    let ball = dec.enclose_at(value, BITS)?;
+    Ok([ball.lo(), ball.hi()])
+}
+
+/// The box round a face's trim ends and the control points of its u/v
+/// curves. A spline lies in the hull of its control points, so every face
+/// copy stays in the box.
+fn parameter_box(
+    face: &NumericalFace,
+    copies: &[Vec<UseCopy>],
+    dec: &mut Decider,
+) -> Result<[[Rational; 2]; 2], Refusal> {
+    let mut bounds: Option<[[Rational; 2]; 2]> = None;
+    let mut include = |uv: [[Rational; 2]; 2]| {
+        bounds = Some(match bounds.take() {
+            None => uv,
+            Some(old) => std::array::from_fn(|axis| {
+                [
+                    old[axis][0].clone().min(uv[axis][0].clone()),
+                    old[axis][1].clone().max(uv[axis][1].clone()),
+                ]
+            }),
+        });
+    };
+    for uv in face.loops.iter().flatten().flat_map(|trim| &trim.uv) {
+        include([
+            [uv[0].clone(), uv[0].clone()],
+            [uv[1].clone(), uv[1].clone()],
+        ]);
+    }
+    for copy in copies.iter().flatten() {
+        dec.charge_work(copy.curve.control_count() as u64)?;
+        for p in copy.curve.controls() {
+            include([value_bounds(&p.x, dec)?, value_bounds(&p.y, dec)?]);
+        }
+    }
+    let bounds = bounds.ok_or_else(|| bad(format!("face {} has no boundary", face.key)))?;
+    if bounds.iter().any(|[lo, hi]| lo >= hi) {
+        return Err(bad(format!("face {} has a degenerate boundary", face.key)));
+    }
+    Ok(bounds)
+}
+
+/// What the refit of one bend or twist proved (RECIPE.md section 4.20).
+///
+/// Each number is an upper bound, in millimetres, on the distance between a
+/// refitted spline and the exact warp of the source geometry at the same
+/// parameters, over the whole fitted range: a face's parameter box or an
+/// edge's parameter range. The source geometry is what the warp was given:
+/// the exact body's surfaces and curves, or a numerical body's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeformBounds {
+    /// By stable face key.
+    pub faces: BTreeMap<String, Rational>,
+    /// By stable edge key.
+    pub edges: BTreeMap<String, Rational>,
+}
+
+/// What a warp knows of the gaps of its source's edge uses.
+pub(crate) struct SourceGaps<'a> {
+    /// The proved gap of a source use, by the indices of its face, its loop
+    /// and its place in the loop, where the source body states one.
+    pub stated: &'a dyn Fn(usize, usize, usize) -> Option<Rational>,
+    /// The largest tolerance an edge of the result may store, in
+    /// millimetres.
+    pub cap_mm: f64,
+    /// Whether the source is an exact body's embedding, whose own fits are
+    /// within the fit target.
+    pub exact: bool,
+}
+
+/// The proved gaps the records of a numerical body state, by face, loop and
+/// use: a whole-range proof or the bound of a derived copy. A measured use
+/// has none.
+pub(crate) fn stated_gaps(body: &NumericalBody) -> Vec<Vec<Vec<Option<Rational>>>> {
+    let records: Vec<Option<Rational>> = body
+        .evidence()
+        .checks()
+        .iter()
+        .filter_map(|check| match check {
+            NumericalCheck::ProvedRange { upper_mm, .. } => Some(Some(upper_mm.clone())),
+            NumericalCheck::Samples { name, samples, .. } => match name.as_str() {
+                "trim.edge-surface-derived-bound"
+                | "trim.numerical-pair-edge-surface-derived-bound" => Some(
+                    samples
+                        .iter()
+                        .map(|sample| sample.distance_upper_mm.clone())
+                        .max(),
+                ),
+                "trim.edge-surface-distance" | "trim.numerical-pair-edge-surface-distance" => {
+                    Some(None)
+                }
+                name if name == tolerance::RECORDED_USE => Some(None),
+                _ => None,
+            },
+            NumericalCheck::Passed { .. } => None,
+        })
+        .collect();
+    let faces = &body.definition().faces;
+    let uses: usize = faces
+        .iter()
+        .flat_map(|face| &face.loops)
+        .map(Vec::len)
+        .sum();
+    // One record per use, in the order of the definition; anything else is
+    // read as no statement at all.
+    let mut records = if records.len() == uses {
+        records.into_iter()
+    } else {
+        vec![None; uses].into_iter()
+    };
+    faces
+        .iter()
+        .map(|face| {
+            face.loops
+                .iter()
+                .map(|row| row.iter().map(|_| records.next().flatten()).collect())
+                .collect()
+        })
+        .collect()
+}
+
+/// A warped definition, ready for admission, with what its refit proved.
+pub(crate) struct Warped {
+    pub definition: NumericalDefinition,
+    pub native_trims: Vec<NumericalNativeTrim>,
+    pub sampled: BTreeSet<String>,
+    pub bounds: DeformBounds,
+}
+
+/// The face copy of one edge use, and whether it is the source's own.
+struct UseCopy {
+    curve: BSplineCurve,
+    kept: bool,
+}
+
+/// Warps an embedded body: every face and edge is refitted through the warp
+/// over the source's own parameters, and every fit is proved within half of
+/// `target_mm`. `bounds` is the enclosure of the same step's map as `warp`.
+///
+/// Every edge use of the result is a derived copy
+/// ([`CopyRule::WarpRefit`]). Its bound is the edge's refit bound, plus the
+/// face's, plus the gap of the source use times the warp's stretch along the
+/// edge. The gap of a source use is the one the source body states, or one
+/// the kernel's whole-range edge prover finds here.
 pub(crate) fn warp(
     source: &NumericalDefinition,
     native_trims: &[NumericalNativeTrim],
     warp: &Warp,
+    bounds: &WarpBounds,
     target_mm: f64,
+    gaps: &SourceGaps<'_>,
     dec: &mut Decider,
-) -> Result<
-    (
-        NumericalDefinition,
-        Vec<NumericalNativeTrim>,
-        BTreeSet<String>,
-    ),
-    Refusal,
-> {
-    if !native_trims.is_empty() {
-        return Err(refusal(
-            "deform.unsupported-edge",
-            "bend and twist take straight edges on planar faces in their first build",
-        ));
-    }
-    // A quarter of the target for each fit, as the numerical embedding's
-    // fits meet a quarter of the tolerance: an edge use's gap combines the
-    // edge's fit and its face's fit.
+) -> Result<Warped, Refusal> {
+    // A quarter of the target for each fit's samples, as the numerical
+    // embedding's fits meet a quarter of the tolerance, and half of it for
+    // each proof: an edge use's gap combines the edge's fit and its face's.
     let goal = target_mm / 4.0;
     let positions: Vec<V> = source
         .vertices
@@ -641,93 +693,313 @@ pub(crate) fn warp(
             })
         })
         .collect::<Result<Vec<_>, Refusal>>()?;
-    let mut edges = Vec::with_capacity(source.edges.len());
+    let mut curves = Vec::with_capacity(source.edges.len());
     for edge in &source.edges {
         dec.charge_work(1)?;
-        let Curve::Line(line) = &edge.curve else {
-            return Err(refusal(
+        curves.push(CurveSource::new(&edge.curve, dec)?.ok_or_else(|| {
+            refusal(
                 "deform.unsupported-edge",
-                format!(
-                    "edge {} is curved; bend and twist take straight edges in their first build",
-                    edge.key
-                ),
+                format!("edge {} is neither a line, a circle nor a spline", edge.key),
+            )
+        })?);
+    }
+    let retained: BTreeMap<(&str, usize, usize), &BSplineCurve> = native_trims
+        .iter()
+        .map(|trim| {
+            (
+                (trim.face.as_str(), trim.boundary, trim.use_index),
+                &trim.curve,
+            )
+        })
+        .collect();
+    // Each face's source, the face copy of each of its uses, and its box.
+    let mut surfaces = Vec::with_capacity(source.faces.len());
+    for face in &source.faces {
+        dec.charge_work(1)?;
+        let carrier = SurfaceSource::new(&face.surface, dec)?;
+        let mut copies = Vec::with_capacity(face.loops.len());
+        for (boundary, row) in face.loops.iter().enumerate() {
+            let mut uses = Vec::with_capacity(row.len());
+            for (use_index, trim) in row.iter().enumerate() {
+                let edge = &source.edges[trim.edge];
+                uses.push(
+                    if let Some(kept) = retained.get(&(face.key.as_str(), boundary, use_index)) {
+                        UseCopy {
+                            curve: (*kept).clone(),
+                            kept: true,
+                        }
+                    } else if carrier.is_plane() && !curves[trim.edge].is_line() {
+                        // The source's copy is the curve's projection onto
+                        // the plane; the result needs it written out.
+                        UseCopy {
+                            curve: match &edge.curve {
+                                Curve::BSpline(spline) => spline_in_plane(spline, &carrier, dec)?,
+                                _ => circle_in_plane(
+                                    edge,
+                                    &curves[trim.edge],
+                                    &carrier,
+                                    goal / 8.0,
+                                    dec,
+                                )?,
+                            },
+                            kept: false,
+                        }
+                    } else {
+                        UseCopy {
+                            curve: uv_line(edge, trim, dec)?,
+                            kept: true,
+                        }
+                    },
+                );
+            }
+            copies.push(uses);
+        }
+        let hull = parameter_box(face, &copies, dec)?;
+        // A binary64 box round the hull, as the first build's; a spline
+        // source ends at its own domain.
+        let domain = carrier.domain();
+        let region: [[Rational; 2]; 2] = std::array::from_fn(|axis| {
+            let [lo, hi] = &hull[axis];
+            let lo = Rational::from_f64_exact(below(lo)).unwrap_or_else(|| lo.clone());
+            let hi = Rational::from_f64_exact(above(hi)).unwrap_or_else(|| hi.clone());
+            match &domain {
+                Some(domain) => [
+                    lo.max(domain[axis][0].clone()),
+                    hi.min(domain[axis][1].clone()),
+                ],
+                None => [lo, hi],
+            }
+        });
+        if region.iter().any(|[lo, hi]| lo >= hi) {
+            return Err(bad(format!(
+                "face {} has no parameter box inside its surface",
+                face.key
+            )));
+        }
+        surfaces.push((carrier, copies, region));
+    }
+    // The bend's domain on a curved body: the vertices above do not bound
+    // its faces.
+    let polyhedral = surfaces.iter().all(|(carrier, ..)| carrier.is_plane())
+        && curves.iter().all(CurveSource::is_line);
+    if let (false, Some(radius)) = (polyhedral, bounds.bend_radius()) {
+        let mut along: Option<jet::I> = None;
+        for (face, (carrier, _, region)) in source.faces.iter().zip(&surfaces) {
+            match fit::bend_extent(carrier, region, bounds, dec)? {
+                Ok([_, v]) => along = Some(along.map_or(v, |old| old.hull(&v))),
+                Err(u) => {
+                    return Err(refusal(
+                        "deform.bend-axis",
+                        format!(
+                            "the parameter box of face {} reaches the bend axis or crosses it (distance {:e} mm)",
+                            face.key,
+                            u.lo()
+                        ),
+                    ));
+                }
+            }
+        }
+        let turn = along.map_or(0.0, |v| (jet::point(v.width()) / radius).hi());
+        if !turn.is_finite() || turn >= std::f64::consts::TAU {
+            return Err(refusal(
+                "deform.bend-overlap",
+                format!("the bent body would wrap {turn:.6} radians, a full turn or more"),
             ));
+        }
+    }
+    let mut proved = DeformBounds::default();
+    let mut edges = Vec::with_capacity(source.edges.len());
+    // The refit bound of each edge and the warp's stretch along it.
+    let mut edge_bounds = Vec::with_capacity(source.edges.len());
+    for (edge, carrier) in source.edges.iter().zip(&curves) {
+        dec.charge_work(1)?;
+        let [lo, hi] = ascending(edge);
+        // A line or a circle is read a rounding past its ends, as in the
+        // first build; a spline ends at its own knots.
+        let range = match carrier {
+            CurveSource::Spline { .. } => [lo.clone(), hi.clone()],
+            _ => [exact(below(lo))?, exact(above(hi))?],
         };
-        let line = Line64 {
-            origin: [
-                f64_of(&line.origin.x, dec)?,
-                f64_of(&line.origin.y, dec)?,
-                f64_of(&line.origin.z, dec)?,
-            ],
-            dir: [
-                f64_of(&line.dir.x, dec)?,
-                f64_of(&line.dir.y, dec)?,
-                f64_of(&line.dir.z, dec)?,
-            ],
-        };
-        let [t0, t1] = &edge.parameters;
-        let (lo, hi) = if t0 < t1 { (t0, t1) } else { (t1, t0) };
-        let range = [below(lo), above(hi)];
-        let f = |t: f64| warp.map(add(line.origin, scale(line.dir, t)));
-        let (knots, controls, _) = fit_curve(range, &f, goal, dec)?;
+        let stretch = fit::curve_stretch(carrier, &range, bounds, gaps.cap_mm, dec)?;
+        let fitted = fit::fit_curve(carrier, range, warp, bounds, goal, dec)?;
+        proved.edges.insert(edge.key.clone(), exact(fitted.bound)?);
+        edge_bounds.push((fitted.bound, stretch));
         edges.push(NumericalEdge {
             key: edge.key.clone(),
-            curve: Curve::BSpline(curve(&knots, &controls, dec)?),
+            curve: Curve::BSpline(curve(&fitted.knots, &fitted.controls, dec)?),
             vertices: edge.vertices,
             parameters: edge.parameters.clone(),
         });
     }
+    let mut fits = Vec::with_capacity(source.faces.len());
+    for (face, (carrier, _, region)) in source.faces.iter().zip(&surfaces) {
+        dec.charge_work(1)?;
+        let fitted = fit::fit_surface(carrier, region.clone(), warp, bounds, goal, dec)?;
+        proved.faces.insert(face.key.clone(), exact(fitted.bound)?);
+        fits.push(fitted);
+    }
+    // The gaps of the source's uses. A use whose copy is the source's own
+    // takes the gap the source states; every other is proved here, on the
+    // source's geometry with the copy the result will carry.
+    let stretch = edge_bounds
+        .iter()
+        .map(|(_, stretch)| *stretch)
+        .fold(1.0, f64::max);
+    // A part in a billion is kept back for the rounding of the sums below.
+    let room = (gaps.cap_mm - target_mm) / stretch * (1.0 - 1e-9);
+    if !(room > 0.0 && room.is_finite()) {
+        return Err(refusal(
+            "deform.fit",
+            format!(
+                "the warp stretches the body {stretch:e} times, which leaves no room for its edge gaps under {:e} mm",
+                gaps.cap_mm
+            ),
+        ));
+    }
+    let limit = if gaps.exact {
+        room.min(target_mm)
+    } else {
+        room
+    };
+    let mut request = NumericalDefinition {
+        name: source.name.clone(),
+        vertices: source.vertices.clone(),
+        edges: Vec::new(),
+        faces: Vec::new(),
+    };
+    let mut request_trims = Vec::new();
+    let mut requested: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut stated: Vec<Vec<Vec<Option<Rational>>>> = Vec::with_capacity(source.faces.len());
+    for (index, (face, (carrier, copies, _))) in source.faces.iter().zip(&surfaces).enumerate() {
+        let mut asked = Vec::new();
+        let mut rows = Vec::with_capacity(face.loops.len());
+        for (boundary, (row, uses)) in face.loops.iter().zip(copies).enumerate() {
+            let mut known = Vec::with_capacity(row.len());
+            for (use_index, (trim, copy)) in row.iter().zip(uses).enumerate() {
+                dec.charge_work(1)?;
+                let mut gap = if copy.kept {
+                    (gaps.stated)(index, boundary, use_index)
+                } else {
+                    None
+                };
+                if gap.is_none() && carrier.is_chart() {
+                    // An analytic face: the gap is enclosed here.
+                    let edge = &source.edges[trim.edge];
+                    let uv = SplineCurve::of(&copy.curve, dec)?;
+                    let found = fit::use_gap(
+                        &curves[trim.edge],
+                        carrier,
+                        &uv,
+                        ascending(edge),
+                        limit,
+                        dec,
+                    )?
+                    .ok_or_else(|| {
+                        refusal(
+                            "deform.source",
+                            format!(
+                                "the gap of edge {} on face {} is not proved within {limit:e} mm",
+                                edge.key, face.key
+                            ),
+                        )
+                    })?;
+                    gap = Some(exact(found)?);
+                }
+                if gap.is_none() {
+                    let edge = *requested.entry(trim.edge).or_insert_with(|| {
+                        request.edges.push(source.edges[trim.edge].clone());
+                        request.edges.len() - 1
+                    });
+                    request_trims.push(NumericalNativeTrim {
+                        face: face.key.clone(),
+                        boundary: 0,
+                        use_index: asked.len(),
+                        edge: source.edges[trim.edge].key.clone(),
+                        curve: copy.curve.clone(),
+                        tag: CopyTag::Independent,
+                    });
+                    asked.push(NumericalTrim {
+                        edge,
+                        sense: trim.sense,
+                        uv: trim.uv.clone(),
+                        tag: CopyTag::Independent,
+                    });
+                }
+                known.push(gap);
+            }
+            rows.push(known);
+        }
+        if !asked.is_empty() {
+            request.faces.push(NumericalFace {
+                key: face.key.clone(),
+                surface: face.surface.clone(),
+                sense: face.sense,
+                loops: vec![asked],
+            });
+        }
+        stated.push(rows);
+    }
+    let found: BTreeMap<String, Rational> = if request.faces.is_empty() {
+        BTreeMap::new()
+    } else {
+        Ball::with_series_reciprocals(|| {
+            catallax_topology::numerical::boolean_operand_bounds(
+                &request,
+                &request_trims,
+                &exact(limit)?,
+                dec,
+            )
+        })?
+        .into_iter()
+        .map(|(key, bound)| (key.to_owned(), bound))
+        .collect()
+    };
     let mut faces = Vec::with_capacity(source.faces.len());
     let mut native = Vec::new();
     let mut sampled = BTreeSet::new();
-    for face in &source.faces {
+    let pieces = source.faces.iter().zip(surfaces).zip(fits).zip(stated);
+    for (((face, (_, copies, _)), fitted), stated) in pieces {
         dec.charge_work(1)?;
-        if !matches!(face.surface, Surface::Plane(_)) {
-            return Err(refusal(
-                "deform.unsupported-face",
-                format!(
-                    "face {} is curved; bend and twist take planar faces in their first build",
-                    face.key
-                ),
-            ));
-        }
-        let chart = PlaneChart::new(&face.surface, dec)?;
-        let mut uvs = face.loops.iter().flatten().flat_map(|trim| &trim.uv);
-        let first = uvs
-            .next()
-            .ok_or_else(|| bad(format!("face {} has no boundary", face.key)))?;
-        let mut bounds = [[&first[0], &first[0]], [&first[1], &first[1]]];
-        for uv in uvs {
-            for axis in 0..2 {
-                bounds[axis][0] = bounds[axis][0].min(&uv[axis]);
-                bounds[axis][1] = bounds[axis][1].max(&uv[axis]);
-            }
-        }
-        if bounds.iter().any(|[lo, hi]| lo >= hi) {
-            return Err(bad(format!("face {} has a degenerate boundary", face.key)));
-        }
-        let region = bounds.map(|[lo, hi]| [below(lo), above(hi)]);
-        let f = |uv: [f64; 2]| warp.map(chart.point(uv));
-        let (tensor, _) = fit_surface(region, &f, goal, dec)?;
         let mut loops = Vec::with_capacity(face.loops.len());
-        for (boundary, row) in face.loops.iter().enumerate() {
+        let uses = face.loops.iter().zip(copies).zip(stated).enumerate();
+        for (boundary, ((row, copies), stated)) in uses {
             let mut trims = Vec::with_capacity(row.len());
-            for (use_index, trim) in row.iter().enumerate() {
+            for (use_index, ((trim, copy), stated)) in
+                row.iter().zip(copies).zip(stated).enumerate()
+            {
                 let edge = &source.edges[trim.edge];
+                let gap = match stated.or_else(|| found.get(&edge.key).cloned()) {
+                    Some(gap) => gap,
+                    None => {
+                        return Err(refusal(
+                            "deform.source",
+                            format!("edge {} has no proved gap on face {}", edge.key, face.key),
+                        ));
+                    }
+                };
+                let (edge_bound, stretch) = edge_bounds[trim.edge];
+                let bound = (jet::point(edge_bound)
+                    + jet::point(fitted.bound)
+                    + jet::point(stretch) * jet::rational(&gap))
+                .hi();
+                let tag = CopyTag::Derived {
+                    from: CopySource::SourceUse,
+                    rule: CopyRule::WarpRefit,
+                    bound: exact(bound)?,
+                };
                 native.push(NumericalNativeTrim {
                     face: face.key.clone(),
                     boundary,
                     use_index,
                     edge: edge.key.clone(),
-                    curve: uv_line(edge, trim, dec)?,
-                    // Both copies were refitted: admission measures again.
-                    tag: CopyTag::Independent,
+                    curve: copy.curve,
+                    tag: tag.clone(),
                 });
                 trims.push(NumericalTrim {
                     edge: trim.edge,
                     sense: trim.sense,
                     uv: trim.uv.clone(),
-                    tag: CopyTag::Independent,
+                    tag,
                 });
             }
             loops.push(trims);
@@ -735,26 +1007,51 @@ pub(crate) fn warp(
         sampled.insert(face.key.clone());
         faces.push(NumericalFace {
             key: face.key.clone(),
-            surface: surface(&tensor, dec)?,
+            surface: surface(&fitted, dec)?,
             sense: face.sense,
             loops,
         });
     }
-    Ok((
-        NumericalDefinition {
+    Ok(Warped {
+        definition: NumericalDefinition {
             name: source.name.clone(),
             vertices,
             edges,
             faces,
         },
-        native,
+        native_trims: native,
         sampled,
-    ))
+        bounds: proved,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use catallax_shapes::{Line, Plane, Vector3};
+
+    /// The binary64 warp and the enclosure of the same recipe step.
+    fn step(warp: &str) -> (Warp, WarpBounds) {
+        let recipe = catallax_recipe::Recipe::parse(&format!(
+            r#"{{"format": "catallax-recipe/5", "name": "warp", "result": "warped", "steps": [
+                {{"id": "stock", "op": "block", "size": ["1", "1", "1"],
+                 "pose": {{"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}}}},
+                {{"id": "warped", "body": "stock", {warp}}}]}}"#
+        ))
+        .unwrap();
+        let op = &recipe.steps[1].op;
+        (
+            Warp::of(op).unwrap().unwrap(),
+            WarpBounds::of(op).unwrap().unwrap(),
+        )
+    }
+
+    const QUARTER_TWIST: &str = r#""op": "twist", "angle": "90", "length": "100",
+        "axis": {"point": ["0", "0", "0"], "direction": ["0", "0", "1"]}"#;
+
+    fn real(value: f64) -> Real {
+        Rational::from_f64_exact(value).unwrap().into()
+    }
 
     fn twist(degrees: f64, length: f64) -> Warp {
         Warp::Twist {
@@ -846,35 +1143,147 @@ mod tests {
         assert!(dot([0.0, 0.0, -1.0], mid) < 0.0);
     }
 
+    /// The largest distance between a fitted curve and the binary64 warp of
+    /// its source at locations the fit never saw.
+    fn curve_error(
+        fitted: &fit::CurveFit,
+        source: &CurveSource,
+        warp: &Warp,
+        range: [f64; 2],
+    ) -> f64 {
+        let knots: Vec<f64> = fitted.knots.iter().map(Rational::to_f64_nearest).collect();
+        (0..=1000)
+            .map(|i| range[0] + (range[1] - range[0]) * (i as f64 / 1000.0).powf(1.1))
+            .map(|t| {
+                distance(
+                    nurbs::evaluate(&knots, &fitted.controls, t),
+                    warp.map(source.point(t)),
+                )
+            })
+            .fold(0.0, f64::max)
+    }
+
     #[test]
-    fn fits_double_their_spans_until_the_checks_pass() {
-        let warp = twist(90.0, 100.0);
-        let f = |t: f64| warp.map([5.0, 5.0, t]);
-        let (knots, controls, error) = catallax_numbers::with_operation_budget(1_000_000, || {
-            fit_curve([0.0, 100.0], &f, 1e-6, &mut Decider::default())
-        })
-        .0
-        .unwrap();
-        assert!(error <= 1e-6);
-        // Not-a-knot interpolation has one control per node; the helix needed more.
-        assert!(controls.len() > FIRST_SPANS + 1, "{}", controls.len());
-        for t in [0.0, 12.5, 63.0, 100.0] {
-            assert!(distance(nurbs::evaluate(&knots, &controls, t), f(t)) <= 1e-6);
-        }
-        let g = |uv: [f64; 2]| warp.map([uv[0], 5.0, uv[1]]);
-        let (tensor, error) = catallax_numbers::with_operation_budget(10_000_000, || {
-            fit_surface(
-                [[-5.0, 5.0], [0.0, 100.0]],
-                &g,
-                1e-6,
-                &mut Decider::default(),
+    fn fits_double_their_spans_and_carry_a_bound_that_holds() {
+        let (warp, bounds) = step(QUARTER_TWIST);
+        let dec = &mut Decider::default();
+        let goal = 2.5e-7;
+        catallax_numbers::with_operation_budget(100_000_000, || {
+            let line = Line::new(
+                Point3::new(real(5.0), real(5.0), real(0.0)),
+                Vector3::new(real(0.0), real(0.0), real(1.0)),
+                dec,
             )
-        })
-        .0
-        .unwrap();
-        // The twist is linear across the axis, so u keeps its first spans.
-        assert_eq!(tensor.controls.len(), FIRST_SPANS + 1);
-        assert!(tensor.controls[0].len() > FIRST_SPANS + 1);
-        assert!(error <= 1e-6);
+            .unwrap();
+            let source = CurveSource::new(&Curve::Line(line), dec).unwrap().unwrap();
+            let range = [Rational::zero(), Rational::from_i64(100)];
+            let fitted = fit::fit_curve(&source, range, &warp, &bounds, goal, dec).unwrap();
+            // Not-a-knot interpolation has one control per node; the helix needed more.
+            assert!(
+                fitted.controls.len() > fit::FIRST_SPANS + 1,
+                "{}",
+                fitted.controls.len()
+            );
+            let error = curve_error(&fitted, &source, &warp, [0.0, 100.0]);
+            assert!(error <= goal, "{error:e}");
+            assert!(fitted.bound <= 2.0 * goal, "{:e}", fitted.bound);
+            assert!(error <= fitted.bound, "{error:e} over {:e}", fitted.bound);
+            // The plane y = 5, with u along x and v along -z.
+            let plane = Surface::Plane(Plane {
+                origin: Point3::new(real(0.0), real(5.0), real(0.0)),
+                normal: Vector3::new(real(0.0), real(1.0), real(0.0)),
+                ref_dir: Vector3::new(real(1.0), real(0.0), real(0.0)),
+            });
+            let source = SurfaceSource::new(&plane, dec).unwrap();
+            let region = [
+                [Rational::from_i64(-5), Rational::from_i64(5)],
+                [Rational::from_i64(-100), Rational::zero()],
+            ];
+            let fitted = fit::fit_surface(&source, region, &warp, &bounds, goal, dec).unwrap();
+            // The twist is linear across the axis, so u keeps its first spans.
+            assert_eq!(fitted.controls.len(), fit::FIRST_SPANS + 1);
+            assert!(fitted.controls[0].len() > fit::FIRST_SPANS + 1);
+            assert!(fitted.bound <= 2.0 * goal, "{:e}", fitted.bound);
+            let knots = fitted
+                .knots
+                .each_ref()
+                .map(|row| row.iter().map(Rational::to_f64_nearest).collect::<Vec<_>>());
+            let mut error = 0.0_f64;
+            for i in 0..=60 {
+                for j in 0..=240 {
+                    let uv = [
+                        -5.0 + 10.0 * (i as f64 / 60.0).powf(0.9),
+                        -100.0 * (j as f64 / 240.0).powf(1.2),
+                    ];
+                    let column: Vec<V> = fitted
+                        .controls
+                        .iter()
+                        .map(|row| nurbs::evaluate(&knots[1], row, uv[1]))
+                        .collect();
+                    let point = nurbs::evaluate(&knots[0], &column, uv[0]);
+                    error = error.max(distance(point, warp.map(source.point(uv))));
+                }
+            }
+            assert!(error <= fitted.bound, "{error:e} over {:e}", fitted.bound);
+            // The bound is the size of the error, not a loose ceiling.
+            assert!(
+                fitted.bound <= 8.0 * error,
+                "{:e} for {error:e}",
+                fitted.bound
+            );
+        });
+    }
+
+    /// A cubic source with a double knot (C1) gets a double knot and a C1
+    /// fit, and one with a triple knot (C0) is fitted in pieces. Both proofs
+    /// hold at locations the fits never saw.
+    #[test]
+    fn a_fit_follows_the_knots_of_a_spline_source() {
+        let (warp, bounds) = step(QUARTER_TWIST);
+        let dec = &mut Decider::default();
+        let goal = 2.5e-7;
+        let knot = |value: i64, count: usize| vec![Rational::from_i64(value); count];
+        let controls = |count: usize| -> Vec<Point3> {
+            (0..count)
+                .map(|i| {
+                    let t = i as f64;
+                    Point3::new(real(3.0 + 0.5 * t), real((t * t) % 3.0), real(4.0 * t))
+                })
+                .collect()
+        };
+        catallax_numbers::with_operation_budget(100_000_000, || {
+            for (inner, joins) in [(2usize, "a double knot"), (3, "a triple knot")] {
+                let knots = [
+                    knot(0, 4),
+                    knot(1, 1),
+                    knot(2, inner),
+                    knot(3, 1),
+                    knot(4, 4),
+                ]
+                .concat();
+                let count = knots.len() - 4;
+                let spline =
+                    BSplineCurve::new(3, knots, controls(count), vec![Real::one(); count], dec)
+                        .unwrap();
+                let source = CurveSource::new(&Curve::BSpline(spline), dec)
+                    .unwrap()
+                    .unwrap();
+                let range = [Rational::zero(), Rational::from_i64(4)];
+                let fitted = fit::fit_curve(&source, range, &warp, &bounds, goal, dec).unwrap();
+                let two = Rational::from_i64(2);
+                assert_eq!(
+                    fitted.knots.iter().filter(|k| **k == two).count(),
+                    inner,
+                    "{joins}"
+                );
+                let error = curve_error(&fitted, &source, &warp, [0.0, 4.0]);
+                assert!(
+                    error <= fitted.bound,
+                    "{joins}: {error:e} over {:e}",
+                    fitted.bound
+                );
+                assert!(fitted.bound <= 2.0 * goal, "{joins}: {:e}", fitted.bound);
+            }
+        });
     }
 }

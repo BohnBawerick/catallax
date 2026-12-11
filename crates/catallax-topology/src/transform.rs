@@ -9,7 +9,7 @@ use catallax_shapes::{
     Curve, CurveId, GeomKey, Isometry, Meet, MeetOf, PointDef, PointId, Position, SplineSupport,
     Surface, SurfaceId,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 struct Copy<'a, F> {
     model: &'a mut Model,
@@ -21,6 +21,8 @@ struct Copy<'a, F> {
     points: BTreeMap<PointId, PointId>,
     vertices: BTreeMap<VertexId, VertexId>,
     edges: BTreeMap<EdgeId, EdgeId>,
+    // Replaced edges whose replacement runs against the source edge.
+    reversed: BTreeSet<EdgeId>,
     faces: BTreeMap<FaceId, FaceId>,
 }
 
@@ -179,7 +181,8 @@ impl<F: FnMut(&Origin) -> Origin> Copy<'_, F> {
                         .map(|id| {
                             let coedge = self.model.coedge(id).clone();
                             let edge = self.edge(coedge.edge);
-                            let sense = if self.reversing() {
+                            let sense = if self.reversing() != self.reversed.contains(&coedge.edge)
+                            {
                                 reverse(coedge.sense)
                             } else {
                                 coedge.sense
@@ -384,6 +387,7 @@ fn copied(
         points: BTreeMap::new(),
         vertices: BTreeMap::new(),
         edges: BTreeMap::new(),
+        reversed: BTreeSet::new(),
         faces: BTreeMap::new(),
     };
     copy.body(body)
@@ -411,7 +415,47 @@ pub fn substituted_body(
         points,
         vertices: BTreeMap::new(),
         edges: BTreeMap::new(),
+        reversed: BTreeSet::new(),
         faces: BTreeMap::new(),
     };
     copy.body(body)
+}
+
+/// Copies a body onto existing boundary entities. Each listed vertex and edge
+/// of the source is replaced by the given existing one, and each listed curve
+/// by its replacement, so the copy shares that boundary with another body.
+/// Coedges on an edge in `reversed` run the other way, because its
+/// replacement runs against it. Every other defining object, face origin and
+/// edge name is kept, and the source body is unchanged. Returns the copy and
+/// the copy of each source face.
+///
+/// The caller proves that each replacement is the same point set, with the
+/// stated direction, as what it replaces. A body with a chart expansion is not
+/// supported.
+pub fn rejoined_body(
+    model: &mut Model,
+    body: BodyId,
+    vertices: BTreeMap<VertexId, VertexId>,
+    edges: BTreeMap<EdgeId, EdgeId>,
+    reversed: BTreeSet<EdgeId>,
+    curves: BTreeMap<CurveId, CurveId>,
+) -> (BodyId, BTreeMap<FaceId, FaceId>) {
+    assert!(
+        model.chart_expansion(body).is_none(),
+        "a rejoined copy keeps no chart expansion"
+    );
+    let mut copy = Copy {
+        model,
+        map: None,
+        origin: Origin::clone,
+        surfaces: BTreeMap::new(),
+        curves,
+        points: BTreeMap::new(),
+        vertices,
+        edges,
+        reversed,
+        faces: BTreeMap::new(),
+    };
+    let copied = copy.body(body);
+    (copied, copy.faces)
 }

@@ -192,6 +192,12 @@ impl Plan {
         let Operation::Path { start, segments } = path else {
             unreachable!("checked path reference")
         };
+        if orientation == SweepOrientation::Screw {
+            return Err(Refusal::new(
+                "field.sweep-motion-unsupported",
+                "a screw sweep turns about a helix axis; 0 screw motions admitted",
+            ));
+        }
         let origin = point(start);
         if let [segment @ catallax_recipe::PathSegment::Spline { .. }] = segments.as_slice()
             && orientation == SweepOrientation::Fixed

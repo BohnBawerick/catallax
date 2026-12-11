@@ -134,6 +134,9 @@ pub enum CopySource {
     /// The face's surface. The 3D curve is a curve of that surface, and the
     /// face copy names it.
     Carrier,
+    /// Neither copy: both were made, each from its own copy, from one use
+    /// of a source body.
+    SourceUse,
 }
 
 /// The rule that made a derived copy.
@@ -149,6 +152,12 @@ pub enum CopyRule {
     BlendRow,
     /// A u/v curve composed exactly from another copy.
     ExactComposition,
+    /// The 3D curve and the surface are refits of a source edge and a source
+    /// face through one space map, each proved within a bound over its whole
+    /// range, and the face copy is the source use's. The stated bound is
+    /// the two refit bounds plus the source use's proved gap times the
+    /// map's largest stretch (bend and twist, RECIPE.md section 4.20).
+    WarpRefit,
 }
 
 /// One edge use and its explicit finite trim on a face.

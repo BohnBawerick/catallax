@@ -104,10 +104,12 @@ fn batched_sections_and_native_rails_keep_the_analytic_rational_patch() {
         .collect();
     let mut dec = Decider::default();
     let fitted = candidate(&nodes, &values, &mut dec).unwrap();
-    let basis = validation::Basis::new();
+    let basis = validation::Basis::new(2);
     let bound = Rational::one().mul_pow2(-80);
     for (index, pair) in nodes.windows(2).enumerate() {
-        let span = validation::Span::new(fitted.data[3 * index..3 * index + 4].try_into().unwrap());
+        let span = validation::Span::<ROWS>::new(
+            fitted.data[3 * index..3 * index + 4].try_into().unwrap(),
+        );
         for (quarter, share) in basis.shares.iter().enumerate() {
             let tau = &pair[0].tau + &(&(&pair[1].tau - &pair[0].tau) * share);
             let truth = analytic_row(&tau);

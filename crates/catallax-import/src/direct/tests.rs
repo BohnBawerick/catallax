@@ -59,9 +59,15 @@ fn nonzero_sew_is_canonical_for_a_tighter_second_edit() {
             .clone();
         let translation = [r("1"), r("0"), r("0")];
         let mut proposal = original.faces().to_vec();
-        let construction =
-            support::move_face(&mut proposal, &right, &translation, &mut Decider::default())
-                .unwrap();
+        let construction = support::move_face(
+            &mut proposal,
+            &right,
+            &translation,
+            None,
+            &n::NumericalOptions::default().tolerance_mm,
+            &mut Decider::default(),
+        )
+        .unwrap();
         // Initial import already heals a gapped STEP fixture. Instead give the
         // real publication boundary a bounded, disconnected first-edit proposal;
         // admission and sewing are production code, not substituted evidence.
@@ -84,6 +90,7 @@ fn nonzero_sew_is_canonical_for_a_tighter_second_edit() {
                 Edit::MoveFace {
                     face: right.clone(),
                     translation_mm: translation.clone(),
+                    turn: None,
                 },
                 proposal,
                 construction,
@@ -106,6 +113,7 @@ fn nonzero_sew_is_canonical_for_a_tighter_second_edit() {
                 Edit::MoveFace {
                     face: right,
                     translation_mm: translation,
+                    turn: None,
                 },
                 ToleranceOptions {
                     initial_mm: r("0.000000001"),

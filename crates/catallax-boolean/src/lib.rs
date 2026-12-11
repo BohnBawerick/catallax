@@ -30,6 +30,7 @@ mod face_queries;
 mod fast_region;
 mod geometry;
 mod germ;
+mod glue;
 mod graph;
 mod imprinting;
 pub mod numerical;
@@ -52,6 +53,7 @@ mod validation;
 mod tests;
 
 pub use arrangement::{PatchSelection, arrange, trim_patch};
+pub use glue::glue;
 pub use stages::{
     Classification, FaceClass, Imprinted, IntersectionGraph, SectionEdge, Selection, classify,
     imprint, intersect, keep, make_maximal, sew,

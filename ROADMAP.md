@@ -121,6 +121,8 @@ These items add to the steps above. None replaces a step or its done-when line. 
 **6.5 Pipes, springs and threads**
 
 - **P15 Exact sweep net along line-and-arc paths and a screw sweep for the P8 spring and threaded boss in 6.5.** P15 is done when curved and spline profiles sweep in SolidDraft and both parts build.
+- **P15 follow-up: the spring through the plate.** The screw sweep and the P8 thread on its boss build ([evidence](docs/evidence/p15-screw-sweep.md)). The last union of P8 does not: the plate's top face cuts 16 wall patches of the spring at an angle, along implicit curves on rational patches of degree 2 by 2. At 0.01 mm the intersect stage of that union completes in 78M work. The imprint stage then exhausts the fixed 4096-cell sampling allowance on the plate's top face; with the allowance raised in a scratch build one cell of that face took 43M work and 14 s, and the next reserved more than 1.8G work in a two-equation solve. Done when: the whole P8 recipe and its edit (spring rise 15 to 17.5) build and admit inside the application allowance.
+- **P15 follow-up: properties of screw-swept walls.** Property integration has a fast path only for walls whose weights depend on the profile parameter alone. A screw-swept wall has weights in both parameters, and properties of the P8 thread (288 wall faces) or of the threaded boss exhaust a 400M allowance after about two minutes. Display takes 143M work for the thread and 68M for the threaded boss. Done when: properties of the P8 thread and of the threaded boss return inside the 100M request allowance, and display of the thread fits it too.
 
 **6.6 Measure and check**
 
@@ -158,6 +160,7 @@ These items add to the steps above. None replaces a step or its done-when line. 
 
 - **P20 Variable fillets on curved edges and G2 sections.** Done when: each works on the agreed cases through the app.
 - **P21 General bend and twist (decision D2).** Lift the planar-face limit with a refit of every face and edge under the deformation map, with the error enclosed and tolerances grown only to proved bounds. Adapt solidcore's deform code with attribution; the outcome is numerical. Done when: the app bends or twists any body, as general input rather than a first build, meeting the COVERAGE C12 bar.
+  [P21 evidence](docs/evidence/p21-bend-twist.md): the kernel half. Bend and twist take analytic, spline and already numerical bodies. Each refitted face and edge carries a proved bound on its distance from the exact warp, and each edge tolerance is a proved bound. The SolidDraft half is a separate task.
 
 **6.14 Selected follow-ups**
 

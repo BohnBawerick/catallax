@@ -146,6 +146,34 @@ its tests under MIT OR Apache-2.0, and Catallax uses the MIT terms
 | `tools/checks/p2-case-inputs.json` | [Pinned solidcore fillet case records](https://github.com/tangency-labs/solidcraft/tree/fa961941203541412a870b17e5c72b2e594794ad/solidcore/crates/solidcore/tests/kernel_cases/fillets) | Blend calls, expected volumes where available, and operand contact geometry for the circular loft, spline loft and split spherical rim checks |
 | `crates/catallax-import/tests/fixtures/iges/exchange/*.igs` | [SolidCraft `tests/kernel-cases/import`](https://github.com/tangency-labs/solidcraft/tree/fa961941203541412a870b17e5c72b2e594794ad/tests/kernel-cases/import), the seven IGES cases | Input files copied unchanged. The expected values in `crates/catallax-import/tests/iges_exchange.rs` are Catallax's own closed-form answers; the `catallax-import` manifest declares MIT |
 
+## solidcore guided lofts
+
+Guided lofts in `catallax-features` adapt the station maps and station
+refinement of solidcore's guided loft. solidcore is Apache-2.0
+([licence](../licenses/solidcore-APACHE-2.0.txt)); its station maps come from
+SolidCraft (MIT OR Apache-2.0). The adapted file names its donor and the
+solidcore copyright. The `catallax-features` and `catallax-app` manifests
+declare `MIT AND Apache-2.0`.
+
+| Catallax file | Donor unit | Adaptation |
+| --- | --- | --- |
+| `crates/catallax-features/src/general_sweep/guided_loft.rs` (`Guided::station`, the refinement loop in `definition`) | [solidcore `solidcore-sweep/src/sweep/loft_rails.rs`](https://github.com/tangency-labs/solidcraft/blob/5c447c9e92b9d217998f01f8001d4bdfdc79b4e9/solidcore/crates/solidcore-sweep/src/sweep/loft_rails.rs) (`loft_rails`, `station_map`; SolidCraft's `railed` and `station_map`) | Rewritten in binary64 on Catallax's rational-chart correspondence. A rail guides one loop parameter at every section instead of a parameter blended between per-section crossings. Station planes blend the section normals. The one-rail map keeps each point's component along the loft's direction; the two-rail map uses the smallest rotation. The certificate is new: an exact rational Bernstein bound on the guided edge instead of solidcore's binary64 distance bound. No warp for three or more rails |
+| `crates/catallax-features/src/loft_proposal.rs` | The idea of [solidcore `solidcore-sweep/src/sweep/loft_sections.rs`](https://github.com/tangency-labs/solidcraft/blob/5c447c9e92b9d217998f01f8001d4bdfdc79b4e9/solidcore/crates/solidcore-sweep/src/sweep/loft_sections.rs) (`match_loft_sections`) | Idea only, no code carried: pairs loops and picks starts under Catallax's own chart law |
+| `crates/catallax-app/tests/guided_lofts.rs` | Case names and set-ups of [solidcore `tests/loft_rails.rs`](https://github.com/tangency-labs/solidcraft/blob/5c447c9e92b9d217998f01f8001d4bdfdc79b4e9/solidcore/crates/solidcore/tests/loft_rails.rs) | Closed into solid profiles, with Catallax's own closed-form volumes |
+
+## solidcore screw sweep
+
+The screw sweep in `catallax-features` adapts the wall span of solidcore's
+screw sweep and the closed form of its rise error. solidcore is Apache-2.0
+([licence](../licenses/solidcore-APACHE-2.0.txt)); the unit ports the screw
+sweep of the SolidCraft fork of SMLib (`capi/src/smlib_sweeps.cpp`). The
+adapted file names its donor and the solidcore copyright. The
+`catallax-features` manifest declares `MIT AND Apache-2.0`.
+
+| Catallax file | Donor unit | Adaptation |
+| --- | --- | --- |
+| `crates/catallax-features/src/general_sweep/screw.rs` (`Net::new` spans, the rise error in `Net::bound`) | [solidcore `solidcore-sweep/src/sweep/screw.rs`](https://github.com/tangency-labs/solidcraft/blob/fa961941203541412a870b17e5c72b2e594794ad/solidcore/crates/solidcore-sweep/src/sweep/screw.rs) (the arc span with weights 1, cos, 1 whose rise follows the same quadratic, and its error extreme) | Stations with rational sines and cosines in place of binary64 angles, in a pattern that repeats each turn. The rise bound is enclosed in rational interval arithmetic instead of sampled. The profile, the embedding proofs and the topology are Catallax's own. No radial law, no overlap handling and no code from solidcore's `overlap.rs` |
+
 ## solidcore curve fitting
 
 The least-squares curve fit in `catallax-trace` adapts solidcore's Rust port of
@@ -157,3 +185,27 @@ NVIDIA and solidcore copyright lines and says what changed. The
 | Catallax file | Donor unit | Adaptation |
 | --- | --- | --- |
 | `crates/catallax-trace/src/curve_fit.rs` (`BSplineCurve::approximating_curve`, `approximate_within`) | [solidcore `solidcore-kernel/src/nurbs/crv_fit/p4.rs`](https://github.com/tangency-labs/solidcraft/blob/fa961941203541412a870b17e5c72b2e594794ad/solidcore/crates/solidcore-kernel/src/nurbs/crv_fit/p4.rs) (`approx_end_derivs` and `knots_end_derivs`, its ports of SMLib `N_FitCrvApproxDerivs` and `N_FitCalcKnotsEndDerivs`); the search idea of [`crv_fit/within.rs`](https://github.com/tangency-labs/solidcraft/blob/fa961941203541412a870b17e5c72b2e594794ad/solidcore/crates/solidcore-kernel/src/nurbs/crv_fit/within.rs) (`refit_within`) | Rebuilt on this file's SMLib basis, band and parameter routines and checked against the SMLib source. `SmBSplineCurve::CreateApproximatingCurve` wraps it, gated bit for bit against the pinned SMLib. The tolerance search runs over the control-point count, with a bound at the data points, instead of halving spans against a source curve |
+
+## solidcore deformation refit
+
+General bend and twist in `catallax-features` adapts the refit and
+certification loops of solidcore's deformation layer. solidcore is Apache-2.0
+([licence](../licenses/solidcore-APACHE-2.0.txt)), and this layer is its own
+work, not a port of SMLib. The adapted file keeps the solidcore copyright line
+and says what changed. The `catallax-features` manifest declares
+`MIT AND Apache-2.0`.
+
+| Catallax file | Donor unit | Adaptation |
+| --- | --- | --- |
+| `crates/catallax-features/src/deform/fit.rs` (`fit_curve`, `fit_surface`, `certify_curve`, `certify_surface`) | [solidcore `solidcore-deform/src/deform/brep.rs`](https://github.com/tangency-labs/solidcraft/blob/5c447c9e92b9d217998f01f8001d4bdfdc79b4e9/solidcore/crates/solidcore-deform/src/deform/brep.rs) (`refit_surface`, `certify_surface_fit`, `refit_curve`, `certify_curve_fit`, `push_quarters`) | The loop that refits until a certificate holds, and the certificate's work stack of cells that are cut in two along each variable where a bound fails. The bound of a cell is not solidcore's mean-value or second-order form. It is a Taylor polynomial of the fit's degree with a remainder of the next order, on interval power series, which holds at a 1e-6 mm target with one cell a span. Knots are exact rationals, a fit follows the knots of a spline source, each cell charges work, and the fits are Catallax's interpolations. solidcore's surface-to-surface map, its topology edits and its volume check are not carried: the maps are Barr's twist and bend, and their Jacobians keep orientation on the domain the build checks |
+
+## SolidDraft source for the edits check
+
+`ci/edit-app/` holds SolidDraft's released source at commit
+`04f45bf40c119d5387836173727a3905db094e4a` as a git pack. The `edits` job of
+the rounded STEP speed workflow builds it. No Catallax crate includes or links
+it. SolidDraft is MIT licensed, copyright 2026 Zigrawbohnbawerick Pty Ltd, and
+the pack carries its `LICENSE` and `NOTICE`. The pack also carries the Inter
+typeface that SolidDraft bundles, under the SIL Open Font License 1.1, with the
+licence text beside the fonts. [The pack's README](../ci/edit-app/README.md)
+lists the files.

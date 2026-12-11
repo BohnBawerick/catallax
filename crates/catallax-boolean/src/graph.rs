@@ -287,6 +287,44 @@ fn carrier_hits(
                     complete.insert(surface, Vec::new());
                     continue;
                 }
+                // A carrier on a patch of an embedded wall meets another
+                // patch of that wall only along their shared rows.
+                let fallback = match refusal.code {
+                    "intersect.parametric-surface" => {
+                        trimmed.walls.meetings(model, curve, surface, dec)?
+                    }
+                    // A spline carrier against an analytic support that the
+                    // intersector has no form for: its spans go straight
+                    // into the support's equation.
+                    "intersect.parametric-curve" => {
+                        crate::curve_pair::spline_implicit_points(model, curve, surface, dec)?
+                    }
+                    _ => None,
+                };
+                if let Some(meeting) = fallback {
+                    if let crate::curve_pair::FiniteSurfacePoints::Points(positions) = meeting {
+                        let mut canonical = Vec::new();
+                        for position in positions {
+                            let point = model.geom_mut().add_point(PointDef::Meet(Meet {
+                                of: MeetOf::CurveSurface(curve, surface),
+                                position: Position::Closed(position),
+                            }));
+                            let kept = canonical_point(
+                                model,
+                                points,
+                                point,
+                                dec,
+                                "boolean.imprint-ambiguous",
+                            )?;
+                            if !canonical.contains(&kept) {
+                                canonical.push(kept);
+                            }
+                            found.push(point);
+                        }
+                        complete.insert(surface, canonical);
+                    }
+                    continue;
+                }
                 return Err(named_curve(model, curve, surface, refusal));
             }
         };
@@ -626,7 +664,16 @@ pub(crate) fn containing_faces(
     dec: &mut Decider,
 ) -> Result<Vec<FaceId>, Refusal> {
     let mut result = Vec::new();
+    let position = model.geom().position(point);
     for &face in faces {
+        // A point the control nets prove off a patch is not on it. The nets
+        // are hardware intervals and cost no work.
+        if crate::carrier_bounds::point_misses_patch(
+            model.geom().surface(model.face(face).surface),
+            &position,
+        ) {
+            continue;
+        }
         let on = crate::geometry::on_surface(
             model,
             model.face(face).surface,
@@ -1618,6 +1665,16 @@ fn face_pair(
     }
     let sa = model.face(fa).surface;
     let sb = model.face(fb).surface;
+    // A rational patch lies in its control nets. Nets proved clear of the
+    // other support hold no meeting with it, whatever the trims.
+    for (patch, other) in [(sa, sb), (sb, sa)] {
+        if crate::carrier_bounds::patch_misses_surface(
+            model.geom().surface(patch),
+            model.geom().surface(other),
+        ) {
+            return Ok(());
+        }
+    }
     if algebraic && pass.bounds.disjoint(model, fa, fb, dec)? {
         return Ok(());
     }

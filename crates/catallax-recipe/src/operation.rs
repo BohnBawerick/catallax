@@ -380,6 +380,10 @@ pub enum Operation {
         sections: Vec<LoftSection>,
         /// How the side faces pass between sections.
         shape: LoftShape,
+        /// Guide rails, path steps the side faces follow (RECIPE.md section
+        /// 4.12.1). A loft with rails is built only as a numerical body.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rails: Vec<StepId>,
     },
     /// Copies of a body, united.
     Pattern {
@@ -683,9 +687,13 @@ impl Operation {
                 }
                 inputs
             }
-            Operation::Loft { sections, .. } => {
-                sections.iter().map(|s| (&s.profile, Profile)).collect()
-            }
+            Operation::Loft {
+                sections, rails, ..
+            } => sections
+                .iter()
+                .map(|s| (&s.profile, Profile))
+                .chain(rails.iter().map(|rail| (rail, Path)))
+                .collect(),
             Operation::Lattice { region, .. } | Operation::Gyroid { region, .. } => {
                 vec![(region, Body)]
             }
@@ -1022,6 +1030,9 @@ pub enum SweepOrientation {
     RotationMinimising,
     /// It does not turn; it is only translated.
     Fixed,
+    /// It turns about the axis of a helix path and rises with it, so a
+    /// section drawn in a plane through the axis stays in one.
+    Screw,
 }
 
 /// One profile of a loft.

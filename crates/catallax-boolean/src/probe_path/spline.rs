@@ -235,6 +235,22 @@ fn on_patch(
         let q = patch.point_at(&to, dec)?;
         let mut blocked = None;
         for (index, &edge) in barriers.iter().enumerate() {
+            // A straight parameter path that ends strictly inside the domain
+            // leaves a side of the domain at most at its start, so it never
+            // meets a boundary row of this patch again.
+            if let Curve::BSpline(row) = model.geom().curve(model.edge(edge).curve)
+                && [
+                    SplineBoundary::UMin,
+                    SplineBoundary::UMax,
+                    SplineBoundary::VMin,
+                    SplineBoundary::VMax,
+                ]
+                .into_iter()
+                .zip(physical)
+                .any(|(side, strict)| strict && row.is_boundary_of(carrier, side))
+            {
+                continue;
+            }
             if !clears(model, &path, &q, edge, dec)? {
                 blocked = Some(index);
                 break;

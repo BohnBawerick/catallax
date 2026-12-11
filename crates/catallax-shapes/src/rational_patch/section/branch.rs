@@ -169,6 +169,98 @@ impl PatchSectionBranch {
         }
         Ok(None)
     }
+    /// A point of the component strictly after `a` and before `b` in its
+    /// traversal, which wraps round on a closed component. The cut equation
+    /// is solved at a rational value of one cell's free parameter between
+    /// theirs, so no second surface is cut. `None` when `a` and `b` are one
+    /// point, lie off the component, or no such value is found.
+    pub fn between(
+        &self,
+        a: &Point3,
+        b: &Point3,
+        dec: &mut Decider,
+    ) -> Result<Option<Point3>, Refusal> {
+        let (Some(mut from), Some(mut to)) = (self.locate(a, dec)?, self.locate(b, dec)?) else {
+            return Ok(None);
+        };
+        let later = if from.0 != to.0 {
+            from.0 > to.0
+        } else {
+            match exact_sign(&(&from.1 - &to.1), dec)? {
+                Sign::Positive => true,
+                Sign::Negative => false,
+                Sign::Zero => return Ok(None),
+            }
+        };
+        if later && !self.closed {
+            std::mem::swap(&mut from, &mut to);
+        }
+        // Exact cell ends come back with no parameters and a fraction of 0 or 1.
+        let at_end = |place: &(usize, Real, Option<[Real; 2]>), end: i64| {
+            place.2.is_none() && place.1.rational_ref() == Some(&Rational::from_i64(end))
+        };
+        let free = |place: &(usize, Real, Option<[Real; 2]>)| {
+            let cell = &self.cells[place.0];
+            let axis = 1 - cell.solved;
+            match &place.2 {
+                Some(at) => at[axis].clone(),
+                None => cell.ends[usize::from(at_end(place, 1))][axis].clone(),
+            }
+        };
+        let whole = |index: usize| {
+            let cell = &self.cells[index];
+            let axis = 1 - cell.solved;
+            (
+                index,
+                cell.ends[0][axis].clone(),
+                cell.ends[1][axis].clone(),
+            )
+        };
+        let (index, lo, hi) = if from.0 == to.0 && !(later && self.closed) {
+            (from.0, free(&from), free(&to))
+        } else if !at_end(&from, 1) {
+            let (index, _, end) = whole(from.0);
+            (index, free(&from), end)
+        } else if !at_end(&to, 0) {
+            let (index, start, _) = whole(to.0);
+            (index, start, free(&to))
+        } else {
+            let next = (from.0 + 1) % self.cells.len();
+            if next == to.0 || (!self.closed && from.0 + 1 >= self.cells.len()) {
+                return Ok(None);
+            }
+            whole(next)
+        };
+        let Some(value) = rational_between(&lo, &hi, dec)? else {
+            return Ok(None);
+        };
+        let cell = &self.cells[index];
+        let axis = 1 - cell.solved;
+        let span = self.span(cell);
+        let restricted = self.surface.equation(span).substitute(
+            axis,
+            &RealPoly::constant(2, Real::from_rational(value.clone())),
+        );
+        let polynomial = axis_polynomial(&restricted, cell.solved, dec)?;
+        let mut found = None;
+        for root in polynomial.real_roots_with_coarse_brackets(dec)? {
+            if in_range(&root, &cell.domain[cell.solved], dec)? {
+                if found.is_some() {
+                    return Ok(None);
+                }
+                found = Some(root);
+            }
+        }
+        let Some(root) = found else {
+            return Ok(None);
+        };
+        let mut at = [
+            Real::from_rational(value.clone()),
+            Real::from_rational(value),
+        ];
+        at[cell.solved] = root;
+        Ok(Some(span.point(&at)))
+    }
     /// Whether two branches have the same point set. Components of one
     /// complete section are maximal and pairwise disjoint, and the search is
     /// exact and deterministic, so with equal carrier definitions one shared
@@ -409,6 +501,33 @@ fn variation(values: &[Real], dec: &mut Decider) -> Result<Option<usize>, Refusa
     }
     Ok(previous.map(|_| changes))
 }
+/// A rational strictly between two values, from enclosures that part them.
+fn rational_between(a: &Real, b: &Real, dec: &mut Decider) -> Result<Option<Rational>, Refusal> {
+    let limit = dec.policy().max_precision_bits;
+    if limit == 0 {
+        return Ok(None);
+    }
+    let mut bits = limit.min(64);
+    loop {
+        let first = dec.enclose_budgeted_at(a, bits)?;
+        let second = dec.enclose_budgeted_at(b, bits)?;
+        let gap = if first.hi() < second.lo() {
+            Some((first.hi(), second.lo()))
+        } else if second.hi() < first.lo() {
+            Some((second.hi(), first.lo()))
+        } else {
+            None
+        };
+        if let Some((lo, hi)) = gap {
+            return Ok(Some((lo + hi).mul_pow2(-1)));
+        }
+        if bits == limit {
+            return Ok(None);
+        }
+        bits = bits.saturating_mul(2).min(limit);
+    }
+}
+
 fn same_uv(a: &[Real; 2], b: &[Real; 2], dec: &mut Decider) -> Result<bool, Refusal> {
     for i in 0..2 {
         if !a[i].same_definition(&b[i]) && exact_sign(&(&a[i] - &b[i]), dec)? != Sign::Zero {
@@ -474,6 +593,7 @@ pub(super) fn search(
         patch: patch.clone(),
         surface: surface.clone(),
         curves: Vec::new(),
+        middles: Vec::new(),
         points: section.points,
         branches: section.branches,
         search: Some(section.search),

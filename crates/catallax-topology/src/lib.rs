@@ -41,7 +41,7 @@ pub use linear_fillet::LinearFilletBand;
 pub use model::{EntityCounts, Journal, Model, Reads, Relocate, Remap, TopologyFault};
 pub use oblique_draft::DraftedCylinder;
 pub use rational_atlas::{AtlasFaceGroup, ChartExpansion, coalesce_rational_charts};
-pub use rational_patch::RationalPatchFace;
+pub use rational_patch::{EMBEDDED_PATCH_ROWS, RationalPatchFace};
 pub use rolling_junction::{
     band_cap, envelope_retains_chart, envelope_rows, partial_pipe_rows, pipe_outward, pipe_rows,
     saddle_added, saddle_rows,
@@ -49,5 +49,5 @@ pub use rolling_junction::{
 pub use rolling_mitre::RollingMitreBand;
 pub use spline_prism::SplinePrism;
 pub use style::FaceStyle;
-pub use transform::{substituted_body, transformed_body};
+pub use transform::{rejoined_body, substituted_body, transformed_body};
 pub use wire::spline_wire;

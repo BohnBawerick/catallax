@@ -1,10 +1,12 @@
 //! Edit one body from an actual imported STEP file and export before/after B-reps.
 //! Usage: direct_edits SOURCE SHA OUT MODE [FACE [numeric arguments...]]
 //! MODE: inspect, delete-face, delete-fillet, delete-hole, move, offset, replace.
+//! move takes a translation and, optionally, a turn before it: a point on the
+//! turning line, its direction and an angle in degrees.
 //! Each read/open, edit, and aggregate export has an explicit 100M work ceiling.
 use catallax_import::{
     Surface,
-    direct::{DirectSolid, Edit},
+    direct::{DirectSolid, Edit, Turn},
     numerical::ImportError,
     sha256_hex, tolerant,
 };
@@ -94,6 +96,13 @@ fn main() {
             "move" => Edit::MoveFace {
                 face: key,
                 translation_mm: [parse(5), parse(6), parse(7)],
+                turn: (args.len() > 8).then(|| {
+                    Box::new(Turn {
+                        origin_mm: [parse(8), parse(9), parse(10)],
+                        axis: [parse(11), parse(12), parse(13)],
+                        angle_degrees: parse(14),
+                    })
+                }),
             },
             "offset" => Edit::OffsetFace {
                 face: key,

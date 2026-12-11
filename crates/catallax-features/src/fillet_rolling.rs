@@ -1,11 +1,14 @@
 //! One guide-normal rolling-ball construction over regular support adapters.
 //! Surface recipes do not select the algorithm or qualify its numerical result.
 
+use std::collections::BTreeMap;
+
 use catallax_numbers::{Ball, Decider, NumericalCheck, Rational, Refusal, Sign};
 use catallax_shapes::{
-    NumericalFilletSpine, NumericalFilletSupport, NumericalSplineFillet, SplineSupport, Surface,
+    NumericalFilletSection, NumericalFilletSpine, NumericalFilletSupport, NumericalRadiusLaw,
+    NumericalSplineFillet, SplineSupport, Surface,
 };
-use catallax_topology::{BodyId, EdgeId, Model, Sense};
+use catallax_topology::{BodyId, EdgeId, Model, Sense, VertexId};
 
 use crate::{
     fillet_build::chains::{self, ChainEdge},
@@ -84,9 +87,24 @@ fn support(
     NumericalFilletSupport::new(surface, distance, dec)
 }
 
+/// Each variable edge's law: the vertex it starts from and its radii there
+/// and at the other end (RECIPE.md section 4.5.2).
+pub(crate) type Laws = BTreeMap<EdgeId, (VertexId, [Rational; 2])>;
+
+/// What every strip carries.
+pub(crate) struct Profile<'a> {
+    /// The ball's radius, or with laws the largest radius of any of them.
+    pub radius: Rational,
+    /// A radius law for each selected edge, or one radius for all.
+    pub laws: Option<&'a Laws>,
+    /// The strips' cross-section.
+    pub section: NumericalFilletSection,
+}
+
 /// Builds candidate strips and their two contact rails. Real face-domain trims
 /// and junction blends must be constructed before this becomes an admitted body.
 /// No exact carrier-intersection certificate gates this construction.
+#[cfg(test)]
 pub(crate) fn construct(
     model: &Model,
     body: BodyId,
@@ -95,6 +113,44 @@ pub(crate) fn construct(
     tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<Vec<RolledChain>, Refusal> {
+    let profile = Profile {
+        radius: radius.clone(),
+        laws: None,
+        section: NumericalFilletSection::Circular,
+    };
+    construct_profile(model, body, selected, &profile, tolerance, dec)
+}
+
+/// The law's radii where the guide starts and where it ends.
+fn guide_radii(
+    model: &Model,
+    guide: &numerical_embedding::FilletGuide,
+    (from, radii): &(VertexId, [Rational; 2]),
+    dec: &mut Decider,
+) -> Result<[Rational; 2], Refusal> {
+    let from = model.geom().position(model.vertex(*from).point);
+    let mut gaps = [Rational::zero(), Rational::zero()];
+    for (gap, end) in gaps.iter_mut().zip(&guide.ends) {
+        let d = from.minus(end);
+        *gap = dec.enclose_budgeted_at(&d.dot(&d), 128)?.mid();
+    }
+    Ok(if gaps[0] <= gaps[1] {
+        radii.clone()
+    } else {
+        [radii[1].clone(), radii[0].clone()]
+    })
+}
+
+/// [`construct`] with a radius law or a curvature-continuous section.
+pub(crate) fn construct_profile(
+    model: &Model,
+    body: BodyId,
+    selected: &[EdgeId],
+    profile: &Profile<'_>,
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Result<Vec<RolledChain>, Refusal> {
+    let radius = &profile.radius;
     if radius.sign() != Sign::Positive || tolerance.sign() != Sign::Positive {
         return Err(bad(
             "rolling-ball radius and numerical tolerance must be positive",
@@ -144,11 +200,46 @@ pub(crate) fn construct(
                 return Err(bad("the selected edge has a singular guide endpoint"));
             }
             let is_ring = model.edge(source.edge).start == model.edge(source.edge).end;
-            let margin = if is_ring {
-                Rational::zero()
-            } else {
-                radius.mul_pow2(1) / speed
+            let law = match profile.laws {
+                None => None,
+                Some(laws) => {
+                    let law = laws
+                        .get(&source.edge)
+                        .ok_or_else(|| bad("a rolled edge has no radius law"))?;
+                    if is_ring {
+                        return Err(bad("a radius law needs an open edge"));
+                    }
+                    Some(guide_radii(model, &guide, law, dec)?)
+                }
             };
+            // A law's strip extends past each end by twice its radius there,
+            // so the law stays near its end value beyond the edge.
+            let margins = match &law {
+                None if is_ring => [Rational::zero(), Rational::zero()],
+                None => {
+                    let margin = radius.mul_pow2(1) / speed;
+                    [margin.clone(), margin]
+                }
+                Some(radii) => {
+                    let ends = [&tangent, &end_tangent].map(|t| {
+                        dot(t, t)
+                            .sqrt()
+                            .map(|s| s.lo())
+                            .ok_or_else(|| bad("guide end speed cannot be enclosed"))
+                    });
+                    let [start_speed, end_speed] = ends;
+                    let (start_speed, end_speed) = (start_speed?, end_speed?);
+                    [
+                        radii[0].mul_pow2(1) / start_speed,
+                        radii[1].mul_pow2(1) / end_speed,
+                    ]
+                }
+            };
+            let margin = margins[0].clone().max(margins[1].clone());
+            let reference = law.as_ref().map_or_else(
+                || radius.clone(),
+                |radii| radii[0].clone().max(radii[1].clone()),
+            );
             let seed = |side: usize, dec: &mut Decider| -> Result<SideSeed, Refusal> {
                 let endpoints = [
                     numerical_embedding::surface_parameters(
@@ -209,9 +300,9 @@ pub(crate) fn construct(
             let convex = (sign == Sign::Positive) == (use_sense == Sense::Same);
             let offsets = seeds.each_ref().map(|seed| {
                 if convex == (seed.alignment == Sign::Positive) {
-                    -radius
+                    -&reference
                 } else {
-                    radius.clone()
+                    reference.clone()
                 }
             });
             let [first, second] = surfaces;
@@ -223,19 +314,35 @@ pub(crate) fn construct(
             let initial = seeds.map(|seed| {
                 std::array::from_fn(|axis| {
                     &seed.endpoints[0][axis]
-                        - &(&margin * &(&seed.endpoints[1][axis] - &seed.endpoints[0][axis]))
+                        - &(&margins[0] * &(&seed.endpoints[1][axis] - &seed.endpoints[0][axis]))
                 })
             });
+            let law = law
+                .map(|radii| NumericalRadiusLaw::linear(&guide.curve, [&radii[0], &radii[1]], dec))
+                .transpose()?;
             #[cfg(test)]
             let walk_before = catallax_numbers::current_operation_work().used;
-            let spine = NumericalFilletSpine::walk(
-                supports,
-                guide.curve,
-                [-&margin, &Rational::one() + &margin],
-                initial,
-                tolerance.clone(),
-                dec,
-            )
+            let range = [-&margins[0], &Rational::one() + &margins[1]];
+            let walked = match law {
+                None => NumericalFilletSpine::walk(
+                    supports,
+                    guide.curve,
+                    range,
+                    initial,
+                    tolerance.clone(),
+                    dec,
+                ),
+                Some(law) => NumericalFilletSpine::walk_with_law(
+                    supports,
+                    guide.curve,
+                    range,
+                    initial,
+                    tolerance.clone(),
+                    law,
+                    dec,
+                ),
+            };
+            let spine = walked
             .map_err(|error| {
                 super::at_stage(
                     &format!(
@@ -267,7 +374,7 @@ pub(crate) fn construct(
                     shortest.2.to_f64_nearest(),
                 );
             }
-            let fillet = NumericalSplineFillet::fit(spine, dec).map_err(|error| {
+            let fillet = NumericalSplineFillet::fit_section(spine, &profile.section, dec).map_err(|error| {
                 super::at_stage(
                     &format!(
                         "general strip and contact rails for edge {:?}, supports {:?}, name {:?}, guide margin {:.6e}",

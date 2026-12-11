@@ -203,7 +203,9 @@ fn excludes_finite_point(
 ) -> Result<bool, Refusal> {
     match surface {
         Surface::BSpline(SplineSupport::RationalPatch(patch)) => {
-            Ok(patch.parameters_at(point, dec)?.is_none())
+            // Control nets settle most misses without a preimage.
+            Ok(crate::carrier_bounds::point_misses_patch(surface, point)
+                || patch.parameters_at(point, dec)?.is_none())
         }
         Surface::BSpline(SplineSupport::RationalAtlas(atlas)) => {
             for chart in atlas.charts() {

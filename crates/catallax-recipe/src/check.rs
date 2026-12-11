@@ -9,7 +9,8 @@ use crate::names::{
     EdgeName, EdgeRef, EdgeSelection, FaceRef, HolePart, Origin, OriginPattern, Role, VertexName,
 };
 use crate::operation::{
-    FilletOverflow, Grade, HoleDepth, HoleHead, HoleTip, Operation, RadiusLaw, ValueKind,
+    FilletOverflow, Grade, HoleDepth, HoleHead, HoleTip, Operation, RadiusLaw, SweepOrientation,
+    ValueKind,
 };
 use crate::recipe::{FORMAT, FORMAT_V4, FORMAT_V5, FORMAT_V6, Recipe, RecipeError};
 
@@ -40,6 +41,19 @@ pub(crate) fn check(recipe: &Recipe) -> Result<(), RecipeError> {
         {
             return Err(RecipeError::Parse {
                 message: "imprint and split require catallax-recipe/6".into(),
+            });
+        }
+        if recipe.format != FORMAT_V6
+            && matches!(
+                &step.op,
+                Operation::Sweep {
+                    orientation: SweepOrientation::Screw,
+                    ..
+                }
+            )
+        {
+            return Err(RecipeError::Parse {
+                message: "screw sweeps require catallax-recipe/6".into(),
             });
         }
         if recipe.format == FORMAT
@@ -438,7 +452,22 @@ impl Ctx<'_> {
                 }
                 Ok(())
             }
-            Operation::Loft { sections, .. } => {
+            Operation::Loft {
+                sections, rails, ..
+            } => {
+                if !rails.is_empty() && self.recipe.format == FORMAT {
+                    return Err(RecipeError::Parse {
+                        message: format!(
+                            "step {}: loft rails need the rational-chart correspondence of format 4 or later",
+                            self.step
+                        ),
+                    });
+                }
+                if rails.iter().collect::<BTreeSet<_>>().len() != rails.len() {
+                    return Err(RecipeError::Parse {
+                        message: format!("step {}: a loft names each rail once", self.step),
+                    });
+                }
                 if sections.len() < 2 {
                     return Err(RecipeError::LoftSections {
                         step: self.step.clone(),

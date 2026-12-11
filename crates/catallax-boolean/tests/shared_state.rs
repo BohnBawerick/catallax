@@ -225,6 +225,18 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "ahead_beziers",
         Kind::Guarded,
     ),
+    // A fitted strip's chart supports. Building one is charged: the writer
+    // fills one cell, workers the other.
+    (
+        "catallax-shapes/src/spline_fillet/numerical_support.rs",
+        "built",
+        Kind::Guarded,
+    ),
+    (
+        "catallax-shapes/src/spline_fillet/numerical_support.rs",
+        "ahead",
+        Kind::Guarded,
+    ),
     // The spline pair search's equations and nets. The request's own thread
     // fills them before each level; a worker asks and leaves them alone.
     (

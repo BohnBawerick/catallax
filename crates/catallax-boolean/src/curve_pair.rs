@@ -18,7 +18,9 @@ use catallax_topology::Model;
 use crate::geometry::{canonical_point, coincident, refusal, sign};
 
 mod patch;
-pub(crate) use patch::{FiniteSurfacePoints, finite_surface_points};
+pub(crate) use patch::{
+    FiniteSurfacePoints, PatchWalls, finite_surface_points, spline_implicit_points,
+};
 #[cfg(test)]
 mod patch_tests;
 

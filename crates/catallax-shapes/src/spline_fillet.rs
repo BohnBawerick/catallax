@@ -60,8 +60,9 @@ mod surface;
 pub use cut_trace::{DisplayCut, DisplayCutSample, FilletCutTrace};
 use jets::{Exact, Jet, Support};
 pub use numerical::{
-    NumericalFilletCorner, NumericalFilletCut, NumericalFilletSpine, NumericalFilletSupport,
-    NumericalSpineNode, NumericalSplineFillet, NumericalSurfaceCut,
+    NumericalFilletCorner, NumericalFilletCut, NumericalFilletSection, NumericalFilletSpine,
+    NumericalFilletSupport, NumericalRadiusLaw, NumericalSpineNode, NumericalSplineFillet,
+    NumericalSurfaceCut,
 };
 
 /// The fitted face's target two-sided deviation, in nanometres.

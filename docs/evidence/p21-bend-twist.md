@@ -204,7 +204,7 @@ cargo test -p catallax-cli --test numerical_step bend_recipe_builds_through_cata
 
 Every number in this section compares two source trees on one build host.
 The base is main at `fec6609e`, whose `crates/` tree is `dd8388bce08f`.
-The candidate is the `crates/` tree `850c30e408da`, which
+The candidate is the `crates/` tree `120f220af174`, which
 `git rev-parse HEAD:crates` prints at the commit that recorded this section.
 A later commit that changes only documents keeps that tree, so the numbers
 still describe it.
@@ -241,15 +241,22 @@ refused for a reason of its own, never reaches a numerical evaluator.
 
 A scratch test sent the same 45 requests through `verification::answer` on
 both trees: 42 verifier requests and three application sweep builds. For
-each request it recorded the manifest without the kernel revision, the
-SHA-256 of the STEP file on disk, every operation log entry, and the whole
-work record. Debug and release builds gave the same records.
+each verifier request it recorded the following.
+
+- the manifest, with `kernel.commit` removed.
+- the SHA-256 of the STEP file on disk, or its absence.
+- the operation log, with the measured `wall_ms` of each operation removed.
+- the whole work record of the response.
+
+Nothing else was removed. The response's own `wall_ms` was not compared. For
+an application build it recorded the outcome, the face count and the charged
+work. "Identical" and "same" below mean equal under this comparison. Debug
+and release builds gave the same records.
 
 ### Requests with an identical response
 
-27 of the 45 requests match in all four records. They include eight of the
-nine requests main answers and every refusal main gives for a reason of its
-own.
+27 of the 45 requests are identical. They include eight of the nine
+requests main answers and every refusal main gives for a reason of its own.
 
 | Request | Forms | Outcome on both trees | Charged work | Requests |
 | --- | --- | --- | ---: | ---: |
@@ -325,24 +332,28 @@ changed its work.
 | Fillet of radius 1 on a block, plain | exact | same | same | same | 3,877 to 3,877 |
 | Skew through Hole on the collar at 20M, explicit | numerical | same | same | same | 6,468,432 to 6,468,432 |
 
-The three exact answers keep their STEP bytes, manifests, operation logs and
-whole work records. So do the five numerical answers of the explicit
-wrapper that still answer, whose manifests gain no field.
+Under the comparison above, the three exact answers keep their STEP bytes,
+manifests, operation logs and whole work records. So do the five numerical
+answers of the explicit wrapper that still answer, whose manifests gain no
+field.
 
 ### Regressions for the review findings
 
 `crates/catallax-cli/tests/numerical_step.rs` holds one regression for each
-finding of the last review. Each refusal case runs once at 100M and again at
-exactly the work its refusal charged, in all three request forms. A retry
-that should not run would spend that allowance and change the refusal.
+review finding. The fillet refusal matrix runs at 100M and again at exactly
+the work each refusal charged, in all three request forms. An unnecessary
+retry would spend that allowance and change the refusal.
 
 - Six refusals of the fillet selection or its radius laws, two of them also
-  ahead of a bend, keep their code, step, format and work.
+  ahead of a bend, keep their code, step, format and work. The same laws
+  behind a selected bend refuse in the retained evaluator without a fitted
+  attempt.
 - A pocket rim the selected result does not read, and one rounded over a
   lattice envelope, keep `fillet.unsupported-topology` with nothing refunded.
-- A bend the selected result does not read keeps the exact refusal. An
-  unrelated bend ahead of a loft cut keeps the preflight's
-  `catallax-manifest/5` refusal, with or without a helix path after it.
+- A refused bend the selected result does not read keeps the exact refusal,
+  though the result reads a later bend. An unrelated bend ahead of a loft
+  cut keeps the preflight's `catallax-manifest/5` refusal, with or without
+  a helix path after it.
 - A cut of a loft guided by a rail answers in all three forms.
 - The refused tolerance check of a fitted rim and the refused export of a
   bent lattice envelope are in the operation log.

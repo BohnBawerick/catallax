@@ -930,19 +930,15 @@ pub(super) fn rolls(overflow: Option<&FilletOverflow>, corner: Option<FilletCorn
         && !matches!(corner, Some(FilletCorner::Smooth))
 }
 
-/// Whether the fitted construction may still build a fillet the exact
-/// builders refused with `refusal`.
+/// Whether the exact builders refused where the fitted construction must
+/// refuse too.
 ///
-/// It cannot where the refusal comes from resolving the selection or its
-/// radius laws, which both constructions do alike. Those are a reference
-/// that names no edge or no single nearest one, a law that names several
-/// edges or neither end of its edge, and laws that share an edge or
-/// disagree at a shared end. It also cannot where the fitted construction
-/// refuses the operation before it builds anything. Those are a radius
-/// that is not positive, station limits on the neighbours, a smooth
-/// corner, and a radius law without two positive ends.
-pub fn fitted_fillet_eligible(op: &Operation, refusal: &Refusal) -> bool {
-    if matches!(
+/// Both resolve the selection and its radius laws alike. So both refuse a
+/// reference that names no edge or no single nearest one, a law that names
+/// several edges or neither end of its edge, and laws that share an edge
+/// or disagree at a shared end.
+pub(super) fn shared_refusal(refusal: &Refusal) -> bool {
+    matches!(
         refusal.code,
         "fillet.lost-edge"
             | "recipe.ambiguous-reference"
@@ -950,21 +946,35 @@ pub fn fitted_fillet_eligible(op: &Operation, refusal: &Refusal) -> bool {
             | "fillet.invalid-law-endpoint"
             | "fillet.conflicting-radius-laws"
             | "fillet.incompatible-radius-laws"
-    ) {
+    )
+}
+
+/// Whether the fitted construction may still build a fillet the exact
+/// builders refused with `refusal`.
+///
+/// It cannot after a refusal both constructions share. It also cannot
+/// where it refuses the operation by its controls before it builds
+/// anything. Those are a radius that is not positive, station limits on
+/// the neighbours, a smooth corner, and a radius law without two positive
+/// ends.
+pub fn fitted_fillet_eligible(op: &Operation, refusal: &Refusal) -> bool {
+    if shared_refusal(refusal) {
         return false;
     }
-    let positive = |radius: &Rational| radius.sign() == catallax_numbers::Sign::Positive;
     match op {
         Operation::Fillet {
             radius,
             overflow,
             corner,
             ..
-        } => positive(radius.value()) && rolls(overflow.as_ref(), *corner),
+        } => {
+            radius.value().sign() == catallax_numbers::Sign::Positive
+                && rolls(overflow.as_ref(), *corner)
+        }
         Operation::FilletVariable { edges, .. } => edges
             .iter()
             .all(|edge| fitted_end_radii(&edge.radius).is_ok()),
-        Operation::FilletG2 { radius, .. } => positive(radius.value()),
+        Operation::FilletG2 { .. } => true,
         _ => false,
     }
 }

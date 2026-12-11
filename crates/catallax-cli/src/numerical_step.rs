@@ -1,13 +1,13 @@
 //! Explicit numerical recipe admission and approximate STEP delivery.
 
-use std::{collections::BTreeSet, fs, io, path::Path, sync::Arc};
+use std::{fs, io, path::Path, sync::Arc};
 
 use catallax_features::{
     BuildError, EvaluationOutcome, ImportFiles, NumericalFilletEvaluation, NumericalHoleBuilt,
     StandIn, fitted_fillet_eligible,
 };
 use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
-use catallax_recipe::{Operation, Recipe, StepId};
+use catallax_recipe::{Recipe, StepId};
 use catallax_step::numerical::{self as step, NumericalStepOptions};
 use catallax_topology::numerical::{self, NumericalOptions};
 use serde::Deserialize;
@@ -53,32 +53,19 @@ fn route(recipe: &Recipe, step: &StepId, refusal: &Refusal, plain: bool) -> Opti
     if SWEEP_REFUSALS.contains(&refusal.code) {
         return (!attached).then_some(Route::Sweep);
     }
-    // The steps the selected result is built from, itself included. A
-    // retained body publishes only as that result. One the result does not
-    // read leaves an exact result beside a numerical branch.
-    let mut read = BTreeSet::from([&recipe.result]);
-    for entry in recipe.steps.iter().rev() {
-        if read.contains(&entry.id) {
-            read.extend(entry.op.inputs().into_iter().map(|(id, _)| id));
+    // A retained body publishes only as the selected result. A refused
+    // step the result does not read would leave an exact result beside a
+    // numerical branch.
+    if catallax_features::result_ancestry(recipe).contains(step) {
+        if refusal.code == "deform.requires-numerical-evaluation" {
+            return Some(Route::Retained);
         }
-    }
-    let reads = |wanted: fn(&Operation) -> bool| {
-        recipe
-            .steps
-            .iter()
-            .any(|entry| read.contains(&entry.id) && wanted(&entry.op))
-    };
-    if refusal.code == "deform.requires-numerical-evaluation" {
-        return reads(|op| matches!(op, Operation::Bend { .. } | Operation::Twist { .. }))
-            .then_some(Route::Retained);
-    }
-    let entry = recipe.step(step)?;
-    // A fitted fillet over a field envelope always meets the export guard.
-    if fitted_fillet_eligible(&entry.op, refusal)
-        && read.contains(step)
-        && !reads(|op| matches!(op, Operation::Lattice { .. } | Operation::Gyroid { .. }))
-    {
-        return Some(Route::Fitted);
+        // A fitted fillet over a field envelope always meets the export guard.
+        if fitted_fillet_eligible(&recipe.step(step)?.op, refusal)
+            && !StandIn::read_by_result(recipe)
+        {
+            return Some(Route::Fitted);
+        }
     }
     (plain
         && *step == recipe.result

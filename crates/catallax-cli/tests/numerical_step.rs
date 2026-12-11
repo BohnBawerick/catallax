@@ -631,6 +631,18 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
         ),
         law(json!({"between":[top, side("y_min")]}), corner, ["3", "4"]),
     ]));
+    // The retained evaluator meets the same laws after the selected bend.
+    let mut after_bend = incompatible_laws.clone();
+    after_bend["steps"].as_array_mut().unwrap().splice(
+        0..0,
+        [
+            json!({"id":"plate","op":"block","size":["30","2","20"],
+                "pose":{"rotation":["1","0","0","0"],"translation":["-15","19","0"]}}),
+            json!({"id":"bent","op":"bend","body":"plate","radius":"400",
+                "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"toward":["0","1","0"]}),
+        ],
+    );
+    after_bend["result"] = json!("bent");
     let tied_reference = cylinders(
         "catallax-recipe/3",
         json!({"id":"round","op":"fillet","body":"joined","radius":"5/4",
@@ -676,6 +688,11 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
             assert!(!dir.join("answer.step").exists());
         }
     }
+    let late = answer_recipe(after_bend, &dir, 100_000_000);
+    let refusal = &late["manifest"]["refusal"];
+    assert_eq!(refusal["code"], "fillet.incompatible-radius-laws");
+    assert_eq!(refusal["step"], "round");
+    assert!(!refusal["detail"].as_str().unwrap().contains("continuation"));
 
     let mut zero_direction = collar_with_skew_hole("2");
     zero_direction["steps"]
@@ -879,18 +896,23 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
         assert!(!dir.join("answer.step").exists());
     }
 
-    // A bend the selected result does not read keeps the exact refusal too.
-    let unread = json!({"format":"catallax-recipe/5","name":"unread bend","result":"plate","steps":[
+    // A bend the selected result does not read keeps the exact refusal too,
+    // even where the result reads another bend.
+    let bend = |id: &str, toward: &str| {
+        json!({"id":id,"op":"bend","body":"plate","radius":"400",
+            "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"toward":["0",toward,"0"]})
+    };
+    let unread = json!({"format":"catallax-recipe/5","name":"unread bend","result":"bent","steps":[
         {"id":"plate","op":"block","size":["30","2","20"],
             "pose":{"rotation":["1","0","0","0"],"translation":["-15","19","0"]}},
-        {"id":"bent","op":"bend","body":"plate","radius":"400",
-            "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"toward":["0","1","0"]}]});
+        bend("across", "-1"), bend("bent", "1")]});
     let response = answer_recipe(unread, &dir, 20_000_000);
     assert_eq!(response["manifest"]["format"], "catallax-manifest/3");
     assert_eq!(
         response["manifest"]["refusal"]["code"],
         "deform.requires-numerical-evaluation"
     );
+    assert_eq!(response["manifest"]["refusal"]["step"], "across");
     assert_eq!(response["work"]["refunded"], 0);
 
     // The same cut of a loft guided by a rail stops its exact prefix at the

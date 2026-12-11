@@ -59,24 +59,41 @@ pub struct StandIn {
     pub region: StepId,
 }
 
+/// The steps the selected result is built from, itself included.
+pub fn result_ancestry(recipe: &Recipe) -> BTreeSet<&StepId> {
+    let mut read = BTreeSet::from([&recipe.result]);
+    for step in recipe.steps.iter().rev() {
+        if read.contains(&step.id) {
+            read.extend(step.op.inputs().into_iter().map(|(id, _)| id));
+        }
+    }
+    read
+}
+
 impl StandIn {
     /// Whether the selected result reads a field step carried as a region envelope.
     pub fn affects_result(recipe: &Recipe, stand_ins: &[Self]) -> bool {
         if stand_ins.is_empty() {
             return false;
         }
-        let substituted: BTreeSet<_> = stand_ins.iter().map(|entry| &entry.step).collect();
-        let mut required = BTreeSet::from([&recipe.result]);
-        for step in recipe.steps.iter().rev() {
-            if required.remove(&step.id) {
-                if substituted.contains(&step.id) {
-                    return true;
-                }
-                required.extend(step.op.inputs().into_iter().map(|(id, _)| id));
-            }
-        }
-        false
+        let read = result_ancestry(recipe);
+        stand_ins.iter().any(|entry| read.contains(&entry.step))
     }
+
+    /// Whether the selected result reads a step that builds as a field
+    /// alone, which every evaluation carries as its region envelope.
+    pub fn read_by_result(recipe: &Recipe) -> bool {
+        let read = result_ancestry(recipe);
+        recipe
+            .steps
+            .iter()
+            .any(|step| read.contains(&step.id) && field_only(&step.op))
+    }
+}
+
+/// Whether the operation builds as a field alone.
+fn field_only(op: &Operation) -> bool {
+    matches!(op, Operation::Lattice { .. } | Operation::Gyroid { .. })
 }
 
 impl Built {
@@ -513,25 +530,21 @@ fn terminal_through_hole(recipe: &Recipe) -> Option<&catallax_recipe::Step> {
 /// valid dimensions and a direction, in a recipe with no field step, which
 /// the construction refuses wherever it stands.
 pub fn numerical_hole_eligible(recipe: &Recipe) -> bool {
-    !recipe.steps.iter().any(|step| {
-        matches!(
-            step.op,
-            Operation::Lattice { .. } | Operation::Gyroid { .. }
-        )
-    }) && terminal_through_hole(recipe).is_some_and(|step| match &step.op {
-        Operation::Hole {
-            at,
-            diameter,
-            depth,
-            tip,
-            head,
-            ..
-        } => {
-            crate::hole::validate(diameter.value(), depth, tip, head.as_ref()).is_ok()
-                && !crate::hole::zero_direction(&at[0])
-        }
-        _ => false,
-    })
+    !recipe.steps.iter().any(|step| field_only(&step.op))
+        && terminal_through_hole(recipe).is_some_and(|step| match &step.op {
+            Operation::Hole {
+                at,
+                diameter,
+                depth,
+                tip,
+                head,
+                ..
+            } => {
+                crate::hole::validate(diameter.value(), depth, tip, head.as_ref()).is_ok()
+                    && !crate::hole::zero_direction(&at[0])
+            }
+            _ => false,
+        })
 }
 
 fn numerical_hole_impl(

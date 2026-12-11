@@ -260,7 +260,9 @@ pub(super) fn run(
 /// The exact builders are an optional proof of the same fillet: a body they
 /// finish is the exact result, charged as it always was. A refusal of theirs
 /// is no verdict on the fillet and returns what it charged, so the
-/// rolling-ball construction keeps the whole allowance it found. With
+/// rolling-ball construction keeps the whole allowance it found. The one
+/// exception is a refusal that construction shares
+/// (`numerical_fillet::shared_refusal`), which is the fillet's verdict. With
 /// `capped`, the attempt runs under the cap of its tier, which the builders
 /// set once they have resolved their selection (`predictor.rs`): reaching it
 /// is a refusal of the attempt like any other. Without it, the attempt runs
@@ -308,7 +310,13 @@ fn exact_or_fitted<T>(
         }
         Err(refusal) => {
             let attempt = work().refunded - refunded;
-            let built = fitted(context, model, refusal, dec);
+            // A refusal both constructions share stands without the fitted
+            // construction spending the allowance on it again.
+            let built = if numerical_fillet::shared_refusal(&refusal) {
+                Err(refusal)
+            } else {
+                fitted(context, model, refusal, dec)
+            };
             crate::predictor::record(
                 step,
                 if built.is_ok() {

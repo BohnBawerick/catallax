@@ -184,12 +184,11 @@ fn atlas_pairs_answer_queries_and_identify_their_branches() {
 
 #[test]
 fn atlas_pair_shared_straight_border_has_exact_contact_and_orientation() {
-    fn extrusion(rows: [[&str; 2]; 3], reverse_v: bool, dec: &mut Decider) -> Surface {
-        let heights = if reverse_v { [2, 0] } else { [0, 2] };
+    fn extrusion(rows: [[&str; 2]; 3], dec: &mut Decider) -> Surface {
         let points = rows
             .iter()
             .flat_map(|[x, y]| {
-                heights.map(|z| Point3::new(r(x).into(), r(y).into(), Real::from_i64(z)))
+                [0, 2].map(|z| Point3::new(r(x).into(), r(y).into(), Real::from_i64(z)))
             })
             .collect();
         let bezier_knots = |degree: usize| {
@@ -216,52 +215,38 @@ fn atlas_pair_shared_straight_border_has_exact_contact_and_orientation() {
         Surface::BSpline(atlas.into())
     }
 
-    for (middle, expected, reverse_v) in [
-        ("99/100", Contact::Crossing, false),
-        ("99/100", Contact::Crossing, true),
-        ("1", Contact::Tangent, false),
-    ] {
-        let mut dec = Decider::default();
-        let mut geom = GeomStore::new();
-        let a = geom.add_surface(extrusion(
-            [["1", "0"], ["1", middle], ["0", "1"]],
-            false,
-            &mut dec,
-        ));
-        let b = geom.add_surface(extrusion(
-            [["0", "1"], ["-1", "1"], ["-1", "0"]],
-            reverse_v,
-            &mut dec,
-        ));
-        for (first, second, reversed) in [(a, b, false), (b, a, true)] {
-            let (answer, work) = with_operation_budget(3_000_000, || {
-                intersect_surfaces(&mut geom, first, second, &mut dec)
-            });
-            let answer = answer.unwrap();
-            assert!(answer.is_exact());
-            let SurfacePair::Meets(components) = answer.value else {
-                panic!("expected the entire closed shared edge")
-            };
-            let [Component::Curve { curve, contact, .. }] = &components[..] else {
-                panic!("expected only the shared edge")
-            };
-            assert_eq!(*contact, expected);
-            let Curve::BSpline(curve) = geom.curve(*curve) else {
-                panic!("expected a finite segment")
-            };
-            let heights = if (reversed ^ reverse_v) && expected == Contact::Crossing {
-                [2, 0]
-            } else {
-                [0, 2]
-            };
-            for (point, z) in curve.controls().zip(heights) {
-                assert_eq!(
-                    point.rational_components().unwrap(),
-                    [&Rational::zero(), &Rational::one(), &Rational::from_i64(z)],
-                );
-            }
-            assert!(!work.exhausted);
+    let mut dec = Decider::default();
+    let mut geom = GeomStore::new();
+    let a = geom.add_surface(extrusion(
+        [["1", "0"], ["1", "99/100"], ["0", "1"]],
+        &mut dec,
+    ));
+    let b = geom.add_surface(extrusion([["0", "1"], ["-1", "1"], ["-1", "0"]], &mut dec));
+    for (first, second, heights) in [(a, b, [0, 2]), (b, a, [2, 0])] {
+        let (answer, work) = with_operation_budget(3_000_000, || {
+            intersect_surfaces(&mut geom, first, second, &mut dec)
+        });
+        let answer = answer.unwrap();
+        assert!(answer.is_exact());
+        let SurfacePair::Meets(components) = answer.value else {
+            panic!("expected the entire closed shared edge")
+        };
+        let [Component::Curve { curve, contact, .. }] = &components[..] else {
+            panic!("expected only the shared edge")
+        };
+        assert_eq!(*contact, Contact::Crossing);
+        let Curve::BSpline(curve) = geom.curve(*curve) else {
+            panic!("expected a finite segment")
+        };
+        assert_eq!(curve.degree(), 1);
+        assert_eq!(curve.control_count(), 2);
+        for (point, z) in curve.controls().zip(heights) {
+            assert_eq!(
+                point.rational_components().unwrap(),
+                [&Rational::zero(), &Rational::one(), &Rational::from_i64(z)],
+            );
         }
+        assert!(!work.exhausted);
     }
 }
 

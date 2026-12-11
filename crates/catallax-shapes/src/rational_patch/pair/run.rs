@@ -8,12 +8,18 @@ use catallax_numbers::scoped_try_collect;
 use join::Resolved;
 use unit::{Cover, Done, Node, Step};
 
+pub(super) enum Search<T> {
+    Cells(Vec<Resolved>, PatchPairSearch),
+    Proved(T),
+}
+
 /// The complete search: every accepted arc in a fixed order, and the counts.
-pub(super) fn search(
+pub(super) fn search<T>(
     ctx: &Context,
     reuse_proofs: bool,
+    prove_border: impl FnOnce(&Decider) -> Option<T>,
     dec: &mut Decider,
-) -> Result<(Vec<Resolved>, PatchPairSearch), Refusal> {
+) -> Result<Search<T>, Refusal> {
     let mut record = PatchPairSearch::default();
     let mut cache = reuse_proofs.then(reuse::Cache::default);
     let cover: Arc<[Arc<Cell>]> = ctx.sides[1]
@@ -30,7 +36,7 @@ pub(super) fn search(
         })
         .collect();
     let mut arcs = Vec::new();
-    let mut try_gap = true;
+    let mut try_border = Some(prove_border);
     while !level.is_empty() {
         record.levels += 1;
         record.cells += level.len();
@@ -47,7 +53,7 @@ pub(super) fn search(
         // of second-patch cells are shared and built once, so their charge
         // falls on the first cell in this order that needs them.
         for (index, node) in level.iter_mut().enumerate() {
-            let cover = unit::refine(ctx, &node.cell, &node.cover, &mut try_gap, dec)
+            let cover = unit::refine(ctx, &node.cell, &node.cover, &mut try_border, dec)
                 .map_err(|e| named(e, node))?;
             let cover = match cover {
                 Cover::Kept(cells) => cells,
@@ -55,8 +61,9 @@ pub(super) fn search(
                     record.cells = index + 1;
                     record.excluded = index;
                     record.cover = 1;
-                    return Ok((arcs, record));
+                    return Ok(Search::Cells(arcs, record));
                 }
+                Cover::Proved(result) => return Ok(Search::Proved(result)),
             };
             // Tangent and normal nets, and the span pair's equations, only
             // for cells that are proved against something, so excluded
@@ -124,7 +131,7 @@ pub(super) fn search(
         }
         level = next;
     }
-    Ok((arcs, record))
+    Ok(Search::Cells(arcs, record))
 }
 
 /// An allowance or deadline refusal keeps its code and names the cell pair

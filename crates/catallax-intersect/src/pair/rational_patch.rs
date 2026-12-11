@@ -164,13 +164,8 @@ pub(super) fn atlas_pair(
 ) -> Result<Plan, Refusal> {
     let meeting = match first.patch_meeting_with_border(second, dec)? {
         AtlasPairMeeting::Cells(meeting) => meeting,
-        AtlasPairMeeting::StraightBorder { curve, crossing } => {
-            let contact = if crossing {
-                Contact::Crossing
-            } else {
-                Contact::Tangent
-            };
-            return Ok(Plan::form(CurveForm::BSpline(curve), contact));
+        AtlasPairMeeting::StraightBorder(curve) => {
+            return Ok(Plan::form(CurveForm::BSpline(curve), Contact::Crossing));
         }
     };
     let mut plan = Plan::empty();

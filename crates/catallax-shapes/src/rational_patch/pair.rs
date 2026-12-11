@@ -248,13 +248,8 @@ pub struct PatchPairSearch {
 pub enum AtlasPairMeeting {
     /// The unchanged cell search result.
     Cells(PatchPairIntersection),
-    /// Both closed faces meet exactly along one straight border.
-    StraightBorder {
-        /// Finite shared segment, oriented by the pair normals when crossing.
-        curve: BSplineCurve,
-        /// Whether the two surface normals are independent along the border.
-        crossing: bool,
-    },
+    /// Both faces cross along one straight border, oriented by their normals.
+    StraightBorder(BSplineCurve),
 }
 
 /// The complete checked meeting of two rational patches, or of their exact
@@ -896,28 +891,35 @@ fn meeting(
         distances,
         Context::new(sides, rotation),
         (budget, start),
+        |_| None,
+        std::convert::identity,
         dec,
     )
 }
 
-fn finish(
+fn finish<T>(
     patches: [Source<'_>; 2],
     distances: [Option<Rational>; 2],
     context: Context,
     (budget, start): (bool, u64),
+    prove_border: impl FnOnce(&Decider) -> Option<T>,
+    from_cells: impl FnOnce(PatchPairIntersection) -> T,
     dec: &mut Decider,
-) -> Result<PatchPairIntersection, Refusal> {
+) -> Result<T, Refusal> {
     let reuse = patches
         .iter()
         .any(|source| matches!(source, Source::Original(_)));
-    let (arcs, mut search) = run::search(&context, reuse, dec)?;
+    let (arcs, mut search) = match run::search(&context, reuse, prove_border, dec)? {
+        run::Search::Cells(arcs, search) => (arcs, search),
+        run::Search::Proved(result) => return Ok(result),
+    };
     let branches = join::branches(&context, arcs, dec)?;
     search.work = if budget {
         catallax_numbers::current_operation_work().used
     } else {
         dec.stats().work
     } - start;
-    Ok(PatchPairIntersection {
+    Ok(from_cells(PatchPairIntersection {
         first: patches[0].retained(),
         distance: distances[0].clone(),
         second: patches[1].retained(),
@@ -925,5 +927,5 @@ fn finish(
         rotation: context.rotation,
         branches,
         search,
-    })
+    }))
 }

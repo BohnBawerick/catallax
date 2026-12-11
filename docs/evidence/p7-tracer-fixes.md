@@ -191,20 +191,25 @@ for over 93 million units. The profiles report work inside the logged
 decider calls, not every charge in the solver.
 
 For the quilt seam, both single-span rational extrusions have the same
-straight border. The proof checks the existing closed boxes at the matching
-endpoint, then proves the other control rows lie strictly on opposite sides
-of a plane through the border. Positive weights preserve that strict
-separation off the border. The exact normals decide contact and, for a
-crossing, the direction of the finite segment. The attempt has a
-100,000-unit cap; a decline leaves the original cell search and its allowance
-unchanged. The moved input needed enough atlas charts that scanning the
-product of the chart covers spent the cap before reaching the shared
-corner. The endpoint lookup avoids that scan.
+straight border. The attempt runs at the first chart pair that survives
+root exclusion, after graph separation and before cover refinement. It
+matches opposite u borders with v endpoints in the same order, then proves
+the other control rows lie strictly on opposite sides of a plane through
+the border. Positive weights preserve that strict separation off the border.
+Independent normals certify a crossing and orient the finite segment.
+The proof has a 100,000-unit cap. On a decline, the cell search resumes
+with its original allowance.
 
-The final replay compared release `ssi_case` at `fec6609e0675` and
+The recorded replay compared release `ssi_case` at `fec6609e0675` and
 `1c76216f5a22` on the same pinned corpus, scorer mode, tolerance and work
 allowance as the graph-gap replay. Each build ran all 119 pairs in all
 four poses.
+
+| As-given work-limit subgroup | Before | After |
+| --- | ---: | ---: |
+| Pair cell search | 8 | 7 |
+| Exact proof arithmetic | 3 | 3 |
+| High degree | 3 | 3 |
 
 | Refusal code | As given | Moved | Turned | Scaled |
 | --- | ---: | ---: | ---: | ---: |
@@ -228,8 +233,8 @@ increase, comparing charged plus refunded work on both builds.
 | Turned | 99,999,988 | 404,432 |
 | Scaled | 99,999,913 | 83,177 |
 
-The atlas SDK regression also checks exact tangent contact, the crossing
-direction under argument swaps, and a reversed ruling parameter.
+The atlas SDK regression checks that the exact crossing is one straight
+segment and that swapping the arguments reverses its direction.
 
 ## The tracer's candidates on the corpus
 

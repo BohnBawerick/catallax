@@ -175,7 +175,15 @@ pub(super) fn meeting_cached(
     dec: &mut Decider,
 ) -> Result<PatchPairIntersection, Refusal> {
     let (context, work) = cached_context(patches, dec)?;
-    finish(patches, [None, None], context, work, dec)
+    finish(
+        patches,
+        [None, None],
+        context,
+        work,
+        |_| None,
+        std::convert::identity,
+        dec,
+    )
 }
 
 pub(super) fn meeting_with_border(
@@ -185,10 +193,15 @@ pub(super) fn meeting_with_border(
 ) -> Result<AtlasPairMeeting, Refusal> {
     let patches = [Source::Atlas(first), Source::Atlas(second)];
     let (context, work) = cached_context(patches, dec)?;
-    if let Some(result) = border::prove([first, second], &context, dec) {
-        return Ok(result);
-    }
-    finish(patches, [None, None], context, work, dec).map(AtlasPairMeeting::Cells)
+    finish(
+        patches,
+        [None, None],
+        context,
+        work,
+        |dec| border::prove([first, second], dec),
+        AtlasPairMeeting::Cells,
+        dec,
+    )
 }
 
 fn cached_context(

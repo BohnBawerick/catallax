@@ -76,28 +76,34 @@ pub(super) struct Done {
     pub(super) systems: usize,
 }
 
-pub(super) enum Cover {
+pub(super) enum Cover<T> {
     Kept(Vec<Arc<Cell>>),
     Separated,
+    Proved(T),
 }
 
-/// Refine in breadth-first cover order. Try graph separation once, at the
+/// Refine in breadth-first cover order. Try whole-pair proofs once, at the
 /// first pair that survives root exclusion and before splitting its cover.
-pub(super) fn refine(
+pub(super) fn refine<T>(
     ctx: &Context,
     alpha: &Cell,
     cover: &[Arc<Cell>],
-    try_gap: &mut bool,
+    try_border: &mut Option<impl FnOnce(&Decider) -> Option<T>>,
     dec: &mut Decider,
-) -> Result<Cover, Refusal> {
+) -> Result<Cover<T>, Refusal> {
     let mut queue: VecDeque<Arc<Cell>> = cover.iter().cloned().collect();
     let mut kept = Vec::new();
     while let Some(beta) = queue.pop_front() {
         if excluded(ctx, alpha, &beta, dec)? {
             continue;
         }
-        if std::mem::take(try_gap) && correlated::separated(&ctx.sides, dec) {
-            return Ok(Cover::Separated);
+        if let Some(prove) = try_border.take() {
+            if correlated::separated(&ctx.sides, dec) {
+                return Ok(Cover::Separated);
+            }
+            if let Some(result) = prove(dec) {
+                return Ok(Cover::Proved(result));
+            }
         }
         if beta.depth < MAX_COVER_DEPTH && less(&alpha.extent, &beta.extent, dec)? {
             // The second patch splits at two and four fifths; the first in

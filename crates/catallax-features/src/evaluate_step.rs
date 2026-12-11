@@ -395,6 +395,15 @@ fn build(
             context.blend(body, edges, &edit, &step.id, recipe, dec)?;
             return Ok(Value::Numerical);
         }
+        // And so do a bend and a twist: the body's own definition is refitted.
+        if let Operation::Twist { body, .. } | Operation::Bend { body, .. } = &step.op
+            && context.has(body)
+        {
+            let warp = crate::deform::Warp::of(&step.op)?.expect("a bend or twist step");
+            let bounds = crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
+            context.deform_numerical(body, &warp, &bounds, &step.id, recipe, dec)?;
+            return Ok(Value::Numerical);
+        }
         context.exact_inputs(step)?;
     }
     if let Some((body, radius)) = crate::stock::build(model, &step.op, &step.id, dec)? {
@@ -1345,7 +1354,8 @@ fn build(
                     "bend and twist build only as numerical geometry; build through the numerical outcome",
                 )
             })?;
-            context.deform(model, &bodies[body], &warp, &step.id, recipe, dec)?;
+            let bounds = crate::deform::WarpBounds::of(&step.op)?.expect("a bend or twist step");
+            context.deform(model, &bodies[body], &warp, &bounds, &step.id, recipe, dec)?;
             return Ok(Value::Numerical);
         }
         Operation::Offset { body, distance } => {

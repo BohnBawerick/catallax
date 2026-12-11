@@ -83,6 +83,16 @@ Donor repository: https://github.com/tangency-labs/solidcraft
 Copyright (c) 2026 The solidcore contributors
 The adapted portions remain Apache-2.0 licensed. See licenses/solidcore-APACHE-2.0.txt.
 
+Catallax's refit of bent and twisted bodies
+(crates/catallax-features/src/deform/fit.rs) adapts the refit loops and the
+cell-by-cell certificates with subdivision of solidcore's deformation layer
+(solidcore-deform/src/deform/brep.rs). The certificate's mathematics, the
+fits and the space maps are Catallax's own.
+Donor revision: 5c447c9e92b9d217998f01f8001d4bdfdc79b4e9
+Donor repository: https://github.com/tangency-labs/solidcraft
+Copyright (c) 2026 The solidcore contributors
+The adapted portions remain Apache-2.0 licensed. See licenses/solidcore-APACHE-2.0.txt.
+
 Catallax's guided lofts (crates/catallax-features/src/general_sweep/guided_loft.rs)
 adapt the station maps and station refinement of solidcore's
 solidcore-sweep/src/sweep/loft_rails.rs, whose station maps come from

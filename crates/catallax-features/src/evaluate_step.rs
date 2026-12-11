@@ -260,12 +260,15 @@ pub(super) fn run(
 /// The exact builders are an optional proof of the same fillet: a body they
 /// finish is the exact result, charged as it always was. A refusal of theirs
 /// is no verdict on the fillet and returns what it charged, so the
-/// rolling-ball construction keeps the whole allowance it found. The attempt
-/// runs under the cap of its tier, which the builders set once they have
-/// resolved their selection (`predictor.rs`): reaching it is a refusal of
-/// the attempt like any other.
+/// rolling-ball construction keeps the whole allowance it found. With
+/// `capped`, the attempt runs under the cap of its tier, which the builders
+/// set once they have resolved their selection (`predictor.rs`): reaching it
+/// is a refusal of the attempt like any other. Without it, the attempt runs
+/// to its own end, so its answer and its refusal stay those of the exact
+/// builders alone.
 fn exact_or_fitted<T>(
     numerical: Option<&mut numerical_fillet::Context>,
+    capped: bool,
     step: &StepId,
     model: &mut Model,
     dec: &mut Decider,
@@ -288,7 +291,12 @@ fn exact_or_fitted<T>(
         work.used + work.refunded + work.uncharged
     };
     let (used, refunded, before) = (work().used, work().refunded, counted());
-    match catallax_numbers::capped_attempt(|| exact(model, dec)) {
+    let attempt = if capped {
+        catallax_numbers::capped_attempt(|| exact(model, dec))
+    } else {
+        catallax_numbers::refund_on_refusal(|| exact(model, dec))
+    };
+    match attempt {
         Ok(result) => {
             crate::predictor::record(
                 step,
@@ -1128,6 +1136,7 @@ fn build(
             };
             let Some((body, definitions)) = exact_or_fitted(
                 numerical.as_deref_mut(),
+                true,
                 &step.id,
                 model,
                 dec,
@@ -1187,6 +1196,7 @@ fn build(
             };
             let Some((body, definitions)) = exact_or_fitted(
                 numerical.as_deref_mut(),
+                false,
                 &step.id,
                 model,
                 dec,
@@ -1244,6 +1254,7 @@ fn build(
             };
             let Some(body) = exact_or_fitted(
                 numerical.as_deref_mut(),
+                false,
                 &step.id,
                 model,
                 dec,

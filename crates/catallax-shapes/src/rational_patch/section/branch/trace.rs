@@ -218,58 +218,11 @@ impl SectionTracePiece {
         let radius = (free_high - free_low).mul_pow2(-1);
         let mut at = parameters.clone();
         at[free] = Ball::from_rational(&middle_free, bits);
-        let mut lo = cell.domain[cell.solved][0].clone();
-        let mut hi = cell.domain[cell.solved][1].clone();
         let minimum = Rational::one().mul_pow2(-i64::from(bits));
         let target = radius.mul_pow2(-2).max(minimum.clone());
         let rising = self.slope == Sign::Positive;
-        for _ in 0..bits.saturating_mul(2) {
-            dec.check_deadline()?;
-            if &hi - &lo <= target {
-                break;
-            }
-            let old = [lo.clone(), hi.clone()];
-            at[cell.solved] = Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits));
-            let middle = (&lo + &hi).mul_pow2(-1);
-            let derivative = self.transverse.eval_ball(&at, dec)?;
-            let mut at_middle = at.clone();
-            at_middle[cell.solved] = Ball::from_rational(&middle, bits);
-            let residual = self.equation.eval_ball(&at_middle, dec)?;
-            if let Some(delta) = residual.checked_div(&derivative) {
-                let image = &Ball::from_rational(&middle, bits) - &delta;
-                lo = lo.max(image.lo());
-                hi = hi.min(image.hi());
-                if lo > hi {
-                    return Err(failure(
-                        "section trace root contraction lost its certified graph",
-                    ));
-                }
-            } else if let Some(sign) = residual.sign() {
-                if (sign == catallax_numbers::StrictSign::Positive) == rising {
-                    hi = middle;
-                } else {
-                    lo = middle;
-                }
-            }
-            if old == [lo.clone(), hi.clone()] {
-                let width = &hi - &lo;
-                for cut in [&lo + &width.mul_pow2(-2), &hi - &width.mul_pow2(-2)] {
-                    let mut test = at.clone();
-                    test[cell.solved] = Ball::from_rational(&cut, bits);
-                    let value = self.equation.eval_ball(&test, dec)?;
-                    if let Some(sign) = value.sign() {
-                        if (sign == catallax_numbers::StrictSign::Positive) == rising {
-                            hi = hi.min(cut);
-                        } else {
-                            lo = lo.max(cut);
-                        }
-                    }
-                }
-                if old == [lo.clone(), hi.clone()] {
-                    break;
-                }
-            }
-        }
+        let [mut lo, mut hi] =
+            self.contract(at, &target, bits.saturating_mul(2), true, bits, dec)?;
         // Then the whole free range. The cut keeps one strict sign along a
         // line of constant solved coordinate that the graph does not reach,
         // and its value there is its value at the middle plus the free
@@ -340,23 +293,34 @@ impl SectionTracePiece {
         bits: u32,
         dec: &Decider,
     ) -> Result<Ball, Refusal> {
+        let target = width.max(Rational::one().mul_pow2(-i64::from(bits)));
+        let [lo, hi] = self.contract(parameters.clone(), &target, bits, false, bits, dec)?;
+        Ok(Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits)))
+    }
+
+    fn contract(
+        &self,
+        mut at: [Ball; 2],
+        target: &Rational,
+        steps: u32,
+        sign_at_middle: bool,
+        bits: u32,
+        dec: &Decider,
+    ) -> Result<[Rational; 2], Refusal> {
         let cell = self.cell();
-        let mut parameters = parameters.clone();
         let mut lo = cell.domain[cell.solved][0].clone();
         let mut hi = cell.domain[cell.solved][1].clone();
-        let minimum = Rational::one().mul_pow2(-i64::from(bits));
-        let target = width.max(minimum);
-        for _ in 0..bits {
+        let rising = self.slope == Sign::Positive;
+        for _ in 0..steps {
             dec.check_deadline()?;
-            if &hi - &lo <= target {
+            if &hi - &lo <= *target {
                 break;
             }
             let old = [lo.clone(), hi.clone()];
-            parameters[cell.solved] =
-                Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits));
+            at[cell.solved] = Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits));
             let middle = (&lo + &hi).mul_pow2(-1);
-            let derivative = self.transverse.eval_ball(&parameters, dec)?;
-            let mut at_middle = parameters.clone();
+            let derivative = self.transverse.eval_ball(&at, dec)?;
+            let mut at_middle = at.clone();
             at_middle[cell.solved] = Ball::from_rational(&middle, bits);
             let residual = self.equation.eval_ball(&at_middle, dec)?;
             if let Some(delta) = residual.checked_div(&derivative) {
@@ -368,16 +332,21 @@ impl SectionTracePiece {
                         "section trace root contraction lost its certified graph",
                     ));
                 }
+            } else if sign_at_middle && let Some(sign) = residual.sign() {
+                if (sign == catallax_numbers::StrictSign::Positive) == rising {
+                    hi = middle;
+                } else {
+                    lo = middle;
+                }
             }
             if old == [lo.clone(), hi.clone()] {
                 let width = &hi - &lo;
                 for cut in [&lo + &width.mul_pow2(-2), &hi - &width.mul_pow2(-2)] {
-                    let mut test = parameters.clone();
+                    let mut test = at.clone();
                     test[cell.solved] = Ball::from_rational(&cut, bits);
                     let value = self.equation.eval_ball(&test, dec)?;
                     if let Some(sign) = value.sign() {
-                        let positive = sign == catallax_numbers::StrictSign::Positive;
-                        if positive == (self.slope == Sign::Positive) {
+                        if (sign == catallax_numbers::StrictSign::Positive) == rising {
                             hi = hi.min(cut);
                         } else {
                             lo = lo.max(cut);
@@ -389,7 +358,7 @@ impl SectionTracePiece {
                 }
             }
         }
-        Ok(Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits)))
+        Ok([lo, hi])
     }
 
     /// The piece's own parameter at a point of its branch that lies in the

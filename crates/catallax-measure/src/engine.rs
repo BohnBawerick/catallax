@@ -331,8 +331,7 @@ pub(crate) fn measure_with_work(
             .collect::<Vec<_>>();
         return finish(result, anchor, property);
     }
-    let policy = *dec.policy();
-    if policy.max_precision_bits == 0 || work == 0 {
+    if dec.policy().max_precision_bits == 0 || work == 0 {
         return Err(budget());
     }
     // An outer torus sheet uses the ring torus's (u, v) chart and forms. Its
@@ -649,6 +648,24 @@ pub(crate) fn measure_with_work(
     }
     // A band sets its effort by what the other faces leave, so it comes last.
     prepared.sort_by_key(|face| matches!(face, Prepared::Band(_) | Prepared::RationalPatch(_)));
+    refine(
+        prepared, anchor, accuracy, property, &exact, &indices, work, traces, dec,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refine(
+    mut prepared: Vec<Prepared<'_>>,
+    anchor: &RPoint3,
+    accuracy: &Accuracy,
+    property: Property,
+    exact: &[Rational; 5],
+    indices: &[usize],
+    work: u64,
+    traces: &mut TraceCache,
+    dec: &mut Decider,
+) -> Answered<Vec<Enclosure>> {
+    let policy = *dec.policy();
     let mut best = None;
     let mut remaining = work;
     let mut depth = 0u32;
@@ -685,8 +702,8 @@ pub(crate) fn measure_with_work(
             &mut prepared,
             anchor,
             property,
-            &exact,
-            &indices,
+            exact,
+            indices,
             depth,
             rectangle,
             traces,
@@ -761,10 +778,7 @@ pub(crate) fn measure_with_work(
                         &mut tensor_depth,
                     ) {
                         Next::Panels => {}
-                        Next::Ball => {
-                            native_area = false;
-                            depth = tensor_depth[0].max(tensor_depth[1]);
-                        }
+                        Next::Ball => native_area = false,
                         Next::Precision if working_precision < policy.max_precision_bits => {
                             working_precision = working_precision
                                 .saturating_mul(2)
@@ -892,6 +906,7 @@ fn next_grouped(
     ) {
         Next::Panels
     } else if floor {
+        *depth = (*depth).max(tensor_depth[0]).max(tensor_depth[1]);
         Next::Ball
     } else {
         Next::Precision
@@ -1776,29 +1791,68 @@ mod refinement_tests {
     }
 
     #[test]
-    fn a_ball_wall_panel_does_not_hold_binary64_walls_past_their_floor() {
+    fn a_mixed_band_meets_a_width_below_the_binary64_floor() {
+        let poly = |terms: &[([u32; 2], Rational)]| {
+            catallax_numbers::RealPoly::from_terms(
+                2,
+                terms
+                    .iter()
+                    .map(|(power, value)| (power.to_vec(), Real::from_rational(value.clone())))
+                    .collect(),
+            )
+        };
+        let int = Rational::from_i64;
+        let mut marginals = crate::rational_patch::Marginals::default();
+        let square = poly(&[([0, 0], int(4)), ([1, 0], int(4)), ([2, 0], int(1))]);
+        let weight = poly(&[([0, 0], int(2)), ([0, 1], int(1))]);
+        assert!(marginals.add_area(&weight, &square, true));
+        let square = poly(&[([0, 0], Rational::one().mul_pow2(-36))]);
+        let weight = poly(&[([0, 0], int(3)), ([0, 1], int(4))]);
+        assert!(marginals.add_area(&weight, &square, false));
+        let prepared = marginals
+            .finish()
+            .into_iter()
+            .map(Prepared::RationalPatch)
+            .collect();
+        let accuracy = Accuracy {
+            relative: Rational::zero(),
+            absolute: Rational::parse("1e-17").unwrap(),
+        };
+        let mut traces = TraceCache::new();
+        traces.fitted_patches = true;
+        let mut dec = Decider::default();
+        let max_work = dec.policy().max_work;
+        let exact = std::array::from_fn(|_| Rational::zero());
+        let (answer, work) = catallax_numbers::with_operation_budget(2_000_000, || {
+            refine(
+                prepared,
+                &RPoint3::origin(),
+                &accuracy,
+                Property::Area,
+                &exact,
+                &[0],
+                max_work,
+                &mut traces,
+                &mut dec,
+            )
+        });
+        let answer = answer.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+        assert!(!work.exhausted, "{work:?}");
+        let area = &answer.value[0];
+        let expected = Rational::from_ratio(64, 225).unwrap()
+            + Rational::from_ratio(3, 25).unwrap().mul_pow2(-18);
+        assert!(area.lo <= expected && expected <= area.hi, "{area:?}");
+        assert!(accuracy.reached(area), "{area:?}");
+    }
+
+    #[test]
+    fn the_ball_integrator_starts_no_coarser_than_the_other_faces() {
         let dec = Decider::default();
-        let mut work = Work::new(dec.policy(), 64, 1_000, &dec).unwrap();
-        work.tensor_quadrature_dominates = true;
-        work.tensor_error = [1e-12, 1e-12];
-        let (mut depth, mut tensor_depth) = (0, [3, 3]);
-        for at_precision_limit in [false, true] {
-            let next = next_grouped(
-                &work,
-                1e-4,
-                true,
-                at_precision_limit,
-                &mut depth,
-                &mut tensor_depth,
-            );
-            assert_eq!(next, Next::Ball);
-            assert_eq!((depth, tensor_depth), (0, [3, 3]));
+        let work = Work::new(dec.policy(), 64, 1_000, &dec).unwrap();
+        for (general, walls, expected) in [(3, [0, 0], 3), (0, [2, 1], 2), (0, [1, 2], 2)] {
+            let (mut depth, mut tensor_depth) = (general, walls);
+            let next = next_grouped(&work, 0., true, false, &mut depth, &mut tensor_depth);
+            assert_eq!((next, depth, tensor_depth), (Next::Ball, expected, walls));
         }
-        work.native_quadrature_dominates = true;
-        let next = next_grouped(&work, 1e-4, true, false, &mut depth, &mut tensor_depth);
-        assert_eq!(next, Next::Precision);
-        let next = next_grouped(&work, 1e-4, true, true, &mut depth, &mut tensor_depth);
-        assert_eq!(next, Next::Panels);
-        assert_eq!((depth, tensor_depth), (0, [4, 3]));
     }
 }

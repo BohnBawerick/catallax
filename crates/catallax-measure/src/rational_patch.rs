@@ -449,7 +449,12 @@ impl Marginals {
     /// Counts one face's area form with the faces congruent to it. `false`
     /// for a weight that is not a product with a travel factor, or forms
     /// that are not rational.
-    fn add_area(&mut self, weight: &RealPoly, square: &RealPoly, native_supported: bool) -> bool {
+    pub(crate) fn add_area(
+        &mut self,
+        weight: &RealPoly,
+        square: &RealPoly,
+        native_supported: bool,
+    ) -> bool {
         let Some(rational) = weight.rational() else {
             return false;
         };
@@ -459,11 +464,9 @@ impl Marginals {
         let (Some(square), Some(weight)) = (terms(square), terms(weight)) else {
             return false;
         };
-        let entry = self
-            .2
-            .entry([square, weight])
-            .or_insert((0, native_supported));
+        let entry = self.2.entry([square, weight]).or_insert((0, false));
         entry.0 += 1;
+        entry.1 |= native_supported;
         true
     }
 
@@ -1127,5 +1130,55 @@ mod tests {
         assert!(!cached.quadrature_dominates);
         assert!(cached.tensor_error.into_iter().all(|error| error > 1e-20));
         assert_eq!(cached.tensor_error, cold.tensor_error);
+    }
+
+    fn poly(terms: &[([u32; 2], i64)]) -> RealPoly {
+        RealPoly::from_terms(
+            2,
+            terms
+                .iter()
+                .map(|(power, value)| (power.to_vec(), Real::from_i64(*value)))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_group_reads_binary64_panels_whichever_face_comes_first() {
+        let weight = poly(&[([0, 0], 2), ([0, 1], 1)]);
+        let unit = poly(&[([0, 0], 1)]);
+        for order in [[true, false], [false, true]] {
+            let mut marginals = Marginals::default();
+            for native_supported in order {
+                assert!(marginals.add_area(&weight, &unit, native_supported));
+            }
+            let bands = marginals.finish();
+            let [band] = bands.as_slice() else {
+                panic!("expected one congruent band for {order:?}");
+            };
+            assert_eq!(band.copies, Some(vec![2]));
+            assert!(band.has_native_area(), "{order:?}");
+        }
+    }
+
+    #[test]
+    fn a_coarse_binary64_panel_reports_its_dominance_and_kept_panels_repeat_it() {
+        let mut marginals = Marginals::default();
+        let weight = poly(&[([0, 0], 2), ([0, 1], 1)]);
+        assert!(marginals.add_area(&weight, &poly(&[([0, 0], 1)]), true));
+        let mut bands = marginals.finish();
+        let dec = Decider::default();
+        let mut cold = Work::new(dec.policy(), 64, dec.policy().max_work, &dec).unwrap();
+        cold.native_area = true;
+        bands[0].integrate(&[], 0, false, &mut cold, None).unwrap();
+        assert!(cold.native_quadrature_dominates);
+        assert!(cold.tensor_quadrature_dominates);
+
+        let mut cached = Work::new(dec.policy(), 64, 5, &dec).unwrap();
+        cached.native_area = true;
+        bands[0]
+            .integrate(&[], 0, false, &mut cached, None)
+            .unwrap();
+        assert!(cached.native_quadrature_dominates);
+        assert!(cached.tensor_quadrature_dominates);
     }
 }

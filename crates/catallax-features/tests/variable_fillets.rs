@@ -449,6 +449,28 @@ fn disjoint_linear_and_constant_laws_share_one_checked_construction() {
 }
 
 #[test]
+fn two_spellings_of_one_edge_refuse_as_conflicting_laws() {
+    let mut doc = serde_json::to_value(recipe(1, 2, false)).unwrap();
+    let side = |name: &str| json!({"step":"b","role":{"side":{"segment":name}}});
+    let top = json!({"step":"b","role":"end"});
+    doc["steps"][1]["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "edge":{"between":[side("x_max"),top]},
+            "from":{"faces":[top,side("x_max"),side("y_min")]},
+            "radius":{"kind":"linear","start":"3","end":"5"}
+        }));
+    let recipe = Recipe::parse(&doc.to_string()).unwrap();
+    let outcome =
+        evaluate_incremental_outcome(&recipe, None, &Default::default(), &mut decider());
+    let Err(catallax_features::BuildError::Geometry { refusal, .. }) = outcome else {
+        panic!("two laws on one edge must refuse");
+    };
+    assert_eq!(refusal.code, "fillet.conflicting-radius-laws");
+}
+
+#[test]
 fn shared_endpoint_laws_reject_conflicting_values_before_corner_construction() {
     let mut doc = serde_json::to_value(recipe(1, 2, false)).unwrap();
     let side = |name: &str| json!({"step":"b","role":{"side":{"segment":name}}});

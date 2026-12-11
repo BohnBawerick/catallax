@@ -919,7 +919,15 @@ impl Rounding<'_> {
                     "a fitted variable round needs positive radii at both ends; a zero end needs its apex construction",
                 ));
             }
-            resolved.insert(edge, (from, [start.value().clone(), end.value().clone()]));
+            if resolved
+                .insert(edge, (from, [start.value().clone(), end.value().clone()]))
+                .is_some()
+            {
+                return Err(Refusal::new(
+                    "fillet.conflicting-radius-laws",
+                    "two radius laws resolve to the same input edge",
+                ));
+            }
         }
         Ok(Some(resolved))
     }

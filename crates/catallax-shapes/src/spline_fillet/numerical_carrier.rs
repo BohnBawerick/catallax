@@ -39,7 +39,6 @@ mod validation;
 #[derive(Clone, Debug)]
 pub struct NumericalSplineFillet {
     spine: NumericalFilletSpine,
-    section: NumericalFilletSection,
     surface: RationalAtlas,
     rails: [BSplineCurve; 2],
     parameter_rails: [BSplineCurve; 2],
@@ -455,7 +454,7 @@ impl NumericalSplineFillet {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         match section {
-            NumericalFilletSection::Circular => Self::fit_rows(spine, section, packed, dec),
+            NumericalFilletSection::Circular => Self::fit_rows(spine, packed, dec),
             NumericalFilletSection::Curvature { fullness } => {
                 let fullness = fullness.to_f64_nearest();
                 if !(fullness > 0.0 && fullness <= 1.25) {
@@ -463,7 +462,6 @@ impl NumericalSplineFillet {
                 }
                 Self::fit_rows(
                     spine,
-                    section,
                     |problem, node, dec| smooth_packed(problem, node, fullness, dec),
                     dec,
                 )
@@ -473,7 +471,6 @@ impl NumericalSplineFillet {
 
     fn fit_rows<const N: usize>(
         mut spine: NumericalFilletSpine,
-        section_kind: &NumericalFilletSection,
         pack: impl Fn(&Problem, &NumericalSpineNode, &mut Decider) -> Result<[Rational; N], Refusal>,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
@@ -565,7 +562,6 @@ impl NumericalSplineFillet {
                 spine.samples += samples / 5;
                 return Ok(Self {
                     spine,
-                    section: section_kind.clone(),
                     surface,
                     rails: fitted.rails,
                     parameter_rails: fitted.parameters,
@@ -584,10 +580,6 @@ impl NumericalSplineFillet {
             spine.centre_curve = super::centre_fit(&spine.nodes, dec)?;
         }
         unreachable!("fit returns at its subdivision limit")
-    }
-    /// The section the carrier was fitted to.
-    pub fn section(&self) -> &NumericalFilletSection {
-        &self.section
     }
     /// Exact regular atlas of the fitted carrier, not an exact rolling-ball face.
     pub fn surface(&self) -> &RationalAtlas {

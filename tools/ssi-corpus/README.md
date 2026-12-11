@@ -2,8 +2,9 @@
 
 This scores Catallax's surface intersection on the public SSI corpus,
 <https://github.com/jyviko/ssi-corpus> (MIT OR Apache-2.0). The corpus has 119
-surface pairs with exact truth and its own scorer. It is fetched at a pinned
-commit and never copied into this repository.
+surface pairs with exact truth and its own scorer. The scoring tool fetches
+the corpus at a pinned commit. See the [third-party record](../../docs/THIRD-PARTY.md#ssi-corpus)
+for the vendored regression input.
 
 ```sh
 python3 -B tools/ssi-corpus/run.py --out /tmp/ssi-scores
@@ -104,9 +105,11 @@ If drawing fails after Catallax answers, the direct runner reports
 `runner.drawing`. Its JSON keeps `catallax.answer` and `catallax.exact`,
 omits `catallax.refusal`, and returns empty `curves` and `points` arrays.
 
-`summary.json` records the work and time when the runner reports them. Both
-summaries list outcome changes and, separately, which poses use more than 10%
-more work than the as-given pose for each pair.
+After an intersection attempt, the direct runner reports charged work in
+`catallax.work` and work returned to the allowance in `catallax.refunded_work`.
+`summary.json` records charged work and time when the runner reports them.
+Both summaries list outcome changes and which poses use more than 10% more
+charged work than the as-given pose for each pair.
 Both summaries count and label pairs with approximated input. The JSON records
 one approximation flag per pair, or `null` if the runner never reported one.
 

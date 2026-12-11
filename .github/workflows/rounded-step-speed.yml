@@ -167,7 +167,10 @@ jobs:
       # the job reads no other repository. Git checks every file against the
       # released commit's name.
       - name: Check out the released application from this repository's pack
-        run: python3 -B workflow/ci/edit-app.py unpack --out app
+        run: |
+          # A self-hosted runner keeps its workspace between jobs.
+          rm -rf app
+          python3 -B workflow/ci/edit-app.py unpack --out app
       - name: Check exact-answer and non-increasing-work boundaries
         run: python3 -m unittest discover -s workflow/tools/checks -p test_edit_speed.py
       - uses: ./workflow/.github/actions/rust-toolchain

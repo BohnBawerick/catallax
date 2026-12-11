@@ -104,6 +104,15 @@ Donor repository: https://github.com/tangency-labs/solidcraft
 Copyright (c) 2026 The solidcore contributors
 The adapted portions remain Apache-2.0 licensed. See licenses/solidcore-APACHE-2.0.txt.
 
+Catallax's CI keeps a copy of SolidDraft's released source for one job
+(ci/edit-app/, read by ci/edit-app.py). No Catallax crate includes it.
+Revision: 04f45bf40c119d5387836173727a3905db094e4a
+Repository: https://github.com/ZIGRAWBOHNBAWERICK/soliddraft
+Copyright (c) 2026 Zigrawbohnbawerick Pty Ltd
+SolidDraft is MIT licensed. Its LICENSE and NOTICE are inside the pack. It
+bundles the Inter typeface, copyright (c) 2016 The Inter Project Authors, under
+the SIL Open Font License 1.1, whose text is inside the pack beside the fonts.
+
 Upstream solidcore NOTICE:
 
 solidcore

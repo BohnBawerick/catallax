@@ -225,6 +225,15 @@ pub fn reuse_operation_enclosures() {
     });
 }
 
+/// Whether enclosing the same value at the same precision is charged the same
+/// every time on this thread, now. It is not while the operation reuses
+/// enclosure proofs ([`reuse_operation_enclosures`]), where a repeat is
+/// charged as a reuse, nor while decisions are recorded ahead or adopted,
+/// where a record stands in for the arithmetic.
+pub fn enclosure_price_is_fixed() -> bool {
+    !enclosure_reuse_active() && !crate::ahead::engaged()
+}
+
 pub(crate) fn enclosure_reuse_active() -> bool {
     ACTIVE.with(|slot| {
         slot.borrow()
@@ -1353,6 +1362,120 @@ impl Drop for Uncounted {
 /// is charged.
 pub fn uncounted_memo<T>(fill: impl FnOnce() -> T) -> T {
     let _closed = Uncounted::enter();
+    fill()
+}
+
+/// Runs the fill of a memo that lives on a value shared between threads or
+/// requests, where the fill asks a [`crate::Decider`]. The request is charged
+/// nothing for it, and its arithmetic is not counted in
+/// [`OperationWork::uncharged`].
+///
+/// Whichever request reads the value first fills it, once for the process. A
+/// charge for the fill would make that request's work differ from the next
+/// one's for the same question. So the fill runs with the allowance out of
+/// its way and from cold proof caches, and when it ends the request has what
+/// it had: `used` and `exhausted` as the fill found them, nothing moved to
+/// `refunded`, and its proof caches as they were, so a later decision is
+/// charged as if the fill had not run. A deadline the fill's decider has
+/// still stops the fill.
+///
+/// What a memo holds this way is paid for where it is read: a reader charges
+/// its own tally for the arithmetic it does with the value. Do not fill one
+/// while decisions are recorded ahead, where a record stands in for the
+/// arithmetic ([`enclosure_price_is_fixed`] is then false).
+pub fn uncharged_memo<T>(fill: impl FnOnce() -> T) -> T {
+    // What the fill found of the request's counter.
+    struct Counter {
+        request: u64,
+        used: u64,
+        exhausted: bool,
+        limit: u64,
+        attempt: Option<u64>,
+        soft: Option<u64>,
+    }
+    // What the fill found, put back when it leaves by any way.
+    struct Found {
+        state: Option<Counter>,
+        reservations: Option<usize>,
+        roots: RootProofs,
+        lists: RootListProofs,
+        enclosures: EnclosureProofs,
+        pi: BTreeMap<u32, Ball>,
+    }
+    impl Drop for Found {
+        fn drop(&mut self) {
+            if let Some(found) = self.state.take() {
+                let _ = ACTIVE.try_with(|slot| {
+                    if let Ok(mut active) = slot.try_borrow_mut()
+                        && let Some(state) = active.as_mut()
+                        && state.request == found.request
+                    {
+                        state.used = found.used;
+                        state.exhausted = found.exhausted;
+                        state.limit = found.limit;
+                        state.attempt = found.attempt;
+                        state.soft = found.soft;
+                    }
+                });
+            }
+            if let Some(length) = self.reservations {
+                let _ = RESERVATIONS.try_with(|slot| {
+                    if let Ok(mut slot) = slot.try_borrow_mut()
+                        && let Some(reservations) = slot.as_mut()
+                    {
+                        reservations.truncate(length);
+                    }
+                });
+            }
+            let _ = ROOT_PROOFS.try_with(|proofs| {
+                if let Ok(mut proofs) = proofs.try_borrow_mut() {
+                    *proofs = std::mem::take(&mut self.roots);
+                }
+            });
+            let _ = ROOT_LIST_PROOFS.try_with(|proofs| {
+                if let Ok(mut proofs) = proofs.try_borrow_mut() {
+                    *proofs = std::mem::take(&mut self.lists);
+                }
+            });
+            let _ = ENCLOSURE_PROOFS.try_with(|proofs| {
+                if let Ok(mut proofs) = proofs.try_borrow_mut() {
+                    *proofs = std::mem::take(&mut self.enclosures);
+                }
+            });
+            let _ = PI_PROOFS.try_with(|proofs| {
+                if let Ok(mut proofs) = proofs.try_borrow_mut() {
+                    *proofs = std::mem::take(&mut self.pi);
+                }
+            });
+        }
+    }
+    let _closed = Uncounted::enter();
+    // A tape of one decision cannot describe charges that are taken back.
+    crate::ahead::unrecordable();
+    let _found = Found {
+        state: ACTIVE.with(|slot| {
+            slot.borrow_mut().as_mut().map(|state| {
+                let found = Counter {
+                    request: state.request,
+                    used: state.used,
+                    exhausted: state.exhausted,
+                    limit: state.limit,
+                    attempt: state.attempt,
+                    soft: state.soft,
+                };
+                state.exhausted = false;
+                state.limit = u64::MAX;
+                state.attempt = None;
+                state.soft = None;
+                found
+            })
+        }),
+        reservations: RESERVATIONS.with(|slot| slot.borrow().as_ref().map(Vec::len)),
+        roots: ROOT_PROOFS.with(|proofs| std::mem::take(&mut *proofs.borrow_mut())),
+        lists: ROOT_LIST_PROOFS.with(|proofs| std::mem::take(&mut *proofs.borrow_mut())),
+        enclosures: ENCLOSURE_PROOFS.with(|proofs| std::mem::take(&mut *proofs.borrow_mut())),
+        pi: PI_PROOFS.with(|proofs| std::mem::take(&mut *proofs.borrow_mut())),
+    };
     fill()
 }
 

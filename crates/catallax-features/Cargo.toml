@@ -3,7 +3,7 @@ name = "catallax-features"
 description = "Exact sketch profiles and recipe-based B-rep features."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT AND Apache-2.0"
 repository.workspace = true
 publish.workspace = true
 

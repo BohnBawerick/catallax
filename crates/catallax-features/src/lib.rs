@@ -81,6 +81,7 @@ pub mod import_replace;
 /// Lattice cell templates and parameter checks, shared with the field kernel.
 pub mod lattice;
 mod loft;
+pub mod loft_proposal;
 mod mesh_import;
 mod mesh_ops;
 /// Separate checked numerical edit definitions and replay.

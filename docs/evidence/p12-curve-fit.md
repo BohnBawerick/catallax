@@ -42,7 +42,7 @@ Measured with that fix:
 - No work cap: files with a curve-fit blocker fall from 250 to 24. 185 bodies go from the curve fit to tolerant solids. Of the 80 files with no opening record at 300 s, 40 were rerun at the P1 deadline of 600 s, and 23 of those 40 still ran past it.
 - Default 20M allowance: no body gains a build, and 7 bodies that built at main are refused in 4 files (00002768, 00006446, 00006985, 00007084).
 
-The native admission runs bodies one after another on one shared allowance. A body that used to refuse early now spends it, and a later body ends with `request_limit`. In 00006985, body 0 used to stop at the curve fit after 4.4M units of work. With the fix it works on until the allowance runs out, and body 1, a tolerant solid at main, is never tried. That breaks the sprint rule against new refusals of cases that built before, so the fix waits for the native allowance to be shared fairly between bodies (ROADMAP 6.1).
+The native admission ran bodies one after another on one shared allowance. A body that used to refuse early now spends it, and a later body ends with `request_limit`. In 00006985, body 0 used to stop at the curve fit after 4.4M units of work. With the fix it works on until the allowance runs out, and body 1, a tolerant solid at main, is never tried. That breaks the sprint rule against new refusals of cases that built before, so the fix waited for the native allowance to be shared fairly between bodies (ROADMAP 6.1). That sharing now ships, [below](#fair-sharing-of-the-native-allowance). The fix still waits: with no work cap it moves files past the census deadline, which sharing cannot prevent.
 
 The bodies the fix admits are native sampled. The [P8 evidence](p8-swept-offset-census.md) found that tier fails the census builder check, so the checked-solid count does not change either way.
 
@@ -50,6 +50,49 @@ The bodies the fix admits are native sampled. The [P8 evidence](p8-swept-offset-
 
 All 822 files that passed in P1 open with the same bodies, tiers, proofs and work at main and at the final revision. Each knot reading applies only to knots the spline rules refuse, so a file that opened before is read as before.
 
+## Fair sharing of the native allowance
+
+Native admission now shares the request's allowance between the bodies of each round (`over_rounds` in [admission.rs](../../crates/catallax-import/src/tolerant/admission.rs)). It tries the bodies in passes, in source order. In a pass each body may spend an even share of what the pass has left: what the request has left, less what earlier bodies in the pass gave back, over the bodies still to try. A body that runs out of its share gives back what it charged, through `catallax_numbers::shared_attempt`, and is tried again in the next pass. After a pass that ends no body, a last pass lets each body spend all that is left, and a body that runs out of that gives it back too. A round gives back at most four times the allowance it started with. After that it tries its remaining bodies one after another, as before.
+
+Why it holds. A body spends at most its share, so the share of each body after it in the pass is no smaller. Every body a pass tries can spend at least what the pass started with over the number of bodies it tries. A try gives back at most what was left when it began, so a round does at most six times its allowance's work. A share at or above what the request has left is never set. So a file with one body, a run with no work cap and a file where no body reaches its share read exactly as at main.
+
+The test `a_body_that_spends_the_allowance_does_not_starve_the_next` reproduces the starvation with public fixtures: a spline-topped tube that needs more than the allowance, then a box that needs less than half of it. At main the box ends with `request_limit`. With sharing it is admitted and the tube is refused for want of work.
+
+The ROADMAP line is not done yet. Its done-when asks for the edge-sample fix to ship, and the fix still waits, for the reason under [no work cap](#no-work-cap) below. The sharing ships on its own, and the fix stays on the `fm/p6-p12-edge-sample-clamp` branch.
+
+Measured against main `f9b61a1a9` on the same 413 files and on the 822 census controls, with sharing alone (what ships) and with sharing and the edge-sample fix together.
+
+### Default 20M allowance
+
+The observer ran unchanged, 600 s per file.
+
+| 413 files | Main | Fix only | Sharing | Sharing and fix |
+| --- | ---: | ---: | ---: | ---: |
+| Bodies that build | 256 | 249 | 265 | 266 |
+| Bodies that built at main and are refused | | 7 | 0 | 0 |
+
+The fix alone refuses the 7 bodies in 00002768, 00006446, 00006985 and 00007084 that P12 found. With sharing and the fix all 7 build again. In 00006985, body 0 runs out of its share at the curve fit, and body 1 builds. In 00002768, body 1 needs 85% of the native allowance, more than its even share. Both bodies run out in the first pass. In the last pass body 0 runs out of the whole allowance and gives it back, and body 1 builds.
+
+Sharing alone builds 9 more bodies, in 00001085, 00001224, 00004385, 00005769, 00006407, 00007478 and 00009261. Each was ended by `request_limit` at main, behind a body that spent the allowance. Every body that exported at main still exports, and the new bodies export too.
+
+The work a body gives back is not charged, but the machine did it. The 413 files took 280 s at main and 313 s with sharing, three at a time on one machine. The slowest file took 6.0 s and 5.3 s. A file whose bodies run out can report less charged work than at main, because the work it gave back is in `OperationWork::refunded`, not in `used`. The census observer records only `used`.
+
+### No work cap
+
+The observer ran with `u64::MAX` for its allowance, opening only, 300 s per file. Main recorded 399 of the 413 files; 14 ran past 300 s.
+
+With sharing alone, all 399 open with the same bodies, tiers, proofs and work as at main, and none runs past 300 s. The 14 files that ran past 300 s at main were not rerun: with no cap no share is set, so they run as at main.
+
+With the edge-sample fix as well, the 325 files that open at both revisions refuse no body that built at main, and 201 bodies are gained. Bodies with a curve-fit first blocker fall from 326 in 238 files to 7 in 7 files. But 74 files that opened at main now run past 300 s. In 38 of them, 206 bodies built at main. 00006985 opened in 0.65 s at main. Sharing cannot prevent this: with no cap there is no allowance to share, and the census deadline stops the process, which then records nothing for the file.
+
+A gdb sample of 00006985 after 60 s shows where the time goes. Body 0 gets past the curve fit, which used to refuse it, and spends its time in the native surface fit: `NativeSurface::project_with`, then `Carrier::sample_region` and `ParameterChart::sample_box`, which encloses deep source expressions exactly. The fix can ship once that fit is fast enough to keep these files inside the census deadline (ROADMAP 6.1).
+
+### Census controls
+
+All 822 controls open with the same bodies, tiers, proofs and work at main and with sharing, under both allowances. At the default allowance their exports keep the same bodies, files and export work.
+
+With the edge-sample fix as well, the controls still open identically under both allowances. In 6 of them the fix moves the last sample of a native-sampled edge back onto the edge's range, and a knot of the written line pcurve changes in its last digits, by about 1e-15 (00000157, 00000165, 00000166, 00001413, 00005142, 00009779). All 6 exports pass the census OpenCASCADE builder check at main and with the fix, with the same valid solid counts.
+
 ## Rerunning
 
-Use the census observer `crates/catallax-import/examples/opened_import.rs` as the [P1 protocol](../research/step-census-phase-6/README.md#rerun-procedure) describes, with `u64::MAX` for its work allowance. Stop it after the opening checkpoint (`opened.json`), with 300 s per file. The default-allowance runs use the observer unchanged, with 600 s per file.
+Use the census observer `crates/catallax-import/examples/opened_import.rs` as the [P1 protocol](../research/step-census-phase-6/README.md#rerun-procedure) describes, with `u64::MAX` for its work allowance. Stop it after the opening checkpoint (`opened.json`), with 300 s per file. The default-allowance runs use the observer unchanged, with 600 s per file. The observer prints a short summary on stdout and writes the full export record, with the exported bodies, to `response.json` in its capture folder. The fair-sharing comparison counts a body as built when the opening record marks it exportable.

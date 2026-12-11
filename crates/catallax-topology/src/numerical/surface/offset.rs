@@ -821,7 +821,7 @@ fn offset_within<'a>(
             .degrees()
             .iter()
             .all(|degree| (1..=3).contains(degree))
-        && catallax_numbers::operation_work_left().is_some_and(|left| left >= ADAPTIVE_WORK)
+        && catallax_numbers::operation_work_left().is_some_and(|left| left > 0)
     {
         let refusal = if adaptive_only {
             failure("adaptive offset did not certify")

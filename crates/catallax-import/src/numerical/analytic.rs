@@ -969,13 +969,30 @@ pub(crate) fn spline_parts(file: &crate::StepFile) -> bool {
         })
 }
 
-pub(crate) fn has_ellipse_extrusion(file: &crate::StepFile) -> bool {
+pub(crate) fn has_ellipse_extrusion_declaration(file: &crate::StepFile) -> bool {
     file.solids
         .iter()
         .flat_map(|solid| &solid.faces)
         .any(|face| {
             matches!(&face.surface, crate::Surface::Retained(source) if source.is_ellipse_extrusion())
         })
+}
+
+pub(crate) fn has_axial_ellipse(
+    file: &crate::StepFile,
+    dec: &mut Decider,
+) -> Result<bool, ImportError> {
+    catallax_numbers::refund_on_refusal(|| {
+        Err::<(), _>((|| {
+            for face in file.solids.iter().flat_map(|solid| &solid.faces) {
+                if ellipses::Extrusion::read(face, dec)?.is_some() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })())
+    })
+    .unwrap_err()
 }
 
 /// The refusal `definition` would reach for a face or edge kind outside

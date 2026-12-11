@@ -320,7 +320,7 @@ fn certified_offsets_bound_both_sides_of_rational_saddles() {
 #[test]
 fn imported_nonplanar_offset_bounds_signed_position_after_refinement() {
     let target = q("1/400");
-    let (fit, work) = with_operation_budget(100_000_000, || {
+    let ((fit, source), work) = with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();
         // S_z = uv + max(u - 1/2, 0)^2. Across u = 1/2, the
         // source is C1 but its offset's cross derivative jumps.
@@ -349,12 +349,13 @@ fn imported_nonplanar_offset_bounds_signed_position_after_refinement() {
             &dec,
         )
         .unwrap();
-        catallax_topology::numerical::surface::certified_offset(
+        let fit = catallax_topology::numerical::surface::certified_offset(
             &source,
             q("1/8"),
             &target,
             &mut dec,
-        )
+        );
+        (fit, source)
     });
     let fit = fit.unwrap();
     assert!(!work.exhausted && fit.error_upper_mm() <= &target);
@@ -373,6 +374,20 @@ fn imported_nonplanar_offset_bounds_signed_position_after_refinement() {
     )
     .unwrap();
     assert_eq!(atlas.len(), 1);
+
+    let (retry, limited) = with_operation_budget(50_000, || {
+        catallax_topology::numerical::surface::certified_adaptive_offset(
+            &source,
+            q("1/8"),
+            &target,
+            &mut Decider::default(),
+        )
+    });
+    assert!(!limited.exhausted);
+    match retry {
+        Ok(fit) => assert!(fit.error_upper_mm() <= &target),
+        Err(_) => assert!(limited.refunded > 0, "the adaptive fit must get a turn"),
+    }
 }
 
 #[test]

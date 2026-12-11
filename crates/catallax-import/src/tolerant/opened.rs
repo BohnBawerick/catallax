@@ -723,11 +723,17 @@ fn admit_spline_family<'a>(
         if !matches!(outcome.storage, Storage::Source | Storage::Tolerant(_)) {
             continue;
         }
-        if family == SplineFamily::Extended
-            && !offsets.has_refusal()
-            && !numerical::has_ellipse_extrusion(definition)
-        {
-            continue;
+        if family == SplineFamily::Extended && !offsets.has_refusal() {
+            match numerical::has_axial_ellipse(definition, dec) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    if control_refusal(&error) {
+                        return false;
+                    }
+                    continue;
+                }
+            }
         }
         match numerical::admit_retained_definition(
             definition,
@@ -740,6 +746,7 @@ fn admit_spline_family<'a>(
             dec,
         ) {
             Ok(admitted) => {
+                *offsets = OffsetFits::default();
                 let original = outcome.refusal.take();
                 outcome
                     .checked_refusal
@@ -894,7 +901,7 @@ fn checked_admit_under(
         };
         let error = strict_refusal.error.clone();
         outcome.refusal = Some(error.clone().into());
-        if numerical::has_ellipse_extrusion(&definition) {
+        if numerical::has_ellipse_extrusion_declaration(&definition) {
             spline.original.insert(
                 index,
                 SplineCandidate {

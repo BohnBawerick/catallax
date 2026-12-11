@@ -1,12 +1,12 @@
 # Numerical circular hole nesting
 
-[Regression](../../crates/catallax-topology/src/numerical/analytic/tests.rs#L108): a small circular hole is strictly inside a hole bounded by two semicircles, but its witness is outside the inscribed chord polygon. The baseline polygon check returns `Ok(())`. The regression expects `numerical.invalid-trim` in both hole orders. Replacing the right semicircle with its diameter leaves a disjoint D-shaped hole. That control must admit in both orders at the baseline polygon check's work allowance.
+[Regression](../../crates/catallax-topology/src/numerical/analytic/tests.rs#L108): a small circular hole is strictly inside a hole bounded by two semicircles, but its witness is outside the inscribed chord polygon. The baseline polygon check returns `Ok(())`. The regression requires `numerical.invalid-trim` in both hole orders when the arc check confirms nesting, and a budget refusal when the check runs out of work. Replacing the right semicircle with its diameter leaves a disjoint D-shaped hole. That control must admit in both orders at the baseline polygon check's work allowance.
 
 The full-admission half-annulus fixture used 22,074 charged work units in each hole order on main at `fec6609e0675f531935dddd1c4d94acf46c86bb1`. The measurement used the same fixture with the uncapped allowance and unchanged main production code. The regression uses those allowances directly and separately checks that the uncapped arc attempt returns work.
 
 ## Full census controls
 
-Compared all 822 published Phase 6 passes on base `fec6609e0675f531935dddd1c4d94acf46c86bb1` and candidate `f8afb1b7ec877c9333ce866eb5403556ac531115`. Admission decisions, tiers, proofs, STEP export hashes, and charged work matched for all 822 controls at both allowances. The observer does not record exact query answers. Admission decisions and STEP export hashes serve as proxies.
+Compared all 822 published Phase 6 passes on base `fec6609e0675f531935dddd1c4d94acf46c86bb1` and review snapshot `874dedfd8a66f47af8eba73e598cc3cb389f9703`. Admission decisions, tiers, proofs, STEP export hashes, and charged work matched for all 822 controls at both allowances. The observer does not record exact query answers. Admission decisions and STEP export hashes serve as proxies.
 
 | Work allowance | Matching observer responses | Controls with different total work | Controls with over 10% more total work |
 | --- | ---: | ---: | ---: |

@@ -419,7 +419,6 @@ impl<'a> ClearedCircles<'a> {
         }) {
             Ok(()) => Ok(true),
             Err(None) => Ok(false),
-            Err(Some(refusal)) if refusal.code == "numbers.operation-budget" => Ok(false),
             Err(Some(refusal)) => Err(refusal),
         }
     }

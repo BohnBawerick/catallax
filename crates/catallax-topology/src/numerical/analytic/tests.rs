@@ -146,17 +146,16 @@ fn complete_circle_between_an_arc_and_its_chord_cannot_hide_a_nested_hole() {
             cleared: circle_clearance(&face, &edges, &tolerance, dec).unwrap(),
         };
         let (result, work) = with_operation_budget(2, || {
-            assert!(
-                !rims
-                    .nests(
-                        circle,
-                        boundary,
-                        &sampled.loops[boundary],
-                        &sampled.loops[circle][0].uv[0],
-                        dec,
-                    )
-                    .unwrap()
-            );
+            let error = rims
+                .nests(
+                    circle,
+                    boundary,
+                    &sampled.loops[boundary],
+                    &sampled.loops[circle][0].uv[0],
+                    dec,
+                )
+                .unwrap_err();
+            assert_eq!(error.code, "numbers.operation-budget");
             dec.charge_work(1)
         });
         result.unwrap();

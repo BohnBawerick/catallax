@@ -152,19 +152,6 @@ impl SectionTracePiece {
     }
 
     fn parameters(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 2], Refusal> {
-        match self.parameters_from_middle(t, dec) {
-            // Rounding can widen the free range past a clipped end, where
-            // the middle has no root in the cell. The contraction over the
-            // whole range asks for none there.
-            Err(refusal) if refusal.code == SECTION_REFUSAL => self.parameters_over_range(t, dec),
-            found => found,
-        }
-    }
-
-    /// The parameter box over `t` from the root at the middle of the free
-    /// range, widened to the whole range by two lines the curve does not
-    /// reach.
-    fn parameters_from_middle(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 2], Refusal> {
         let bits = t.precision();
         if bits > dec.policy().max_precision_bits
             || t.lo() < Rational::zero()
@@ -199,12 +186,36 @@ impl SectionTracePiece {
         }
         parameters[free] =
             Ball::from_rational(&free_low, bits).hull(&Ball::from_rational(&free_high, bits));
+        let solved = match self.solved_from_middle(&parameters, [&free_low, &free_high], bits, dec)
+        {
+            // Rounding can widen the free range past a clipped end, where
+            // the middle has no root in the cell. The contraction over the
+            // whole range asks for none there.
+            Err(refusal) if refusal.code == SECTION_REFUSAL => {
+                let width = coordinate.hi() - coordinate.lo();
+                self.solved_over_range(&parameters, width, bits, dec)?
+            }
+            found => found?,
+        };
+        parameters[cell.solved] = solved;
+        Ok(parameters)
+    }
+
+    fn solved_from_middle(
+        &self,
+        parameters: &[Ball; 2],
+        [free_low, free_high]: [&Rational; 2],
+        bits: u32,
+        dec: &Decider,
+    ) -> Result<Ball, Refusal> {
+        let cell = self.cell();
+        let free = 1 - cell.solved;
         // The root at the middle of the free range first. There the cut is a
         // polynomial in the solved coordinate alone, so a sign at a point
         // always narrows it, and Newton's step does once the derivative has
         // a strict enclosure.
-        let middle_free = (&free_low + &free_high).mul_pow2(-1);
-        let radius = (&free_high - &free_low).mul_pow2(-1);
+        let middle_free = (free_low + free_high).mul_pow2(-1);
+        let radius = (free_high - free_low).mul_pow2(-1);
         let mut at = parameters.clone();
         at[free] = Ball::from_rational(&middle_free, bits);
         let mut lo = cell.domain[cell.solved][0].clone();
@@ -319,53 +330,22 @@ impl SectionTracePiece {
             lo = below.unwrap_or(floor);
             hi = above.unwrap_or(ceiling);
         }
-        parameters[cell.solved] =
-            Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits));
-        Ok(parameters)
+        Ok(Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits)))
     }
 
-    /// The parameter box over `t` by contracting the solved coordinate over
-    /// the whole free range at once. It needs no root at any one free value,
-    /// and is wider than [`Self::parameters_from_middle`] where that succeeds.
-    fn parameters_over_range(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 2], Refusal> {
-        let bits = t.precision();
-        if bits > dec.policy().max_precision_bits
-            || t.lo() < Rational::zero()
-            || t.hi() > Rational::one()
-        {
-            return Err(failure(
-                "section trace enclosure is outside its finite parameter domain or precision policy",
-            ));
-        }
+    fn solved_over_range(
+        &self,
+        parameters: &[Ball; 2],
+        width: Rational,
+        bits: u32,
+        dec: &Decider,
+    ) -> Result<Ball, Refusal> {
         let cell = self.cell();
-        if t.lo() == t.hi() {
-            for end in 0..2 {
-                if t.lo() == Rational::from_i64(end as i64) {
-                    return Ok([
-                        dec.enclose_at(&self.ends[end][0], bits)?,
-                        dec.enclose_at(&self.ends[end][1], bits)?,
-                    ]);
-                }
-            }
-        }
-        let free = 1 - cell.solved;
-        let start = dec.enclose_at(&self.ends[0][free], bits)?;
-        let speed = dec.enclose_at(&(&self.ends[1][free] - &self.ends[0][free]), bits)?;
-        let coordinate = &start + &(&speed * t);
-        let mut parameters = box_balls(&cell.domain, bits);
-        let free_low = coordinate.lo().max(cell.domain[free][0].clone());
-        let free_high = coordinate.hi().min(cell.domain[free][1].clone());
-        if free_low > free_high {
-            return Err(failure(
-                "section trace free-coordinate bounds lost their cell",
-            ));
-        }
-        parameters[free] =
-            Ball::from_rational(&free_low, bits).hull(&Ball::from_rational(&free_high, bits));
+        let mut parameters = parameters.clone();
         let mut lo = cell.domain[cell.solved][0].clone();
         let mut hi = cell.domain[cell.solved][1].clone();
         let minimum = Rational::one().mul_pow2(-i64::from(bits));
-        let target = (coordinate.hi() - coordinate.lo()).max(minimum);
+        let target = width.max(minimum);
         for _ in 0..bits {
             dec.check_deadline()?;
             if &hi - &lo <= target {
@@ -409,9 +389,7 @@ impl SectionTracePiece {
                 }
             }
         }
-        parameters[cell.solved] =
-            Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits));
-        Ok(parameters)
+        Ok(Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits)))
     }
 
     /// The piece's own parameter at a point of its branch that lies in the

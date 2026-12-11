@@ -423,6 +423,23 @@ fn area_program(square: &RealPoly, weight: &RealPoly, native_supported: bool) ->
     PatchProgram::Tensor(k.finish(&[area]), native)
 }
 
+fn accumulate_moments<K: Ord>(
+    sums: &mut BTreeMap<K, Vec<RealPoly>>,
+    key: K,
+    numerators: Vec<RealPoly>,
+) {
+    match sums.entry(key) {
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            entry.insert(numerators);
+        }
+        std::collections::btree_map::Entry::Occupied(mut entry) => {
+            for (sum, term) in entry.get_mut().iter_mut().zip(numerators) {
+                *sum = &*sum + &term;
+            }
+        }
+    }
+}
+
 impl Marginals {
     /// Counts one face's area form with the faces congruent to it. `false`
     /// for a weight that is not a product with a travel factor, or forms
@@ -462,6 +479,19 @@ impl Marginals {
             return false;
         };
         let orientation = Real::from_i64(if sense == Sense::Same { 1 } else { -1 });
+        let moments = || {
+            let flux = (0..3).fold(RealPoly::constant(2, Real::zero()), |sum, i| {
+                sum + &coordinates[i] * &normal[i]
+            });
+            let mut moments = vec![flux];
+            if property == Property::Centroid {
+                for i in 0..3 {
+                    let square = &coordinates[i] * &coordinates[i];
+                    moments.push(&square * &normal[i]);
+                }
+            }
+            moments
+        };
         if weight
             .terms()
             .iter()
@@ -470,26 +500,11 @@ impl Marginals {
             let Some(factors) = weight_factors(weight) else {
                 return false;
             };
-            let flux = (0..3).fold(RealPoly::constant(2, Real::zero()), |sum, i| {
-                sum + &coordinates[i] * &normal[i]
-            });
-            let mut numerators = vec![flux.scale(&orientation)];
-            if property == Property::Centroid {
-                for i in 0..3 {
-                    let square = &coordinates[i] * &coordinates[i];
-                    numerators.push((&square * &normal[i]).scale(&orientation));
-                }
-            }
-            match self.1.entry(factors) {
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(numerators);
-                }
-                std::collections::btree_map::Entry::Occupied(mut entry) => {
-                    for (sum, term) in entry.get_mut().iter_mut().zip(numerators) {
-                        *sum = &*sum + &term;
-                    }
-                }
-            }
+            let numerators = moments()
+                .into_iter()
+                .map(|moment| moment.scale(&orientation))
+                .collect();
+            accumulate_moments(&mut self.1, factors, numerators);
             return true;
         }
         let mut key = Vec::new();
@@ -499,26 +514,11 @@ impl Marginals {
             }
             key.push((power.exponents()[0], coefficient));
         }
-        let flux = (0..3).fold(RealPoly::constant(2, Real::zero()), |sum, i| {
-            sum + &coordinates[i] * &normal[i]
-        });
-        let mut numerators = vec![integrate_travel(flux).scale(&orientation)];
-        if property == Property::Centroid {
-            for i in 0..3 {
-                let square = &coordinates[i] * &coordinates[i];
-                numerators.push(integrate_travel(&square * &normal[i]).scale(&orientation));
-            }
-        }
-        match self.0.entry(key) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(numerators);
-            }
-            std::collections::btree_map::Entry::Occupied(mut entry) => {
-                for (sum, term) in entry.get_mut().iter_mut().zip(numerators) {
-                    *sum = &*sum + &term;
-                }
-            }
-        }
+        let numerators = moments()
+            .into_iter()
+            .map(|moment| integrate_travel(moment).scale(&orientation))
+            .collect();
+        accumulate_moments(&mut self.0, key, numerators);
         true
     }
 

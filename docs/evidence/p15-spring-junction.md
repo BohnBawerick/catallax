@@ -70,8 +70,9 @@ line against one.
   a straight step in the patch's own parameters, ending at a rational
   point, with the same box proof in two dimensions. Where the chart
   rejects its own step, or the caller declines its witness, the exact probe
-  takes that step once the arc's other steps have given no witness, before
-  the search moves to the next arc.
+  takes that same step at once, so exact probes run in the order they have
+  on main. On P8 that order costs 7,176 work units on the part and 6,088
+  on its edit, under 0.01%.
 - [containment.rs](../../crates/catallax-boolean/src/containment.rs): a ray
   whose hit a face cannot place leaves that ray undecided, and another
   direction is tried. The boss wall, bounded by about 150 thread rows,

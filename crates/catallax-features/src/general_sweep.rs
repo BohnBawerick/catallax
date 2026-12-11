@@ -570,12 +570,10 @@ impl FrameLaw<'_> {
                 "a spline needs a guide or fixed orientation; unguided rotation-minimising transport is implemented for lines and circular helices",
             ));
         }
-        if orientation == catallax_recipe::SweepOrientation::Screw
-            && (guide.is_some() || twist != 0.0 || !matches!(path, Path::Helix { .. }))
-        {
+        if orientation == catallax_recipe::SweepOrientation::Screw {
             return Err(Refusal::new(
                 "sweep.screw-path",
-                "a screw sweep needs a path of one helix segment, no guide and no twist",
+                "a screw sweep needs a path of one helix segment",
             ));
         }
         let base = |t: f64, dec: &mut Decider| -> Result<[V; 3], Refusal> {
@@ -596,14 +594,7 @@ impl FrameLaw<'_> {
                 let binormal = unit(cross(tangent, radial))?;
                 let rise = pitch * turns;
                 let speed = libm::sqrt(radius * radius * omega * omega + rise * rise);
-                // The screw frame keeps its place about the axis; the
-                // rotation-minimising one turns back about the tangent.
-                let spin = if orientation == catallax_recipe::SweepOrientation::Screw {
-                    0.0
-                } else {
-                    -omega * rise / speed * t
-                };
-                let (spin_s, spin_c) = libm::sincos(spin);
+                let (spin_s, spin_c) = libm::sincos(-omega * rise / speed * t);
                 let x = add(mul(radial, spin_c), mul(binormal, spin_s));
                 return Ok([x, cross(tangent, x), tangent]);
             }

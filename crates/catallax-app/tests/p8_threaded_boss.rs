@@ -96,6 +96,13 @@ fn a_screw_sweep_names_what_it_does_not_build() {
         recipe["steps"][4]["segments"][0]["rise"] = json!("8");
         recipe
     };
+    let one_turn = {
+        // At exactly one turn the end section sits one pitch above the start.
+        let mut recipe = prefix("thread");
+        recipe["steps"][4]["segments"][0]["angle"] = json!("360");
+        recipe["steps"][4]["segments"][0]["rise"] = json!("1");
+        recipe
+    };
     let flat = {
         // A section in a plane square to the axis.
         let mut recipe = prefix("thread");
@@ -105,6 +112,7 @@ fn a_screw_sweep_names_what_it_does_not_build() {
     for (recipe, code) in [
         (twisted, "sweep.screw-path"),
         (touching, "sweep.screw-turns-meet"),
+        (one_turn, "sweep.screw-turns-meet"),
         (flat, "sweep.screw-section"),
     ] {
         let (built, _) = build(recipe, 20_000_000);

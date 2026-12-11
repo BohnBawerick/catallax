@@ -930,9 +930,9 @@ pub(super) fn append(
         radius = radius.max(point.x.abs() + point.y.abs() + point.z.abs());
     }
     let positive = side == Some(Sign::Positive);
-    // Past one turn the section returns one pitch along the axis. Its
+    // From one turn on the section returns one pitch along the axis. Its
     // controls bound it, so a section shorter than the pitch clears its copy.
-    if screw.degrees.abs() > q(360) {
+    if screw.degrees.abs() >= q(360) {
         let [low, high] = height.expect("a nonempty profile has controls");
         let pitch = &(&screw.rise.abs() * &q(360)) / &screw.degrees.abs();
         // Heights are measured along the axis vector: scale the pitch to match.

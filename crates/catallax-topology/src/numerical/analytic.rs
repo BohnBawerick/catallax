@@ -1,6 +1,7 @@
 //! Finite analytic numerical admission. No exact incidence is inferred.
 
 use super::*;
+use catallax_numbers::Real;
 
 mod periodic;
 #[cfg(test)]

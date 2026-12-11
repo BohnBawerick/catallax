@@ -419,3 +419,57 @@ fn spline_endpoints_on_a_cylinder_do_not_prove_whole_curve_coincidence() {
     });
     assert!(!work.exhausted);
 }
+
+#[test]
+fn a_clipped_section_encloses_its_end_at_four_bits() {
+    let mut dec = Decider::default();
+    let controls = [0, 4]
+        .into_iter()
+        .flat_map(|u| [0, 2].map(|v| Point3::new(u.into(), v.into(), (v - u + 1).into())))
+        .collect();
+    let surface = BSplineSurface::new(
+        [1, 1],
+        [vec![r(0), r(0), r(4), r(4)], vec![r(0), r(0), r(2), r(2)]],
+        [2, 2],
+        controls,
+        vec![Real::one(); 4],
+        &mut dec,
+    )
+    .unwrap();
+    let atlases = catallax_shapes::RationalAtlas::partition(surface, [false; 2], &mut dec).unwrap();
+    let cut = SectionSurface::Plane(Plane {
+        origin: Point3::new(Real::zero(), Real::zero(), Real::zero()),
+        normal: Vector3::new(Real::zero(), Real::zero(), Real::one()),
+        ref_dir: Vector3::new(Real::one(), Real::zero(), Real::zero()),
+    });
+    let section = atlases[0].sections_for_tracing(&cut, &mut dec).unwrap();
+    let [branch] = section.branches() else {
+        panic!("the plane cuts one oblique branch");
+    };
+    let branch = if branch.endpoints()[0].x.rational_ref() == Some(&r(3)) {
+        branch.clone()
+    } else {
+        branch.reversed()
+    };
+    let start = Point3::new(q(67, 32).into(), q(35, 32).into(), Real::zero());
+    let end = Point3::new(Real::one(), Real::zero(), Real::zero());
+    let mut geom = GeomStore::new();
+    let curve = geom.add_curve(Curve::PatchSection(branch));
+    let start = geom.add_point(PointDef::Explicit(start));
+    let end = geom.add_point(PointDef::Explicit(end));
+    let traced = trace(&geom, curve, Some(start), Some(end), &mut dec).unwrap();
+    let [piece] = traced.value.pieces() else {
+        panic!("the clipped line stays in one cell");
+    };
+
+    let range = Ball::from_rational(&q(15, 16), 4).hull(&Ball::from_rational(&r(1), 4));
+    assert!(Ball::from_rational(&range.mid(), 4).hi() > r(1));
+    let uv = piece.section_parameters(&range, 0, &dec).unwrap().unwrap();
+    let world = piece.enclose(&range, &dec).unwrap();
+    for t in [q(15, 16), q(31, 32), r(1)] {
+        let v = &q(35, 32) * &(r(1) - t);
+        let u = &r(1) + &v;
+        assert!(uv[0][0].contains(&u) && uv[0][1].contains(&v));
+        assert!(world[0].contains(&u) && world[1].contains(&v) && world[2].contains_zero());
+    }
+}

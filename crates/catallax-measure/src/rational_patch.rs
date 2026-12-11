@@ -929,13 +929,6 @@ impl Band {
             1usize.checked_shl(depths[0]).ok_or(Stop::Budget)?,
             1usize.checked_shl(depths[1]).ok_or(Stop::Budget)?,
         ];
-        if counts[0]
-            .checked_mul(counts[1])
-            .and_then(|cells| cells.checked_mul(self.spans.len()))
-            .is_none_or(|cells| cells as u64 > work.remaining())
-        {
-            return Err(Stop::Budget);
-        }
         Ok(Panels {
             depths,
             counts,
@@ -955,6 +948,13 @@ impl Band {
             counts,
             native,
         } = plan;
+        if counts[0]
+            .checked_mul(counts[1])
+            .and_then(|cells| cells.checked_mul(self.spans.len()))
+            .is_none_or(|cells| cells as u64 > work.remaining())
+        {
+            return Err(Stop::Budget);
+        }
         let axis = |index| -> Vec<_> {
             (0..=counts[index])
                 .map(|i| {
@@ -1014,31 +1014,34 @@ impl Band {
                         for v in travel.windows(2) {
                             let u = [&u[0], &u[1]];
                             let v = [&v[0], &v[1]];
-                            let values = match (rule, area) {
+                            let before = work.tensor_error;
+                            let panel = match (rule, area) {
                                 (Some(rule), Some(area)) if native => {
-                                    let before = work.tensor_error;
-                                    let values = match area.integrate(u, v, rule, work) {
-                                        Err(Stop::Split) if copies.is_some() => {
-                                            work.tensor_split = true;
-                                            return Err(Stop::Split);
-                                        }
-                                        values => values?,
-                                    };
-                                    // Every congruent face has this panel's error.
-                                    if let Some(count) = copies {
-                                        for (total, before) in
-                                            work.tensor_error.iter_mut().zip(before)
-                                        {
-                                            *total = before + (*total - before) * count as f64;
-                                        }
-                                    }
-                                    values
+                                    area.integrate(u, v, rule, work)
                                 }
-                                (Some(rule), _) => {
-                                    program.parameter_tensor_panel(u, v, rule, self.fitted, work)?
-                                }
-                                (None, _) => program.parameter_tensor_rectangle(u, v, work)?,
+                                (Some(rule), _) => program.parameter_tensor_panel(
+                                    u,
+                                    v,
+                                    rule,
+                                    self.fitted,
+                                    native,
+                                    work,
+                                ),
+                                (None, _) => program.parameter_tensor_rectangle(u, v, work),
                             };
+                            let values = match panel {
+                                Err(Stop::Split) if native && copies.is_some() => {
+                                    work.tensor_split = true;
+                                    return Err(Stop::Split);
+                                }
+                                values => values?,
+                            };
+                            // Every congruent face has this panel's error.
+                            if let Some(count) = copies.filter(|_| native) {
+                                for (total, before) in work.tensor_error.iter_mut().zip(before) {
+                                    *total = before + (*total - before) * count as f64;
+                                }
+                            }
                             let values = match copies {
                                 Some(count) if count != 1 => {
                                     let count = work.rational(&Rational::from_integer(
@@ -1075,4 +1078,51 @@ fn accumulate(
             .collect::<Result<_, _>>()?,
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_area_accounts_for_both_axes_and_reuses_paid_panels() {
+        fn power16(mut value: Expr<'_>) -> Expr<'_> {
+            for _ in 0..4 {
+                value = value.square();
+            }
+            value
+        }
+        let k = Builder::default();
+        let unit = RealPoly::constant(2, Real::one());
+        let mut band = Band {
+            spans: vec![
+                PatchProgram::Tensor(k.finish(&[k.input(0)]), NativeArea::new(&unit, &unit)),
+                PatchProgram::Tensor(k.finish(&[power16(k.input(0)) * power16(k.input(1))]), None),
+            ],
+            copies: Some(vec![1, 2]),
+            kept: None,
+            marginal: false,
+            fitted: true,
+            best: None,
+            cache: None,
+        };
+        let dec = Decider::default();
+        let mut cold = Work::new(dec.policy(), 128, dec.policy().max_work, &dec).unwrap();
+        cold.native_area = true;
+        cold.tensor_depth = [1, 1];
+        let integrated = band.integrate(&[], 0, false, &mut cold, None).unwrap();
+
+        let mut cached = Work::new(dec.policy(), 128, 5, &dec).unwrap();
+        cached.native_area = true;
+        cached.tensor_depth = [1, 1];
+        let reused = band.integrate(&[], 1, false, &mut cached, None).unwrap();
+        let exact = Rational::one() + Rational::from_ratio(1, 17 * 17).unwrap().mul_pow2(-31);
+        assert!(reused[0].contains(&exact));
+        assert_eq!(reused[0].lo(), integrated[0].lo());
+        assert_eq!(reused[0].hi(), integrated[0].hi());
+        assert_eq!(cached.remaining(), 1);
+        assert!(cached.quadrature_dominates);
+        assert!(cached.tensor_error.into_iter().all(|error| error > 1e-20));
+        assert_eq!(cached.tensor_error, cold.tensor_error);
+    }
 }

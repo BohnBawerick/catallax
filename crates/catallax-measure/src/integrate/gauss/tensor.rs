@@ -36,6 +36,7 @@ impl Program {
         v: [&Rational; 2],
         rule: &Rule,
         track_dominance: bool,
+        track_tensor_error: bool,
         work: &mut Work,
     ) -> Checked<Vec<Ball>> {
         if u[0] >= u[1] || v[0] >= v[1] {
@@ -84,6 +85,9 @@ impl Program {
             let factor = work.rational(&remainder_factor(&widths, axis))?;
             for (sum, remainder) in sums.iter_mut().zip(remainder) {
                 let error = work.mul(&remainder[ORDER], &factor)?;
+                if track_tensor_error {
+                    work.tensor_error[axis] += (&error.hi() - &error.lo()).to_f64_nearest();
+                }
                 if track_dominance && error.rad() > sum.rad() {
                     work.quadrature_dominates = true;
                 }
@@ -119,7 +123,14 @@ mod tests {
             let zero = Rational::zero();
             let one = Rational::one();
             let value = program
-                .parameter_tensor_panel([&zero, &one], [&zero, &one], &rule, false, &mut work)
+                .parameter_tensor_panel(
+                    [&zero, &one],
+                    [&zero, &one],
+                    &rule,
+                    false,
+                    false,
+                    &mut work,
+                )
                 .unwrap();
             let exact = Rational::from_ratio(1, 17 * 17).unwrap();
             assert!(value[0].lo() <= exact && value[0].hi() >= exact);

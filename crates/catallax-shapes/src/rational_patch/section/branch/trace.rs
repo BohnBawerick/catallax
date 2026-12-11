@@ -152,6 +152,19 @@ impl SectionTracePiece {
     }
 
     fn parameters(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 2], Refusal> {
+        match self.parameters_from_middle(t, dec) {
+            // Rounding can widen the free range past a clipped end, where
+            // the middle has no root in the cell. The contraction over the
+            // whole range asks for none there.
+            Err(refusal) if refusal.code == SECTION_REFUSAL => self.parameters_over_range(t, dec),
+            found => found,
+        }
+    }
+
+    /// The parameter box over `t` from the root at the middle of the free
+    /// range, widened to the whole range by two lines the curve does not
+    /// reach.
+    fn parameters_from_middle(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 2], Refusal> {
         let bits = t.precision();
         if bits > dec.policy().max_precision_bits
             || t.lo() < Rational::zero()
@@ -311,6 +324,96 @@ impl SectionTracePiece {
         Ok(parameters)
     }
 
+    /// The parameter box over `t` by contracting the solved coordinate over
+    /// the whole free range at once. It needs no root at any one free value,
+    /// and is wider than [`Self::parameters_from_middle`] where that succeeds.
+    fn parameters_over_range(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 2], Refusal> {
+        let bits = t.precision();
+        if bits > dec.policy().max_precision_bits
+            || t.lo() < Rational::zero()
+            || t.hi() > Rational::one()
+        {
+            return Err(failure(
+                "section trace enclosure is outside its finite parameter domain or precision policy",
+            ));
+        }
+        let cell = self.cell();
+        if t.lo() == t.hi() {
+            for end in 0..2 {
+                if t.lo() == Rational::from_i64(end as i64) {
+                    return Ok([
+                        dec.enclose_at(&self.ends[end][0], bits)?,
+                        dec.enclose_at(&self.ends[end][1], bits)?,
+                    ]);
+                }
+            }
+        }
+        let free = 1 - cell.solved;
+        let start = dec.enclose_at(&self.ends[0][free], bits)?;
+        let speed = dec.enclose_at(&(&self.ends[1][free] - &self.ends[0][free]), bits)?;
+        let coordinate = &start + &(&speed * t);
+        let mut parameters = box_balls(&cell.domain, bits);
+        let free_low = coordinate.lo().max(cell.domain[free][0].clone());
+        let free_high = coordinate.hi().min(cell.domain[free][1].clone());
+        if free_low > free_high {
+            return Err(failure(
+                "section trace free-coordinate bounds lost their cell",
+            ));
+        }
+        parameters[free] =
+            Ball::from_rational(&free_low, bits).hull(&Ball::from_rational(&free_high, bits));
+        let mut lo = cell.domain[cell.solved][0].clone();
+        let mut hi = cell.domain[cell.solved][1].clone();
+        let minimum = Rational::one().mul_pow2(-i64::from(bits));
+        let target = (coordinate.hi() - coordinate.lo()).max(minimum);
+        for _ in 0..bits {
+            dec.check_deadline()?;
+            if &hi - &lo <= target {
+                break;
+            }
+            let old = [lo.clone(), hi.clone()];
+            parameters[cell.solved] =
+                Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits));
+            let middle = (&lo + &hi).mul_pow2(-1);
+            let derivative = self.transverse.eval_ball(&parameters, dec)?;
+            let mut at_middle = parameters.clone();
+            at_middle[cell.solved] = Ball::from_rational(&middle, bits);
+            let residual = self.equation.eval_ball(&at_middle, dec)?;
+            if let Some(delta) = residual.checked_div(&derivative) {
+                let image = &Ball::from_rational(&middle, bits) - &delta;
+                lo = lo.max(image.lo());
+                hi = hi.min(image.hi());
+                if lo > hi {
+                    return Err(failure(
+                        "section trace root contraction lost its certified graph",
+                    ));
+                }
+            }
+            if old == [lo.clone(), hi.clone()] {
+                let width = &hi - &lo;
+                for cut in [&lo + &width.mul_pow2(-2), &hi - &width.mul_pow2(-2)] {
+                    let mut test = parameters.clone();
+                    test[cell.solved] = Ball::from_rational(&cut, bits);
+                    let value = self.equation.eval_ball(&test, dec)?;
+                    if let Some(sign) = value.sign() {
+                        let positive = sign == catallax_numbers::StrictSign::Positive;
+                        if positive == (self.slope == Sign::Positive) {
+                            hi = hi.min(cut);
+                        } else {
+                            lo = lo.max(cut);
+                        }
+                    }
+                }
+                if old == [lo.clone(), hi.clone()] {
+                    break;
+                }
+            }
+        }
+        parameters[cell.solved] =
+            Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits));
+        Ok(parameters)
+    }
+
     /// The piece's own parameter at a point of its branch that lies in the
     /// piece's cell, including shared cell ends. It is outside `[0, 1]`
     /// when the point is beyond a clipped end.
@@ -361,15 +464,20 @@ impl SectionTracePiece {
             return Ok(whole);
         }
         let bits = t.precision();
+        // The box over all of `t` stands whatever the tighter one meets: a
+        // derivative too wide to use, or a middle that rounding at this
+        // precision moved off the piece.
         let jets = match self.taylor(t, 1, dec) {
             Ok(jets) => jets,
-            Err(refusal) if Self::can_subdivide_jet_refusal(&refusal) => return Ok(whole),
+            Err(refusal) if refusal.code == SECTION_REFUSAL => return Ok(whole),
             Err(refusal) => return Err(refusal),
         };
         let middle = (t.lo() + t.hi()).mul_pow2(-1);
-        let centre = self
-            .taylor(&Ball::from_rational(&middle, bits), 0, dec)?
-            .remove(0);
+        let centre = match self.taylor(&Ball::from_rational(&middle, bits), 0, dec) {
+            Ok(mut jets) => jets.remove(0),
+            Err(refusal) if refusal.code == SECTION_REFUSAL => return Ok(whole),
+            Err(refusal) => return Err(refusal),
+        };
         let spread =
             Ball::from_rational(&-radius.clone(), bits).hull(&Ball::from_rational(&radius, bits));
         Ok(std::array::from_fn(|axis| {

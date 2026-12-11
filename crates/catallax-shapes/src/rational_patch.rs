@@ -119,32 +119,32 @@ struct BezierSpan {
 /// each with what placing it found. A point is known again by its very
 /// coordinate nodes, or by equal rational coordinates.
 ///
-/// Placing a point is charged and a kept place skips the charge, so the
-/// request's own thread keeps one list and run-ahead workers another.
+/// Placing a point is charged and a kept place skips the charge, so only
+/// the request's own thread keeps and reads the list. A run-ahead worker
+/// places its points anew.
 #[derive(Debug)]
 pub(crate) struct Placed<T> {
-    writer: std::sync::Mutex<Vec<([Real; 3], T)>>,
-    ahead: std::sync::Mutex<Vec<([Real; 3], T)>>,
+    writer: std::sync::Mutex<Places<T>>,
 }
+
+/// Placed points with what placing each found.
+type Places<T> = Vec<([Real; 3], T)>;
 
 impl<T> Default for Placed<T> {
     fn default() -> Self {
         Self {
             writer: std::sync::Mutex::new(Vec::new()),
-            ahead: std::sync::Mutex::new(Vec::new()),
         }
     }
 }
 
 impl<T: Clone> Placed<T> {
-    fn list(&self) -> std::sync::MutexGuard<'_, Vec<([Real; 3], T)>> {
-        let list = if catallax_numbers::shared_caches() {
-            &self.writer
-        } else {
-            &self.ahead
-        };
-        list.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn list(&self) -> Option<std::sync::MutexGuard<'_, Places<T>>> {
+        catallax_numbers::shared_caches().then(|| {
+            self.writer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
     }
     fn same(kept: &[Real; 3], point: &Point3) -> bool {
         kept.iter()
@@ -158,13 +158,15 @@ impl<T: Clone> Placed<T> {
             })
     }
     pub(crate) fn get(&self, point: &Point3) -> Option<T> {
-        self.list()
+        self.list()?
             .iter()
             .find(|(kept, _)| Self::same(kept, point))
             .map(|(_, place)| place.clone())
     }
     pub(crate) fn keep(&self, point: &Point3, place: &T) {
-        let mut list = self.list();
+        let Some(mut list) = self.list() else {
+            return;
+        };
         if !list.iter().any(|(kept, _)| Self::same(kept, point)) {
             list.push((
                 [point.x.clone(), point.y.clone(), point.z.clone()],

@@ -1041,6 +1041,10 @@ fn admit_rounds(
 mod topped_tube;
 
 #[cfg(test)]
+#[path = "../../tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
 mod round_tests {
     use super::*;
     use catallax_topology::numerical::gap::{EDGE_WORK, WORK_CAP};
@@ -1160,6 +1164,73 @@ mod round_tests {
             &first[end..]
         )
         .into_bytes()
+    }
+
+    /// ROADMAP 6.1, fair sharing of the native admission allowance: a body
+    /// that works on until the request's allowance runs out must not starve
+    /// the bodies after it. One file of two bodies, read through the rounds
+    /// a reopen runs: first the spline-topped tube, then a box. Each is
+    /// measured alone first, as the only body the rounds need, which gives
+    /// the work of reading the file and of each body.
+    ///
+    /// The allowance is the reading and twice what the box takes, and the
+    /// tube takes more than that. Read one after the other on one allowance,
+    /// the tube runs until the allowance is spent and the box is never tried.
+    /// With the allowance shared, the box is admitted and the tube is refused
+    /// for want of work.
+    #[test]
+    fn a_body_that_spends_the_allowance_does_not_starve_the_next() {
+        let tube = String::from_utf8(topped_tube::unstamped(
+            &topped_tube::written(&topped_tube::spline_topped_tube()).0,
+        ))
+        .unwrap();
+        let cube = common::box_step(common::BoxFixture::new(["3", "3", "3"]));
+        let bytes = one_file(&tube, &cube);
+        let sha = crate::sha256_hex(&bytes);
+        let (read, _) = catallax_numbers::with_operation_budget(u64::MAX, || {
+            prepare(
+                &bytes,
+                &sha,
+                ToleranceOptions::default(),
+                &mut Decider::default(),
+            )
+            .unwrap();
+            catallax_numbers::current_operation_work().used
+        });
+        let admit_under = |allowance: u64, needed: [bool; 2]| {
+            catallax_numbers::with_operation_budget(allowance, || {
+                let mut dec = Decider::default();
+                let (parsed, source, angles) =
+                    prepare(&bytes, &sha, ToleranceOptions::default(), &mut dec).unwrap();
+                admit(
+                    parsed,
+                    source,
+                    angles,
+                    AdmissionPolicy::MainFirst(&needed),
+                    None,
+                    &mut dec,
+                )
+                .unwrap()
+            })
+        };
+        let alone = |needed: [bool; 2]| {
+            let (import, work) = admit_under(u64::MAX, needed);
+            assert_eq!(import.bodies.len(), 1, "{:?}", import.body_errors);
+            work.used - read
+        };
+        let (tube_work, cube_work) = (alone([true, false]), alone([false, true]));
+        let allowance = read + 2 * cube_work;
+        assert!(tube_work > 2 * cube_work, "{tube_work} {cube_work}");
+
+        let (import, work) = admit_under(allowance, [true, true]);
+        let admitted: Vec<usize> = import.bodies.iter().map(|body| body.source_index).collect();
+        assert_eq!(admitted, [1], "{:?}", import.body_errors);
+        let tube = import.body_errors[0].as_ref().expect("the tube is refused");
+        assert!(tube.resource_limited(), "{tube:?}");
+        println!(
+            "reading {read}, tube {tube_work}, box {cube_work}; under {allowance} the box is admitted with {} used",
+            work.used
+        );
     }
 
     /// Section 4.2 step 8: "A hard per-edge work cap refuses by name." A file

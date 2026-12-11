@@ -187,6 +187,42 @@ Scenario 5 is OpenCASCADE 8.0.1 reading each written file raw, with healing off.
 - The bend's domain rules are decided on a face's parameter box, so a face whose box reaches the axis refuses even where the trimmed face stays clear.
 - At the revisions measured above, `catallax-verify` refused bend and twist with `deform.requires-numerical-evaluation`. The live runs used the application's build. For the verifier's current numerical route, see [Numerical STEP output](../VERIFY-INTERFACE.md#numerical-step-output).
 
+## Verification CLI numerical route
+
+The bend integration test first failed at `"status": "answered"` with
+`deform.requires-numerical-evaluation`. It now checks admission, a proved upper
+bound for each of the six faces and twelve edges, and the hash and seams of
+the actual STEP file. It also checks a twist, the explicit numerical
+wrapper, and that a tight tolerance, a bend across the axis and a spent work
+allowance leave no STEP artifact.
+
+```sh
+cargo test -p catallax-cli --test numerical_step bend_recipe_builds_through_catallax_verify
+```
+
+A separate `catallax-verify stream` run built the recipes below at the default
+100M allowance. The pocket's six rim edges use the rolling-ball fallback
+without a deformation step. Replaying the bend's `question.json` reproduced
+its manifest and STEP bytes; the seamed wrapper wrote the same bytes.
+
+| Recipe | Build work | STEP and reread work | STEP bytes |
+| --- | ---: | ---: | ---: |
+| Plate bent round 400 mm | 203,395 | 217,941 | 38,967 |
+| Bar twisted 90 degrees | 4,036,612 | 4,125,155 | 162,565 |
+| Twisted bar then bent round 60 mm | 14,859,097 | 10,422,743 | 330,856 |
+| Rounded pocket rim | 2,441,171 | 331,990 | 98,138 |
+
+The rim also recorded 282,057 refunded work for its refused exact attempts.
+The numerical manifest does not claim a complete body bound; the deformation
+bound applies to the last refit against the warp of its immediate source.
+
+Before and after the route, an exact block (plain and seamed), the exact
+rational loft prism and the block in the existing explicit numerical STEP
+wrapper gave matching STEP bytes, manifests and operation logs after
+excluding the kernel revision and wall times. Every work counter matched:
+charged work was 645 for either exact block, 9,689 for the loft and 18,466
+for the explicit numerical block.
+
 ## Rerunning
 
 ```

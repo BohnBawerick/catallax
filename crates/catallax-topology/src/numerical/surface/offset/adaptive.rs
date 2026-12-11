@@ -419,9 +419,6 @@ pub(super) fn fit(
     dec: &mut Decider,
 ) -> Result<Option<CertifiedSplineOffset>, Refusal> {
     let (ruled, kinked) = fit_kind(source.degrees(), initial);
-    if !kinked && !ruled {
-        return Ok(None);
-    }
     let approx = approximation(source, dec)?;
     let distance64 = distance.to_f64_nearest();
     let target = tolerance * &Rational::from_ratio(49, 50).unwrap();

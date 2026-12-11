@@ -956,6 +956,52 @@ fn certified_offset_preserves_the_coupled_planar_direction() {
 }
 
 #[test]
+fn p22_one_span_offset_preserves_global_work_exhaustion() {
+    use catallax_topology::numerical::surface::{certified_global_offset, certified_offset};
+
+    let knots = ["0", "0", "1", "1"].map(q).to_vec();
+    let source = RationalSplineSurface::new(
+        [1, 1],
+        [knots.clone(), knots],
+        [2, 2],
+        [
+            ["0", "0", "0"],
+            ["0", "1", "0"],
+            ["1", "0", "0"],
+            ["1", "1", "1"],
+        ]
+        .map(|point| point.map(q))
+        .to_vec(),
+        vec![q("1"); 4],
+        &Decider::default(),
+    )
+    .unwrap();
+
+    let mut eligible = true;
+    let (global, global_work) = with_operation_budget(10_000, || {
+        certified_global_offset(
+            &source,
+            q("1/8"),
+            &q("1/1000000"),
+            &mut eligible,
+            &mut Decider::default(),
+        )
+    });
+    let (combined, combined_work) = with_operation_budget(10_000, || {
+        certified_offset(&source, q("1/8"), &q("1/1000000"), &mut Decider::default())
+    });
+
+    let global_refusal = global.err().unwrap();
+    assert_eq!(global_refusal.code, "numbers.operation-budget");
+    assert!(global_work.exhausted);
+    assert!(!eligible);
+    assert_eq!(combined.err().unwrap(), global_refusal);
+    assert!(combined_work.exhausted);
+    assert_eq!(combined_work.used, global_work.used);
+    assert_eq!(combined_work.refunded, 0);
+}
+
+#[test]
 fn p22_collapsed_ruled_offset_skips_adaptive_fit() {
     use catallax_topology::numerical::surface::{certified_global_offset, certified_offset};
 

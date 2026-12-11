@@ -315,14 +315,16 @@ impl OffsetFits {
         match fit {
             Ok(fit) => {
                 let result = offset_net(&fit);
-                let work = catallax_numbers::current_operation_work()
-                    .used
-                    .saturating_sub(before);
-                self.fits.push(CachedFit {
-                    input,
-                    fit,
-                    legacy_work: Some(work),
-                });
+                if !self.fits.iter().any(|cached| cached.input == input) {
+                    let work = catallax_numbers::current_operation_work()
+                        .used
+                        .saturating_sub(before);
+                    self.fits.push(CachedFit {
+                        input,
+                        fit,
+                        legacy_work: Some(work),
+                    });
+                }
                 Ok(result)
             }
             Err(error) => {
@@ -1315,6 +1317,9 @@ fn p22_offset_carrier_replays_legacy_revolution_once() {
     let mut offsets = OffsetFits::default();
     let (legacy, _) = with_operation_budget(budget, || build(first, false, &mut offsets));
     let legacy = legacy.unwrap().unwrap();
+    let (other_legacy_trim, other_legacy_work) =
+        with_operation_budget(budget, || build(second, false, &mut offsets));
+    assert_eq!(other_legacy_trim.unwrap().unwrap().source, legacy.source);
     let [
         CachedFit {
             legacy_work: Some(fit_work),
@@ -1326,6 +1331,7 @@ fn p22_offset_carrier_replays_legacy_revolution_once() {
     };
     let fit_work = *fit_work;
     assert!(fit_work > 0);
+    assert!(other_legacy_work.used >= fit_work);
     with_operation_budget(budget, || {
         let replay = build(first, true, &mut offsets).unwrap().unwrap();
         let first_work = current_operation_work().used;

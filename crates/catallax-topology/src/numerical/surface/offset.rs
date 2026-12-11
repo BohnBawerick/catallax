@@ -822,20 +822,17 @@ fn offset_within<'a>(
         ));
     }
     let normal = planar_normal(source, dec)?;
-    let adaptive_degree = source
-        .degrees()
-        .iter()
-        .all(|degree| (1..=3).contains(degree));
+    let adaptive_digits = digits.filter(|_| {
+        let degrees = source.degrees();
+        normal.is_none()
+            && degrees.iter().all(|degree| (1..=3).contains(degree))
+            && adaptive::fit_kind(degrees, &intervals) != (false, false)
+    });
     if let OffsetStrategy::Global(Some(eligible)) = &mut strategy {
-        **eligible = digits.is_some()
-            && normal.is_none()
-            && adaptive_degree
-            && adaptive::fit_kind(source.degrees(), &intervals) != (false, false);
+        **eligible = adaptive_digits.is_some();
     }
     if !matches!(strategy, OffsetStrategy::Global(_))
-        && let Some(decimal_digits) = digits
-        && normal.is_none()
-        && adaptive_degree
+        && let Some(decimal_digits) = adaptive_digits
         && catallax_numbers::operation_work_left().is_some_and(|left| left > 0)
     {
         let refusal = if adaptive_only {

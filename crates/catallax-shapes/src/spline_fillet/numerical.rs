@@ -13,6 +13,9 @@ mod analytic;
 #[path = "numerical_corner.rs"]
 mod corner;
 pub use corner::NumericalFilletCorner;
+#[path = "numerical_corner_patch.rs"]
+mod corner_patch;
+pub use corner_patch::NumericalCornerPatch;
 #[path = "numerical_carrier.rs"]
 mod carrier;
 pub use carrier::{NumericalFilletSection, NumericalSplineFillet};
@@ -22,7 +25,7 @@ mod cut;
 mod extend;
 #[path = "numerical_law.rs"]
 mod law;
-pub use law::NumericalRadiusLaw;
+pub use law::{NumericalCornerRun, NumericalRadiusLaw};
 #[path = "numerical_support.rs"]
 mod support;
 pub use support::NumericalFilletSupport;
@@ -127,6 +130,17 @@ impl Problem {
         self.law.as_ref().map(|law| law.scale(tau, dec)).transpose()
     }
 
+    /// The station's share of the corner's section: none without a law.
+    fn morph(&self, tau: &Rational) -> f64 {
+        self.law.as_ref().map_or(0.0, |law| law.morph(tau))
+    }
+
+    /// The stations where a law's sections pass from one cubic piece along
+    /// the guide to the next.
+    fn breaks(&self) -> &[Rational] {
+        self.law.as_ref().map_or(&[], |law| law.breaks())
+    }
+
     /// The first stations: eighths of the range, halved wherever the guide
     /// turns by more than 45 degrees between neighbours. A section plane
     /// meets the ball's centre line twice about a sharply turning guide,
@@ -163,6 +177,34 @@ impl Problem {
                 stations.insert(index + 1, middle);
             } else {
                 index += 1;
+            }
+        }
+        // A swelling law names the stations its strip is fitted through
+        // beside each corner. A seeded station that close gives way.
+        let marks: Vec<&Rational> = match &self.law {
+            Some(law) => law
+                .marks()
+                .iter()
+                .filter(|mark| **mark > range[0] && **mark < range[1])
+                .collect(),
+            None => Vec::new(),
+        };
+        if marks.is_empty() {
+            return Ok(stations);
+        }
+        let clear = (&range[1] - &range[0]).mul_pow2(-10);
+        let last = stations.len() - 1;
+        let mut index = 0;
+        stations.retain(|station| {
+            index += 1;
+            index == 1
+                || index == last + 1
+                || marks.iter().all(|mark| (station - *mark).abs() >= clear)
+        });
+        for mark in marks {
+            let at = stations.partition_point(|station| station < mark);
+            if stations.get(at) != Some(mark) {
+                stations.insert(at, mark.clone());
             }
         }
         Ok(stations)
@@ -557,7 +599,7 @@ fn offset_error(centre: &[Rational; 3], offsets: [&[Ball; 3]; 2]) -> Rational {
 }
 
 fn centre_fit(nodes: &[NumericalSpineNode], dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
-    let (knots, controls) = carrier::hermite(nodes, |i| &nodes[i].centre);
+    let (knots, controls) = carrier::hermite(nodes, |i| &nodes[i].centre, &[]);
     let weights = vec![Real::one(); controls.len()];
     let points = controls
         .into_iter()

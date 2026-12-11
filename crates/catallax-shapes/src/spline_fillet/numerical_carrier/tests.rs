@@ -24,7 +24,7 @@ fn nonuniform_station_jets_preserve_quartics_and_constant_homogeneous_weights() 
                 ]
             })
             .collect();
-        let slopes = station_slopes(parameters.len(), |i| &parameters[i], |i| &values[i]);
+        let slopes = station_slopes(parameters.len(), |i| &parameters[i], |i| &values[i], &[]);
         for (t, slope) in parameters.iter().zip(slopes) {
             assert_eq!(
                 slope,
@@ -47,7 +47,7 @@ fn initial_three_and_four_station_fits_keep_their_exact_lower_order_jets() {
             .iter()
             .map(|t| [(0..degree).fold(Rational::one(), |value, _| &value * t)])
             .collect();
-        let slopes = station_slopes(count, |i| &parameters[i], |i| &values[i]);
+        let slopes = station_slopes(count, |i| &parameters[i], |i| &values[i], &[]);
         for (t, slope) in parameters[..count].iter().zip(slopes) {
             let expected =
                 (0..degree - 1).fold(Rational::from_i64(degree as i64), |value, _| &value * t);
@@ -103,7 +103,7 @@ fn batched_sections_and_native_rails_keep_the_analytic_rational_patch() {
         })
         .collect();
     let mut dec = Decider::default();
-    let fitted = candidate(&nodes, &values, &mut dec).unwrap();
+    let fitted = candidate(&nodes, &values, &[], &mut dec).unwrap();
     let basis = validation::Basis::new(2);
     let bound = Rational::one().mul_pow2(-80);
     for (index, pair) in nodes.windows(2).enumerate() {

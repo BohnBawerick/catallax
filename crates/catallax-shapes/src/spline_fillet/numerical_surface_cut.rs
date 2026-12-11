@@ -45,7 +45,7 @@ fn native_curve(
     side: usize,
     dec: &mut Decider,
 ) -> Result<BSplineCurve, Refusal> {
-    let (knots, controls) = carrier::hermite(nodes, |i| &nodes[i].parameters[side]);
+    let (knots, controls) = carrier::hermite(nodes, |i| &nodes[i].parameters[side], &[]);
     let weights = vec![Real::one(); controls.len()];
     let points = controls
         .into_iter()

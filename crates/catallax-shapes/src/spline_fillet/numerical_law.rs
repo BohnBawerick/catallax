@@ -1,6 +1,8 @@
 //! Radius laws along a walked guide (RECIPE.md section 4.5.2).
 //!
-//! A law is linear in the arc length of the selected edge. The walk scales
+//! A law is linear in the arc length of the selected edge, or keeps one
+//! radius and says where the strip's section passes into a corner's at
+//! either end. The walk scales
 //! both supports' signed offsets by the law's radius over a reference radius
 //! at each station, so every section is still the ball's contact circle in
 //! the guide's normal plane. Arc length is a binary64 Gauss-Legendre sum of
@@ -24,18 +26,77 @@ const GAUSS: [(f64, f64); 8] = [
 /// Pieces each knot span of the guide is cut into before summing.
 const PIECES: usize = 4;
 
-/// A radius linear in arc length from the guide's start to its end. Past
-/// either end it keeps its end slope, as the recipe extends the law while
-/// the radius stays positive.
+/// Where a strip of the ball's arcs passes into a corner's
+/// curvature-continuous section at one end of its edge (RECIPE.md section
+/// 4.5.3). Distances are arc lengths along the edge from that end.
+#[derive(Clone, Debug)]
+pub struct NumericalCornerRun {
+    /// Where the corner's patch starts.
+    pub corner: Rational,
+    /// Up to here the section is the corner's.
+    pub flat: Rational,
+    /// From here on the section is the ball's arc.
+    pub setback: Rational,
+}
+
+/// A run into a corner in the guide's parameter: where the section stops
+/// being the corner's, where it has become the arc, and the stations
+/// between, all short binary fractions.
+#[derive(Debug)]
+struct Zone {
+    flat: f64,
+    setback: f64,
+    stations: Vec<Rational>,
+    joints: Vec<Rational>,
+}
+
+#[derive(Debug)]
+enum Shape {
+    /// From the first radius at the guide's start to the second at its end.
+    Linear([f64; 2]),
+    /// One radius, with the runs into corners at its ends.
+    Constant(Vec<Zone>),
+}
+
+/// The sixteenths of a run's zone that are stations: five to each of its
+/// three cubic pieces, which meet at the fourth and the twelfth.
+const ZONE_STATIONS: [i64; 13] = [0, 1, 2, 3, 4, 6, 8, 10, 12, 13, 14, 15, 16];
+const ZONE_BREAKS: [i64; 4] = [0, 4, 12, 16];
+
+/// The step from 0 at 0 to 1 at 1 made of three cubics that meet at 1/4 and
+/// 3/4 with their first two derivatives, both of which vanish at 0 and 1.
+fn step(x: f64) -> f64 {
+    if x <= 0.0 {
+        0.0
+    } else if x >= 1.0 {
+        1.0
+    } else if x <= 0.25 {
+        16.0 / 3.0 * x * x * x
+    } else if x >= 0.75 {
+        let y = 1.0 - x;
+        1.0 - 16.0 / 3.0 * y * y * y
+    } else {
+        ((-16.0 / 3.0 * x + 8.0) * x - 2.0) * x + 1.0 / 6.0
+    }
+}
+
+/// A radius linear in arc length from the guide's start to its end, or one
+/// radius whose strip runs into a corner at either end. Past either end a
+/// linear law keeps its end slope, as the recipe extends the law while the
+/// radius stays positive.
 #[derive(Debug)]
 pub struct NumericalRadiusLaw {
     guide: BSplineCurve,
-    radii: [f64; 2],
+    shape: Shape,
     reference: Rational,
     reference64: f64,
     breaks: Vec<f64>,
     lengths: Vec<f64>,
     speeds: [f64; 2],
+    /// The stations of the runs into corners, and those of them where the
+    /// sections pass from one cubic piece to the next.
+    marks: Vec<Rational>,
+    joints: Vec<Rational>,
 }
 
 impl NumericalRadiusLaw {
@@ -53,9 +114,146 @@ impl NumericalRadiusLaw {
             ));
         }
         let reference = radii[0].max(radii[1]).clone();
-        let reference64 = reference.to_f64_nearest();
         let radii64 = radii.map(Rational::to_f64_nearest);
-        if !reference64.is_finite() || radii64.iter().any(|r| !r.is_finite() || *r <= 0.0) {
+        if radii64.iter().any(|r| !r.is_finite() || *r <= 0.0) {
+            return Err(bad("radius law is outside binary64 range"));
+        }
+        Self::measured(guide, Shape::Linear(radii64), reference, dec)
+    }
+
+    /// One radius along the guide, for a strip of the ball's arcs whose
+    /// section passes into a corner's at either end: the corner's section
+    /// up to the run's flat length, then over to the arc at its setback by
+    /// a step of three cubics, which keeps the section's first two
+    /// derivatives along the strip throughout.
+    ///
+    /// The step runs in the guide's parameter between short binary
+    /// fractions: the setback is taken to the nearest such fraction towards
+    /// the corner and the flat length to one a whole number of sixteenths
+    /// from it. Along a straight edge the strip's sections are then cubic
+    /// in the parameter on each piece, which the fitted strip reproduces
+    /// from the stations named here.
+    pub fn into_corners(
+        guide: &BSplineCurve,
+        radius: &Rational,
+        ends: [Option<&NumericalCornerRun>; 2],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        if radius.sign() != Sign::Positive {
+            return Err(bad("a fitted radius law needs a positive radius"));
+        }
+        let mut law = Self::measured(guide, Shape::Constant(Vec::new()), radius.clone(), dec)?;
+        let total = *law.lengths.last().expect("an end");
+        let mut zones = Vec::new();
+        let mut setbacks = [0.0; 2];
+        for (index, end) in ends.into_iter().enumerate() {
+            let Some(end) = end else {
+                continue;
+            };
+            let [corner, flat, setback] =
+                [&end.corner, &end.flat, &end.setback].map(Rational::to_f64_nearest);
+            if ![corner, flat, setback].iter().all(|v| v.is_finite())
+                || end.corner.sign() == Sign::Negative
+                || end.flat <= end.corner
+                || end.setback <= end.flat
+            {
+                return Err(bad(
+                    "a run into a corner needs a flat length past its corner and a setback past that",
+                ));
+            }
+            setbacks[index] = setback;
+            // The parameter grows away from the first end's corner and
+            // towards the second's.
+            let away = if index == 0 { 1.0 } else { -1.0 };
+            let at = |from: f64, dec: &mut Decider| {
+                law.parameter(if index == 0 { from } else { total - from }, dec)
+            };
+            let [at_corner, at_flat, at_setback] =
+                [at(corner, dec)?, at(flat, dec)?, at(setback, dec)?];
+            let mut grid = 1.0f64;
+            while grid > (at_setback - at_flat).abs() / 32.0 {
+                grid *= 0.5;
+            }
+            if !(grid > 0.0) {
+                return Err(bad("a corner's run is too short for the guide"));
+            }
+            let outer = if index == 0 {
+                (at_setback / grid).floor() * grid
+            } else {
+                (at_setback / grid).ceil() * grid
+            };
+            let sixteenth = grid * ((outer - at_flat).abs() / (16.0 * grid)).round().max(1.0);
+            let inner = outer - away * 16.0 * sixteenth;
+            if (inner - at_corner) * away <= 0.0 {
+                return Err(bad("a corner's run is too short for the guide"));
+            }
+            let station = |k: i64| -> Result<Rational, Refusal> {
+                Ok(&rational(inner)? + &(&rational(away * sixteenth)? * &Rational::from_i64(k)))
+            };
+            zones.push(Zone {
+                flat: inner,
+                setback: outer,
+                stations: ZONE_STATIONS
+                    .iter()
+                    .map(|k| station(*k))
+                    .collect::<Result<_, _>>()?,
+                joints: ZONE_BREAKS
+                    .iter()
+                    .map(|k| station(*k))
+                    .collect::<Result<_, _>>()?,
+            });
+        }
+        if setbacks[0] + setbacks[1] > total {
+            return Err(Refusal::new(
+                "fillet.setback-too-long",
+                format!(
+                    "the corner setbacks at an edge's two ends, {:.6} mm and {:.6} mm, overlap along its {:.6} mm",
+                    setbacks[0], setbacks[1], total
+                ),
+            ));
+        }
+        law.marks = zones
+            .iter()
+            .flat_map(|zone| zone.stations.iter().cloned())
+            .collect();
+        law.marks.sort();
+        law.joints = zones
+            .iter()
+            .flat_map(|zone| zone.joints.iter().cloned())
+            .collect();
+        law.joints.sort();
+        law.shape = Shape::Constant(zones);
+        Ok(law)
+    }
+
+    /// The guide parameter at an arc length from the guide's start: the
+    /// share of arc length grows with the parameter.
+    fn parameter(&self, length: f64, dec: &mut Decider) -> Result<f64, Refusal> {
+        let total = *self.lengths.last().expect("an end");
+        let [first, last] = [self.breaks[0], *self.breaks.last().expect("an end")];
+        let (mut low, mut high) = (
+            first - 2.0 * total / self.speeds[0],
+            last + 2.0 * total / self.speeds[1],
+        );
+        for _ in 0..64 {
+            let middle = 0.5 * (low + high);
+            if self.share(middle, dec)? * total < length {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        Ok(0.5 * (low + high))
+    }
+
+    fn measured(
+        guide: &BSplineCurve,
+        shape: Shape,
+        reference: Rational,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let reference64 = reference.to_f64_nearest();
+        if !reference64.is_finite() {
             return Err(bad("radius law is outside binary64 range"));
         }
         let domain = guide.domain().map(Rational::to_f64_nearest);
@@ -77,12 +275,14 @@ impl NumericalRadiusLaw {
         }
         let mut law = Self {
             guide: guide.clone(),
-            radii: radii64,
+            shape,
             reference,
             reference64,
             breaks: Vec::new(),
             lengths: vec![0.0],
             speeds: [0.0; 2],
+            marks: Vec::new(),
+            joints: Vec::new(),
         };
         for pair in breaks.windows(2) {
             let piece = law.integral(pair[0], pair[1], dec)?;
@@ -141,6 +341,32 @@ impl NumericalRadiusLaw {
         Ok((self.lengths[piece] + partial) / total)
     }
 
+    /// Guide parameters the walk stands on: the stations of each run into
+    /// a corner.
+    pub(super) fn marks(&self) -> &[Rational] {
+        &self.marks
+    }
+
+    /// The stations where the sections pass from one cubic piece along the
+    /// guide to the next.
+    pub(super) fn breaks(&self) -> &[Rational] {
+        &self.joints
+    }
+
+    /// How far a station's section has passed from the ball's arc to the
+    /// corner's: one up to a run's flat length, none from its setback on,
+    /// and the step between.
+    pub(super) fn morph(&self, tau: &Rational) -> f64 {
+        let Shape::Constant(zones) = &self.shape else {
+            return 0.0;
+        };
+        let tau = tau.to_f64_nearest();
+        zones
+            .iter()
+            .map(|zone| 1.0 - step((tau - zone.flat) / (zone.setback - zone.flat)))
+            .fold(0.0, f64::max)
+    }
+
     /// The station's radius over the reference radius, in binary64 and as
     /// the exact rational of that binary64 value.
     pub(super) fn scale(
@@ -148,8 +374,13 @@ impl NumericalRadiusLaw {
         tau: &Rational,
         dec: &mut Decider,
     ) -> Result<(f64, Rational), Refusal> {
-        let share = self.share(tau.to_f64_nearest(), dec)?;
-        let radius = self.radii[0] + share * (self.radii[1] - self.radii[0]);
+        let radius = match &self.shape {
+            Shape::Linear(radii) => {
+                let share = self.share(tau.to_f64_nearest(), dec)?;
+                radii[0] + share * (radii[1] - radii[0])
+            }
+            Shape::Constant(_) => return Ok((1.0, Rational::one())),
+        };
         if !radius.is_finite() || radius <= 0.0 {
             return Err(bad(format!(
                 "the radius law reaches zero at guide parameter {:.9e}, past the edge's end",

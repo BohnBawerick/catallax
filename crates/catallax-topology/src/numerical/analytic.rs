@@ -366,6 +366,7 @@ pub(super) struct ClearedCircles<'a> {
     cleared: Vec<ArcNesting>,
 }
 
+#[derive(Debug)]
 struct ArcNesting {
     circle: usize,
     boundary: usize,
@@ -373,7 +374,15 @@ struct ArcNesting {
     arcs: Vec<usize>,
 }
 
-impl ClearedCircles<'_> {
+impl<'a> ClearedCircles<'a> {
+    pub(super) fn for_native_polygon(face: &'a NumericalFace, edges: &'a [NumericalEdge]) -> Self {
+        Self {
+            face,
+            edges,
+            cleared: Vec::new(),
+        }
+    }
+
     pub(super) fn is_complete(&self, index: usize) -> bool {
         complete_circle(&self.face.loops[index], self.edges).is_some()
     }
@@ -579,9 +588,17 @@ fn circle_clearance(
                     ));
                 }
             }
+            if !arcs.is_empty() {
+                cleared.push(ArcNesting {
+                    circle: i,
+                    boundary: j,
+                    center: circle.center.each_ref().map(Ball::mid),
+                    arcs,
+                });
+            }
         }
     }
-    Ok(())
+    Ok(cleared)
 }
 
 // A regular longitude/latitude chart excludes both poles. SMLib's analytic

@@ -349,7 +349,11 @@ pub(super) fn check_loops(
         }
         sampled.loops.push(polygon);
     }
-    super::check_loops(&sampled, analytic_family.then_some((face, edges)), dec)
+    super::check_loops(
+        &sampled,
+        analytic_family.then(|| analytic::ClearedCircles::for_native_polygon(face, edges)),
+        dec,
+    )
 }
 
 // Face-local UV topology uses nine locations per coedge for a declared

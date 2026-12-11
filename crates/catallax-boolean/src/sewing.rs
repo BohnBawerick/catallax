@@ -665,6 +665,33 @@ pub(crate) fn make_maximal(model: &mut Model, body: BodyId, dec: &mut Decider) -
     )
 }
 
+/// Sews faces that already share their boundary edges into a body whose
+/// shells are all outer: the caller proves no shell bounds a void.
+pub(crate) fn sew_glued(
+    model: &mut Model,
+    faces: Vec<FaceId>,
+    marks: MarkLog,
+    dec: &mut Decider,
+) -> Answered<BodyId> {
+    let selection = Selection {
+        faces: faces.into_iter().map(|face| (face, Sense::Same)).collect(),
+        coincident: BTreeMap::new(),
+        intersection: false,
+        marks: marks.clone(),
+    };
+    rebuild(
+        model,
+        &BTreeSet::new(),
+        &selection,
+        marks,
+        ShellPartition::Classify {
+            outer_shells_proven: true,
+        },
+        None,
+        dec,
+    )
+}
+
 /// Sews `pieces` of `source`'s faces into a body with `source`'s lumps and
 /// shells, keeping every boundary between pieces. `owners` maps each piece
 /// to the face of `source` it came from.

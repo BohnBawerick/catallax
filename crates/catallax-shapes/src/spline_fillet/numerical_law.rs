@@ -174,7 +174,7 @@ impl NumericalRadiusLaw {
             while grid > (at_setback - at_flat).abs() / 32.0 {
                 grid *= 0.5;
             }
-            if !(grid > 0.0) {
+            if grid <= 0.0 {
                 return Err(bad("a corner's run is too short for the guide"));
             }
             let outer = if index == 0 {

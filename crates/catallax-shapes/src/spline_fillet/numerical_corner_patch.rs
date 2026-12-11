@@ -182,7 +182,7 @@ impl Shape {
             sum += weight * dot3(points[i], self.frame[2]);
             weights += weight;
         }
-        if !(weights > 0.0) {
+        if weights.is_nan() || weights <= 0.0 {
             return Err(bad("corner patch definition has no height here"));
         }
         Ok(sum / weights)
@@ -254,7 +254,7 @@ fn solve(
                 sum -= matrix[at(i, k)] * matrix[at(j, k)];
             }
             if i == j {
-                if !(sum > 0.0) || !sum.is_finite() {
+                if !sum.is_finite() || sum <= 0.0 {
                     return Err(bad("corner patch fit has a singular normal matrix"));
                 }
                 matrix[at(i, i)] = sum.sqrt();
@@ -304,7 +304,8 @@ impl NumericalCornerPatch {
         let tolerance = corner.tolerance_mm().to_f64_nearest();
         let radius = corner.radius().to_f64_nearest();
         let fullness = fullness.to_f64_nearest();
-        if !(fullness > 0.0 && fullness <= 1.25) || !(radius > 0.0) || !radius.is_finite() {
+        let sound = |x: f64| x.is_finite() && x > 0.0;
+        if !sound(fullness) || fullness > 1.25 || !sound(radius) {
             return Err(bad(
                 "a corner patch needs a positive radius and a fullness in (0, 5/4]",
             ));

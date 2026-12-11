@@ -276,10 +276,8 @@ fn into_corner_packed(
         }
     }
     // The contacts are the arc's own, whatever the share.
-    for i in 0..4 {
-        result[i] = arc[i].clone();
-        result[20 + i] = arc[8 + i].clone();
-    }
+    result[..4].clone_from_slice(&arc[..4]);
+    result[20..24].clone_from_slice(&arc[8..12]);
     for side in 0..2 {
         for axis in 0..2 {
             result[24 + side * 2 + axis] = node.parameters[side][axis].clone();

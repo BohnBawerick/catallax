@@ -650,3 +650,81 @@ fn a_pipe_root_takes_the_pipe_curvature_at_its_contact() {
     kinds.sort_unstable();
     assert_eq!(kinds, ["end", "pipe rail", "plate rail", "start"]);
 }
+
+/// The fitted ring of a G2 fillet round a hole's rim or a boss's root: in
+/// every meridian plane the section of the two faces' square corner, with
+/// `local` taking a point to that plane's frame (the edge station at the
+/// origin, the contacts at (-s, 0) on the top and (0, -s) on the wall).
+fn assert_ring(recipe: &Recipe, s: f64, local: impl Fn(&[f64; 3]) -> [f64; 2]) {
+    let (result, blend) = fitted(recipe);
+    let section = quintic_points(&section(s, 1.0));
+    let (carrier, boundary) = carrier_and_boundary(&result, blend);
+    for p in &carrier {
+        let gap = distance_to(&section, local(p));
+        assert!(gap <= 1e-6, "{p:?} is {gap} from the section");
+    }
+    // Two closed rails, on the top and on the wall, and the band's seam,
+    // one section, at each end of the strip.
+    let mut kinds: Vec<_> = boundary
+        .iter()
+        .map(|curve| {
+            let ends: Vec<_> = curve.iter().map(&local).collect();
+            if ends
+                .iter()
+                .all(|q| (q[0] + s).abs() <= 1e-6 && q[1].abs() <= 1e-6)
+            {
+                "top"
+            } else if ends
+                .iter()
+                .all(|q| q[0].abs() <= 1e-6 && (q[1] + s).abs() <= 1e-6)
+            {
+                "wall"
+            } else if ends.iter().all(|q| distance_to(&section, *q) <= 1e-6) {
+                "seam"
+            } else {
+                panic!("a band edge is no rail or section: {curve:?}")
+            }
+        })
+        .collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["seam", "seam", "top", "wall"]);
+}
+
+#[test]
+fn rings_take_the_curvature_section_in_every_meridian_plane() {
+    // The agreed case every-hole-top-rim-r1-curvature: a 40 x 40 x 10 plate
+    // with a through hole of radius 5 at (20, 20), its top rim rounded G2 at
+    // 1. In each meridian plane the top and the wall are square to each
+    // other, so the section is the right-angle section of the box edge.
+    let hole = parse(
+        &json!({"format": "catallax-recipe/5", "name": "g2 hole rim", "result": "round", "steps": [
+        {"id": "plate", "op": "block", "size": ["40", "40", "10"],
+         "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}},
+        {"id": "bore", "op": "cylinder", "radius": "5", "height": "12",
+         "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["20", "20", "-1"]}},
+        {"id": "holed", "op": "boolean", "kind": "subtract", "target": "plate", "tool": "bore"},
+        {"id": "round", "op": "fillet_g2", "body": "holed", "radius": "1", "edges": [
+            {"between": [{"step": "plate", "role": "end"}, {"step": "bore", "role": {"side": {"segment": "wall"}}}]}]}]}),
+    )
+    .unwrap();
+    assert_ring(&hole, 1.0, |p| {
+        [5.0 - (p[0] - 20.0).hypot(p[1] - 20.0), p[2] - 10.0]
+    });
+    // The agreed case cov-fillet-section-curvature-boss-root-r2: a boss of
+    // radius 8 on a 60 x 40 x 10 plate, its root rounded G2 at 2. The edge
+    // is concave: the band adds material.
+    let boss = parse(
+        &json!({"format": "catallax-recipe/5", "name": "g2 boss root", "result": "round", "steps": [
+        {"id": "plate", "op": "block", "size": ["60", "40", "10"],
+         "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}},
+        {"id": "boss", "op": "cylinder", "radius": "8", "height": "10",
+         "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["30", "20", "10"]}},
+        {"id": "joined", "op": "boolean", "kind": "union", "target": "plate", "tool": "boss"},
+        {"id": "round", "op": "fillet_g2", "body": "joined", "radius": "2", "edges": [
+            {"between": [{"step": "plate", "role": "end"}, {"step": "boss", "role": {"side": {"segment": "wall"}}}]}]}]}),
+    )
+    .unwrap();
+    assert_ring(&boss, 2.0, |p| {
+        [(p[0] - 30.0).hypot(p[1] - 20.0) - 8.0, 10.0 - p[2]]
+    });
+}

@@ -103,6 +103,14 @@ fn a_screw_sweep_names_what_it_does_not_build() {
         recipe["steps"][4]["segments"][0]["rise"] = json!("1");
         recipe
     };
+    let within_bound = {
+        // 8.5 turns of pitch 1.201 under the section 1.2 high: the closing
+        // part turn leaves less than twice the proved wall bound between turns.
+        let mut recipe = prefix("thread");
+        recipe["steps"][4]["segments"][0]["angle"] = json!("3060");
+        recipe["steps"][4]["segments"][0]["rise"] = json!("20417/2000");
+        recipe
+    };
     let flat = {
         // A section in a plane square to the axis.
         let mut recipe = prefix("thread");
@@ -113,6 +121,7 @@ fn a_screw_sweep_names_what_it_does_not_build() {
         (twisted, "sweep.screw-path"),
         (touching, "sweep.screw-turns-meet"),
         (one_turn, "sweep.screw-turns-meet"),
+        (within_bound, "sweep.screw-turns-meet"),
         (flat, "sweep.screw-section"),
     ] {
         let (built, _) = build(recipe, 20_000_000);

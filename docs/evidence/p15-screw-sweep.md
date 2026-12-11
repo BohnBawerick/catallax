@@ -95,7 +95,14 @@ profile parameter alone, and these walls have weights in both parameters.
 - [general_sweep/meridians.rs](../../crates/catallax-features/src/general_sweep/meridians.rs):
   the boss wall around the thread has two rings and a loop that winds eight
   turns, so it has no single sheet of parameters. It is cut along two
-  meridians through its own vertices before the numerical embedding.
+  meridians through its own vertices before the numerical embedding. On
+  main the numerical embedding refuses every face the cut selects, a
+  cylinder face with a whole ring and three or more loops, in `close_band`
+  of [numerical_embedding/rings.rs](../../crates/catallax-features/src/numerical_embedding/rings.rs)
+  with `features.numerical-embedding-unsupported`, "a complete native band
+  needs two winding boundaries". The cut therefore changes no body that
+  built before. Before the cut was added, the threaded boss itself refused
+  there with that code.
 
 ## What still refuses
 

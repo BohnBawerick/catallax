@@ -930,20 +930,6 @@ pub(super) fn append(
         radius = radius.max(point.x.abs() + point.y.abs() + point.z.abs());
     }
     let positive = side == Some(Sign::Positive);
-    // From one turn on the section returns one pitch along the axis. Its
-    // controls bound it, so a section shorter than the pitch clears its copy.
-    if screw.degrees.abs() >= q(360) {
-        let [low, high] = height.expect("a nonempty profile has controls");
-        let pitch = &(&screw.rise.abs() * &q(360)) / &screw.degrees.abs();
-        // Heights are measured along the axis vector: scale the pitch to match.
-        let extent = &high - &low;
-        if &extent * &extent >= &(&pitch * &pitch) * &screw.norm_squared {
-            return Err(Refusal::new(
-                "sweep.screw-turns-meet",
-                "the section is as tall as the pitch, so consecutive turns meet; they are not resolved yet",
-            ));
-        }
-    }
     if screw.degrees.abs() >= q(360) && screw.rise.is_zero() {
         return Err(Refusal::new(
             "sweep.screw-turns-meet",
@@ -970,6 +956,25 @@ pub(super) fn append(
         let estimate = libm::ceil(per_turn as f64 * libm::cbrt(ratio)) as usize;
         per_turn = estimate.max(per_turn + 1);
     };
+    // From one turn on the section returns one pitch along the axis. Its
+    // controls bound it, and each fitted wall strays from its turn by at most
+    // the proved bound, so a section shorter than the pitch less twice that
+    // bound clears its copy.
+    if screw.degrees.abs() >= q(360) {
+        let [low, high] = height.expect("a nonempty profile has controls");
+        let pitch = &(&screw.rise.abs() * &q(360)) / &screw.degrees.abs();
+        let clearance = &pitch - &(&bound * &q(2));
+        // Heights are measured along the axis vector: scale the clearance to match.
+        let extent = &high - &low;
+        if clearance.sign() != Sign::Positive
+            || &extent * &extent >= &(&clearance * &clearance) * &screw.norm_squared
+        {
+            return Err(Refusal::new(
+                "sweep.screw-turns-meet",
+                "the section with its proved wall bound is as tall as the pitch, so consecutive turns meet; they are not resolved yet",
+            ));
+        }
+    }
     let spans = net.halves.len() - 1;
     checks.sections = spans;
     checks.proved_wall_bound_mm = Some(sample_error_bound(&(&bound * &bound))?);

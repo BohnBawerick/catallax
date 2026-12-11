@@ -22,6 +22,42 @@ fn recipe() -> Value {
 }
 
 #[test]
+fn bend_recipe_builds_through_catallax_verify() {
+    let dir = std::env::temp_dir().join(format!("catallax-verify-bend-{}", std::process::id()));
+    let problem = json!({
+        "format": "catallax-recipe/5", "name": "Bent plate", "result": "bent",
+        "steps": [
+            {"id":"plate", "op":"block", "size":["30","2","20"],
+                "pose":{"rotation":["1","0","0","0"], "translation":["-15","19","0"]}},
+            {"id":"bent", "op":"bend", "body":"plate", "radius":"400",
+                "axis":{"point":["0","0","0"], "direction":["0","0","1"]},
+                "toward":["0","1","0"]}
+        ]
+    });
+    let mut child = bin_command!("catallax-verify")
+        .arg("stream")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        json!({"format":"catallax-request/1","source":"recipe","problem":problem,"out":dir})
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let step = fs::read(dir.join("answer.step"));
+    fs::remove_dir_all(dir).unwrap();
+    assert!(output.status.success());
+    let row: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let manifest = &row["manifest"];
+    assert_eq!(manifest["status"], "answered", "{manifest}");
+    assert_eq!(manifest["exact"], false);
+    assert!(step.unwrap().starts_with(b"ISO-10303-21;"));
+}
+
+#[test]
 fn numerical_step_requests_keep_tolerance_evidence_and_refused_artifacts_separate() {
     let dir = std::env::temp_dir().join(format!("catallax-numerical-step-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

@@ -722,22 +722,8 @@ fn box_excludes(model: &Model, face: FaceId, position: &catallax_shapes::Point3)
             return false;
         };
         for &coedge in coedges {
-            let edge = model.edge(model.coedge(coedge).edge);
-            let next = if matches!(model.geom().curve(edge.curve), Curve::Line(_)) {
-                let (Some(start), Some(end)) = (edge.start, edge.end) else {
-                    return false;
-                };
-                let at = |vertex| model.geom().position(model.vertex(vertex).point);
-                let (a, b) = (at(start), at(end));
-                Some([
-                    a.x.approx().hull(&b.x.approx()),
-                    a.y.approx().hull(&b.y.approx()),
-                    a.z.approx().hull(&b.z.approx()),
-                ])
-            } else {
-                crate::carrier_bounds::enclosure(model.geom(), edge.curve)
-            };
-            let Some(next) = next else {
+            let edge = model.coedge(coedge).edge;
+            let Some(next) = crate::carrier_bounds::edge_enclosure(model, edge) else {
                 return false;
             };
             bounds = Some(match bounds {

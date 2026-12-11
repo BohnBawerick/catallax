@@ -62,7 +62,9 @@ line against one.
   whether a straight probe path on a plane face meets a section edge is
   settled by certified boxes of the edge: clear, crossed, or undecided. Only
   an undecided edge goes to the exact meeting, which on main reserved more
-  than 1.8G work.
+  than 1.8G work. The path's start excuses a stretch of its own arc only
+  where its parameter is proved inside that arc's range; a start that may
+  lie just past a cut end leaves the edge undecided.
 - [probe_path/chart.rs](../../crates/catallax-boolean/src/probe_path/chart.rs):
   an interior point of a cut wall patch is reached from its section arc by
   a straight step in the patch's own parameters, ending at a rational
@@ -134,16 +136,19 @@ integrals, and a screw wall fell to two-variable panels in ball arithmetic.
   the weight as polynomials, so the congruent spans of a sweep share one
   area integral.
 - When the binary64 panels of those areas ask for a finer split, only they
-  are split. On main every such round also doubled the panels of every
-  other face.
+  are split, and they keep their panels while another face limits the
+  width. On main every such round also doubled the panels of every other
+  face. A part with no such grouped walls refines exactly as on main: two
+  rotation-minimising springs give the same work and the same enclosures
+  at 1e-6, 1e-9 and 1e-12.
 
 Measured as one request each, release build, one thread:
 
 | Request | Main | This change |
 | --- | --- | --- |
-| properties of the thread, accuracy 1e-12 | exhausts 400M (second batch's evidence) | 29.6M work, 10 s |
+| properties of the thread, accuracy 1e-12 | exhausts 400M (second batch's evidence) | 20.0M work, 5 s |
 | properties of the threaded boss, accuracy 1e-12 | exhausts 400M after 2 minutes | exhausts 100M on the centroid |
-| properties of the threaded boss, accuracy 1e-9 | not measured | 22.6M work, 10 s |
+| properties of the threaded boss, accuracy 1e-9 | not measured | 22.6M work, 8 s |
 
 The thread's volume encloses 46.08 pi^2, the closed form for a round
 section of radius 0.6 turned 16 pi at radius 8. The threaded boss's volume

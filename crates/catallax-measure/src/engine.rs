@@ -720,10 +720,32 @@ pub(crate) fn measure_with_work(
                         tensor_depth[1] = depth.saturating_sub(1);
                     }
                     depth = 0;
+                } else if !grouped {
+                    // Without grouped wall areas the loop is the one it was.
+                    // A binary64 panel reports its dominance apart, and here
+                    // it counts as any other.
+                    if work.quadrature_dominates || work.tensor_quadrature_dominates {
+                        depth += 1;
+                        if native_area {
+                            let axis = usize::from(work.tensor_error[0] < work.tensor_error[1]);
+                            tensor_depth[axis] += 1;
+                        }
+                    } else if native_area {
+                        // Binary64 has reached its rounding floor. The ball
+                        // integrator can still answer tighter requests.
+                        native_area = false;
+                        depth = tensor_depth[0].max(tensor_depth[1]);
+                    } else if working_precision < policy.max_precision_bits {
+                        working_precision = working_precision
+                            .saturating_mul(2)
+                            .min(policy.max_precision_bits);
+                    } else {
+                        break;
+                    }
                 } else {
                     // Grouped wall areas keep their panels while the other
                     // faces' error is the larger part of the width.
-                    let width = if grouped && work.tensor_quadrature_dominates {
+                    let width = if work.tensor_quadrature_dominates {
                         best.as_ref().map_or(0., |answer: &Answer<Vec<Enclosure>>| {
                             (&answer.value[0].hi - &answer.value[0].lo).to_f64_nearest()
                         })

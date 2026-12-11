@@ -279,6 +279,12 @@ fn thread_properties_at_default_accuracy_fit_100m() {
     );
 }
 
+// The plate and the boss are planar and cylindrical faces beside the grouped
+// screw walls, so this request goes through every refinement choice of the
+// area: the walls' panels, the other faces' depth and the precision. An
+// engine that kept refining the wrong one would run out of the allowance or
+// return too wide an enclosure. At the default accuracy this body still
+// exhausts 100M on its centroid.
 #[test]
 fn threaded_boss_properties_at_1e_9_fit_100m() {
     let pi = std::f64::consts::PI;

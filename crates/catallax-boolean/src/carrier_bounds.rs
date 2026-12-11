@@ -2,6 +2,7 @@
 
 use catallax_numbers::Interval;
 use catallax_shapes::{Curve, CurveId, GeomStore, Point3, SplineSupport, Surface, Vector3};
+use catallax_topology::{EdgeId, Model};
 
 mod patch_net;
 pub(crate) use patch_net::{
@@ -97,6 +98,22 @@ fn surface_bounds(surface: &Surface) -> Option<Box3> {
         }
         _ => None,
     }
+}
+
+/// Encloses a finite edge: the hull of a line's two ends, or the complete
+/// carrier of any other curve. `None` where neither is known.
+pub(crate) fn edge_enclosure(model: &Model, edge: EdgeId) -> Option<Box3> {
+    let edge = model.edge(edge);
+    if !matches!(model.geom().curve(edge.curve), Curve::Line(_)) {
+        return enclosure(model.geom(), edge.curve);
+    }
+    let at = |vertex| model.geom().position(model.vertex(vertex).point);
+    let (a, b) = (at(edge.start?), at(edge.end?));
+    Some([
+        a.x.approx().hull(&b.x.approx()),
+        a.y.approx().hull(&b.y.approx()),
+        a.z.approx().hull(&b.z.approx()),
+    ])
 }
 
 /// Encloses the complete carrier, never just a sampled or retained arc.

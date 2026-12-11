@@ -2122,7 +2122,7 @@ mod allowance_tests {
     }
 
     #[test]
-    fn an_item_keeps_what_it_charged_within_its_share_and_gives_back_what_its_share_stopped() {
+    fn an_item_keeps_what_it_charged_within_its_share_and_gives_back_when_it_runs_out() {
         assert_eq!(operation_work_left(), None);
         let (_, work) = with_operation_budget(10, || {
             // Within its share an item keeps its charges, also when it refuses.

@@ -760,6 +760,10 @@ pub(super) fn edge_work_cap(error: &Error) -> bool {
         if refusal.code == catallax_topology::numerical::gap::WORK_CAP)
 }
 
+/// How many times the allowance a round starts with it may give back
+/// before it tries the rest of its bodies as before ([`over_rounds`]).
+const GIVE_BACK: u64 = 4;
+
 /// What one try of one body in one round ended in.
 enum Tried<T> {
     Admitted(T),
@@ -804,10 +808,13 @@ enum Tried<T> {
 /// no smaller: every body a pass tries may spend at least what the pass
 /// started with over the number of bodies it tries. A pass charges and
 /// gives back at most what it started with, and the last pass at most that
-/// for each of its bodies. A share at or above what the request has left
-/// is not set in the shared passes, so a file of one body, a request with
-/// no allowance and a body that never reaches its share are read as
-/// before.
+/// for each of its bodies. Once a round has given back [`GIVE_BACK`] times
+/// the allowance it started with, it tries the rest of its bodies as
+/// before, one after another with no share. A try gives back at most what
+/// was left when it began, so a round does at most `GIVE_BACK + 2` times
+/// that allowance's work. A share at or above what the request has left is
+/// not set in the shared passes, so a file of one body, a request with no
+/// allowance and a body that never reaches its share are read as before.
 ///
 /// Returns the admitted bodies in the order they were admitted and, by
 /// source index, the last refusal of each body that was not.
@@ -827,13 +834,17 @@ fn over_rounds<T>(
         let mut waiting: Vec<usize> = (0..bodies)
             .filter(|&index| !ended[index] && !needed.is_some_and(|needed| !needed[index]))
             .collect();
+        // What this round may still give back.
+        let mut to_give_back = left().map(|left| left.saturating_mul(GIVE_BACK));
         // Whether this pass shares the allowance; the last does not.
         let mut shared = true;
         while !waiting.is_empty() {
             let mut stopped = Vec::new();
             let mut given_back = 0u64;
             for (place, &index) in waiting.iter().enumerate() {
-                let share = if shared {
+                let share = if to_give_back == Some(0) {
+                    None
+                } else if shared {
                     left().and_then(|left| {
                         let share =
                             left.saturating_sub(given_back) / (waiting.len() - place) as u64;
@@ -857,6 +868,7 @@ fn over_rounds<T>(
                         given_back: units,
                     } => {
                         given_back = given_back.saturating_add(units);
+                        to_give_back = to_give_back.map(|rest| rest.saturating_sub(units));
                         refusals[index] = Some(failure);
                         stopped.push(index);
                     }
@@ -1255,6 +1267,46 @@ mod round_tests {
         );
         assert_eq!(admitted, [2, 0, 1]);
         assert!(refusals.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_round_gives_back_at_most_four_times_its_allowance() {
+        // Four bodies that never finish, with 10 units left throughout. The
+        // first pass gives back 10 and the last 10 a body, until the round
+        // has given back 40. The last body is then tried as before.
+        let mut tried = Vec::new();
+        let (admitted, refusals) = over_rounds(
+            4,
+            &[AS_WRITTEN],
+            None,
+            |_, body, share| {
+                tried.push((body, share));
+                match share {
+                    Some(units) => Tried::Stopped {
+                        failure: refused("a share stop"),
+                        given_back: units,
+                    },
+                    None => Tried::<usize>::Refused(refused("the allowance ran out")),
+                }
+            },
+            || Some(10),
+            || false,
+        );
+        assert_eq!(
+            tried,
+            [
+                (0, Some(2)),
+                (1, Some(2)),
+                (2, Some(3)),
+                (3, Some(3)),
+                (0, Some(10)),
+                (1, Some(10)),
+                (2, Some(10)),
+                (3, None),
+            ]
+        );
+        assert!(admitted.is_empty());
+        assert!(refusals.iter().all(Option::is_some));
     }
 
     /// `second` appended to `first` as one file of two bodies: the entities

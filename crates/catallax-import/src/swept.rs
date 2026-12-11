@@ -147,7 +147,8 @@ impl Revolution {
     }
 
     /// A strip whose normal at its first row is the revolution's starting
-    /// normal. All controls must lie in a meridian half-plane off the axis.
+    /// normal. A pole at a profile end uses the continuous limit of that
+    /// normal from the same meridian half-plane.
     pub(crate) fn meridian_strip(
         &self,
         dec: &mut Decider,
@@ -155,20 +156,28 @@ impl Revolution {
         use crate::planar_arithmetic as a;
 
         let profile = &self.profile.geometry;
-        let radial = a::sub(&profile.controls()[0], &self.origin, dec)?;
-        let tangent = a::cross(&self.axis, &radial, dec)?;
+        let points = profile.controls();
+        let radial = a::sub(&points[0], &self.origin, dec)?;
+        let mut tangent = a::cross(&self.axis, &radial, dec)?;
+        if tangent.iter().all(Rational::is_zero) {
+            let radial = a::sub(&points[1], &self.origin, dec)?;
+            tangent = a::cross(&self.axis, &radial, dec)?;
+        }
         let scale = tangent.iter().map(Rational::abs).max().unwrap();
         if scale.is_zero() {
             return Ok(None);
         }
-        for p in profile.controls() {
+        for (index, p) in points.iter().enumerate() {
             let radial = a::sub(p, &self.origin, dec)?;
             let plane = a::dot(&radial, &tangent, dec)?;
             if !plane.is_zero() {
                 return Ok(None);
             }
             let azimuth = a::cross(&self.axis, &radial, dec)?;
-            if a::dot(&azimuth, &tangent, dec)?.sign() != catallax_numbers::Sign::Positive {
+            let side = a::dot(&azimuth, &tangent, dec)?.sign();
+            if side == catallax_numbers::Sign::Negative
+                || (side == catallax_numbers::Sign::Zero && index != 0 && index + 1 != points.len())
+            {
                 return Ok(None);
             }
         }

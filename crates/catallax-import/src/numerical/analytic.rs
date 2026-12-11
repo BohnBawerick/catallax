@@ -1006,6 +1006,11 @@ fn outside_family(
         .flat_map(|solid| &solid.faces)
         .filter(|face| spline_face(face))
     {
+        // An axial extrusion has an exact analytic chart. Only fits to a
+        // spline carrier defer to the file's native parameter curves.
+        if ellipses::Extrusion::read(face, dec)?.is_some() {
+            continue;
+        }
         for edge in face.loops.iter().flat_map(|bound| &bound.edges) {
             if parsed.gives_uv_curve(&face.name, &edge.edge, dec)? {
                 return Err(unsupported(

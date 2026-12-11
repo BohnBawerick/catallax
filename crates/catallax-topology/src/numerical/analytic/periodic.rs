@@ -124,8 +124,10 @@ pub(super) fn paired_seam(
             let Some(edge) = edges.get(first.edge) else {
                 return Err(bad("trim", "periodic seam names an unknown edge"));
             };
-            if matches!(face.surface, Surface::Cylinder(_) | Surface::Cone(_))
-                && !matches!(edge.curve, Curve::Line(_))
+            if matches!(
+                face.surface,
+                Surface::Cylinder(_) | Surface::EllipticCylinder(_) | Surface::Cone(_)
+            ) && !matches!(edge.curve, Curve::Line(_))
             {
                 continue;
             }

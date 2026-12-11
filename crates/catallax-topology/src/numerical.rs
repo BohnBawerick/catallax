@@ -1589,6 +1589,12 @@ fn build_inner_kind_on(
                 edge.vertices[0] == edge.vertices[1],
                 dec,
             )?,
+            Curve::Ellipse(ellipse) => analytic::validate_ellipse(
+                ellipse,
+                &edge.parameters,
+                edge.vertices[0] == edge.vertices[1],
+                dec,
+            )?,
             _ => {
                 return Err(bad(
                     "unsupported",
@@ -2504,11 +2510,11 @@ fn check_boundaries(
     }
     for (i, hole) in boundaries.iter().enumerate().skip(1) {
         let hole_circle = cleared_circles.is_some_and(|(source, edges)| {
-            analytic::complete_circle(&source.loops[i], edges).is_some()
+            analytic::complete_conic(&source.loops[i], edges).is_some()
         });
         for (j, other) in boundaries[..i].iter().enumerate() {
             let other_circle = cleared_circles.is_some_and(|(source, edges)| {
-                analytic::complete_circle(&source.loops[j], edges).is_some()
+                analytic::complete_conic(&source.loops[j], edges).is_some()
             });
             if !hole_circle && !other_circle {
                 for a in other {

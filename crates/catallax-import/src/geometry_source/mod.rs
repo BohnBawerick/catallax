@@ -392,6 +392,13 @@ impl RetainedGeometry {
         )
     }
 
+    /// Whether the retained carrier is an authored offset.
+    pub(crate) fn is_offset(&self) -> bool {
+        self.source
+            .entity(self.entity)
+            .is_ok_and(|entity| entity.part("OFFSET_SURFACE").is_some())
+    }
+
     /// An `OFFSET_SURFACE`'s exact basis and signed distance in millimetres.
     /// A revolution keeps its profile and axis for a meridian certificate.
     pub(crate) fn offset_basis(

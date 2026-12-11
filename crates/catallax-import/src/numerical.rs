@@ -13,7 +13,7 @@ use catallax_topology::{BodyId, Model, Sense, numerical as n};
 use crate::{ImportRefusal, RepairRecord, Solid, Vec3, geometry_source::ParsedStep};
 
 mod analytic;
-pub(crate) use analytic::{has_axial_ellipse, spline_parts};
+pub(crate) use analytic::{reads_source_spline_parts, spline_parts};
 mod cones;
 
 pub(crate) use analytic::constructed::sew_with_reconstruction;

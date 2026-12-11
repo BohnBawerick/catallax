@@ -18,7 +18,7 @@ This is P22 batch 1. The P22 done-when stays open. What is done: 295 of the 421 
 - The family is the last thing an opened file tries for a body. It runs after the analytic family, the native admission and every exact source repair, and takes only a body still kept as its source or as a native tolerant body. A spline face whose file gives its edges u/v curves is left to the native admission, which reads them and any tolerance the file records.
 - The exact chart covers are built last, once every u/v curve fits. Each offset fit may charge 100M work units and each chart cover 20M. A face or edge kind outside both families is refused before any carrier is built. A refused attempt gives its work back (`refund_on_refusal`).
 
-[The fixture](../../crates/catallax-import/tests/numerical_spline_family.rs) is a block whose top face offsets a rational ridge by 1 mm. It admits with a proved deviation of 0.0000945 mm and writes the face with pcurves.
+[The fixture](../../crates/catallax-import/tests/numerical_spline_family.rs) is a block whose top face offsets a rational ridge by 1 mm. It admits with a proved deviation of 0.00249 mm (the test limit is 0.0025 mm) and writes the face with pcurves.
 
 ## Offset faces, one at a time
 

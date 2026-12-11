@@ -175,11 +175,7 @@ pub(super) fn carrier(
                 )
             })?;
             let net = match revolution {
-                Some(revolution) => revolution.offset_chart(
-                    revolution.sweep_fit(fit.net(), dec)?,
-                    &face.loops,
-                    dec,
-                )?,
+                Some(revolution) => revolution.sweep_fit(fit.net(), dec)?,
                 None => fit.net().clone(),
             };
             (net, Some(fit.error_upper_mm().clone()))

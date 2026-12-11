@@ -83,3 +83,56 @@ The 822 P1 passes were checked at both revisions with the same settings. 816 of 
 ## Rerunning
 
 The whole-file runs use `crates/catallax-import/examples/opened_import.rs` and `tools/research/opened_import_census.py` as the [P1 protocol](../research/step-census-phase-6/README.md#rerun-procedure) describes, at main and at the P22 head. The face table came from a scratch probe that does not ship: for each offset face it built a one-face definition through the family, admitted it with `build_surface_with_native_trims`, and wrote it with the numerical STEP writer.
+
+## Batch 2 checkpoints
+
+On `00009391` face `#149`, the original fitter paid 661,394 work units to interpolate
+its initial grid, then exhausted the 100M allowance while proving that grid.
+At some authored knots the basis is C1 but its normal offset has different
+one-sided derivatives. A global smooth fit spreads the resulting error while
+the proof subdivides to try to separate it from the tolerance.
+
+The local fitter uses the mean of the one-sided offset jets and narrow strips
+beside those knots. A sampled error chooses candidates, never certifies them.
+Outward-rounded Bernstein bounds certify the whole of each rectangle. The
+fitter extracts the corresponding patch from the assembled net and compares
+its controls exactly. A bound on the final control rounding is added to the
+largest patch bound.
+
+At the kink-fit checkpoint, the direct face probe reached 22 of the 23 offset
+files. Across those files 435 faces had a deviation bound and 395 also exported
+as individual faces. Of the 49 remaining cap refusals, 37 had a degree-one
+direction or an extrusion basis. The probe timed out in `00001868` and
+`00009206`, so these are partial counts, not a complete census. In previously
+unreached `00008543`, 107 faces exported, 12 more obtained a bound, and 6 did
+not read as individual definitions. The seven offsets examined in
+`00002449` still hit the cap at this checkpoint.
+
+The fitted revolution uses a meridian strip. The exact same rotations act on
+the original and fitted meridian, so they preserve the strip's proved position
+bound. Full circular trim edges can still fail: a closed 3D edge has one
+vertex but can require two different chart parameters at that vertex. Moving
+the angular seam alone cannot unwrap that loop.
+
+An axial ellipse fixture with retained elliptical rims exported as one solid:
+7 faces, 15 edges and 10 vertices. The independent raw builder accepted it.
+This does not establish a new checked whole-file export in the census.
+
+### Work on previously unchanged files
+
+Profiling `00009391` showed that its failed optional attempt did not reach
+an offset fit. Instead it built multiple exact chart covers before finding
+an authored crease on `#117` that disconnects that carrier. The preflight
+checks for a complete nonsmooth knot line before the body fits any trims.
+A partial nonsmooth line does not prove disconnection.
+
+Two interleaved release runs per revision on one machine, one thread, with
+the P1 uncapped allowance. Values are the mean elapsed seconds of each pair.
+
+| File | Pre-batch-1 main | Batch-1 main | With crease preflight |
+| --- | ---: | ---: | ---: |
+| `00009391` | 12.25 | 15.92 | 11.70 |
+| `00009712` | 17.05 | 28.32 | 16.91 |
+
+Work and body tiers were unchanged in both files. The one STEP body exported
+by `00009391` was byte-identical; `00009712` exported no body at either head.

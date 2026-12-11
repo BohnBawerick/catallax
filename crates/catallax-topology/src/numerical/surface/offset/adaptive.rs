@@ -5,8 +5,10 @@
 use super::*;
 use catallax_trace::surface_eval::evaluate_simple;
 use catallax_trace::vector::Vector3;
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod kinks;
 
 type Bounds = [[Rational; 2]; 2];
 type Jet = [RationalPoint; 4];
@@ -39,9 +41,10 @@ fn approximation(
 fn offset_jet(
     source: &trace::BSplineSurface,
     uv: Vector2,
+    sides: [bool; 2],
     d: f64,
 ) -> Result<[Vector3; 4], Refusal> {
-    let jet = evaluate_simple(source, uv, 3, 3, [false; 2], true)
+    let jet = evaluate_simple(source, uv, 3, 3, sides, true)
         .map_err(|e| failure(format!("offset source derivatives: {e:?}")))?;
     // evaluate_simple stores each derivative row with stride hv + 1.
     let at = |u: usize, v: usize| jet[4 * u + v];
@@ -113,22 +116,37 @@ struct Fit<'a> {
     target: Rational,
     jets: BTreeMap<[Rational; 2], Jet>,
     proved: BTreeMap<Bounds, Rational>,
+    joins: [BTreeSet<Rational>; 2],
+    distance64: f64,
+    target64: f64,
     digits: u32,
 }
 
 impl Fit<'_> {
     fn jet(&mut self, key: [Rational; 2], dec: &mut Decider) -> Result<&Jet, Refusal> {
+        let sided: [bool; 2] = std::array::from_fn(|axis| self.joins[axis].contains(&key[axis]));
         Ok(match self.jets.entry(key) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
+                let count = sided.map(|both| 1 + usize::from(both));
                 // The fixed cubic derivative table and four vector jets.
-                dec.charge_work(1024)?;
+                dec.charge_work(1024 * (count[0] * count[1]) as u64)?;
                 let [u, v] = entry.key().each_ref().map(Rational::to_f64_nearest);
-                let values = offset_jet(
-                    &self.approx,
-                    Vector2::new(u, v),
-                    self.distance.to_f64_nearest(),
-                )?;
+                let mut values = [Vector3::new(0.0, 0.0, 0.0); 4];
+                for &left_u in &[false, true][..count[0]] {
+                    for &left_v in &[false, true][..count[1]] {
+                        let jet = offset_jet(
+                            &self.approx,
+                            Vector2::new(u, v),
+                            [left_u, left_v],
+                            self.distance64,
+                        )?;
+                        for (sum, value) in values.iter_mut().zip(jet) {
+                            *sum = *sum + value;
+                        }
+                    }
+                }
+                let values = values.map(|value| value / (count[0] * count[1]) as f64);
                 let mut jet = [(); 4].map(|_| [(); 3].map(|_| Rational::zero()));
                 for (point, value) in jet.iter_mut().zip(values) {
                     for (coordinate, value) in point.iter_mut().zip([value.x, value.y, value.z]) {
@@ -206,22 +224,21 @@ impl Fit<'_> {
             return Ok(None);
         }
         let points = self.controls(&bounds, dec)?;
-        if self.estimate(&bounds, &points, dec)? <= self.target.to_f64_nearest() {
+        if self.estimate(&bounds, &points, dec)? <= 0.45 * self.target64 {
             let patch = RationalSplineSurface::bicubic_bezier(
                 bounds.each_ref().map(|x| x.each_ref()),
                 points,
                 dec,
             )?
             .to_offset_fit(dec)?;
-            if let Some(bound) = patch.normal_offset_span_error(
+            if let Some(bound) = patch.normal_offset_span_within(
                 self.source,
                 spans.map(|span| span.source_span),
                 [3; 2],
                 self.distance,
                 &self.target,
                 dec,
-            )? && !dec.exact_cmp(&bound, &self.target)?.is_gt()
-            {
+            )? {
                 self.proved.insert(bounds, bound);
                 return Ok(None);
             }
@@ -240,7 +257,7 @@ impl Fit<'_> {
 
     fn finish(
         &mut self,
-        axes: &[Cow<'_, [OffsetInterval]>; 2],
+        axes: &[Vec<OffsetInterval>; 2],
         tolerance: &Rational,
         dec: &mut Decider,
     ) -> Result<CertifiedSplineOffset, Refusal> {
@@ -285,39 +302,78 @@ impl Fit<'_> {
         });
         let count = shifts.each_ref().map(Vec::len);
         let mut points = reserve(product(count[0], count[1])?, dec)?;
-        let mut rounding = Rational::zero();
         for (u, du) in &shifts[0] {
             for (v, dv) in &shifts[1] {
-                let point = control(self.jet([(*u).clone(), (*v).clone()], dec)?, du, dv, dec)?;
-                let mut rounded = [(); 3].map(|_| Rational::zero());
-                let mut shift = Rational::zero();
-                for (out, value) in rounded.iter_mut().zip(&point) {
-                    *out = round_decimal(value, self.digits, dec)?;
-                    let difference = dec.exact_sub(out, value)?.abs();
-                    shift = dec.exact_add(&shift, &difference)?;
-                }
-                if dec.exact_cmp(&shift, &rounding)?.is_gt() {
-                    rounding = shift;
-                }
-                points.push(rounded);
+                points.push(control(
+                    self.jet([(*u).clone(), (*v).clone()], dec)?,
+                    du,
+                    dv,
+                    dec,
+                )?);
             }
+        }
+        let weights = vec![Rational::one(); points.len()];
+        let unrounded = RationalSplineSurface::new([3; 2], knots, count, points, weights, dec)?;
+        let mut max = Rational::zero();
+        for u in &axes[0] {
+            for v in &axes[1] {
+                let bounds = [u.bounds.clone(), v.bounds.clone()];
+                let tile =
+                    unrounded.extracted(bounds.each_ref().map(|axis| axis.each_ref()), dec)?;
+                let certified = self.controls(&bounds, dec)?;
+                if tile.control_count() != [4; 2]
+                    || tile.weights().iter().any(|w| w != &Rational::one())
+                {
+                    return Err(failure(
+                        "assembled offset cell is not a unit-weight bicubic",
+                    ));
+                }
+                for (actual, proved) in tile.controls().iter().zip(certified) {
+                    for (a, b) in actual.iter().zip(&proved) {
+                        if !dec.exact_eq(a, b)? {
+                            return Err(failure(
+                                "assembled offset cell differs from the proved patch",
+                            ));
+                        }
+                    }
+                }
+                let bound = &self.proved[&bounds];
+                if dec.exact_cmp(bound, &max)?.is_gt() {
+                    max = dec.exact_clone(bound)?;
+                }
+            }
+        }
+        let mut rounded_points = reserve(unrounded.controls().len(), dec)?;
+        let mut rounding = Rational::zero();
+        for point in unrounded.controls() {
+            let mut rounded = [(); 3].map(|_| Rational::zero());
+            let mut shift = Rational::zero();
+            for (out, value) in rounded.iter_mut().zip(point) {
+                *out = round_decimal(value, self.digits, dec)?;
+                let difference = dec.exact_sub(out, value)?.abs();
+                shift = dec.exact_add(&shift, &difference)?;
+            }
+            if dec.exact_cmp(&shift, &rounding)?.is_gt() {
+                rounding = shift;
+            }
+            rounded_points.push(rounded);
         }
         // Unit weights make the pointwise change a convex combination of
         // the control changes. Rounding does not alter knot multiplicities.
-        let mut max = Rational::zero();
-        for bound in self.proved.values() {
-            if dec.exact_cmp(bound, &max)?.is_gt() {
-                max = dec.exact_clone(bound)?;
-            }
-        }
         let error_upper_mm = dec.exact_add(&max, &rounding)?;
         if dec.exact_cmp(&error_upper_mm, tolerance)?.is_gt() {
             return Err(failure(
                 "adaptive offset control rounding exceeds tolerance",
             ));
         }
-        let weights = vec![Rational::one(); points.len()];
-        let net = RationalSplineSurface::new([3; 2], knots, count, points, weights, dec)?;
+        let net = RationalSplineSurface::new(
+            [3; 2],
+            unrounded.knots().map(<[Rational]>::to_vec),
+            count,
+            rounded_points,
+            unrounded.weights().to_vec(),
+            dec,
+        )?;
         Ok(CertifiedSplineOffset {
             net,
             error_upper_mm,
@@ -333,19 +389,34 @@ pub(super) fn fit(
     tolerance: &Rational,
     digits: u32,
     dec: &mut Decider,
-) -> Result<CertifiedSplineOffset, Refusal> {
+) -> Result<Option<CertifiedSplineOffset>, Refusal> {
+    if !initial.iter().zip(source.degrees()).any(|(axis, degree)| {
+        axis.windows(2)
+            .any(|pair| pair[1].source_span - pair[0].source_span + 1 >= degree)
+    }) {
+        return Ok(None);
+    }
+    let approx = approximation(source, dec)?;
+    let distance64 = distance.to_f64_nearest();
+    let target = tolerance * &Rational::from_ratio(49, 50).unwrap();
+    let target64 = target.to_f64_nearest();
+    let Some(kinks::Plan { mut axes, joins }) =
+        kinks::plan(&approx, initial, distance64, target64, dec)?
+    else {
+        return Ok(None);
+    };
     let mut fit = Fit {
         source: carrier,
-        approx: approximation(source, dec)?,
+        approx,
         distance,
-        target: tolerance * &Rational::from_ratio(49, 50).unwrap(),
+        target,
         jets: BTreeMap::new(),
         proved: BTreeMap::new(),
         digits,
+        joins,
+        distance64,
+        target64,
     };
-    let mut axes = initial
-        .each_ref()
-        .map(|axis| Cow::Borrowed(axis.as_slice()));
     for _ in 0..14 {
         let [nu, nv] = axes.each_ref().map(|axis| axis.len());
         if product(nu, nv)? > 2048 {
@@ -364,22 +435,21 @@ pub(super) fn fit(
             }
         }
         if refine.iter().all(|axis| !axis.contains(&true)) {
-            return fit.finish(&axes, tolerance, dec);
+            return fit.finish(&axes, tolerance, dec).map(Some);
         }
         for (axis, splits) in axes.iter_mut().zip(refine) {
             let mut next = reserve(
                 axis.len() + splits.iter().filter(|split| **split).count(),
                 dec,
             )?;
-            let previous = std::mem::replace(axis, Cow::Borrowed(&[])).into_owned();
-            for (span, refine) in previous.into_iter().zip(splits) {
+            for (span, refine) in axis.drain(..).zip(splits) {
                 if refine {
                     next.extend(split(&span, dec)?);
                 } else {
                     next.push(span);
                 }
             }
-            *axis = Cow::Owned(next);
+            *axis = next;
         }
     }
     Err(failure("adaptive offset could not certify the whole face"))

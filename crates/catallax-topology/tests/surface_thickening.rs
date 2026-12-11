@@ -322,23 +322,30 @@ fn imported_nonplanar_offset_bounds_signed_position_after_refinement() {
     let target = q("1/400");
     let (fit, work) = with_operation_budget(100_000_000, || {
         let mut dec = Decider::default();
-        // A bicubic representation of S(u,v) = (u, v, uv).
-        let coordinates = ["0", "1/3", "2/3", "1"].map(q);
-        let points = coordinates
+        // S_z = uv + max(u - 1/2, 0)^2. Across u = 1/2, the
+        // source is C1 but its offset's cross derivative jumps.
+        let u_nodes = ["0", "1/6", "1/3", "2/3", "5/6", "1"].map(q);
+        let increments = ["0", "0", "0", "0", "1/12", "1/4"].map(q);
+        let v_nodes = ["0", "1/3", "2/3", "1"].map(q);
+        let points = u_nodes
             .iter()
-            .flat_map(|u| {
-                coordinates
+            .zip(&increments)
+            .flat_map(|(u, increment)| {
+                v_nodes
                     .iter()
-                    .map(move |v| [u.clone(), v.clone(), u * v])
+                    .map(move |v| [u.clone(), v.clone(), &(u * v) + increment])
             })
             .collect();
-        let knots = || ["0", "0", "0", "0", "1", "1", "1", "1"].map(q).to_vec();
+        let knots_u = ["0", "0", "0", "0", "1/2", "1/2", "1", "1", "1", "1"]
+            .map(q)
+            .to_vec();
+        let knots_v = ["0", "0", "0", "0", "1", "1", "1", "1"].map(q).to_vec();
         let source = RationalSplineSurface::new(
             [3; 2],
-            [knots(), knots()],
-            [4; 2],
+            [knots_u, knots_v],
+            [6, 4],
             points,
-            vec![q("1"); 16],
+            vec![q("1"); 24],
             &dec,
         )
         .unwrap();
@@ -351,13 +358,21 @@ fn imported_nonplanar_offset_bounds_signed_position_after_refinement() {
     });
     let fit = fit.unwrap();
     assert!(!work.exhausted && fit.error_upper_mm() <= &target);
-    // The unit normal at (3/4, 0) is (0, -3/5, 4/5).
+    let mut dec = Decider::default();
+    // The unit normal at (0, 3/4) is (-3/5, 0, 4/5).
     assert_offset_point(
         &fit,
-        [&q("3/4"), &q("0")],
-        ["3/4", "-3/40", "1/10"].map(q),
-        &Decider::default(),
+        [&q("0"), &q("3/4")],
+        ["-3/40", "3/4", "1/10"].map(q),
+        &dec,
     );
+    let atlas = catallax_shapes::RationalAtlas::partition_with_polynomial_bounds(
+        fit.net().to_surface(&mut dec).unwrap(),
+        [false; 2],
+        &mut dec,
+    )
+    .unwrap();
+    assert_eq!(atlas.len(), 1);
 }
 
 #[test]

@@ -100,33 +100,51 @@ def pin_date(app, epoch):
     source.write_text(text.replace(old, f"let secs = {epoch}u64;"))
 
 
-def build(args):
-    manifest = args.app / "crates/soliddraft-kernel-catallax/Cargo.toml"
-    original = manifest.read_text()
-    pin_date(args.app, int(os.environ["SOURCE_DATE_EPOCH"]))
-    instrument_scene(args.app)
-    native = args.app / "crates/soliddraft-kernel-catallax/src/native.rs"
+def prepare(app, epoch):
+    """Rewrite the released source once for both revisions.
+
+    Returns the adapter manifest as released, for `depend_on`.
+    """
+    original = (app / "crates/soliddraft-kernel-catallax/Cargo.toml").read_text()
+    pin_date(app, epoch)
+    instrument_scene(app)
+    native = app / "crates/soliddraft-kernel-catallax/src/native.rs"
     source = native.read_text()
     old = "Ok(FaceRef { face: face_pattern, touching: vec![], near })"
     assert source.count(old) == 1, "unexpected released face-selector constructor"
     native.write_text(source.replace(
         old, "Ok(FaceRef { face: Some(face_pattern), touching: vec![], near })"))
-    adapter = args.app / "crates/soliddraft-kernel-catallax/src/lib.rs"
+    adapter = app / "crates/soliddraft-kernel-catallax/src/lib.rs"
     text = adapter.read_text()
     old = '                radius: native::number(radius, "fillet radius")?,'
     assert text.count(old) == 1, "unexpected released fillet constructor"
     adapter.write_text(text.replace(
         old, old + "\n                overflow: None,\n                corner: None,"))
+    return original
+
+
+def depend_on(app, original, root, sha):
+    """Build the adapter against one kernel checkout and name its revision."""
+    text, count = re.subn(
+        r'^(catallax-[a-z-]+) = \{ git = "https://github.com/BohnBawerick/catallax", rev = "[0-9a-f]{40}" \}',
+        lambda m: f'{m[1]} = {{ path = "{root / "crates" / m[1]}" }}', original, flags=re.M)
+    assert count == 13, f"unexpected adapter dependency inventory: {count}"
+    (app / "crates/soliddraft-kernel-catallax/Cargo.toml").write_text(text)
+    pin(app, sha)
+
+
+def released_commit(app):
+    """The application commit the checkout stands at."""
+    return subprocess.check_output(["git", "-C", str(app), "rev-parse", "HEAD"], text=True).strip()
+
+
+def build(args):
+    original = prepare(args.app, int(os.environ["SOURCE_DATE_EPOCH"]))
     args.binaries.mkdir(parents=True)
     env = {**os.environ, "CARGO_TARGET_DIR": str(args.binaries.parent / "edit-build")}
     for revision, root, sha in [("baseline", args.baseline, os.environ["BASE_SHA"]),
                                 ("candidate", args.candidate, os.environ["HEAD_SHA"])]:
-        text, count = re.subn(
-            r'^(catallax-[a-z-]+) = \{ git = "https://github.com/BohnBawerick/catallax", rev = "[0-9a-f]{40}" \}',
-            lambda m: f'{m[1]} = {{ path = "{root / "crates" / m[1]}" }}', original, flags=re.M)
-        assert count == 13, f"unexpected adapter dependency inventory: {count}"
-        manifest.write_text(text)
-        pin(args.app, sha)
+        depend_on(args.app, original, root, sha)
         subprocess.run(["cargo", "build", "--release", "-p", "soliddraft-cli", "-j", "2"],
                        cwd=args.app, env=env, check=True)
         binary = Path(env["CARGO_TARGET_DIR"]) / "release/soliddraft"
@@ -548,7 +566,7 @@ def run(args):
                                               for phase in ("edit", "display", "measurement")},
                                     certified_build_ms=statistics.median(s["certified"]["timing"]["build_ms"] for s in rows),
                                     certified_display_ms=statistics.median(s["certified"]["timing"]["display_ms"] for s in rows)))
-    report = dict(base=pins[0], head=pins[1], soliddraft="04f45bf40c119d5387836173727a3905db094e4a",
+    report = dict(base=pins[0], head=pins[1], soliddraft=released_commit(args.app),
                   core=core, measured_pairs=MEASURED_PAIRS,
                   binary_sha256={r: hashlib.sha256((args.binaries / r).read_bytes()).hexdigest()
                                             for r in ("baseline", "candidate")},

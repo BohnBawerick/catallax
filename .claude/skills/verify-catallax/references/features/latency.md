@@ -70,7 +70,7 @@ that path.
 
 ### Hosted SolidDraft edit pairs
 
-The `edits` job in `.github/workflows/rounded-step-speed.yml` extends the rounded-export comparison with the five named edits from SolidDraft 0.2.0. It builds the same released application source twice against the pull request's base and head. The application's scenario runner captures bracket dimension/value edits, drawing extrusion edit and reference extrusion/dimension edits, including their visible selectable viewport results. Explicit file-export checks after a click are omitted from this timing run; no click or work allowance changes.
+The `edits` job in `.github/workflows/rounded-step-speed.yml` extends the rounded-export comparison with the five named edits from SolidDraft 0.2.0. It builds the same released application source twice against the pull request's base and head. That source is SolidDraft commit `04f45bf40c119d5387836173727a3905db094e4a`, kept in this repository as a git pack under `ci/edit-app/`. `ci/edit-app.py unpack` checks it out with `HEAD` at that commit, so the job reads no other repository. The application's scenario runner captures bracket dimension/value edits, drawing extrusion edit and reference extrusion/dimension edits, including their visible selectable viewport results. Explicit file-export checks after a click are omitted from this timing run; no click or work allowance changes.
 
 The pinned application caller is migrated to the current optional `FaceRef.face` API by wrapping its existing required origin pattern in `Some`. Both revisions receive this identical constructor update; it neither selects all faces nor changes the serialized origin filter.
 

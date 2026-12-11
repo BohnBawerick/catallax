@@ -1,12 +1,15 @@
-//! The P8 thread on its boss: a round thread swept as a screw and united
-//! with the boss it winds round.
+//! P8: a round thread swept as a screw and united with the boss it winds
+//! round, then a spring swept the same way and united through the plate.
 
 use catallax_app::{NumericalOptions, numerical_sweeps};
+use catallax_measure::Accuracy;
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
 use serde_json::{Value, json};
 
 const P8: &str = include_str!("../../../tools/checkpoint/phase2/P8-spring-threaded-boss.json");
+const CASE: &str =
+    include_str!("../../../tools/checkpoint/phase2/cases/P8-spring-threaded-boss.json");
 
 /// The checkpoint recipe up to and including one step.
 fn prefix(result: &str) -> Value {
@@ -81,6 +84,98 @@ fn the_thread_unites_with_its_boss() {
     });
     file.unwrap_or_else(|error| panic!("{step_work:?}: {error:?}"));
     assert!(!step_work.exhausted, "{step_work:?}");
+}
+
+#[test]
+fn the_spring_unites_through_the_plate() {
+    // On main this union refused with boolean.sampling-budget: the plate's
+    // top face cuts 16 wall patches of the spring along curves that are not
+    // rows, and the imprint could not sample the face they bound.
+    let (built, work) = build(prefix("part"), 100_000_000);
+    let body = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    assert!(!work.exhausted, "{work:?}");
+    let counts = body.body().counts();
+    // The spring leaves the plate through one hole in its top face. Six of
+    // its wall patches stay inside the plate and sixteen are cut in two.
+    assert_eq!(counts.faces, 341, "{counts:?}");
+    assert_eq!(counts.ring_edges, 0, "{counts:?}");
+    let (file, step_work) = with_operation_budget(100_000_000, || {
+        catallax_step::numerical::build(body.body(), &Default::default(), &mut Decider::default())
+    });
+    file.unwrap_or_else(|error| panic!("{step_work:?}: {error:?}"));
+    assert!(!step_work.exhausted, "{step_work:?}");
+}
+
+#[test]
+fn the_checkpoint_edit_builds() {
+    // The head-to-head case's edit: spring rise 15 to 17.5.
+    let case: Value = serde_json::from_str(CASE).unwrap();
+    let edit = &case["edit"];
+    let mut recipe = prefix("part");
+    let step = recipe["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|step| step["id"] == edit["step"])
+        .unwrap();
+    let mut target = &mut recipe["steps"][step];
+    for key in edit["path"].as_array().unwrap() {
+        target = match key.as_u64() {
+            Some(index) => &mut target[index as usize],
+            None => &mut target[key.as_str().unwrap()],
+        };
+    }
+    assert_eq!(*target, json!("15"));
+    *target = edit["value"].clone();
+    let (built, work) = build(recipe, 100_000_000);
+    let body = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    assert!(!work.exhausted, "{work:?}");
+    assert_eq!(body.body().counts().faces, 343);
+}
+
+#[test]
+fn screw_wall_properties_fit_a_request() {
+    // On main either request exhausted 400M: a screw wall's weight depends
+    // on both parameters, and only a weight in the profile parameter alone
+    // had a path of one-variable integrals.
+    let contains = |found: &catallax_measure::Enclosure, expected: f64| {
+        found.lo.to_f64_nearest() <= expected + 1e-9 && found.hi.to_f64_nearest() >= expected - 1e-9
+    };
+    let pi = std::f64::consts::PI;
+    // A round section of radius 0.6 turned 16 pi about the axis at radius 8.
+    // The rise moves it in its own plane, so it adds no volume.
+    let (built, work) = build(prefix("thread"), 20_000_000);
+    let thread = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    let (found, work) = with_operation_budget(100_000_000, || {
+        thread.properties(&Accuracy::default(), &mut Decider::default())
+    });
+    let found = found.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    assert!(!work.exhausted, "{work:?}");
+    assert!(
+        contains(&found.fitted.volume, 46.08 * pi * pi),
+        "{:?}",
+        found.fitted.volume
+    );
+    // The plate, the boss and the half of the section outside the boss wall.
+    let (built, work) = build(prefix("threaded"), 100_000_000);
+    let threaded = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    let accuracy = Accuracy {
+        relative: Rational::parse("1e-9").unwrap(),
+        absolute: Rational::parse("1e-9").unwrap(),
+    };
+    let (found, work) = with_operation_budget(100_000_000, || {
+        threaded.properties(&accuracy, &mut Decider::default())
+    });
+    let found = found.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    assert!(!work.exhausted, "{work:?}");
+    assert!(
+        contains(
+            &found.fitted.volume,
+            10_000.0 + 1282.304 * pi + 23.04 * pi * pi
+        ),
+        "{:?}",
+        found.fitted.volume
+    );
 }
 
 #[test]

@@ -39,11 +39,9 @@ pub(crate) fn build_recipe<T>(
         // The legacy exact build takes priority even where the application
         // would stop the exact fillet early. Refund only a refusal we retry.
         let attempt = catallax_numbers::refund_on_refusal(|| match exact(dec) {
-            Err(error @ BuildError::Geometry { ref step, .. })
-                if recipe
-                    .steps
-                    .iter()
-                    .any(|entry| entry.id == *step && can_fit(&entry.op)) =>
+            Err(error)
+                if matches!(&error, BuildError::Geometry { step, .. }
+                    if recipe.steps.iter().any(|entry| entry.id == *step && can_fit(&entry.op))) =>
             {
                 Err(error)
             }
@@ -191,7 +189,7 @@ fn publish(
         retained,
     } = admitted;
     let admitted_work = current_operation_work().used;
-    let span = OperationSpan::begin("brep", result, "numerical-step", dec);
+    let span = OperationSpan::begin("brep", &result, "numerical-step", dec);
     let artifact = step::build(&body, &embedding_step_options(tolerance.clone()), dec);
     span.finish(dec, artifact.as_ref().err(), None);
     let artifact = match artifact {
@@ -206,7 +204,7 @@ fn publish(
             return Err(error);
         }
     };
-    let span = OperationSpan::begin("brep", result, "numerical-step-reread", dec);
+    let span = OperationSpan::begin("brep", &result, "numerical-step-reread", dec);
     let checked = artifact.check_written(&reread, dec);
     span.finish(dec, checked.as_ref().err(), None);
     if let Err(error) = checked {

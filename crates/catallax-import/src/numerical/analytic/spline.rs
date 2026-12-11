@@ -148,14 +148,22 @@ pub(super) fn carrier(
                     _ => Ok(None),
                 };
             };
-            let crate::Surface::BSpline(basis) = basis else {
-                return Err(refused(
-                    face,
-                    "an offset of an analytic surface is outside this family",
-                ));
+            use crate::geometry_source::OffsetBasis;
+            let (basis, revolution) = match basis {
+                OffsetBasis::Surface(crate::Surface::BSpline(basis)) => (basis.geometry, None),
+                OffsetBasis::Surface(_) => {
+                    return Err(refused(
+                        face,
+                        "an offset of an analytic surface is outside this family",
+                    ));
+                }
+                OffsetBasis::Revolution(revolution) => match revolution.meridian_strip(dec)? {
+                    Some(strip) => (strip, Some(revolution)),
+                    None => (revolution.surface(dec)?.geometry, None),
+                },
             };
             let target = &options.tolerance_mm / &Rational::from_i64(OFFSET_SHARE);
-            let basis = decimal_parameters(basis.geometry, dec)?;
+            let basis = decimal_parameters(basis, dec)?;
             let fit = catallax_numbers::capped_attempt(|| {
                 catallax_numbers::cap_attempt(OFFSET_WORK);
                 n::surface::certified_offset(&basis, distance, &target, dec)
@@ -166,7 +174,11 @@ pub(super) fn carrier(
                     format!("the offset fit did not certify: {}", refusal.detail),
                 )
             })?;
-            (fit.net().clone(), Some(fit.error_upper_mm().clone()))
+            let net = match revolution {
+                Some(revolution) => revolution.sweep_fit(fit.net(), dec)?,
+                None => fit.net().clone(),
+            };
+            (net, Some(fit.error_upper_mm().clone()))
         }
         _ => return Ok(None),
     };

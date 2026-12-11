@@ -135,8 +135,108 @@ fn revolved(
     })
 }
 
+pub(crate) struct Revolution {
+    profile: StepSplineCurve,
+    origin: Vec3,
+    axis: Vec3,
+}
+
+impl Revolution {
+    pub(crate) fn surface(self, dec: &Decider) -> Result<StepSplineSurface, ImportRefusal> {
+        revolved(self.profile, &self.origin, &self.axis, dec)
+    }
+
+    /// A strip whose normal at its first row is the revolution's starting
+    /// normal. All controls must lie in a meridian half-plane off the axis.
+    pub(crate) fn meridian_strip(
+        &self,
+        dec: &mut Decider,
+    ) -> Result<Option<RationalSplineSurface>, ImportRefusal> {
+        use crate::planar_arithmetic as a;
+
+        let profile = &self.profile.geometry;
+        let radial = a::sub(&profile.controls()[0], &self.origin, dec)?;
+        let tangent = a::cross(&self.axis, &radial, dec)?;
+        let scale = tangent.iter().map(Rational::abs).max().unwrap();
+        if scale.is_zero() {
+            return Ok(None);
+        }
+        for p in profile.controls() {
+            let radial = a::sub(p, &self.origin, dec)?;
+            let plane = a::dot(&radial, &tangent, dec)?;
+            if !plane.is_zero() {
+                return Ok(None);
+            }
+            let azimuth = a::cross(&self.axis, &radial, dec)?;
+            if a::dot(&azimuth, &tangent, dec)?.sign() != catallax_numbers::Sign::Positive {
+                return Ok(None);
+            }
+        }
+        let mut direction = tangent;
+        for value in &mut direction {
+            *value = a::arithmetic(value, &scale, '/', dec)?;
+        }
+        dec.charge_work(profile.controls().len() as u64)
+            .map_err(spline::source_error)?;
+        let mut controls = Vec::with_capacity(2 * profile.controls().len());
+        controls.extend(profile.controls().iter().cloned());
+        for p in profile.controls() {
+            controls.push([
+                a::arithmetic(&p[0], &direction[0], '+', dec)?,
+                a::arithmetic(&p[1], &direction[1], '+', dec)?,
+                a::arithmetic(&p[2], &direction[2], '+', dec)?,
+            ]);
+        }
+        let weights = [profile.weights(), profile.weights()].concat();
+        let knots = [0, 0, 1, 1].map(Rational::from_i64).to_vec();
+        RationalSplineSurface::new(
+            [1, profile.degree()],
+            [knots, profile.knots().to_vec()],
+            [2, profile.controls().len()],
+            controls,
+            weights,
+            dec,
+        )
+        .map(Some)
+        .map_err(spline::source_error)
+    }
+
+    /// The same rotations preserve the distance from the certified offset of
+    /// the strip's first row. The order of the surface parameters is unchanged.
+    pub(crate) fn sweep_fit(
+        mut self,
+        strip: &RationalSplineSurface,
+        dec: &Decider,
+    ) -> Result<RationalSplineSurface, ImportRefusal> {
+        let length = strip.control_count()[1];
+        self.profile.geometry = RationalSplineCurve::new(
+            strip.degrees()[1],
+            strip.knots()[1].to_vec(),
+            strip.controls()[..length].to_vec(),
+            strip.weights()[..length].to_vec(),
+            dec,
+        )
+        .map_err(spline::source_error)?;
+        Ok(self.surface(dec)?.geometry)
+    }
+}
+
+/// The exact source frame of an axial ellipse extrusion, before any
+/// numerical trim admission. A negative sweep reverses the source normal.
+pub(crate) struct AxialEllipse {
+    pub(crate) frame: Placement,
+    pub(crate) axes: [Rational; 2],
+    pub(crate) reversed: bool,
+}
+
 impl Reader<'_> {
     pub(super) fn revolution(&self, id: u64) -> Result<Surface, ImportRefusal> {
+        Ok(Surface::BSpline(
+            self.revolution_source(id)?.surface(self.dec)?,
+        ))
+    }
+
+    pub(super) fn revolution_source(&self, id: u64) -> Result<Revolution, ImportRefusal> {
         let args = self.args(id, "SURFACE_OF_REVOLUTION")?;
         if args.len() != 3 {
             return Err(malformed("SURFACE_OF_REVOLUTION requires three fields"));
@@ -153,9 +253,48 @@ impl Reader<'_> {
             Some(id) => self.direction(id)?,
             None => [Rational::zero(), Rational::zero(), Rational::one()],
         };
-        Ok(Surface::BSpline(revolved(
-            profile, &origin, &axis, self.dec,
-        )?))
+        Ok(Revolution {
+            profile,
+            origin,
+            axis,
+        })
+    }
+
+    pub(super) fn axial_ellipse(&self, id: u64) -> Result<Option<AxialEllipse>, ImportRefusal> {
+        use crate::planar_arithmetic as a;
+        use catallax_numbers::Sign;
+
+        let args = self.args(id, "SURFACE_OF_LINEAR_EXTRUSION")?;
+        let profile = reference(args, 1)?;
+        if self.entity(profile)?.part("ELLIPSE").is_none() {
+            return Ok(None);
+        }
+        let Curve::Ellipse(frame, first, second) = self.curve(profile)? else {
+            return Ok(None);
+        };
+        let vector = self.args(reference(args, 2)?, "VECTOR")?;
+        let direction = self.direction(reference(vector, 1)?)?;
+        let magnitude = self.length(vector, 2)?;
+        if magnitude.is_zero() {
+            return Err(malformed("extrusion vector must not be zero"));
+        }
+        let mut meter = Decider::new(*self.dec.policy());
+        meter.set_deadline(self.dec.deadline());
+        if a::cross(&direction, &frame.axis, &mut meter)?
+            .iter()
+            .any(|x| !x.is_zero())
+        {
+            return Ok(None);
+        }
+        let alignment = a::dot(&direction, &frame.axis, &mut meter)?.sign();
+        if alignment == Sign::Zero {
+            return Err(malformed("extrusion direction must not be zero"));
+        }
+        Ok(Some(AxialEllipse {
+            frame,
+            axes: [first, second],
+            reversed: alignment != magnitude.sign(),
+        }))
     }
 
     pub(super) fn linear_extrusion(
@@ -291,6 +430,42 @@ mod tests {
             .unwrap(),
             closed: Some(false),
             self_intersect: Some(false),
+        }
+    }
+
+    #[test]
+    fn signed_meridian_offset_follows_the_oriented_revolution() {
+        let mut dec = Decider::default();
+        let one = Rational::one();
+        let zero = Rational::zero();
+        let quarter = Rational::from_ratio(1, 4).unwrap();
+        for distance in [&quarter, &-&quarter] {
+            let source = Revolution {
+                profile: meridian(),
+                origin: [(); 3].map(|_| zero.clone()),
+                axis: [zero.clone(), zero.clone(), one.clone()],
+            };
+            let strip = source.meridian_strip(&mut dec).unwrap().unwrap();
+            let fitted = catallax_topology::numerical::surface::certified_offset(
+                &strip,
+                distance.clone(),
+                &quarter,
+                &mut dec,
+            )
+            .unwrap();
+            assert!(fitted.error_upper_mm().is_zero());
+            let surface = source
+                .sweep_fit(fitted.net(), &dec)
+                .unwrap()
+                .to_surface(&mut dec)
+                .unwrap();
+            let radius = &one + distance;
+            for (span, u, x) in [(2, zero.clone(), radius.clone()), (6, 2.into(), -radius)] {
+                let actual = surface
+                    .rational_point_on_span([span, 1], [&u, &quarter], &mut dec)
+                    .unwrap();
+                assert_eq!(actual, [x, zero.clone(), quarter.clone()]);
+            }
         }
     }
 

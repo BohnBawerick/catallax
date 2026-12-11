@@ -317,6 +317,11 @@ fn context_field(count: usize, id: EntityId) -> Result<usize, ImportRefusal> {
     }
 }
 
+pub(crate) enum OffsetBasis {
+    Surface(crate::Surface),
+    Revolution(crate::recognize::Revolution),
+}
+
 /// An unmapped or unresolved source reference, retaining its graph and length units.
 /// It supplies no native incidence or material certificate.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -366,19 +371,53 @@ impl RetainedGeometry {
             dec,
         )
     }
-    /// An `OFFSET_SURFACE`'s basis, read exactly as `recognized_surface`
-    /// reads a surface of a face bounded by `loops`, and its signed distance
-    /// in millimetres. `None` for any other surface.
+
+    pub(crate) fn elliptic_extrusion(
+        &self,
+        dec: &Decider,
+    ) -> Result<Option<crate::recognize::AxialEllipse>, ImportRefusal> {
+        if self
+            .source
+            .entity(self.entity)?
+            .part("SURFACE_OF_LINEAR_EXTRUSION")
+            .is_none()
+        {
+            return Ok(None);
+        }
+        crate::recognize::source_axial_ellipse(
+            &self.source.graph,
+            self.entity,
+            &self.length_mm,
+            dec,
+        )
+    }
+
+    /// An `OFFSET_SURFACE`'s exact basis and signed distance in millimetres.
+    /// A revolution keeps its profile and axis for a meridian certificate.
     pub(crate) fn offset_basis(
         &self,
         loops: &[crate::FaceLoop],
         dec: &mut Decider,
-    ) -> Result<Option<(crate::Surface, catallax_numbers::Rational)>, ImportRefusal> {
+    ) -> Result<Option<(OffsetBasis, catallax_numbers::Rational)>, ImportRefusal> {
         let Geometry::Surface(Surface::Offset(basis, distance, _)) =
             self.source.geometry(self.entity, dec)?
         else {
             return Ok(None);
         };
+        let distance = &distance * &self.length_mm;
+        if self
+            .source
+            .entity_types(basis)?
+            .contains(&"SURFACE_OF_REVOLUTION")
+        {
+            let source = crate::recognize::source_revolution(
+                &self.source.graph,
+                basis,
+                &self.length_mm,
+                dec,
+            )?;
+            return Ok(Some((OffsetBasis::Revolution(source), distance)));
+        }
         let surface = crate::recognize::source_surface(
             &self.source.graph,
             basis,
@@ -387,7 +426,7 @@ impl RetainedGeometry {
             self.body,
             dec,
         )?;
-        Ok(Some((surface, &distance * &self.length_mm)))
+        Ok(Some((OffsetBasis::Surface(surface), distance)))
     }
     pub(crate) fn recognized_line(
         &self,

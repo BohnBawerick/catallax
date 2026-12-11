@@ -4,6 +4,7 @@ use super::*;
 use catallax_numbers::Ball;
 use catallax_shapes::{Circle, Cylinder};
 pub(super) mod constructed;
+mod ellipses;
 mod spline;
 mod toroids;
 
@@ -230,6 +231,7 @@ fn curve(
                 ts.try_into().unwrap(),
             ))
         }
+        crate::Curve::Ellipse(..) if spline => ellipses::curve(edge, dec),
         crate::Curve::BSpline(_) if spline => spline::curve(edge, dec),
         _ => Err(unsupported(
             "the retained analytic source family requires finite lines and circular arcs",
@@ -268,14 +270,26 @@ fn definition(
         if let crate::Surface::Retained(source) = &face.surface {
             toroids::retained_refusal(source, dec)?;
         }
-        let spline_carrier = if spline {
+        let elliptic = if spline {
+            ellipses::Extrusion::read(face, dec)?
+        } else {
+            None
+        };
+        let spline_carrier = if spline && elliptic.is_none() {
             spline::carrier(solid, face, options, &mut parts.tolerances, dec)?
         } else {
             None
         };
-        let analytic = match &spline_carrier {
-            Some(_) => None,
-            None => Some(surface(face)?.0),
+        let analytic = if let Some(elliptic) = &elliptic {
+            Some(elliptic.surface())
+        } else if spline_carrier.is_some() {
+            None
+        } else {
+            Some(surface(face)?.0)
+        };
+        let uv_at = |p: &Vec3, dec: &mut Decider| match &elliptic {
+            Some(elliptic) => elliptic.parameters(p, dec),
+            None => parameters(p, face, dec),
         };
         let mut loops = Vec::new();
         // The u/v point of each vertex on a spline face, shared by its uses.
@@ -363,8 +377,8 @@ fn definition(
                             "the retained analytic source family requires finite lines and circular arcs",
                         ));
                     }
-                    let mut start = parameters(a, face, dec)?;
-                    let mut end = parameters(b, face, dec)?;
+                    let mut start = uv_at(a, dec)?;
+                    let mut end = uv_at(b, dec)?;
                     if matches!(face.surface, crate::Surface::Torus(..)) {
                         if let Some(previous) = trims.last() {
                             for axis in 0..2 {
@@ -380,16 +394,22 @@ fn definition(
                             end,
                             dec,
                         )?;
-                    } else if matches!(
-                        face.surface,
-                        crate::Surface::Cylinder(..) | crate::Surface::Cone(..)
-                    ) {
+                    } else if elliptic.is_some()
+                        || matches!(
+                            face.surface,
+                            crate::Surface::Cylinder(..) | crate::Surface::Cone(..)
+                        )
+                    {
                         if let Some(previous) = trims.last() {
                             start[0] = near(start[0].clone(), &previous.uv[1][0], dec)?;
                         }
                         let edge = &result.edges[index];
                         if edge.vertices[0] == edge.vertices[1] {
-                            end[0] = &start[0] + &rim_delta(source, face, forward, dec)?;
+                            let delta = match &elliptic {
+                                Some(elliptic) => elliptic.rim_delta(source, forward, dec)?,
+                                None => rim_delta(source, face, forward, dec)?,
+                            };
+                            end[0] = &start[0] + &delta;
                         } else {
                             let t =
                                 (&edge.parameters[0] + &edge.parameters[1]) / Rational::from_i64(2);
@@ -398,8 +418,7 @@ fn definition(
                                 .evaluate(&Ball::from_rational(&t, BITS), dec)?
                                 .ok_or_else(|| unsupported("analytic edge has no evaluator"))?;
                             let p = p.each_ref().map(Ball::mid);
-                            let middle =
-                                near(parameters(&p, face, dec)?[0].clone(), &start[0], dec)?;
+                            let middle = near(uv_at(&p, dec)?[0].clone(), &start[0], dec)?;
                             end[0] = near(end[0].clone(), &middle, dec)?;
                         }
                     }
@@ -417,20 +436,31 @@ fn definition(
                 loops.push(trims);
             }
         }
-        if matches!(
-            face.surface,
-            crate::Surface::Cylinder(..) | crate::Surface::Cone(..)
-        ) {
-            join_rims(&mut result, &mut loops, solid, face, repairs, dec)?;
+        if elliptic.is_some()
+            || matches!(
+                face.surface,
+                crate::Surface::Cylinder(..) | crate::Surface::Cone(..)
+            )
+        {
+            join_rims(
+                &mut result,
+                &mut loops,
+                solid,
+                face,
+                elliptic.as_ref(),
+                repairs,
+                dec,
+            )?;
         }
         if matches!(face.surface, crate::Surface::Torus(..)) {
             toroids::join_rims(&mut result, &mut loops, solid, face, repairs, dec)?;
         }
-        built.push((face, analytic, spline_carrier, loops));
+        let same_sense = face.same_sense ^ elliptic.is_some_and(|e| e.reversed);
+        built.push((face, analytic, spline_carrier, loops, same_sense));
     }
     // A spline face's exact carrier is built once every face's trims fit,
     // so a face that cannot be trimmed refuses before that work.
-    for (face, analytic, spline, loops) in built {
+    for (face, analytic, spline, loops, same_sense) in built {
         let surface = match (analytic, spline) {
             (Some(surface), _) => surface,
             (None, Some(spline)) => spline.surface(face, dec)?,
@@ -439,7 +469,7 @@ fn definition(
         result.faces.push(n::NumericalFace {
             key: face.name.clone(),
             surface,
-            sense: if face.same_sense {
+            sense: if same_sense {
                 Sense::Same
             } else {
                 Sense::Reversed
@@ -490,6 +520,7 @@ fn join_rims(
     loops: &mut Vec<Vec<n::NumericalTrim>>,
     solid: &Solid,
     face: &crate::Face,
+    elliptic: Option<&ellipses::Extrusion>,
     repairs: &mut Vec<NumericalTopologyRepair>,
     dec: &mut Decider,
 ) -> Result<(), ImportError> {
@@ -504,21 +535,25 @@ fn join_rims(
         &definition.edges[first.edge],
         &definition.edges[second.edge],
     ];
-    if rims
-        .iter()
-        .any(|e| e.vertices[0] != e.vertices[1] || !matches!(e.curve, Curve::Circle(_)))
-    {
+    if rims.iter().any(|e| {
+        e.vertices[0] != e.vertices[1]
+            || !(matches!(e.curve, Curve::Circle(_))
+                || (elliptic.is_some() && matches!(e.curve, Curve::Ellipse(_))))
+    }) {
         return Ok(());
     }
     let vertices = [rims[0].vertices[0], rims[1].vertices[0]];
     let start = &definition.vertices[vertices[0]].position;
     let end = &definition.vertices[vertices[1]].position;
     let delta = a::sub(end, start, dec)?;
-    let same_generator = match &face.surface {
-        crate::Surface::Cylinder(frame, _) => a::cross(&delta, &frame.axis, dec)?
+    let same_generator = match (elliptic, &face.surface) {
+        (Some(elliptic), _) => a::cross(&delta, &elliptic.frame().axis, dec)?
             .iter()
             .all(Rational::is_zero),
-        crate::Surface::Cone(..) => cones::same_generator(face, start, end)?,
+        (_, crate::Surface::Cylinder(frame, _)) => a::cross(&delta, &frame.axis, dec)?
+            .iter()
+            .all(Rational::is_zero),
+        (_, crate::Surface::Cone(..)) => cones::same_generator(face, start, end)?,
         _ => unreachable!(),
     };
     if delta.iter().all(Rational::is_zero)
@@ -541,7 +576,9 @@ fn join_rims(
         source_rim_edges: rims.map(|edge| edge.key.clone()),
         source_vertices: vertices.map(|v| definition.vertices[v].key.clone()),
         derived_seam_edge: key.clone(),
-        method: if matches!(face.surface, crate::Surface::Cone(..)) {
+        method: if elliptic.is_some() {
+            "paired_elliptic_cylinder_generatrix/1"
+        } else if matches!(face.surface, crate::Surface::Cone(..)) {
             "paired_cone_generatrix/1"
         } else {
             "paired_cylinder_generatrix/1"
@@ -908,7 +945,12 @@ pub(crate) fn spline_parts(file: &crate::StepFile) -> bool {
                     .loops
                     .iter()
                     .flat_map(|bound| &bound.edges)
-                    .any(|edge| matches!(edge.curve, crate::Curve::BSpline(_)))
+                    .any(|edge| {
+                        matches!(
+                            edge.curve,
+                            crate::Curve::BSpline(_) | crate::Curve::Ellipse(..)
+                        )
+                    })
         })
 }
 
@@ -932,7 +974,10 @@ fn outside_family(
         }
         let curved = !matches!(face.surface, crate::Surface::Plane(_)) && !spline_face(face);
         for edge in face.loops.iter().flat_map(|bound| &bound.edges) {
-            let spline = matches!(edge.curve, crate::Curve::BSpline(_));
+            let spline = matches!(
+                edge.curve,
+                crate::Curve::BSpline(_) | crate::Curve::Ellipse(..)
+            );
             if !(spline
                 || matches!(
                     edge.curve,

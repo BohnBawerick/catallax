@@ -157,6 +157,80 @@ fn missing_seam_joins_retained_rims_and_records_the_derived_edge() {
     )
     .unwrap();
 }
+
+#[test]
+fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
+    use catallax_import::tolerant::opened::{self, BodyView};
+    use catallax_shapes::Surface;
+
+    let original = String::from_utf8(source("0.")).unwrap();
+    let max = original
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix('#')?
+                .split_once('=')?
+                .0
+                .parse::<u64>()
+                .ok()
+        })
+        .max()
+        .unwrap();
+    let wall = original
+        .lines()
+        .find(|line| line.contains("=CYLINDRICAL_SURFACE("))
+        .unwrap();
+    let placement = refs(wall)[0];
+    let axes = original
+        .lines()
+        .find(|line| line.starts_with(&format!("#{placement}=")))
+        .unwrap();
+    let direction = refs(axes)[1];
+    let mut input = original.clone();
+    for rim in original.lines().filter(|line| line.contains("=CIRCLE(")) {
+        let ellipse = rim
+            .strip_suffix(");")
+            .unwrap()
+            .replace("=CIRCLE(", "=ELLIPSE(");
+        input = input.replace(rim, &format!("{ellipse},0.5);"));
+    }
+    let wall_id = wall.split_once('=').unwrap().0;
+    let profile = max + 1;
+    let sweep = max + 2;
+    input = input.replace(
+        wall,
+        &format!(
+            "{wall_id}=SURFACE_OF_LINEAR_EXTRUSION('',#{profile},#{sweep});\n\
+         #{profile}=ELLIPSE('',#{placement},1.,0.5);\n\
+         #{sweep}=VECTOR('',#{direction},1.);"
+        ),
+    );
+    let mut dec = Decider::default();
+    let opened = opened::open_step(
+        input.as_bytes(),
+        &sha256_hex(input.as_bytes()),
+        &StepId::new("ellipse-source").unwrap(),
+        Default::default(),
+        &mut dec,
+    )
+    .unwrap();
+    let Some(BodyView::Numerical(body)) = opened.body(0) else {
+        panic!(
+            "elliptic extrusion was not admitted: {:?}",
+            opened.bodies()[0].refusal()
+        );
+    };
+    assert!(body.definition().faces.iter().any(|face| {
+        matches!(&face.surface, Surface::EllipticCylinder(ellipse)
+            if ellipse.major_sq.as_rational() == Some(1.into())
+                && ellipse.minor_sq.as_rational() == Some(fixture::q("1/4")))
+    }));
+    let file = output::build(body, &NumericalStepOptions::default(), &mut dec).unwrap();
+    assert!(
+        std::str::from_utf8(file.bytes())
+            .unwrap()
+            .contains("SURFACE_OF_LINEAR_EXTRUSION(")
+    );
+}
 #[test]
 fn over_cap_source_incidence_and_exhausted_requests_return_no_body() {
     assert!(import(&source("-1.98")).is_err());

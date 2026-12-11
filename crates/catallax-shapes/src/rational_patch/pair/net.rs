@@ -468,7 +468,12 @@ impl Grid<Rational> {
 impl<T: Value> Grid<T> {
     /// de Casteljau at local parameter `t` along `axis`: the nets on `[0,t]`
     /// and `[t,1]`.
-    fn split(&self, axis: usize, t: &Rational, dec: &mut Decider) -> Result<[Self; 2], Refusal> {
+    pub(super) fn split(
+        &self,
+        axis: usize,
+        t: &Rational,
+        dec: &mut Decider,
+    ) -> Result<[Self; 2], Refusal> {
         self.split_with(axis, t, T::lerp, T::same, |_, _, _| Ok(()), dec)
     }
 

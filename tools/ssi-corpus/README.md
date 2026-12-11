@@ -110,6 +110,10 @@ more work than the as-given pose for each pair.
 Both summaries count and label pairs with approximated input. The JSON records
 one approximation flag per pair, or `null` if the runner never reported one.
 
+For `c2n_quartic_contact_parabola`, the written control nets have a strictly
+positive height difference, so the exact answer is disjoint rather than the
+nominal contact curve. The report records that mismatch as `runner.input`.
+
 In `y23_t6_ex4_tangential_point`, the written decimals separate the surfaces
 by about 5.9e-17 at the stated contact. The report records an exact disjoint
 answer for this pair as `runner error` with code `runner.input`. To save the raw

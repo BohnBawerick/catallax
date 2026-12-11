@@ -1,4 +1,4 @@
-//! Field bounds under a proved common affine projection of polynomial graphs.
+//! Gap and field bounds from a common affine projection of polynomial graphs.
 
 use super::*;
 
@@ -211,6 +211,147 @@ pub(super) fn prepare(
         return Ok(None);
     }
     fields(first, second, &ctx.rotation, dec)
+}
+
+/// A cheap whole-pair exclusion for two single polynomial spans. An
+/// inconclusive attempt leaves the cell search its original allowance.
+pub(super) fn separated(sides: &[Side; 2], dec: &mut Decider) -> bool {
+    let ([a], [b]) = (sides[0].spans.as_slice(), sides[1].spans.as_slice()) else {
+        return false;
+    };
+    if [a, b].iter().any(|span| {
+        span.offset.is_some()
+            || span.homogeneous[3].total_degree() != Some(0)
+            || span.homogeneous[..3]
+                .iter()
+                .any(|p| p.total_degree().is_some_and(|degree| degree > 6))
+    }) {
+        return false;
+    }
+    if [a, b].iter().all(|span| {
+        span.homogeneous[..3]
+            .iter()
+            .all(|p| p.total_degree().is_none_or(|degree| degree < 2))
+    }) {
+        return false;
+    }
+    catallax_numbers::capped_attempt(|| {
+        catallax_numbers::cap_attempt(200_000);
+        if strictly_separated(a, b, dec)? {
+            Ok(())
+        } else {
+            Err(Refusal::new(
+                "intersect.spline-pair-gap-unproven",
+                "a strict graph gap was not proved",
+            ))
+        }
+    })
+    .is_ok()
+}
+
+fn strictly_separated(a: &SideSpan, b: &SideSpan, dec: &mut Decider) -> Result<bool, Refusal> {
+    let a = &a.homogeneous;
+    let rect = &b.root.rect;
+    let b = &b.homogeneous;
+    let wa = constant(&a[3], dec)?.expect("positive constant span weight");
+    let wb = constant(&b[3], dec)?.expect("positive constant span weight");
+    let scaled_difference =
+        |a: &MPoly, wb: &Rational, b: &MPoly, wa: &Rational, dec: &mut Decider| {
+            difference(
+                &scale(a, wb.clone(), dec)?,
+                &scale(b, wa.clone(), dec)?,
+                dec,
+            )
+        };
+    let delta = [
+        scaled_difference(&a[0], &wb, &b[0], &wa, dec)?,
+        scaled_difference(&a[1], &wb, &b[1], &wa, dec)?,
+        scaled_difference(&a[2], &wb, &b[2], &wa, dec)?,
+    ];
+    let pivot = (0..3)
+        .max_by_key(|&axis| delta[axis].total_degree())
+        .expect("three axes");
+    let Some((monomial, leading)) = delta[pivot].terms().pop() else {
+        return Ok(false);
+    };
+
+    // If Delta = wa*wb*(A-B) is parallel to a fixed direction d, the
+    // maps d_k*X_i - d_i*X_k project both spans to the same coordinates.
+    // Use a coefficient vector of Delta as d; accept only an invertible
+    // affine projection. Every meeting then has equal parameters.
+    let project = |axis: usize, dec: &mut Decider| {
+        let direction = delta[axis]
+            .terms()
+            .into_iter()
+            .find_map(|(m, c)| (m == monomial).then_some(c))
+            .unwrap_or_else(Rational::zero);
+        if !scaled_difference(&delta[axis], &leading, &delta[pivot], &direction, dec)?.is_zero() {
+            return Ok(None);
+        }
+        let projection = scaled_difference(&a[axis], &leading, &a[pivot], &direction, dec)?;
+        affine(&projection, dec)
+    };
+    let Some(x) = project((pivot + 1) % 3, dec)? else {
+        return Ok(false);
+    };
+    let Some(y) = project((pivot + 2) % 3, dec)? else {
+        return Ok(false);
+    };
+    let determinant = net::sub(
+        &net::mul(&x[1], &y[2], dec)?,
+        &net::mul(&x[2], &y[1], dec)?,
+        dec,
+    )?;
+    if determinant.is_zero() {
+        return Ok(false);
+    }
+
+    // Equal parameters at a meeting must lie in this span's rectangle.
+    // Bound the gap on the whole closed rectangle, including its borders.
+    let grid = net::Dense::local(&delta[pivot], rect, dec)?.bernstein(dec)?;
+    let sign = grid.v[0].sign();
+    let axis = usize::from(grid.deg[1] > grid.deg[0]);
+    strict_gap(
+        &grid,
+        sign,
+        axis,
+        12,
+        &Rational::from_ratio(1, 2).unwrap(),
+        dec,
+    )
+}
+
+fn strict_gap(
+    grid: &net::Grid,
+    sign: Sign,
+    axis: usize,
+    splits: u8,
+    half: &Rational,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let [m, n] = grid.deg;
+    dec.charge_work(grid.v.len() as u64)?;
+    if sign == Sign::Zero
+        || [0, n, m * (n + 1), grid.v.len() - 1]
+            .iter()
+            .any(|&i| grid.v[i].sign() != sign)
+    {
+        return Ok(false);
+    }
+    if grid.v.iter().all(|value| value.sign() == sign) {
+        return Ok(true);
+    }
+    if splits == 0 {
+        return Ok(false);
+    }
+    let [low, high] = grid.split(axis, half, dec)?;
+    let next = if grid.deg[1 - axis] != 0 {
+        1 - axis
+    } else {
+        axis
+    };
+    Ok(strict_gap(&low, sign, next, splits - 1, half, dec)?
+        && strict_gap(&high, sign, next, splits - 1, half, dec)?)
 }
 
 #[cfg(test)]

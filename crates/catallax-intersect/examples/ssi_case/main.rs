@@ -613,6 +613,7 @@ fn run(input: &str, pose: &Pose) -> Value {
         "pose": pose.name,
         "approximated_input": approximated_input,
         "work": work.used,
+        "refunded_work": work.refunded,
         "allowance": WORK_ALLOWANCE,
         "exhausted": work.exhausted,
     });
@@ -694,6 +695,76 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn graph_spline<const N: usize>(ys: [&str; N], heights: [&str; N]) -> String {
+        let points = [0, 1]
+            .into_iter()
+            .flat_map(|x| {
+                ys.into_iter()
+                    .zip(heights)
+                    .map(move |(y, z)| format!("[{x},{y},{z}]"))
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let knots: Vec<_> = [0; N].into_iter().chain([1; N]).collect();
+        let weights = vec![1; 2 * N];
+        format!(
+            r#"{{"type":"nurbs","degree":[1,{}],"nu":2,"nv":{N},
+            "knots_u":[0,0,1,1],"knots_v":{knots:?},
+            "points":[{points}],"weights":{weights:?}}}"#,
+            N - 1
+        )
+    }
+
+    #[test]
+    fn a_positive_quartic_gap_is_disjoint_in_every_pose() {
+        // z_A = 3v²; z_B = 3v² + (2v-1)^4 + 10^-17. The Bezier gap
+        // controls alternate in sign, although the closed graphs never meet.
+        let ys = ["0", "0.25", "0.5", "0.75", "1"];
+        let a = graph_spline(ys, ["0", "0", "0.5", "1.5", "3"]);
+        let b = graph_spline(
+            ys,
+            [
+                "1.00000000000000001",
+                "-0.99999999999999999",
+                "1.50000000000000001",
+                "0.50000000000000001",
+                "4.00000000000000001",
+            ],
+        );
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            let source = format!(r#"{{"id":"quartic-gap","surfaces":[{a},{b}]}}"#);
+            for name in ["as-given", "moved", "turned", "scaled"] {
+                let out = run(&source, &Pose::named(name).unwrap());
+                assert_eq!(out["status"], ANSWERED, "{out}");
+                assert_eq!(out["catallax"]["exact"], true, "{out}");
+                assert_eq!(out["catallax"]["answer"], "disjoint", "{out}");
+            }
+        }
+    }
+    #[test]
+    fn a_graph_gap_that_changes_sign_keeps_the_crossing() {
+        let ys = ["0", "0.5", "1"];
+        let a = graph_spline(ys, ["0", "0", "3"]);
+        let b = graph_spline(ys, ["-1", "0", "4"]);
+        let source = format!(r#"{{"id":"signed-gap","surfaces":[{a},{b}]}}"#);
+        let out = run(&source, &Pose::named("as-given").unwrap());
+        assert_eq!(out["status"], ANSWERED, "{out}");
+        assert_eq!(out["catallax"]["exact"], true, "{out}");
+        let curves = out["curves"].as_array().unwrap();
+        assert_eq!(curves.len(), 1, "{out}");
+        let xyz = curves[0]["xyz"].as_array().unwrap();
+        for point in [[0.0, 0.5, 0.75], [1.0, 0.5, 0.75]] {
+            assert!(
+                [xyz.first().unwrap(), xyz.last().unwrap()]
+                    .iter()
+                    .any(|end| point
+                        .iter()
+                        .zip(end.as_array().unwrap())
+                        .all(|(want, got)| (want - got.as_f64().unwrap()).abs() < 1e-9)),
+                "{out}"
+            );
+        }
+    }
 
     #[test]
     fn tangent_cones_use_the_written_axis_ratio() {

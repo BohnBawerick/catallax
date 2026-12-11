@@ -5,7 +5,9 @@
 //! The meeting is that of the closed patches, borders included. The search
 //! splits the first patch's parameter domain into cells. Each cell keeps a
 //! cover: the second patch's cells, split to its size, that exclusion has not
-//! removed. Exclusion is exact: the boxes round the two control nets are
+//! removed. Before that search, polynomial graphs with a common affine
+//! projection may be excluded by a strictly signed height difference.
+//! Otherwise the boxes round the two control nets are
 //! disjoint, or their slabs along either cell's normal direction are. Boxes
 //! that touch exactly drop a pair only when every meeting point in it lies on
 //! an internal high border of one of its cells, which the neighbouring cell
@@ -875,18 +877,32 @@ fn finish(
     (budget, start): (bool, u64),
     dec: &mut Decider,
 ) -> Result<PatchPairIntersection, Refusal> {
-    let pairs = sides[0].spans.len() * sides[1].spans.len();
-    let context = Context {
-        sides,
-        rotation,
-        equations: (0..pairs).map(|_| std::sync::OnceLock::new()).collect(),
-        correlated_fields: (0..pairs).map(|_| std::sync::OnceLock::new()).collect(),
+    let (rotation, branches, mut search) = if correlated::separated(&sides, dec) {
+        (
+            rotation,
+            Vec::new(),
+            PatchPairSearch {
+                levels: 1,
+                cells: 1,
+                excluded: 1,
+                ..PatchPairSearch::default()
+            },
+        )
+    } else {
+        let pairs = sides[0].spans.len() * sides[1].spans.len();
+        let context = Context {
+            sides,
+            rotation,
+            equations: (0..pairs).map(|_| std::sync::OnceLock::new()).collect(),
+            correlated_fields: (0..pairs).map(|_| std::sync::OnceLock::new()).collect(),
+        };
+        let reuse = patches
+            .iter()
+            .any(|source| matches!(source, Source::Original(_)));
+        let (arcs, search) = run::search(&context, reuse, dec)?;
+        let branches = join::branches(&context, arcs, dec)?;
+        (context.rotation, branches, search)
     };
-    let reuse = patches
-        .iter()
-        .any(|source| matches!(source, Source::Original(_)));
-    let (arcs, mut search) = run::search(&context, reuse, dec)?;
-    let branches = join::branches(&context, arcs, dec)?;
     search.work = if budget {
         catallax_numbers::current_operation_work().used
     } else {
@@ -897,7 +913,7 @@ fn finish(
         distance: distances[0].clone(),
         second: patches[1].retained(),
         second_distance: distances[1].clone(),
-        rotation: context.rotation,
+        rotation,
         branches,
         search,
     })

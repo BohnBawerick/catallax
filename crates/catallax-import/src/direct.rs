@@ -32,14 +32,15 @@ pub enum Edit {
         /// Current source-scoped face key.
         face: String,
     },
-    /// Remove a four-sided cylindrical blend between planar side supports.
+    /// Remove a four-sided cylindrical blend between planar side supports, or
+    /// the chain of cylindrical blends it meets, such as mitred rounds.
     DeleteFillet {
         /// Current source-scoped cylindrical blend key.
         face: String,
     },
     /// Remove the connected coaxial cavity containing this inward wall.
     DeleteHole {
-        /// One inward cylindrical wall of the connected cavity.
+        /// One inward cylindrical or conical wall of the connected cavity.
         face: String,
     },
     /// Turn a support about a line, then translate it, and reconstruct its

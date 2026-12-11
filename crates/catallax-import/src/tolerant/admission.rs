@@ -928,7 +928,12 @@ pub(crate) fn admit(
     dec: &mut Decider,
 ) -> Result<TolerantImport, Error> {
     let edge_work = catallax_topology::numerical::gap::EDGE_WORK;
-    admit_under(edge_work, parsed, source, angles, policy, recorded_mm, dec)
+    // Every enclosing sample of a circular carrier divides the terms of its
+    // sine and cosine series by the same integers. Their reciprocals are the
+    // same balls each time, so they are kept for the admission.
+    catallax_numbers::Ball::with_series_reciprocals(|| {
+        admit_under(edge_work, parsed, source, angles, policy, recorded_mm, dec)
+    })
 }
 
 /// [`admit`] with `edge_work` units for each edge's gap readings in place of

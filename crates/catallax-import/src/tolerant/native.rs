@@ -9,9 +9,11 @@ use libm::hypot;
 use serde::Serialize;
 
 use crate::geometry_source::{
-    AnalyticProjection, AngleUnit, Binary64Chart, CoordinateSpace, EntityId, MappingError,
-    ParameterChart, ParsedStep,
+    AnalyticProjection, AngleUnit, Binary64Chart, CoordinateSpace, EnclosingChart, EntityId, KEPT,
+    MappingError, ParameterChart, ParsedStep, Patch,
 };
+use std::cmp::Ordering;
+use std::sync::OnceLock;
 
 use super::Error;
 
@@ -63,6 +65,21 @@ struct Carrier {
     period: f64,
     /// The charts compiled for binary64, in a carrier made for display.
     display: Option<Vec<Binary64Chart>>,
+    filters: Filters,
+}
+
+/// What lets a projection's scan leave out charts and samples that cannot be
+/// nearest. Nothing here places a point: see [`Carrier::scan`].
+#[derive(Clone, Debug, Default)]
+struct Filters {
+    /// Where each chart's samples can be, built together when a projection
+    /// first scans a carrier of several charts.
+    patches: OnceLock<Vec<Patch>>,
+    /// Each chart's binary64 enclosure, compiled when a scan first samples
+    /// the chart.
+    charts: Vec<OnceLock<EnclosingChart>>,
+    /// Scan every chart and sample, as a carrier for display does.
+    exhaustive: bool,
 }
 
 fn broken(detail: &str) -> Error {
@@ -154,11 +171,43 @@ impl Carrier {
         }
         Ok(Self {
             source,
+            filters: Filters {
+                charts: charts.iter().map(|_| OnceLock::new()).collect(),
+                ..Filters::default()
+            },
             charts,
             dimension,
             period,
             display: None,
         })
+    }
+
+    /// Whether a scan may leave out what cannot be nearest. A display
+    /// carrier's samples are rounded, and their bounds prove nothing.
+    fn filtered(&self) -> bool {
+        self.display.is_none() && !self.filters.exhaustive
+    }
+
+    fn patches(&self, dec: &mut Decider) -> Result<&[Patch], Error> {
+        if let Some(patches) = self.filters.patches.get() {
+            return Ok(patches);
+        }
+        let mut patches = Vec::with_capacity(self.charts.len());
+        for chart in &self.charts {
+            let enclosing = chart.enclosing(dec).map_err(mapped)?;
+            dec.charge_work(enclosing.patch_work())?;
+            patches.push(enclosing.patch());
+        }
+        Ok(self.filters.patches.get_or_init(|| patches))
+    }
+
+    fn enclosing(&self, chart: usize, dec: &mut Decider) -> Result<&EnclosingChart, Error> {
+        let cell = &self.filters.charts[chart];
+        if let Some(enclosing) = cell.get() {
+            return Ok(enclosing);
+        }
+        let enclosing = self.charts[chart].enclosing(dec).map_err(mapped)?;
+        Ok(cell.get_or_init(|| enclosing))
     }
 
     /// This carrier with its samples evaluated in binary64 where that
@@ -621,76 +670,191 @@ impl Carrier {
                 }
             }
         }
-        for (chart, data) in self.charts.iter().enumerate() {
-            let center = std::array::from_fn(|axis| {
-                match (&data.domain()[axis][0], &data.domain()[axis][1]) {
-                    (Some(low), Some(high)) => ((low + high).mul_pow2(-1)).to_f64_nearest(),
-                    _ => 0.0,
+        self.scan(target, best, dec)?
+            .ok_or_else(|| broken("no finite sample on any retained native chart"))
+    }
+
+    /// The nearest of `best` and what each chart's scan offers: the first of
+    /// them, in chart order, with the least residual.
+    ///
+    /// A scan that offers every chart costs a chart's grid and refinement in
+    /// enclosing samples for each one, and a spline surface has a chart for
+    /// each knot span. So a chart is left out when binary64 shows that every
+    /// sample on it is farther from the target than a residual already held,
+    /// and the charts are tried nearest bound first. A sample's residual is at
+    /// least its point's true distance from the target less a few roundings
+    /// ([`KEPT`]), so a chart left out could only have offered a larger
+    /// residual, which never replaces a smaller one. What comes back is what
+    /// the scan of every chart returns.
+    fn scan(
+        &self,
+        target: [f64; 3],
+        best: Option<NativeProjection>,
+        dec: &mut Decider,
+    ) -> Result<Option<NativeProjection>, Error> {
+        let filtered = self.filtered();
+        let patches = if filtered && self.charts.len() > 1 {
+            Some(self.patches(dec)?)
+        } else {
+            None
+        };
+        let mut order: Vec<(f64, usize)> = (0..self.charts.len())
+            .map(|chart| {
+                (
+                    patches.map_or(0.0, |patches| patches[chart].floor(target)),
+                    chart,
+                )
+            })
+            .collect();
+        if patches.is_some() {
+            dec.charge_work((order.len() as u64).div_ceil(64))?;
+            order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        }
+        // What was held before the scan comes before every chart.
+        let mut best = best.map(|projection| (projection, 0));
+        for (floor, chart) in order {
+            if let (Some(patches), Some((held, _))) = (patches, &best) {
+                if floor * KEPT > held.residual_mm {
+                    // Every chart still to try is at least this far.
+                    break;
+                }
+                if patches[chart].clear_of(target, held.residual_mm, dec)? {
+                    continue;
+                }
+            }
+            let enclosing = if filtered {
+                Some(self.enclosing(chart, dec)?)
+            } else {
+                None
+            };
+            let Some(candidate) = self.chart_projection(chart, target, enclosing, dec)? else {
+                continue;
+            };
+            let place = chart + 1;
+            let nearer = best.as_ref().is_none_or(|(old, held)| {
+                match candidate.residual_mm.partial_cmp(&old.residual_mm) {
+                    Some(Ordering::Less) => true,
+                    Some(Ordering::Equal) => place < *held,
+                    _ => false,
                 }
             });
-            // Finite limits already determine the scan ranges. Origin samples
-            // and derivatives contribute only to an unbounded search envelope.
-            let (base, derivatives) = if data
-                .domain()
-                .iter()
-                .take(self.dimension)
-                .any(|bounds| bounds.iter().any(Option::is_none))
-            {
-                let origin = NativeLocation {
-                    chart,
-                    parameters: center,
-                };
-                (self.try_sample(origin, dec)?, self.jacobian(origin, dec)?)
-            } else {
-                (None, None)
-            };
-            let mut ranges = [[0.0; 2]; 2];
-            for axis in 0..self.dimension {
-                ranges[axis] = match (&data.domain()[axis][0], &data.domain()[axis][1]) {
-                    (Some(low), Some(high)) => [low.to_f64_nearest(), high.to_f64_nearest()],
-                    _ => {
-                        let physical = base.map_or(1.0, |sample| distance(sample.point_mm, target));
-                        let speed = derivatives
-                            .map_or(1.0, |values| dot(values[axis], values[axis]).sqrt());
-                        let half = ((physical + 1.0) / speed.max(1e-12)).max(self.period / 2.0);
-                        [center[axis] - half, center[axis] + half]
-                    }
-                };
-            }
-            let mut seed_best: Option<(NativeLocation, f64)> = None;
-            for first in 0..5 {
-                for second in 0..if self.dimension == 1 { 1 } else { 5 } {
-                    let mut parameters = center;
-                    for (axis, station) in
-                        [first, second].into_iter().enumerate().take(self.dimension)
-                    {
-                        let fraction = if data.domain()[axis].iter().all(Option::is_some) {
-                            station as f64 / 4.0
-                        } else {
-                            0.1 + station as f64 / 5.0
-                        };
-                        parameters[axis] =
-                            ranges[axis][0] + fraction * (ranges[axis][1] - ranges[axis][0]);
-                    }
-                    let location = NativeLocation { chart, parameters };
-                    if let Some(sample) = self.try_sample(location, dec)? {
-                        let residual = distance(sample.point_mm, target) + sample.uncertainty_mm;
-                        if seed_best.as_ref().is_none_or(|(_, old)| residual < *old) {
-                            seed_best = Some((location, residual));
-                        }
-                    }
-                }
-            }
-            if let Some((seed, _)) = seed_best
-                && let Some(candidate) = self.refine(target, seed, dec)?
-                && best
-                    .as_ref()
-                    .is_none_or(|old: &NativeProjection| candidate.residual_mm < old.residual_mm)
-            {
-                best = Some(candidate);
+            if nearer {
+                best = Some((candidate, place));
             }
         }
-        best.ok_or_else(|| broken("no finite sample on any retained native chart"))
+        Ok(best.map(|(projection, _)| projection))
+    }
+
+    /// What one chart's scan offers: its grid sample nearest the target,
+    /// refined.
+    fn chart_projection(
+        &self,
+        chart: usize,
+        target: [f64; 3],
+        enclosing: Option<&EnclosingChart>,
+        dec: &mut Decider,
+    ) -> Result<Option<NativeProjection>, Error> {
+        let data = &self.charts[chart];
+        let center =
+            std::array::from_fn(
+                |axis| match (&data.domain()[axis][0], &data.domain()[axis][1]) {
+                    (Some(low), Some(high)) => ((low + high).mul_pow2(-1)).to_f64_nearest(),
+                    _ => 0.0,
+                },
+            );
+        // Finite limits already determine the scan ranges. Origin samples
+        // and derivatives contribute only to an unbounded search envelope.
+        let (base, derivatives) = if data
+            .domain()
+            .iter()
+            .take(self.dimension)
+            .any(|bounds| bounds.iter().any(Option::is_none))
+        {
+            let origin = NativeLocation {
+                chart,
+                parameters: center,
+            };
+            (self.try_sample(origin, dec)?, self.jacobian(origin, dec)?)
+        } else {
+            (None, None)
+        };
+        let mut ranges = [[0.0; 2]; 2];
+        for axis in 0..self.dimension {
+            ranges[axis] = match (&data.domain()[axis][0], &data.domain()[axis][1]) {
+                (Some(low), Some(high)) => [low.to_f64_nearest(), high.to_f64_nearest()],
+                _ => {
+                    let physical = base.map_or(1.0, |sample| distance(sample.point_mm, target));
+                    let speed =
+                        derivatives.map_or(1.0, |values| dot(values[axis], values[axis]).sqrt());
+                    let half = ((physical + 1.0) / speed.max(1e-12)).max(self.period / 2.0);
+                    [center[axis] - half, center[axis] + half]
+                }
+            };
+        }
+        let mut stations = Vec::with_capacity(25);
+        for first in 0..5 {
+            for second in 0..if self.dimension == 1 { 1 } else { 5 } {
+                let mut parameters = center;
+                for (axis, station) in [first, second].into_iter().enumerate().take(self.dimension)
+                {
+                    let fraction = if data.domain()[axis].iter().all(Option::is_some) {
+                        station as f64 / 4.0
+                    } else {
+                        0.1 + station as f64 / 5.0
+                    };
+                    parameters[axis] =
+                        ranges[axis][0] + fraction * (ranges[axis][1] - ranges[axis][0]);
+                }
+                stations.push(NativeLocation { chart, parameters });
+            }
+        }
+        match self.nearest_station(&stations, target, enclosing, dec)? {
+            Some(seed) => self.refine(target, seed, dec),
+            None => Ok(None),
+        }
+    }
+
+    /// The first of `stations` whose sample has the least residual.
+    ///
+    /// With the chart's binary64 enclosure, a station is sampled only while
+    /// its point's least distance from the target is no more than a residual
+    /// already held, nearest bound first. A station left out has a larger
+    /// residual than the one returned, as a chart left out of a scan has.
+    fn nearest_station(
+        &self,
+        stations: &[NativeLocation],
+        target: [f64; 3],
+        enclosing: Option<&EnclosingChart>,
+        dec: &mut Decider,
+    ) -> Result<Option<NativeLocation>, Error> {
+        let mut order: Vec<(f64, usize)> = (0..stations.len()).map(|index| (0.0, index)).collect();
+        if let Some(enclosing) = enclosing {
+            dec.charge_work(stations.len() as u64 * enclosing.work())?;
+            for (floor, index) in &mut order {
+                *floor = enclosing.floor_at(stations[*index].parameters, target);
+            }
+            order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        }
+        let mut nearest: Option<(usize, f64)> = None;
+        for (floor, index) in order {
+            if let Some((_, residual)) = nearest
+                && floor * KEPT > residual
+            {
+                break;
+            }
+            if let Some(sample) = self.try_sample(stations[index], dec)? {
+                let residual = distance(sample.point_mm, target) + sample.uncertainty_mm;
+                let nearer = nearest.is_none_or(|(held, old)| match residual.partial_cmp(&old) {
+                    Some(Ordering::Less) => true,
+                    Some(Ordering::Equal) => index < held,
+                    _ => false,
+                });
+                if nearer {
+                    nearest = Some((index, residual));
+                }
+            }
+        }
+        Ok(nearest.map(|(index, _)| stations[index]))
     }
 }
 
@@ -1454,6 +1618,203 @@ mod tests {
         .unwrap();
         let display = enclosing.for_display(&mut dec).unwrap();
         (enclosing, display)
+    }
+
+    // A bicubic net of four spans by three, with a wave in it, as a
+    // polynomial surface (#1) and a rational one (#2); its first row as a
+    // curve (#3), extruded along a direction with irrational components (#6)
+    // and revolved (#10); and the polynomial surface offset (#11).
+    fn spans() -> ParsedStep {
+        let mut text = String::from(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('scan'),'2;1');\nFILE_NAME('scan.step','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n",
+        );
+        let (mut rows, mut weights) = (Vec::new(), Vec::new());
+        for i in 0..7 {
+            let (mut row, mut weight) = (Vec::new(), Vec::new());
+            for j in 0..6 {
+                let id = 100 + i * 6 + j;
+                let z = 6.0 * ((i * 3 + j * 5) % 7) as f64 / 7.0 + 0.4 * i as f64;
+                text += &format!(
+                    "#{id}=CARTESIAN_POINT('',({:?},{:?},{z:?}));\n",
+                    i as f64 * 10.0,
+                    j as f64 * 12.0
+                );
+                row.push(format!("#{id}"));
+                weight.push(format!("{:?}", 1.0 + ((i + 2 * j) % 3) as f64 * 0.25));
+            }
+            rows.push(format!("({})", row.join(",")));
+            weights.push(format!("({})", weight.join(",")));
+        }
+        let (net, weights) = (rows.join(","), weights.join(","));
+        let knots = "(4,1,1,1,4),(4,1,1,4),(0.,0.25,0.5,0.75,1.),(0.,0.4,0.7,1.),.UNSPECIFIED.";
+        text += &format!(
+            "#1=B_SPLINE_SURFACE_WITH_KNOTS('',3,3,({net}),.UNSPECIFIED.,.F.,.F.,.F.,{knots});\n\
+             #2=(BOUNDED_SURFACE()B_SPLINE_SURFACE(3,3,({net}),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS({knots})GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({weights}))REPRESENTATION_ITEM('')SURFACE());\n"
+        );
+        text += "#3=B_SPLINE_CURVE_WITH_KNOTS('',3,(#100,#106,#112,#118,#124,#130,#136),.UNSPECIFIED.,.F.,.F.,(4,1,1,1,4),(0.,0.25,0.5,0.75,1.),.UNSPECIFIED.);\n\
+                 #4=DIRECTION('',(1.,1.,1.));\n#5=VECTOR('',#4,1.);\n#6=SURFACE_OF_LINEAR_EXTRUSION('',#3,#5);\n\
+                 #7=CARTESIAN_POINT('',(0.,-40.,0.));\n#8=DIRECTION('',(1.,0.,0.));\n#9=AXIS1_PLACEMENT('',#7,#8);\n#10=SURFACE_OF_REVOLUTION('',#3,#9);\n\
+                 #11=OFFSET_SURFACE('',#1,0.5,.F.);\nENDSEC;\nEND-ISO-10303-21;\n";
+        ParsedStep::read(text.as_bytes(), &mut Decider::default()).unwrap()
+    }
+
+    fn surface(parsed: &ParsedStep, entity: EntityId) -> NativeSurface {
+        NativeSurface::from_source(
+            parsed,
+            entity,
+            &Rational::from_ratio(1, 1).unwrap(),
+            AngleUnit::Radians,
+            &mut Decider::default(),
+        )
+        .unwrap()
+    }
+
+    fn every_chart(carrier: &Carrier) -> Carrier {
+        let mut carrier = carrier.clone();
+        carrier.filters.exhaustive = true;
+        carrier
+    }
+
+    fn bits(projection: &NativeProjection) -> (usize, [u64; 2], [u64; 3], [u64; 2], usize, bool) {
+        (
+            projection.location.chart,
+            projection.location.parameters.map(f64::to_bits),
+            projection.sample.point_mm.map(f64::to_bits),
+            [projection.sample.uncertainty_mm, projection.residual_mm].map(f64::to_bits),
+            projection.iterations,
+            projection.converged,
+        )
+    }
+
+    /// Projects points `lifts` above each of `places`, with no seed and from
+    /// `seed`, through the filtered scan and through the scan of every chart.
+    /// Returns the work of each.
+    fn compared(
+        name: &str,
+        surface: &NativeSurface,
+        places: &[[f64; 2]],
+        lifts: &[f64],
+        seed: [f64; 2],
+    ) -> [u64; 2] {
+        let filtered = &surface.0;
+        let every = every_chart(filtered);
+        let seed = filtered.location(seed).unwrap();
+        let mut work = [0; 2];
+        for place in places {
+            let mut dec = Decider::default();
+            let on = filtered
+                .sample(filtered.location(*place).unwrap(), &mut dec)
+                .unwrap()
+                .point_mm;
+            for lift in lifts {
+                let target = [on[0], on[1], on[2] + lift];
+                for seed in [None, Some(seed)] {
+                    let project = |carrier: &Carrier| {
+                        let (projection, work) =
+                            catallax_numbers::with_operation_budget(u64::MAX, || {
+                                carrier.project(
+                                    target,
+                                    seed,
+                                    surface.2.as_ref(),
+                                    surface.3.as_deref(),
+                                    &mut Decider::default(),
+                                )
+                            });
+                        (projection.unwrap(), work.used)
+                    };
+                    let (kept, some) = project(filtered);
+                    let (all, most) = project(&every);
+                    assert_eq!(
+                        bits(&kept),
+                        bits(&all),
+                        "{name} at {place:?} lifted {lift}, seed {}",
+                        seed.is_some()
+                    );
+                    work[0] += some;
+                    work[1] += most;
+                }
+            }
+        }
+        work
+    }
+
+    // The filtered scan leaves out charts and grid samples that binary64
+    // shows cannot be nearest. Whatever it leaves out, a projection has to
+    // come back as the scan of every chart returns it, to the last bit: on
+    // the surface, a rounding off it, and far enough off that several spans
+    // are within reach.
+    #[test]
+    fn a_filtered_scan_returns_what_the_scan_of_every_chart_returns() {
+        let parsed = spans();
+        let lifts = [0.0, 1e-5, 0.3, 7.0];
+        let net = [
+            [0.1, 0.05],
+            [0.26, 0.4],
+            [0.5, 0.69],
+            [0.74, 0.95],
+            [0.99, 0.41],
+        ];
+        for (name, entity) in [("polynomial", 1), ("rational", 2)] {
+            let [some, most] = compared(name, &surface(&parsed, entity), &net, &lifts, [0.6, 0.5]);
+            // Twelve charts, of which a target near the surface needs one or two.
+            assert!(4 * some < most, "{name}: {some} of {most}");
+        }
+        let swept = [[0.1, -3.0], [0.25, 0.0], [0.6, 12.5], [0.99, 40.0]];
+        let [some, most] = compared("extruded", &surface(&parsed, 6), &swept, &lifts, [0.4, 1.0]);
+        assert!(2 * some < most, "extruded: {some} of {most}");
+        let turned = [[0.3, 0.1], [2.0, 0.25], [-1.0, 0.6], [5.5, 0.99]];
+        compared(
+            "revolved",
+            &surface(&parsed, 10),
+            &turned,
+            &lifts,
+            [1.0, 0.4],
+        );
+        compared(
+            "offset",
+            &surface(&parsed, 11),
+            &[[0.3, 0.5]],
+            &[1e-5],
+            [0.6, 0.5],
+        );
+    }
+
+    #[test]
+    fn a_filtered_curve_scan_returns_what_the_scan_of_every_chart_returns() {
+        let parsed = spans();
+        let curve = NativeCurve::from_source(
+            &parsed,
+            3,
+            &Rational::from_ratio(1, 1).unwrap(),
+            AngleUnit::Radians,
+            &mut Decider::default(),
+        )
+        .unwrap();
+        let every = every_chart(&curve.0);
+        let mut work = [0; 2];
+        for parameter in [0.0, 0.1, 0.25, 0.6, 0.99] {
+            let mut dec = Decider::default();
+            let on = curve
+                .sample(curve.location(parameter).unwrap(), &mut dec)
+                .unwrap()
+                .point_mm;
+            for lift in [0.0, 1e-5, 0.3, 7.0] {
+                let target = [on[0], on[1] + lift, on[2]];
+                let project = |carrier: &Carrier| {
+                    let (projection, work) =
+                        catallax_numbers::with_operation_budget(u64::MAX, || {
+                            carrier.project(target, None, None, None, &mut Decider::default())
+                        });
+                    (projection.unwrap(), work.used)
+                };
+                let (kept, some) = project(&curve.0);
+                let (all, most) = project(&every);
+                assert_eq!(bits(&kept), bits(&all), "{parameter} lifted {lift}");
+                work[0] += some;
+                work[1] += most;
+            }
+        }
+        assert!(2 * work[0] < work[1], "{} of {}", work[0], work[1]);
     }
 
     fn wrapped(carrier: &Carrier, parameter: f64) -> NativeSample {

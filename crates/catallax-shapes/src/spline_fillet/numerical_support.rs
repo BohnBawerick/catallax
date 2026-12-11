@@ -11,6 +11,9 @@ struct Charts {
     atlas: RationalAtlas,
     side: Sign,
     built: Vec<std::sync::OnceLock<Support>>,
+    // The same supports for run-ahead workers. Building one is charged, so a
+    // worker must not fill `built` for the writer; it fills this cell instead.
+    ahead: Vec<std::sync::OnceLock<Support>>,
 }
 
 impl Charts {
@@ -23,11 +26,16 @@ impl Charts {
     }
 
     fn get(&self, index: usize, dec: &mut Decider) -> Result<&Support, Refusal> {
-        if let Some(support) = self.built[index].get() {
+        let cells = if catallax_numbers::shared_caches() {
+            &self.built
+        } else {
+            &self.ahead
+        };
+        if let Some(support) = cells[index].get() {
             return Ok(support);
         }
         let support = Support::new(self.atlas.charts()[index].patch(), self.side, dec)?;
-        Ok(self.built[index].get_or_init(|| support))
+        Ok(cells[index].get_or_init(|| support))
     }
 }
 
@@ -86,12 +94,16 @@ impl NumericalFilletSupport {
         } else {
             Sign::Positive
         };
-        let charts = Charts {
-            built: atlas
+        let cells = || {
+            atlas
                 .charts()
                 .iter()
                 .map(|_| std::sync::OnceLock::new())
-                .collect(),
+                .collect()
+        };
+        let charts = Charts {
+            built: cells(),
+            ahead: cells(),
             atlas: atlas.clone(),
             side,
         };

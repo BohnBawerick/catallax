@@ -218,12 +218,22 @@ impl Problem {
         dec: &mut Decider,
     ) -> Result<NumericalSpineNode, Refusal> {
         let t = tau.to_f64_nearest();
+        // Beside a touching station the two supports are nearly tangent, and
+        // a residual under the tolerance leaves the station loose along the
+        // intersection. There the iteration runs on until a step no longer
+        // helps, so that neighbouring stations agree.
+        let polish = self.touching.is_some();
+        let mut polished = 0;
         for _ in 0..40 {
             dec.check_deadline()?;
             let residual = self.residual(t, x, dec)?;
             let error = norm(residual);
-            if error <= self.tolerance / 64.0 {
-                return self.station(tau, x, dec);
+            let met = error <= self.tolerance / 64.0;
+            if met {
+                polished += 1;
+                if !polish || polished > 4 || error <= 1e-13 {
+                    return self.station(tau, x, dec);
+                }
             }
             let mut jacobian = [[0.0; 3]; 3];
             for j in 0..3 {
@@ -253,6 +263,9 @@ impl Problem {
             // Jacobian is singular and no step reduces the residual: that
             // station has its own equations.
             let Some(step) = inverse(jacobian, residual) else {
+                if met {
+                    return self.station(tau, x, dec);
+                }
                 return self
                     .solve_touching(tau, x, dec)
                     .map_err(|_| bad("singular numerical offset-spine Jacobian"));
@@ -272,6 +285,9 @@ impl Problem {
                 }
             }
             let Some(next) = accepted else {
+                if met {
+                    return self.station(tau, x, dec);
+                }
                 return self.solve_touching(tau, x, dec).map_err(|_| {
                     bad("numerical offset-spine Newton step did not reduce the residual")
                 });
@@ -505,7 +521,9 @@ impl Problem {
             // The bracket has closed to adjacent binary64 values.
             #[allow(clippy::float_cmp)]
             let closed = middle == low.0 || middle == high.0;
-            if gap.abs() <= self.tolerance / 256.0 || closed {
+            // The gap changes slowly along the line here: only a closed
+            // bracket places the station.
+            if gap == 0.0 || closed {
                 return self.station(tau, [middle, uv[0], uv[1]], dec);
             }
             if (gap < 0.0) == (low.1 < 0.0) {

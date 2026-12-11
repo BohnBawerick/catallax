@@ -69,7 +69,7 @@ fn alternating(y: I, offset: usize) -> I {
     }
     let term = |k: usize| {
         let value = one() / point(factorials[2 * k + offset]);
-        if k % 2 == 0 { value } else { -value }
+        if k.is_multiple_of(2) { value } else { -value }
     };
     let mut sum = term(7);
     for k in (0..7).rev() {

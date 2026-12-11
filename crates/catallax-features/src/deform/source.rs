@@ -573,7 +573,7 @@ impl SplineCurve {
 
 /// A source face's surface.
 pub(super) enum SurfaceSource {
-    Chart(Chart),
+    Chart(Box<Chart>),
     Spline {
         bounds: Box<SplineSurface>,
         copy: Box<Surface64>,
@@ -583,7 +583,7 @@ pub(super) enum SurfaceSource {
 impl SurfaceSource {
     pub(super) fn new(surface: &Surface, dec: &mut Decider) -> Result<Self, Refusal> {
         if let Some(chart) = Chart::new(surface, dec)? {
-            return Ok(Self::Chart(chart));
+            return Ok(Self::Chart(Box::new(chart)));
         }
         let Surface::BSpline(support) = surface else {
             return Err(Refusal::new(

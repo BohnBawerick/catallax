@@ -420,7 +420,7 @@ impl Layout {
             return nodes(range, self.parts * CHECKS_PER_SPAN)
                 .into_iter()
                 .enumerate()
-                .map(|(i, t)| (t, i % CHECKS_PER_SPAN == 0))
+                .map(|(i, t)| (t, i.is_multiple_of(CHECKS_PER_SPAN)))
                 .collect();
         }
         let mut out = Vec::with_capacity(self.spans() * CHECKS_PER_SPAN + 1);
@@ -481,7 +481,7 @@ fn bernstein(g: &[I]) -> Vec<I> {
             (k..=degree).fold(point(0.0), |sum, i| {
                 let factor = binomial(i, k) * 2.0_f64.powi(k as i32);
                 let term = g[i] * point(factor);
-                if (i - k) % 2 == 0 {
+                if (i - k).is_multiple_of(2) {
                     sum + term
                 } else {
                     sum - term

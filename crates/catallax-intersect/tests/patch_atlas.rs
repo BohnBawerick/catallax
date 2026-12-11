@@ -191,7 +191,7 @@ fn atlas_pair_shared_straight_border_has_exact_contact_and_orientation() {
                 [0, 2].map(|z| Point3::new(r(x).into(), r(y).into(), Real::from_i64(z)))
             })
             .collect();
-        let bezier_knots = |degree| {
+        let bezier_knots = |degree: usize| {
             [r("0"), r("1")]
                 .into_iter()
                 .flat_map(|k| std::iter::repeat_n(k, degree + 1))

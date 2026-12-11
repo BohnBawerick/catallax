@@ -778,6 +778,169 @@ pub(crate) fn arrangement(
     )
 }
 
+/// One directed arc of a tool curve between natural ends; `None` ends with
+/// `None` mean the whole closed curve.
+pub(crate) type ToolArc = (CurveId, Option<PointId>, Option<PointId>);
+
+/// The section graph of tool curves lying on `body`'s boundary. Each arc is
+/// cut where it crosses a face support that does not contain it, where it
+/// meets another tool arc and at its own ends; every piece takes the faces
+/// that contain it. A piece on no face, two arcs that overlap along a curve,
+/// and an end inside one face that no other piece shares all refuse.
+pub(crate) fn curve_arcs(
+    model: &mut Model,
+    body: BodyId,
+    arcs: &[ToolArc],
+    dec: &mut Decider,
+) -> Answered<IntersectionGraph> {
+    const CODE: &str = "boolean.imprint-ambiguous";
+    if !matches!(model.body(body).kind, BodyKind::Solid) {
+        return Err(refusal("boolean.not-solid", "imprint target is not solid"));
+    }
+    let faces = model.faces_of_body(body);
+    let mut trimmed = crate::trim_bounds::TrimBounds::for_faces(model, faces.iter());
+    let mut points = Vec::new();
+    for vertex in model.vertices_of_body(body) {
+        canonical_point(model, &mut points, model.vertex(vertex).point, dec, CODE)?;
+    }
+    let surfaces: Vec<SurfaceId> = faces
+        .iter()
+        .map(|&face| model.face(face).surface)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut marks = MarkLog::new();
+    let mut ends = Vec::with_capacity(arcs.len());
+    for &(curve, start, end) in arcs {
+        let mut canonical = |point: Option<PointId>, dec: &mut Decider| {
+            point
+                .map(|point| canonical_point(model, &mut points, point, dec, CODE))
+                .transpose()
+        };
+        let start = canonical(start, dec)?;
+        let end = canonical(end, dec)?;
+        ends.push((curve, start, end));
+    }
+    let mut cuts: Vec<Vec<PointId>> = vec![Vec::new(); arcs.len()];
+    for (index, &(curve, _, _)) in ends.iter().enumerate() {
+        let (found, found_marks, _) = carrier_hits(
+            model,
+            curve,
+            &surfaces,
+            &mut points,
+            false,
+            &mut trimmed,
+            dec,
+        )?;
+        marks.extend(&found_marks);
+        for point in found {
+            cuts[index].push(canonical_point(model, &mut points, point, dec, CODE)?);
+        }
+    }
+    for i in 0..ends.len() {
+        for j in i + 1..ends.len() {
+            let (a, b) = (ends[i].0, ends[j].0);
+            match crate::curve_pair::meetings(model, a, b, dec)? {
+                crate::curve_pair::Meetings::Points(found) => {
+                    for point in found {
+                        let point = canonical_point(model, &mut points, point, dec, CODE)?;
+                        cuts[i].push(point);
+                        cuts[j].push(point);
+                    }
+                }
+                crate::curve_pair::Meetings::Coincident
+                | crate::curve_pair::Meetings::Covered(_) => {
+                    return Err(refusal(
+                        "boolean.imprint-overlap",
+                        "two tool curves share a carrier",
+                    ));
+                }
+            }
+        }
+    }
+    let mut regions = RegionCache::default();
+    let mut edges = Vec::new();
+    for (index, &(curve, start, end)) in ends.iter().enumerate() {
+        let mut on = Vec::new();
+        for &point in cuts[index].iter().chain(start.iter()).chain(end.iter()) {
+            if on.contains(&point) {
+                continue;
+            }
+            let inside = match (start, end) {
+                (Some(from), Some(to)) if from != to => {
+                    on_arc(model, curve, Some(from), Some(to), point, dec, CODE)?
+                }
+                _ => true,
+            };
+            if inside {
+                on.push(point);
+            }
+        }
+        // A closed curve sorts cyclically from its first point; put the start first.
+        if let Some(from) = start
+            && let Some(at) = on.iter().position(|&point| point == from)
+        {
+            on.swap(0, at);
+        }
+        sort_points(model, curve, &mut on, dec)?;
+        let closed = curve_is_closed(model.geom(), curve, dec)?;
+        let pieces: Vec<(Option<PointId>, Option<PointId>)> = match (start, end) {
+            (Some(from), Some(to)) if from != to || !closed => {
+                on.windows(2).map(|w| (Some(w[0]), Some(w[1]))).collect()
+            }
+            _ if on.is_empty() => vec![(None, None)],
+            _ => (0..on.len())
+                .map(|i| (Some(on[i]), Some(on[(i + 1) % on.len()])))
+                .collect(),
+        };
+        for (from, to) in pieces {
+            let sample = curve_sample(model, curve, from, to, dec)?;
+            let holders = containing_faces(model, &faces, sample, &mut regions, dec)?;
+            if holders.is_empty() {
+                return Err(refusal(
+                    "boolean.imprint-off-body",
+                    "a tool curve leaves the target's boundary",
+                ));
+            }
+            edges.push(SectionEdge {
+                curve,
+                start: from,
+                end: to,
+                faces_of_first: holders,
+                faces_of_second: Vec::new(),
+            });
+        }
+    }
+    // An end that lies inside one face must continue as another piece.
+    let mut uses: BTreeMap<PointId, usize> = BTreeMap::new();
+    for edge in &edges {
+        for point in [edge.start, edge.end].into_iter().flatten() {
+            *uses.entry(point).or_default() += 1;
+        }
+    }
+    for (point, count) in uses {
+        if count == 1 && containing_faces(model, &faces, point, &mut regions, dec)?.len() < 2 {
+            return Err(refusal(
+                "boolean.imprint-open-end",
+                "a tool curve ends inside a face without dividing it",
+            ));
+        }
+    }
+    Ok(Answer::with_marks(
+        IntersectionGraph {
+            a: body,
+            b: body,
+            outside: BTreeSet::new(),
+            outside_edges: BTreeSet::new(),
+            edges,
+            points: Vec::new(),
+            singular: BTreeSet::new(),
+            marks: marks.clone(),
+        },
+        marks,
+    ))
+}
+
 /// The section graph. `prune` enables optional finite-face exclusions.
 pub(crate) fn section(
     model: &mut Model,

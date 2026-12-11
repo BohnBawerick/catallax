@@ -268,6 +268,7 @@ fn merge_faces(
     faces: &[FaceData],
     uses: &[Use],
     twins: &[usize],
+    merge: bool,
     dec: &mut Decider,
 ) -> Result<MergedFaces, Refusal> {
     let mut components = Groups::new(faces.len());
@@ -277,7 +278,7 @@ fn merge_faces(
     }
     for (i, u) in uses.iter().enumerate() {
         let other = twins[i];
-        if i > other {
+        if !merge || i > other {
             continue;
         }
         let a = &faces[u.face];
@@ -627,9 +628,15 @@ fn shell_inside(
     })
 }
 
-enum ShellPartition {
+#[derive(Clone, Copy)]
+enum ShellPartition<'a> {
     Preserve(BodyId),
-    Classify { outer_shells_proven: bool },
+    /// Pieces of the source body's faces, each mapped to the face it came
+    /// from. Every boundary between pieces stays.
+    Imprint(BodyId, &'a BTreeMap<FaceId, FaceId>),
+    Classify {
+        outer_shells_proven: bool,
+    },
 }
 
 pub(crate) fn make_maximal(model: &mut Model, body: BodyId, dec: &mut Decider) -> Answered<BodyId> {
@@ -653,6 +660,34 @@ pub(crate) fn make_maximal(model: &mut Model, body: BodyId, dec: &mut Decider) -
         &selection,
         marks,
         ShellPartition::Preserve(body),
+        None,
+        dec,
+    )
+}
+
+/// Sews `pieces` of `source`'s faces into a body with `source`'s lumps and
+/// shells, keeping every boundary between pieces. `owners` maps each piece
+/// to the face of `source` it came from.
+pub(crate) fn sew_pieces(
+    model: &mut Model,
+    source: BodyId,
+    pieces: &[FaceId],
+    owners: &BTreeMap<FaceId, FaceId>,
+    marks: MarkLog,
+    dec: &mut Decider,
+) -> Answered<BodyId> {
+    let selection = Selection {
+        faces: pieces.iter().map(|&face| (face, Sense::Same)).collect(),
+        coincident: BTreeMap::new(),
+        intersection: false,
+        marks: marks.clone(),
+    };
+    rebuild(
+        model,
+        &BTreeSet::new(),
+        &selection,
+        marks,
+        ShellPartition::Imprint(source, owners),
         None,
         dec,
     )
@@ -700,7 +735,7 @@ fn rebuild(
     nodes: &BTreeSet<PointId>,
     selection: &Selection,
     marks: MarkLog,
-    partition: ShellPartition,
+    partition: ShellPartition<'_>,
     mut history: Option<SewHistory<'_>>,
     dec: &mut Decider,
 ) -> Answered<BodyId> {
@@ -715,8 +750,9 @@ fn rebuild(
     }
     let (original, uses, by_edge) = read(model, selection);
     let twins = pair(model, &original, &uses, &by_edge, dec)?;
+    let keep_pieces = matches!(partition, ShellPartition::Imprint(..));
     let (mut faces, removed, next, mut components, mut merged) =
-        merge_faces(model, &original, &uses, &twins, dec)?;
+        merge_faces(model, &original, &uses, &twins, !keep_pieces, dec)?;
     let mut edge_sources = BTreeMap::new();
     for list in by_edge.values() {
         if list.len() > 2 {
@@ -959,9 +995,15 @@ fn rebuild(
             originals.dedup();
         }
     }
-    if let ShellPartition::Preserve(source) = partition {
-        // Removing redundant boundaries does not change shell orientation or
-        // containment. Retain the constructor's proven lump/void partition.
+    let preserved = match partition {
+        ShellPartition::Preserve(source) => Some((source, None)),
+        ShellPartition::Imprint(source, owners) => Some((source, Some(owners))),
+        ShellPartition::Classify { .. } => None,
+    };
+    if let Some((source, owners)) = preserved {
+        // Removing redundant boundaries, or cutting faces into pieces, does
+        // not change shell orientation or containment. Retain the
+        // constructor's proven lump/void partition.
         let mut owner = BTreeMap::new();
         for &lump in &model.body(source).lumps {
             for &shell in &model.lump(lump).shells {
@@ -973,6 +1015,10 @@ fn rebuild(
         let mut grouped: BTreeMap<_, Vec<FaceId>> = BTreeMap::new();
         for (face, &stored) in faces.iter().zip(&stored_faces) {
             let original = selection.faces[face.original].0;
+            let original = owners
+                .and_then(|owners| owners.get(&original))
+                .copied()
+                .unwrap_or(original);
             grouped.entry(owner[&original]).or_default().push(stored);
         }
         let mut lumps = Vec::with_capacity(model.body(source).lumps.len());

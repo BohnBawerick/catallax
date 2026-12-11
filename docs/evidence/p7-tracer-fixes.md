@@ -90,7 +90,7 @@ pose.
 The plan expected the refusal count to drop. It cannot drop from tracer fixes,
 because none of the 32 refusals on the corpus starts in the tracer. As given:
 
-| Refusal | P7 baseline | [Initial graph-gap replay](#exact-contact-proof-follow-up) | Where it is raised |
+| Refusal | Before | [After](#exact-contact-proof-follow-up) | Where it is raised |
 | --- | ---: | ---: | --- |
 | `work-limit` | 15 | 14 | The exact section and pair searches in `catallax-shapes` spend the allowance. |
 | `intersect.rational-patch-section` | 11 | 11 | The exact cell search of a spline patch against an analytic surface, in `catallax-shapes`. |
@@ -122,8 +122,9 @@ dyadic subdivision in v, every coefficient in each row is positive; the
 smallest certified coefficient is `2263/409600000000000000000`. The rows
 combine with nonnegative Bernstein weights in u, so the written sheets are
 strictly disjoint. The regression test uses the literal control nets and
-expects exact disjointness. The scorer still expects contact from the nominal
-formula and grades the exact answer as `wrong`.
+expects exact disjointness. The upstream scorer expects the nominal contact
+curve and returns `INCOMPLETE` for the as-given exact answer. The corpus report
+classifies that verdict as `wrong`.
 
 The gap proof requires a request work allowance, one stored polynomial map per
 cover, a nonlinear coordinate on each side and a common invertible affine
@@ -132,24 +133,28 @@ leaves a candidate. The proof subdivides only along the higher-degree gap
 axis. If the proof declines, the search continues with the refined cover and
 keeps the same allowance it had before the attempt.
 
-The initial graph-gap replay covered all 119 pinned pairs in each pose, using
-the 100,000,000-unit allowance. `y23_fig1d_two_quads` timed out once in the
-turned baseline scorer run. Replayed alone, both runners returned
-`work-limit` at 99,999,998 units;
-the turned baseline below uses that result.
+The final replay compared release builds of `ssi_case` at baseline
+`a8b442777089` and final code `a9e7c4484539` on SSI corpus revision
+`b04c8a6093a8b3505d865d1dd874ec3879ccb1f9`. Each build ran all 119 pairs in
+each of four poses with scorer mode `gsi`, tolerance `1e-6`, and a work
+allowance of 100,000,000 units per pair and pose. The comparison used raw
+runner answers and drawings, along with refusal codes, from all 476 runs
+per build.
 
-| Pose | Refusals before | Refusals after | Quartic work before | Quartic work after |
+| Pose | Refusals before | Refusals after | Quartic charged work before | Quartic charged work after |
 | --- | ---: | ---: | ---: | ---: |
-| as given | 32 | 31 | 99,999,995 | 110,452 |
-| moved | 33 | 32 | 99,999,996 | 111,696 |
-| turned | 34 | 33 | 99,999,974 | 866,534 |
-| scaled | 32 | 31 | 99,999,987 | 114,983 |
+| as given | 32 | 31 | 99,999,995 | 141,860 |
+| moved | 33 | 32 | 99,999,996 | 146,629 |
+| turned | 34 | 33 | 99,999,974 | 959,968 |
+| scaled | 32 | 31 | 99,999,987 | 149,848 |
 
-In that replay, all 249 previously passing case/pose outputs retained their
-answer kind, exactness flag and sampled geometry. No previously answered pair
-refused. No untouched case used more than 10% extra work, including refunded
-proof work. The refusal counts, answer preservation and work changes for the
-current implementation await the final corpus replay.
+All 253 previously delivered exact answers retained their exactness flag,
+answer kind and sampled geometry. That includes 64 as given, 63 moved, 62
+turned and 64 scaled. The replay found no new refusals or changes to a
+previously delivered answer. Only `c2n_quartic_contact_parabola` changed
+status, from `work-limit` to exact disjoint in all four poses. It refunded no
+work. No untouched case exceeded a 10% work increase when the final build's
+charged and refunded work were added and compared with baseline charged work.
 
 ## The tracer's candidates on the corpus
 

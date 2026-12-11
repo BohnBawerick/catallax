@@ -254,6 +254,138 @@ fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
             .contains("SURFACE_OF_LINEAR_EXTRUSION(")
     );
 }
+
+#[test]
+fn oblique_ellipse_wall_cannot_inherit_recorded_trim_tolerance() {
+    use catallax_import::tolerant::opened::{self, BodyView};
+    use catallax_numbers::{Ball, Rational};
+    use catallax_shapes::{
+        Curve, Ellipse, EllipticCylinder, Line, Plane, Point3, Surface, Vector3,
+    };
+    use catallax_topology::{BodyKind, Sense};
+    use fixture::q;
+
+    let point = |z: i64| Point3::new(0.into(), 0.into(), z.into());
+    let direction = |x: i64, z: i64| Vector3::new(x.into(), 0.into(), z.into());
+    let phases = [-1, 1, 3].map(|i| Ball::pi(128).mid() * q(&format!("{i}/2")));
+    let mut definition = n::NumericalDefinition {
+        name: "oblique ellipse cut".into(),
+        vertices: Vec::new(),
+        edges: Vec::new(),
+        faces: Vec::new(),
+    };
+    let trim = |edge, sense, uv| n::NumericalTrim {
+        tag: n::CopyTag::Independent,
+        edge,
+        sense,
+        uv,
+    };
+    for (level, (normal, major, major_sq, sense)) in [
+        (direction(0, 1), direction(1, 0), q("1"), Sense::Reversed),
+        (direction(-3, 4), direction(4, 3), q("25/16"), Sense::Same),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let z = level as i64;
+        let y = [q("-1/2"), q("1/2")];
+        for (side, y) in y.iter().enumerate() {
+            definition.vertices.push(n::NumericalVertex {
+                key: format!("v{level}-{side}"),
+                position: [0.into(), y.clone(), z.into()],
+            });
+        }
+        let mut boundary = Vec::new();
+        for side in 0..2 {
+            let vertices = [2 * level + side, 2 * level + (1 - side)];
+            let edge = definition.edges.len();
+            definition.edges.push(n::NumericalEdge {
+                key: format!("rim{level}-{side}"),
+                curve: Curve::Ellipse(Ellipse {
+                    center: point(z),
+                    normal: normal.clone(),
+                    major_dir: major.clone(),
+                    major_sq: major_sq.clone().into(),
+                    minor_sq: q("1/4").into(),
+                }),
+                parameters: [phases[side].clone(), phases[side + 1].clone()],
+                vertices,
+            });
+            let mut uv = [[0.into(), y[side].clone()], [0.into(), y[1 - side].clone()]];
+            if sense == Sense::Reversed {
+                uv.reverse();
+            }
+            boundary.push(trim(edge, sense, uv));
+        }
+        definition.faces.push(n::NumericalFace {
+            key: format!("cap{level}"),
+            surface: Surface::Plane(Plane {
+                origin: point(z),
+                normal,
+                ref_dir: major,
+            }),
+            sense,
+            loops: vec![boundary],
+        });
+    }
+    for side in 0..2 {
+        definition.edges.push(n::NumericalEdge {
+            key: format!("generator{side}"),
+            curve: Curve::Line(Line {
+                origin: Point3::new(
+                    0.into(),
+                    q(if side == 0 { "-1/2" } else { "1/2" }).into(),
+                    0.into(),
+                ),
+                dir: direction(0, 1),
+            }),
+            vertices: [side, side + 2],
+            parameters: [0.into(), 1.into()],
+        });
+        let uv = |u: usize, z: i64| [phases[u].clone(), Rational::from_i64(z)];
+        definition.faces.push(n::NumericalFace {
+            key: format!("wall{side}"),
+            surface: Surface::EllipticCylinder(EllipticCylinder {
+                origin: point(0),
+                axis: direction(0, 1),
+                major_dir: direction(1, 0),
+                major_sq: 1.into(),
+                minor_sq: q("1/4").into(),
+            }),
+            sense: Sense::Same,
+            loops: vec![vec![
+                trim(side, Sense::Same, [uv(side, 0), uv(side + 1, 0)]),
+                trim(
+                    4 + (1 - side),
+                    Sense::Same,
+                    [uv(side + 1, 0), uv(side + 1, 1)],
+                ),
+                trim(2 + side, Sense::Reversed, [uv(side + 1, 1), uv(side, 1)]),
+                trim(4 + side, Sense::Reversed, [uv(side, 1), uv(side, 0)]),
+            ]],
+        });
+    }
+    let mut dec = Decider::default();
+    let source = n::admit_recorded(
+        BodyKind::Solid,
+        definition,
+        Vec::new(),
+        Default::default(),
+        &q("1/1000"),
+        &mut dec,
+    )
+    .unwrap();
+    let file = output::build(&source, &NumericalStepOptions::default(), &mut dec).unwrap();
+    let opened = opened::open_checked_step(
+        file.bytes(),
+        &sha256_hex(file.bytes()),
+        &StepId::new("oblique-ellipse-source").unwrap(),
+        Default::default(),
+        &mut dec,
+    )
+    .unwrap();
+    assert!(matches!(opened.body(0), Some(BodyView::Surfaces { .. })));
+}
 #[test]
 fn over_cap_source_incidence_and_exhausted_requests_return_no_body() {
     assert!(import(&source("-1.98")).is_err());

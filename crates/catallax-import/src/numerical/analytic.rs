@@ -1146,6 +1146,10 @@ fn admit_definition_inner(
                 && parts.native.is_empty()
                 && parts.tolerances.is_empty()
                 && topology_repairs.len() == repairs
+                && !definition
+                    .faces
+                    .iter()
+                    .any(|face| matches!(face.surface, Surface::EllipticCylinder(_)))
         });
         spline_family |= !parts.native.is_empty() || !parts.tolerances.is_empty();
         fitted.extend(parts.tolerances);

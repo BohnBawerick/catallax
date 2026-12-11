@@ -177,6 +177,18 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
             let (entity, written, parameters) =
                 super::super::analytic::rounded_ellipse(w, source, edge, &definition.vertices)?;
             edge.parameters = parameters;
+            if edge.vertices[0] != edge.vertices[1] {
+                for value in &mut edge.parameters {
+                    *value = parameter(value, &mut errors, options, w.dec)?;
+                }
+                let extent = (&edge.parameters[1] - &edge.parameters[0]).abs();
+                if extent.is_zero() || extent >= Ball::pi(128).lo() * Rational::from_i64(2) {
+                    return Err(bad(
+                        "rounding-topology",
+                        "written ellipse does not select an open arc",
+                    ));
+                }
+            }
             edge.curve = Curve::Ellipse(written);
             curves.push(CurveValues::Native(entity));
             continue;

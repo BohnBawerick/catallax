@@ -730,7 +730,7 @@ fn offset_within<'a>(
     let carrier = carrier(dec)?;
     let carrier = carrier.as_ref();
     let divisions = source.degrees().map(|d| d.div_ceil(3).max(1));
-    let mut intervals = [
+    let intervals = [
         offset_intervals_with(
             source,
             0,
@@ -755,7 +755,7 @@ fn offset_within<'a>(
         ));
     }
     let normal = planar_normal(source, dec)?;
-    if let Some(digits) = digits
+    if let Some(decimal_digits) = digits
         && normal.is_none()
         && source
             .degrees()
@@ -763,7 +763,21 @@ fn offset_within<'a>(
             .all(|degree| (1..=3).contains(degree))
         && catallax_numbers::operation_work_left().is_some_and(|left| left >= ADAPTIVE_WORK)
     {
-        let before = catallax_numbers::current_operation_work().refunded;
+        let refusal = match catallax_numbers::refund_on_refusal(|| {
+            global_fit(
+                carrier,
+                intervals.clone(),
+                &distance_mm,
+                tolerance,
+                normal,
+                digits,
+                dec,
+            )
+        }) {
+            Ok(fit) => return Ok(fit),
+            Err(refusal) => refusal,
+        };
+        dec.check_deadline()?;
         let fit = catallax_numbers::capped_attempt(|| {
             catallax_numbers::cap_attempt(ADAPTIVE_WORK);
             adaptive::fit(
@@ -772,20 +786,36 @@ fn offset_within<'a>(
                 &intervals,
                 &distance_mm,
                 tolerance,
-                digits,
+                decimal_digits,
                 dec,
             )
+            .and_then(|fit| fit.ok_or_else(|| refusal.clone()))
         });
-        if let Ok(Some(fit)) = fit {
-            return Ok(fit);
+        if fit.is_err() {
+            dec.check_deadline()?;
         }
-        // Keep both strategies within the caller's fit cap. Refunding the
-        // adaptive strategy clears its own cap, not the work it already did.
-        let spent = catallax_numbers::current_operation_work()
-            .refunded
-            .saturating_sub(before);
-        dec.charge_work(spent)?;
+        return fit.map_err(|_| refusal);
     }
+    global_fit(
+        carrier,
+        intervals,
+        &distance_mm,
+        tolerance,
+        normal,
+        digits,
+        dec,
+    )
+}
+
+fn global_fit(
+    carrier: &BSplineSurface,
+    mut intervals: [Vec<OffsetInterval>; 2],
+    distance_mm: &Rational,
+    tolerance: &Rational,
+    normal: Option<RationalPoint>,
+    digits: Option<u32>,
+    dec: &mut Decider,
+) -> Result<CertifiedSplineOffset, Refusal> {
     let classify = if normal.is_some() {
         cubic_planar_direction
     } else {
@@ -801,13 +831,13 @@ fn offset_within<'a>(
             let axis = normal.iter().position(|x| !x.is_zero()).unwrap();
             let mut step = [(); 3].map(|_| Rational::zero());
             step[axis] = match corner_normal[axis].sign() {
-                Sign::Positive => dec.exact_clone(&distance_mm)?,
-                Sign::Negative => dec.exact_sub(&Rational::zero(), &distance_mm)?,
+                Sign::Positive => dec.exact_clone(distance_mm)?,
+                Sign::Negative => dec.exact_sub(&Rational::zero(), distance_mm)?,
                 Sign::Zero => return Err(failure("surface normal may vanish")),
             };
             Some(step)
         } else {
-            Some(certified_displacement(corner_normal, &distance_mm, tolerance, dec)?.0)
+            Some(certified_displacement(corner_normal, distance_mm, tolerance, dec)?.0)
         }
     } else {
         None
@@ -841,7 +871,7 @@ fn offset_within<'a>(
                     let (mut point, first) = carrier.rational_first_on_span(span, uv, dec)?;
                     let normal = certified_normal(first.each_ref(), dec)?;
                     let (step, approximate) =
-                        certified_displacement(normal, &distance_mm, tolerance, dec)?;
+                        certified_displacement(normal, distance_mm, tolerance, dec)?;
                     for (coordinate, displacement) in point.iter_mut().zip(&step) {
                         *coordinate = if approximate && !displacement.is_zero() {
                             let precision = sampling_precision(displacement, tolerance, dec);
@@ -888,7 +918,7 @@ fn offset_within<'a>(
                     carrier,
                     [u.source_span, v.source_span],
                     [3 + i, 3 + j],
-                    &distance_mm,
+                    distance_mm,
                     tolerance,
                     dec,
                 )? {

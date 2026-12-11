@@ -6,7 +6,7 @@
 //! the rate and the radius are intervals round their exact values, so an
 //! enclosure made here holds the exact warp of every point it is given.
 
-use super::jet::{I, Jet, Jet3, cross, dot, rational};
+use super::jet::{I, Jet3, cross, dot, rational};
 use catallax_numbers::{Ball, Rational, Refusal};
 use catallax_recipe::{Axis, Number, Operation};
 

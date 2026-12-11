@@ -474,6 +474,27 @@ impl Context {
                 });
             }
             let laws = rounding.laws(model, target.body, legacy, earlier, dec)?;
+            // A law or a curvature-continuous section builds one open strip
+            // only: a closed ring needs a band publication and strips that
+            // meet need a junction. Refuse those before the walk, which
+            // costs millions of work units.
+            let one_open_strip = matches!(
+                grouped.as_slice(),
+                [chain] if chain.edges.len() == 1 && !chain.closed
+            );
+            if !ball && !one_open_strip {
+                return Err(if grouped.iter().any(|chain| chain.closed) {
+                    Refusal::new(
+                        "fillet.unsupported-topology",
+                        "a fitted curvature-continuous ring needs a band publication split at its supports' seams",
+                    )
+                } else {
+                    Refusal::new(
+                        crate::fillet::UNSUPPORTED_CORNER,
+                        "variable and curvature-continuous strips that meet, or several of them, need a junction construction",
+                    )
+                });
+            }
             let profile = crate::fillet::numerical::rolling::Profile {
                 radius: radius.clone(),
                 laws: laws.as_ref(),
@@ -527,24 +548,11 @@ impl Context {
                     dec,
                 )?
             } else {
-                // A corner ball is a sphere of the strips' one radius. A
-                // law or a curvature-continuous section needs a junction
-                // of its own, and a closed ring a band publication.
-                let corners = if ball {
-                    crate::fillet::numerical::vertex::construct(
-                        model, &chains, radius, &tolerance, dec,
-                    )?
-                } else if chains.iter().any(|chain| chain.closed) {
-                    return Err(Refusal::new(
-                        "fillet.unsupported-topology",
-                        "a fitted curvature-continuous ring needs a band publication split at its supports' seams",
-                    ));
-                } else {
-                    return Err(Refusal::new(
-                        crate::fillet::UNSUPPORTED_CORNER,
-                        "variable and curvature-continuous strips that meet, or several of them, need a junction construction",
-                    ));
-                };
+                // A corner ball is a sphere of the strips' one radius.
+                // Non-ball profiles were refused before the walk.
+                let corners = crate::fillet::numerical::vertex::construct(
+                    model, &chains, radius, &tolerance, dec,
+                )?;
                 for corner in &corners {
                     let vertex =
                         model

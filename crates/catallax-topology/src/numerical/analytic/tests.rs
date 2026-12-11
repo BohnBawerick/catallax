@@ -127,7 +127,7 @@ fn complete_circle_between_an_arc_and_its_chord_cannot_hide_a_nested_hole() {
     });
 
     let tolerance = q("1/1000");
-    for _ in 0..2 {
+    for (circle, boundary) in [(2, 1), (1, 2)] {
         let sampled = sample_planar_loops(&face, &edges, &mut Decider::default()).unwrap();
         super::super::check_loops(
             &sampled,
@@ -138,6 +138,31 @@ fn complete_circle_between_an_arc_and_its_chord_cannot_hide_a_nested_hole() {
         let error = check_loops(&face, &edges, &tolerance, &mut Decider::default()).unwrap_err();
         assert_eq!(error.code, "numerical.invalid-trim");
         assert!(error.to_string().contains("interior holes overlap or nest"));
+
+        let dec = &mut Decider::default();
+        let rims = ClearedCircles {
+            face: &face,
+            edges: &edges,
+            cleared: circle_clearance(&face, &edges, &tolerance, dec).unwrap(),
+        };
+        let (result, work) = with_operation_budget(2, || {
+            assert!(
+                !rims
+                    .nests(
+                        circle,
+                        boundary,
+                        &sampled.loops[boundary],
+                        &sampled.loops[circle][0].uv[0],
+                        dec,
+                    )
+                    .unwrap()
+            );
+            dec.charge_work(2)
+        });
+        result.unwrap();
+        assert_eq!(work.used, 2);
+        assert!(work.refunded > 0);
+        assert!(!work.exhausted);
         face.loops.swap(1, 2);
     }
 
@@ -179,6 +204,105 @@ fn complete_circle_between_an_arc_and_its_chord_cannot_hide_a_nested_hole() {
         result.unwrap();
         assert_eq!(work.used, baseline.used);
         face.loops.swap(1, 2);
+    }
+}
+
+#[test]
+fn overlapping_arc_lenses_preserve_the_surface_admission_budget() {
+    use super::super::{NumericalDefinition, NumericalOptions, NumericalVertex, build_surface};
+
+    let (mut face, mut edges) = split_annulus("0", false);
+    let quarter = period().mul_pow2(-2);
+    let mut small = complete_circle(&face.loops[0], &edges).unwrap().clone();
+    small.center = RPoint3::new(q("0.971"), q("0.193"), q("0")).to_real();
+    small.radius_sq = q("0.000001").into();
+    edges[1].curve = Curve::Circle(small);
+    let inner = match &edges[2].curve {
+        Curve::Circle(circle) => circle.clone(),
+        _ => unreachable!(),
+    };
+    let mut outer = inner.clone();
+    outer.radius_sq = (q("1.005") * q("1.005")).into();
+    edges.truncate(2);
+
+    let uv = [
+        [q("3"), q("0")],
+        [q("0.972"), q("0.193")],
+        [q("0"), q("1.005")],
+        [q("0"), q("-1.005")],
+        [q("0"), q("-1")],
+        [q("0"), q("1")],
+    ];
+    let radial = |start: usize| {
+        Curve::Line(catallax_shapes::Line {
+            origin: RPoint3::new(uv[start][0].clone(), uv[start][1].clone(), q("0")).to_real(),
+            dir: RVector3::new(q("0"), q("1"), q("0")).to_real(),
+        })
+    };
+    edges.extend(
+        [
+            (Curve::Circle(outer), [quarter.clone(), -&quarter]),
+            (radial(3), [q("0"), q("0.005")]),
+            (Curve::Circle(inner), [-&quarter, quarter.clone()]),
+            (radial(5), [q("0"), q("0.005")]),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (curve, parameters))| NumericalEdge {
+            key: format!("half-annulus-{index}"),
+            curve,
+            vertices: [index + 2, 2 + (index + 1) % 4],
+            parameters,
+        }),
+    );
+    face.loops[1] = edges[2..]
+        .iter()
+        .enumerate()
+        .map(|(index, edge)| NumericalTrim {
+            tag: CopyTag::Independent,
+            edge: index + 2,
+            sense: Sense::Same,
+            uv: edge.vertices.map(|vertex| uv[vertex].clone()),
+        })
+        .collect();
+    face.loops.push(vec![NumericalTrim {
+        tag: CopyTag::Independent,
+        edge: 1,
+        sense: Sense::Reversed,
+        uv: [uv[1].clone(), uv[1].clone()],
+    }]);
+    let mut definition = NumericalDefinition {
+        name: "half-annulus with disjoint circular hole".into(),
+        vertices: uv
+            .into_iter()
+            .enumerate()
+            .map(|(index, [x, y])| NumericalVertex {
+                key: format!("v{index}"),
+                position: [x, y, q("0")],
+            })
+            .collect(),
+        edges,
+        faces: vec![face],
+    };
+    let options = NumericalOptions {
+        tolerance_mm: q("0.001"),
+        ..NumericalOptions::default()
+    };
+    for _ in 0..2 {
+        let admit = |limit| {
+            with_operation_budget(limit, || {
+                build_surface(definition.clone(), options.clone(), &mut Decider::default())
+            })
+        };
+        let (result, baseline) = admit(u64::MAX);
+        assert!(result.is_ok());
+        assert!(baseline.refunded > 0);
+        assert!(!baseline.exhausted);
+        let (result, work) = admit(baseline.used);
+        assert!(result.is_ok());
+        assert_eq!(work.used, baseline.used);
+        assert!(!work.exhausted);
+        definition.faces[0].loops.swap(1, 2);
     }
 }
 

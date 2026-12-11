@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use catallax_numbers::refund_on_refusal;
+
 use super::*;
 
 mod periodic;
@@ -409,6 +411,27 @@ impl<'a> ClearedCircles<'a> {
         let Some(arcs) = self.cleared.get(&(circle, boundary)) else {
             return Ok(false);
         };
+        match refund_on_refusal(|| {
+            let nested = self
+                .arc_nesting_parity(boundary, sampled, point, arcs, dec)
+                .map_err(Some)?;
+            nested.then_some(()).ok_or(None)
+        }) {
+            Ok(()) => Ok(true),
+            Err(None) => Ok(false),
+            Err(Some(refusal)) if refusal.code == "numbers.operation-budget" => Ok(false),
+            Err(Some(refusal)) => Err(refusal),
+        }
+    }
+
+    fn arc_nesting_parity(
+        &self,
+        boundary: usize,
+        sampled: &[NumericalTrim],
+        point: &[Rational; 2],
+        arcs: &[ClearedArc],
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
         let mut inside = false;
         let subdivisions = SUBDIVISIONS as usize;
         for arc in arcs {

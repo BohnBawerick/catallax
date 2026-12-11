@@ -272,6 +272,28 @@ pub fn revolve(
             "revolution angle must be in (0, 360] degrees",
         ));
     }
+    revolve_by(model, profile, step, axis, Turning::Degrees(angle), dec)
+}
+
+/// How far a revolution turns.
+pub(crate) enum Turning<'a> {
+    /// Degrees in `(0, 360]`.
+    Degrees(&'a Rational),
+    /// A partial turn by its exact cosine and sine, the sine signed about the
+    /// axis direction. The pair is not a whole turn.
+    Exact { cosine: Real, sine: Real },
+}
+
+/// Revolves a line, arc and circle profile; the caller has checked the
+/// profile kind and the angle.
+pub(crate) fn revolve_by(
+    model: &mut Model,
+    profile: &Profile,
+    step: &StepId,
+    axis: &Axis,
+    turning: Turning<'_>,
+    dec: &mut Decider,
+) -> Result<BodyId, Refusal> {
     let world_axis = vector(&axis.direction);
     if world_axis.is_zero() {
         return Err(bad(
@@ -303,7 +325,7 @@ pub fn revolve(
     if profile.is_empty() {
         return Ok(catallax_topology::empty(model));
     }
-    let full = *angle == Rational::from_i64(360);
+    let full = matches!(turning, Turning::Degrees(angle) if *angle == Rational::from_i64(360));
     let outer_sides: Vec<_> = profile
         .loops
         .iter()
@@ -316,19 +338,22 @@ pub fn revolve(
             Ok(side)
         })
         .collect::<Result<_, Refusal>>()?;
-    let (cosine, sine) = if *angle == Rational::from_i64(90) {
-        (Real::zero(), Real::one())
-    } else if *angle == Rational::from_i64(180) {
-        (-Real::one(), Real::zero())
-    } else if *angle == Rational::from_i64(270) {
-        (Real::zero(), -Real::one())
-    } else if full {
-        (Real::one(), Real::zero())
-    } else {
-        let [sine, cosine] = sin_cos_degrees(angle, dec)?;
-        (cosine, sine)
+    let (cosine, sine) = match &turning {
+        Turning::Exact { cosine, sine } => (cosine.clone(), sine.clone()),
+        Turning::Degrees(angle) if **angle == Rational::from_i64(90) => (Real::zero(), Real::one()),
+        Turning::Degrees(angle) if **angle == Rational::from_i64(180) => {
+            (-Real::one(), Real::zero())
+        }
+        Turning::Degrees(angle) if **angle == Rational::from_i64(270) => {
+            (Real::zero(), -Real::one())
+        }
+        Turning::Degrees(_) if full => (Real::one(), Real::zero()),
+        Turning::Degrees(angle) => {
+            let [sine, cosine] = sin_cos_degrees(angle, dec)?;
+            (cosine, sine)
+        }
     };
-    let half_turn = *angle == Rational::from_i64(180);
+    let half_turn = matches!(turning, Turning::Degrees(angle) if *angle == Rational::from_i64(180));
     let normal = profile.pose.apply_vector(&unit_z().to_real());
     let mut bodies = Vec::new();
     for ((outer, boundary), side) in profile

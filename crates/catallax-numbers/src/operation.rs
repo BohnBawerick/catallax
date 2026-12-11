@@ -459,23 +459,24 @@ pub fn operation_work_left() -> Option<u64> {
 
 /// Runs one of several items that share what the request has left, under a
 /// share of it: the item may charge `units`, counted from its start, and no
-/// more. A share at or above what the request has left changes nothing.
+/// more. A share at or above what the request has left is all of it.
 ///
 /// An item that ends within its share keeps every charge and its result, as
-/// if it had run inline, whether it succeeded or refused. An item its share
-/// stopped gives every charge back, as a refused [`refund_on_refusal`]
-/// attempt does: the charges move to [`OperationWork::refunded`] and the
-/// request is not exhausted. The item's result then comes back with the
-/// units it gave back, and the caller must discard it, also where it is not
-/// an error, because lower layers may have handled the refusal and gone on
-/// collecting.
+/// if it had run inline, whether it succeeded or refused. An item that runs
+/// out of its share, or of the whole allowance, gives every charge back, as
+/// a refused [`refund_on_refusal`] attempt does: the charges move to
+/// [`OperationWork::refunded`] and the request is not exhausted. The item's
+/// result then comes back with the units it gave back, and the caller must
+/// discard it, also where it is not an error, because lower layers may have
+/// handled the refusal and gone on collecting.
 ///
-/// So one item cannot spend what a later item needs, and an item its share
-/// stopped can be tried again with what the others left. Request-local proof
-/// caches stay warm, as after a refused attempt. A cap that a capped attempt
-/// around the item put off is asked first, as [`capped_attempt`] asks it, and
-/// [`cap_attempt`] inside the item, outside a capped attempt of its own, does
-/// nothing. Outside a request allowance this only runs the item.
+/// So one item cannot spend what a later item needs, and an item that ran
+/// out can be tried again with what the others left. Request-local proof
+/// caches stay warm, as after a refused attempt. An exhaustion that predates
+/// the item, and an aborted task, stay exhausted. A cap that a capped attempt
+/// around the item put off is asked first, as [`capped_attempt`] asks it,
+/// and [`cap_attempt`] inside the item, outside a capped attempt of its own,
+/// does nothing. Outside a request allowance this only runs the item.
 pub fn shared_attempt<T, E>(
     units: u64,
     run: impl FnOnce() -> Result<T, E>,
@@ -541,10 +542,7 @@ pub fn shared_attempt<T, E>(
                 if state.aborted.load(AtomicOrdering::Acquire) {
                     return;
                 }
-                // The share, and not the allowance the item found, refused a
-                // charge: below the share every charge fits the allowance.
-                let share = found.limit.min(found.used.saturating_add(units));
-                if share < found.limit && state.exhausted && !found.exhausted {
+                if state.exhausted && !found.exhausted {
                     let units = state.used.saturating_sub(found.used);
                     state.refunded = state.refunded.saturating_add(units);
                     state.used = found.used;
@@ -2142,16 +2140,19 @@ mod allowance_tests {
             });
             assert_eq!(stopped.1, Some(2));
             assert_eq!(operation_work_left(), Some(7));
-            // A share above what is left changes nothing: the request's own
-            // allowance stops the item, and the request stays exhausted.
+            // A share above what is left is the whole allowance, and an item
+            // that runs out of it gives back too.
             let spent: (Result<(), ()>, _) = shared_attempt(100, || {
-                assert!(charge(8));
+                assert!(!charge(5));
+                assert!(charge(3));
                 Ok(())
             });
-            assert_eq!(spent.1, None);
-            assert_eq!(operation_work_left(), Some(0));
+            assert_eq!(spent.1, Some(5));
+            assert_eq!(operation_work_left(), Some(7));
+            // Outside an item a charge past the allowance still exhausts it.
+            assert!(charge(8));
         });
-        assert_eq!((work.used, work.refunded, work.exhausted), (3, 2, true));
+        assert_eq!((work.used, work.refunded, work.exhausted), (3, 7, true));
     }
 
     #[test]

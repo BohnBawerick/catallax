@@ -765,8 +765,9 @@ enum Tried<T> {
     Admitted(T),
     /// Refused by its source, its edges' caps or the request's allowance.
     Refused(NativeBodyFailure),
-    /// Its share of the request's allowance ran out first. The try gave back
-    /// the `given_back` units it charged and left no evidence behind.
+    /// It ran out of its share of the request's allowance, or of all of it.
+    /// The try gave back the `given_back` units it charged and left no
+    /// evidence behind.
     Stopped {
         failure: NativeBodyFailure,
         given_back: u64,
@@ -792,17 +793,21 @@ enum Tried<T> {
 /// in passes, in source order. In a pass each body may spend an even share
 /// of what the pass has left: what the request has left, less what bodies
 /// stopped earlier in the pass gave back, over the bodies still to try in
-/// the pass. A body its share stops gives back what it charged and is tried
-/// again in the next pass, with the other bodies its share stopped. A pass
-/// that ends no body is followed by one that tries the rest in order with
-/// no share, as every body was tried before shares.
+/// the pass. A body that runs out of its share gives back what it charged
+/// and is tried again in the next pass, with the other bodies that ran out.
+/// A pass that ends no body is followed by a last one, in which each body
+/// may spend all the request has left, and a body that runs out of that
+/// gives it back too and is refused for want of work. So a body that never
+/// finishes leaves the next body the allowance it found.
 ///
 /// A body takes at most its share, so the share of each body after it is
 /// no smaller: every body a pass tries may spend at least what the pass
 /// started with over the number of bodies it tries. A pass charges and
-/// gives back at most what it started with. A share at or above what the
-/// request has left is not set, so a file of one body, a request with no
-/// allowance and a body that never reaches its share are read as before.
+/// gives back at most what it started with, and the last pass at most that
+/// for each of its bodies. A share at or above what the request has left
+/// is not set in the shared passes, so a file of one body, a request with
+/// no allowance and a body that never reaches its share are read as
+/// before.
 ///
 /// Returns the admitted bodies in the order they were admitted and, by
 /// source index, the last refusal of each body that was not.
@@ -822,15 +827,21 @@ fn over_rounds<T>(
         let mut waiting: Vec<usize> = (0..bodies)
             .filter(|&index| !ended[index] && !needed.is_some_and(|needed| !needed[index]))
             .collect();
+        // Whether this pass shares the allowance; the last does not.
         let mut shared = true;
         while !waiting.is_empty() {
             let mut stopped = Vec::new();
             let mut given_back = 0u64;
             for (place, &index) in waiting.iter().enumerate() {
-                let share = left().filter(|_| shared).and_then(|left| {
-                    let share = left.saturating_sub(given_back) / (waiting.len() - place) as u64;
-                    (share < left).then_some(share)
-                });
+                let share = if shared {
+                    left().and_then(|left| {
+                        let share =
+                            left.saturating_sub(given_back) / (waiting.len() - place) as u64;
+                        (share < left).then_some(share)
+                    })
+                } else {
+                    left()
+                };
                 match attempt(*round, index, share) {
                     Tried::Admitted(body) => {
                         ended[index] = true;
@@ -1205,7 +1216,7 @@ mod round_tests {
     }
 
     #[test]
-    fn bodies_their_share_stopped_are_tried_again_and_a_pass_that_ends_none_is_not_shared() {
+    fn bodies_that_ran_out_are_tried_again_and_after_a_pass_that_ends_none_each_may_spend_all() {
         // The request has 30 units left throughout: the stopped tries give
         // back what they charged and the admitted body charges nothing. The
         // first two bodies need 20 units, the third needs none.
@@ -1237,9 +1248,9 @@ mod round_tests {
                 // The stopped bodies again: the pass ended a body.
                 (0, Some(15)),
                 (1, Some(15)),
-                // That pass ended none, so the next has no share.
-                (0, None),
-                (1, None),
+                // That pass ended none, so in the last each may spend all.
+                (0, Some(30)),
+                (1, Some(30)),
             ]
         );
         assert_eq!(admitted, [2, 0, 1]);

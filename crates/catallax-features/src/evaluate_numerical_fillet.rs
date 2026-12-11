@@ -483,10 +483,19 @@ impl Context {
                 && grouped
                     .iter()
                     .all(|chain| chain.closed && chain.edges.len() == 1);
-            // Strips that end on curvature-continuous sections may meet three
-            // at a corner of plane faces square to each other, where a patch
-            // closes them.
-            let corners = if !ball && !one_open_strip && !grouped.iter().any(|chain| chain.closed)
+            // A patch closes sections of the strips' own fullness, or of
+            // fullness one where the rounds are the ball's. Strips under a
+            // radius law have no corner construction.
+            let patch_fullness = match rounding {
+                Rounding::Curvature { fullness, .. } => Some(fullness.clone()),
+                Rounding::Ball { .. } if curved => Some(Rational::one()),
+                _ => None,
+            };
+            // Such strips may meet three at a corner of plane faces square
+            // to each other, where the patch closes them.
+            let corners = if patch_fullness.is_some()
+                && !one_open_strip
+                && !grouped.iter().any(|chain| chain.closed)
             {
                 corner_vertices(model, &grouped, dec)?
             } else {
@@ -498,13 +507,6 @@ impl Context {
                 (Rounding::Ball { setback, .. }, Some(corners)) => {
                     Some(corner_runs(model, &grouped, corners, radius, setback, dec)?)
                 }
-                _ => None,
-            };
-            // The patch closes sections of the strips' own fullness, or of
-            // fullness one where the rounds are the ball's.
-            let patch_fullness = match rounding {
-                Rounding::Curvature { fullness, .. } => Some(fullness.clone()),
-                Rounding::Ball { .. } if curved => Some(Rational::one()),
                 _ => None,
             };
             if !ball && !one_open_strip && !rings && corners.is_none() {

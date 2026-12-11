@@ -2,12 +2,12 @@
 //!
 //! A law is linear in the arc length of the selected edge, or keeps one
 //! radius and says where the strip's section passes into a corner's at
-//! either end. The walk scales
-//! both supports' signed offsets by the law's radius over a reference radius
-//! at each station, so every section is still the ball's contact circle in
-//! the guide's normal plane. Arc length is a binary64 Gauss-Legendre sum of
-//! the guide's speed. Like every value here it proposes stations; the
-//! checks of each accepted station carry what authority there is.
+//! either end. The walk scales both supports' signed offsets by the law's
+//! radius over a reference radius at each station, so every section still
+//! joins the ball's contacts in the guide's normal plane. Arc length is a
+//! binary64 Gauss-Legendre sum of the guide's speed. Like every value here
+//! it proposes stations; the checks of each accepted station carry what
+//! authority there is.
 
 use super::*;
 

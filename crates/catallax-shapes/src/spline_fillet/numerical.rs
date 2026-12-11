@@ -179,8 +179,8 @@ impl Problem {
                 index += 1;
             }
         }
-        // A swelling law names the stations its strip is fitted through
-        // beside each corner. A seeded station that close gives way.
+        // A law that runs into a corner names the stations its strip is
+        // fitted through there. A seeded station that close gives way.
         let marks: Vec<&Rational> = match &self.law {
             Some(law) => law
                 .marks()

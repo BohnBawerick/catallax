@@ -254,6 +254,68 @@ pub(super) fn run(
     })
 }
 
+/// Runs a fillet's exact builders, and with the numerical continuation hands
+/// a refusal of theirs to `fitted`. `None` means the fitted body was built.
+///
+/// The exact builders are an optional proof of the same fillet: a body they
+/// finish is the exact result, charged as it always was. A refusal of theirs
+/// is no verdict on the fillet and returns what it charged, so the
+/// rolling-ball construction keeps the whole allowance it found. The attempt
+/// runs under the cap of its tier, which the builders set once they have
+/// resolved their selection (`predictor.rs`): reaching it is a refusal of
+/// the attempt like any other.
+fn exact_or_fitted<T>(
+    numerical: Option<&mut numerical_fillet::Context>,
+    step: &StepId,
+    model: &mut Model,
+    dec: &mut Decider,
+    mut exact: impl FnMut(&mut Model, &mut Decider) -> Result<T, Refusal>,
+    fitted: impl FnOnce(
+        &mut numerical_fillet::Context,
+        &Model,
+        Refusal,
+        &mut Decider,
+    ) -> Result<(), Refusal>,
+) -> Result<Option<T>, Refusal> {
+    let Some(context) = numerical else {
+        return exact(model, dec).map(Some);
+    };
+    let work = catallax_numbers::current_operation_work;
+    // Everything counted for the request so far: refunded work only grows,
+    // so this never falls.
+    let counted = || {
+        let work = work();
+        work.used + work.refunded + work.uncharged
+    };
+    let (used, refunded, before) = (work().used, work().refunded, counted());
+    match catallax_numbers::capped_attempt(|| exact(model, dec)) {
+        Ok(result) => {
+            crate::predictor::record(
+                step,
+                crate::predictor::Path::Exact,
+                work().used - used,
+                counted() - before,
+            );
+            Ok(Some(result))
+        }
+        Err(refusal) => {
+            let attempt = work().refunded - refunded;
+            let built = fitted(context, model, refusal, dec);
+            crate::predictor::record(
+                step,
+                if built.is_ok() {
+                    crate::predictor::Path::Fitted
+                } else {
+                    crate::predictor::Path::Refused
+                },
+                attempt,
+                counted() - before,
+            );
+            built.map(|()| None)
+        }
+    }
+}
+
 fn outward(op: &Operation, refusal: Refusal) -> Refusal {
     let limit_feature = matches!(
         op,
@@ -1017,7 +1079,7 @@ fn build(
             corner,
         } => {
             let target = &bodies[body];
-            let mut exact = |model: &mut Model, dec: &mut Decider| {
+            let exact = |model: &mut Model, dec: &mut Decider| {
                 if let Some(catallax_recipe::FilletOverflow::KeepNeighbours(limits)) = overflow {
                     crate::fillet_build::fillet_setback::build(
                         model,
@@ -1043,66 +1105,37 @@ fn build(
                     )
                 }
             };
-            let (body, definitions) = match numerical.as_deref_mut() {
-                None => exact(model, dec)?,
-                // The exact builders are an optional proof of the
-                // same fillet: a body they finish is the exact result,
-                // charged as it always was. A refusal of theirs is no
-                // verdict on the fillet and returns what it charged,
-                // so the rolling-ball construction keeps the whole
-                // allowance it found. The attempt runs under the cap
-                // of its tier, which the builders set once they have
-                // resolved their selection (`predictor.rs`): reaching
-                // it is a refusal of the attempt like any other.
-                Some(context) => {
-                    let work = catallax_numbers::current_operation_work;
-                    // Everything counted for the request so far:
-                    // refunded work only grows, so this never falls.
-                    let counted = || {
-                        let work = work();
-                        work.used + work.refunded + work.uncharged
-                    };
-                    let (used, refunded, before) = (work().used, work().refunded, counted());
-                    match catallax_numbers::capped_attempt(|| exact(model, dec)) {
-                        Ok(result) => {
-                            crate::predictor::record(
-                                &step.id,
-                                crate::predictor::Path::Exact,
-                                work().used - used,
-                                counted() - before,
-                            );
-                            result
-                        }
-                        Err(refusal) => {
-                            let attempt = work().refunded - refunded;
-                            let fitted = context.fillet(
-                                model,
-                                target,
-                                edges,
-                                radius.value(),
-                                overflow.as_ref(),
-                                *corner,
-                                records.fillets(),
-                                &step.id,
-                                recipe,
-                                refusal,
-                                dec,
-                            );
-                            crate::predictor::record(
-                                &step.id,
-                                if fitted.is_ok() {
-                                    crate::predictor::Path::Fitted
-                                } else {
-                                    crate::predictor::Path::Refused
-                                },
-                                attempt,
-                                counted() - before,
-                            );
-                            fitted?;
-                            return Ok(Value::Numerical);
-                        }
-                    }
-                }
+            let rounding = numerical_fillet::Rounding::Ball {
+                radius: radius.value(),
+                overflow: overflow.as_ref(),
+                corner: *corner,
+            };
+            let fitted = |context: &mut numerical_fillet::Context,
+                          model: &Model,
+                          refusal: Refusal,
+                          dec: &mut Decider| {
+                context.fillet(
+                    model,
+                    target,
+                    edges,
+                    rounding,
+                    records.fillets(),
+                    &step.id,
+                    recipe,
+                    refusal,
+                    dec,
+                )
+            };
+            let Some((body, definitions)) = exact_or_fitted(
+                numerical.as_deref_mut(),
+                &step.id,
+                model,
+                dec,
+                exact,
+                fitted,
+            )?
+            else {
+                return Ok(Value::Numerical);
             };
             changes.fillets.extend(definitions);
             BodyValue {
@@ -1122,15 +1155,47 @@ fn build(
                 };
                 maximum = maximum.max(start.value().clone()).max(end.value().clone());
             }
-            let (body, definitions) = crate::fillet_build::build_variable(
-                model,
-                target.body,
-                edges,
+            let exact = |model: &mut Model, dec: &mut Decider| {
+                crate::fillet_build::build_variable(
+                    model,
+                    target.body,
+                    edges,
+                    &step.id,
+                    records.fillets(),
+                    &mut changes.consumed,
+                    dec,
+                )
+            };
+            let fitted = |context: &mut numerical_fillet::Context,
+                          model: &Model,
+                          refusal: Refusal,
+                          dec: &mut Decider| {
+                let selection = catallax_recipe::EdgeSelection::Refs(
+                    edges.iter().map(|law| law.edge.clone()).collect(),
+                );
+                context.fillet(
+                    model,
+                    target,
+                    &selection,
+                    numerical_fillet::Rounding::Variable(edges),
+                    records.fillets(),
+                    &step.id,
+                    recipe,
+                    refusal,
+                    dec,
+                )
+            };
+            let Some((body, definitions)) = exact_or_fitted(
+                numerical.as_deref_mut(),
                 &step.id,
-                records.fillets(),
-                &mut changes.consumed,
+                model,
                 dec,
-            )?;
+                exact,
+                fitted,
+            )?
+            else {
+                return Ok(Value::Numerical);
+            };
             changes.fillets.extend(definitions);
             BodyValue {
                 body,
@@ -1147,15 +1212,47 @@ fn build(
             let fullness = fullness
                 .as_ref()
                 .map_or_else(Rational::one, |f| f.value().clone());
-            let body = crate::fillet_build::build_g2(
-                model,
-                target.body,
-                edges,
-                &radius.value().clone().into(),
-                &fullness.into(),
+            let exact = |model: &mut Model, dec: &mut Decider| {
+                crate::fillet_build::build_g2(
+                    model,
+                    target.body,
+                    edges,
+                    &radius.value().clone().into(),
+                    &fullness.clone().into(),
+                    &step.id,
+                    dec,
+                )
+            };
+            let fitted = |context: &mut numerical_fillet::Context,
+                          model: &Model,
+                          refusal: Refusal,
+                          dec: &mut Decider| {
+                context.fillet(
+                    model,
+                    target,
+                    edges,
+                    numerical_fillet::Rounding::Curvature {
+                        radius: radius.value(),
+                        fullness: &fullness,
+                    },
+                    &[],
+                    &step.id,
+                    recipe,
+                    refusal,
+                    dec,
+                )
+            };
+            let Some(body) = exact_or_fitted(
+                numerical.as_deref_mut(),
                 &step.id,
+                model,
                 dec,
-            )?;
+                exact,
+                fitted,
+            )?
+            else {
+                return Ok(Value::Numerical);
+            };
             BodyValue {
                 body,
                 radius: &target.radius + &(radius.value() * &Rational::from_i64(2)),

@@ -312,9 +312,7 @@ impl Context {
         model: &Model,
         target: &BodyValue,
         selection: &EdgeSelection,
-        radius: &Rational,
-        overflow: Option<&FilletOverflow>,
-        corner: Option<FilletCorner>,
+        rounding: Rounding<'_>,
         earlier: &[crate::fillet::FilletDefinition],
         step: &StepId,
         recipe: &Recipe,
@@ -322,24 +320,25 @@ impl Context {
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         // A radius that is not positive has no rolling ball to construct.
+        let radius = &rounding.radius();
         if radius.sign() != catallax_numbers::Sign::Positive {
             return Err(exact_refusal);
         }
+        let ball = matches!(rounding, Rounding::Ball { .. });
         let result = (|| {
-            if !rolls(overflow, corner) {
+            if let Rounding::Ball {
+                overflow, corner, ..
+            } = rounding
+                && !rolls(overflow, corner)
+            {
                 return Err(Refusal::new(
                     "features.numerical-fillet-closure",
                     "the rolling-ball construction cannot honour explicit neighbour limits or a non-cliff corner closure",
                 ));
             }
-            let selected = crate::fillet_build::select(
-                model,
-                target.body,
-                selection,
-                recipe.format != catallax_recipe::FORMAT,
-                earlier,
-                dec,
-            )?;
+            let legacy = recipe.format != catallax_recipe::FORMAT;
+            let selected =
+                crate::fillet_build::select(model, target.body, selection, legacy, earlier, dec)?;
             if selected.is_empty() {
                 return Err(Refusal::new(
                     "features.numerical-fillet-selection",
@@ -366,7 +365,8 @@ impl Context {
             let tolerance = fitted.target_mm.clone();
             // One edge between two retained spline faces keeps the
             // construction that was fitted and measured for it.
-            if let [edge] = selected.as_slice()
+            if ball
+                && let [edge] = selected.as_slice()
                 && spline_faces(model, target.body, *edge)
             {
                 let name = model.edge_name(target.body, *edge).ok_or_else(|| {
@@ -452,17 +452,20 @@ impl Context {
                 radius,
                 dec,
             )?;
-            if let Some((body, origins)) = crate::fillet::numerical::native::build(
-                model,
-                target.body,
-                &selected,
-                radius,
-                step,
-                recipe.name.clone(),
-                &tolerance,
-                &cap,
-                dec,
-            )? {
+            // The native strips are circular sections of one radius.
+            if ball
+                && let Some((body, origins)) = crate::fillet::numerical::native::build(
+                    model,
+                    target.body,
+                    &selected,
+                    radius,
+                    step,
+                    recipe.name.clone(),
+                    &tolerance,
+                    &cap,
+                    dec,
+                )?
+            {
                 return Ok(NumericalFilletEvaluation {
                     recipe: Arc::new(recipe.clone()),
                     body,
@@ -470,11 +473,17 @@ impl Context {
                     deformation: None,
                 });
             }
-            let chains = crate::fillet::numerical::rolling::construct(
+            let laws = rounding.laws(model, target.body, legacy, earlier, dec)?;
+            let profile = crate::fillet::numerical::rolling::Profile {
+                radius: radius.clone(),
+                laws: laws.as_ref(),
+                section: rounding.section(),
+            };
+            let chains = crate::fillet::numerical::rolling::construct_profile(
                 model,
                 target.body,
                 &selected,
-                radius,
+                &profile,
                 &tolerance,
                 dec,
             )?;
@@ -487,6 +496,7 @@ impl Context {
             )?;
             let source =
                 catallax_topology::numerical::build_with_native_trims(definition, trims, cap, dec)?;
+
             let mut source_origins: BTreeMap<_, _> = model
                 .faces_of_body(target.body)
                 .into_iter()
@@ -517,9 +527,24 @@ impl Context {
                     dec,
                 )?
             } else {
-                let corners = crate::fillet::numerical::vertex::construct(
-                    model, &chains, radius, &tolerance, dec,
-                )?;
+                // A corner ball is a sphere of the strips' one radius. A
+                // law or a curvature-continuous section needs a junction
+                // of its own, and a closed ring a band publication.
+                let corners = if ball {
+                    crate::fillet::numerical::vertex::construct(
+                        model, &chains, radius, &tolerance, dec,
+                    )?
+                } else if chains.iter().any(|chain| chain.closed) {
+                    return Err(Refusal::new(
+                        "fillet.unsupported-topology",
+                        "a fitted curvature-continuous ring needs a band publication split at its supports' seams",
+                    ));
+                } else {
+                    return Err(Refusal::new(
+                        crate::fillet::UNSUPPORTED_CORNER,
+                        "variable and curvature-continuous strips that meet, or several of them, need a junction construction",
+                    ));
+                };
                 for corner in &corners {
                     let vertex =
                         model
@@ -787,6 +812,117 @@ fn spline_faces(model: &Model, body: BodyId, edge: catallax_topology::EdgeId) ->
 pub(super) fn rolls(overflow: Option<&FilletOverflow>, corner: Option<FilletCorner>) -> bool {
     !matches!(overflow, Some(FilletOverflow::KeepNeighbours(_)))
         && !matches!(corner, Some(FilletCorner::Smooth))
+}
+
+/// What the rolling ball's strips carry.
+#[derive(Clone, Copy)]
+pub(super) enum Rounding<'a> {
+    /// The scalar fillet: one radius, with its overflow and corner options.
+    Ball {
+        radius: &'a Rational,
+        overflow: Option<&'a FilletOverflow>,
+        corner: Option<FilletCorner>,
+    },
+    /// A radius law along each selected edge (RECIPE.md section 4.5.2).
+    Variable(&'a [catallax_recipe::VariableFilletEdge]),
+    /// SMLib's curvature-continuous section (RECIPE.md section 4.5.3).
+    Curvature {
+        radius: &'a Rational,
+        fullness: &'a Rational,
+    },
+}
+
+impl Rounding<'_> {
+    /// The ball radius, or the largest radius of every law.
+    fn radius(&self) -> Rational {
+        match self {
+            Self::Ball { radius, .. } | Self::Curvature { radius, .. } => (*radius).clone(),
+            Self::Variable(laws) => laws
+                .iter()
+                .filter_map(|law| match &law.radius {
+                    catallax_recipe::RadiusLaw::Linear { start, end } => {
+                        Some(start.value().max(end.value()).clone())
+                    }
+                    #[allow(unreachable_patterns)]
+                    _ => None,
+                })
+                .max()
+                .unwrap_or_else(Rational::zero),
+        }
+    }
+
+    fn section(&self) -> catallax_shapes::NumericalFilletSection {
+        match self {
+            Self::Curvature { fullness, .. } => {
+                catallax_shapes::NumericalFilletSection::Curvature {
+                    fullness: (*fullness).clone(),
+                }
+            }
+            _ => catallax_shapes::NumericalFilletSection::Circular,
+        }
+    }
+
+    /// Each law's edge, the vertex it starts from and its two radii. A zero
+    /// end is an apex the fitted strip does not construct.
+    fn laws(
+        &self,
+        model: &Model,
+        body: BodyId,
+        legacy: bool,
+        earlier: &[crate::fillet::FilletDefinition],
+        dec: &mut Decider,
+    ) -> Result<Option<crate::fillet::numerical::rolling::Laws>, Refusal> {
+        let Self::Variable(laws) = self else {
+            return Ok(None);
+        };
+        let unsupported =
+            |detail: &str| Refusal::new("fillet.unsupported-variable-contact", detail.to_owned());
+        let mut resolved = BTreeMap::new();
+        for law in laws.iter() {
+            let selection = EdgeSelection::Refs(vec![law.edge.clone()]);
+            let [edge] =
+                crate::fillet_build::select(model, body, &selection, legacy, earlier, dec)?[..]
+            else {
+                return Err(Refusal::new(
+                    "fillet.ambiguous-edge",
+                    "each radius law must resolve to one input edge",
+                ));
+            };
+            let e = model.edge(edge);
+            let (Some(a), Some(b)) = (e.start, e.end) else {
+                return Err(unsupported(
+                    "an endpoint law needs an open edge with two endpoints",
+                ));
+            };
+            let named = |v| {
+                model
+                    .vertex_name(body, v)
+                    .is_some_and(|name| name == law.from)
+            };
+            let from = match (named(a), named(b)) {
+                (true, false) => a,
+                (false, true) => b,
+                _ => {
+                    return Err(Refusal::new(
+                        "fillet.invalid-law-endpoint",
+                        "from must name exactly one endpoint of its selected edge",
+                    ));
+                }
+            };
+            let catallax_recipe::RadiusLaw::Linear { start, end } = &law.radius else {
+                return Err(unsupported("the radius law has no construction definition"));
+            };
+            if start.value().sign() != catallax_numbers::Sign::Positive
+                || end.value().sign() != catallax_numbers::Sign::Positive
+            {
+                return Err(unsupported(
+                    "a fitted variable round needs positive radii at both ends; a zero end needs its apex construction",
+                ));
+            }
+            resolved.insert(edge, (from, [start.value().clone(), end.value().clone()]));
+        }
+        Ok(Some(resolved))
+    }
 }
 
 /// Reports a fillet neither construction built.

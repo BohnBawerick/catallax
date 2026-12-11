@@ -24,6 +24,8 @@ use catallax_topology::{
 pub(crate) mod body;
 #[path = "fillet_native.rs"]
 pub(crate) mod native;
+#[path = "fillet_rolling_ring.rs"]
+pub(crate) mod ring;
 #[path = "fillet_rolling.rs"]
 pub(crate) mod rolling;
 #[path = "fillet_numerical_vertex.rs"]

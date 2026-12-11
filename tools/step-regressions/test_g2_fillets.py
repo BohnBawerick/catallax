@@ -1,4 +1,4 @@
-"""Curvature-continuous fillets: STEP read raw by OpenCASCADE, healing off.
+"""Curvature-continuous fillets: STEP read by OpenCASCADE, raw where it can.
 
 The Rust test `g2_fillets` writes the files. Each is a 20 x 20 x 10 block
 with a G2 fillet on top edges along y. The removed volume is 20 mm times the
@@ -33,6 +33,8 @@ from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_IN, TopAbs_OUT, TopAbs_S
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Pnt
+from OCP.IFSelect import IFSelect_RetDone
+from OCP.STEPControl import STEPControl_Reader
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/checks'))
@@ -82,6 +84,34 @@ def removed_area(s, fullness):
     integrand = [a - b for a, b in zip(poly_mul(x, dy), poly_mul(y, dx))]
     twice = sum(c / (k + 1) for k, c in enumerate(integrand))
     return abs(twice) / 2
+
+
+def section_first_moment(s, fullness):
+    """The section's first moment about the wall, the integral of |x| over
+    the area between the section and the edge: Green's theorem gives the
+    integral of x^2 / 2 dy along the section alone."""
+    f = step_fraction(fullness)
+    xs = [-s, -s * (1 - f), -s * (1 - 2 * f), 0.0, 0.0, 0.0]
+    ys = [0.0, 0.0, 0.0, -s * (1 - 2 * f), -s * (1 - f), -s]
+    x, y = power_basis(xs), power_basis(ys)
+    dy = [k * c for k, c in enumerate(y)][1:]
+    integrand = poly_mul(poly_mul(x, x), dy)
+    return abs(sum(c / (k + 1) for k, c in enumerate(integrand))) / 2
+
+
+def ring_volume(base, wall, s, sign):
+    """Pappus: each meridian section of area A and first moment M about the
+    wall, at radius wall from the axis, sweeps 2 pi (wall A + M)."""
+    return base + sign * 2 * math.pi * (wall * removed_area(s, 1) + section_first_moment(s, 1))
+
+
+# A hole of radius 5 through a 40 x 40 x 10 plate at (20, 20), its top rim
+# rounded at 1, and a boss of radius 8 on a 60 x 40 x 10 plate at (30, 20),
+# its root rounded at 2: the centre, the wall's radius and the volume.
+RINGS = {
+    'g2-hole-rim.step': ((20, 20), 5.0, ring_volume(16000 - 250 * math.pi, 5.0, 1.0, -1)),
+    'g2-boss-root.step': ((30, 20), 8.0, ring_volume(24000 + 640 * math.pi, 8.0, 2.0, 1)),
+}
 
 
 CASES = {
@@ -166,6 +196,53 @@ class G2FilletOracles(unittest.TestCase):
                             axis = max(range(3), key=lambda i: abs(n[i]))
                             self.assertIn(axis, (0, 2))
                             self.assertAlmostEqual(abs(n[axis]), 1.0, delta=1e-9)
+
+    def test_g2_rings_read_as_valid_with_volume_and_their_supports_curvature(self):
+        with tempfile.TemporaryDirectory(prefix='catallax-g2-rings-') as directory:
+            proof = Path(directory)
+            environment = dict(os.environ)
+            environment['CATALLAX_G2_PROOF'] = str(proof)
+            subprocess.run([
+                'cargo', 'test', '--release', '-p', 'catallax-features', '--test', 'g2_fillets',
+                'rings_take', '--', '--nocapture',
+            ], cwd=ROOT, env=environment, check=True, timeout=1200)
+            for name, ((cx, cy), wall, volume) in RINGS.items():
+                with self.subTest(file=name):
+                    # The standard reader: the raw builder's 1e-7 mm drops
+                    # the pcurves of fitted faces farther than that.
+                    reader = STEPControl_Reader()
+                    self.assertEqual(reader.ReadFile(str(proof / name)), IFSelect_RetDone)
+                    self.assertGreater(reader.TransferRoots(), 0)
+                    shape = reader.OneShape()
+                    self.assertTrue(BRepCheck_Analyzer(shape).IsValid())
+                    self.assertEqual(len(list(items(shape, TopAbs_SOLID))), 1)
+                    properties = GProp_GProps()
+                    BRepGProp.VolumePropertiesGK_s(shape, properties, Eps=1e-10, OnlyClosed=True)
+                    print(f'{name}: volume {properties.Mass()!r} mm^3, expected {volume!r}')
+                    self.assertAlmostEqual(properties.Mass(), volume, delta=1e-5)
+                    blends = [TopoDS.Face(f) for f in items(shape, TopAbs_FACE)
+                              if BRepAdaptor_Surface(TopoDS.Face(f)).GetType()
+                              == GeomAbs_BSplineSurface]
+                    self.assertEqual(len(blends), 1)
+                    adaptor = BRepAdaptor_Surface(blends[0])
+                    u0, u1 = adaptor.FirstUParameter(), adaptor.LastUParameter()
+                    # G2: on the plane both principal curvatures are zero,
+                    # on the wall they are the cylinder's, 0 and 1 / radius.
+                    worst = {'plane': 0.0, 'wall': 0.0}
+                    for v in (adaptor.FirstVParameter(), adaptor.LastVParameter()):
+                        for k in range(50):
+                            u = u0 + (u1 - u0) * (k + 0.5) / 50
+                            props = BRepLProp_SLProps(adaptor, u, v, 2, 1e-9)
+                            self.assertTrue(props.IsCurvatureDefined())
+                            point = props.Value()
+                            rho = math.hypot(point.X() - cx, point.Y() - cy)
+                            side = 'wall' if abs(rho - wall) < 1e-5 else 'plane'
+                            expected = (0.0, 1 / wall) if side == 'wall' else (0.0, 0.0)
+                            found = sorted(abs(c) for c in (props.MinCurvature(), props.MaxCurvature()))
+                            worst[side] = max(worst[side], *(abs(a - b) for a, b in zip(found, expected)))
+                    print(f'{name}: rail curvature off its support\'s by {worst}')
+                    self.assertLess(worst['plane'], 1e-6)
+                    self.assertLess(worst['wall'], 5e-4)
 
     def test_opencascade_circular_fillet_jumps_in_curvature_at_its_rail(self):
         box = BRepPrimAPI_MakeBox(20, 20, 10).Shape()

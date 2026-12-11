@@ -28,6 +28,31 @@ struct Segment {
     end: Box2,
 }
 
+fn clears(
+    entire: &mut Box2,
+    ends: [&Box2; 2],
+    queries: &[Box2],
+    periodic: bool,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    for i in 0..2 {
+        entire[i] = entire[i].hull(&ends[0][i]).hull(&ends[1][i]);
+    }
+    for query in queries {
+        let disjoint = if periodic {
+            let mut q = query.clone();
+            align(&mut q, entire);
+            separated(entire, &q, dec)?
+        } else {
+            separated(entire, query, dec)?
+        };
+        if !disjoint {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct ProjectionKey {
     surface: catallax_shapes::SurfaceId,
@@ -252,27 +277,13 @@ impl<const CACHE: bool> Sampling<'_, CACHE> {
             let start = self.project(Ball::from_rational(from, bits), from, from)?;
             let end = self.project(Ball::from_rational(to, bits), to, to)?;
             if let (Some(mut start), Some(mut end)) = (start, end) {
-                if projection.periodic() {
+                let periodic = projection.periodic();
+                if periodic {
                     align(&mut start, &entire);
                     align(&mut end, &entire);
                 }
-                for i in 0..2 {
-                    entire[i] = entire[i].hull(&start[i]).hull(&end[i]);
-                }
-                let mut clear = true;
-                for query in queries {
-                    let disjoint = if projection.periodic() {
-                        let mut q = query.clone();
-                        align(&mut q, &entire);
-                        separated(&entire, &q, self.dec)?
-                    } else {
-                        separated(&entire, query, self.dec)?
-                    };
-                    if !disjoint {
-                        clear = false;
-                        break;
-                    }
-                }
+                let ends = [&start, &end];
+                let mut clear = clears(&mut entire, ends, queries, periodic, self.dec)?;
                 // The tighter box of a piece that has one, where the plain
                 // one reaches a query.
                 if !clear
@@ -282,28 +293,12 @@ impl<const CACHE: bool> Sampling<'_, CACHE> {
                     && let Some(mut tighter) =
                         self.project_as(ball(from, to, bits), from, to, true)?
                 {
-                    if projection.periodic() {
+                    if periodic {
                         align(&mut tighter, &entire);
                     }
-                    for i in 0..2 {
-                        tighter[i] = tighter[i].hull(&start[i]).hull(&end[i]);
-                    }
-                    clear = true;
-                    for query in queries {
-                        let disjoint = if projection.periodic() {
-                            let mut q = query.clone();
-                            align(&mut q, &tighter);
-                            separated(&tighter, &q, self.dec)?
-                        } else {
-                            separated(&tighter, query, self.dec)?
-                        };
-                        if !disjoint {
-                            clear = false;
-                            break;
-                        }
-                    }
-                    if clear {
+                    if clears(&mut tighter, ends, queries, periodic, self.dec)? {
                         entire = tighter;
+                        clear = true;
                     }
                 }
                 // In a plane the enclosure is convex. Moving this arc to

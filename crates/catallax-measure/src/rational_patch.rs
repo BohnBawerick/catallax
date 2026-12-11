@@ -29,6 +29,7 @@ struct Kept {
     precision: u32,
     values: Vec<Ball>,
     quadrature_dominates: bool,
+    native_dominates: bool,
     tensor_error: [f64; 2],
 }
 
@@ -146,8 +147,9 @@ enum PatchProgram {
 /// Rational coefficients of one parameter's factor of a weight, by power.
 type Factor = Vec<(u32, Rational)>;
 
-/// The factors a(u) and b(v) of a weight that is their product, scaled so
-/// that the lowest term of b is one. `None` for any other weight.
+/// The factors a(u) and b(v) of a weight that varies with v and is their
+/// product, scaled so that the lowest term of b is one. `None` for any
+/// other weight.
 fn weight_factors(weight: &catallax_numbers::MPoly) -> Option<[Factor; 2]> {
     let terms: BTreeMap<[u32; 2], Rational> = weight
         .terms()
@@ -158,6 +160,9 @@ fn weight_factors(weight: &catallax_numbers::MPoly) -> Option<[Factor; 2]> {
             ([exponents[0], exponents[1]], coefficient)
         })
         .collect();
+    if terms.keys().all(|at| at[1] == 0) {
+        return None;
+    }
     let (&[first, lowest], pivot) = terms.iter().next()?;
     let a: Factor = terms
         .iter()
@@ -448,12 +453,7 @@ impl Marginals {
         let Some(rational) = weight.rational() else {
             return false;
         };
-        if !rational
-            .terms()
-            .iter()
-            .any(|(power, coefficient)| power.exponents()[1] != 0 && !coefficient.is_zero())
-            || weight_factors(rational).is_none()
-        {
+        if weight_factors(rational).is_none() {
             return false;
         }
         let (Some(square), Some(weight)) = (terms(square), terms(weight)) else {
@@ -492,14 +492,7 @@ impl Marginals {
             }
             moments
         };
-        if weight
-            .terms()
-            .iter()
-            .any(|(power, coefficient)| power.exponents()[1] != 0 && !coefficient.is_zero())
-        {
-            let Some(factors) = weight_factors(weight) else {
-                return false;
-            };
+        if let Some(factors) = weight_factors(weight) {
             let numerators = moments()
                 .into_iter()
                 .map(|moment| moment.scale(&orientation))
@@ -785,6 +778,7 @@ impl Band {
             && kept.precision == work.precision
         {
             work.tensor_quadrature_dominates |= kept.quadrature_dominates;
+            work.native_quadrature_dominates |= kept.native_dominates;
             for (total, error) in work.tensor_error.iter_mut().zip(kept.tensor_error) {
                 *total += error;
             }
@@ -817,6 +811,7 @@ impl Band {
         let prefix = grouped.then(|| {
             (
                 std::mem::take(&mut work.tensor_quadrature_dominates),
+                std::mem::take(&mut work.native_quadrature_dominates),
                 std::mem::take(&mut work.tensor_error),
             )
         });
@@ -832,10 +827,12 @@ impl Band {
             }
             _ => self.integrate_panels(plan, rule.as_deref(), rectangle, work),
         };
-        if let Some((prior_dominates, prior_error)) = prefix {
+        if let Some((prior_dominates, prior_native, prior_error)) = prefix {
             let quadrature_dominates = work.tensor_quadrature_dominates;
+            let native_dominates = work.native_quadrature_dominates;
             let tensor_error = work.tensor_error;
             work.tensor_quadrature_dominates |= prior_dominates;
+            work.native_quadrature_dominates |= prior_native;
             for (total, error) in work.tensor_error.iter_mut().zip(prior_error) {
                 *total += error;
             }
@@ -845,6 +842,7 @@ impl Band {
                     precision: work.precision,
                     values: values.clone(),
                     quadrature_dominates,
+                    native_dominates,
                     tensor_error,
                 });
             }
@@ -1124,6 +1122,8 @@ mod tests {
         assert_eq!(reused[0].hi(), integrated[0].hi());
         assert_eq!(cached.remaining(), 1);
         assert!(cached.tensor_quadrature_dominates);
+        assert!(!cold.native_quadrature_dominates);
+        assert!(!cached.native_quadrature_dominates);
         assert!(!cached.quadrature_dominates);
         assert!(cached.tensor_error.into_iter().all(|error| error > 1e-20));
         assert_eq!(cached.tensor_error, cold.tensor_error);

@@ -58,6 +58,26 @@ pub struct StandIn {
     pub region: StepId,
 }
 
+impl StandIn {
+    /// Whether the selected result reads a field step carried as a region envelope.
+    pub fn affects_result(recipe: &Recipe, stand_ins: &[Self]) -> bool {
+        if stand_ins.is_empty() {
+            return false;
+        }
+        let substituted: BTreeSet<_> = stand_ins.iter().map(|entry| &entry.step).collect();
+        let mut required = BTreeSet::from([&recipe.result]);
+        for step in recipe.steps.iter().rev() {
+            if required.remove(&step.id) {
+                if substituted.contains(&step.id) {
+                    return true;
+                }
+                required.extend(step.op.inputs().into_iter().map(|(id, _)| id));
+            }
+        }
+        false
+    }
+}
+
 impl Built {
     /// Source-bound repair evidence for an immutable import step. Distances are
     /// in source coordinates; rigid placement preserves them. This is not a
@@ -516,7 +536,7 @@ fn numerical_hole_impl(
     };
     let operation = catallax_numbers::OperationSpan::begin("brep", &step.id, "hole", dec);
     let result = (|| -> Result<Option<NumericalHoleBuilt>, Refusal> {
-        if !state.stand_ins.is_empty() {
+        if StandIn::affects_result(recipe, &state.stand_ins) {
             return Err(Refusal::new(
                 "field.stand-in-export",
                 "numerical Hole requires retained boundary geometry",
@@ -916,7 +936,7 @@ pub(crate) fn numerical_sweep_impl(
         None,
         dec,
     )?;
-    if !state.stand_ins.is_empty() {
+    if StandIn::affects_result(recipe, &state.stand_ins) {
         return Err(BuildError::Geometry {
             step: recipe.result.clone(),
             refusal: Refusal::new(

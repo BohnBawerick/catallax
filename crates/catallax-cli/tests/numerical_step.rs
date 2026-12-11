@@ -2,6 +2,9 @@
 
 mod support;
 
+#[path = "../../catallax-step/tests/common/n03_tube.rs"]
+mod tube_fixture;
+
 use catallax_features::{EvaluationOutcome, ImportFiles, evaluate_incremental_outcome};
 use catallax_numbers::{Decider, with_operation_budget};
 use serde_json::{Value, json};
@@ -217,12 +220,30 @@ fn seamed_threaded_boss_uses_numerical_sweep_admission() {
             .unwrap()
             + 1,
     );
+    let block = steps[0].clone();
     recipe["result"] = json!("threaded");
+    let original = catallax_recipe::Recipe::parse(&recipe.to_string()).unwrap();
+    let steps = recipe["steps"].as_array_mut().unwrap();
+    let mut stock = block;
+    stock["id"] = json!("unused-stock");
+    steps.push(stock);
+    steps.push(
+        json!({"id":"unused-lattice","op":"lattice","region":"unused-stock",
+        "cell":"cubic","size":"2","radius":{"constant":"0.3"},
+        "frame":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}}),
+    );
+    let edited = catallax_recipe::Recipe::parse(&recipe.to_string()).unwrap();
+
+    let embedded = "ISO-10303-21;END-ISO-10303-21;";
+    let hash = format!("{:x}", Sha256::digest(embedded.as_bytes()));
+    let imported = json!({"format":"catallax-import-recipe/1","recipe":recipe,
+        "files":{(hash):embedded}});
+
     let question = dir.join("input.json");
     fs::write(
         &question,
         json!({"format":"catallax-question/1","source":"recipe",
-            "problem":{"format":"catallax-step/1","recipe":recipe},"max_work":200_000_000
+            "problem":{"format":"catallax-step/1","recipe":imported},"max_work":200_000_000
         })
         .to_string(),
     )
@@ -248,6 +269,176 @@ fn seamed_threaded_boss_uses_numerical_sweep_admission() {
     assert_eq!(manifest["numerical"]["admission"]["verdict"], "admitted");
     assert_eq!(manifest["step"]["seams"], "required");
     assert!(catallax_step::check_seams(&file.unwrap()).is_ok());
+
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let mut dec = Decider::default();
+            let (built, _) = with_operation_budget(100_000_000, || {
+                catallax_app::numerical_sweeps::build(&original, Default::default(), &mut dec)
+            });
+            let built = built.unwrap();
+            let (rebuilt, _) =
+                with_operation_budget(100_000_000, || built.edit(&edited, &mut Decider::default()));
+            let rebuilt = rebuilt.unwrap();
+            assert_eq!(rebuilt.recipe(), &edited);
+            assert_eq!(rebuilt.body().definition().faces.len(), 170);
+            let face_origins = |body: &catallax_app::numerical_sweeps::SweepBody| {
+                let mut faces: Vec<_> = body
+                    .face_origins()
+                    .values()
+                    .map(|origins| {
+                        origins
+                            .iter()
+                            .map(catallax_recipe::Origin::key)
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                faces.sort_unstable();
+                faces
+            };
+            assert!(
+                face_origins(&rebuilt) == face_origins(&built),
+                "the edit changed the authored face origins"
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn answer_recipe(problem: Value, out: &std::path::Path, max_work: u64) -> Value {
+    catallax_cli::verification::answer(&catallax_cli::verification::Request {
+        format: "catallax-request/1".into(),
+        source: "recipe".into(),
+        problem,
+        out: out.to_path_buf(),
+        max_work,
+    })
+    .unwrap()
+}
+
+#[test]
+fn saved_numerical_recipe_replays_in_all_request_forms() {
+    use catallax_features::numerical::{NumericalEdit, NumericalOperation, NumericalRecipe};
+    use catallax_topology::numerical::NumericalOptions;
+    use tube_fixture::{q, tube};
+
+    let dir = std::env::temp_dir().join(format!("catallax-verify-saved-{}", std::process::id()));
+    let recipe = NumericalRecipe {
+        source: tube(),
+        sew: vec![],
+        options: NumericalOptions::default(),
+        edits: vec![NumericalEdit {
+            id: "resize".into(),
+            options: NumericalOptions {
+                tolerance_mm: q("0.002"),
+                vertex_tolerance_mm: None,
+            },
+            operation: NumericalOperation::Resize {
+                axis: 2,
+                length_mm: q("2"),
+            },
+        }],
+    };
+    let expected = catallax_features::evaluate_numerical(&recipe, &mut Decider::default()).unwrap();
+    let expected = catallax_step::numerical::build(
+        expected.body(),
+        &Default::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let saved: Value = serde_json::from_str(&recipe.to_json().unwrap()).unwrap();
+    for (name, problem) in [
+        ("plain", saved.clone()),
+        ("seamed", json!({"format":"catallax-step/1","recipe":saved})),
+        (
+            "explicit",
+            json!({"format":"catallax-numerical-step/1","recipe":saved,
+            "tolerance_mm":"0.002"}),
+        ),
+    ] {
+        let out = dir.join(name);
+        let response = answer_recipe(problem, &out, 20_000_000);
+        let manifest = &response["manifest"];
+        assert_eq!(manifest["status"], "answered", "{manifest}");
+        assert_eq!(manifest["numerical"]["admission"]["verdict"], "admitted");
+        let bytes = fs::read(out.join("answer.step")).unwrap();
+        assert_eq!(bytes, expected.bytes());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn standalone_sweep_refuses_extra_envelope_controls() {
+    let dir = std::env::temp_dir().join(format!("catallax-verify-sweep-{}", std::process::id()));
+    let definition = json!({
+        "name":"rectangular sweep",
+        "loops":[[
+            {"kind":"line","id":"a","to":["4","0"]},
+            {"kind":"line","id":"b","to":["4","2"]},
+            {"kind":"line","id":"c","to":["0","2"]},
+            {"kind":"line","id":"d","to":["0","0"]}
+        ]],
+        "path":{"kind":"line","start":["0","0","0"],"end":["0","0","4"]},
+        "reference":["1","0","0"],"twist_degrees":"0","end_scale":"1",
+        "tolerance_mm":"0.001","max_sections":1
+    });
+    let sweep = json!({"format":"catallax-general-sweep/1","definition":definition});
+    let answered = answer_recipe(sweep.clone(), &dir, 20_000_000);
+    assert_eq!(answered["manifest"]["status"], "answered", "{answered}");
+    let mut conflict = sweep;
+    conflict["tolerance_mm"] = json!("1e-7");
+    for request in [
+        conflict.clone(),
+        json!({"format":"catallax-step/1","recipe":conflict}),
+        json!({"format":"catallax-numerical-step/1","recipe":conflict,"tolerance_mm":"0.001"}),
+    ] {
+        let response = answer_recipe(request, &dir, 20_000_000);
+        assert_eq!(
+            response["manifest"]["status"], "invalid-question",
+            "{response}"
+        );
+        assert!(!dir.join("answer.step").exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn exhausted_fillet_retry_reports_whole_request_exhaustion() {
+    let dir = std::env::temp_dir().join(format!(
+        "catallax-verify-fillet-budget-{}",
+        std::process::id()
+    ));
+    let side = |step, segment| json!({"step":step,"role":{"side":{"segment":segment}}});
+    let mut recipe: Value = serde_json::from_str(include_str!(
+        "../../catallax-features/tests/fixtures/owner-curved-pocket.json"
+    ))
+    .unwrap();
+    let edges: Vec<_> = [
+        ("top", "near"),
+        ("top", "left"),
+        ("top", "far"),
+        ("right-round", "near"),
+        ("right-round", "right"),
+        ("right-round", "far"),
+    ]
+    .into_iter()
+    .map(|(blank, tool)| json!({"between":[side("blank", blank), side("pocket-tool", tool)]}))
+    .collect();
+    recipe["format"] = json!("catallax-recipe/5");
+    recipe["result"] = json!("rim");
+    recipe["steps"].as_array_mut().unwrap().push(json!({
+        "id":"rim","op":"fillet","body":"pocket","radius":"1","edges":edges
+    }));
+    let response = answer_recipe(recipe, &dir, 1_000_000);
+    assert_eq!(response["work"]["exhausted"], true, "{response}");
+    assert_eq!(
+        response["manifest"]["refusal"]["code"],
+        "numbers.operation-budget"
+    );
+    assert!(!dir.join("answer.step").exists());
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

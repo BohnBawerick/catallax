@@ -4,6 +4,7 @@ use std::{fs, io, path::Path, sync::Arc};
 
 use catallax_features::{
     BuildError, EvaluationOutcome, ImportFiles, NumericalFilletEvaluation, NumericalHoleBuilt,
+    StandIn,
 };
 use catallax_numbers::{Decider, OperationSpan, Rational, Sign, current_operation_work};
 use catallax_recipe::{FilletCorner, FilletOverflow, Operation, RadiusLaw, Recipe};
@@ -44,8 +45,9 @@ pub(crate) fn build_recipe<T>(
     }
     let attempt = catallax_numbers::refund_on_refusal(|| match exact(dec) {
         Err(error)
-            if matches!(&error, BuildError::Geometry { step, .. }
-                if recipe.step(step).is_some_and(|entry| can_fit(&entry.op))) =>
+            if !current_operation_work().exhausted
+                && matches!(&error, BuildError::Geometry { step, .. }
+                    if recipe.step(step).is_some_and(|entry| can_fit(&entry.op))) =>
         {
             Err(error)
         }
@@ -55,16 +57,25 @@ pub(crate) fn build_recipe<T>(
         Ok(result) => RecipeBuild::Standard(result),
         Err(original) => {
             *dec = Decider::default();
-            let retry = catallax_numbers::refund_on_refusal(|| match numerical(dec) {
-                Ok(EvaluationOutcome::Numerical(body)) => Ok(body),
-                _ => Err(()),
+            let retry = refund_completed_refusal(|| match numerical(dec) {
+                Ok(EvaluationOutcome::Numerical(body)) => Some(body),
+                _ => None,
             });
             match retry {
-                Ok(body) => RecipeBuild::Retained(Ok(body)),
-                Err(()) => RecipeBuild::Standard(Err(original)),
+                Some(body) => RecipeBuild::Retained(Ok(body)),
+                None => RecipeBuild::Standard(Err(original)),
             }
         }
     }
+}
+
+fn refund_completed_refusal<T>(attempt: impl FnOnce() -> Option<T>) -> Option<T> {
+    catallax_numbers::refund_on_refusal(|| match attempt() {
+        None if !current_operation_work().exhausted => Err(()),
+        result => Ok(result),
+    })
+    .ok()
+    .flatten()
 }
 
 fn can_fit(op: &Operation) -> bool {
@@ -132,8 +143,8 @@ pub(crate) fn evaluate(value: &Value, source: &str, out: &Path) -> io::Result<Va
         Ok(tolerance) if tolerance.sign() == Sign::Positive => tolerance,
         _ => return invalid_wrapper("tolerance_mm must be a positive rational string"),
     };
-    if problem.recipe["format"] == "catallax-general-sweep/1" {
-        return publish_sweep_definition(&problem.recipe, Some(&tolerance), out);
+    if let Some(response) = evaluate_definition(&problem.recipe, Some(&tolerance), out) {
+        return response;
     }
     let mut dec = Decider::default();
     let imported = match crate::import_recipe::parse(&problem.recipe) {
@@ -161,16 +172,35 @@ pub(crate) fn evaluate(value: &Value, source: &str, out: &Path) -> io::Result<Va
     publish(admitted, recipe.result.as_str(), &tolerance, out, &mut dec)
 }
 
-pub(crate) fn publish_sweep_definition(
+pub(crate) fn evaluate_definition(
+    value: &Value,
+    export_tolerance: Option<&Rational>,
+    out: &Path,
+) -> Option<io::Result<Value>> {
+    match value["format"].as_str()? {
+        "catallax-general-sweep/1" => Some(publish_sweep_definition(value, export_tolerance, out)),
+        "catallax-numerical-recipe/1" => Some(publish_saved_recipe(value, export_tolerance, out)),
+        _ => None,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SweepProblem {
+    #[serde(rename = "format")]
+    _format: String,
+    definition: catallax_features::general_sweep::SweepRecipe,
+}
+
+fn publish_sweep_definition(
     value: &Value,
     export_tolerance: Option<&Rational>,
     out: &Path,
 ) -> io::Result<Value> {
-    let definition: catallax_features::general_sweep::SweepRecipe =
-        match serde_json::from_value(value["definition"].clone()) {
-            Ok(definition) => definition,
-            Err(error) => return invalid_wrapper(error),
-        };
+    let SweepProblem { definition, .. } = match serde_json::from_value(value.clone()) {
+        Ok(problem) => problem,
+        Err(error) => return invalid_wrapper(error),
+    };
     let tolerance = definition.tolerance_mm.value();
     if export_tolerance.is_some_and(|export| export != tolerance) {
         return invalid_wrapper("sweep and export must declare the same tolerance_mm");
@@ -188,6 +218,36 @@ pub(crate) fn publish_sweep_definition(
         deformation: None,
     };
     publish(admitted, &definition.name, tolerance, out, &mut dec)
+}
+
+fn publish_saved_recipe(
+    value: &Value,
+    export_tolerance: Option<&Rational>,
+    out: &Path,
+) -> io::Result<Value> {
+    let mut dec = Decider::default();
+    let built = match catallax_features::replay_numerical(&value.to_string(), &mut dec) {
+        Ok(built) => built,
+        Err(error) => return Ok(refused(error.code, error.detail)),
+    };
+    let body = built.into_body();
+    let tolerance = match export_tolerance {
+        Some(tolerance) => {
+            if let Err(manifest) = check_entity_tolerance(&body, tolerance) {
+                return Ok(manifest);
+            }
+            tolerance.clone()
+        }
+        None => body.evidence().tolerance_mm().clone(),
+    };
+    let result = body.definition().name.clone();
+    let admitted = Admitted {
+        body,
+        recipe_work: current_operation_work().used,
+        sweep_checks: Value::Null,
+        deformation: None,
+    };
+    publish(admitted, &result, &tolerance, out, &mut dec)
 }
 
 pub(crate) fn publish_recipe(
@@ -454,7 +514,7 @@ struct Admitted {
 
 impl Admitted {
     fn retained(built: Arc<NumericalFilletEvaluation>) -> Result<Self, Value> {
-        if !built.stand_ins().is_empty() {
+        if StandIn::affects_result(built.recipe(), built.stand_ins()) {
             return Err(stand_in_refusal());
         }
         let deformation = built.deform_bounds().map(|bounds| {
@@ -507,7 +567,8 @@ pub(crate) fn try_publish_hole(
     step: &catallax_recipe::StepId,
     out: &Path,
 ) -> io::Result<Option<Value>> {
-    if *step != recipe.result
+    if current_operation_work().exhausted
+        || *step != recipe.result
         || !recipe
             .step(step)
             .is_some_and(|entry| matches!(entry.op, Operation::Hole { .. }))
@@ -517,14 +578,13 @@ pub(crate) fn try_publish_hole(
     let options = NumericalOptions::default();
     let tolerance = options.tolerance_mm.clone();
     let mut dec = Decider::default();
-    let attempt = catallax_numbers::refund_on_refusal(|| {
+    let attempt = refund_completed_refusal(|| {
         catallax_features::evaluate_numerical_hole(recipe, options, &mut dec)
             .ok()
             .flatten()
-            .ok_or(())
     });
     match attempt {
-        Ok(built) => publish(
+        Some(built) => publish(
             Admitted::hole(built),
             recipe.result.as_str(),
             &tolerance,
@@ -532,7 +592,7 @@ pub(crate) fn try_publish_hole(
             &mut dec,
         )
         .map(Some),
-        Err(()) => Ok(None),
+        None => Ok(None),
     }
 }
 
@@ -584,12 +644,13 @@ fn admit(
     tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<Admitted, Value> {
-    if catallax_features::general_sweep::requires_numerical(recipe) && files.is_empty() {
+    let uses_files = crate::import_recipe::uses_files(recipe);
+    if catallax_features::general_sweep::requires_numerical(recipe) && !uses_files {
         return admit_sweep(recipe, tolerance, dec);
     }
     use catallax_features::HoleEvaluation;
     let built = match build_recipe(recipe, files, dec, |dec| {
-        if files.is_empty() {
+        if !uses_files {
             catallax_features::evaluate_with_numerical_hole(
                 recipe,
                 NumericalOptions {
@@ -609,17 +670,11 @@ fn admit(
         },
         RecipeBuild::Retained(built) => {
             let admitted = Admitted::retained(built.map_err(build_refusal)?)?;
-            let largest = admitted.body.tolerances().largest_mm();
-            if &largest > tolerance {
-                return Err(refused(
-                    "numbers.numerical-tolerance-exceeded",
-                    format!("retained entity tolerance {largest} mm exceeds {tolerance} mm"),
-                ));
-            }
+            check_entity_tolerance(&admitted.body, tolerance)?;
             return Ok(admitted);
         }
     };
-    if !built.stand_ins.is_empty() {
+    if StandIn::affects_result(recipe, &built.stand_ins) {
         return Err(stand_in_refusal());
     }
     let recipe_work = current_operation_work().used;
@@ -647,6 +702,20 @@ fn admit(
         sweep_checks: Value::Null,
         deformation: None,
     })
+}
+
+fn check_entity_tolerance(
+    body: &numerical::NumericalBody,
+    tolerance: &Rational,
+) -> Result<(), Value> {
+    let largest = body.tolerances().largest_mm();
+    if &largest > tolerance {
+        return Err(refused(
+            "numbers.numerical-tolerance-exceeded",
+            format!("retained entity tolerance {largest} mm exceeds {tolerance} mm"),
+        ));
+    }
+    Ok(())
 }
 
 fn build_refusal(error: catallax_features::BuildError) -> Value {

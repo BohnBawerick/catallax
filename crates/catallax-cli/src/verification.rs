@@ -363,12 +363,11 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
             } else {
                 &request.problem
             };
-            if request.source == "recipe" && problem["format"] == "catallax-general-sweep/1" {
-                return crate::numerical_step::publish_sweep_definition(
-                    problem,
-                    None,
-                    &request.out,
-                );
+            if request.source == "recipe"
+                && let Some(response) =
+                    crate::numerical_step::evaluate_definition(problem, None, &request.out)
+            {
+                return response;
             }
             let checks = if problem["format"] == "catallax-face-check/1" {
                 if request.source != "recipe" {
@@ -528,8 +527,9 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
                 return Ok(manifest);
             }
             let mut dec = Decider::default();
+            let uses_files = crate::import_recipe::uses_files(&recipe);
             if checks.is_none()
-                && files.is_empty()
+                && !uses_files
                 && catallax_features::general_sweep::requires_numerical(&recipe)
             {
                 return crate::numerical_step::publish_sweep(&recipe, &request.out, &mut dec);
@@ -563,7 +563,7 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
                 Ok(built) => built,
                 Err(catallax_features::BuildError::Geometry { step, refusal }) => {
                     if checks.is_none()
-                        && files.is_empty()
+                        && !uses_files
                         && let Some(manifest) =
                             crate::numerical_step::try_publish_hole(&recipe, &step, &request.out)?
                     {
@@ -575,7 +575,7 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
                 }
                 Err(error) => return Ok(refused("cli.invalid-recipe", error)),
             };
-            if !built.stand_ins.is_empty() {
+            if catallax_features::StandIn::affects_result(&recipe, &built.stand_ins) {
                 return Ok(refused(
                     "field.stand-in-export",
                     "a field envelope alone is not a mass-equivalent stand-in",

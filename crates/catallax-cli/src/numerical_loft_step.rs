@@ -73,7 +73,7 @@ pub(crate) fn evaluate(
             )));
         }
     };
-    if !built.stand_ins.is_empty() {
+    if catallax_features::StandIn::affects_result(recipe, &built.stand_ins) {
         return Ok(None);
     }
     let loft = built.bodies[target];

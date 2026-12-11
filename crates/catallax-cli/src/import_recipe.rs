@@ -2,6 +2,7 @@
 
 use catallax_features::ImportFiles;
 use catallax_numbers::Refusal;
+use catallax_recipe::{Operation, Recipe};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -32,4 +33,15 @@ pub(crate) fn parse(value: &Value) -> Result<Option<(&Value, ImportFiles<'_>)>, 
         files.insert(hash.clone(), text.as_bytes());
     }
     Ok(Some((&value["recipe"], files)))
+}
+
+pub(crate) fn uses_files(recipe: &Recipe) -> bool {
+    recipe.steps.iter().any(|step| {
+        matches!(
+            step.op,
+            Operation::ImportStep { .. }
+                | Operation::ImportIges { .. }
+                | Operation::ImportMesh { .. }
+        )
+    })
 }

@@ -216,12 +216,13 @@ The rim also recorded 282,057 refunded work for its refused exact attempts.
 The numerical manifest does not claim a complete body bound; the deformation
 bound applies to the last refit against the warp of its immediate source.
 
-Before and after the route, an exact block (plain and seamed), the exact
-rational loft prism and the block in the existing explicit numerical STEP
-wrapper gave matching STEP bytes, manifests and operation logs after
-excluding the kernel revision and wall times. Every work counter matched:
-charged work was 645 for either exact block, 9,689 for the loft and 18,466
-for the explicit numerical block.
+At baseline `83a3d271` and verifier revision `896574c6`, an exact block
+(plain and seamed), the exact rational loft prism and the explicit numerical
+STEP block gave matching STEP bytes, manifests and operation logs after
+excluding the kernel revision and wall times. Every work counter matched.
+Charged work was 645 for either exact block, 9,689 for the loft and 18,466
+for the explicit numerical block. Revision `fc5e5c4f` later added
+`numerical.admission` to the explicit numerical block's manifest.
 
 ## Rerunning
 

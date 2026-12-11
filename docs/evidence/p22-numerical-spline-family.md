@@ -118,13 +118,14 @@ the one-sided normal limit, not a larger work cap.
 
 The fitted revolution uses a meridian strip. The exact same rotations act on
 the original and fitted meridian, so they preserve the strip's proved position
-bound. Full circular trim edges can still fail: a closed 3D edge has one
-vertex but can require two different chart parameters at that vertex. Moving
-the angular seam alone cannot unwrap that loop.
+bound. In `00004060` face `#49`, the full circular trim `#3088` has one
+3D vertex at both ends but needs two distinct chart parameters there.
+It still needs a winding proof on the rational chart. Moving the angular
+seam alone cannot unwrap the loop.
 
 An axial ellipse fixture with retained elliptical rims exported as one solid:
 7 faces, 15 edges and 10 vertices. The independent raw builder accepted it.
-This does not establish a new checked whole-file export in the census.
+Batch 2 did not establish a new checked whole-file export in the census.
 
 The whole-body probe for `00008292` did not export a solid even though all
 13 offset faces exported individually. Sending the original verified
@@ -151,3 +152,9 @@ the P1 uncapped allowance. Values are the mean elapsed seconds of each pair.
 
 Work and body tiers were unchanged in both files. The one STEP body exported
 by `00009391` was byte-identical; `00009712` exported no body at either head.
+
+An interleaved repeat after the ruled-fit change measured 11.56 s against
+11.98 s on `00009391`, and 15.81 s against 15.92 s on `00009712`, with
+the same tiers, work and output. Before the crease preflight, the
+`00009391` candidate took 56.90 s against 14.69 s at the same charged
+work in a separate paired run.

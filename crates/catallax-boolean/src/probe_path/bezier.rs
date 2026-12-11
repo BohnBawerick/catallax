@@ -70,30 +70,27 @@ impl<const N: usize> Straight<N> {
 ///
 /// `jets` gives a piece's Taylor coefficients over a parameter range, in the
 /// path's coordinates, or `None` where it cannot enclose them. `own` gives
-/// the parameter of the path's start on a piece that holds it.
+/// the parameter of the path's start on a piece of its own branch, which is
+/// outside `[0, 1]` where the start lies past a clipped end. The start
+/// counts as the piece's own only where its enclosure lies inside `[0, 1]`.
 ///
 /// An arc is clear of the path where its box lies strictly to one side of
 /// the path's line, or strictly before its start or after its end. Where the
 /// arc's derivative keeps one strict sign across the line, the arc meets the
 /// line at most once: at the path's start when it holds it, at a crossing
 /// when its ends lie on opposite sides, and nowhere otherwise.
-pub(super) fn swept<const N: usize>(
-    pieces: &[catallax_intersect::TracePiece],
+pub(super) fn swept<P, const N: usize>(
+    pieces: &[P],
     path: &Straight<N>,
     bits: u32,
-    mut own: impl FnMut(&catallax_intersect::TracePiece, &mut Decider) -> Result<Option<Real>, Refusal>,
-    jets: impl Fn(
-        &catallax_intersect::TracePiece,
-        &Ball,
-        usize,
-        &Decider,
-    ) -> Result<Option<Vec<[Ball; N]>>, Refusal>,
+    mut own: impl FnMut(&P, &mut Decider) -> Result<Option<Real>, Refusal>,
+    jets: impl Fn(&P, &Ball, usize, &Decider) -> Result<Option<Vec<[Ball; N]>>, Refusal>,
     dec: &mut Decider,
 ) -> Result<Option<bool>, Refusal> {
     let range = |lo: &Rational, hi: &Rational| {
         Ball::from_rational(lo, bits).hull(&Ball::from_rational(hi, bits))
     };
-    let one_way = |piece: &catallax_intersect::TracePiece, t: &Ball, dec: &Decider| {
+    let one_way = |piece: &P, t: &Ball, dec: &Decider| {
         jets(piece, t, 1, dec)
             .map(|jets| jets.is_some_and(|jets| dot(&jets[1], &path.across).sign().is_some()))
     };
@@ -103,7 +100,17 @@ pub(super) fn swept<const N: usize>(
         let own = match own(piece, dec)? {
             Some(at) => {
                 let at = dec.enclose_budgeted_at(&at, bits)?;
-                (at.hi() >= Rational::zero() && at.lo() <= Rational::one()).then_some(at)
+                if at.hi() < Rational::zero() || at.lo() > Rational::one() {
+                    // The start lies on the branch past this piece's end.
+                    None
+                } else if at.lo() >= Rational::zero() && at.hi() <= Rational::one() {
+                    Some(at)
+                } else {
+                    // The start is on this piece or just past its end, and
+                    // the enclosure cannot say which. Only a start proved on
+                    // the piece accounts for the arc meeting the line there.
+                    return Ok(None);
+                }
             }
             None => None,
         };
@@ -755,5 +762,49 @@ mod tests {
                 Some(clear)
             );
         }
+    }
+    /// A steep parabola `y = K (x - d/4)^2` cut at `x = 0`, with the probe
+    /// starting on the far arc at `x = d`. Its inward path meets the kept arc
+    /// `x <= 0` at `x = -d/2`. The start's parameter on that arc is `1 + d`,
+    /// which an enclosure at this precision cannot tell from the arc's end,
+    /// while the arc runs one way across the path's line all along its last
+    /// stretch. The start is not proved on the arc, so nothing excuses the
+    /// stretch and the boxes must not call the path clear.
+    #[test]
+    fn a_start_past_a_clipped_end_does_not_excuse_the_end_stretch() {
+        let bits = 128;
+        let pow = |exponent: i64| Rational::one().mul_pow2(exponent);
+        let ball = |value: &Rational| Ball::from_rational(value, bits);
+        let (d, k) = (pow(-135), pow(145));
+        let turn = d.mul_pow2(-2);
+        let slope = Rational::from_ratio(1, 1536).unwrap();
+        let length = pow(-130);
+        let start_height = &k * &(Rational::from_i64(9) * (&d * &d)).mul_pow2(-4);
+        let path = Straight {
+            origin: [ball(&d), ball(&start_height)],
+            along: [ball(&-length.clone()), ball(&(&length * &slope))],
+            across: [ball(&slope), ball(&Rational::one())],
+        };
+        let own = Real::from(Rational::one() + d.clone());
+        let jets = |_: &(), t: &Ball, order: usize, _: &Decider| {
+            let x = t - &ball(&Rational::one());
+            let u = &x - &ball(&turn);
+            let y = &ball(&k) * &(&u * &u);
+            let mut jets = vec![[x, y]];
+            if order > 0 {
+                jets.push([ball(&Rational::one()), &ball(&k.mul_pow2(1)) * &u]);
+            }
+            Ok(Some(jets))
+        };
+        let clear = swept(
+            &[()],
+            &path,
+            bits,
+            |_, _| Ok(Some(own.clone())),
+            jets,
+            &mut Decider::default(),
+        )
+        .unwrap();
+        assert_ne!(clear, Some(false));
     }
 }

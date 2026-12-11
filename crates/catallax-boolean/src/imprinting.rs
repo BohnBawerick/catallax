@@ -463,22 +463,7 @@ fn clear_of_singular(model: &Model, edge: EdgeId, singular: &BTreeSet<PointId>) 
     if singular.is_empty() {
         return true;
     }
-    let edge = model.edge(edge);
-    let bounds = if matches!(model.geom().curve(edge.curve), Curve::Line(_)) {
-        let (Some(start), Some(end)) = (edge.start, edge.end) else {
-            return false;
-        };
-        let point = |vertex| model.geom().position(model.vertex(vertex).point);
-        let (a, b) = (point(start), point(end));
-        Some([
-            a.x.approx().hull(&b.x.approx()),
-            a.y.approx().hull(&b.y.approx()),
-            a.z.approx().hull(&b.z.approx()),
-        ])
-    } else {
-        crate::carrier_bounds::enclosure(model.geom(), edge.curve)
-    };
-    bounds.is_some_and(|bounds| {
+    crate::carrier_bounds::edge_enclosure(model, edge).is_some_and(|bounds| {
         singular.iter().all(|&point| {
             crate::carrier_bounds::excludes_point(&bounds, &model.geom().position(point))
         })

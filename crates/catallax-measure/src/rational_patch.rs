@@ -1019,12 +1019,14 @@ impl Band {
                                 (Some(rule), Some(area)) if native => {
                                     area.integrate(u, v, rule, work)
                                 }
+                                // Only grouped walls keep their own error
+                                // account; any other band reports as before.
                                 (Some(rule), _) => program.parameter_tensor_panel(
                                     u,
                                     v,
                                     rule,
                                     self.fitted,
-                                    native,
+                                    native && copies.is_some(),
                                     work,
                                 ),
                                 (None, _) => program.parameter_tensor_rectangle(u, v, work),

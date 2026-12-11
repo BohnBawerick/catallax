@@ -448,6 +448,16 @@ impl SectionTracePiece {
             };
             cell.ends[end][free].clone()
         };
+        // At the piece's own ends the parameter is the end itself, not a
+        // quotient that an enclosure can only place near it.
+        for (end, exact) in [(0, Real::zero()), (1, Real::one())] {
+            let at = &self.ends[end][free];
+            if value.same_node(at)
+                || matches!((value.rational_ref(), at.rational_ref()), (Some(a), Some(b)) if a == b)
+            {
+                return Ok(Some(exact));
+            }
+        }
         Ok(Some(
             (&value - &self.ends[0][free]) / (&self.ends[1][free] - &self.ends[0][free]),
         ))

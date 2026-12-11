@@ -100,24 +100,28 @@ refinement; outward-rounded Bernstein bounds prove every rectangle. Exact
 control comparison ties each proof to the assembled net, and a control
 rounding bound is added to the largest rectangle bound.
 
-### Single faces at the batch 2 head
+### Single faces on the final measured revision
 
-Each legacy fit below stopped at its 100M cap. The extended column counts
-work through the face definition, trim admission and export attempt, not
-just the fit. These six witnesses are not a complete face census.
+The face, whole-file and timing runs used the same batch 2 code: `crates/`
+tree `41131756b18545c1bef6ffa990f4aa4264bc83fe` (build snapshot
+`866aedfa3bf78da9d15b6f4006a96bdc63f384fb`, before adding these measurements).
+Each legacy fit below stopped at its 100M cap. Extended work covers the
+face definition, trim admission and export attempt, not just the fit.
+These six witnesses are not a complete face census.
 
 | File | Face | Extended work | Deviation upper bound (mm) | Result |
 | --- | --- | ---: | ---: | --- |
-| `00009391` | `#149` | 15,268,006 | 0.002345804 | Exported |
-| `00009712` | `#78` | 22,380,476 | 0.002267083 | Trim refused |
-| `00009712` | `#104` | 37,422,660 | 0.001917325 | Exported |
-| `00002449` | `#96` | 6,358,185 | 0.002428172 | Exported |
-| `00009509` | `#1008` | 8,884,333 | 0.002172393 | Revolution offset exported |
-| `00004060` | `#49` | 62,754,166 | 0.002308287 | Revolution offset fit; trim refused |
+| `00009391` | `#149` | 15,268,036 | 0.002345804 | Exported |
+| `00009712` | `#78` | 22,380,507 | 0.002267083 | Trim refused |
+| `00009712` | `#104` | 37,422,691 | 0.001917325 | Exported |
+| `00002449` | `#96` | 6,358,216 | 0.002428172 | Exported |
+| `00009509` | `#1008` | 8,884,332 | 0.002172393 | Revolution offset exported |
+| `00004060` | `#49` | 62,754,165 | 0.002308287 | Revolution offset fit; trim refused |
 
 For revolution offsets the same exact rotations act on the original and
-fitted meridians, preserving the strip's proved position bound. An extended
-fit refuses if it cannot construct the meridian strip. `00004060` edge
+fitted meridians, preserving the strip's proved position bound. The extended
+pass prepares the strip once and refuses a zero distance before fitting.
+`00004060` edge
 `#3088` has one 3D vertex at both ends and needs distinct chart parameters
 there; moving the seam did not solve this winding problem. `00008292`
 still needs B-spline pcurves on cylindrical neighbors for checked whole-body
@@ -127,12 +131,12 @@ need a proof of the one-sided normal limit.
 
 ### Whole files and work
 
-At the measured checkpoint, the paired observer ran on main `fec6609e0` and
-batch 2 with the
-35 frozen P22 inputs and the first 40 P1 checked passes by model ID outside
-that set. Both revisions used the default 20M and uncapped allowances,
-one solver thread and a 600 s observer deadline per file. Export checks used
-the independent raw STEP builder (OCP 8.0.1.1).
+The paired observer ran on main `fec6609e0675f531935dddd1c4d94acf46c86bb1`
+and the batch 2 revision above, on the 35 frozen P22 inputs and the first
+40 P1 checked passes by model ID outside that set. Both revisions used the
+default 20M and uncapped allowances, one solver thread and a 600 s observer
+deadline per file. Export checks used the independent raw STEP builder
+(OCP 8.0.1.1).
 
 | Allowance | Cohort | Completed pairs | Checked whole files on main | Checked whole files on batch 2 |
 | --- | --- | ---: | ---: | ---: |
@@ -163,18 +167,15 @@ elapsed-time samples per revision at the uncapped allowance.
 
 | File | Main (s) | Batch 2 (s) | Charged open work, both revisions |
 | --- | ---: | ---: | ---: |
-| `00009391` | 14.59 | 10.95 | 1,037,453,218 |
-| `00009712` | 27.06 | 16.78 | 183,673,050 |
+| `00009391` | 14.90 | 14.85 | 1,037,453,218 |
+| `00009712` | 26.12 | 33.15 | 183,673,050 |
 
-For `00009391`, the failed body attempt used to build several chart covers
-before reaching the authored crease on `#117`. The exact crease preflight
-detects a fully disconnected carrier before fitting the body trims. Both
-timings fall outside the 10% band. Elapsed time fell by 25% on `00009391`
-and by 38% on `00009712`, with the same charged work. `00009391` emitted the
-same STEP bytes. `00009712` emitted no body on either revision.
-
-The paired census, work comparison, raw builder checks and release timings
-for the final head are pending.
+`00009391` stayed within the 10% band. **`00009712` was 26.9% slower** at
+unchanged charged work, outside the band. The earlier speedups did not hold
+after removing the crease shortcut and restoring main's legacy trim work.
+Connectivity is decided by the usual atlas check in both passes. The two
+timing cases kept their body tiers: `00009391` emitted identical STEP bytes
+and `00009712` emitted no body on either revision.
 
 ### Deferred
 

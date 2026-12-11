@@ -977,7 +977,6 @@ fn outside_family(
                 ));
             }
         }
-        spline::preflight_join(face, dec)?;
     }
     Ok(())
 }
@@ -1004,7 +1003,7 @@ pub(super) fn admit_definition(
 ) -> Result<StepImport, ImportError> {
     if let Some((parsed, family, offsets)) = family.filter(|_| spline_parts(file)) {
         return catallax_numbers::refund_on_refusal(|| {
-            if family == SplineFamily::Extended && !offsets.can_retry(file, dec)? {
+            if family == SplineFamily::Extended && !offsets.prepare_retry(file, dec)? {
                 return Err(refusal.into());
             }
             outside_family(file, parsed, dec)?;
@@ -1243,12 +1242,10 @@ fn p22_legacy_trim_work_leaves_allowance_for_the_second_solid() {
     let (first, uncached) = with_operation_budget(100_000_000, || attempt(0, SplineFamily::Legacy));
     first.unwrap();
     assert!(uncached.used > cached.used);
-    let ((first, second), shared) = with_operation_budget(cached.used, || {
-        let first = attempt(0, SplineFamily::Legacy);
-        let second = attempt(1, SplineFamily::Legacy);
-        (first, second)
-    });
-    assert!(first.is_err());
-    second.unwrap();
-    assert!(!shared.exhausted);
+    crate::tolerant::opened::assert_two_body_spline_pass(
+        charted.as_bytes(),
+        files,
+        options.tolerance_mm,
+        cached.used,
+    );
 }

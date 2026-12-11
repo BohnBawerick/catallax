@@ -376,13 +376,16 @@ impl RetainedGeometry {
     pub(crate) fn offset_revolution(
         &self,
         dec: &mut Decider,
-    ) -> Result<Option<crate::recognize::Revolution>, ImportRefusal> {
-        let Geometry::Surface(Surface::Offset(basis, _, _)) =
+    ) -> Result<Option<(crate::recognize::Revolution, catallax_numbers::Rational)>, ImportRefusal>
+    {
+        let Geometry::Surface(Surface::Offset(basis, distance, _)) =
             self.source.geometry(self.entity, dec)?
         else {
             return Ok(None);
         };
-        self.revolution_basis(basis, dec)
+        Ok(self
+            .revolution_basis(basis, dec)?
+            .map(|source| (source, &distance * &self.length_mm)))
     }
 
     fn revolution_basis(

@@ -1274,6 +1274,65 @@ pub fn reopen(
 #[path = "../../../catallax-topology/tests/common/analytic.rs"]
 mod quarter_fixture;
 
+/// Exercise the shared spline pass of both opening entry points with the
+/// allowance left after exact and native admission.
+#[cfg(test)]
+pub(crate) fn assert_two_body_spline_pass(
+    bytes: &[u8],
+    files: Vec<crate::StepFile>,
+    maximum_mm: catallax_numbers::Rational,
+    work_left: u64,
+) {
+    let mut dec = Decider::default();
+    let options = ToleranceOptions {
+        maximum_mm,
+        ..ToleranceOptions::default()
+    };
+    let (parsed, source) =
+        super::read_with_document(bytes, &crate::sha256_hex(bytes), options, true, &mut dec)
+            .unwrap();
+    let bodies = source
+        .bodies
+        .iter()
+        .map(|_| BodyOutcome::retained())
+        .collect();
+    let mut opened = OpenedStep {
+        source: Arc::new(source),
+        source_graph: None,
+        bodies,
+        admission: None,
+        native_admission: None,
+        first_refusal: None,
+        read_work_used: 0,
+        file_admission_work_used: 0,
+        native_admission_work_used: 0,
+        checked_upgrade_work_used: 0,
+    };
+    let mut candidates = files
+        .into_iter()
+        .enumerate()
+        .map(|(index, definition)| {
+            (
+                index,
+                SplineCandidate {
+                    offsets: OffsetFits::default(),
+                    definition,
+                    refusal: ImportRefusal::NotSolid {
+                        detail: "spline cap requires numerical admission".into(),
+                    },
+                    recorded: None,
+                },
+            )
+        })
+        .collect();
+    let ((), work) = with_operation_budget(work_left, || {
+        admit_spline_candidates(&parsed, &mut opened, &mut candidates, &mut [], &mut dec);
+    });
+    assert_eq!(opened.bodies[0].tier, Tier::SurfaceBody);
+    assert!(matches!(opened.body(1), Some(BodyView::Numerical(_))));
+    assert!(!work.exhausted && work.refunded > 0);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

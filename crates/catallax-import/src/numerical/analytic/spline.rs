@@ -128,10 +128,62 @@ fn curve64(source: &RationalSplineCurve) -> Result<Curve64, ImportError> {
     .map_err(|_| unsupported("a spline edge has no binary64 form"))
 }
 
-/// The family's carrier for `face`, or `None` when the face is not a spline
-/// face. An offset face's deviation joins `tolerances`.
 #[derive(Default)]
-pub(crate) struct OffsetFits(BTreeMap<String, OffsetFit>);
+pub(crate) struct OffsetFits {
+    legacy: BTreeMap<String, OffsetFit>,
+    meridian: Option<(String, PreparedMeridian)>,
+}
+
+struct PreparedMeridian {
+    revolution: Box<crate::recognize::Revolution>,
+    strip: RationalSplineSurface,
+    distance: Rational,
+}
+
+impl PreparedMeridian {
+    fn new(
+        revolution: Box<crate::recognize::Revolution>,
+        distance: Rational,
+        dec: &mut Decider,
+    ) -> Result<Option<Self>, ImportError> {
+        if distance.is_zero() {
+            return Ok(None);
+        }
+        Ok(revolution.meridian_strip(dec)?.map(|strip| Self {
+            revolution,
+            strip,
+            distance,
+        }))
+    }
+
+    fn fit(
+        self,
+        face: &crate::Face,
+        target: &Rational,
+        dec: &mut Decider,
+    ) -> Result<(RationalSplineSurface, Option<Rational>), ImportError> {
+        let strip = decimal_parameters(self.strip, dec)?;
+        let fit = fit_offset(
+            &strip,
+            &self.distance,
+            target,
+            n::surface::certified_offset,
+            dec,
+        )
+        .map_err(|error| offset_fit_error(face, &error))?;
+        Ok((
+            self.revolution.sweep_fit(fit.net(), dec)?,
+            Some(fit.error_upper_mm().clone()),
+        ))
+    }
+}
+
+fn offset_fit_error(face: &crate::Face, error: &Refusal) -> ImportError {
+    refused(
+        face,
+        format!("the offset fit did not certify: {}", error.detail),
+    )
+}
 
 enum OffsetFit {
     Certified(n::surface::CertifiedSplineOffset, u64),
@@ -140,13 +192,13 @@ enum OffsetFit {
 
 impl OffsetFits {
     pub(crate) fn has_refusal(&self) -> bool {
-        self.0
+        self.legacy
             .values()
             .any(|fit| matches!(fit, OffsetFit::Refused { .. }))
     }
 
-    pub(super) fn can_retry(
-        &self,
+    pub(super) fn prepare_retry(
+        &mut self,
         file: &crate::StepFile,
         dec: &mut Decider,
     ) -> Result<bool, ImportError> {
@@ -154,21 +206,34 @@ impl OffsetFits {
             return Ok(false);
         }
         for face in file.solids.iter().flat_map(|solid| &solid.faces) {
-            let Some(OffsetFit::Refused { adaptive_eligible }) = self.0.get(&face.name) else {
+            let Some(OffsetFit::Refused { adaptive_eligible }) = self.legacy.get(&face.name) else {
                 continue;
             };
             let crate::Surface::Retained(retained) = &face.surface else {
                 continue;
             };
-            let eligible = match retained.offset_revolution(dec)? {
-                Some(revolution) => revolution.meridian_strip(dec)?.is_some(),
-                None => *adaptive_eligible,
-            };
-            if eligible {
-                return Ok(true);
+            match retained.offset_revolution(dec)? {
+                Some((revolution, distance)) => {
+                    if let Some(prepared) =
+                        PreparedMeridian::new(Box::new(revolution), distance, dec)?
+                    {
+                        self.meridian = Some((face.name.clone(), prepared));
+                        return Ok(true);
+                    }
+                }
+                None if *adaptive_eligible => return Ok(true),
+                None => {}
             }
         }
         Ok(false)
+    }
+
+    fn take_meridian(&mut self, face: &str) -> Option<PreparedMeridian> {
+        if self.meridian.as_ref().is_some_and(|(name, _)| name == face) {
+            self.meridian.take().map(|(_, prepared)| prepared)
+        } else {
+            None
+        }
     }
 }
 
@@ -202,8 +267,12 @@ pub(super) fn carrier(
     let (source, deviation) = match &face.surface {
         crate::Surface::BSpline(spline) => (spline.geometry.clone(), None),
         crate::Surface::Retained(retained) => {
-            let previous = offsets.0.get(&face.name);
-            if let Some(OffsetFit::Certified(fit, work)) = previous {
+            let target = &options.tolerance_mm / &Rational::from_i64(OFFSET_SHARE);
+            let prepared = offsets.take_meridian(&face.name);
+            let previous = offsets.legacy.get(&face.name);
+            if let Some(prepared) = prepared {
+                prepared.fit(face, &target, dec)?
+            } else if let Some(OffsetFit::Certified(fit, work)) = previous {
                 dec.charge_work(*work)?;
                 (fit.net().clone(), Some(fit.error_upper_mm().clone()))
             } else {
@@ -215,13 +284,6 @@ pub(super) fn carrier(
                         }
                         _ => Ok(None),
                     };
-                };
-                let target = &options.tolerance_mm / &Rational::from_i64(OFFSET_SHARE);
-                let fit_error = |refusal: &Refusal| {
-                    refused(
-                        face,
-                        format!("the offset fit did not certify: {}", refusal.detail),
-                    )
                 };
                 use crate::geometry_source::OffsetBasis;
                 match basis {
@@ -256,12 +318,12 @@ pub(super) fn carrier(
                             Ok(fit) => fit,
                             Err(error) => {
                                 if !extended {
-                                    offsets.0.insert(
+                                    offsets.legacy.insert(
                                         face.name.clone(),
                                         OffsetFit::Refused { adaptive_eligible },
                                     );
                                 }
-                                return Err(fit_error(&error));
+                                return Err(offset_fit_error(face, &error));
                             }
                         };
                         let result = (fit.net().clone(), Some(fit.error_upper_mm().clone()));
@@ -270,32 +332,18 @@ pub(super) fn carrier(
                                 .used
                                 .saturating_sub(before);
                             offsets
-                                .0
+                                .legacy
                                 .insert(face.name.clone(), OffsetFit::Certified(fit, work));
                         }
                         result
                     }
                     OffsetBasis::Revolution(revolution) => {
-                        dec.check_deadline()?;
-                        let strip = revolution.meridian_strip(dec)?.ok_or_else(|| {
-                            refused(
+                        let prepared = PreparedMeridian::new(revolution, distance, dec)?
+                            .ok_or_else(|| refused(
                                 face,
-                                "the revolution offset needs a certified meridian strip",
-                            )
-                        })?;
-                        let strip = decimal_parameters(strip, dec)?;
-                        let fit = fit_offset(
-                            &strip,
-                            &distance,
-                            &target,
-                            n::surface::certified_offset,
-                            dec,
-                        )
-                        .map_err(|error| fit_error(&error))?;
-                        (
-                            revolution.sweep_fit(fit.net(), dec)?,
-                            Some(fit.error_upper_mm().clone()),
-                        )
+                                "the revolution offset needs a certified meridian strip and nonzero distance",
+                            ))?;
+                        prepared.fit(face, &target, dec)?
                     }
                     OffsetBasis::Other => {
                         return Err(refused(
@@ -416,108 +464,6 @@ fn atlas(
         )
     })?;
     Ok(Surface::BSpline(SplineSupport::RationalAtlas(atlas)))
-}
-
-/// A whole non-G1 knot line disconnects the nonperiodic atlas. Checking
-/// its joins before fitting any body trims avoids building a rational chart
-/// cover for a source face that would need to be split.
-pub(super) fn preflight_join(face: &crate::Face, dec: &mut Decider) -> Result<(), ImportError> {
-    let crate::Surface::BSpline(source) = &face.surface else {
-        return Ok(());
-    };
-    let source = &source.geometry;
-    let degrees = source.degrees();
-    let knots = source.knots();
-    let [nu, nv] = source.control_count();
-    let counts = [nu, nv];
-    if !(0..2).any(|axis| {
-        let d = degrees[axis];
-        // A simple cubic knot (or a double one) is at least C1.
-        (d + 1..counts[axis]).any(|k| {
-            knots[axis][k] == knots[axis][k + d - 1]
-                && knots[axis][k] > knots[axis][d]
-                && knots[axis][k] < knots[axis][counts[axis]]
-        })
-    }) {
-        return Ok(());
-    }
-    let probe = catallax_numbers::refund_on_refusal(|| {
-        Err::<(), _>(catallax_numbers::capped_attempt(|| {
-            catallax_numbers::cap_attempt(1_000_000);
-            has_non_g1_line(source, dec)
-        }))
-    })
-    .unwrap_err();
-    match probe {
-        Ok(true) => Err(refused(
-            face,
-            "a full nonsmooth knot line requires the source face to be split",
-        )),
-        Ok(false) => Ok(()),
-        Err(error)
-            if matches!(
-                error.code,
-                catallax_numbers::ATTEMPT_CAP | "numbers.operation-budget"
-            ) =>
-        {
-            Ok(())
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn has_non_g1_line(source: &RationalSplineSurface, dec: &mut Decider) -> Result<bool, Refusal> {
-    let cross = |a: &Vec3, b: &Vec3, dec: &mut Decider| -> Result<Vec3, Refusal> {
-        let mut component = |i, j| {
-            let left = dec.exact_mul(&a[i], &b[j])?;
-            let right = dec.exact_mul(&a[j], &b[i])?;
-            dec.exact_sub(&left, &right)
-        };
-        Ok([component(1, 2)?, component(2, 0)?, component(0, 1)?])
-    };
-    let source = source.clone().into_clamped(dec)?;
-    let knots = source.knots();
-    let degree = source.degrees();
-    let count = source.control_count();
-    let spans: [Vec<usize>; 2] = std::array::from_fn(|axis| {
-        (degree[axis]..count[axis])
-            .filter(|&i| knots[axis][i] < knots[axis][i + 1])
-            .collect()
-    });
-    let support = source.to_surface(dec)?;
-    for axis in 0..2 {
-        let transverse = 1 - axis;
-        for pair in spans[axis].windows(2) {
-            if pair[1] - pair[0] < degree[axis] {
-                continue;
-            }
-            let seam = &knots[axis][pair[1]];
-            let mut disconnected = true;
-            for &s in &spans[transverse] {
-                let t =
-                    &(&knots[transverse][s] + &knots[transverse][s + 1]) / &Rational::from_i64(2);
-                let uv = if axis == 0 { [seam, &t] } else { [&t, seam] };
-                let span = |k| if axis == 0 { [k, s] } else { [s, k] };
-                let (p, [pu, pv]) = support.rational_first_on_span(span(pair[0]), uv, dec)?;
-                let (q, [qu, qv]) = support.rational_first_on_span(span(pair[1]), uv, dec)?;
-                if p != q {
-                    continue;
-                }
-                let n = cross(&pu, &pv, dec)?;
-                let m = cross(&qu, &qv, dec)?;
-                if cross(&n, &m, dec)?.iter().all(Rational::is_zero) {
-                    disconnected = false;
-                    break;
-                }
-                // Rational seam jets cannot agree on any open subinterval
-                // when this span has a witness of different tangent planes.
-            }
-            if disconnected {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
 }
 
 /// Whether the first and last control rows of each parameter coincide.
@@ -1107,36 +1053,5 @@ impl Carrier {
             weights,
             dec,
         )?)
-    }
-}
-
-#[cfg(test)]
-mod join_tests {
-    use super::*;
-
-    #[test]
-    fn a_partial_knot_line_does_not_disconnect_the_chart() {
-        let mut dec = Decider::default();
-        let knots = [0, 0, 1, 2, 2].map(Rational::from_i64).to_vec();
-        let make = |partial: bool| {
-            let points = (0..3)
-                .flat_map(|x| {
-                    (0..3).map(move |y| {
-                        [x, y, i64::from(x == 2 && (!partial || y == 2))].map(Rational::from_i64)
-                    })
-                })
-                .collect();
-            RationalSplineSurface::new(
-                [1; 2],
-                [knots.clone(), knots.clone()],
-                [3; 2],
-                points,
-                vec![Rational::one(); 9],
-                &Decider::default(),
-            )
-            .unwrap()
-        };
-        assert!(has_non_g1_line(&make(false), &mut dec).unwrap());
-        assert!(!has_non_g1_line(&make(true), &mut dec).unwrap());
     }
 }

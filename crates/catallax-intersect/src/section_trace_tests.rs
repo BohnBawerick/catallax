@@ -62,6 +62,18 @@ fn retained_closed_section_traces_enclose_exact_points_and_implicit_jets() {
         let (geom, curve) = fixture(&mut dec);
         let traced = trace(&geom, curve, None, None, &mut dec).unwrap();
         assert!(traced.marks.is_empty());
+        let pieces = traced.value.pieces();
+        assert!(pieces.len() > 1);
+        for (piece, next) in pieces.iter().zip(pieces.iter().cycle().skip(1)) {
+            let join = piece.evaluate_exact(&r(1), &mut dec).unwrap();
+            for (incident, end) in [(piece, 1), (next, 0)] {
+                let parameter = incident
+                    .section_parameter_of(&join, &mut dec)
+                    .unwrap()
+                    .expect("both incident pieces own the join");
+                zero(&(&parameter - &Real::from_i64(end)), &mut dec);
+            }
+        }
         let mut first = None;
         let mut previous: Option<Point3> = None;
         for piece in traced.value.pieces() {

@@ -15,7 +15,8 @@ use catallax_topology::{EdgeId, Model};
 pub(crate) enum ChartProbe {
     /// The exact probe must decide.
     Declined,
-    /// The step cannot serve as an interior witness.
+    /// The chart rejected this step. The exact probe takes another path and
+    /// is asked only where no step gives a witness.
     Blocked,
     /// A rational point of the patch strictly left of the source arc.
     Found(Point3),
@@ -138,9 +139,14 @@ pub(crate) fn probe(
     if reach.is_zero() {
         return Ok(ChartProbe::Declined);
     }
+    // The grid follows the step however small the parameter domain is. A
+    // grid finer than the start's own enclosure would mean nothing.
     let mut digits = 8_i64;
-    while digits < 96 && Rational::one().mul_pow2(-digits) > reach.mul_pow2(-6) {
+    while Rational::one().mul_pow2(-digits) > reach.mul_pow2(-6) {
         digits += 4;
+        if digits > i64::from(bits) {
+            return Ok(ChartProbe::Declined);
+        }
     }
     let target = std::array::from_fn(|axis| at[axis].mid() + moves[axis].clone());
     let to = target.each_ref().map(|value| dyadic(value, digits));

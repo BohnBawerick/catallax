@@ -808,6 +808,7 @@ fn search<T>(
     #[cfg(feature = "work-span")]
     let span_tasks = catallax_numbers::work_span::search("probe candidates");
     let mut ahead = catallax_numbers::run_ahead!(dec, coedges.len());
+    let mut deferred = Vec::new();
     for (index, &coedge_id) in coedges.iter().enumerate() {
         #[cfg(feature = "work-span")]
         let _span_task = span_tasks.task();
@@ -826,7 +827,8 @@ fn search<T>(
                     return;
                 };
                 for depth in 0..crate::geometry::PROBE_DEPTHS {
-                    if probe_at(&mut model, &f, &surface, &start, depth, &mut order, dec).is_err() {
+                    let step = (depth, Step::Chart);
+                    if probe_at(&mut model, &f, &surface, &start, step, &mut order, dec).is_err() {
                         return;
                     }
                 }
@@ -856,20 +858,34 @@ fn search<T>(
                         &f,
                         &surface,
                         &start,
-                        index as u32,
+                        (index as u32, Step::Chart),
                         &mut order.clone(),
                         dec,
                     );
                 }
             });
-            let Some((query, candidate)) =
-                probe_at(model, &f, &surface, &start, depth, &mut order, dec)?
-            else {
-                continue;
-            };
-            if let Some(result) = accept(model, query, &candidate, dec)? {
-                return Ok(result);
+            let step = (depth, Step::Chart);
+            match probe_at(model, &f, &surface, &start, step, &mut order, dec)? {
+                Probed::Witness(query, candidate) => {
+                    if let Some(result) = accept(model, query, &candidate, dec)? {
+                        return Ok(result);
+                    }
+                }
+                Probed::Nothing => {}
+                Probed::Deferred => deferred.push((start.clone(), depth)),
             }
+        }
+    }
+    // The chart's step is one path among several, and a rejection of it says
+    // nothing of the others. Where no arc gave a witness, the exact probe
+    // takes its own path at each step the chart rejected.
+    for (start, depth) in deferred {
+        let step = (depth, Step::Exact);
+        if let Probed::Witness(query, candidate) =
+            probe_at(model, &f, &surface, &start, step, &mut order, dec)?
+            && let Some(result) = accept(model, query, &candidate, dec)?
+        {
+            return Ok(result);
         }
     }
     if matches!(surface, Surface::BSpline(_)) {
@@ -987,6 +1003,27 @@ fn probe_start(
     }))
 }
 
+/// How a probe on a spline face takes its step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The chart's own step where it applies, the exact probe where the
+    /// chart declines.
+    Chart,
+    /// The exact probe only.
+    Exact,
+}
+
+/// What the probe at one depth found.
+enum Probed {
+    /// A witness and where it lies.
+    Witness(PointId, Point3),
+    /// No witness at this depth.
+    Nothing,
+    /// The chart rejected its own step. The exact probe takes another path
+    /// and has not been asked.
+    Deferred,
+}
+
 /// The probe at one depth from a boundary arc, when its whole chart path is
 /// certified strictly inside the face.
 fn probe_at(
@@ -994,10 +1031,10 @@ fn probe_at(
     f: &catallax_topology::Face,
     surface: &Surface,
     start: &ProbeStart,
-    depth: u32,
+    (depth, taken): (u32, Step),
     order: &mut [catallax_topology::EdgeId],
     dec: &mut Decider,
-) -> Result<Option<(PointId, Point3)>, Refusal> {
+) -> Result<Probed, Refusal> {
     let ProbeStart {
         point,
         p,
@@ -1011,18 +1048,21 @@ fn probe_at(
         let step = Real::from(&step / upper);
         // From a section arc of a rational patch, a step in the patch's own
         // parameters ends at a rational point and solves nothing.
-        let stepped = crate::probe_path::chart_probe(
-            model,
-            (f.surface, surface),
-            (p, *curve),
-            inward,
-            &step,
-            order,
-            dec,
-        );
+        let stepped = match taken {
+            Step::Chart => crate::probe_path::chart_probe(
+                model,
+                (f.surface, surface),
+                (p, *curve),
+                inward,
+                &step,
+                order,
+                dec,
+            ),
+            Step::Exact => Ok(crate::probe_path::ChartProbe::Declined),
+        };
         let candidate = match stepped {
             Ok(crate::probe_path::ChartProbe::Found(candidate)) => Ok(Some(candidate)),
-            Ok(crate::probe_path::ChartProbe::Blocked) => return Ok(None),
+            Ok(crate::probe_path::ChartProbe::Blocked) => return Ok(Probed::Deferred),
             Err(refusal) if crate::probe_path::ends_search(&refusal) => return Err(refusal),
             Ok(crate::probe_path::ChartProbe::Declined) | Err(_) => {
                 crate::probe_path::spline_probe(model, surface, p, inward, &step, order, dec)
@@ -1034,7 +1074,7 @@ fn probe_at(
             Err(e) => return Err(e),
         };
         let Some(candidate) = candidate else {
-            return Ok(None);
+            return Ok(Probed::Nothing);
         };
         let query = model
             .geom_mut()
@@ -1046,12 +1086,12 @@ fn probe_at(
             at: None,
             origin: FactOrigin::Construction("boolean.spline-interior-path"),
         });
-        return Ok(Some((query, candidate)));
+        return Ok(Probed::Witness(query, candidate));
     }
     let target = p.plus(&inward.scaled(&Real::from(&step / upper)));
     let width = step.mul_pow2(-8);
     let Some(candidate) = exact_probe(surface, &target, &width, dec)? else {
-        return Ok(None);
+        return Ok(Probed::Nothing);
     };
     let query = model
         .geom_mut()
@@ -1067,7 +1107,7 @@ fn probe_at(
             });
         }
         Outcome::Refused(e) => return Err(e),
-        _ => return Ok(None),
+        _ => return Ok(Probed::Nothing),
     }
     match crate::probe_path::adjacent(
         model,
@@ -1079,15 +1119,15 @@ fn probe_at(
         dec,
     ) {
         Ok(true) => {}
-        Ok(false) => return Ok(None),
+        Ok(false) => return Ok(Probed::Nothing),
         Err(e)
             if e.code == "boolean.imprint-ambiguous" || e.code == "boolean.classify-ambiguous" =>
         {
-            return Ok(None);
+            return Ok(Probed::Nothing);
         }
         Err(e) => return Err(e),
     }
-    Ok(Some((query, candidate)))
+    Ok(Probed::Witness(query, candidate))
 }
 
 pub(crate) fn find<T>(

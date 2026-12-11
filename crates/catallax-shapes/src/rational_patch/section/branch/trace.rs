@@ -312,20 +312,38 @@ impl SectionTracePiece {
     }
 
     /// The piece's own parameter at a point of its branch that lies in the
-    /// piece's cell. It is outside `[0, 1]` when the point is beyond a
-    /// clipped end. `None` for a point off the branch or in another cell.
+    /// piece's cell, including shared cell ends. It is outside `[0, 1]`
+    /// when the point is beyond a clipped end.
     pub fn parameter_of(&self, point: &Point3, dec: &mut Decider) -> Result<Option<Real>, Refusal> {
         let Some((index, fraction, at)) = self.branch.locate(point, dec)? else {
             return Ok(None);
         };
-        if index != self.cell {
-            return Ok(None);
-        }
         let cell = self.cell();
         let free = 1 - cell.solved;
-        let value = match at {
-            Some(at) => at[free].clone(),
-            None => cell.ends[usize::from(exact_sign(&fraction, dec)? != Sign::Zero)][free].clone(),
+        let value = if index == self.cell {
+            match at {
+                Some(at) => at[free].clone(),
+                None => {
+                    cell.ends[usize::from(exact_sign(&fraction, dec)? != Sign::Zero)][free].clone()
+                }
+            }
+        } else {
+            if at.is_some() {
+                return Ok(None);
+            }
+            let count = self.branch.cells.len();
+            let previous = index + 1 == self.cell
+                || (self.branch.closed && self.cell == 0 && index + 1 == count);
+            let next = self.cell + 1 == index
+                || (self.branch.closed && index == 0 && self.cell + 1 == count);
+            let end = if previous && fraction.rational_ref() == Some(&Rational::one()) {
+                0
+            } else if next && fraction.rational_ref().is_some_and(Rational::is_zero) {
+                1
+            } else {
+                return Ok(None);
+            };
+            cell.ends[end][free].clone()
         };
         Ok(Some(
             (&value - &self.ends[0][free]) / (&self.ends[1][free] - &self.ends[0][free]),

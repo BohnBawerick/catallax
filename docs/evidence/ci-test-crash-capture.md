@@ -33,5 +33,5 @@ That is a hypothesis, not a finding.
 `ci/crash-capture` makes the next crash leave evidence.
 Before the tests run it sends core files to `$RUNNER_TEMP/cores` and raises the core size limit.
 When the test step fails it prints, for each core, the registers, the faulting instructions, the loaded libraries and a backtrace of every thread.
-Cores up to 1 GiB in total are kept as the `test-cores-<shard>` artifact for three days; the test archive with the matching binaries is kept for one.
+Cores up to 1 GiB in total on disk are kept as the `test-cores-<shard>` artifact for three days; the test archive with the matching binaries is kept for one.
 A passing run pays one sysctl call. Nothing retries a crash.

@@ -338,7 +338,7 @@ pub(super) fn fit(
         source: carrier,
         approx: approximation(source, dec)?,
         distance,
-        target: tolerance * Rational::from_ratio(49, 50).unwrap(),
+        target: tolerance * &Rational::from_ratio(49, 50).unwrap(),
         jets: BTreeMap::new(),
         proved: BTreeMap::new(),
         digits,

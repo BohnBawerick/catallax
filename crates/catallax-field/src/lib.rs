@@ -1072,6 +1072,7 @@ impl Plan {
                         radius,
                         overflow,
                         corner,
+                        ..
                     } => plan.fillet(
                         steps[body],
                         &step_faces[body],

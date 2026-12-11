@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use catallax_numbers::{Ball, Decider, NumericalCheck, Rational, Refusal, Sign};
 use catallax_shapes::{
-    NumericalFilletSection, NumericalFilletSpine, NumericalFilletSupport, NumericalRadiusLaw,
-    NumericalSplineFillet, SplineSupport, Surface,
+    NumericalCornerRun, NumericalFilletSection, NumericalFilletSpine, NumericalFilletSupport,
+    NumericalRadiusLaw, NumericalSplineFillet, SplineSupport, Surface,
 };
 use catallax_topology::{BodyId, EdgeId, Model, Sense, VertexId};
 
@@ -91,12 +91,18 @@ fn support(
 /// and at the other end (RECIPE.md section 4.5.2).
 pub(crate) type Laws = BTreeMap<EdgeId, (VertexId, [Rational; 2])>;
 
+/// Where each end of an edge runs into a corner, by the edge's start and end
+/// (RECIPE.md section 4.5.3).
+pub(crate) type Runs = BTreeMap<EdgeId, [Option<NumericalCornerRun>; 2]>;
+
 /// What every strip carries.
 pub(crate) struct Profile<'a> {
     /// The ball's radius, or with laws the largest radius of any of them.
     pub radius: Rational,
     /// A radius law for each selected edge, or one radius for all.
     pub laws: Option<&'a Laws>,
+    /// The corners the strips of one radius run into, where laws are absent.
+    pub runs: Option<&'a Runs>,
     /// The strips' cross-section.
     pub section: NumericalFilletSection,
     /// Where each closed ring's strip starts: the ring's vertex in the
@@ -119,6 +125,7 @@ pub(crate) fn construct(
     let profile = Profile {
         radius: radius.clone(),
         laws: None,
+        runs: None,
         section: NumericalFilletSection::Circular,
         ring_starts: None,
     };
@@ -225,6 +232,27 @@ pub(crate) fn construct_profile(
                     Some(guide_radii(model, &guide, law, dec)?)
                 }
             };
+            // The runs into corners at this edge's ends, in the guide's order.
+            let run = match profile.runs.and_then(|runs| runs.get(&source.edge)) {
+                Some(ends) if law.is_none() && !is_ring => {
+                    let start = model
+                        .edge(source.edge)
+                        .start
+                        .ok_or_else(|| bad("a strip into a corner needs an open edge"))?;
+                    let from = model.geom().position(model.vertex(start).point);
+                    let mut gaps = [Rational::zero(), Rational::zero()];
+                    for (gap, end) in gaps.iter_mut().zip(&guide.ends) {
+                        let d = from.minus(end);
+                        *gap = dec.enclose_budgeted_at(&d.dot(&d), 128)?.mid();
+                    }
+                    Some(if gaps[0] <= gaps[1] {
+                        [ends[0].as_ref(), ends[1].as_ref()]
+                    } else {
+                        [ends[1].as_ref(), ends[0].as_ref()]
+                    })
+                }
+                _ => None,
+            };
             // A law's strip extends past each end by twice its radius there,
             // so the law stays near its end value beyond the edge.
             let margins = match &law {
@@ -330,9 +358,19 @@ pub(crate) fn construct_profile(
                         - &(&margins[0] * &(&seed.endpoints[1][axis] - &seed.endpoints[0][axis]))
                 })
             });
-            let law = law
-                .map(|radii| NumericalRadiusLaw::linear(&guide.curve, [&radii[0], &radii[1]], dec))
-                .transpose()?;
+            let law = match (&run, law) {
+                (Some(ends), _) => Some(NumericalRadiusLaw::into_corners(
+                    &guide.curve,
+                    radius,
+                    *ends,
+                    dec,
+                )?),
+                (None, law) => law
+                    .map(|radii| {
+                        NumericalRadiusLaw::linear(&guide.curve, [&radii[0], &radii[1]], dec)
+                    })
+                    .transpose()?,
+            };
             #[cfg(test)]
             let walk_before = catallax_numbers::current_operation_work().used;
             let range = [-&margins[0], &Rational::one() + &margins[1]];

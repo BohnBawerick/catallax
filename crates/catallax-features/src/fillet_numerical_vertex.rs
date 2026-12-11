@@ -6,9 +6,11 @@ pub(crate) mod boundaries;
 
 use catallax_numbers::{Ball, Decider, NumericalCheck, NumericalSample, Rational, Refusal, Sign};
 use catallax_shapes::{
-    NumericalFilletCorner, NumericalFilletSupport, RPoint3, RVector3, Sphere, Surface,
+    NumericalCornerPatch, NumericalFilletCorner, NumericalFilletSupport, RPoint3, RVector3, Sphere,
+    SplineSupport, Surface,
 };
 use catallax_topology::{FaceId, Model, Sense, VertexId};
+use std::collections::BTreeSet;
 
 use super::rolling::{RolledChain, RolledStrip};
 
@@ -37,6 +39,9 @@ pub(crate) struct VertexBlend {
     pub source: VertexId,
     pub faces: [FaceId; 3],
     pub ball: NumericalFilletCorner,
+    /// The fitted patch that closes curvature-continuous strips, in place of
+    /// the ball's sphere.
+    pub patch: Option<NumericalCornerPatch>,
     pub surface: Surface,
     pub sense: Sense,
     pub sections: [VertexSection; 3],
@@ -298,12 +303,16 @@ fn check_section(
     Ok(checks)
 }
 
+/// `fullness` asks for the patch that closes curvature-continuous strips of
+/// that section; without it the corner is the ball's sphere.
+#[allow(clippy::too_many_arguments)]
 fn corner(
     model: &Model,
     chains: &[RolledChain],
     vertex: VertexId,
     ends: &[StripEnd],
     radius: &Rational,
+    fullness: Option<&Rational>,
     tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<VertexBlend, Refusal> {
@@ -379,11 +388,15 @@ fn corner(
             contacts: contacts[index],
             reversed: false,
         };
-        checks.push(NumericalCheck::Samples {
-            name: "fillet.vertex.section-contact-and-tangency".into(),
-            scope: format!("{vertex:?}/{:?}", source.source.edge),
-            samples: check_section(source, &section, &ball, tolerance, dec)?,
-        });
+        // A patch's sections are measured against its carrier where their
+        // boundaries are built.
+        if fullness.is_none() {
+            checks.push(NumericalCheck::Samples {
+                name: "fillet.vertex.section-contact-and-tangency".into(),
+                scope: format!("{vertex:?}/{:?}", source.source.edge),
+                samples: check_section(source, &section, &ball, tolerance, dec)?,
+            });
+        }
         sections.push(section);
     }
     // Orient the section cycle through its shared support contacts.
@@ -422,11 +435,18 @@ fn corner(
             section.reversed = !section.reversed;
         }
     }
+    let patch = fullness
+        .map(|fullness| NumericalCornerPatch::fit(&ball, fullness, dec))
+        .transpose()?;
     Ok(VertexBlend {
         source: vertex,
         faces,
-        surface: carrier(&ball, dec)?,
+        surface: match &patch {
+            Some(patch) => Surface::BSpline(SplineSupport::RationalAtlas(patch.surface().clone())),
+            None => carrier(&ball, dec)?,
+        },
         sense: if convex { Sense::Same } else { Sense::Reversed },
+        patch,
         ball,
         sections: sections
             .try_into()
@@ -478,8 +498,67 @@ pub(crate) fn construct(
         if group.len() == 3 {
             let sections = [group[0].1, group[1].1, group[2].1];
             result.push(corner(
-                model, chains, group[0].0, &sections, radius, tolerance, dec,
+                model, chains, group[0].0, &sections, radius, None, tolerance, dec,
             )?);
+        }
+    }
+    Ok(result)
+}
+
+/// The patches that close strips of curvature-continuous end sections at
+/// the vertices of `corners` (RECIPE.md section 4.5.3). Every other strip
+/// end must be alone at its vertex.
+pub(crate) fn construct_patches(
+    model: &Model,
+    chains: &[RolledChain],
+    corners: &BTreeSet<VertexId>,
+    radius: &Rational,
+    fullness: &Rational,
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Result<Vec<VertexBlend>, Refusal> {
+    let mut ends = Vec::new();
+    for (chain, group) in chains.iter().enumerate() {
+        for (index, source) in group.strips.iter().enumerate() {
+            let edge = model.edge(source.source.edge);
+            for (source_end, vertex) in [edge.start, edge.end].into_iter().enumerate() {
+                let vertex =
+                    vertex.ok_or_else(|| bad("a corner network contains an unbounded end"))?;
+                ends.push((
+                    vertex,
+                    StripEnd {
+                        chain,
+                        strip: index,
+                        source_end,
+                    },
+                ));
+            }
+        }
+    }
+    ends.sort_unstable_by_key(|&(vertex, end)| (vertex, end.chain, end.strip, end.source_end));
+    let mut result = Vec::with_capacity(corners.len());
+    for group in ends.chunk_by(|a, b| a.0 == b.0) {
+        dec.charge_work(1)?;
+        match (group.len(), corners.contains(&group[0].0)) {
+            (3, true) => {
+                let sections = [group[0].1, group[1].1, group[2].1];
+                result.push(corner(
+                    model,
+                    chains,
+                    group[0].0,
+                    &sections,
+                    radius,
+                    Some(fullness),
+                    tolerance,
+                    dec,
+                )?);
+            }
+            (1, false) => (),
+            _ => {
+                return Err(bad(
+                    "curvature-continuous strips meet at a vertex that has no corner patch",
+                ));
+            }
         }
     }
     Ok(result)

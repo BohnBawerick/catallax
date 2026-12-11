@@ -331,6 +331,17 @@ impl Context {
                     "the selection contains no edges to round",
                 ));
             }
+            // A curvature corner changes nothing where no three selected
+            // edges meet. Where they do, the rounds are fitted strips that
+            // pass into the corner's section, not the ball's own.
+            let curved = matches!(
+                rounding,
+                Rounding::Ball {
+                    corner: Some(FilletCorner::Curvature),
+                    ..
+                }
+            ) && three_meet(model, &selected);
+            let ball = ball && !curved;
             let faults = model.check(target.body);
             if !faults.is_empty() {
                 return Err(Refusal::new(
@@ -472,7 +483,31 @@ impl Context {
                 && grouped
                     .iter()
                     .all(|chain| chain.closed && chain.edges.len() == 1);
-            if !ball && !one_open_strip && !rings {
+            // Strips that end on curvature-continuous sections may meet three
+            // at a corner of plane faces square to each other, where a patch
+            // closes them.
+            let corners = if !ball && !one_open_strip && !grouped.iter().any(|chain| chain.closed)
+            {
+                corner_vertices(model, &grouped, dec)?
+            } else {
+                None
+            };
+            // The ball's rounds pass into the corner's section within the
+            // setback. Curvature-continuous rounds have it already.
+            let runs = match (rounding, &corners) {
+                (Rounding::Ball { setback, .. }, Some(corners)) => {
+                    Some(corner_runs(model, &grouped, corners, radius, setback, dec)?)
+                }
+                _ => None,
+            };
+            // The patch closes sections of the strips' own fullness, or of
+            // fullness one where the rounds are the ball's.
+            let patch_fullness = match rounding {
+                Rounding::Curvature { fullness, .. } => Some(fullness.clone()),
+                Rounding::Ball { .. } if curved => Some(Rational::one()),
+                _ => None,
+            };
+            if !ball && !one_open_strip && !rings && corners.is_none() {
                 return Err(if grouped.iter().any(|chain| chain.closed) {
                     Refusal::new(
                         "fillet.unsupported-topology",
@@ -499,10 +534,23 @@ impl Context {
             if !ball && one_open_strip {
                 continues_tangentially(model, target.body, &grouped[0].edges[0], dec)?;
             }
+            if corners.is_some() {
+                for source in grouped.iter().flat_map(|chain| &chain.edges) {
+                    continues_tangentially(model, target.body, source, dec)?;
+                }
+            }
             let profile = crate::fillet::numerical::rolling::Profile {
                 radius: radius.clone(),
                 laws: laws.as_ref(),
-                section: rounding.section(),
+                runs: runs.as_ref(),
+                section: match &patch_fullness {
+                    Some(fullness) if curved => {
+                        catallax_shapes::NumericalFilletSection::IntoCorner {
+                            fullness: fullness.clone(),
+                        }
+                    }
+                    _ => rounding.section(),
+                },
                 ring_starts: ring_starts.as_ref(),
             };
             let chains = crate::fillet::numerical::rolling::construct_profile(
@@ -560,6 +608,39 @@ impl Context {
                 crate::fillet::numerical::body::cap_strip(
                     &source,
                     &chains[0].strips[0],
+                    step.as_str(),
+                    &tolerance,
+                    dec,
+                )?
+            } else if let (Some(corners), Some(fullness)) = (&corners, &patch_fullness) {
+                let blends = crate::fillet::numerical::vertex::construct_patches(
+                    model, &chains, corners, radius, fullness, &tolerance, dec,
+                )?;
+                for corner in &blends {
+                    let vertex =
+                        model
+                            .vertex_name(target.body, corner.source)
+                            .ok_or_else(|| {
+                                Refusal::new(
+                                    "features.numerical-fillet-name",
+                                    format!(
+                                        "corner {:?} has no canonical recipe name",
+                                        corner.source
+                                    ),
+                                )
+                            })?;
+                    source_origins.insert(
+                        format!("{step}/corner/{:?}", corner.source),
+                        vec![Origin {
+                            step: step.clone(),
+                            role: Role::Corner { vertex },
+                        }],
+                    );
+                }
+                crate::fillet::numerical::corner_body::build(
+                    &source,
+                    &chains,
+                    &blends,
                     step.as_str(),
                     &tolerance,
                     dec,
@@ -950,6 +1031,155 @@ fn continues_tangentially(
     Ok(())
 }
 
+/// Whether three of the selected edges end at one vertex.
+fn three_meet(model: &Model, selected: &[catallax_topology::EdgeId]) -> bool {
+    let mut ends = BTreeMap::<catallax_topology::VertexId, usize>::new();
+    for edge in selected {
+        let edge = model.edge(*edge);
+        if edge.start == edge.end {
+            continue;
+        }
+        for vertex in [edge.start, edge.end].into_iter().flatten() {
+            *ends.entry(vertex).or_default() += 1;
+        }
+    }
+    ends.values().any(|count| *count == 3)
+}
+
+/// Whether a fillet's selection has three edges that end at one vertex,
+/// where a curvature corner closes them on a fitted patch.
+pub(super) fn meets_three(
+    model: &Model,
+    body: BodyId,
+    selection: &EdgeSelection,
+    legacy: bool,
+    earlier: &[crate::fillet::FilletDefinition],
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let selected = crate::fillet_build::select(model, body, selection, legacy, earlier, dec)?;
+    Ok(three_meet(model, &selected))
+}
+
+/// The corners a patch closes (RECIPE.md section 4.5.3): the vertices where
+/// three selected edges, each a strip of its own, meet between three plane
+/// faces square to each other. `None` when no three selected edges share a
+/// vertex.
+fn corner_vertices(
+    model: &Model,
+    grouped: &[crate::fillet_build::chains::Chain],
+    dec: &mut Decider,
+) -> Result<Option<std::collections::BTreeSet<catallax_topology::VertexId>>, Refusal> {
+    let unsupported = |detail: &str| Refusal::new(crate::fillet::UNSUPPORTED_CORNER, detail);
+    let mut at =
+        BTreeMap::<catallax_topology::VertexId, Vec<&crate::fillet_build::chains::ChainEdge>>::new(
+        );
+    for source in grouped.iter().flat_map(|chain| &chain.edges) {
+        let edge = model.edge(source.edge);
+        for vertex in [edge.start, edge.end].into_iter().flatten() {
+            at.entry(vertex).or_default().push(source);
+        }
+    }
+    if !at.values().any(|edges| edges.len() == 3) {
+        return Ok(None);
+    }
+    if grouped.iter().any(|chain| chain.edges.len() != 1) {
+        return Err(unsupported(
+            "strips that run on into each other beside a curvature-continuous corner need a junction construction",
+        ));
+    }
+    let mut corners = std::collections::BTreeSet::new();
+    for (vertex, edges) in &at {
+        dec.charge_work(1)?;
+        match edges.len() {
+            1 => continue,
+            3 => (),
+            _ => {
+                return Err(unsupported(
+                    "strips meet two or more than three at a vertex beside a curvature-continuous corner, which needs a junction construction",
+                ));
+            }
+        }
+        let mut faces = std::collections::BTreeSet::new();
+        for source in edges {
+            faces.extend(source.faces);
+        }
+        let mut normals = Vec::with_capacity(3);
+        for face in &faces {
+            if let catallax_shapes::Surface::Plane(plane) =
+                model.geom().surface(model.face(*face).surface)
+            {
+                normals.push(plane.normal.clone());
+            }
+        }
+        // Square to a part in a thousand million: a sketch solver's
+        // residues leave a corner that close, and the patch's own sections
+        // take the faces as square.
+        let mut square = faces.len() == 3 && normals.len() == 3;
+        for i in 0..normals.len() {
+            let (a, b) = (&normals[i], &normals[(i + 1) % 3]);
+            let cosine = &a.dot(b).square() / &(&a.norm_squared() * &b.norm_squared());
+            let bound = dec.enclose_budgeted_at(&cosine, 128)?;
+            square &= bound.hi() <= Rational::parse("1e-18").expect("a decimal");
+        }
+        if !square {
+            return Err(unsupported(
+                "a curvature-continuous corner patch needs three plane faces square to each other",
+            ));
+        }
+        corners.insert(*vertex);
+    }
+    Ok(Some(corners))
+}
+
+/// Where the ball's rounds run into each corner of `corners`: the corner's
+/// patch starts where its ball touches the faces, the radius from the vertex
+/// along each edge between faces square to each other. Each round keeps the
+/// corner's section a third of the way on to the setback and is the ball's
+/// arc from the setback on.
+fn corner_runs(
+    model: &Model,
+    grouped: &[crate::fillet_build::chains::Chain],
+    corners: &std::collections::BTreeSet<catallax_topology::VertexId>,
+    radius: &Rational,
+    setback: Option<&Rational>,
+    dec: &mut Decider,
+) -> Result<crate::fillet::numerical::rolling::Runs, Refusal> {
+    let setback = setback
+        .cloned()
+        .unwrap_or_else(|| radius * &Rational::from_ratio(3, 2).expect("nonzero"));
+    if setback <= *radius {
+        let vertex = corners.first().expect("a corner");
+        let point = model.geom().position(model.vertex(*vertex).point);
+        let mut xyz = [0.0; 3];
+        for (slot, value) in xyz.iter_mut().zip([&point.x, &point.y, &point.z]) {
+            *slot = dec.enclose_budgeted_at(value, 64)?.mid().to_f64_nearest();
+        }
+        let [x, y, z] = xyz;
+        let r = radius.to_f64_nearest();
+        return Err(Refusal::new(
+            "fillet.setback-too-short",
+            format!(
+                "the setback must be more than the radius ({r} mm) at the corner ({x:.3}, {y:.3}, {z:.3}): the corner's ball touches the faces {r} mm from it along each edge, and the rounds need room past that to pass into the corner's section"
+            ),
+        ));
+    }
+    let run = catallax_shapes::NumericalCornerRun {
+        corner: radius.clone(),
+        flat: radius + &(&(&setback - radius) * &Rational::from_ratio(1, 3).expect("nonzero")),
+        setback,
+    };
+    let mut runs = crate::fillet::numerical::rolling::Runs::new();
+    for source in grouped.iter().flat_map(|chain| &chain.edges) {
+        let edge = model.edge(source.edge);
+        for (end, vertex) in [edge.start, edge.end].into_iter().enumerate() {
+            if vertex.is_some_and(|vertex| corners.contains(&vertex)) {
+                runs.entry(source.edge).or_insert([None, None])[end] = Some(run.clone());
+            }
+        }
+    }
+    Ok(runs)
+}
+
 /// Whether both faces of an edge are retained rational spline atlases.
 fn spline_faces(model: &Model, body: BodyId, edge: catallax_topology::EdgeId) -> bool {
     let mut faces = 0;
@@ -1091,7 +1321,12 @@ pub(super) fn end_radii(law: &catallax_recipe::RadiusLaw) -> Result<[&Rational; 
 pub(super) enum Rounding<'a> {
     /// The scalar fillet: one radius. Its overflow and corner options are
     /// settled before the construction starts ([`fitted_verdict`]).
-    Ball { radius: &'a Rational },
+    Ball {
+        radius: &'a Rational,
+        corner: Option<FilletCorner>,
+        /// Distance from the corner vertex to the start of the run.
+        setback: Option<&'a Rational>,
+    },
     /// A radius law along each selected edge (RECIPE.md section 4.5.2),
     /// with the largest radius of every law.
     Variable {
@@ -1109,7 +1344,7 @@ impl Rounding<'_> {
     /// The ball radius, or the largest radius of every law.
     fn radius(&self) -> Rational {
         match self {
-            Self::Ball { radius }
+            Self::Ball { radius, .. }
             | Self::Curvature { radius, .. }
             | Self::Variable { radius, .. } => (*radius).clone(),
         }

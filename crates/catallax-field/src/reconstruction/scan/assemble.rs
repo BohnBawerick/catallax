@@ -820,6 +820,7 @@ pub(super) fn assemble(
                 radius: length(radius),
                 overflow: None,
                 corner: None,
+                setback: None,
             },
         });
         current = step;

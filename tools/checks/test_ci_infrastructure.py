@@ -120,5 +120,36 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(len(calls), 4)
 
 
+class CrashCaptureTests(unittest.TestCase):
+    def report(self, directory, cores):
+        temp = Path(directory)
+        (temp / 'cores').mkdir()
+        for name in cores:
+            (temp / 'cores' / name).write_bytes(b'core')
+        (temp / 'bin').mkdir()
+        gdb = temp / 'bin' / 'gdb'
+        gdb.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {temp / "gdb-args"}\necho "Thread 1"\n')
+        gdb.chmod(0o755)
+        result = subprocess.run([str(ROOT / 'ci/crash-capture'), 'report', str(temp / 'cores')],
+                                env={'PATH': f'{temp / "bin"}:/usr/bin:/bin',
+                                     'GITHUB_OUTPUT': str(temp / 'output')},
+                                capture_output=True, text=True, check=True)
+        read = lambda name: (temp / name).read_text() if (temp / name).exists() else None
+        return result.stdout, read('gdb-args'), read('output')
+
+    def test_a_core_gets_every_thread_backtrace_and_none_costs_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stdout, args, output = self.report(directory, ['core.77.!bin!sh'])
+            self.assertIn('from /bin/sh', stdout)
+            self.assertIn('Thread 1', stdout)
+            self.assertIn('thread apply all bt', args)
+            self.assertEqual(args.splitlines()[-2:], ['/bin/sh', f'{directory}/cores/core.77.!bin!sh'])
+            self.assertEqual(output, 'upload=true\n')
+        with tempfile.TemporaryDirectory() as directory:
+            stdout, args, output = self.report(directory, [])
+            self.assertEqual((stdout, args, output), (f'crash-capture: no core files in {directory}/cores\n',
+                                                      None, None))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -59,6 +59,50 @@ fn disjoint_multispan_graphs_use_box_exclusion() {
     }
 }
 
+#[test]
+fn strict_gap_precedes_wide_cover_refinement() {
+    let mut dec = Decider::default();
+    let mut graph = |heights: [Real; 3]| {
+        let controls = [0, 1]
+            .into_iter()
+            .flat_map(|u| {
+                [0, 1, 2]
+                    .into_iter()
+                    .zip(&heights)
+                    .map(move |(v, z)| Point3::new(q(u, 1), q(v, 2), z.clone()))
+            })
+            .collect();
+        let surface = BSplineSurface::new(
+            [1, 2],
+            [
+                [0, 0, 1, 1].map(Rational::from_i64).to_vec(),
+                [0, 0, 0, 1, 1, 1].map(Rational::from_i64).to_vec(),
+            ],
+            [2, 3],
+            controls,
+            vec![Real::one(); 6],
+            &mut dec,
+        )
+        .unwrap();
+        let mut atlases = RationalAtlas::partition(surface, [false, false], &mut dec).unwrap();
+        assert_eq!(atlases.len(), 1);
+        atlases.pop().unwrap()
+    };
+    let epsilon = q(1, 100_000_000_000_000);
+    let a = graph([Real::zero(), Real::zero(), Real::one()]);
+    // These graphs share x and y. Their gap is 10^12 (1-v)^2 + epsilon.
+    let b = graph([
+        &q(1_000_000_000_000, 1) + &epsilon,
+        epsilon.clone(),
+        &Real::one() + &epsilon,
+    ]);
+    let (answer, work) = with_operation_budget(100_000_000, || {
+        a.patch_meeting_with_original_spans(&b, &mut Decider::default())
+    });
+    assert!(answer.unwrap().branches().is_empty());
+    assert!(!work.exhausted);
+}
+
 fn split_vertical_plane(first: bool, dec: &mut Decider) -> RationalAtlas {
     let controls = [-1, 1]
         .into_iter()

@@ -5,13 +5,12 @@
 //! The meeting is that of the closed patches, borders included. The search
 //! splits the first patch's parameter domain into cells. Each cell keeps a
 //! cover: the second patch's cells, split to its size, that exclusion has not
-//! removed. After root pruning, polynomial graphs with a common affine
-//! projection may be excluded by a strictly signed height difference.
-//! Otherwise the boxes round the two control nets are
-//! disjoint, or their slabs along either cell's normal direction are. Boxes
-//! that touch exactly drop a pair only when every meeting point in it lies on
-//! an internal high border of one of its cells, which the neighbouring cell
-//! owns; a point on a physical border is never dropped this way. A
+//! removed. A strictly signed height difference can exclude two polynomial
+//! graphs with a common affine projection. For individual cell pairs,
+//! disjoint control-net boxes or disjoint slabs along either cell's normal
+//! direction prove exclusion. Boxes that touch exactly drop a pair only when
+//! every meeting point lies on an internal high border that the neighbouring
+//! cell owns. A point on a physical border is never dropped this way. A
 //! first-patch cell against the cover cells of one second-patch knot span is
 //! a unit, accepted only with an exact certificate:
 //!

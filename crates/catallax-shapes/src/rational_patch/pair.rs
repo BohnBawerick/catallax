@@ -55,8 +55,10 @@
 //! refuses at the split limit instead.
 
 use super::*;
+use crate::RationalAtlas;
 use catallax_numbers::{BoxRoots, IsolatedRoot, MPoly, PolySystem, RootBox};
 
+mod border;
 mod correlated;
 mod cover;
 use cover::{RetainedSource, Source};
@@ -239,6 +241,20 @@ pub struct PatchPairSearch {
     pub levels: usize,
     /// Deterministic decision work of the whole search.
     pub work: u64,
+}
+
+/// The complete intersection of two atlas faces, including certified borders.
+#[allow(clippy::large_enum_variant)] // Keep the ordinary cell result allocation-free.
+pub enum AtlasPairMeeting {
+    /// The unchanged cell search result.
+    Cells(PatchPairIntersection),
+    /// Both closed faces meet exactly along one straight border.
+    StraightBorder {
+        /// Finite shared segment, oriented by the pair normals when crossing.
+        curve: BSplineCurve,
+        /// Whether the two surface normals are independent along the border.
+        crossing: bool,
+    },
 }
 
 /// The complete checked meeting of two rational patches, or of their exact
@@ -547,6 +563,16 @@ struct Context {
 }
 
 impl Context {
+    fn new(sides: [Side; 2], rotation: [[Rational; 3]; 3]) -> Self {
+        let pairs = sides[0].spans.len() * sides[1].spans.len();
+        Self {
+            sides,
+            rotation,
+            equations: (0..pairs).map(|_| std::sync::OnceLock::new()).collect(),
+            correlated_fields: (0..pairs).map(|_| std::sync::OnceLock::new()).collect(),
+        }
+    }
+
     fn index(&self, spans: [usize; 2]) -> usize {
         spans[0] * self.sides[1].spans.len() + spans[1]
     }
@@ -865,24 +891,22 @@ fn meeting(
         Side::new(this, first, &rotation, distances[0].as_ref(), dec)?,
         Side::new(other, second, &rotation, distances[1].as_ref(), dec)?,
     ];
-    finish(patches, distances, sides, rotation, (budget, start), dec)
+    finish(
+        patches,
+        distances,
+        Context::new(sides, rotation),
+        (budget, start),
+        dec,
+    )
 }
 
 fn finish(
     patches: [Source<'_>; 2],
     distances: [Option<Rational>; 2],
-    sides: [Side; 2],
-    rotation: [[Rational; 3]; 3],
+    context: Context,
     (budget, start): (bool, u64),
     dec: &mut Decider,
 ) -> Result<PatchPairIntersection, Refusal> {
-    let pairs = sides[0].spans.len() * sides[1].spans.len();
-    let context = Context {
-        sides,
-        rotation,
-        equations: (0..pairs).map(|_| std::sync::OnceLock::new()).collect(),
-        correlated_fields: (0..pairs).map(|_| std::sync::OnceLock::new()).collect(),
-    };
     let reuse = patches
         .iter()
         .any(|source| matches!(source, Source::Original(_)));

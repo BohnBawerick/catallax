@@ -1245,7 +1245,7 @@ impl Cell {
     }
 }
 
-fn cross(
+pub(super) fn cross(
     a: &[Rational; 3],
     b: &[Rational; 3],
     dec: &mut Decider,

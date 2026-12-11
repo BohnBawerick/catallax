@@ -174,6 +174,27 @@ pub(super) fn meeting_cached(
     patches: [Source<'_>; 2],
     dec: &mut Decider,
 ) -> Result<PatchPairIntersection, Refusal> {
+    let (context, work) = cached_context(patches, dec)?;
+    finish(patches, [None, None], context, work, dec)
+}
+
+pub(super) fn meeting_with_border(
+    first: &RationalAtlas,
+    second: &RationalAtlas,
+    dec: &mut Decider,
+) -> Result<AtlasPairMeeting, Refusal> {
+    let patches = [Source::Atlas(first), Source::Atlas(second)];
+    let (context, work) = cached_context(patches, dec)?;
+    if let Some(result) = border::prove([first, second], &context, dec) {
+        return Ok(result);
+    }
+    finish(patches, [None, None], context, work, dec).map(AtlasPairMeeting::Cells)
+}
+
+fn cached_context(
+    patches: [Source<'_>; 2],
+    dec: &mut Decider,
+) -> Result<(Context, (bool, u64)), Refusal> {
     let [this, other] = patches;
     let budget = catallax_numbers::operation_budget_active();
     let start = if budget {
@@ -188,5 +209,5 @@ pub(super) fn meeting_cached(
         Side::cached(this, first, &rotation, dec)?,
         Side::cached(other, second, &rotation, dec)?,
     ];
-    finish(patches, [None, None], sides, rotation, (budget, start), dec)
+    Ok((Context::new(sides, rotation), (budget, start)))
 }

@@ -220,4 +220,14 @@ impl RationalAtlas {
     ) -> Result<PatchPairIntersection, Refusal> {
         prepared::meeting_cached([Source::Atlas(self), Source::Atlas(other)], dec)
     }
+
+    /// Also accepts a proved straight border shared by two rational extrusions.
+    /// When that limited proof declines, uses the cached-span cell search.
+    pub fn patch_meeting_with_border(
+        &self,
+        other: &Self,
+        dec: &mut Decider,
+    ) -> Result<AtlasPairMeeting, Refusal> {
+        prepared::meeting_with_border(self, other, dec)
+    }
 }

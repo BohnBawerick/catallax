@@ -4,10 +4,10 @@ use catallax_intersect::{
     Component, Contact, Cyclic, SurfacePair, cyclic_order, intersect_surfaces, on_curve,
     same_curve, tangent_at,
 };
-use catallax_numbers::{Decider, Outcome, Real, with_operation_budget};
+use catallax_numbers::{Decider, Outcome, Rational, Real, with_operation_budget};
 use catallax_shapes::{
-    Curve, GeomStore, Plane, Point3, PointDef, RationalAtlas, SectionHits, SectionSurface, Surface,
-    Vector3,
+    BSplineSurface, Curve, GeomStore, Plane, Point3, PointDef, RationalAtlas, SectionHits,
+    SectionSurface, Surface, Vector3,
 };
 
 #[allow(dead_code)]
@@ -178,6 +178,76 @@ fn atlas_pairs_answer_queries_and_identify_their_branches() {
             });
             assert!(!work.exhausted, "{name} swap={swap}: {} units", work.used);
             println!("WORK atlas pair {name} swap={swap}: {} units", work.used);
+        }
+    }
+}
+
+#[test]
+fn atlas_pair_shared_straight_border_has_exact_contact_and_orientation() {
+    fn extrusion(rows: [[&str; 2]; 3], dec: &mut Decider) -> Surface {
+        let points = rows
+            .iter()
+            .flat_map(|[x, y]| {
+                [0, 2].map(|z| Point3::new(r(x).into(), r(y).into(), Real::from_i64(z)))
+            })
+            .collect();
+        let bezier_knots = |degree| {
+            [r("0"), r("1")]
+                .into_iter()
+                .flat_map(|k| std::iter::repeat_n(k, degree + 1))
+                .collect()
+        };
+        let carrier = BSplineSurface::new(
+            [2, 1],
+            [bezier_knots(2), bezier_knots(1)],
+            [3, 2],
+            points,
+            ["1", "1", "7/10", "7/10", "1", "1"]
+                .map(|w| r(w).into())
+                .into(),
+            dec,
+        )
+        .unwrap();
+        let [atlas]: [RationalAtlas; 1] = RationalAtlas::partition(carrier, [false; 2], dec)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        Surface::BSpline(atlas.into())
+    }
+
+    for (middle, expected) in [("99/100", Contact::Crossing), ("1", Contact::Tangent)] {
+        let mut dec = Decider::default();
+        let mut geom = GeomStore::new();
+        let a = geom.add_surface(extrusion([["1", "0"], ["1", middle], ["0", "1"]], &mut dec));
+        let b = geom.add_surface(extrusion([["0", "1"], ["-1", "1"], ["-1", "0"]], &mut dec));
+        for (first, second, reversed) in [(a, b, false), (b, a, true)] {
+            let (answer, work) = with_operation_budget(3_000_000, || {
+                intersect_surfaces(&mut geom, first, second, &mut dec)
+            });
+            let answer = answer.unwrap();
+            assert!(answer.is_exact());
+            let SurfacePair::Meets(components) = answer.value else {
+                panic!("expected the entire closed shared edge")
+            };
+            let [Component::Curve { curve, contact, .. }] = &components[..] else {
+                panic!("expected only the shared edge")
+            };
+            assert_eq!(*contact, expected);
+            let Curve::BSpline(curve) = geom.curve(*curve) else {
+                panic!("expected a finite segment")
+            };
+            let heights = if reversed && expected == Contact::Crossing {
+                [2, 0]
+            } else {
+                [0, 2]
+            };
+            for (point, z) in curve.controls().zip(heights) {
+                assert_eq!(
+                    point.rational_components().unwrap(),
+                    [&Rational::zero(), &Rational::one(), &Rational::from_i64(z)],
+                );
+            }
+            assert!(!work.exhausted);
         }
     }
 }

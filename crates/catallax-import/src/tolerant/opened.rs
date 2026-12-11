@@ -845,7 +845,7 @@ fn checked_admit_under(
         };
         let error = strict_refusal.error.clone();
         outcome.refusal = Some(error.clone().into());
-        if numerical::reads_source_spline_parts(&definition, dec) {
+        if numerical::has_axial_ellipse(&definition, dec) {
             spline.push(SplineCandidate {
                 index,
                 definition: definition.clone(),

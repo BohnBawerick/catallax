@@ -108,6 +108,14 @@ unreached `00008543`, 107 faces exported, 12 more obtained a bound, and 6 did
 not read as individual definitions. The seven offsets examined in
 `00002449` still hit the cap at this checkpoint.
 
+With the ruled-spline proof, all seven `00002449` carriers fit within
+0.002429 mm. Six of those faces exported; `#116` missed its u/v fit by
+145.7 mm. The third formerly unreached file, `00009991`, obtained a
+0.002348 mm bound on `#253`, but its u/v fit was 25.4 mm off.
+On `00009391`, the four remaining refused surfaces have a collapsed exact
+control row at `u = 0`: their normal vanishes there. A fit needs a proof of
+the one-sided normal limit, not a larger work cap.
+
 The fitted revolution uses a meridian strip. The exact same rotations act on
 the original and fitted meridian, so they preserve the strip's proved position
 bound. Full circular trim edges can still fail: a closed 3D edge has one
@@ -117,6 +125,13 @@ the angular seam alone cannot unwrap that loop.
 An axial ellipse fixture with retained elliptical rims exported as one solid:
 7 faces, 15 edges and 10 vertices. The independent raw builder accepted it.
 This does not establish a new checked whole-file export in the census.
+
+The whole-body probe for `00008292` did not export a solid even though all
+13 offset faces exported individually. Sending the original verified
+definition to the optional checked builder reaches a different refusal:
+its cylindrical faces have 20 B-spline edge uses. The checked family
+has no u/v reconstruction for those edges on analytic curved neighbors.
+The same restriction blocks `00005860` and `00003148`.
 
 ### Work on previously unchanged files
 

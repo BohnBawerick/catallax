@@ -135,6 +135,7 @@ fn revolved(
     })
 }
 
+#[derive(Clone)]
 pub(crate) struct Revolution {
     profile: StepSplineCurve,
     origin: Vec3,

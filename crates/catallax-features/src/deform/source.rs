@@ -8,7 +8,7 @@
 //! each kind gives. A spline is read through de Boor's recurrence on its
 //! exact knots, one polynomial piece at a time.
 
-use super::jet::{I, Jet, Jet3, one, rational, zero};
+use super::jet::{I, Jet, Jet3, Shape, is_zero, one, point, rational, zero};
 use super::{BITS, V, add, scale};
 use crate::numerical_embedding::Circle64;
 use crate::numerical_embedding::nurbs::{Curve64, Surface64};
@@ -304,29 +304,120 @@ fn span(degree: usize, count: usize, knots: &[Rational], at: f64) -> usize {
     index
 }
 
-/// De Boor's recurrence at span `k` on series: `d` holds the `degree + 1`
-/// controls of the span and `t` the parameter. On a series seeded with a box
-/// inside the span this encloses the span's polynomial and its derivatives.
-fn de_boor<const D: usize>(
+/// One polynomial piece of a spline in homogeneous coordinates, about a
+/// centre: entry `i * dims[1] + j` holds the coefficients of `a^i b^j`.
+type Piece = Vec<[I; 4]>;
+
+/// `before + (alpha[0] + alpha[1] x) (current - before)`, where `x` is the
+/// increment along `axis`. The difference is one degree under the piece's
+/// own along that axis, so the product stays inside `dims`.
+fn blend(before: &Piece, current: &Piece, alpha: [I; 2], axis: usize, dims: [usize; 2]) -> Piece {
+    let mut out = before.clone();
+    for i in 0..dims[0] {
+        for j in 0..dims[1] {
+            let at = i * dims[1] + j;
+            let raised = if axis == 0 {
+                (i + 1 < dims[0]).then(|| at + dims[1])
+            } else {
+                (j + 1 < dims[1]).then(|| at + 1)
+            };
+            for c in 0..4 {
+                let step = current[at][c] - before[at][c];
+                if is_zero(&step) {
+                    continue;
+                }
+                out[at][c] = out[at][c] + alpha[0] * step;
+                if let Some(raised) = raised {
+                    out[raised][c] = out[raised][c] + alpha[1] * step;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// De Boor's recurrence at span `k` along one axis, on polynomials about
+/// `centre`: `d` holds the `degree + 1` controls of the span. The parameter
+/// is `centre` plus the increment, so nothing wide enters: the result is
+/// the span's own polynomial, with only rounding in its coefficients.
+fn de_boor(
     degree: usize,
     knots: &[I],
     k: usize,
-    t: &Jet,
-    mut d: Vec<[Jet; D]>,
-) -> [Jet; D] {
+    centre: f64,
+    axis: usize,
+    dims: [usize; 2],
+    mut d: Vec<Piece>,
+) -> Piece {
     for r in 1..=degree {
         for j in (r..=degree).rev() {
             let low = knots[j + k - degree];
             let high = knots[j + 1 + k - r];
-            let alpha = t.offset(-low).scale(one() / (high - low));
-            let before = d[j - 1].clone();
-            for c in 0..D {
-                let step = alpha.mul(&d[j][c].sub(&before[c]));
-                d[j][c] = before[c].add(&step);
-            }
+            let inverse = one() / (high - low);
+            let alpha = [(point(centre) - low) * inverse, inverse];
+            d[j] = blend(&d[j - 1], &d[j], alpha, axis, dims);
         }
     }
     d.pop().expect("a span has a control")
+}
+
+fn binomial(n: usize, k: usize) -> f64 {
+    (0..k).fold(1.0, |value, i| value * (n - i) as f64 / (i + 1) as f64)
+}
+
+/// The series of a polynomial piece at seeds other than its centre: the
+/// Taylor shift `a = (seed - centre) + a'`. Over a cell the coefficients
+/// spread by the cell's width times the next derivative, which is as tight
+/// as an interval of that width allows; de Boor's recurrence on a wide
+/// parameter loses the cancellation between neighbouring controls.
+fn shifted(
+    piece: &Piece,
+    dims: [usize; 2],
+    centre: [f64; 2],
+    shape: Shape,
+    seeds: [I; 2],
+) -> [Jet; 4] {
+    let powers = |delta: I, count: usize| {
+        let mut out = vec![one(); count];
+        for i in 1..count {
+            out[i] = out[i - 1] * delta;
+        }
+        out
+    };
+    let du = powers(seeds[0] - point(centre[0]), dims[0]);
+    let dv = powers(seeds[1] - point(centre[1]), dims[1]);
+    std::array::from_fn(|c| {
+        Jet::from_coefficients(shape, |k, l| {
+            let mut sum = zero();
+            for i in k..dims[0] {
+                for j in l..dims[1] {
+                    let term = piece[i * dims[1] + j][c];
+                    if is_zero(&term) {
+                        continue;
+                    }
+                    let count = point(binomial(i, k) * binomial(j, l));
+                    sum = sum + term * count * du[i - k] * dv[j - l];
+                }
+            }
+            sum
+        })
+    })
+}
+
+/// The point of homogeneous series, or `None` where the weight is not
+/// known to keep off zero.
+fn project(rational: bool, [x, y, z, w]: [Jet; 4]) -> Option<Jet3> {
+    if !rational {
+        return Some([x, y, z]);
+    }
+    let inverse = w.recip()?;
+    Some([x.mul(&inverse), y.mul(&inverse), z.mul(&inverse)])
+}
+
+fn constant(dims: [usize; 2], control: [I; 4]) -> Piece {
+    let mut piece = vec![[zero(); 4]; dims[0] * dims[1]];
+    piece[0] = control;
+    piece
 }
 
 /// A tensor-product spline as intervals: homogeneous controls, u-major.
@@ -378,42 +469,35 @@ impl SplineSurface {
             controls: controls
                 .iter()
                 .flatten()
-                .map(|p| {
-                    [
-                        super::jet::point(p[0]),
-                        super::jet::point(p[1]),
-                        super::jet::point(p[2]),
-                        one(),
-                    ]
-                })
+                .map(|p| [point(p[0]), point(p[1]), point(p[2]), one()])
                 .collect(),
             rational: false,
         }
     }
 
-    /// The series of the piece that holds `at`, or `None` where the weight
-    /// is not known to keep off zero.
+    /// The series of the piece that holds `at`, at the seeds of the two
+    /// variables `u` and `v`, or `None` where the weight is not known to
+    /// keep off zero.
     pub(super) fn jet(&self, u: &Jet, v: &Jet, at: [f64; 2]) -> Option<Jet3> {
         let [p, q] = self.degrees;
+        let dims = [p + 1, q + 1];
         let ku = span(p, self.count[0], &self.knots[0], at[0]);
         let kv = span(q, self.count[1], &self.knots[1], at[1]);
-        let shape = u.shape();
         let mut columns = Vec::with_capacity(q + 1);
         for j in 0..=q {
             let rows = (0..=p)
                 .map(|i| {
-                    self.controls[(ku - p + i) * self.count[1] + (kv - q + j)]
-                        .map(|x| Jet::constant(shape, x))
+                    constant(
+                        dims,
+                        self.controls[(ku - p + i) * self.count[1] + (kv - q + j)],
+                    )
                 })
                 .collect();
-            columns.push(de_boor(p, &self.bounds[0], ku, u, rows));
+            columns.push(de_boor(p, &self.bounds[0], ku, at[0], 0, dims, rows));
         }
-        let [x, y, z, w] = de_boor(q, &self.bounds[1], kv, v, columns);
-        if !self.rational {
-            return Some([x, y, z]);
-        }
-        let inverse = w.recip()?;
-        Some([x.mul(&inverse), y.mul(&inverse), z.mul(&inverse)])
+        let piece = de_boor(q, &self.bounds[1], kv, at[1], 1, dims, columns);
+        let seeds = [u.coefficient(0, 0), v.coefficient(0, 0)];
+        project(self.rational, shifted(&piece, dims, at, u.shape(), seeds))
     }
 }
 
@@ -456,31 +540,26 @@ impl SplineCurve {
             knots,
             controls: controls
                 .iter()
-                .map(|p| {
-                    [
-                        super::jet::point(p[0]),
-                        super::jet::point(p[1]),
-                        super::jet::point(p[2]),
-                        one(),
-                    ]
-                })
+                .map(|p| [point(p[0]), point(p[1]), point(p[2]), one()])
                 .collect(),
             rational: false,
         }
     }
 
+    /// The series of the piece that holds `at`, at the seed of the
+    /// variable `t`.
     pub(super) fn jet(&self, t: &Jet, at: f64) -> Option<Jet3> {
+        let dims = [self.degree + 1, 1];
         let k = span(self.degree, self.controls.len(), &self.knots, at);
-        let shape = t.shape();
         let d = (0..=self.degree)
-            .map(|i| self.controls[k - self.degree + i].map(|x| Jet::constant(shape, x)))
+            .map(|i| constant(dims, self.controls[k - self.degree + i]))
             .collect();
-        let [x, y, z, w] = de_boor(self.degree, &self.bounds, k, t, d);
-        if !self.rational {
-            return Some([x, y, z]);
-        }
-        let inverse = w.recip()?;
-        Some([x.mul(&inverse), y.mul(&inverse), z.mul(&inverse)])
+        let piece = de_boor(self.degree, &self.bounds, k, at, 0, dims, d);
+        let seeds = [t.coefficient(0, 0), zero()];
+        project(
+            self.rational,
+            shifted(&piece, dims, [at, 0.0], t.shape(), seeds),
+        )
     }
 }
 

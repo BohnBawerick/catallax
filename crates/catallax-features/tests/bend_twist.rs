@@ -12,7 +12,7 @@ use catallax_numbers::{
 };
 use catallax_recipe::Recipe;
 use catallax_shapes::{Curve, Surface};
-use catallax_topology::numerical::NumericalBody;
+use catallax_topology::numerical::{CopyRule, NumericalBody, audit_derived_copies};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -56,13 +56,15 @@ fn build(recipe: &Recipe) -> (Result<EvaluationOutcome, BuildError>, OperationWo
     })
 }
 
-/// The whole-range proofs among the body's checks: one for every edge use
-/// whose gap is proved over its whole parameter range.
+/// The edge uses whose record is the bound of a derived copy: a gap bound
+/// the warp proved, not a measurement.
 fn proved_edge_uses(body: &NumericalBody) -> usize {
     body.evidence()
         .checks()
         .iter()
-        .filter(|check| matches!(check, NumericalCheck::ProvedRange { .. }))
+        .filter(|check| {
+            matches!(check, NumericalCheck::Samples { name, .. } if name.ends_with("derived-bound"))
+        })
         .count()
 }
 
@@ -80,7 +82,7 @@ fn numerical(recipe: &Recipe) -> (Arc<NumericalFilletEvaluation>, OperationWork)
 fn built(recipe: &Recipe) -> (NumericalBody, Vec<u8>, OperationWork) {
     let (result, work) = numerical(recipe);
     // The refit of every face and edge is proved within half of rule T2's
-    // 1e-6 mm target, and every edge tolerance is a proved whole-range bound.
+    // 1e-6 mm target, and every edge use stores a proved gap bound.
     let bounds = result.deform_bounds().expect("a warp states its bounds");
     let half_target = Rational::from_f64_exact(5e-7).unwrap();
     for face in &result.body().definition().faces {
@@ -99,8 +101,16 @@ fn built(recipe: &Recipe) -> (NumericalBody, Vec<u8>, OperationWork) {
             .flat_map(|face| &face.loops)
             .map(Vec::len)
             .sum::<usize>(),
-        "every edge use has a whole-range proof"
+        "every edge use states a proved bound"
     );
+    // The kernel's own gap search, which shares nothing with the proof,
+    // finds no use outside its stated bound.
+    let audit = audit_derived_copies(result.body(), &mut Decider::default()).unwrap();
+    assert_eq!(audit.len(), proved_edge_uses(result.body()));
+    for row in &audit {
+        assert_eq!(row.rule, CopyRule::WarpRefit);
+        assert!(row.holds(), "{row:?}");
+    }
     // The faces keep the stock's names: a warp makes no faces of its own.
     for origins in result.face_origins().values() {
         assert!(

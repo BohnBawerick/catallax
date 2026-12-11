@@ -163,6 +163,35 @@ impl WarpBounds {
         Some([along(mid), along(binormal)])
     }
 
+    /// An upper bound on the warp's stretch near a box of points: the largest
+    /// factor by which it lengthens a short segment with one end in `p` and
+    /// the other within `margin` of it.
+    ///
+    /// A twist is a rotation and a shear of `rate x r` at the distance `r`
+    /// from the axis, so its derivative has norm `1 + |rate| r` at most. A
+    /// bend's derivative has orthogonal columns of lengths one, `|u| / R`
+    /// and one.
+    pub(super) fn stretch(&self, p: &[I; 3], margin: f64) -> f64 {
+        use super::jet::{magnitude, one, point};
+        match self {
+            Self::Twist { origin, axis, rate } => {
+                let d: [I; 3] = std::array::from_fn(|i| p[i] - origin[i]);
+                let w = d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
+                let squared = (0..3).fold(point(0.0), |sum, i| sum + (d[i] - w * axis[i]).square());
+                let Some(radius) = squared.sqrt() else {
+                    return f64::INFINITY;
+                };
+                let reach = point(radius.hi()) + point(margin);
+                (one() + point(magnitude(rate)) * reach).hi()
+            }
+            Self::Bend { curvature, .. } => {
+                let [u, _] = self.bend_coordinates(p).expect("a bend has coordinates");
+                let reach = point(magnitude(&u)) + point(margin);
+                (reach * point(magnitude(curvature))).hi().max(1.0)
+            }
+        }
+    }
+
     /// For a bend, an enclosure of the radius.
     pub(super) fn bend_radius(&self) -> Option<I> {
         match self {

@@ -859,6 +859,43 @@ pub(super) fn fit_surface(
     }
 }
 
+/// An upper bound on the warp's stretch along a source curve, for segments
+/// that start on the curve and are `margin` long at most
+/// ([`WarpBounds::stretch`]). The curve is read between its own knots, each
+/// stretch in sixteen cells.
+pub(super) fn curve_stretch(
+    source: &CurveSource,
+    range: &[Rational; 2],
+    bounds: &WarpBounds,
+    margin: f64,
+    dec: &mut Decider,
+) -> Result<f64, Refusal> {
+    let shape = Shape::line(0);
+    let mut cuts = vec![range[0].clone()];
+    cuts.extend(
+        source
+            .breaks(range.each_ref())
+            .into_iter()
+            .map(|(knot, _)| knot),
+    );
+    cuts.push(range[1].clone());
+    let mut worst = 1.0_f64;
+    for pair in cuts.windows(2) {
+        let mut cells = vec![between(rational(&pair[0]).lo(), rational(&pair[1]).hi())];
+        for _ in 0..4 {
+            cells = cells.into_iter().flat_map(halves).collect();
+        }
+        dec.charge_work(cells.len() as u64)?;
+        for cell in cells {
+            let Some(p) = source.jet(&Jet::constant(shape, cell), cell.mid()) else {
+                return Ok(f64::INFINITY);
+            };
+            worst = worst.max(bounds.stretch(&p.map(|c| c.coefficient(0, 0)), margin));
+        }
+    }
+    Ok(worst)
+}
+
 /// The range of the two coordinates the bend's domain rules read, `u` from
 /// the axis and `v` along the binormal, over a face's box: the hulls of
 /// interval enclosures of the source over cells, quartered where `u` is

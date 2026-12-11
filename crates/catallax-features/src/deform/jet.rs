@@ -129,6 +129,21 @@ impl Jet {
         jet
     }
 
+    /// The series with the given coefficient of each `a^i b^j` the shape
+    /// keeps.
+    pub(super) fn from_coefficients(
+        shape: Shape,
+        mut coefficient: impl FnMut(usize, usize) -> I,
+    ) -> Self {
+        let mut jet = Self::constant(shape, zero());
+        for i in 0..=shape.u {
+            for j in 0..=shape.v {
+                jet.c[i][j] = coefficient(i, j);
+            }
+        }
+        jet
+    }
+
     pub(super) fn shape(&self) -> Shape {
         self.shape
     }

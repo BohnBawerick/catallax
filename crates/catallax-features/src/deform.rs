@@ -25,12 +25,12 @@
 //! on the source geometry ([`source`]); docs/evidence/p21-bend-twist.md has
 //! the argument. The order of work, the cell-by-cell certificate with
 //! subdivision and the rule that a tolerance grows only to a proved bound
-//! are adapted from solidcore's `deform_brep` (docs/THIRD-PARTY.md). The
-//! edge tolerances of the admitted body are then proved by the kernel's
-//! whole-range edge prover ([`prove_edges`]).
+//! are adapted from solidcore's `deform_brep` (docs/THIRD-PARTY.md). Every
+//! edge use of the result states a proved gap bound made of those refit
+//! bounds and the source use's own proved gap ([`warp`]).
 
 use crate::numerical_embedding::nurbs;
-use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
+use catallax_numbers::{Ball, Decider, NumericalCheck, Rational, Real, Refusal};
 use catallax_recipe::{Axis, Number, Operation};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Curve, Point3, RationalAtlas, SplineSupport, Surface,
@@ -133,7 +133,7 @@ fn f64_of(value: &Real, dec: &Decider) -> Result<f64, Refusal> {
 }
 
 /// The largest binary64 value not above `value`.
-fn below(value: &Rational) -> f64 {
+pub(crate) fn below(value: &Rational) -> f64 {
     let x = value.to_f64_nearest();
     if Rational::from_f64_exact(x).is_some_and(|q| &q > value) {
         x.next_down()
@@ -526,7 +526,7 @@ fn value_bounds(value: &Real, dec: &Decider) -> Result<[Rational; 2], Refusal> {
 /// copy stays in the box.
 fn parameter_box(
     face: &NumericalFace,
-    copies: &[Vec<BSplineCurve>],
+    copies: &[Vec<UseCopy>],
     dec: &mut Decider,
 ) -> Result<[[Rational; 2]; 2], Refusal> {
     let mut bounds: Option<[[Rational; 2]; 2]> = None;
@@ -547,9 +547,9 @@ fn parameter_box(
             [uv[1].clone(), uv[1].clone()],
         ]);
     }
-    for curve in copies.iter().flatten() {
-        dec.charge_work(curve.control_count() as u64)?;
-        for p in curve.controls() {
+    for copy in copies.iter().flatten() {
+        dec.charge_work(copy.curve.control_count() as u64)?;
+        for p in copy.curve.controls() {
             include([value_bounds(&p.x, dec)?, value_bounds(&p.y, dec)?]);
         }
     }
@@ -575,6 +575,70 @@ pub struct DeformBounds {
     pub edges: BTreeMap<String, Rational>,
 }
 
+/// What a warp knows of the gaps of its source's edge uses.
+pub(crate) struct SourceGaps<'a> {
+    /// The proved gap of a source use, by the indices of its face, its loop
+    /// and its place in the loop, where the source body states one.
+    pub stated: &'a dyn Fn(usize, usize, usize) -> Option<Rational>,
+    /// The largest tolerance an edge of the result may store, in
+    /// millimetres.
+    pub cap_mm: f64,
+    /// Whether the source is an exact body's embedding, whose own fits are
+    /// within the fit target.
+    pub exact: bool,
+}
+
+/// The proved gaps the records of a numerical body state, by face, loop and
+/// use: a whole-range proof or the bound of a derived copy. A measured use
+/// has none.
+pub(crate) fn stated_gaps(body: &NumericalBody) -> Vec<Vec<Vec<Option<Rational>>>> {
+    let records: Vec<Option<Rational>> = body
+        .evidence()
+        .checks()
+        .iter()
+        .filter_map(|check| match check {
+            NumericalCheck::ProvedRange { upper_mm, .. } => Some(Some(upper_mm.clone())),
+            NumericalCheck::Samples { name, samples, .. } => match name.as_str() {
+                "trim.edge-surface-derived-bound"
+                | "trim.numerical-pair-edge-surface-derived-bound" => Some(
+                    samples
+                        .iter()
+                        .map(|sample| sample.distance_upper_mm.clone())
+                        .max(),
+                ),
+                "trim.edge-surface-distance" | "trim.numerical-pair-edge-surface-distance" => {
+                    Some(None)
+                }
+                name if name == tolerance::RECORDED_USE => Some(None),
+                _ => None,
+            },
+            NumericalCheck::Passed { .. } => None,
+        })
+        .collect();
+    let faces = &body.definition().faces;
+    let uses: usize = faces
+        .iter()
+        .flat_map(|face| &face.loops)
+        .map(Vec::len)
+        .sum();
+    // One record per use, in the order of the definition; anything else is
+    // read as no statement at all.
+    let mut records = if records.len() == uses {
+        records.into_iter()
+    } else {
+        vec![None; uses].into_iter()
+    };
+    faces
+        .iter()
+        .map(|face| {
+            face.loops
+                .iter()
+                .map(|row| row.iter().map(|_| records.next().flatten()).collect())
+                .collect()
+        })
+        .collect()
+}
+
 /// A warped definition, ready for admission, with what its refit proved.
 pub(crate) struct Warped {
     pub definition: NumericalDefinition,
@@ -583,15 +647,28 @@ pub(crate) struct Warped {
     pub bounds: DeformBounds,
 }
 
+/// The face copy of one edge use, and whether it is the source's own.
+struct UseCopy {
+    curve: BSplineCurve,
+    kept: bool,
+}
+
 /// Warps an embedded body: every face and edge is refitted through the warp
 /// over the source's own parameters, and every fit is proved within half of
 /// `target_mm`. `bounds` is the enclosure of the same step's map as `warp`.
+///
+/// Every edge use of the result is a derived copy
+/// ([`CopyRule::WarpRefit`]). Its bound is the edge's refit bound, plus the
+/// face's, plus the gap of the source use times the warp's stretch along the
+/// edge. The gap of a source use is the one the source body states, or one
+/// the kernel's whole-range edge prover finds here.
 pub(crate) fn warp(
     source: &NumericalDefinition,
     native_trims: &[NumericalNativeTrim],
     warp: &Warp,
     bounds: &WarpBounds,
     target_mm: f64,
+    gaps: &SourceGaps<'_>,
     dec: &mut Decider,
 ) -> Result<Warped, Refusal> {
     // A quarter of the target for each fit's samples, as the numerical
@@ -647,20 +724,31 @@ pub(crate) fn warp(
                 let edge = &source.edges[trim.edge];
                 uses.push(
                     if let Some(kept) = retained.get(&(face.key.as_str(), boundary, use_index)) {
-                        (*kept).clone()
+                        UseCopy {
+                            curve: (*kept).clone(),
+                            kept: true,
+                        }
                     } else if carrier.is_plane() && !curves[trim.edge].is_line() {
-                        match &edge.curve {
-                            Curve::BSpline(spline) => spline_in_plane(spline, &carrier, dec)?,
-                            _ => circle_in_plane(
-                                edge,
-                                &curves[trim.edge],
-                                &carrier,
-                                goal / 8.0,
-                                dec,
-                            )?,
+                        // The source's copy is the curve's projection onto
+                        // the plane; the result needs it written out.
+                        UseCopy {
+                            curve: match &edge.curve {
+                                Curve::BSpline(spline) => spline_in_plane(spline, &carrier, dec)?,
+                                _ => circle_in_plane(
+                                    edge,
+                                    &curves[trim.edge],
+                                    &carrier,
+                                    goal / 8.0,
+                                    dec,
+                                )?,
+                            },
+                            kept: false,
                         }
                     } else {
-                        uv_line(edge, trim, dec)?
+                        UseCopy {
+                            curve: uv_line(edge, trim, dec)?,
+                            kept: true,
+                        }
                     },
                 );
             }
@@ -721,6 +809,8 @@ pub(crate) fn warp(
     }
     let mut proved = DeformBounds::default();
     let mut edges = Vec::with_capacity(source.edges.len());
+    // The refit bound of each edge and the warp's stretch along it.
+    let mut edge_bounds = Vec::with_capacity(source.edges.len());
     for (edge, carrier) in source.edges.iter().zip(&curves) {
         dec.charge_work(1)?;
         let [lo, hi] = ascending(edge);
@@ -730,8 +820,10 @@ pub(crate) fn warp(
             CurveSource::Spline { .. } => [lo.clone(), hi.clone()],
             _ => [exact(below(lo))?, exact(above(hi))?],
         };
+        let stretch = fit::curve_stretch(carrier, &range, bounds, gaps.cap_mm, dec)?;
         let fitted = fit::fit_curve(carrier, range, warp, bounds, goal, dec)?;
         proved.edges.insert(edge.key.clone(), exact(fitted.bound)?);
+        edge_bounds.push((fitted.bound, stretch));
         edges.push(NumericalEdge {
             key: edge.key.clone(),
             curve: Curve::BSpline(curve(&fitted.knots, &fitted.controls, dec)?),
@@ -739,31 +831,152 @@ pub(crate) fn warp(
             parameters: edge.parameters.clone(),
         });
     }
+    let mut fits = Vec::with_capacity(source.faces.len());
+    for (face, (carrier, _, region)) in source.faces.iter().zip(&surfaces) {
+        dec.charge_work(1)?;
+        let fitted = fit::fit_surface(carrier, region.clone(), warp, bounds, goal, dec)?;
+        proved.faces.insert(face.key.clone(), exact(fitted.bound)?);
+        fits.push(fitted);
+    }
+    // The gaps of the source's uses. A use whose copy is the source's own
+    // takes the gap the source states; every other is proved here, on the
+    // source's geometry with the copy the result will carry.
+    let stretch = edge_bounds
+        .iter()
+        .map(|(_, stretch)| *stretch)
+        .fold(1.0, f64::max);
+    // A part in a billion is kept back for the rounding of the sums below.
+    let room = (gaps.cap_mm - target_mm) / stretch * (1.0 - 1e-9);
+    if !(room > 0.0 && room.is_finite()) {
+        return Err(refusal(
+            "deform.fit",
+            format!(
+                "the warp stretches the body {stretch:e} times, which leaves no room for its edge gaps under {:e} mm",
+                gaps.cap_mm
+            ),
+        ));
+    }
+    let limit = if gaps.exact {
+        room.min(target_mm)
+    } else {
+        room
+    };
+    let mut request = NumericalDefinition {
+        name: source.name.clone(),
+        vertices: source.vertices.clone(),
+        edges: Vec::new(),
+        faces: Vec::new(),
+    };
+    let mut request_trims = Vec::new();
+    let mut requested: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut stated: Vec<Vec<Vec<Option<Rational>>>> = Vec::with_capacity(source.faces.len());
+    for (index, (face, (_, copies, _))) in source.faces.iter().zip(&surfaces).enumerate() {
+        let mut asked = Vec::new();
+        let mut rows = Vec::with_capacity(face.loops.len());
+        for (boundary, (row, uses)) in face.loops.iter().zip(copies).enumerate() {
+            let mut known = Vec::with_capacity(row.len());
+            for (use_index, (trim, copy)) in row.iter().zip(uses).enumerate() {
+                dec.charge_work(1)?;
+                let gap = if copy.kept {
+                    (gaps.stated)(index, boundary, use_index)
+                } else {
+                    None
+                };
+                if gap.is_none() {
+                    let edge = *requested.entry(trim.edge).or_insert_with(|| {
+                        request.edges.push(source.edges[trim.edge].clone());
+                        request.edges.len() - 1
+                    });
+                    request_trims.push(NumericalNativeTrim {
+                        face: face.key.clone(),
+                        boundary: 0,
+                        use_index: asked.len(),
+                        edge: source.edges[trim.edge].key.clone(),
+                        curve: copy.curve.clone(),
+                        tag: CopyTag::Independent,
+                    });
+                    asked.push(NumericalTrim {
+                        edge,
+                        sense: trim.sense,
+                        uv: trim.uv.clone(),
+                        tag: CopyTag::Independent,
+                    });
+                }
+                known.push(gap);
+            }
+            rows.push(known);
+        }
+        if !asked.is_empty() {
+            request.faces.push(NumericalFace {
+                key: face.key.clone(),
+                surface: face.surface.clone(),
+                sense: face.sense,
+                loops: vec![asked],
+            });
+        }
+        stated.push(rows);
+    }
+    let found: BTreeMap<String, Rational> = if request.faces.is_empty() {
+        BTreeMap::new()
+    } else {
+        Ball::with_series_reciprocals(|| {
+            catallax_topology::numerical::boolean_operand_bounds(
+                &request,
+                &request_trims,
+                &exact(limit)?,
+                dec,
+            )
+        })?
+        .into_iter()
+        .map(|(key, bound)| (key.to_owned(), bound))
+        .collect()
+    };
     let mut faces = Vec::with_capacity(source.faces.len());
     let mut native = Vec::new();
     let mut sampled = BTreeSet::new();
-    for (face, (carrier, copies, region)) in source.faces.iter().zip(surfaces) {
+    let pieces = source.faces.iter().zip(surfaces).zip(fits).zip(stated);
+    for (((face, (_, copies, _)), fitted), stated) in pieces {
         dec.charge_work(1)?;
-        let fitted = fit::fit_surface(&carrier, region, warp, bounds, goal, dec)?;
-        proved.faces.insert(face.key.clone(), exact(fitted.bound)?);
         let mut loops = Vec::with_capacity(face.loops.len());
-        for ((boundary, row), uses) in face.loops.iter().enumerate().zip(copies) {
+        let uses = face.loops.iter().zip(copies).zip(stated).enumerate();
+        for (boundary, ((row, copies), stated)) in uses {
             let mut trims = Vec::with_capacity(row.len());
-            for ((use_index, trim), copy) in row.iter().enumerate().zip(uses) {
+            for (use_index, ((trim, copy), stated)) in
+                row.iter().zip(copies).zip(stated).enumerate()
+            {
+                let edge = &source.edges[trim.edge];
+                let gap = match stated.or_else(|| found.get(&edge.key).cloned()) {
+                    Some(gap) => gap,
+                    None => {
+                        return Err(refusal(
+                            "deform.source",
+                            format!("edge {} has no proved gap on face {}", edge.key, face.key),
+                        ));
+                    }
+                };
+                let (edge_bound, stretch) = edge_bounds[trim.edge];
+                let bound = (jet::point(edge_bound)
+                    + jet::point(fitted.bound)
+                    + jet::point(stretch) * jet::rational(&gap))
+                .hi();
+                let tag = CopyTag::Derived {
+                    from: CopySource::SourceUse,
+                    rule: CopyRule::WarpRefit,
+                    bound: exact(bound)?,
+                };
                 native.push(NumericalNativeTrim {
                     face: face.key.clone(),
                     boundary,
                     use_index,
-                    edge: source.edges[trim.edge].key.clone(),
-                    curve: copy,
-                    // Both copies were refitted: admission measures again.
-                    tag: CopyTag::Independent,
+                    edge: edge.key.clone(),
+                    curve: copy.curve,
+                    tag: tag.clone(),
                 });
                 trims.push(NumericalTrim {
                     edge: trim.edge,
                     sense: trim.sense,
                     uv: trim.uv.clone(),
-                    tag: CopyTag::Independent,
+                    tag,
                 });
             }
             loops.push(trims);
@@ -787,23 +1000,6 @@ pub(crate) fn warp(
         sampled,
         bounds: proved,
     })
-}
-
-/// Replaces the measured edge tolerances of a freshly admitted warp by
-/// proved ones: the kernel's whole-range prover bounds the gap of every
-/// edge use, and the body is admitted again with those bounds. A use the
-/// prover cannot bound within the body's cap refuses the build.
-pub(crate) fn prove_edges(
-    body: NumericalBody,
-    dec: &mut Decider,
-) -> Result<NumericalBody, Refusal> {
-    let proved = Ball::with_series_reciprocals(|| body.boolean_edge_bounds(dec))?;
-    body.rebuild_with_certified_edges(
-        body.definition().clone(),
-        body.native_trims().to_vec(),
-        &proved,
-        dec,
-    )
 }
 
 #[cfg(test)]

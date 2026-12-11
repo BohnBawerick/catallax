@@ -622,6 +622,8 @@ impl Context {
             &trims,
             (warp, bounds),
             (&eps, None),
+            // An embedded exact body states no gaps; they are proved.
+            &|_, _, _| None,
             &origins,
             step,
             recipe,
@@ -642,6 +644,7 @@ impl Context {
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let source = Arc::clone(&self.bodies[target]);
+        let stated = crate::deform::stated_gaps(&source.body);
         self.admit_warp(
             source.body.definition(),
             source.body.native_trims(),
@@ -650,6 +653,7 @@ impl Context {
                 &source.body.tolerances().floor_mm,
                 Some(source.body.options()),
             ),
+            &|face, boundary, use_index| stated[face][boundary][use_index].clone(),
             &source.origins,
             step,
             recipe,
@@ -657,12 +661,13 @@ impl Context {
         )
     }
 
-    /// Refits a definition through a warp, admits it, proves its edge
-    /// tolerances and stores the result under `step`.
+    /// Refits a definition through a warp, admits it with the proved gap
+    /// bound of every edge use, and stores the result under `step`.
     ///
-    /// `floor` is rule T1's floor of the source and, for a numerical
-    /// source, the limits it was admitted under: the result's cap is never
-    /// under the source's.
+    /// `eps` is rule T1's floor of the source and `limits`, for a numerical
+    /// source, what it was admitted under: the result's cap is never under
+    /// the source's. `stated` gives the proved gap of a source use where the
+    /// source states one.
     #[allow(clippy::too_many_arguments)]
     fn admit_warp(
         &mut self,
@@ -670,18 +675,30 @@ impl Context {
         trims: &[catallax_topology::numerical::NumericalNativeTrim],
         (warp, bounds): (&crate::deform::Warp, &crate::deform::WarpBounds),
         (eps, limits): (&Rational, Option<&NumericalOptions>),
+        stated: &dyn Fn(usize, usize, usize) -> Option<Rational>,
         origins: &BTreeMap<String, Vec<Origin>>,
         step: &StepId,
         recipe: &Recipe,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let fitted = tolerance::own_fitted(eps, None);
+        // The cap the result is admitted under is this one at least: the
+        // floor below only grows with the warped frame.
+        let least_cap = match limits {
+            Some(limits) => fitted.cap_mm.clone().max(limits.tolerance_mm.clone()),
+            None => fitted.cap_mm.clone(),
+        };
         let warped = crate::deform::warp(
             source,
             trims,
             warp,
             bounds,
             fitted.target_mm.to_f64_nearest(),
+            &crate::deform::SourceGaps {
+                stated,
+                cap_mm: crate::deform::below(&least_cap),
+                exact: limits.is_none(),
+            },
             dec,
         )?;
         // T1's floor is set by the frame the operation runs in; a warp moves
@@ -710,7 +727,6 @@ impl Context {
             cap,
             dec,
         )?;
-        let body = crate::deform::prove_edges(body, dec)?;
         let origins = body
             .definition()
             .faces

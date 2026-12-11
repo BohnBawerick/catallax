@@ -2043,13 +2043,25 @@ pub(crate) fn guide_started_at(
         }
         at = &at + &width;
     }
+    let mut check = guide.check;
+    if let catallax_numbers::NumericalCheck::Samples { samples, .. } = &mut check {
+        for sample in samples {
+            if let Some(p) = sample.parameters.first_mut() {
+                *p = if *p >= cut {
+                    &lo + &(&*p - &cut)
+                } else {
+                    &(&lo + &(&hi - &cut)) + &(&*p - &lo)
+                };
+            }
+        }
+    }
     knots.extend(std::iter::repeat_n(hi, degree + 1));
     let first = controls[0].clone();
     let curve = BSplineCurve::new(degree, knots, controls, weights, dec)?;
     Ok(FilletGuide {
         curve,
         ends: [first.clone(), first],
-        check: guide.check,
+        check,
     })
 }
 

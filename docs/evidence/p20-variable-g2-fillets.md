@@ -159,6 +159,9 @@ check.
 
 ### Still refused
 
+P20 is not complete: the crease and peg cases still refuse before the
+fillet, and the corner and setback cases remain.
+
 - **Seams along a rim edge.** In
   `every-block-cylinder-crease-block-top-edge-r2-curvature` and
   `report-peg-front-curvature-round-r2` a block or a bar meets a cylinder

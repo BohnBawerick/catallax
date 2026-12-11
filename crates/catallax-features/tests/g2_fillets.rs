@@ -752,3 +752,33 @@ fn rings_take_the_curvature_section_in_every_meridian_plane() {
         [8.0 - (p[0] - 30.0).hypot(p[1] - 20.0), 10.0 - p[2]]
     });
 }
+
+#[test]
+fn a_rods_two_rims_round_in_one_step() {
+    // Edges "all" on a capped cylinder selects its two rims, two separate
+    // closed rings; each gets its own band.
+    let rod = parse(
+        &json!({"format": "catallax-recipe/5", "name": "g2 rod rims", "result": "round", "steps": [
+        {"id": "rod", "op": "cylinder", "radius": "5", "height": "10",
+         "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}},
+        {"id": "round", "op": "fillet_g2", "body": "rod", "radius": "1", "edges": "all"}]}),
+    )
+    .unwrap();
+    let (outcome, work) = build(&rod);
+    assert!(!work.exhausted, "{work:?}");
+    let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
+        panic!("a G2 fillet round a rod's rims is fitted");
+    };
+    let blends = result
+        .body()
+        .definition()
+        .faces
+        .iter()
+        .filter(|face| {
+            result.face_origins()[&face.key]
+                .iter()
+                .any(|o| o.step.as_str() == "round" && matches!(o.role, Role::Blend { .. }))
+        })
+        .count();
+    assert_eq!(blends, 2);
+}

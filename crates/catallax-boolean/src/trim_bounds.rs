@@ -496,6 +496,8 @@ pub(crate) struct TrimBounds {
     supports: BTreeMap<SurfaceId, Option<Box3>>,
     // Optional witnesses stay in this copy, outside the caller's model.
     probe: Option<Model>,
+    /// Embedded patch walls among the pass's faces.
+    pub(crate) walls: crate::curve_pair::PatchWalls,
     // Work-span observation only: names this cache's entries.
     #[cfg(feature = "work-span")]
     span: catallax_numbers::work_span::Instance,
@@ -532,8 +534,10 @@ impl TrimBounds {
         model: &Model,
         faces: impl IntoIterator<Item = &'a FaceId>,
     ) -> Self {
+        let faces: Vec<FaceId> = faces.into_iter().copied().collect();
         Self {
-            enabled: faces.into_iter().any(|face| fitted_band(model, *face)),
+            enabled: faces.iter().any(|face| fitted_band(model, *face)),
+            walls: crate::curve_pair::PatchWalls::new(model, &faces),
             ..Self::default()
         }
     }

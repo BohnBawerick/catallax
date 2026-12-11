@@ -135,7 +135,15 @@ pub fn prepare_recipe(
         tolerance: options.tolerance_mm.clone(),
         checks: BTreeMap::new(),
     };
-    let (model, body) = crate::evaluate::numerical_sweep_impl(recipe, &mut context, dec)?;
+    let (mut model, body) = crate::evaluate::numerical_sweep_impl(recipe, &mut context, dec)?;
+    // A boss wall around a thread has no single sheet of parameters; cut it
+    // before the numerical embedding lays its trims out.
+    let body = super::meridians::split(&mut model, body, dec).map_err(|refusal| {
+        crate::BuildError::Geometry {
+            step: recipe.result.clone(),
+            refusal,
+        }
+    })?;
     Ok(RecipeCandidate {
         model,
         body,
@@ -157,6 +165,16 @@ impl Context {
         step: &Step,
         dec: &mut Decider,
     ) -> Result<(BodyId, Rational), Refusal> {
+        if let Operation::Sweep {
+            orientation: catallax_recipe::SweepOrientation::Screw,
+            ..
+        } = &step.op
+        {
+            let (body, radius, checks) =
+                super::screw::append(model, recipe, step, &self.tolerance, dec)?;
+            self.checks.insert(step.id.clone(), checks);
+            return Ok((body, radius));
+        }
         let (id, definition) = authored_definition(recipe, step, &self.tolerance)?;
         let (definition, checks, roles) = super::definition(&definition, dec)?;
         let (body, radius) = insert(model, definition, roles, &step.id, Some(&id), dec)?;

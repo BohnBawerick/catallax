@@ -1030,6 +1030,9 @@ pub enum SweepOrientation {
     RotationMinimising,
     /// It does not turn; it is only translated.
     Fixed,
+    /// It turns about the axis of a helix path and rises with it, so a
+    /// section drawn in a plane through the axis stays in one.
+    Screw,
 }
 
 /// One profile of a loft.

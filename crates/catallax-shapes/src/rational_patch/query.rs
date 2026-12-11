@@ -440,6 +440,199 @@ pub(super) fn roots(
     Ok(found)
 }
 
+/// The roots of two equations in the span whose parameter `axis` is a root of
+/// `eliminant`. The caller proves that the eliminant vanishes at every root
+/// it needs; roots elsewhere are not looked for.
+fn roots_over(
+    equations: &[RealPoly; 2],
+    domain: &Domain,
+    eliminant: &RealPoly,
+    axis: usize,
+    dec: &mut Decider,
+) -> Result<Vec<[Real; 2]>, Refusal> {
+    let other = 1 - axis;
+    let mut found = Vec::new();
+    for value in eliminant.real_roots(dec)? {
+        if !within(&value, &domain[axis], dec)? {
+            continue;
+        }
+        let fixed = RealPoly::constant(2, value.clone());
+        let a = univariate(&equations[0].substitute(axis, &fixed), other, dec)?;
+        let b = univariate(&equations[1].substitute(axis, &fixed), other, dec)?;
+        let common = a.gcd(&b, dec)?;
+        if common.is_zero(dec)? {
+            return Err(unproven(
+                "an eliminant root contains a nonisolated parameter row",
+            ));
+        }
+        for free in common.real_roots(dec)? {
+            if !within(&free, &domain[other], dec)? {
+                continue;
+            }
+            let mut at = [value.clone(), value.clone()];
+            at[other] = free;
+            if equations.iter().try_fold(true, |equal, equation| {
+                Ok::<_, Refusal>(equal && exact_sign(&equation.eval_real(&at), dec)? == Sign::Zero)
+            })? {
+                found.push(at);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// For a span that is a profile turned about an axis, with any rise along
+/// it, a polynomial in the turning parameter that vanishes at every preimage
+/// of `point`, and which parameter turns.
+///
+/// The planes of the profile at the two ends of the turn both hold the axis.
+/// When each plane's equation, put through the span, is a product of a
+/// factor in the turning parameter and one shared factor in the other, the
+/// two products scaled by the point's own values in the plane equations
+/// cancel the shared factor and the weight. What is left has the turning
+/// parameter alone. Rational arithmetic only: no decision is made here.
+fn turned_eliminant(
+    carrier: &crate::BSplineSurface,
+    span: &Span,
+    point: &Point3,
+) -> Option<(RealPoly, usize)> {
+    let count = carrier.control_count();
+    let controls = carrier.controls();
+    let at = |index: [usize; 2]| controls[index[0] * count[1] + index[1]].as_rational();
+    let minus = |a: &crate::RPoint3, b: &crate::RPoint3| {
+        [
+            a.x.clone() - b.x.clone(),
+            a.y.clone() - b.y.clone(),
+            a.z.clone() - b.z.clone(),
+        ]
+    };
+    let cross = |a: &[Rational; 3], b: &[Rational; 3]| {
+        [
+            a[1].clone() * b[2].clone() - a[2].clone() * b[1].clone(),
+            a[2].clone() * b[0].clone() - a[0].clone() * b[2].clone(),
+            a[0].clone() * b[1].clone() - a[1].clone() * b[0].clone(),
+        ]
+    };
+    'axis: for axis in 0..2 {
+        let other = 1 - axis;
+        if count[axis] < 2 || count[other] < 3 {
+            continue;
+        }
+        // The plane of the profile's controls at each end of the turn.
+        let mut planes = Vec::with_capacity(2);
+        for end in [0, count[axis] - 1] {
+            let place = |along: usize| {
+                let mut index = [0; 2];
+                index[axis] = end;
+                index[other] = along;
+                at(index)
+            };
+            let (Some(a), Some(b), Some(c)) = (place(0), place(1), place(count[other] - 1)) else {
+                return None;
+            };
+            let normal = cross(&minus(&b, &a), &minus(&c, &a));
+            if normal.iter().all(Rational::is_zero) {
+                continue 'axis;
+            }
+            let offset = -(normal[0].clone() * a.x.clone()
+                + normal[1].clone() * a.y.clone()
+                + normal[2].clone() * a.z.clone());
+            planes.push((normal, offset));
+        }
+        if cross(&planes[0].0, &planes[1].0)
+            .iter()
+            .all(Rational::is_zero)
+        {
+            continue;
+        }
+        // Each plane's equation through the span, as a grid of coefficients
+        // by the powers of the turning and the other parameter.
+        let mut factors: Vec<(Vec<Rational>, Vec<Rational>)> = Vec::with_capacity(2);
+        for (normal, offset) in &planes {
+            let mut through = span.coordinates[3].scale(&Real::from_rational(offset.clone()));
+            for (coordinate, scale) in span.coordinates.iter().zip(normal) {
+                through = through + coordinate.scale(&Real::from_rational(scale.clone()));
+            }
+            let mut grid: Vec<Vec<Rational>> = Vec::new();
+            for (monomial, coefficient) in through.terms() {
+                let coefficient = coefficient.rational_ref()?.clone();
+                let exponents = monomial.exponents();
+                let (i, j) = (exponents[axis] as usize, exponents[other] as usize);
+                if grid.len() <= i {
+                    grid.resize(i + 1, Vec::new());
+                }
+                if grid[i].len() <= j {
+                    grid[i].resize(j + 1, Rational::zero());
+                }
+                grid[i][j] = coefficient;
+            }
+            let width = grid.iter().map(Vec::len).max().unwrap_or(0);
+            for row in &mut grid {
+                row.resize(width, Rational::zero());
+            }
+            let Some((pi, pj)) = (0..grid.len())
+                .flat_map(|i| (0..width).map(move |j| (i, j)))
+                .find(|&(i, j)| !grid[i][j].is_zero())
+            else {
+                continue 'axis;
+            };
+            let pivot = grid[pi][pj].clone();
+            for i in 0..grid.len() {
+                for j in 0..width {
+                    if grid[i][j].clone() * pivot.clone()
+                        != grid[i][pj].clone() * grid[pi][j].clone()
+                    {
+                        continue 'axis;
+                    }
+                }
+            }
+            factors.push((
+                (0..grid.len()).map(|i| grid[i][pj].clone()).collect(),
+                (0..width)
+                    .map(|j| grid[pi][j].clone() / pivot.clone())
+                    .collect(),
+            ));
+        }
+        // The two factors in the other parameter must be one up to scale.
+        let (first, second) = (&factors[0], &factors[1]);
+        if first.1.len() != second.1.len() {
+            continue;
+        }
+        let Some(lead) = first.1.iter().position(|value| !value.is_zero()) else {
+            continue;
+        };
+        let ratio = second.1[lead].clone() / first.1[lead].clone();
+        if first
+            .1
+            .iter()
+            .zip(&second.1)
+            .any(|(a, b)| a.clone() * ratio.clone() != *b)
+        {
+            continue;
+        }
+        let value = |(normal, offset): &([Rational; 3], Rational)| {
+            &(&(&point.x * &Real::from_rational(normal[0].clone()))
+                + &(&point.y * &Real::from_rational(normal[1].clone())))
+                + &(&(&point.z * &Real::from_rational(normal[2].clone()))
+                    + &Real::from_rational(offset.clone()))
+        };
+        let (here, there) = (value(&planes[0]), value(&planes[1]));
+        let degree = first.0.len().max(second.0.len());
+        let terms = (0..degree)
+            .map(|power| {
+                let a = first.0.get(power).cloned().unwrap_or_else(Rational::zero);
+                let b = second.0.get(power).cloned().unwrap_or_else(Rational::zero) * ratio.clone();
+                (
+                    vec![power as u32],
+                    &(&there * &Real::from_rational(a)) - &(&here * &Real::from_rational(b)),
+                )
+            })
+            .collect();
+        return Some((RealPoly::from_terms(1, terms), axis));
+    }
+    None
+}
+
 fn projected(span: &Span, point: &Point3, projection: &[Vector3; 2]) -> [RealPoly; 2] {
     let values = [&point.x, &point.y, &point.z];
     let residuals: [RealPoly; 3] =
@@ -488,10 +681,49 @@ impl RationalPatch {
         point: &Point3,
         dec: &mut Decider,
     ) -> Result<Option<[Real; 2]>, Refusal> {
+        // A rational point equal to a corner control is that corner. The
+        // embedding makes the preimage unique, so no solve is needed.
+        if let Some(rational) = point.as_rational() {
+            let carrier = self.carrier();
+            let [nu, nv] = carrier.control_count();
+            let controls = carrier.controls();
+            let domain = self.domain();
+            for (index, u, v) in [
+                (0, 0, 0),
+                ((nu - 1) * nv, 1, 0),
+                (nu * nv - 1, 1, 1),
+                (nv - 1, 0, 1),
+            ] {
+                if controls[index]
+                    .as_rational()
+                    .is_some_and(|corner| corner == rational)
+                {
+                    return Ok(Some([
+                        Real::from_rational(domain[0][u].clone()),
+                        Real::from_rational(domain[1][v].clone()),
+                    ]));
+                }
+            }
+        }
         match affine::parameters(self, point, dec)? {
             affine::Preimage::Point(at) => return Ok(Some(at)),
             affine::Preimage::Absent => return Ok(None),
             affine::Preimage::Unsupported => {}
+        }
+        // A turned profile gives its preimages one parameter at a time.
+        if let [span] = self.data.spans.as_slice()
+            && let Some((eliminant, axis)) = turned_eliminant(self.carrier(), span, point)
+            && !eliminant.is_zero(dec)?
+        {
+            math::validate_point(point, dec)?;
+            let equations = projected(span, point, &self.data.projection);
+            for at in roots_over(&equations, &span.domain, &eliminant, axis, dec)? {
+                let actual = self.point_at(&at, dec)?;
+                if exact_sign(&actual.minus(point).norm_squared(), dec)? == Sign::Zero {
+                    return Ok(Some(at));
+                }
+            }
+            return Ok(None);
         }
         let Some(at) = self.projected_parameter(point, dec)? else {
             return Ok(None);
@@ -507,12 +739,22 @@ impl RationalPatch {
         let at = self
             .parameters_at(point, dec)?
             .ok_or_else(|| domain_error("normal point is not on the finite patch"))?;
+        self.normal_at_parameters(&at, dec)
+    }
+
+    /// Natural chart normal at parameters already known to lie in the
+    /// patch's domain, with the same refusal at a crease.
+    pub fn normal_at_parameters(
+        &self,
+        at: &[Real; 2],
+        dec: &mut Decider,
+    ) -> Result<Vector3, Refusal> {
         let mut normal: Option<Vector3> = None;
         for span in &self.data.spans {
-            if !contains(&span.domain, &at, dec)? {
+            if !contains(&span.domain, at, dec)? {
                 continue;
             }
-            let [u, v] = span.derivatives(&at);
+            let [u, v] = span.derivatives(at);
             let next = u.cross(&v);
             if let Some(previous) = &normal {
                 if exact_sign(&previous.cross(&next).norm_squared(), dec)? != Sign::Zero

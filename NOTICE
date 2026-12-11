@@ -104,6 +104,17 @@ Donor repository: https://github.com/tangency-labs/solidcraft
 Copyright (c) 2026 The solidcore contributors
 The adapted portions remain Apache-2.0 licensed. See licenses/solidcore-APACHE-2.0.txt.
 
+Catallax's screw sweep (crates/catallax-features/src/general_sweep/screw.rs)
+adapts the wall span of solidcore's solidcore-sweep/src/sweep/screw.rs, a
+rational quadratic arc whose rise follows the same quadratic, and the closed
+form of its rise error. That unit ports the screw sweep of the SolidCraft fork
+of SMLib (capi/src/smlib_sweeps.cpp). The rational stations, the enclosed
+bound and the topology are Catallax's own.
+Donor revision: fa961941203541412a870b17e5c72b2e594794ad
+Donor repository: https://github.com/tangency-labs/solidcraft
+Copyright (c) 2026 The solidcore contributors
+The adapted portions remain Apache-2.0 licensed. See licenses/solidcore-APACHE-2.0.txt.
+
 Catallax's CI keeps a copy of SolidDraft's released source for one job
 (ci/edit-app/, read by ci/edit-app.py). No Catallax crate includes it.
 Revision: 04f45bf40c119d5387836173727a3905db094e4a

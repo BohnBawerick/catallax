@@ -71,6 +71,121 @@ pub(crate) fn curve_coincidence_origin(
     Ok(coincident(outcome, "boolean.imprint-ambiguous")?.then_some(FactOrigin::Proof(proof)))
 }
 
+/// Implicit equations of a spline curve that is one rational conic or one
+/// straight span: its plane and the quadric through it, or two planes. The
+/// equations hold on the whole conic, as a circle's hold on the whole circle.
+/// `None` for any other curve.
+pub(crate) fn conic_equations(
+    curve: &catallax_shapes::Curve,
+    dec: &mut Decider,
+) -> Result<Option<Vec<catallax_numbers::RealPoly>>, Refusal> {
+    use catallax_numbers::RealPoly;
+    let catallax_shapes::Curve::BSpline(spline) = curve else {
+        return Ok(None);
+    };
+    let degree = spline.degree();
+    if degree > 2 || spline.control_count() != degree + 1 {
+        return Ok(None);
+    }
+    let controls: Vec<_> = spline.controls().cloned().collect();
+    let weights: Vec<_> = spline.weights().cloned().collect();
+    // x, y, z as polynomials, and an affine functional n . (x - p).
+    let coordinate = |axis: usize| RealPoly::var(3, axis);
+    let along = |normal: &Vector3, through: &catallax_shapes::Point3| {
+        coordinate(0).scale(&normal.x)
+            + coordinate(1).scale(&normal.y)
+            + coordinate(2).scale(&normal.z)
+            - RealPoly::constant(
+                3,
+                &(&normal.x * &through.x)
+                    + &(&(&normal.y * &through.y) + &(&normal.z * &through.z)),
+            )
+    };
+    let first = controls[degree].minus(&controls[0]);
+    let planes_of_line =
+        |direction: &Vector3, dec: &mut Decider| -> Result<Option<Vec<RealPoly>>, Refusal> {
+            let mut planes = Vec::new();
+            for axis in 0..3 {
+                let normal = direction.cross(&unit(axis));
+                if sign(&normal.norm_squared(), dec, "boolean.imprint-ambiguous")? != Sign::Zero {
+                    planes.push(along(&normal, &controls[0]));
+                }
+            }
+            Ok((planes.len() >= 2).then_some(planes))
+        };
+    if degree == 1 {
+        return planes_of_line(&first, dec);
+    }
+    let e1 = controls[1].minus(&controls[0]);
+    let e2 = controls[2].minus(&controls[0]);
+    let normal = e1.cross(&e2);
+    let size = normal.norm_squared();
+    if sign(&size, dec, "boolean.imprint-ambiguous")? == Sign::Zero {
+        // Collinear controls trace a straight segment.
+        return planes_of_line(&first, dec);
+    }
+    // Barycentric coordinates on the control triangle, times |n|^2:
+    // t1 = (x - p0) . (e2 x n), t2 = (x - p0) . (n x e1), t0 = |n|^2 - t1 - t2.
+    let t1 = along(&e2.cross(&normal), &controls[0]);
+    let t2 = along(&normal.cross(&e1), &controls[0]);
+    let t0 = RealPoly::constant(3, size) - t1.clone() - t2.clone();
+    // On the conic t0 : t1 : t2 = w0 (1-t)^2 : 2 w1 t (1-t) : w2 t^2, so
+    // w0 w2 t1^2 = 4 w1^2 t0 t2.
+    let quadric = (&t1 * &t1).scale(&(&weights[0] * &weights[2]))
+        - (&t0 * &t2).scale(&(&(&weights[1] * &weights[1]) * &Real::from_i64(4)));
+    Ok(Some(vec![along(&normal, &controls[0]), quadric]))
+}
+
+/// Whether a point lies on a rational patch support by its own definition:
+/// it is a meeting of a curve with that support, or a point of a curve that
+/// lies on it. A point recorded as coincident with such a point is on the
+/// support too. No preimage is solved.
+fn defined_on_patch(
+    model: &Model,
+    surface: catallax_shapes::SurfaceId,
+    patch: &catallax_shapes::RationalPatch,
+    point: PointId,
+) -> bool {
+    use catallax_shapes::{Curve, GeomKey, Meet, MeetOf, PointDef};
+    let lies = |curve: CurveId| {
+        model.geom().facts().holds(
+            FactKind::Incident,
+            GeomKey::Curve(curve),
+            GeomKey::Surface(surface),
+        ) || matches!(
+            model.geom().curve(curve),
+            Curve::PatchSection(branch)
+                if branch.charts().iter().any(|chart| chart.shares_definition_nodes(patch))
+        )
+    };
+    let defined = |id: PointId| match model.geom().point(id) {
+        PointDef::Meet(Meet {
+            of: MeetOf::CurveSurface(curve, on),
+            ..
+        }) => *on == surface || lies(*curve),
+        PointDef::Meet(Meet {
+            of: MeetOf::Curves(a, b),
+            ..
+        }) => lies(*a) || lies(*b),
+        _ => false,
+    };
+    defined(point)
+        || model
+            .geom()
+            .facts()
+            .facts_about(GeomKey::Point(point))
+            .into_iter()
+            .any(|fact| {
+                fact.kind == FactKind::Coincident
+                    && match (fact.a, fact.b) {
+                        (GeomKey::Point(a), GeomKey::Point(b)) => {
+                            defined(if a == point { b } else { a })
+                        }
+                        _ => false,
+                    }
+            })
+}
+
 pub(crate) fn on_surface(
     model: &Model,
     surface: catallax_shapes::SurfaceId,
@@ -92,6 +207,10 @@ pub(crate) fn on_surface(
     if let Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(support)) =
         model.geom().surface(surface)
     {
+        if defined_on_patch(model, surface, support, point) {
+            dec.note_fact_decision();
+            return Ok(true);
+        }
         return Ok(support
             .parameters_at(&model.geom().position(point), dec)?
             .is_some());

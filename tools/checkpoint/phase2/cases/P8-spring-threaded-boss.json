@@ -1,7 +1,7 @@
 {
   "format": "catallax-head-to-head-case/1",
   "recipe": "phase2/P8-spring-threaded-boss.json",
-  "recipe_sha256": "da8fab33822606ab9d090b9844b8f18a78921da31103fe70c35760006eb971dc",
+  "recipe_sha256": "fb657d9e8697486be2ccd5496926a09043559e4109dc9408a5a2df878cbbf0e6",
   "edit": {
     "step": "spring_path",
     "path": [

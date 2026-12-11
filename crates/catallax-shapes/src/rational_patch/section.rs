@@ -24,6 +24,8 @@ pub struct RationalPatchSection {
     patch: RationalPatch,
     surface: SectionSurface,
     curves: Vec<(BSplineCurve, bool)>,
+    /// Patch parameters of a curve's middle point, where the section knows them.
+    middles: Vec<Option<[Real; 2]>>,
     points: Vec<Point3>,
     branches: Vec<PatchSectionBranch>,
     search: Option<SectionSearch>,
@@ -53,6 +55,11 @@ impl RationalPatchSection {
         self.curves
             .iter()
             .map(|(curve, crossing)| (curve, *crossing))
+    }
+    /// For each curve of [`Self::curves`], the patch parameters of its middle
+    /// point when the section found the curve as a parameter row.
+    pub fn curve_middles(&self) -> &[Option<[Real; 2]>] {
+        &self.middles
     }
     /// Isolated contacts not covered by the returned curve pieces.
     pub fn points(&self) -> &[Point3] {
@@ -392,6 +399,62 @@ fn same_curve(a: &BSplineCurve, b: &BSplineCurve, dec: &mut Decider) -> Result<b
     Ok(true)
 }
 
+/// A whole row of a span that a product-form cut equation selects: its curve,
+/// whether the section crosses there, and the span parameters of its middle.
+type SideRow = (BSplineCurve, bool, [Real; 2]);
+
+/// The single-parameter factors a(u) and b(v) of a cut equation that is their
+/// product, when it depends on both parameters.
+fn product_factors(
+    equation: &RealPoly,
+    dec: &mut Decider,
+) -> Result<Option<[RealPoly; 2]>, Refusal> {
+    let mut terms: Vec<([u32; 2], Real)> = Vec::new();
+    for (monomial, coefficient) in equation.terms() {
+        if exact_sign(&coefficient, dec)? != Sign::Zero {
+            let exponents = monomial.exponents();
+            terms.push(([exponents[0], exponents[1]], coefficient));
+        }
+    }
+    let Some((pivot_at, pivot)) = terms.first().cloned() else {
+        return Ok(None);
+    };
+    let line = |axis: usize| -> Vec<(u32, Real)> {
+        terms
+            .iter()
+            .filter(|(at, _)| at[1 - axis] == pivot_at[1 - axis])
+            .map(|(at, coefficient)| (at[axis], coefficient.clone()))
+            .collect()
+    };
+    let (first, second) = (line(0), line(1));
+    // Every coefficient times the pivot is the product of its row's and its
+    // column's entries, and the product has no other terms.
+    if first.len() * second.len() != terms.len() {
+        return Ok(None);
+    }
+    for (i, a) in &first {
+        for (j, b) in &second {
+            dec.check_deadline()?;
+            let Some((_, actual)) = terms.iter().find(|(at, _)| at == &[*i, *j]) else {
+                return Ok(None);
+            };
+            if exact_sign(&(&(actual * &pivot) - &(a * b)), dec)? != Sign::Zero {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some([
+        RealPoly::from_terms(1, first.into_iter().map(|(i, a)| (vec![i], a)).collect()),
+        RealPoly::from_terms(
+            1,
+            second
+                .into_iter()
+                .map(|(j, b)| (vec![j], &b / &pivot))
+                .collect(),
+        ),
+    ]))
+}
+
 /// Whether the cut equation vanishes along a whole side of some span. Such a
 /// row is a section component lying on a cell edge, which the cell search
 /// cannot classify; callers refuse it by name before searching.
@@ -416,6 +479,56 @@ pub(crate) fn vanishing_side_row(
 }
 
 impl RationalPatch {
+    /// The complete section of one span whose cut equation is a product
+    /// a(u) b(v) with a root on a side of the span: the rows at the roots.
+    /// The cell search cannot classify a row on a cell edge, so only this
+    /// case leaves it; any other equation keeps its former path.
+    fn side_rows(
+        &self,
+        span: &Span,
+        equation: &RealPoly,
+        surface: &SectionSurface,
+        dec: &mut Decider,
+    ) -> Result<Option<Vec<SideRow>>, Refusal> {
+        let Some(factors) = product_factors(equation, dec)? else {
+            return Ok(None);
+        };
+        let mut found = Vec::new();
+        let mut on_side = false;
+        for (axis, polynomial) in factors.iter().enumerate() {
+            for root in polynomial.real_roots(dec)? {
+                if !in_range(&root, &span.domain[axis], dec)? {
+                    continue;
+                }
+                for bound in &span.domain[axis] {
+                    on_side |= exact_sign(&(&root - &Real::from_rational(bound.clone())), dec)?
+                        == Sign::Zero;
+                }
+                found.push((axis, root));
+            }
+        }
+        if !on_side {
+            return Ok(None);
+        }
+        let mut rows = Vec::with_capacity(found.len());
+        for (axis, root) in found {
+            let crossing = crossing(
+                &factors[axis],
+                &root,
+                &span.domain[axis],
+                &self.data.domain[axis],
+                surface.regular_contact_code(),
+                dec,
+            )?;
+            // The row runs the whole other parameter, so its middle is there.
+            let [lo, hi] = &span.domain[1 - axis];
+            let mut middle = [root.clone(), root.clone()];
+            middle[1 - axis] = Real::from_rational((lo + hi).mul_pow2(-1));
+            rows.push((iso(span, axis, &root, dec)?, crossing, middle));
+        }
+        Ok(Some(rows))
+    }
+
     /// Complete finite sections by an admitted analytic surface, with rational
     /// splines for reducible equations and exact parameter-cell branches for
     /// regular bivariate cuts. Unresolved contacts and exhausted proof
@@ -430,6 +543,7 @@ impl RationalPatch {
             patch: self.clone(),
             surface: surface.clone(),
             curves: Vec::new(),
+            middles: Vec::new(),
             points: Vec::new(),
             branches: Vec::new(),
             search: None,
@@ -459,6 +573,7 @@ impl RationalPatch {
             }
             let degree = degrees(&equation, dec)?;
             let mut curves = Vec::new();
+            let mut middles: Vec<[Real; 2]> = Vec::new();
             let mut points = Vec::new();
             if degree[0] == 0 || degree[1] == 0 {
                 let axis = usize::from(degree[0] == 0);
@@ -475,6 +590,14 @@ impl RationalPatch {
                         )?;
                         curves.push((iso(span, axis, &root, dec)?, crossing));
                     }
+                }
+            } else if degree[0] != 1
+                && degree[1] != 1
+                && let Some(rows) = self.side_rows(span, &equation, surface, dec)?
+            {
+                for (curve, crossing, middle) in rows {
+                    curves.push((curve, crossing));
+                    middles.push(middle);
                 }
             } else {
                 let axis = if degree[1] == 1 {
@@ -496,7 +619,7 @@ impl RationalPatch {
                 curves = pieces.into_iter().map(|curve| (curve, true)).collect();
                 points = contacts;
             }
-            for (curve, crossing) in curves {
+            for (index, (curve, crossing)) in curves.into_iter().enumerate() {
                 let mut duplicate = false;
                 for (old, old_crossing) in &section.curves {
                     if same_curve(old, &curve, dec)? {
@@ -511,6 +634,7 @@ impl RationalPatch {
                 }
                 if !duplicate {
                     section.curves.push((curve, crossing));
+                    section.middles.push(middles.get(index).cloned());
                 }
             }
             for point in points {

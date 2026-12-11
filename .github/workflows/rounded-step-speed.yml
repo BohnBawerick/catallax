@@ -17,6 +17,9 @@ on:
       - 'tools/checks/check_edit_date.py'
       - '.github/workflows/rounded-step-speed.yml'
       - 'ci/install-edit-deps.py'
+      - 'ci/edit-app.py'
+      - 'ci/edit-app/**'
+      - 'tools/checks/test_edit_app.py'
       - 'ci/runner-route.py'
       - '.github/workflows/runner-route.yml'
       - 'tools/checks/test_ci_infrastructure.py'
@@ -146,12 +149,6 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          repository: ZIGRAWBOHNBAWERICK/soliddraft
-          ref: 04f45bf40c119d5387836173727a3905db094e4a
-          path: app
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
           persist-credentials: false
           path: workflow
           sparse-checkout: |
@@ -162,8 +159,15 @@ jobs:
             tools/checks/test_edit_speed.py
             tools/checks/check_edit_date.py
             ci/install-edit-deps.py
+            ci/edit-app.py
+            ci/edit-app/
             .github/workflows/rounded-step-speed.yml
           sparse-checkout-cone-mode: false
+      # The released application is kept in this repository as a git pack, so
+      # the job reads no other repository. Git checks every file against the
+      # released commit's name.
+      - name: Check out the released application from this repository's pack
+        run: python3 -B workflow/ci/edit-app.py unpack --out app
       - name: Check exact-answer and non-increasing-work boundaries
         run: python3 -m unittest discover -s workflow/tools/checks -p test_edit_speed.py
       - uses: ./workflow/.github/actions/rust-toolchain

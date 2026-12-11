@@ -802,7 +802,13 @@ enum Tried<T> {
 /// A pass that ends no body is followed by a last one, in which each body
 /// may spend all the request has left, and a body that runs out of that
 /// gives it back too and is refused for want of work. So a body that never
-/// finishes leaves the next body the allowance it found.
+/// finishes leaves the next body the allowance it found. When a later round
+/// remains and another body could still be admitted in it, a body that would
+/// run in a shared pass with all the request has left and no share runs
+/// under `shared_attempt` with all of it and gives it back if it runs out,
+/// so the request is not exhausted and the later round still runs. A pass
+/// in which no body got less than the request had left is not followed by a
+/// last one.
 ///
 /// A body takes at most its share, so the share of each body after it is
 /// no smaller: every body a pass tries may spend at least what the pass
@@ -830,7 +836,8 @@ fn over_rounds<T>(
     let mut refusals: Vec<Option<NativeBodyFailure>> = (0..bodies).map(|_| None).collect();
     // Admitted, or refused for good.
     let mut ended = vec![false; bodies];
-    for round in rounds {
+    for (number, round) in rounds.iter().enumerate() {
+        let later_rounds_remain = number + 1 < rounds.len();
         let mut waiting: Vec<usize> = (0..bodies)
             .filter(|&index| !ended[index] && !needed.is_some_and(|needed| !needed[index]))
             .collect();
@@ -841,14 +848,27 @@ fn over_rounds<T>(
         while !waiting.is_empty() {
             let mut stopped = Vec::new();
             let mut given_back = 0u64;
+            // Whether a try in this pass got less than the request had left.
+            let mut cut = false;
             for (place, &index) in waiting.iter().enumerate() {
+                let protect = later_rounds_remain
+                    && (0..bodies).any(|other| {
+                        other != index
+                            && !ended[other]
+                            && !needed.is_some_and(|needed| !needed[other])
+                    });
                 let share = if to_give_back == Some(0) {
                     None
                 } else if shared {
                     left().and_then(|left| {
                         let share =
                             left.saturating_sub(given_back) / (waiting.len() - place) as u64;
-                        (share < left).then_some(share)
+                        if share < left {
+                            cut = true;
+                            Some(share)
+                        } else {
+                            protect.then_some(left)
+                        }
                     })
                 } else {
                     left()
@@ -874,7 +894,7 @@ fn over_rounds<T>(
                     }
                 }
             }
-            if !shared {
+            if !shared || !cut {
                 break;
             }
             shared = stopped.len() < waiting.len();
@@ -1307,6 +1327,53 @@ mod round_tests {
         );
         assert!(admitted.is_empty());
         assert!(refusals.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn a_body_that_runs_out_does_not_cost_another_body_its_repaired_round() {
+        // The first body never finishes. The second fails on its geometry as
+        // written and is admitted once repaired. Without the give-back, the
+        // first body's retry in the first round runs with no share, exhausts
+        // the request, and the repaired round never runs, so the second body
+        // stays refused.
+        let spent = std::cell::Cell::new(false);
+        let mut tried = Vec::new();
+        let (admitted, refusals) = over_rounds(
+            2,
+            &[AS_WRITTEN, REPAIRED],
+            None,
+            |round, body, share| {
+                let repaired = round == REPAIRED;
+                tried.push((repaired, body, share));
+                match (body, share) {
+                    (0, Some(units)) => Tried::Stopped {
+                        failure: refused("a share stop"),
+                        given_back: units,
+                    },
+                    (0, None) => {
+                        spent.set(true);
+                        Tried::Refused(refused("the allowance ran out"))
+                    }
+                    _ if repaired => Tried::Admitted(body),
+                    _ => Tried::Refused(refused("import.tolerant-fit")),
+                }
+            },
+            || Some(10),
+            || spent.get(),
+        );
+        assert_eq!(
+            tried,
+            [
+                (false, 0, Some(5)),
+                (false, 1, Some(5)),
+                (false, 0, Some(10)),
+                (true, 0, Some(5)),
+                (true, 1, Some(5)),
+                (true, 0, None),
+            ]
+        );
+        assert_eq!(admitted, [1]);
+        assert!(refusals[0].is_some() && refusals[1].is_none());
     }
 
     /// `second` appended to `first` as one file of two bodies: the entities

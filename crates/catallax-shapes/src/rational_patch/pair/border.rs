@@ -29,7 +29,7 @@ pub(super) fn prove(
         return None;
     }
     catallax_numbers::capped_attempt(|| {
-        catallax_numbers::cap_attempt(25_000);
+        catallax_numbers::cap_attempt(100_000);
         let mut proof = Decider::new(*dec.policy());
         proof.set_deadline(dec.deadline());
         // Use the cell search's closed-box exclusion before attempting the
@@ -68,7 +68,12 @@ fn same(a: &Point3, b: &Point3, dec: &mut Decider) -> Result<bool, Refusal> {
 fn extrusion(source: &BSplineSurface, dec: &mut Decider) -> Result<V3, Refusal> {
     let points = source.controls();
     let direction = delta(&points[1], &points[0], dec)?;
-    for (row, weights) in points.chunks_exact(2).zip(source.weights().chunks_exact(2)) {
+    for (row, weights) in points
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(source.weights().as_chunks::<2>().0)
+    {
         let a = weights[0].rational_ref().ok_or_else(declined)?;
         let b = weights[1].rational_ref().ok_or_else(declined)?;
         dec.reserve_uncounted_arithmetic(a, b, true)?;

@@ -818,9 +818,11 @@ enum Tried<T> {
 /// the allowance it started with, it tries the rest of its bodies as
 /// before, one after another with no share. A try gives back at most what
 /// was left when it began, so a round does at most `GIVE_BACK + 2` times
-/// that allowance's work. A share at or above what the request has left is
-/// not set in the shared passes, so a file of one body, a request with no
-/// allowance and a body that never reaches its share are read as before.
+/// that allowance's work. A shared pass sets a share of all the request
+/// has left only for a try that protects a later round, and such a body is
+/// not tried again in that round. Otherwise it sets no share at or above
+/// what is left. So a file of one body, a request with no allowance and a
+/// body that never reaches its share are read as before.
 ///
 /// Returns the admitted bodies in the order they were admitted and, by
 /// source index, the last refusal of each body that was not.
@@ -851,6 +853,9 @@ fn over_rounds<T>(
             // Whether a try in this pass got less than the request had left.
             let mut cut = false;
             for (place, &index) in waiting.iter().enumerate() {
+                // Whether this try runs with all the request has left only
+                // because a later round must still run.
+                let mut whole = false;
                 let protect = later_rounds_remain
                     && (0..bodies).any(|other| {
                         other != index
@@ -867,6 +872,7 @@ fn over_rounds<T>(
                             cut = true;
                             Some(share)
                         } else {
+                            whole = protect;
                             protect.then_some(left)
                         }
                     })
@@ -890,7 +896,11 @@ fn over_rounds<T>(
                         given_back = given_back.saturating_add(units);
                         to_give_back = to_give_back.map(|rest| rest.saturating_sub(units));
                         refusals[index] = Some(failure);
-                        stopped.push(index);
+                        // A body that ran out of all there was is not tried
+                        // again in this round.
+                        if !whole {
+                            stopped.push(index);
+                        }
                     }
                 }
             }

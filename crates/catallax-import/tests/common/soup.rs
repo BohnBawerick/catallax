@@ -277,6 +277,129 @@ impl Soup {
         self.finish_face(&[b1, b2], wall, false);
     }
 
+    /// A conical wall with its normal reversed, as a countersink or a chamfer at
+    /// a hole's mouth: radius `r0` at `base` and `r1` at `base + height` along
+    /// `axis`, written with the given semi-angle text. `base_outer` writes the
+    /// rim at `base` as the face's outer bound.
+    pub fn hole_cone(
+        &mut self,
+        base: [&str; 3],
+        axis: usize,
+        height: &str,
+        radii: [&str; 2],
+        angle: &str,
+        base_outer: bool,
+    ) {
+        let base: P3 = base.map(r);
+        let ref_axis = (axis + 1) % 3;
+        let top = Self::at(&base, axis, &r(height));
+        let (bottom_ring, top_ring) = (
+            self.ring(&base, axis, ref_axis, &r(radii[0])),
+            self.ring(&top, axis, ref_axis, &r(radii[1])),
+        );
+        let pl = self.placement(&base, &Self::unit(axis), &Self::unit(ref_axis));
+        let wall = self
+            .w
+            .add(format!("CONICAL_SURFACE('',#{pl},{},{angle})", radii[0]));
+        let (o1, o2) = (
+            self.oriented(bottom_ring, false),
+            self.oriented(top_ring, true),
+        );
+        let (b1, b2) = (self.bound(&[o1], base_outer), self.bound(&[o2], false));
+        self.finish_face(&[b1, b2], wall, false);
+    }
+
+    /// A straight edge between two points and its use from `from` to `to`.
+    pub fn line_use(&mut self, from: [&str; 3], to: [&str; 3]) -> (u64, bool) {
+        self.segment(&from.map(r), &to.map(r))
+    }
+
+    /// An elliptical arc edge from `from`, at curve parameter zero, to `to`.
+    /// The ellipse lies about `centre` with semi-axis `axes[0]` along
+    /// `reference` and `axes[1]` along `normal` cross `reference`.
+    pub fn ellipse_edge(
+        &mut self,
+        centre: [&str; 3],
+        normal: [&str; 3],
+        reference: [&str; 3],
+        axes: [&str; 2],
+        ends: [[&str; 3]; 2],
+    ) -> u64 {
+        let pl = self.placement(&centre.map(r), &normal.map(r), &reference.map(r));
+        let curve = self
+            .w
+            .add(format!("ELLIPSE('',#{pl},{},{})", axes[0], axes[1]));
+        let (v0, v1) = (self.vertex(&ends[0].map(r)), self.vertex(&ends[1].map(r)));
+        self.w
+            .add(format!("EDGE_CURVE('',#{v0},#{v1},#{curve},.T.)"))
+    }
+
+    /// A circular arc edge from `ends[0]`, at curve parameter zero, to `ends[1]`,
+    /// about `centre` across `normal`, with `reference` towards the first end.
+    pub fn arc_edge(
+        &mut self,
+        centre: [&str; 3],
+        normal: [&str; 3],
+        reference: [&str; 3],
+        radius: &str,
+        ends: [[&str; 3]; 2],
+    ) -> u64 {
+        let pl = self.placement(&centre.map(r), &normal.map(r), &reference.map(r));
+        let curve = self.w.add(format!("CIRCLE('',#{pl},{radius})"));
+        let (v0, v1) = (self.vertex(&ends[0].map(r)), self.vertex(&ends[1].map(r)));
+        self.w
+            .add(format!("EDGE_CURVE('',#{v0},#{v1},#{curve},.T.)"))
+    }
+
+    /// A plane through `origin` across `normal`.
+    pub fn plane_surface(
+        &mut self,
+        origin: [&str; 3],
+        normal: [&str; 3],
+        reference: [&str; 3],
+    ) -> u64 {
+        let pl = self.placement(&origin.map(r), &normal.map(r), &reference.map(r));
+        self.w.add(format!("PLANE('',#{pl})"))
+    }
+
+    /// A concave fillet of radius `minor` round the base of a boss of radius
+    /// `boss` about `axis`, standing on the plane through `base`: a quarter
+    /// torus from the plane's circle of radius `boss + minor` to the wall's
+    /// circle `minor` above it.
+    pub fn base_fillet(&mut self, base: [&str; 3], axis: usize, boss: &str, minor: &str) {
+        let (base, boss, minor) = (base.map(r), r(boss), r(minor));
+        let ref_axis = (axis + 1) % 3;
+        let major = &boss + &minor;
+        let foot = self.ring(&base, axis, ref_axis, &major);
+        let raised = Self::at(&base, axis, &minor);
+        let shoulder = self.ring(&raised, axis, ref_axis, &boss);
+        let surface = self.torus_surface(&raised, axis, &major, &minor);
+        let (o1, o2) = (self.oriented(foot, true), self.oriented(shoulder, false));
+        let (b1, b2) = (self.bound(&[o1], true), self.bound(&[o2], false));
+        self.finish_face(&[b1, b2], surface, false);
+    }
+
+    /// A cylindrical surface about the line through `origin` along `axis`.
+    pub fn cylinder_surface(
+        &mut self,
+        origin: [&str; 3],
+        axis: [&str; 3],
+        reference: [&str; 3],
+        radius: &str,
+    ) -> u64 {
+        let pl = self.placement(&origin.map(r), &axis.map(r), &reference.map(r));
+        self.w
+            .add(format!("CYLINDRICAL_SURFACE('',#{pl},{radius})"))
+    }
+
+    /// A face with one outer loop of edge uses, counter-clockwise seen from
+    /// outside, on a surface written by another method.
+    pub fn face(&mut self, uses: &[(u64, bool)], surface: u64, same_sense: bool) {
+        let oriented: Vec<_> = uses.iter().map(|(e, f)| self.oriented(*e, *f)).collect();
+        let bound = self.bound(&oriented, true);
+        self.finish_face(&[bound], surface, same_sense);
+    }
+
     /// A flat elliptical face about `axis`, semi-axes `a` along the next axis and `b`.
     pub fn elliptical_disc(&mut self, centre: [&str; 3], axis: usize, a: &str, b: &str) {
         let c: P3 = centre.map(r);

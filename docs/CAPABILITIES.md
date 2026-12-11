@@ -28,9 +28,9 @@ Full solid admission is a separate count: 889 of 3,000. The older OpenCASCADE re
 | Request | Supported construction |
 | --- | --- |
 | `DeleteFace` | Remove a four-sided face between planar side supports and parallel end planes, or extend planar neighbours to meet: three at one corner, or four along one new edge. |
-| `DeleteFillet` | Remove a four-sided cylindrical blend between planar side supports and parallel end planes. |
-| `DeleteHole` | Remove connected inward coaxial cylindrical walls and blind or stepped caps, then remove complete mouth loops. |
-| `MoveFace`, `OffsetFace`, `ReplaceFace` | Rebuild a planar or cylindrical support and its shared boundaries. Cylinder caps must be perpendicular to the axis. |
+| `DeleteFillet` | Remove a four-sided cylindrical blend between planar side supports and parallel end planes, or a chain of cylindrical blends that meet each other, such as mitred rounds, by extending their planar supports to meet. |
+| `DeleteHole` | Remove connected inward coaxial cylindrical and conical walls, such as chamfers and countersinks, and blind or stepped caps, then remove complete mouth loops. |
+| `MoveFace`, `OffsetFace`, `ReplaceFace` | Rebuild a planar or cylindrical support and its shared boundaries. Cylinder caps must be perpendicular to the axis, and a cap on a cone slides its rim along the cone. `MoveFace` can first turn a planar support about a line. Where the face alone refuses, tangent rounds along a planar face move with it when every face they touch contains the move, and the coaxial tori of a cylinder grow with its radius. |
 
 Edits retain face correspondence and record sewing and endpoint corrections separately from the requested movement. A rational construction does not make a numerical imported body exact. General spline replacement and higher-valence corner reconstruction are outside these paths. These are library APIs, not SolidDraft commands.
 

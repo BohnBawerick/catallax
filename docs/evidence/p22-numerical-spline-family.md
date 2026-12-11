@@ -102,9 +102,9 @@ rounding bound is added to the largest rectangle bound.
 
 ### Single faces on the final measured revision
 
-The face, whole-file and timing runs used the same batch 2 code: `crates/`
-tree `41131756b18545c1bef6ffa990f4aa4264bc83fe` (build snapshot
-`866aedfa3bf78da9d15b6f4006a96bdc63f384fb`, before adding these measurements).
+The face, whole-file and timing runs used batch 2 `crates/` tree
+`9a7b98630018a9b350deb7ee1556d6d0fe5e81ac` (build snapshot
+`028317fd6954fbdd1ecc7705b8d84433e644fae3`, before adding these measurements).
 Each legacy fit below stopped at its 100M cap. Extended work covers the
 face definition, trim admission and export attempt, not just the fit.
 These six witnesses are not a complete face census.
@@ -120,9 +120,11 @@ These six witnesses are not a complete face census.
 
 For revolution offsets the same exact rotations act on the original and
 fitted meridians, preserving the strip's proved position bound. The extended
-pass prepares the strip once and refuses a zero distance before fitting.
-`00004060` edge
-`#3088` has one 3D vertex at both ends and needs distinct chart parameters
+pass rejects a zero signed distance. Reusing the same strip certificate on
+a second face of `00009509` charged 1,948 work units and kept the same bound;
+the face still got its exact sweep. A direct spline with an exactly zero
+normal does not enter the adaptive solver. `00004060` edge `#3088`
+has one 3D vertex at both ends and needs distinct chart parameters
 there; moving the seam did not solve this winding problem. `00008292`
 still needs B-spline pcurves on cylindrical neighbors for checked whole-body
 admission. Its earlier 13 individual face exports are not whole-file proof.
@@ -150,6 +152,15 @@ The same three uncapped inputs stopped at the deadline on both revisions:
 open outcomes, body tiers and refusals, charged work, STEP digests and raw
 builder outcomes. No completed case gained or lost a checked whole-file
 export. There was no charged-work increase on a completed untouched case.
+
+The candidate's parallel run also stopped on uncapped `00000773`. Replaying
+that input alone with the same deadline completed and matched main exactly
+(109 body outcomes, 106 raw captures, 19,465,478,163 charged work).
+An interval control run kept the two old non-certificate outcomes and
+changed nothing else. All 147 matched rows, including the serial replay,
+had the same answers and charged work, so the final code keeps the simpler
+single non-certificate outcome.
+
 The counts below are the same on both revisions for the completed pairs.
 Raw captures count individual builder results separately from the
 whole-file totals above.
@@ -167,15 +178,21 @@ elapsed-time samples per revision at the uncapped allowance.
 
 | File | Main (s) | Batch 2 (s) | Charged open work, both revisions |
 | --- | ---: | ---: | ---: |
-| `00009391` | 14.90 | 14.85 | 1,037,453,218 |
-| `00009712` | 26.12 | 33.15 | 183,673,050 |
+| `00009391` | 14.825 | 14.715 | 1,037,453,218 |
+| `00009712` | 26.360 | 33.715 | 183,673,050 |
 
-`00009391` stayed within the 10% band. **`00009712` was 26.9% slower** at
+`00009391` stayed within the 10% band. **`00009712` was 27.9% slower** at
 unchanged charged work, outside the band. The earlier speedups did not hold
 after removing the crease shortcut and restoring main's legacy trim work.
 Connectivity is decided by the usual atlas check in both passes. The two
 timing cases kept their body tiers: `00009391` emitted identical STEP bytes
 and `00009712` emitted no body on either revision.
+
+Historical checkpoint: build snapshot `866aedfa3bf78da9d15b6f4006a96bdc63f384fb`
+also matched main on 147 completed pairs with the same three deadline stops.
+Its elapsed-time means, main to batch 2, were 14.895 to 14.850 s on
+`00009391` and 26.120 to 33.145 s on `00009712`. Those are not the
+measurements for the semantic fit cache above.
 
 ### Deferred
 

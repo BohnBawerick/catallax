@@ -7,12 +7,6 @@ use catallax_numbers::{Decider, Interval, Rational, Refusal, Sign};
 
 type Degrees = [usize; 2];
 
-pub(super) enum Span<T> {
-    Within(T),
-    Outside,
-    Unresolved,
-}
-
 fn point(v: f64) -> Interval {
     Interval::point(v).unwrap()
 }
@@ -308,26 +302,24 @@ impl ErrorPolynomials {
         tolerance: Interval,
         depth: usize,
         dec: &mut Decider,
-    ) -> Result<Span<f64>, Refusal> {
+    ) -> Result<Option<f64>, Refusal> {
         let bound = self.bound(distance, dec)?;
         if bound <= tolerance.lo() {
-            return Ok(Span::Within(bound));
+            return Ok(Some(bound));
         }
         if self.misses_at_corner(distance, tolerance.hi(), dec)? {
-            return Ok(Span::Outside);
+            return Ok(None);
         }
         if depth == 6 {
-            return Ok(Span::Unresolved);
+            return Ok(None);
         }
         let [lo, hi] = self.split(depth % 2, dec)?;
-        let low = match lo.prove(distance, tolerance, depth + 1, dec)? {
-            Span::Within(low) => low,
-            failure => return Ok(failure),
+        let Some(low) = lo.prove(distance, tolerance, depth + 1, dec)? else {
+            return Ok(None);
         };
-        Ok(match hi.prove(distance, tolerance, depth + 1, dec)? {
-            Span::Within(high) => Span::Within(low.max(high)),
-            failure => failure,
-        })
+        Ok(hi
+            .prove(distance, tolerance, depth + 1, dec)?
+            .map(|high| low.max(high)))
     }
 }
 
@@ -337,18 +329,18 @@ pub(super) fn prove(
     distance: &Rational,
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<Span<Rational>, Refusal> {
+) -> Result<Option<Rational>, Refusal> {
     let [degree_u, degree_v] = source[0].deg;
     if !(1..=3).contains(&degree_u)
         || !(1..=3).contains(&degree_v)
         || tolerance.sign() != Sign::Positive
     {
-        return Ok(Span::Unresolved);
+        return Ok(None);
     }
     let distance = Interval::from_rational(distance);
     let tolerance = Interval::from_rational(tolerance);
     if !distance.is_finite() || distance.contains_zero() || !tolerance.is_finite() {
-        return Ok(Span::Unresolved);
+        return Ok(None);
     }
     let xyz = three(|i| Polynomial::power(&source[i], dec))?;
     let w = Polynomial::power(&source[3], dec)?;
@@ -374,7 +366,7 @@ pub(super) fn prove(
         let delta =
             three(|i| Ok(a[i].midpoint(dec)? / weight - distance * normal_at[i] / normal_length))?;
         if length(delta).lo() > tolerance.hi() {
-            return Ok(Span::Outside);
+            return Ok(None);
         }
     }
     let t = cross(&a, &n, dec)?;
@@ -397,11 +389,7 @@ pub(super) fn prove(
         transverse: [t0.bernstein(dec)?, t1.bernstein(dec)?, t2.bernstein(dec)?],
         residual: residual.bernstein(dec)?,
     };
-    Ok(match error.prove(distance, tolerance, 0, dec)? {
-        Span::Within(bound) => {
-            Span::Within(Rational::from_f64_exact(bound).expect("finite nonnegative bound"))
-        }
-        Span::Outside => Span::Outside,
-        Span::Unresolved => Span::Unresolved,
-    })
+    Ok(error
+        .prove(distance, tolerance, 0, dec)?
+        .map(|bound| Rational::from_f64_exact(bound).expect("finite nonnegative bound")))
 }

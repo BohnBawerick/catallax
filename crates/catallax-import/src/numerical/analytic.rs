@@ -1003,7 +1003,7 @@ pub(super) fn admit_definition(
 ) -> Result<StepImport, ImportError> {
     if let Some((parsed, family, offsets)) = family.filter(|_| spline_parts(file)) {
         return catallax_numbers::refund_on_refusal(|| {
-            if family == SplineFamily::Extended && !offsets.prepare_retry(file, dec)? {
+            if family == SplineFamily::Extended && !offsets.prepare_retry(dec)? {
                 return Err(refusal.into());
             }
             outside_family(file, parsed, dec)?;

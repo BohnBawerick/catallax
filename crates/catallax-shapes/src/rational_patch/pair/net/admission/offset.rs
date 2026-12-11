@@ -539,12 +539,7 @@ impl OffsetFit {
         let bounds = self.0.span_domain_budgeted(fit_span, dec)?;
         let source = offset_nets(source.value_net(), source_span, bounds, dec)?;
         let fit = offset_nets(&self.0, fit_span, bounds, dec)?;
-        Ok(
-            match interval::prove(&source, &fit, distance, tolerance, dec)? {
-                interval::Span::Within(bound) => Some(bound),
-                interval::Span::Outside | interval::Span::Unresolved => None,
-            },
-        )
+        interval::prove(&source, &fit, distance, tolerance, dec)
     }
 }
 

@@ -128,10 +128,23 @@ fn curve64(source: &RationalSplineCurve) -> Result<Curve64, ImportError> {
     .map_err(|_| unsupported("a spline edge has no binary64 form"))
 }
 
+type OffsetCertificate = n::surface::CertifiedSplineOffset;
+type ExtendedFits = Vec<(OffsetInput, Result<OffsetCertificate, Refusal>)>;
+
 #[derive(Default)]
 pub(crate) struct OffsetFits {
-    fits: BTreeMap<String, (OffsetInput, OffsetFit)>,
-    meridian: Option<(String, PreparedMeridian)>,
+    legacy: Vec<(OffsetInput, OffsetCertificate, u64)>,
+    refused: Option<LegacyRefusal>,
+    splines: ExtendedFits,
+    meridians: ExtendedFits,
+    prepared: Option<(crate::geometry_source::RetainedGeometry, PreparedMeridian)>,
+}
+
+struct LegacyRefusal {
+    source: crate::geometry_source::RetainedGeometry,
+    input: OffsetInput,
+    error: Refusal,
+    adaptive_eligible: bool,
 }
 
 struct PreparedMeridian {
@@ -159,18 +172,17 @@ impl PreparedMeridian {
     fn fit(
         self,
         face: &crate::Face,
-        target: &Rational,
+        target: Rational,
+        fits: &mut ExtendedFits,
         dec: &mut Decider,
     ) -> Result<(RationalSplineSurface, Option<Rational>), ImportError> {
-        let strip = decimal_parameters(self.strip, dec)?;
-        let fit = fit_offset(
-            &strip,
-            &self.distance,
+        let input = OffsetInput {
+            basis: decimal_parameters(self.strip, dec)?,
+            distance: self.distance,
             target,
-            n::surface::certified_offset,
-            dec,
-        )
-        .map_err(|error| offset_fit_error(face, &error))?;
+        };
+        let fit = extended_fit(fits, input, n::surface::certified_offset, dec)
+            .map_err(|error| offset_fit_error(face, error))?;
         Ok((
             self.revolution.sweep_fit(fit.net(), dec)?,
             Some(fit.error_upper_mm().clone()),
@@ -192,86 +204,60 @@ struct OffsetInput {
     target: Rational,
 }
 
-enum OffsetFit {
-    Certified(n::surface::CertifiedSplineOffset, u64),
-    Refused {
-        error: Refusal,
-        adaptive_eligible: bool,
-    },
-}
-
 impl OffsetFits {
     pub(crate) fn has_refusal(&self) -> bool {
-        self.fits
-            .values()
-            .any(|(_, fit)| matches!(fit, OffsetFit::Refused { .. }))
+        self.refused.is_some()
     }
 
-    pub(super) fn prepare_retry(
-        &mut self,
-        file: &crate::StepFile,
-        dec: &mut Decider,
-    ) -> Result<bool, ImportError> {
+    pub(super) fn prepare_retry(&mut self, dec: &mut Decider) -> Result<bool, ImportError> {
         if catallax_numbers::operation_work_left() == Some(0) {
             return Ok(false);
         }
-        for face in file.solids.iter().flat_map(|solid| &solid.faces) {
-            let Some((
-                _,
-                OffsetFit::Refused {
-                    adaptive_eligible, ..
-                },
-            )) = self.fits.get(&face.name)
-            else {
-                continue;
-            };
-            let crate::Surface::Retained(retained) = &face.surface else {
-                continue;
-            };
-            match retained.offset_revolution(dec)? {
-                Some((revolution, distance)) => {
-                    if let Some(prepared) =
-                        PreparedMeridian::new(Box::new(revolution), distance, dec)?
-                    {
-                        self.meridian = Some((face.name.clone(), prepared));
-                        return Ok(true);
-                    }
-                }
-                None if *adaptive_eligible => return Ok(true),
-                None => {}
-            }
+        let Some(refusal) = &self.refused else {
+            return Ok(false);
+        };
+        if let Some((revolution, distance)) = refusal.source.offset_revolution(dec)? {
+            self.prepared = PreparedMeridian::new(Box::new(revolution), distance, dec)?
+                .map(|prepared| (refusal.source.clone(), prepared));
+            return Ok(self.prepared.is_some());
         }
-        Ok(false)
+        Ok(refusal.adaptive_eligible)
     }
 
     fn spline_fit(
         &mut self,
         face: &crate::Face,
+        source: &crate::geometry_source::RetainedGeometry,
         input: OffsetInput,
         extended: bool,
         dec: &mut Decider,
     ) -> Result<(RationalSplineSurface, Option<Rational>), ImportError> {
-        let mut previous_refusal = None;
+        let result =
+            |fit: &OffsetCertificate| (fit.net().clone(), Some(fit.error_upper_mm().clone()));
         if extended {
-            for (_, fit) in self.fits.values().filter(|(key, _)| key == &input) {
-                match fit {
-                    OffsetFit::Certified(fit, work) => {
-                        dec.charge_work(*work)?;
-                        return Ok((fit.net().clone(), Some(fit.error_upper_mm().clone())));
-                    }
-                    OffsetFit::Refused {
-                        error,
-                        adaptive_eligible,
-                    } => {
-                        previous_refusal = Some((error, *adaptive_eligible));
-                    }
+            if let Some((_, fit, work)) = self.legacy.iter().find(|(key, _, _)| key == &input) {
+                // The failed legacy body returned this charge to the caller.
+                dec.charge_work(*work)?;
+                return Ok(result(fit));
+            }
+            let previous = self
+                .refused
+                .as_ref()
+                .filter(|refusal| refusal.input == input);
+            let fitter = match previous {
+                Some(refusal) if !refusal.adaptive_eligible => {
+                    return Err(offset_fit_error(face, &refusal.error));
                 }
-            }
-            if let Some((error, false)) = previous_refusal {
-                return Err(offset_fit_error(face, error));
-            }
+                Some(_) => n::surface::certified_adaptive_offset,
+                None => n::surface::certified_offset,
+            };
+            return extended_fit(&mut self.splines, input, fitter, dec)
+                .map(result)
+                .map_err(|error| offset_fit_error(face, error));
         }
 
+        // Legacy admission always performs and charges the original fit in
+        // face order, regardless of any proof retained for an extended pass.
         let before = catallax_numbers::current_operation_work().used;
         let mut adaptive_eligible = false;
         let fit = fit_offset(
@@ -279,58 +265,75 @@ impl OffsetFits {
             &input.distance,
             &input.target,
             |basis, distance, target, dec| {
-                if !extended {
-                    n::surface::certified_global_offset(
-                        basis,
-                        distance,
-                        target,
-                        &mut adaptive_eligible,
-                        dec,
-                    )
-                } else if previous_refusal.is_some() {
-                    n::surface::certified_adaptive_offset(basis, distance, target, dec)
-                } else {
-                    n::surface::certified_offset(basis, distance, target, dec)
-                }
+                n::surface::certified_global_offset(
+                    basis,
+                    distance,
+                    target,
+                    &mut adaptive_eligible,
+                    dec,
+                )
             },
             dec,
         );
         match fit {
             Ok(fit) => {
-                let result = (fit.net().clone(), Some(fit.error_upper_mm().clone()));
+                let result = result(&fit);
                 let work = catallax_numbers::current_operation_work()
                     .used
                     .saturating_sub(before);
-                self.fits
-                    .insert(face.name.clone(), (input, OffsetFit::Certified(fit, work)));
+                self.legacy.push((input, fit, work));
                 Ok(result)
             }
             Err(error) => {
-                let refusal = offset_fit_error(face, &error);
-                if !extended {
-                    self.fits.insert(
-                        face.name.clone(),
-                        (
-                            input,
-                            OffsetFit::Refused {
-                                error,
-                                adaptive_eligible,
-                            },
-                        ),
-                    );
-                }
-                Err(refusal)
+                let message = offset_fit_error(face, &error);
+                self.refused = Some(LegacyRefusal {
+                    source: source.clone(),
+                    input,
+                    error,
+                    adaptive_eligible,
+                });
+                Err(message)
             }
         }
     }
 
-    fn take_meridian(&mut self, face: &str) -> Option<PreparedMeridian> {
-        if self.meridian.as_ref().is_some_and(|(name, _)| name == face) {
-            self.meridian.take().map(|(_, prepared)| prepared)
+    fn take_meridian(
+        &mut self,
+        source: &crate::geometry_source::RetainedGeometry,
+    ) -> Option<PreparedMeridian> {
+        if self
+            .prepared
+            .as_ref()
+            .is_some_and(|(retained, _)| retained == source)
+        {
+            self.prepared.take().map(|(_, prepared)| prepared)
         } else {
             None
         }
     }
+}
+
+fn extended_fit<'a>(
+    fits: &'a mut ExtendedFits,
+    input: OffsetInput,
+    fitter: impl FnOnce(
+        &RationalSplineSurface,
+        Rational,
+        &Rational,
+        &mut Decider,
+    ) -> Result<OffsetCertificate, Refusal>,
+    dec: &mut Decider,
+) -> Result<&'a OffsetCertificate, &'a Refusal> {
+    let index = fits
+        .iter()
+        .position(|(key, _)| key == &input)
+        .unwrap_or_else(|| {
+            let result = fit_offset(&input.basis, &input.distance, &input.target, fitter, dec);
+            let index = fits.len();
+            fits.push((input, result));
+            index
+        });
+    fits[index].1.as_ref()
 }
 
 fn fit_offset(
@@ -364,15 +367,8 @@ pub(super) fn carrier(
         crate::Surface::BSpline(spline) => (spline.geometry.clone(), None),
         crate::Surface::Retained(retained) => {
             let target = &options.tolerance_mm / &Rational::from_i64(OFFSET_SHARE);
-            let prepared = offsets.take_meridian(&face.name);
-            if let Some(prepared) = prepared {
-                prepared.fit(face, &target, dec)?
-            } else if extended
-                && let Some((input, OffsetFit::Certified(fit, work))) = offsets.fits.get(&face.name)
-                && input.target == target
-            {
-                dec.charge_work(*work)?;
-                (fit.net().clone(), Some(fit.error_upper_mm().clone()))
+            if let Some(prepared) = offsets.take_meridian(retained) {
+                prepared.fit(face, target, &mut offsets.meridians, dec)?
             } else {
                 let Some((basis, distance)) = retained.offset_basis(&face.loops, extended, dec)?
                 else {
@@ -391,7 +387,7 @@ pub(super) fn carrier(
                             distance,
                             target,
                         };
-                        offsets.spline_fit(face, input, extended, dec)?
+                        offsets.spline_fit(face, retained, input, extended, dec)?
                     }
                     OffsetBasis::Revolution(revolution) => {
                         let prepared = PreparedMeridian::new(revolution, distance, dec)?
@@ -399,7 +395,7 @@ pub(super) fn carrier(
                                 face,
                                 "the revolution offset needs a certified meridian strip and nonzero distance",
                             ))?;
-                        prepared.fit(face, &target, dec)?
+                        prepared.fit(face, target, &mut offsets.meridians, dec)?
                     }
                     OffsetBasis::Other => {
                         return Err(refused(
@@ -1189,4 +1185,8 @@ fn p22_offset_carrier_reuses_fit_across_distinct_face_trims() {
     let (second, work) = fit(second, true, 100_000_000);
     assert_eq!(second.unwrap().unwrap().source, first.source);
     assert_eq!(work.refunded, 0);
+    assert!(
+        work.used < 10_000_000,
+        "a reused certificate only charges carrier construction"
+    );
 }

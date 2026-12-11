@@ -6,7 +6,7 @@
 mod common;
 
 use catallax_trace::curve_fit::{
-    Parameterization, approximate_within, fair_blend_curve_derivatives,
+    Parameterization, approximate_within, approximate_within_at, fair_blend_curve_derivatives,
 };
 use catallax_trace::spline::{BSplineCurve, NO_Z};
 use catallax_trace::vector::Vector3;
@@ -459,4 +459,60 @@ fn hostile_point_sets_are_refused_or_fitted() {
     let fit = approximate_within(&far, 3, Parameterization::Uniform, 1e2, far.len()).unwrap();
     assert!(fit.bound <= 1e2);
     assert_passes_within(&fit.curve, &far, 1e2, "far");
+}
+
+/// A fit at given parameters follows the data's own parameter, on its own
+/// domain: between the samples it stays on the source curve at the same
+/// parameter, which a chord-length fit of the same points does not.
+#[test]
+fn points_fit_at_their_given_parameters() {
+    use catallax_trace::Fault;
+    let source = |t: f64| Vector3::new(t.cos(), (2.0 * t).sin(), 0.0);
+    // Uneven parameters on a domain that is not [0, 1].
+    let parameters: Vec<f64> = (0..=40)
+        .map(|i| {
+            let s = f64::from(i) / 40.0;
+            0.3 + 1.8 * s * s
+        })
+        .collect();
+    let points: Vec<Vector3> = parameters.iter().map(|&t| source(t)).collect();
+    let fit = approximate_within_at(&points, &parameters, 3, 1e-8, points.len()).unwrap();
+    assert!(fit.bound <= 1e-8, "{}", fit.bound);
+    let interval = fit.curve.natural_interval();
+    assert_eq!([interval.min, interval.max], [0.3, 2.1]);
+    for pair in parameters.windows(2) {
+        let t = 0.5 * (pair[0] + pair[1]);
+        let error = fit.curve.evaluate_point(t).unwrap().distance(source(t));
+        assert!(error < 1e-5, "t = {t}: {error}");
+    }
+    let chord = approximate_within(
+        &points,
+        3,
+        Parameterization::ChordLength,
+        1e-8,
+        points.len(),
+    )
+    .unwrap();
+    let domain = chord.curve.natural_interval();
+    let at = |t: f64| domain.min + (domain.max - domain.min) * (t - 0.3) / 1.8;
+    assert!(
+        chord
+            .curve
+            .evaluate_point(at(1.2))
+            .unwrap()
+            .distance(source(1.2))
+            > 1e-3,
+        "a chord-length fit does not keep the given parameter"
+    );
+
+    let fault = |points: &[Vector3], parameters: &[f64]| {
+        approximate_within_at(points, parameters, 3, 1e-8, 40).unwrap_err()
+    };
+    assert_eq!(fault(&points[..3], &parameters[..2]), Fault::InvalidInput);
+    assert_eq!(
+        fault(&points[..3], &[0.0, 1.0, 1.0]),
+        Fault::InvalidInput,
+        "repeated parameter"
+    );
+    assert_eq!(fault(&points[..1], &parameters[..1]), Fault::Degenerate);
 }

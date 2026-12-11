@@ -16,6 +16,7 @@ catallax-recipe.workspace = true
 catallax-shapes.workspace = true
 catallax-step.workspace = true
 catallax-topology.workspace = true
+catallax-trace.workspace = true
 # Use the same math routines for sampled admission and export on every target.
 libm = { version = "0.2.16", default-features = false }
 serde = { version = "1", features = ["derive"] }

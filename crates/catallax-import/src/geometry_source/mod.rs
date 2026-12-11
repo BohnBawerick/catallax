@@ -321,6 +321,29 @@ impl RetainedGeometry {
             dec,
         )
     }
+    /// An `OFFSET_SURFACE`'s basis, read exactly as `recognized_surface`
+    /// reads a surface of a face bounded by `loops`, and its signed distance
+    /// in millimetres. `None` for any other surface.
+    pub(crate) fn offset_basis(
+        &self,
+        loops: &[crate::FaceLoop],
+        dec: &mut Decider,
+    ) -> Result<Option<(crate::Surface, catallax_numbers::Rational)>, ImportRefusal> {
+        let Geometry::Surface(Surface::Offset(basis, distance, _)) =
+            self.source.geometry(self.entity, dec)?
+        else {
+            return Ok(None);
+        };
+        let surface = crate::recognize::source_surface(
+            &self.source.graph,
+            basis,
+            loops,
+            &self.length_mm,
+            self.body,
+            dec,
+        )?;
+        Ok(Some((surface, &distance * &self.length_mm)))
+    }
     pub(crate) fn recognized_line(
         &self,
         dec: &mut Decider,

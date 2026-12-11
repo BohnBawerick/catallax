@@ -47,7 +47,12 @@ fn an_offset_spline_face_admits_as_a_fitted_face_with_a_proved_deviation() {
         .expect("the offset face records its fitted deviation");
     let upper = Rational::parse(&row.deviation_upper_mm).unwrap();
     assert_eq!(upper.sign(), Sign::Positive);
-    assert!(upper <= Rational::parse("1/1000000").unwrap());
+    // The fit's target: a quarter of the default 0.01 mm import tolerance.
+    assert!(upper <= Rational::parse("1/400").unwrap(), "{upper}");
+    println!(
+        "offset face deviation upper bound: {} mm",
+        row.deviation_upper_mm
+    );
 
     let written = catallax_step::numerical::build(body, &Default::default(), &mut dec).unwrap();
     written.check_written(written.bytes(), &mut dec).unwrap();

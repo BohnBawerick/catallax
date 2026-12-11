@@ -558,7 +558,7 @@ fn approximate_derivatives(
     end: &[Vector3],
     n: i64,
     p: usize,
-    parameterization: Parameterization,
+    u: &[f64],
 ) -> Result<(Vec<f64>, Vec<Vector3>), Fault> {
     // With no points SMLib's highest index is -1 and the count test fails.
     let m = points.len() as i64 - 1;
@@ -582,8 +582,10 @@ fn approximate_derivatives(
     let difference = |a: Vector3, b: Vector3| Vector3::new(a.x - b.x, a.y - b.y, a.z - b.z);
     let scaled = |alpha: f64, a: Vector3| Vector3::new(alpha * a.x, alpha * a.y, alpha * a.z);
     let (mm, nn) = (m as usize, n as usize);
-    let u = parameter_values(points, parameterization)?;
-    let knots = approximation_knots(&u, n, pi, k, l)?;
+    if u.len() != points.len() {
+        return Err(Fault::Degenerate);
+    }
+    let knots = approximation_knots(u, n, pi, k, l)?;
     let mut controls = vec![zero; nn + 1];
     let (_, derivatives) = basis_derivatives(&knots, p, u[0], false, k as usize)?;
     controls[0] = points[0];
@@ -856,9 +858,12 @@ impl BSplineCurve {
         };
         // SMLib's `lNumPoints - 1` is -1 for no control points.
         let n = controls as i64 - 1;
-        let (knots, controls) =
-            approximate_derivatives(points, &start, &end, n, degree, parameterization)
-                .map_err(|_| Fault::Degenerate)?;
+        if points.is_empty() {
+            return Err(Fault::Degenerate);
+        }
+        let u = parameter_values(points, parameterization)?;
+        let (knots, controls) = approximate_derivatives(points, &start, &end, n, degree, &u)
+            .map_err(|_| Fault::Degenerate)?;
         constructed(degree, knots, unweighted(controls, dimension))
     }
 }
@@ -949,19 +954,66 @@ pub fn approximate_within(
     if data.len() < 2 {
         return Err(Fault::Degenerate);
     }
+    let parameters = parameter_values(&data, parameterization)?;
+    search_within(&data, &parameters, degree, tolerance, most)
+}
+
+/// [`approximate_within`] with the data parameter of each point given rather
+/// than computed from the points, for a curve that must follow another
+/// curve's parameter, such as the u/v curve of an edge at the edge's own
+/// parameter. The parameters must be finite and strictly increasing; the
+/// curve's domain runs from the first to the last. Points are not merged, so
+/// a curve can stand still over an interval.
+///
+/// Refuses (`Fault::InvalidInput`) what [`approximate_within`] refuses, and
+/// a parameter count other than the point count, a parameter that is not
+/// finite and parameters that do not strictly increase; refuses
+/// (`Fault::Degenerate`) fewer than two points.
+pub fn approximate_within_at(
+    points: &[Vector3],
+    parameters: &[f64],
+    degree: usize,
+    tolerance: f64,
+    most: usize,
+) -> Result<ToleranceFit, Fault> {
+    if points.is_empty()
+        || points.len() != parameters.len()
+        || !(tolerance.is_finite() && tolerance > 0.0)
+        || !(1..=MAX_DEGREE).contains(&degree)
+        || points
+            .iter()
+            .any(|point| !(point.x.is_finite() && point.y.is_finite() && point.z.is_finite()))
+        || parameters.iter().any(|t| !t.is_finite())
+        || parameters.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+        return Err(Fault::InvalidInput);
+    }
+    if points.len() < 2 {
+        return Err(Fault::Degenerate);
+    }
+    search_within(points, parameters, degree, tolerance, most)
+}
+
+/// The count search of [`approximate_within`] over `data` at `parameters`.
+fn search_within(
+    data: &[Vector3],
+    parameters: &[f64],
+    degree: usize,
+    tolerance: f64,
+    most: usize,
+) -> Result<ToleranceFit, Fault> {
     let p = degree.min(data.len() - 1);
     if most < p + 1 {
         return Err(Fault::InvalidInput);
     }
     let cap = most.min(data.len());
-    let parameters = parameter_values(&data, parameterization)?;
     let mut fits = 0;
     let mut fit = |count: usize| -> Option<ToleranceFit> {
         fits += 1;
         let (knots, controls) =
-            approximate_derivatives(&data, &[], &[], count as i64 - 1, p, parameterization).ok()?;
+            approximate_derivatives(data, &[], &[], count as i64 - 1, p, parameters).ok()?;
         let curve = constructed(p, knots, unweighted(controls, 3)).ok()?;
-        let bound = point_bound(&curve, &parameters, &data).ok()?;
+        let bound = point_bound(&curve, parameters, data).ok()?;
         Some(ToleranceFit {
             curve,
             bound,

@@ -4,6 +4,7 @@ use super::*;
 use catallax_numbers::Ball;
 use catallax_shapes::{Circle, Cylinder};
 pub(super) mod constructed;
+mod spline;
 mod toroids;
 
 const BITS: u32 = 128;
@@ -228,15 +229,26 @@ fn curve(
                 ts.try_into().unwrap(),
             ))
         }
+        crate::Curve::BSpline(_) => spline::curve(edge, dec),
         _ => Err(unsupported(
             "the retained analytic source family requires finite lines and circular arcs",
         )),
     }
 }
 
+/// What the spline family adds to one solid's definition: the u/v curve of
+/// each edge use on a spline face, and each fitted face's deviation.
+#[derive(Default)]
+struct SplineParts {
+    native: Vec<n::NumericalNativeTrim>,
+    tolerances: Vec<crate::FaceTolerance>,
+}
+
 fn definition(
     solid: &Solid,
     repairs: &mut Vec<NumericalTopologyRepair>,
+    parts: &mut SplineParts,
+    options: &n::NumericalOptions,
     dec: &mut Decider,
 ) -> Result<n::NumericalDefinition, ImportError> {
     let mut result = n::NumericalDefinition {
@@ -248,13 +260,23 @@ fn definition(
     let mut vertices = BTreeMap::new();
     let mut edges = BTreeMap::<String, usize>::new();
     let mut source_curves = BTreeMap::new();
+    let mut built = Vec::with_capacity(solid.faces.len());
     for face in &solid.faces {
         dec.charge_work(1)?;
         if let crate::Surface::Retained(source) = &face.surface {
             toroids::retained_refusal(source, dec)?;
         }
-        let (carrier, _) = surface(face)?;
+        let spline_carrier = spline::carrier(solid, face, options, &mut parts.tolerances, dec)?;
+        let analytic = match &spline_carrier {
+            Some(_) => None,
+            None => Some(surface(face)?.0),
+        };
         let mut loops = Vec::new();
+        // The u/v point of each vertex on a spline face, shared by its uses.
+        let face_vertices = match &spline_carrier {
+            Some(spline) => spline.vertex_uvs(face, options)?,
+            None => BTreeMap::new(),
+        };
         let mut bounds: Vec<_> = face.loops.iter().collect();
         bounds.sort_by_key(|bound| !bound.outer);
         for bound in bounds {
@@ -299,6 +321,42 @@ fn definition(
                     } else {
                         (&source.end.point, &source.start.point)
                     };
+                    let sense = if forward {
+                        Sense::Same
+                    } else {
+                        Sense::Reversed
+                    };
+                    if let Some(spline) = &spline_carrier {
+                        let vertex_uv =
+                            [&source.start, &source.end].map(|vertex| face_vertices[&vertex.name]);
+                        let uv = spline.trim(
+                            face,
+                            loops.len(),
+                            trims.len(),
+                            &result.edges[index],
+                            vertex_uv,
+                            sense,
+                            options,
+                            &mut parts.native,
+                            dec,
+                        )?;
+                        trims.push(n::NumericalTrim {
+                            tag: catallax_topology::numerical::CopyTag::Independent,
+                            edge: index,
+                            sense,
+                            uv,
+                        });
+                        continue;
+                    }
+                    // A spline edge on a curved analytic face would need its own
+                    // u/v curve; only a plane takes one by projection.
+                    if matches!(result.edges[index].curve, Curve::BSpline(_))
+                        && !matches!(face.surface, crate::Surface::Plane(_))
+                    {
+                        return Err(unsupported(
+                            "the retained analytic source family requires finite lines and circular arcs",
+                        ));
+                    }
                     let mut start = parameters(a, face, dec)?;
                     let mut end = parameters(b, face, dec)?;
                     if matches!(face.surface, crate::Surface::Torus(..)) {
@@ -362,9 +420,19 @@ fn definition(
         if matches!(face.surface, crate::Surface::Torus(..)) {
             toroids::join_rims(&mut result, &mut loops, solid, face, repairs, dec)?;
         }
+        built.push((face, analytic, spline_carrier, loops));
+    }
+    // A spline face's exact carrier is built once every face's trims fit,
+    // so a face that cannot be trimmed refuses before that work.
+    for (face, analytic, spline, loops) in built {
+        let surface = match (analytic, spline) {
+            (Some(surface), _) => surface,
+            (None, Some(spline)) => spline.surface(face, dec)?,
+            (None, None) => unreachable!("every face has a carrier"),
+        };
         result.faces.push(n::NumericalFace {
             key: face.name.clone(),
-            surface: carrier,
+            surface,
             sense: if face.same_sense {
                 Sense::Same
             } else {
@@ -814,8 +882,94 @@ pub(super) fn import(
     )
 }
 
+/// Whether a face goes to the spline family rather than the analytic one.
+fn spline_face(face: &crate::Face) -> bool {
+    matches!(
+        face.surface,
+        crate::Surface::BSpline(_) | crate::Surface::Retained(_)
+    )
+}
+
+/// The refusal `definition` would reach for a face or edge kind outside
+/// both families, found before any carrier is built.
+fn unsupported_kind(file: &crate::StepFile) -> Result<(), ImportError> {
+    for face in file.solids.iter().flat_map(|solid| &solid.faces) {
+        if matches!(
+            face.surface,
+            crate::Surface::Sphere(..) | crate::Surface::Cone45(..)
+        ) {
+            return Err(unsupported(
+                "the retained analytic source family requires planes, cylinders, fitted cones or ring tori",
+            ));
+        }
+        let curved = !matches!(face.surface, crate::Surface::Plane(_)) && !spline_face(face);
+        for edge in face.loops.iter().flat_map(|bound| &bound.edges) {
+            let spline = matches!(edge.curve, crate::Curve::BSpline(_));
+            if !(spline
+                || matches!(
+                    edge.curve,
+                    crate::Curve::Line(..) | crate::Curve::Circle(..)
+                ))
+                || (spline && curved)
+            {
+                return Err(unsupported(
+                    "the retained analytic source family requires finite lines and circular arcs",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`admit_definition_inner`]. A file with a spline face is an optional
+/// attempt: a refusal gives its work back, so the native admission that
+/// follows starts with the allowance it had before this family existed.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn admit_definition(
+    cap: &mut super::EdgeCap,
+    file: &crate::StepFile,
+    verified_sha256: &str,
+    refusal: ImportRefusal,
+    options: &n::NumericalOptions,
+    permit_planar: bool,
+    recorded: Option<&Rational>,
+    dec: &mut Decider,
+) -> Result<StepImport, ImportError> {
+    if file
+        .solids
+        .iter()
+        .flat_map(|solid| &solid.faces)
+        .any(spline_face)
+    {
+        catallax_numbers::refund_on_refusal(|| {
+            unsupported_kind(file)?;
+            admit_definition_inner(
+                cap,
+                file,
+                verified_sha256,
+                refusal,
+                options,
+                permit_planar,
+                recorded,
+                dec,
+            )
+        })
+    } else {
+        admit_definition_inner(
+            cap,
+            file,
+            verified_sha256,
+            refusal,
+            options,
+            permit_planar,
+            recorded,
+            dec,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn admit_definition_inner(
     cap: &mut super::EdgeCap,
     file: &crate::StepFile,
     verified_sha256: &str,
@@ -852,7 +1006,7 @@ pub(super) fn admit_definition(
         // that separate family receives its own complete qualification.
         return Err(refusal.into());
     }
-    let face_tolerances = file
+    let mut face_tolerances = file
         .solids
         .iter()
         .map(crate::cone::tolerances)
@@ -873,19 +1027,35 @@ pub(super) fn admit_definition(
     let intersection_checks = intersection_checks(file, OPTIONAL_EXACT_WORK, dec)?;
     let mut bodies = Vec::new();
     let mut topology_repairs = Vec::new();
+    let mut fitted = Vec::new();
+    let mut spline_family = false;
     for solid in &file.solids {
         let repairs = topology_repairs.len();
-        let definition = definition(solid, &mut topology_repairs, dec)?;
+        let mut parts = SplineParts::default();
+        let definition = definition(
+            solid,
+            &mut topology_repairs,
+            &mut parts,
+            &continuation_options,
+            dec,
+        )?;
         // The recorded tolerance is that of the file's own entities. A cone
-        // fitted to the source or a seam this reader derived is not one of
-        // them, so such a body is measured.
-        let recorded =
-            recorded.filter(|_| face_tolerances.is_empty() && topology_repairs.len() == repairs);
+        // or offset fitted to the source, a u/v curve or a seam this reader
+        // derived is not one of them, so such a body is measured.
+        let recorded = recorded.filter(|_| {
+            face_tolerances.is_empty()
+                && parts.native.is_empty()
+                && parts.tolerances.is_empty()
+                && topology_repairs.len() == repairs
+        });
+        spline_family |= !parts.native.is_empty() || !parts.tolerances.is_empty();
+        fitted.extend(parts.tolerances);
         bodies.push((
             solid.name.clone(),
             super::admit(
                 &solid.name,
                 definition,
+                parts.native,
                 &continuation_options,
                 recorded,
                 cap,
@@ -893,6 +1063,7 @@ pub(super) fn admit_definition(
             )?,
         ));
     }
+    face_tolerances.extend(fitted);
     if bodies.is_empty() {
         return Err(unsupported("source contains no numerical solids"));
     }
@@ -914,7 +1085,12 @@ pub(super) fn admit_definition(
         source_admission: Some(NumericalSourceAdmission {
             strict_refusal: refusal,
             tolerance_mm: options.tolerance_mm.clone(),
-            method: "retained_shared_analytic_boundaries/3".into(),
+            method: if spline_family {
+                "retained_shared_spline_boundaries/1"
+            } else {
+                "retained_shared_analytic_boundaries/3"
+            }
+            .into(),
             topology_repairs,
             intersection_checks: intersection_checks.pairs,
             optional_exact_work_reserved: intersection_checks.optional_work_reserved,

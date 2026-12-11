@@ -372,7 +372,15 @@ fn import_document(
         let definition = planar_definition(solid, dec)?;
         bodies.push((
             solid.name.clone(),
-            admit(&solid.name, definition, options, recorded, cap, dec)?,
+            admit(
+                &solid.name,
+                definition,
+                Vec::new(),
+                options,
+                recorded,
+                cap,
+                dec,
+            )?,
         ));
     }
     Ok(StepImport::Numerical(Box::new(NumericalImport {
@@ -392,6 +400,7 @@ fn import_document(
 fn admit(
     solid: &str,
     definition: n::NumericalDefinition,
+    native_trims: Vec<n::NumericalNativeTrim>,
     options: &n::NumericalOptions,
     recorded: Option<&Rational>,
     cap: &mut EdgeCap,
@@ -401,7 +410,7 @@ fn admit(
         Some(recorded) => n::admit_recorded(
             catallax_topology::BodyKind::Solid,
             definition,
-            Vec::new(),
+            native_trims,
             options.clone(),
             recorded,
             dec,
@@ -409,7 +418,7 @@ fn admit(
         None => n::admit_import_under(
             n::gap::Limits { work: cap.work },
             definition,
-            Vec::new(),
+            native_trims,
             options.clone(),
             dec,
         )

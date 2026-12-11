@@ -377,9 +377,9 @@ mod tests {
             let (sin, cos) = sin_cos(point(x));
             assert!(overlaps(sin, ball(x).sin().to_interval()), "sin {x}");
             assert!(overlaps(cos, ball(x).cos().to_interval()), "cos {x}");
-            // The reduction by quarter turns costs a rounding of pi over two
-            // for each.
-            let tight = 2e-15 * (1.0 + x.abs());
+            // A few tens of outward roundings in the series, and a rounding
+            // of pi over two for each quarter turn of the reduction.
+            let tight = 1e-14 * (1.0 + x.abs());
             assert!(
                 sin.width() <= tight && cos.width() <= tight,
                 "{x}: {sin:?} {cos:?}"

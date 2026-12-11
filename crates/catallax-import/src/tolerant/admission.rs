@@ -814,10 +814,13 @@ enum Tried<T> {
 /// no smaller: every body a pass tries may spend at least what the pass
 /// started with over the number of bodies it tries. A pass charges and
 /// gives back at most what it started with, and the last pass at most that
-/// for each of its bodies. Once a round has given back [`GIVE_BACK`] times
-/// the allowance it started with, it tries the rest of its bodies as
-/// before, one after another with no share. A try gives back at most what
-/// was left when it began, so a round does at most `GIVE_BACK + 2` times
+/// for each of its bodies. Once a round has given back more than
+/// [`GIVE_BACK`] times the allowance it started with, it tries the rest of
+/// its bodies as before, one after another with no share. More than, and not
+/// as much as: tries that each give back all they could reach exactly that
+/// many times it, and whether one of them stopped a unit short of its share
+/// must not decide whether the next runs with one. A try gives back at most
+/// what was left when it began, so a round does at most `GIVE_BACK + 2` times
 /// that allowance's work. A shared pass sets a share of all the request
 /// has left only for a try that protects a later round, and such a body is
 /// not tried again in that round. Otherwise it sets no share at or above
@@ -843,8 +846,9 @@ fn over_rounds<T>(
         let mut waiting: Vec<usize> = (0..bodies)
             .filter(|&index| !ended[index] && !needed.is_some_and(|needed| !needed[index]))
             .collect();
-        // What this round may still give back.
-        let mut to_give_back = left().map(|left| left.saturating_mul(GIVE_BACK));
+        // What this round may still give back: a unit past [`GIVE_BACK`] times
+        // what it starts with, so that giving back exactly that leaves it.
+        let mut to_give_back = left().map(|left| left.saturating_mul(GIVE_BACK).saturating_add(1));
         // Whether this pass shares the allowance; the last does not.
         let mut shared = true;
         while !waiting.is_empty() {
@@ -1263,6 +1267,53 @@ mod round_tests {
     }
 
     #[test]
+    fn tries_that_give_back_all_they_could_leave_the_next_one_its_share() {
+        // Four bodies that never finish, each stopped exactly at its share:
+        // the shared pass gives back the allowance once and the first three
+        // tries of the last pass three times more. That is [`GIVE_BACK`]
+        // times it and no more, so the fourth still runs under a share and
+        // gives its work back. With no share it would spend the request, and
+        // what follows the round would find nothing left.
+        let shares = |bodies: usize| {
+            let mut tried = Vec::new();
+            over_rounds(
+                bodies,
+                &[AS_WRITTEN],
+                None,
+                |_, body, share| {
+                    tried.push((body, share));
+                    match share {
+                        Some(units) => Tried::<usize>::Stopped {
+                            failure: refused("a share stop"),
+                            given_back: units,
+                        },
+                        None => Tried::Refused(refused("numbers.operation-budget")),
+                    }
+                },
+                || Some(40),
+                || false,
+            );
+            tried
+        };
+        assert_eq!(
+            shares(4),
+            [
+                (0, Some(10)),
+                (1, Some(10)),
+                (2, Some(10)),
+                (3, Some(10)),
+                (0, Some(40)),
+                (1, Some(40)),
+                (2, Some(40)),
+                (3, Some(40)),
+            ]
+        );
+        // A fifth body is past it: the round has given back more, and that
+        // body is tried as before, with no share.
+        assert_eq!(shares(5).last(), Some(&(4, None)));
+    }
+
+    #[test]
     fn bodies_that_ran_out_are_tried_again_and_after_a_pass_that_ends_none_each_may_spend_all() {
         // The request has 30 units left throughout: the stopped tries give
         // back what they charged and the admitted body charges nothing. The
@@ -1302,46 +1353,6 @@ mod round_tests {
         );
         assert_eq!(admitted, [2, 0, 1]);
         assert!(refusals.iter().all(Option::is_none));
-    }
-
-    #[test]
-    fn a_round_gives_back_at_most_four_times_its_allowance() {
-        // Four bodies that never finish, with 10 units left throughout. The
-        // first pass gives back 10 and the last 10 a body, until the round
-        // has given back 40. The last body is then tried as before.
-        let mut tried = Vec::new();
-        let (admitted, refusals) = over_rounds(
-            4,
-            &[AS_WRITTEN],
-            None,
-            |_, body, share| {
-                tried.push((body, share));
-                match share {
-                    Some(units) => Tried::Stopped {
-                        failure: refused("a share stop"),
-                        given_back: units,
-                    },
-                    None => Tried::<usize>::Refused(refused("the allowance ran out")),
-                }
-            },
-            || Some(10),
-            || false,
-        );
-        assert_eq!(
-            tried,
-            [
-                (0, Some(2)),
-                (1, Some(2)),
-                (2, Some(3)),
-                (3, Some(3)),
-                (0, Some(10)),
-                (1, Some(10)),
-                (2, Some(10)),
-                (3, None),
-            ]
-        );
-        assert!(admitted.is_empty());
-        assert!(refusals.iter().all(Option::is_some));
     }
 
     #[test]

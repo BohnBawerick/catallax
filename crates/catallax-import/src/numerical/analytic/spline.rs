@@ -943,7 +943,7 @@ mod join_tests {
     fn a_partial_knot_line_does_not_disconnect_the_chart() {
         let mut dec = Decider::default();
         let knots = [0, 0, 1, 2, 2].map(Rational::from_i64).to_vec();
-        let make = |partial| {
+        let make = |partial: bool| {
             let points = (0..3)
                 .flat_map(|x| {
                     (0..3).map(move |y| {

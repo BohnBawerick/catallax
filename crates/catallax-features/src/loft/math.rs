@@ -7,9 +7,11 @@ use catallax_shapes::BSplineSurface;
 #[cfg(test)]
 mod tests;
 
-pub(super) type H = [Real; 4];
+pub(crate) type H = [Real; 4];
 
-pub(super) struct Interval {
+/// One common parameter interval of a loop, with every section's Bezier
+/// controls on it. All sections share one positive denominator.
+pub(crate) struct Interval {
     pub bounds: [Rational; 2],
     pub sections: Vec<Vec<H>>,
 }

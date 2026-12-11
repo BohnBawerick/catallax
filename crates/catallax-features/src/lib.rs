@@ -81,6 +81,7 @@ pub mod import_replace;
 /// Lattice cell templates and parameter checks, shared with the field kernel.
 pub mod lattice;
 mod loft;
+pub mod loft_proposal;
 mod mesh_import;
 mod mesh_ops;
 /// Separate checked numerical edit definitions and replay.
@@ -117,6 +118,7 @@ pub use certified::{
     BodyCertificate, CertificateKey, CertifiedBuilt, EnvelopeRegion, JunctionCertificate,
     PrismTarget, SaddleRegion, SphereBandRegion, certify_junction,
 };
+pub use deform::DeformBounds;
 pub use draft_build::ConsumedFace;
 pub use evaluate::{
     BuildError, Built, EvaluationCheckpoint, EvaluationOutcome, HoleEvaluation, ImportFiles,

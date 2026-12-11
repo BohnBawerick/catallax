@@ -32,22 +32,27 @@ pub enum Edit {
         /// Current source-scoped face key.
         face: String,
     },
-    /// Remove a four-sided cylindrical blend between planar side supports.
+    /// Remove a four-sided cylindrical blend between planar side supports, or
+    /// the chain of cylindrical blends it meets, such as mitred rounds.
     DeleteFillet {
         /// Current source-scoped cylindrical blend key.
         face: String,
     },
     /// Remove the connected coaxial cavity containing this inward wall.
     DeleteHole {
-        /// One inward cylindrical wall of the connected cavity.
+        /// One inward cylindrical or conical wall of the connected cavity.
         face: String,
     },
-    /// Translate a support and reconstruct its intersections with neighbours.
+    /// Turn a support about a line, then translate it, and reconstruct its
+    /// intersections with neighbours. Only a planar support can turn.
     MoveFace {
         /// Current source-scoped face key.
         face: String,
-        /// Requested support translation, not a healing displacement.
+        /// Requested support translation, applied after any turn. It is not a
+        /// healing displacement.
         translation_mm: Vec3,
+        /// Optional turn about a fixed line, applied before the translation.
+        turn: Option<Box<Turn>>,
     },
     /// Positive distance follows the face's material-outward normal.
     OffsetFace {
@@ -65,6 +70,18 @@ pub enum Edit {
     },
 }
 
+/// A right-handed turn about a fixed line, in millimetres and degrees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Turn {
+    /// A point on the line.
+    pub origin_mm: Vec3,
+    /// The line's direction, of any non-zero length. Looking against it, the
+    /// turn is counter-clockwise.
+    pub axis: Vec3,
+    /// The turn, in degrees.
+    pub angle_degrees: Rational,
+}
+
 /// Accuracy of the changed supports and rational endpoint construction only.
 /// This never upgrades the resulting body to exact material authority.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,7 +91,8 @@ pub enum Construction {
     /// Separate numerical support-offset and endpoint-intersection bounds.
     /// Neither is a global source-to-result or topology certificate.
     Numerical {
-        /// Absolute whole-plane displacement error, in millimetres.
+        /// Absolute whole-plane displacement error, in millimetres. For a
+        /// turned plane, the bound holds over the moved face.
         offset_error_upper_mm: Rational,
         /// Distance to a reconstructed boundary intersection, in millimetres.
         intersection_error_upper_mm: Rational,
@@ -337,15 +355,94 @@ impl DirectSolid {
                 removal::face(&mut faces, face, false, &options.tolerance_mm, dec)?
             }
             Edit::DeleteFillet { face } => {
-                removal::face(&mut faces, face, true, &options.tolerance_mm, dec)?
+                // A chain of blends runs only where the four-sided rule refuses.
+                let mut single = faces.clone();
+                match removal::face(&mut single, face, true, &options.tolerance_mm, dec) {
+                    Ok(construction) => {
+                        faces = single;
+                        construction
+                    }
+                    Err(ImportError::Numerical(refusal)) if refusal.code.starts_with("direct.") => {
+                        match removal::chain(&mut faces, face, &options.tolerance_mm, dec)? {
+                            Some(construction) => construction,
+                            None => return Err(refusal.into()),
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
             }
-            Edit::DeleteHole { face } => removal::hole(&mut faces, face, dec)?,
+            Edit::DeleteHole { face } => {
+                // Conical walls join only where the cylinders alone refuse.
+                let mut cylinders = faces.clone();
+                match removal::hole(&mut cylinders, face, false, dec) {
+                    Ok(construction) => {
+                        faces = cylinders;
+                        construction
+                    }
+                    Err(ImportError::Numerical(refusal)) if refusal.code.starts_with("direct.") => {
+                        removal::hole(&mut faces, face, true, dec)?
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             Edit::MoveFace {
                 face,
                 translation_mm,
-            } => support::move_face(&mut faces, face, translation_mm, dec)?,
+                turn,
+            } => {
+                // Tangent blends follow only where the face alone refuses.
+                let mut alone = faces.clone();
+                match support::move_face(
+                    &mut alone,
+                    face,
+                    translation_mm,
+                    turn.as_deref(),
+                    &options.tolerance_mm,
+                    dec,
+                ) {
+                    Ok(construction) => {
+                        faces = alone;
+                        construction
+                    }
+                    Err(ImportError::Numerical(refusal))
+                        if turn.is_none() && refusal.code.starts_with("direct.") =>
+                    {
+                        match support::carry(
+                            &mut faces,
+                            face,
+                            translation_mm,
+                            Rational::zero(),
+                            &options.tolerance_mm,
+                            dec,
+                        )? {
+                            Some(construction) => construction,
+                            None => return Err(refusal.into()),
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             Edit::OffsetFace { face, distance_mm } => {
-                support::offset(&mut faces, face, distance_mm, &options, dec)?
+                let mut alone = faces.clone();
+                match support::offset(&mut alone, face, distance_mm, &options, dec) {
+                    Ok(construction) => {
+                        faces = alone;
+                        construction
+                    }
+                    Err(ImportError::Numerical(refusal)) if refusal.code.starts_with("direct.") => {
+                        match support::carry_offset(
+                            &mut faces,
+                            face,
+                            distance_mm,
+                            &options.tolerance_mm,
+                            dec,
+                        )? {
+                            Some(construction) => construction,
+                            None => return Err(refusal.into()),
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             Edit::ReplaceFace { face, surface } => {
                 support::replace(&mut faces, face, surface, dec)?

@@ -1,4 +1,5 @@
-//! Circular sections joined by a C1 homogeneous cubic fit.
+//! Circular or curvature-continuous sections joined by a C1 homogeneous
+//! cubic fit.
 //!
 //! The atlas proves only the carrier's regular charts and joins. Its agreement
 //! with the rolling ball and support rails is numerical, checked at the stated
@@ -7,8 +8,25 @@
 use super::*;
 use crate::BSplineSurface;
 
+/// Three homogeneous rows of a circular section and two parameter pairs.
 const ROWS: usize = 16;
 type Packed = [Rational; ROWS];
+/// Six polynomial rows of a curvature-continuous section and two parameter pairs.
+const SMOOTH_ROWS: usize = 28;
+
+/// The section a fitted strip carries between its two contact rails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NumericalFilletSection {
+    /// The rolling ball's circular arc (RECIPE.md section 4.5).
+    Circular,
+    /// SMLib's degree-5 blend curve of continuity 2 between the same
+    /// contacts, with tangent lengths scaled by `fullness` (RECIPE.md
+    /// section 4.5.3).
+    Curvature {
+        /// The thumbweight `w`, `0 < w <= 5/4`.
+        fullness: Rational,
+    },
+}
 
 #[cfg(test)]
 #[path = "numerical_carrier/tests.rs"]
@@ -33,7 +51,10 @@ fn packed(
     node: &NumericalSpineNode,
     dec: &mut Decider,
 ) -> Result<Packed, Refusal> {
-    let radius = problem.supports[0].distance.abs().to_f64_nearest();
+    let radius = match problem.scale(&node.tau, dec)? {
+        None => problem.supports[0].distance.abs().to_f64_nearest(),
+        Some((scale, _)) => problem.supports[0].distance.abs().to_f64_nearest() * scale,
+    };
     let mut points = [[0.0; 3]; 2];
     let mut directions = [[0.0; 3]; 2];
     for side in 0..2 {
@@ -75,6 +96,130 @@ fn packed(
     for side in 0..2 {
         for axis in 0..2 {
             result[12 + side * 2 + axis] = node.parameters[side][axis].clone();
+        }
+    }
+    Ok(result)
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).map(|i| a[i] * b[i]).sum()
+}
+
+/// A station's two contact points, the unit directions from the centre to
+/// them and their native parameters.
+struct Feet {
+    points: [[f64; 3]; 2],
+    directions: [[f64; 3]; 2],
+    parameters: [[f64; 2]; 2],
+}
+
+/// The contact points and the unit directions from the centre to them.
+fn feet(problem: &Problem, node: &NumericalSpineNode, dec: &mut Decider) -> Result<Feet, Refusal> {
+    let mut points = [[0.0; 3]; 2];
+    let mut directions = [[0.0; 3]; 2];
+    let mut parameters = [[0.0; 2]; 2];
+    for side in 0..2 {
+        let support = &problem.supports[side];
+        let at = node.parameters[side]
+            .each_ref()
+            .map(Rational::to_f64_nearest);
+        let (point, normal) = support.contact_f64(at, dec)?;
+        points[side] = point;
+        parameters[side] = at;
+        let sign = if support.distance.sign() == Sign::Negative {
+            1.0
+        } else {
+            -1.0
+        };
+        directions[side] = normal.map(|v| sign * v);
+    }
+    Ok(Feet {
+        points,
+        directions,
+        parameters,
+    })
+}
+
+/// The smallest positive root of `a t^2 + b t + c`.
+fn smallest_positive_root(a: f64, b: f64, c: f64) -> Option<f64> {
+    let roots = if a.abs() <= 1e-14 * (b.abs() + c.abs()) {
+        vec![-c / b]
+    } else {
+        let discriminant = b * b - 4.0 * a * c;
+        if discriminant < 0.0 {
+            return None;
+        }
+        let q = -0.5 * (b + b.signum() * discriminant.sqrt());
+        vec![q / a, c / q]
+    };
+    roots
+        .into_iter()
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .min_by(f64::total_cmp)
+}
+
+/// SMLib's blend curve of continuity 2 between the station's contacts
+/// (`SmBlendCurveCrossSectionFSG::CreateSurfaceFromCurves`), as six Bezier
+/// controls of weight one. Its end tangents run along the circular arc's,
+/// at the length of `SmBSplineCurve::FairBlendCurveDerivatives` times the
+/// fullness, and its end second derivatives are those of each support's
+/// straight parameter line through the contact (RECIPE.md section 4.5.3).
+fn smooth_packed(
+    problem: &Problem,
+    node: &NumericalSpineNode,
+    fullness: f64,
+    dec: &mut Decider,
+) -> Result<[Rational; SMOOTH_ROWS], Refusal> {
+    let Feet {
+        points,
+        directions,
+        parameters,
+    } = feet(problem, node, dec)?;
+    let chord: [f64; 3] = std::array::from_fn(|i| points[1][i] - points[0][i]);
+    // The arc's unit tangent at a contact, running from the first contact to
+    // the second: the chord less its part along the radius there.
+    let tangent = |direction: [f64; 3]| -> Result<[f64; 3], Refusal> {
+        let along = dot(chord, direction);
+        let t: [f64; 3] = std::array::from_fn(|i| chord[i] - along * direction[i]);
+        let length = norm(t);
+        if !length.is_finite() || length <= 1e-12 * norm(chord).max(1e-300) {
+            return Err(bad("curvature-continuous section has no arc tangent"));
+        }
+        Ok(t.map(|v| v / length))
+    };
+    let tangents = [tangent(directions[0])?, tangent(directions[1])?];
+    // SMLib's fairing: the smallest positive t with |a + t T_a - (b - t T_b)|
+    // = t makes the three legs of the cubic Hermite polygon equal.
+    let gap: [f64; 3] = std::array::from_fn(|i| points[0][i] - points[1][i]);
+    let sum: [f64; 3] = std::array::from_fn(|i| tangents[0][i] + tangents[1][i]);
+    let leg = smallest_positive_root(dot(sum, sum) - 1.0, 2.0 * dot(gap, sum), dot(gap, gap))
+        .ok_or_else(|| bad("curvature-continuous section has no fairing length"))?;
+    let length = 3.0 * leg * fullness;
+    let mut accelerations = [[0.0; 3]; 2];
+    for side in 0..2 {
+        accelerations[side] =
+            problem.supports[side].line_acceleration(parameters[side], tangents[side], dec)?;
+    }
+    // Bezier controls from the end jets: q'(0) = 5 (P1 - P0) and
+    // q''(0) = 20 (P2 - 2 P1 + P0), and the same backwards at the far end.
+    let step = length / 5.0;
+    let bend = length * length / 20.0;
+    let p0 = points[0];
+    let p1: [f64; 3] = std::array::from_fn(|i| p0[i] + step * tangents[0][i]);
+    let p2: [f64; 3] = std::array::from_fn(|i| 2.0 * p1[i] - p0[i] + bend * accelerations[0][i]);
+    let p5 = points[1];
+    let p4: [f64; 3] = std::array::from_fn(|i| p5[i] - step * tangents[1][i]);
+    let p3: [f64; 3] = std::array::from_fn(|i| 2.0 * p4[i] - p5[i] + bend * accelerations[1][i]);
+    let mut result: [Rational; SMOOTH_ROWS] = std::array::from_fn(|_| Rational::zero());
+    for (row, point) in [p0, p1, p2, p3, p4, p5].into_iter().enumerate() {
+        for i in 0..3 {
+            result[row * 4 + i] = rational(point[i])?;
+        }
+        result[row * 4 + 3] = Rational::one();
+    }
+    for side in 0..2 {
+        for axis in 0..2 {
+            result[24 + side * 2 + axis] = node.parameters[side][axis].clone();
         }
     }
     Ok(result)
@@ -150,17 +295,22 @@ pub(super) fn hermite<'a, const N: usize>(
     (knots, controls)
 }
 
-struct Candidate {
+struct Candidate<const N: usize> {
     surface: BSplineSurface,
     rails: [BSplineCurve; 2],
     parameters: [BSplineCurve; 2],
-    data: Vec<Packed>,
+    data: Vec<[Rational; N]>,
 }
-fn candidate(
+/// Homogeneous section rows in a packed station of `N` values.
+const fn rows(n: usize) -> usize {
+    (n - 4) / 4
+}
+fn candidate<const N: usize>(
     nodes: &[NumericalSpineNode],
-    values: &[Packed],
+    values: &[[Rational; N]],
     dec: &mut Decider,
-) -> Result<Candidate, Refusal> {
+) -> Result<Candidate<N>, Refusal> {
+    let rows = rows(N);
     dec.charge_work((nodes.len() as u64) * 128)?;
     let (mut knots, data) = hermite(nodes, |i| &values[i]);
     // The two handles at an interior station share the exact homogeneous jet.
@@ -175,8 +325,8 @@ fn candidate(
         keep
     });
     let count = 2 * nodes.len();
-    let mut controls = Vec::with_capacity(3 * count);
-    let mut weights = Vec::with_capacity(3 * count);
+    let mut controls = Vec::with_capacity(rows * count);
+    let mut weights = Vec::with_capacity(rows * count);
     let mut rail_points: [Vec<Point3>; 2] = std::array::from_fn(|_| Vec::with_capacity(count));
     let mut rail_weights: [Vec<Real>; 2] = std::array::from_fn(|_| Vec::with_capacity(count));
     let mut parameters: [Vec<Point3>; 2] = std::array::from_fn(|_| Vec::with_capacity(count));
@@ -184,7 +334,7 @@ fn candidate(
         if index != 0 && index + 1 != data.len() && index % 3 == 0 {
             continue;
         }
-        for row in 0..3 {
+        for row in 0..rows {
             let weight = &entry[4 * row + 3];
             if weight.sign() != Sign::Positive {
                 return Err(bad(
@@ -196,8 +346,8 @@ fn candidate(
                 Real::from_rational(&entry[4 * row + 1] / weight),
                 Real::from_rational(&entry[4 * row + 2] / weight),
             );
-            if row != 1 {
-                let side = usize::from(row == 2);
+            if row == 0 || row + 1 == rows {
+                let side = usize::from(row != 0);
                 rail_points[side].push(point.clone());
                 rail_weights[side].push(Real::from_rational(weight.clone()));
             }
@@ -206,19 +356,21 @@ fn candidate(
         }
         for side in 0..2 {
             parameters[side].push(Point3::new(
-                Real::from_rational(entry[12 + 2 * side].clone()),
-                Real::from_rational(entry[13 + 2 * side].clone()),
+                Real::from_rational(entry[4 * rows + 2 * side].clone()),
+                Real::from_rational(entry[4 * rows + 1 + 2 * side].clone()),
                 Real::zero(),
             ));
         }
     }
     let surface = BSplineSurface::new(
-        [3, 2],
+        [3, rows - 1],
         [
             knots.clone(),
-            [0, 0, 0, 1, 1, 1].map(Rational::from_i64).to_vec(),
+            (0..2 * rows)
+                .map(|i| Rational::from_i64(i64::from(i >= rows)))
+                .collect(),
         ],
-        [count, 3],
+        [count, rows],
         controls,
         weights,
         dec,
@@ -241,15 +393,24 @@ fn candidate(
         data,
     })
 }
-fn section(row: &Packed, parameter: &Rational) -> [Rational; 3] {
+/// The section of one packed station at `parameter` across it.
+fn section<const N: usize>(row: &[Rational; N], parameter: &Rational) -> [Rational; 3] {
+    let degree = rows(N) - 1;
     let other = Rational::one() - parameter.clone();
-    let basis = [
-        other.clone() * other.clone(),
-        Rational::from_i64(2) * other * parameter.clone(),
-        parameter.clone() * parameter.clone(),
-    ];
+    let basis: Vec<Rational> = (0..=degree)
+        .map(|j| {
+            let mut value = Rational::from_i64(validation::binomial(degree, j));
+            for _ in 0..j {
+                value = value * parameter.clone();
+            }
+            for _ in j..degree {
+                value = value * other.clone();
+            }
+            value
+        })
+        .collect();
     let h: [Rational; 4] = std::array::from_fn(|i| {
-        (0..3).fold(Rational::zero(), |sum, j| sum + &basis[j] * &row[j * 4 + i])
+        (0..=degree).fold(Rational::zero(), |sum, j| sum + &basis[j] * &row[j * 4 + i])
     });
     std::array::from_fn(|i| &h[i] / &h[3])
 }
@@ -280,7 +441,39 @@ impl NumericalSplineFillet {
     /// points of every longitudinal span and five points of each section check
     /// the fit. Both native rails are checked on their original supports there.
     /// No complete deviation bound or exact rolling-ball authority is claimed.
-    pub fn fit(mut spine: NumericalFilletSpine, dec: &mut Decider) -> Result<Self, Refusal> {
+    pub fn fit(spine: NumericalFilletSpine, dec: &mut Decider) -> Result<Self, Refusal> {
+        Self::fit_section(spine, &NumericalFilletSection::Circular, dec)
+    }
+
+    /// Fits `section` between the contacts of this numerical branch, checked
+    /// as [`Self::fit`] checks circular sections: against the same section
+    /// rebuilt at each sampled station.
+    pub fn fit_section(
+        spine: NumericalFilletSpine,
+        section: &NumericalFilletSection,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        match section {
+            NumericalFilletSection::Circular => Self::fit_rows(spine, packed, dec),
+            NumericalFilletSection::Curvature { fullness } => {
+                let fullness = fullness.to_f64_nearest();
+                if !(fullness > 0.0 && fullness <= 1.25) {
+                    return Err(bad("curvature-continuous fullness must be in (0, 5/4]"));
+                }
+                Self::fit_rows(
+                    spine,
+                    |problem, node, dec| smooth_packed(problem, node, fullness, dec),
+                    dec,
+                )
+            }
+        }
+    }
+
+    fn fit_rows<const N: usize>(
+        mut spine: NumericalFilletSpine,
+        pack: impl Fn(&Problem, &NumericalSpineNode, &mut Decider) -> Result<[Rational; N], Refusal>,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         let radius = spine.problem.supports[0].distance.abs();
         if radius.sign() != Sign::Positive || spine.problem.supports[1].distance.abs() != radius {
             return Err(bad(
@@ -288,19 +481,19 @@ impl NumericalSplineFillet {
             ));
         }
         let mut samples = 0;
-        let basis = validation::Basis::new();
+        let basis = validation::Basis::new(rows(N) - 1);
         for round in 0..=MAX_DEPTH {
             let values = spine
                 .nodes
                 .iter()
-                .map(|node| packed(&spine.problem, node, dec))
+                .map(|node| pack(&spine.problem, node, dec))
                 .collect::<Result<Vec<_>, _>>()?;
             let fitted = candidate(&spine.nodes, &values, dec)?;
             let mut inserted = Vec::new();
             let mut upper = Rational::zero();
             let mut centre_upper = Rational::zero();
             for (index, pair) in spine.nodes.windows(2).enumerate() {
-                let span = validation::Span::new(
+                let span = validation::Span::<N>::new(
                     fitted.data[3 * index..3 * index + 4]
                         .try_into()
                         .expect("one cubic span has four control rows"),
@@ -319,7 +512,7 @@ impl NumericalSplineFillet {
                     let centre_error = spine.centre_error(&node, dec)?;
                     span_upper = span_upper.max(centre_error.clone());
                     centre_upper = centre_upper.max(centre_error);
-                    let truth = packed(&spine.problem, &node, dec)?;
+                    let truth = pack(&spine.problem, &node, dec)?;
                     let actual = span.at(quarter, &basis)?;
                     for (j, section_at) in basis.section_shares.iter().enumerate() {
                         let error = distance(&actual.points[j], &section(&truth, section_at));

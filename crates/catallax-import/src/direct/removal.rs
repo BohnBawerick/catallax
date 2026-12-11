@@ -125,25 +125,7 @@ pub(super) fn face(
                     "a fillet side plane must be parallel to the cylinder axis",
                 ));
             }
-            let delta = a::sub(&cylinder.origin, &side.origin, dec)?;
-            let distance = a::dot(&delta, &side.axis, dec)?;
-            let lhs = a::arithmetic(&distance, &distance, '*', dec)?;
-            let norm_squared = a::dot(&side.axis, &side.axis, dec)?;
-            let lower = a::maximum(
-                a::arithmetic(radius, tolerance_mm, '-', dec)?,
-                Rational::zero(),
-                dec,
-            )?;
-            let upper = a::arithmetic(radius, tolerance_mm, '+', dec)?;
-            let lower_squared = a::arithmetic(&lower, &lower, '*', dec)?;
-            let upper_squared = a::arithmetic(&upper, &upper, '*', dec)?;
-            let lower_squared = a::arithmetic(&lower_squared, &norm_squared, '*', dec)?;
-            let upper_squared = a::arithmetic(&upper_squared, &norm_squared, '*', dec)?;
-            // Squared inequalities enclose the actual normal-distance error
-            // without treating rounded imported normals as exact tangency.
-            if a::compare(&lhs, &lower_squared, dec)?.is_lt()
-                || a::compare(&lhs, &upper_squared, dec)?.is_gt()
-            {
+            if !tangent(side, cylinder, radius, tolerance_mm, dec)? {
                 return Err(bad(
                     "direct.fillet-tangency",
                     "retained side-support tangency exceeds the stated millimetre tolerance",
@@ -236,6 +218,305 @@ pub(super) fn face(
     }
     update_vertices(faces, &vertices, &BTreeMap::new(), dec)?;
     Ok(Construction::Rational)
+}
+
+/// Whether a plane parallel to a cylinder's axis lies at the cylinder's radius
+/// from it, within the tolerance.
+fn tangent(
+    side: &Placement,
+    cylinder: &Placement,
+    radius: &Rational,
+    tolerance_mm: &Rational,
+    dec: &mut Decider,
+) -> Result<bool, ImportError> {
+    let delta = a::sub(&cylinder.origin, &side.origin, dec)?;
+    let distance = a::dot(&delta, &side.axis, dec)?;
+    let lhs = a::arithmetic(&distance, &distance, '*', dec)?;
+    let norm_squared = a::dot(&side.axis, &side.axis, dec)?;
+    let lower = a::maximum(
+        a::arithmetic(radius, tolerance_mm, '-', dec)?,
+        Rational::zero(),
+        dec,
+    )?;
+    let upper = a::arithmetic(radius, tolerance_mm, '+', dec)?;
+    let lower_squared = a::arithmetic(&lower, &lower, '*', dec)?;
+    let upper_squared = a::arithmetic(&upper, &upper, '*', dec)?;
+    let lower_squared = a::arithmetic(&lower_squared, &norm_squared, '*', dec)?;
+    let upper_squared = a::arithmetic(&upper_squared, &norm_squared, '*', dec)?;
+    // Squared inequalities enclose the actual normal-distance error
+    // without treating rounded imported normals as exact tangency.
+    Ok(!(a::compare(&lhs, &lower_squared, dec)?.is_lt()
+        || a::compare(&lhs, &upper_squared, dec)?.is_gt()))
+}
+
+/// A cylindrical blend: its two planar supports and the straight rail it
+/// shares with each.
+pub(super) struct Blend {
+    pub(super) supports: [usize; 2],
+    rails: [String; 2],
+}
+
+/// The face as a blend: a cylinder with one boundary whose two straight rails
+/// along its axis lie on two distinct tangent planes.
+pub(super) fn blend(
+    faces: &[Face],
+    i: usize,
+    ownership: &BTreeMap<String, BTreeSet<usize>>,
+    tolerance_mm: &Rational,
+    dec: &mut Decider,
+) -> Result<Option<Blend>, ImportError> {
+    let face = &faces[i];
+    let Surface::Cylinder(cylinder, radius) = &face.surface else {
+        return Ok(None);
+    };
+    if face.loops.len() != 1 || face.loops[0].vertex.is_some() {
+        return Ok(None);
+    }
+    let mut rails = Vec::new();
+    for edge in &face.loops[0].edges {
+        dec.charge_work(1)?;
+        let Curve::Line(_, direction) = &edge.curve else {
+            continue;
+        };
+        let Some(other) = ownership[&edge.edge].iter().copied().find(|j| *j != i) else {
+            continue;
+        };
+        let Surface::Plane(side) = &faces[other].surface else {
+            continue;
+        };
+        if parallel(direction, &cylinder.axis, dec)?
+            && a::dot(&side.axis, &cylinder.axis, dec)?.is_zero()
+            && tangent(side, cylinder, radius, tolerance_mm, dec)?
+        {
+            rails.push((other, edge.edge.clone()));
+        }
+    }
+    match rails.as_slice() {
+        [(s0, r0), (s1, r1)] if s0 != s1 => Ok(Some(Blend {
+            supports: [*s0, *s1],
+            rails: [r0.clone(), r1.clone()],
+        })),
+        _ => Ok(None),
+    }
+}
+
+/// The one point where all these planar faces meet.
+fn corner_of(
+    faces: &[Face],
+    planes: &BTreeSet<usize>,
+    dec: &mut Decider,
+) -> Result<Vec3, ImportError> {
+    let supports = planes
+        .iter()
+        .map(|i| plane(&faces[*i].surface))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut point = None;
+    'triples: for i in 0..supports.len() {
+        for j in i + 1..supports.len() {
+            for k in j + 1..supports.len() {
+                point = meet([supports[i], supports[j], supports[k]], dec)?;
+                if point.is_some() {
+                    break 'triples;
+                }
+            }
+        }
+    }
+    let point = point.ok_or_else(|| {
+        bad(
+            "direct.intersection",
+            "the extended supports do not meet at a unique corner",
+        )
+    })?;
+    for support in supports {
+        let delta = a::sub(&point, &support.origin, dec)?;
+        if !a::dot(&delta, &support.axis, dec)?.is_zero() {
+            return Err(bad(
+                "direct.neighbourhood",
+                "more than three extended supports do not meet at one corner",
+            ));
+        }
+    }
+    Ok(point)
+}
+
+/// Removes a chain of cylindrical blends that meet one another, such as the
+/// rounds along a block's top edges, which meet in mitres at its corners. The
+/// pick grows to every blend reached across an edge that is not a rail. Each
+/// blend's two supports extend until they meet along a sharp edge, and each
+/// corner of the chain moves to where its supports and remaining faces meet.
+/// `None` when the pick has no neighbouring blend.
+pub(super) fn chain(
+    faces: &mut Vec<Face>,
+    key: &str,
+    tolerance_mm: &Rational,
+    dec: &mut Decider,
+) -> Result<Option<Construction>, ImportError> {
+    let selected = index(faces, key)?;
+    let ownership = owners(faces, dec)?;
+    let Some(first) = blend(faces, selected, &ownership, tolerance_mm, dec)? else {
+        return Ok(None);
+    };
+    let mut blends = BTreeMap::from([(selected, first)]);
+    let mut pending = vec![selected];
+    while let Some(i) = pending.pop() {
+        let rails = blends[&i].rails.clone();
+        for edge in faces[i].loops.iter().flat_map(|b| &b.edges) {
+            dec.charge_work(1)?;
+            if rails.contains(&edge.edge) {
+                continue;
+            }
+            for j in ownership[&edge.edge].iter().copied() {
+                if j != i
+                    && !blends.contains_key(&j)
+                    && let Some(next) = blend(faces, j, &ownership, tolerance_mm, dec)?
+                {
+                    blends.insert(j, next);
+                    pending.push(j);
+                }
+            }
+        }
+    }
+    if blends.len() < 2 {
+        return Ok(None);
+    }
+    // Each corner of the chain moves to where its remaining faces and the
+    // supports of its blends meet. Corners that land together merge.
+    let incidence = vertex_owners(faces, dec)?;
+    let mut targets: BTreeMap<String, (Vec3, Vec3)> = BTreeMap::new();
+    for i in blends.keys() {
+        for edge in faces[*i].loops.iter().flat_map(|b| &b.edges) {
+            for vertex in [&edge.start, &edge.end] {
+                if targets.contains_key(&vertex.name) {
+                    continue;
+                }
+                let mut planes = BTreeSet::new();
+                for j in &incidence[&vertex.name] {
+                    match blends.get(j) {
+                        Some(b) => planes.extend(b.supports),
+                        None => {
+                            planes.insert(*j);
+                        }
+                    }
+                }
+                let point = corner_of(faces, &planes, dec)?;
+                targets.insert(vertex.name.clone(), (vertex.point.clone(), point));
+            }
+        }
+    }
+    let mut merged: BTreeMap<Vec3, String> = BTreeMap::new();
+    for (name, (_, point)) in &targets {
+        merged.entry(point.clone()).or_insert_with(|| name.clone());
+    }
+    let vertices: BTreeMap<String, Vertex> = targets
+        .iter()
+        .map(|(name, (_, point))| {
+            let vertex = Vertex {
+                name: merged[point].clone(),
+                point: point.clone(),
+            };
+            (name.clone(), vertex)
+        })
+        .collect();
+    // A remaining edge with one moved end keeps its direction from the other.
+    for (i, face) in faces.iter().enumerate() {
+        if blends.contains_key(&i) {
+            continue;
+        }
+        for edge in face.loops.iter().flat_map(|b| &b.edges) {
+            dec.charge_work(1)?;
+            let (from, to, far) = match (targets.get(&edge.start.name), targets.get(&edge.end.name))
+            {
+                (Some((from, to)), None) => (from, to, &edge.end.point),
+                (None, Some((from, to))) => (from, to, &edge.start.point),
+                _ => continue,
+            };
+            let before = a::sub(from, far, dec)?;
+            let after = a::sub(to, far, dec)?;
+            if a::dot(&before, &after, dec)?.sign() != catallax_numbers::Sign::Positive {
+                return Err(bad(
+                    "direct.topology-change",
+                    "the extended supports meet beyond the far end of a remaining edge",
+                ));
+            }
+        }
+    }
+    // Both rails of a blend become the one sharp edge where its supports meet.
+    let mut sharp: BTreeMap<String, crate::OrientedEdge> = BTreeMap::new();
+    for (i, b) in &blends {
+        let rails: Vec<_> = b
+            .rails
+            .iter()
+            .map(|k| {
+                faces[*i].loops[0]
+                    .edges
+                    .iter()
+                    .find(|e| &e.edge == k)
+                    .expect("a blend's rail is on its boundary")
+            })
+            .collect();
+        let start = vertices[&rails[0].start.name].clone();
+        let end = vertices[&rails[0].end.name].clone();
+        let other = BTreeSet::from([
+            &vertices[&rails[1].start.name].name,
+            &vertices[&rails[1].end.name].name,
+        ]);
+        if other != BTreeSet::from([&start.name, &end.name]) {
+            return Err(bad(
+                "direct.edge-correspondence",
+                "a blend's rails do not end at the same extended corners",
+            ));
+        }
+        let direction = a::sub(&end.point, &start.point, dec)?;
+        if crate::exact::is_zero(&direction) {
+            return Err(bad(
+                "direct.topology-change",
+                "extended supports would collapse a sharp edge",
+            ));
+        }
+        let edge = crate::OrientedEdge {
+            edge: rails[0].edge.clone(),
+            curve: Curve::Line(start.point.clone(), direction),
+            start,
+            end,
+            curve_same_sense: true,
+            forward: true,
+        };
+        for rail in &b.rails {
+            sharp.insert(rail.clone(), edge.clone());
+        }
+    }
+    let mut position = 0;
+    faces.retain(|_| {
+        position += 1;
+        !blends.contains_key(&(position - 1))
+    });
+    for face in faces.iter_mut() {
+        for boundary in &mut face.loops {
+            let mut kept = Vec::with_capacity(boundary.edges.len());
+            for edge in boundary.edges.drain(..) {
+                if let Some(replacement) = sharp.get(&edge.edge) {
+                    let from = if edge.forward { &edge.start } else { &edge.end };
+                    let mut next = replacement.clone();
+                    next.forward = renamed(&vertices, from) == replacement.start.name;
+                    kept.push(next);
+                } else if !(vertices.contains_key(&edge.start.name)
+                    && vertices.contains_key(&edge.end.name))
+                    || renamed(&vertices, &edge.start) != renamed(&vertices, &edge.end)
+                {
+                    // An edge whose two ends merge into one corner collapses.
+                    kept.push(edge);
+                }
+            }
+            boundary.edges = kept;
+        }
+    }
+    update_vertices(faces, &vertices, &BTreeMap::new(), dec)?;
+    Ok(Some(Construction::Rational))
+}
+
+/// The name a vertex takes after merging.
+fn renamed<'a>(vertices: &'a BTreeMap<String, Vertex>, vertex: &'a Vertex) -> &'a str {
+    vertices.get(&vertex.name).map_or(&vertex.name, |v| &v.name)
 }
 
 /// Three planar neighbours meet at one point, which replaces all three corners.
@@ -387,36 +668,51 @@ fn slides_forward(
     Ok(true)
 }
 
-fn coaxial(a0: &Placement, b: &Placement, dec: &mut Decider) -> Result<bool, ImportError> {
+pub(super) fn coaxial(
+    a0: &Placement,
+    b: &Placement,
+    dec: &mut Decider,
+) -> Result<bool, ImportError> {
     Ok(parallel(&a0.axis, &b.axis, dec)?
         && parallel(&a0.axis, &a::sub(&b.origin, &a0.origin, dec)?, dec)?)
 }
 
-/// Connected inward cylindrical walls, including internal blind/step caps.
+/// The axis of a cylindrical support, or of a conical one when `cones` holds.
+fn wall_axis(surface: &Surface, cones: bool) -> Option<&Placement> {
+    match surface {
+        Surface::Cylinder(axis, _) => Some(axis),
+        Surface::Cone45(axis, _) | Surface::Cone(axis, ..) if cones => Some(axis),
+        _ => None,
+    }
+}
+
+/// Connected inward cylindrical walls, and with `cones` conical walls such as a
+/// countersink or a chamfer at a mouth, including internal blind/step caps.
 /// Only complete inner loops on retained exterior faces may disappear.
 pub(super) fn hole(
     faces: &mut Vec<Face>,
     key: &str,
+    cones: bool,
     dec: &mut Decider,
 ) -> Result<Construction, ImportError> {
     let selected = index(faces, key)?;
-    let Surface::Cylinder(axis, _) = &faces[selected].surface else {
+    let Some(axis) = wall_axis(&faces[selected].surface, cones) else {
         return Err(bad(
             "direct.hole-wall",
-            "select an inward cylindrical hole wall",
+            "select an inward cylindrical or conical hole wall",
         ));
     };
     if faces[selected].same_sense {
         return Err(bad(
             "direct.hole-wall",
-            "an outside cylinder is not a cavity wall",
+            "an outside cylinder or cone is not a cavity wall",
         ));
     }
     let ownership = owners(faces, dec)?;
     let mut walls = BTreeSet::new();
     for (i, face) in faces.iter().enumerate() {
         if !face.same_sense
-            && let Surface::Cylinder(candidate, _) = &face.surface
+            && let Some(candidate) = wall_axis(&face.surface, cones)
             && coaxial(axis, candidate, dec)?
         {
             walls.insert(i);

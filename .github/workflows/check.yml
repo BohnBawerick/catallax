@@ -176,9 +176,24 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: |
+          ci/crash-capture prepare "$RUNNER_TEMP/cores"
+          ulimit -c unlimited || echo "crash-capture: core size limit stays $(ulimit -c)"
           cargo nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" \
             --extract-to "$GITHUB_WORKSPACE" --extract-overwrite \
             --profile ci --partition "slice:$SHARD/4" --no-fail-fast --test-threads 4
+      # A crashed test leaves a backtrace in this log and, when small enough,
+      # its core for a few days. Nothing runs here when the tests pass.
+      - name: Backtraces of crashed tests
+        id: crash
+        if: failure()
+        run: ci/crash-capture report "$RUNNER_TEMP/cores"
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.crash.outputs.upload == 'true'
+        with:
+          name: test-cores-${{ matrix.shard }}
+          path: ${{ runner.temp }}/cores
+          retention-days: 3
+          if-no-files-found: ignore
       - uses: ./.github/actions/check-evidence
         with:
           job: tests

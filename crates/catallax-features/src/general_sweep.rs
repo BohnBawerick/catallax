@@ -17,6 +17,7 @@ use catallax_topology::{
 };
 use serde::{Deserialize, Serialize};
 
+mod guided_loft;
 mod recipe;
 #[cfg(test)]
 mod tests;
@@ -152,6 +153,11 @@ pub struct SweepChecks {
     /// Outward displacement bound at authored line-spine/guide endpoints.
     /// `None` when neither path is a line. This is not an interior law bound.
     pub max_motion_endpoint_error_mm: Option<f64>,
+    /// For a loft with rails, per rail, an exact bound on the distance
+    /// between the rail and the fitted edge it guides (RECIPE.md section
+    /// 4.12.1). Empty for sweeps.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rail_bounds_mm: Vec<f64>,
 }
 
 /// Checked numerical geometry and the definition needed for a parameter edit.
@@ -928,6 +934,7 @@ fn definition(
             max_sample_error_mm: 0.0,
             max_profile_sample_error_mm: profile_error,
             max_motion_endpoint_error_mm: motion_error,
+            rail_bounds_mm: Vec::new(),
         };
         for i in 0..n {
             let t = |j| (i as f64 + j as f64 / 3.0) / n as f64;

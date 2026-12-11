@@ -115,6 +115,7 @@ fn crossing_the_opposite_support_refuses_without_corrupting_the_input() {
                 Edit::MoveFace {
                     face: key,
                     translation_mm: [r("1"), r("0"), r("0")],
+                    turn: None,
                 },
                 Default::default(),
                 Default::default(),
@@ -579,11 +580,19 @@ fn corners(solid: &DirectSolid) -> std::collections::BTreeSet<[catallax_numbers:
 }
 
 fn delete(solid: &DirectSolid, face: &str) -> DirectSolid {
+    edited(
+        solid,
+        Edit::DeleteFace {
+            face: face.to_owned(),
+        },
+    )
+}
+
+/// Applies an edit and checks that the result writes a valid STEP file.
+fn edited(solid: &DirectSolid, edit: Edit) -> DirectSolid {
     let after = solid
         .apply(
-            Edit::DeleteFace {
-                face: face.to_owned(),
-            },
+            edit,
             Default::default(),
             Default::default(),
             &mut Decider::default(),
@@ -684,6 +693,526 @@ fn deleting_a_boss_face_extends_its_planar_neighbours_to_meet() {
         assert!(points.contains(&point(["14", "14", "14"])));
         assert!(points.contains(&point(["26", "14", "14"])));
         assert!(!points.iter().any(|p| p[2] == r("12")));
+    });
+    assert!(!work.exhausted);
+}
+
+/// The agreed move-face case `transform-face-tilt`: the top of a 10 mm cube
+/// turns 45 degrees about the x line at y = 0, z = 10, then rises 2 mm. Its four
+/// walls stay, and the roof becomes z = 12 + y. A 30 degree turn has no rational
+/// plane, so the roof is rounded within a stated bound.
+#[test]
+fn turning_a_face_tilts_it_between_its_planar_neighbours() {
+    use catallax_import::direct::{Construction, Turn};
+    let ((), work) = with_operation_budget(100_000_000, || {
+        let cube = imported(&common::polyhedra_step(&[common::box_rings(
+            ["0", "0", "0"],
+            ["10", "10", "10"],
+        )]));
+        let top = planar_face(&cube, ["0", "0", "1"], ["5", "5", "10"]);
+        let turn = |angle: &str| Edit::MoveFace {
+            face: top.clone(),
+            translation_mm: ["0", "0", "2"].map(r),
+            turn: Some(Box::new(Turn {
+                origin_mm: ["0", "0", "10"].map(r),
+                axis: ["1", "0", "0"].map(r),
+                angle_degrees: r(angle),
+            })),
+        };
+
+        let tilted = edited(&cube, turn("45"));
+        let record = &tilted.history()[0];
+        assert_eq!(record.construction, Construction::Rational);
+        assert_eq!(record.modified_faces.len(), 5);
+        assert_eq!(tilted.faces().len(), 6);
+        let expected: std::collections::BTreeSet<_> = [
+            ["0", "0", "0"],
+            ["10", "0", "0"],
+            ["10", "10", "0"],
+            ["0", "10", "0"],
+            ["0", "0", "12"],
+            ["10", "0", "12"],
+            ["10", "10", "22"],
+            ["0", "10", "22"],
+        ]
+        .map(|p| p.map(r))
+        .into_iter()
+        .collect();
+        assert_eq!(corners(&tilted), expected);
+
+        let steep = edited(&cube, turn("30"));
+        let Construction::Numerical {
+            offset_error_upper_mm,
+            intersection_error_upper_mm,
+        } = &steep.history()[0].construction
+        else {
+            panic!("a 30 degree turn has no rational plane")
+        };
+        assert!(intersection_error_upper_mm.is_zero());
+        assert!(!offset_error_upper_mm.is_zero());
+        assert!(offset_error_upper_mm < &r("0.000000001"));
+        // The roof rises by tan 30 degrees per millimetre of y.
+        let slope = r("0.57735026918962576451");
+        let roof: Vec<_> = corners(&steep)
+            .into_iter()
+            .filter(|p| p[2] > r("10"))
+            .collect();
+        assert_eq!(roof.len(), 4);
+        for p in roof {
+            let error = &p[2] - &(r("12") + &p[1] * &slope);
+            assert!(error.abs() < r("0.000000001"), "{p:?}");
+        }
+    });
+    assert!(!work.exhausted);
+}
+
+/// The agreed case `5182-delete-chamfered-hole-of-block`: a 40 x 40 x 20 block
+/// with a 6 mm through hole whose top mouth has a 1 mm chamfer. Picking the
+/// chamfer removes the whole hole, and the block's top and bottom close.
+#[test]
+fn deleting_a_chamfered_hole_closes_the_block() {
+    let ((), work) =
+        with_operation_budget(100_000_000, || {
+            let centre = |z: &str| ["20", "20", z].map(r);
+            let mut holes = std::collections::BTreeMap::new();
+            holes.insert(4, vec![(centre("0"), 2, 0, r("3"), true)]);
+            holes.insert(5, vec![(centre("20"), 2, 0, r("4"), false)]);
+            let mut soup = common::Soup::new();
+            soup.box_with_holes(["0", "0", "0"], ["40", "40", "20"], &holes);
+            soup.hole_wall(["20", "20", "0"], 2, "19", "3");
+            soup.hole_cone(["20", "20", "19"], 2, "1", ["3", "4"], "45.", true);
+            let before = imported(&common::in_degrees(&soup.finish()));
+            let chamfer = before
+                .faces()
+                .iter()
+                .find(|face| matches!(face.surface, Surface::Cone45(..) | Surface::Cone(..)))
+                .unwrap()
+                .name
+                .clone();
+            let after = edited(
+                &before,
+                Edit::DeleteHole {
+                    face: chamfer.clone(),
+                },
+            );
+            let record = &after.history()[0];
+            assert_eq!(record.deleted_faces.len(), 2);
+            assert!(record.deleted_faces.contains(&chamfer));
+            assert_eq!(after.faces().len(), 6);
+            assert!(after.faces().iter().all(|face| {
+                matches!(face.surface, Surface::Plane(_)) && face.loops.len() == 1
+            }));
+        });
+    assert!(!work.exhausted);
+}
+
+/// The same block, but the countersink's small rim, the loop it shares with
+/// the cylinder, is a FACE_BOUND. Picking the cylinder gives main's answer:
+/// its two mouths are complete inner loops, so only the cylinder goes, and the
+/// countersink left with one rim refuses admission.
+#[test]
+fn deleting_the_wall_under_an_inner_bound_countersink_keeps_mains_answer() {
+    let ((), work) = with_operation_budget(100_000_000, || {
+        let centre = |z: &str| ["20", "20", z].map(r);
+        let mut holes = std::collections::BTreeMap::new();
+        holes.insert(4, vec![(centre("0"), 2, 0, r("3"), true)]);
+        holes.insert(5, vec![(centre("20"), 2, 0, r("4"), false)]);
+        let mut soup = common::Soup::new();
+        soup.box_with_holes(["0", "0", "0"], ["40", "40", "20"], &holes);
+        soup.hole_wall(["20", "20", "0"], 2, "19", "3");
+        soup.hole_cone(["20", "20", "19"], 2, "1", ["3", "4"], "45.", false);
+        let before = imported(&common::in_degrees(&soup.finish()));
+        let wall = before
+            .faces()
+            .iter()
+            .find(|face| matches!(face.surface, Surface::Cylinder(..)))
+            .unwrap()
+            .name
+            .clone();
+        let refusal = before
+            .apply(
+                Edit::DeleteHole { face: wall },
+                Default::default(),
+                Default::default(),
+                &mut Decider::default(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&refusal, ImportError::Numerical(r) if r.code == "import.numerical-unsupported-family"),
+            "{refusal:?}"
+        );
+    });
+    assert!(!work.exhausted);
+}
+
+fn strs(p: &[String; 3]) -> [&str; 3] {
+    p.each_ref().map(String::as_str)
+}
+
+/// A block from the origin to `size` whose four top edges have rounds of
+/// `radius` and whose vertical edges are sharp. The rounds meet in elliptical
+/// mitres at the corners. Coordinates are decimal text.
+fn block_with_rounded_top(size: [&str; 3], radius: &str) -> String {
+    let (size, rad) = (size.map(r), r(radius));
+    let text = |q: catallax_numbers::Rational| common::dec(&q);
+    let x = [r("0"), size[0].clone()];
+    let y = [r("0"), size[1].clone()];
+    let inner_x = [rad.clone(), &size[0] - &rad];
+    let inner_y = [rad.clone(), &size[1] - &rad];
+    let shoulder = &size[2] - &rad;
+    // Where a round leaves its side wall, where it meets the top, and the base.
+    let low = |i: usize, j: usize| [&x[i], &y[j], &shoulder].map(|q| text(q.clone()));
+    let high = |i: usize, j: usize| [&inner_x[i], &inner_y[j], &size[2]].map(|q| text(q.clone()));
+    let base = |i: usize, j: usize| [text(x[i].clone()), text(y[j].clone()), text(r("0"))];
+    let mut soup = common::Soup::new();
+    let corners = [(0, 0), (1, 0), (1, 1), (0, 1)];
+    let ring = |points: Vec<[String; 3]>| -> Vec<[catallax_numbers::Rational; 3]> {
+        points.iter().map(|p| p.each_ref().map(|v| r(v))).collect()
+    };
+    let bottom = ring(corners.iter().rev().map(|&(i, j)| base(i, j)).collect());
+    soup.plane_face(&bottom, &[], 2, false, &bottom[0]);
+    let top = ring(corners.iter().map(|&(i, j)| high(i, j)).collect());
+    soup.plane_face(&top, &[], 2, true, &top[0]);
+    // The walls y = 0, x = max, y = max and x = 0, each seen from outside.
+    for k in 0..4 {
+        let (a, b) = (corners[k], corners[(k + 1) % 4]);
+        let wall = ring(vec![
+            base(a.0, a.1),
+            base(b.0, b.1),
+            low(b.0, b.1),
+            low(a.0, a.1),
+        ]);
+        let (axis, outward) = [(1, false), (0, true), (1, true), (0, false)][k];
+        soup.plane_face(&wall, &[], axis, outward, &wall[0]);
+    }
+    // Each mitre runs from the wall's top edge, at parameter zero, to the top.
+    let major = text(&rad * &r("1.41421356237309504880"));
+    let mitres: Vec<u64> = corners
+        .iter()
+        .map(|&(i, j)| {
+            let (sx, sy) = (["-1", "1"][i], ["-1", "1"][j]);
+            let centre = [&inner_x[i], &inner_y[j], &shoulder].map(|q| text(q.clone()));
+            // Across the mitre plane: (sy, -sx, 0), so that normal cross
+            // reference points up.
+            let normal = [sy, ["1", "-1"][i], "0"];
+            soup.ellipse_edge(
+                strs(&centre),
+                normal,
+                [sx, sy, "0"],
+                [&major, radius],
+                [strs(&low(i, j)), strs(&high(i, j))],
+            )
+        })
+        .collect();
+    let rounds = [
+        (
+            [text(r("0")), text(inner_y[0].clone())],
+            ["1", "0", "0"],
+            ["0", "-1", "0"],
+        ),
+        (
+            [text(inner_x[1].clone()), text(r("0"))],
+            ["0", "1", "0"],
+            ["1", "0", "0"],
+        ),
+        (
+            [text(r("0")), text(inner_y[1].clone())],
+            ["1", "0", "0"],
+            ["0", "1", "0"],
+        ),
+        (
+            [text(inner_x[0].clone()), text(r("0"))],
+            ["0", "1", "0"],
+            ["-1", "0", "0"],
+        ),
+    ];
+    let shoulder_text = text(shoulder.clone());
+    for k in 0..4 {
+        let (a, b) = (corners[k], corners[(k + 1) % 4]);
+        let ([u, v], axis, reference) = &rounds[k];
+        let origin = [u.as_str(), v.as_str(), shoulder_text.as_str()];
+        let surface = soup.cylinder_surface(origin, *axis, *reference, radius);
+        let uses = [
+            soup.line_use(strs(&low(a.0, a.1)), strs(&low(b.0, b.1))),
+            (mitres[(k + 1) % 4], true),
+            soup.line_use(strs(&high(b.0, b.1)), strs(&high(a.0, a.1))),
+            (mitres[k], false),
+        ];
+        soup.face(&uses, surface, true);
+    }
+    soup.finish()
+}
+
+/// The agreed case `5368-delete-rounds-of-block-top-edges`: a 35 x 25 x 25
+/// block whose four top edges have r2 rounds and whose vertical edges are
+/// sharp. Deleting one round deletes all four.
+#[test]
+fn deleting_a_round_removes_its_chain_and_restores_the_sharp_block() {
+    use catallax_import::direct::Construction;
+    let ((), work) = with_operation_budget(100_000_000, || {
+        let before = imported(&block_with_rounded_top(["35", "25", "25"], "2"));
+        let rounds: Vec<_> = before
+            .faces()
+            .iter()
+            .filter(|face| matches!(face.surface, Surface::Cylinder(..)))
+            .map(|face| face.name.clone())
+            .collect();
+        assert_eq!(rounds.len(), 4);
+        let after = edited(
+            &before,
+            Edit::DeleteFillet {
+                face: rounds[0].clone(),
+            },
+        );
+        let record = &after.history()[0];
+        assert_eq!(record.construction, Construction::Rational);
+        let mut deleted = record.deleted_faces.clone();
+        deleted.sort();
+        let mut expected = rounds.clone();
+        expected.sort();
+        assert_eq!(deleted, expected);
+        assert_eq!(record.modified_faces.len(), 5);
+        assert_eq!(after.faces().len(), 6);
+        let points: Vec<_> = corners(&after).into_iter().collect();
+        let block: std::collections::BTreeSet<_> = ["0", "35"]
+            .iter()
+            .flat_map(|x| ["0", "25"].map(|y| (x, y)))
+            .flat_map(|(x, y)| ["0", "25"].map(|z| [*x, y, z].map(r)))
+            .collect();
+        assert_eq!(
+            points
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+            block
+        );
+    });
+    assert!(!work.exhausted);
+}
+
+/// The agreed case `14412-offset-face-cone-cap-grows`: an r10 circle extruded
+/// 30 mm with a 10 degree outward taper, whose top moves out 2 mm. The cone's
+/// rims fix its generators, so the top's rim slides along them exactly.
+#[test]
+fn offsetting_a_cap_slides_its_rim_along_the_cone() {
+    use catallax_import::{Curve, direct::Construction};
+    let ((), work) = with_operation_budget(100_000_000, || {
+        let mut soup = common::Soup::new();
+        soup.cone(
+            ["0", "0", "0"],
+            "10",
+            "10.",
+            Ok(("30", "15.289809421253949")),
+        );
+        let before = imported(&common::in_degrees(&soup.finish()));
+        let top = planar_face(&before, ["0", "0", "1"], ["0", "0", "30"]);
+        let after = edited(
+            &before,
+            Edit::OffsetFace {
+                face: top.clone(),
+                distance_mm: r("2"),
+            },
+        );
+        assert_eq!(after.history()[0].construction, Construction::Rational);
+        let face = after.faces().iter().find(|f| f.name == top).unwrap();
+        let Curve::Circle(frame, radius) = &face.loops[0].edges[0].curve else {
+            panic!("the top's rim stays a circle")
+        };
+        assert_eq!(frame.origin, ["0", "0", "32"].map(r));
+        let slope = (r("15.289809421253949") - r("10")) / r("30");
+        assert_eq!(radius, &(r("10") + &slope * &r("32")));
+    });
+    assert!(!work.exhausted);
+}
+
+/// A 40 x 30 x 10 block with one r3 round along its top edge at y = 0. The
+/// round ends in circular arcs on the end walls x = 0 and x = 40.
+fn block_with_one_round() -> String {
+    let mut soup = common::Soup::new();
+    let ring = |points: &[[&str; 3]]| -> Vec<[catallax_numbers::Rational; 3]> {
+        points.iter().map(|p| p.map(r)).collect()
+    };
+    let flat = |soup: &mut common::Soup, points: &[[&str; 3]], axis: usize, outward: bool| {
+        let points = ring(points);
+        soup.plane_face(&points, &[], axis, outward, &points[0]);
+    };
+    flat(
+        &mut soup,
+        &[
+            ["0", "0", "0"],
+            ["0", "30", "0"],
+            ["40", "30", "0"],
+            ["40", "0", "0"],
+        ],
+        2,
+        false,
+    );
+    flat(
+        &mut soup,
+        &[
+            ["0", "3", "10"],
+            ["40", "3", "10"],
+            ["40", "30", "10"],
+            ["0", "30", "10"],
+        ],
+        2,
+        true,
+    );
+    flat(
+        &mut soup,
+        &[
+            ["0", "0", "0"],
+            ["40", "0", "0"],
+            ["40", "0", "7"],
+            ["0", "0", "7"],
+        ],
+        1,
+        false,
+    );
+    flat(
+        &mut soup,
+        &[
+            ["40", "30", "0"],
+            ["0", "30", "0"],
+            ["0", "30", "10"],
+            ["40", "30", "10"],
+        ],
+        1,
+        true,
+    );
+    // Each end arc runs from the wall at y = 0, at parameter zero, to the top.
+    let arcs = ["0", "40"].map(|x| {
+        soup.arc_edge(
+            [x, "3", "7"],
+            ["-1", "0", "0"],
+            ["0", "-1", "0"],
+            "3",
+            [[x, "0", "7"], [x, "3", "10"]],
+        )
+    });
+    for (x, outward, k) in [("0", false, 0), ("40", true, 1)] {
+        let low = [x, "0", "7"];
+        let corners = [
+            [x, "0", "0"],
+            [x, "30", "0"],
+            [x, "30", "10"],
+            [x, "3", "10"],
+        ];
+        let mut uses = Vec::new();
+        if outward {
+            // Seen from +x: y = 0 on the left.
+            uses.push(soup.line_use(corners[0], corners[1]));
+            uses.push(soup.line_use(corners[1], corners[2]));
+            uses.push(soup.line_use(corners[2], corners[3]));
+            uses.push((arcs[k], false));
+            uses.push(soup.line_use(low, corners[0]));
+        } else {
+            uses.push(soup.line_use(corners[1], corners[0]));
+            uses.push(soup.line_use(corners[0], low));
+            uses.push((arcs[k], true));
+            uses.push(soup.line_use(corners[3], corners[2]));
+            uses.push(soup.line_use(corners[2], corners[1]));
+        }
+        let plane = soup.plane_surface([x, "0", "0"], ["1", "0", "0"], ["0", "1", "0"]);
+        soup.face(&uses, plane, outward);
+    }
+    let round = soup.cylinder_surface(["0", "3", "7"], ["1", "0", "0"], ["0", "-1", "0"], "3");
+    let uses = [
+        soup.line_use(["0", "0", "7"], ["40", "0", "7"]),
+        (arcs[1], true),
+        soup.line_use(["40", "3", "10"], ["0", "3", "10"]),
+        (arcs[0], false),
+    ];
+    soup.face(&uses, round, true);
+    soup.finish()
+}
+
+/// The agreed case `4492-offset-top-face-of-block-with-rounded-top-edges`
+/// offsets a block's top 19 mm up past its rounds. A round cannot extend to
+/// meet a plane 19 mm higher, so it rides up with the top and the walls grow
+/// under it. Here the block has one round, whose ends are circular arcs.
+#[test]
+fn offsetting_a_face_carries_its_round_with_it() {
+    use catallax_import::direct::Construction;
+    let ((), work) = with_operation_budget(100_000_000, || {
+        let before = imported(&block_with_one_round());
+        let top = planar_face(&before, ["0", "0", "1"], ["20", "15", "10"]);
+        let after = edited(
+            &before,
+            Edit::OffsetFace {
+                face: top.clone(),
+                distance_mm: r("19"),
+            },
+        );
+        let record = &after.history()[0];
+        assert_eq!(record.construction, Construction::Rational);
+        assert!(record.deleted_faces.is_empty());
+        // The top, its round and the four walls change; the bottom stays.
+        assert_eq!(record.modified_faces.len(), 6);
+        let heights: std::collections::BTreeSet<_> =
+            corners(&after).into_iter().map(|p| p[2].clone()).collect();
+        assert_eq!(heights, ["0", "26", "29"].map(r).into_iter().collect());
+        let round = after
+            .faces()
+            .iter()
+            .find(|f| matches!(f.surface, Surface::Cylinder(..)))
+            .unwrap();
+        assert!(matches!(&round.surface, Surface::Cylinder(frame, radius)
+            if frame.origin == ["0", "3", "26"].map(r) && radius == &r("3")));
+    });
+    assert!(!work.exhausted);
+}
+
+/// The agreed case `3468-offset-face-boss-wall-next-to-fillet`: a 60 x 40 x 10
+/// box with an r10 boss whose base has an r2 fillet. Offsetting the boss wall
+/// out 1 mm grows the boss to r11, and the fillet follows: its torus keeps its
+/// tube and its rim on the box's top grows from r12 to r13.
+#[test]
+fn offsetting_a_boss_wall_grows_its_base_fillet() {
+    use catallax_import::{Curve, direct::Construction};
+    let ((), work) = with_operation_budget(100_000_000, || {
+        let mut holes = std::collections::BTreeMap::new();
+        holes.insert(5, vec![(["20", "20", "10"].map(r), 2, 0, r("12"), false)]);
+        let mut soup = common::Soup::new();
+        soup.box_with_holes(["0", "0", "0"], ["60", "40", "10"], &holes);
+        soup.base_fillet(["20", "20", "10"], 2, "10", "2");
+        soup.cylinder(["20", "20", "12"], 2, "8", "10", common::Caps::TopOnly);
+        let before = imported(&soup.finish());
+        let wall = before
+            .faces()
+            .iter()
+            .find(|f| matches!(f.surface, Surface::Cylinder(..)))
+            .unwrap()
+            .name
+            .clone();
+        let after = edited(
+            &before,
+            Edit::OffsetFace {
+                face: wall,
+                distance_mm: r("1"),
+            },
+        );
+        let record = &after.history()[0];
+        assert_eq!(record.construction, Construction::Rational);
+        // The wall, the fillet, the boss's cap and the box's top change.
+        assert_eq!(record.modified_faces.len(), 4);
+        assert!(after.faces().iter().any(|f| matches!(&f.surface,
+            Surface::Torus(_, major, minor) if major == &r("13") && minor == &r("2"))));
+        let mut rims: Vec<_> = after
+            .faces()
+            .iter()
+            .flat_map(|f| &f.loops)
+            .flat_map(|b| &b.edges)
+            .filter_map(|e| match &e.curve {
+                Curve::Circle(frame, radius) => Some((frame.origin[2].clone(), radius.clone())),
+                _ => None,
+            })
+            .collect();
+        rims.sort();
+        rims.dedup();
+        assert_eq!(
+            rims,
+            [("10", "13"), ("12", "11"), ("20", "11")].map(|(z, radius)| (r(z), r(radius)))
+        );
     });
     assert!(!work.exhausted);
 }

@@ -3,9 +3,45 @@
 use super::*;
 use crate::{SplineSupport, Surface};
 
+/// An atlas support's charts. Each chart's exact polynomial support is
+/// built the first time a contact lands in it: a cut across a long fitted
+/// strip touches two or three of its many charts.
+#[derive(Debug)]
+struct Charts {
+    atlas: RationalAtlas,
+    side: Sign,
+    built: Vec<std::sync::OnceLock<Support>>,
+    // The same supports for run-ahead workers. Building one is charged, so a
+    // worker must not fill `built` for the writer; it fills this cell instead.
+    ahead: Vec<std::sync::OnceLock<Support>>,
+}
+
+impl Charts {
+    fn domain(&self, index: usize) -> &[[Rational; 2]; 2] {
+        self.atlas.charts()[index].patch().domain()
+    }
+
+    fn len(&self) -> usize {
+        self.built.len()
+    }
+
+    fn get(&self, index: usize, dec: &mut Decider) -> Result<&Support, Refusal> {
+        let cells = if catallax_numbers::shared_caches() {
+            &self.built
+        } else {
+            &self.ahead
+        };
+        if let Some(support) = cells[index].get() {
+            return Ok(support);
+        }
+        let support = Support::new(self.atlas.charts()[index].patch(), self.side, dec)?;
+        Ok(cells[index].get_or_init(|| support))
+    }
+}
+
 #[derive(Debug)]
 enum Geometry {
-    Atlas(Vec<Support>),
+    Atlas(Charts),
     Native {
         surface: Surface,
         proposal: Option<super::analytic::Analytic64>,
@@ -40,7 +76,7 @@ impl NumericalFilletSupport {
             return Err(bad("support offset distance is outside binary64 range"));
         }
         if let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &surface {
-            return Self::from_atlas(atlas, signed_distance, dec);
+            return Ok(Self::from_atlas(atlas, signed_distance));
         }
         Ok(Self {
             geometry: Geometry::Native {
@@ -52,36 +88,38 @@ impl NumericalFilletSupport {
         })
     }
 
-    pub(super) fn from_atlas(
-        atlas: &RationalAtlas,
-        distance: Rational,
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
+    pub(super) fn from_atlas(atlas: &RationalAtlas, distance: Rational) -> Self {
         let side = if distance.sign() == Sign::Negative {
             Sign::Negative
         } else {
             Sign::Positive
         };
-        let charts = atlas
-            .charts()
-            .iter()
-            .map(|chart| Support::new(chart.patch(), side, dec))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
+        let cells = || {
+            atlas
+                .charts()
+                .iter()
+                .map(|_| std::sync::OnceLock::new())
+                .collect()
+        };
+        let charts = Charts {
+            built: cells(),
+            ahead: cells(),
+            atlas: atlas.clone(),
+            side,
+        };
+        Self {
             geometry: Geometry::Atlas(charts),
             distance64: distance.to_f64_nearest(),
             distance,
-        })
+        }
     }
 
-    fn chart(charts: &[Support], at: [f64; 2]) -> Result<(usize, &Support), Refusal> {
-        charts
-            .iter()
-            .enumerate()
-            .find(|(_, chart)| {
+    fn chart(charts: &Charts, at: [f64; 2]) -> Result<usize, Refusal> {
+        (0..charts.len())
+            .find(|index| {
+                let domain = charts.domain(*index);
                 (0..2).all(|i| {
-                    at[i] >= chart.domain[i][0].to_f64_nearest()
-                        && at[i] <= chart.domain[i][1].to_f64_nearest()
+                    at[i] >= domain[i][0].to_f64_nearest() && at[i] <= domain[i][1].to_f64_nearest()
                 })
             })
             .ok_or_else(|| bad("contact parameters leave the retained atlas cover"))
@@ -94,7 +132,7 @@ impl NumericalFilletSupport {
     ) -> Result<([f64; 3], [f64; 3]), Refusal> {
         match &self.geometry {
             Geometry::Atlas(charts) => {
-                let (_, chart) = Self::chart(charts, at)?;
+                let chart = charts.get(Self::chart(charts, at)?, dec)?;
                 dec.charge_work(chart.evaluation_work())?;
                 Ok(chart.contact_f64(at))
             }
@@ -130,6 +168,81 @@ impl NumericalFilletSupport {
         }
     }
 
+    /// The ball's centre at `scale` times this support's signed distance. A
+    /// radius law scales both supports' offsets alike at each station.
+    pub(super) fn centre_scaled(
+        &self,
+        at: [f64; 2],
+        scale: f64,
+        dec: &mut Decider,
+    ) -> Result<[f64; 3], Refusal> {
+        let (point, normal) = self.contact_f64(at, dec)?;
+        let d = self.distance64 * scale;
+        let centre = std::array::from_fn(|i| point[i] + d * normal[i]);
+        if centre.iter().all(|v| v.is_finite()) {
+            Ok(centre)
+        } else {
+            Err(bad("non-finite offset evaluation"))
+        }
+    }
+
+    /// The second derivative, at `at`, of the curve on this support through
+    /// it with unit initial velocity `direction` whose native parameters run
+    /// in a straight line (SMLib's `SmSurface::ComputeHigherOrderDerivs`).
+    /// A plane's is zero. Central differences of binary64 contacts propose it;
+    /// it carries no geometric authority.
+    pub(super) fn line_acceleration(
+        &self,
+        at: [f64; 2],
+        direction: [f64; 3],
+        dec: &mut Decider,
+    ) -> Result<[f64; 3], Refusal> {
+        let point = |p: [f64; 2], dec: &mut Decider| -> Result<[f64; 3], Refusal> {
+            self.contact_f64(p, dec).map(|(point, _)| point)
+        };
+        let partial = |axis: usize, dec: &mut Decider| -> Result<[f64; 3], Refusal> {
+            let step = 2f64.powi(-17) * at[axis].abs().max(1.0);
+            let mut up = at;
+            let mut down = at;
+            up[axis] += step;
+            down[axis] -= step;
+            let (a, b) = (point(up, dec)?, point(down, dec)?);
+            Ok(std::array::from_fn(|i| (a[i] - b[i]) / (2.0 * step)))
+        };
+        let su = partial(0, dec)?;
+        let sv = partial(1, dec)?;
+        let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+        // The parameter direction whose image is `direction`, by least squares
+        // on the tangent plane.
+        let (a, b, c) = (dot(su, su), dot(su, sv), dot(sv, sv));
+        let (p, q) = (dot(su, direction), dot(sv, direction));
+        let determinant = a * c - b * b;
+        if !determinant.is_finite() || determinant <= 1e-300 {
+            return Err(bad(
+                "support has a singular native parameterization at a contact",
+            ));
+        }
+        let line = [(c * p - b * q) / determinant, (a * q - b * p) / determinant];
+        let centre = point(at, dec)?;
+        let second = |h: f64, dec: &mut Decider| -> Result<[f64; 3], Refusal> {
+            let up = point([at[0] + h * line[0], at[1] + h * line[1]], dec)?;
+            let down = point([at[0] - h * line[0], at[1] - h * line[1]], dec)?;
+            Ok(std::array::from_fn(|i| {
+                (up[i] - 2.0 * centre[i] + down[i]) / (h * h)
+            }))
+        };
+        // Richardson's step removes the fourth-order term of the difference.
+        let h = 2f64.powi(-7);
+        let coarse = second(h, dec)?;
+        let fine = second(h / 2.0, dec)?;
+        let result: [f64; 3] = std::array::from_fn(|i| (4.0 * fine[i] - coarse[i]) / 3.0);
+        if result.iter().all(|v| v.is_finite()) {
+            Ok(result)
+        } else {
+            Err(bad("non-finite support second derivative"))
+        }
+    }
+
     pub(super) fn contact(
         &self,
         at: &[Rational; 2],
@@ -143,18 +256,18 @@ impl NumericalFilletSupport {
                 // comparison then picks that chart. Rounding to nearest is
                 // monotone, so the binary64 search finds some chart whenever
                 // one holds the exact contact.
-                let inside = |chart: &Support| {
-                    (0..2).all(|i| at[i] >= chart.domain[i][0] && at[i] <= chart.domain[i][1])
+                let inside = |index: usize| {
+                    let domain = charts.domain(index);
+                    (0..2).all(|i| at[i] >= domain[i][0] && at[i] <= domain[i][1])
                 };
-                let (index, chart) =
-                    match Self::chart(charts, at.each_ref().map(Rational::to_f64_nearest))? {
-                        found if inside(found.1) => found,
-                        _ => charts
-                            .iter()
-                            .enumerate()
-                            .find(|(_, chart)| inside(chart))
-                            .ok_or_else(|| bad("rounded contact leaves its selected chart"))?,
-                    };
+                let index = match Self::chart(charts, at.each_ref().map(Rational::to_f64_nearest))?
+                {
+                    found if inside(found) => found,
+                    _ => (0..charts.len())
+                        .find(|index| inside(*index))
+                        .ok_or_else(|| bad("rounded contact leaves its selected chart"))?,
+                };
+                let chart = charts.get(index, dec)?;
                 let mut meter = Meter::default();
                 let contact = chart.contact(
                     &at.each_ref().map(|t| Jet::constant(ball(t), 0)),
@@ -190,6 +303,24 @@ impl NumericalFilletSupport {
         let contact = self.contact(at, dec)?;
         dec.charge_work(6)?;
         let distance = Ball::from_rational(&self.distance, contact.point[0].precision());
+        Ok((
+            contact.chart,
+            std::array::from_fn(|i| &contact.point[i] + &(&distance * &contact.normal[i])),
+        ))
+    }
+}
+
+impl NumericalFilletSupport {
+    /// [`Self::checked`] at `scale` times the signed distance.
+    pub(super) fn checked_scaled(
+        &self,
+        at: &[Rational; 2],
+        scale: &Rational,
+        dec: &mut Decider,
+    ) -> Result<(usize, [Ball; 3]), Refusal> {
+        let contact = self.contact(at, dec)?;
+        dec.charge_work(6)?;
+        let distance = Ball::from_rational(&(&self.distance * scale), contact.point[0].precision());
         Ok((
             contact.chart,
             std::array::from_fn(|i| &contact.point[i] + &(&distance * &contact.normal[i])),

@@ -2,11 +2,11 @@
 use std::collections::BTreeMap;
 
 use catallax_boolean::{Containment, classify_point};
-use catallax_features::{Built, evaluate};
+use catallax_features::{Built, EvaluationOutcome, evaluate, evaluate_incremental_outcome};
 use catallax_measure::{Accuracy, Enclosure};
 use catallax_mesh::{MeshOptions, mesh_body};
-use catallax_numbers::{Ball, BudgetPolicy, Decider, Outcome, Rational};
-use catallax_recipe::Recipe;
+use catallax_numbers::{Ball, BudgetPolicy, Decider, Outcome, Rational, with_operation_budget};
+use catallax_recipe::{Recipe, Role};
 use catallax_shapes::{RPoint3, SplineSupport, Surface};
 use catallax_topology::{LinearFilletBand, Sense};
 use serde_json::json;
@@ -449,6 +449,27 @@ fn disjoint_linear_and_constant_laws_share_one_checked_construction() {
 }
 
 #[test]
+fn two_spellings_of_one_edge_refuse_as_conflicting_laws() {
+    let mut doc = serde_json::to_value(recipe(1, 2, false)).unwrap();
+    let side = |name: &str| json!({"step":"b","role":{"side":{"segment":name}}});
+    let top = json!({"step":"b","role":"end"});
+    doc["steps"][1]["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "edge":{"between":[side("x_max"),top]},
+            "from":{"faces":[top,side("x_max"),side("y_min")]},
+            "radius":{"kind":"linear","start":"3","end":"5"}
+        }));
+    let recipe = Recipe::parse(&doc.to_string()).unwrap();
+    let outcome = evaluate_incremental_outcome(&recipe, None, &Default::default(), &mut decider());
+    let Err(catallax_features::BuildError::Geometry { refusal, .. }) = outcome else {
+        panic!("two laws on one edge must refuse");
+    };
+    assert_eq!(refusal.code, "fillet.conflicting-radius-laws");
+}
+
+#[test]
 fn shared_endpoint_laws_reject_conflicting_values_before_corner_construction() {
     let mut doc = serde_json::to_value(recipe(1, 2, false)).unwrap();
     let side = |name: &str| json!({"step":"b","role":{"side":{"segment":name}}});
@@ -554,4 +575,139 @@ fn constant_linear_law_keeps_consumed_face_history_at_the_face_limit() {
     .unwrap();
     assert!(actual.marks.is_empty());
     encloses(&actual.value, &expected);
+}
+
+/// A quarter cylinder of radius 10 and height 10 about the z axis, its top
+/// arc rounded from 1 mm at (10, 0, 10) to 2 mm at (0, 10, 10). Each section
+/// lies in the arc's normal plane, the meridian plane at its angle.
+fn quarter_cylinder_round() -> Recipe {
+    let top = json!({"step":"q","role":"end"});
+    let side = |name: &str| json!({"step":"q","role":{"side":{"segment":name}}});
+    Recipe::parse(
+        &json!({"format":"catallax-recipe/5","name":"variable arc","result":"round","steps":[
+            {"id":"profile","op":"sketch",
+             "plane":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},
+             "loops":[[
+                {"kind":"line","id":"x-side","to":["10","0"]},
+                {"kind":"arc","id":"arc","centre":["0","0"],"to":["0","10"],"turn":"ccw"},
+                {"kind":"line","id":"y-side","to":["0","0"]}]]},
+            {"id":"q","op":"extrude","profile":"profile","distance":"10"},
+            {"id":"round","op":"fillet_variable","body":"q","edges":[{
+                "edge":{"between":[top, side("arc")]},
+                "from":{"faces":[top, side("arc"), side("x-side")]},
+                "radius":{"kind":"linear","start":"1","end":"2"}}]}]
+        })
+        .to_string(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_linear_law_on_a_circular_edge_follows_its_contact_sections() {
+    let recipe = quarter_cylinder_round();
+    let (outcome, work) = with_operation_budget(100_000_000, || {
+        evaluate_incremental_outcome(&recipe, None, &Default::default(), &mut decider())
+    });
+    println!("variable arc build work {}", work.used);
+    assert!(!work.exhausted, "{work:?}");
+    // The law is linear in arc length, so the centre line mixes the angle
+    // with its cosine: no rational carrier holds it, and the band is fitted.
+    let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
+        panic!("a law on a circular edge builds as a fitted band");
+    };
+    let faces = &result.body().definition().faces;
+    assert_eq!(faces.len(), 6);
+    let blends: Vec<_> = faces
+        .iter()
+        .filter(|face| {
+            result.face_origins()[&face.key]
+                .iter()
+                .any(|o| o.step.as_str() == "round" && matches!(o.role, Role::Blend { .. }))
+        })
+        .collect();
+    let [blend] = blends.as_slice() else {
+        panic!("one blend face, found {}", blends.len());
+    };
+    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &blend.surface else {
+        panic!("the band is a fitted spline");
+    };
+    // At angle t from the x axis the law gives r = 1 + 2 t / pi. The ball's
+    // centre is r from the top and from the wall in the meridian plane, and
+    // the section is the quarter circle of radius r about it towards the edge.
+    let mut dec = decider();
+    let mut checked = 0;
+    for chart in atlas.charts() {
+        let domain = chart.patch().domain();
+        let at = |axis: usize, i: i64| {
+            let share = Rational::from_ratio(i, 8).unwrap();
+            &domain[axis][0] + &(&(&domain[axis][1] - &domain[axis][0]) * &share)
+        };
+        for i in 0..=8 {
+            for j in 0..=8 {
+                let uv = [at(0, i), at(1, j)].map(catallax_numbers::Real::from_rational);
+                let p = chart.patch().point_at(&uv, &mut dec).unwrap();
+                let [x, y, z] = [&p.x, &p.y, &p.z]
+                    .map(|v| dec.enclose_at(v, 128).unwrap().mid().to_f64_nearest());
+                // The fitted carrier runs on past the end walls; the law is
+                // stated over the edge.
+                if x < 1e-6 || y < 1e-6 {
+                    continue;
+                }
+                let angle = y.atan2(x);
+                let r = 1.0 + 2.0 * angle / std::f64::consts::PI;
+                let centre = 10.0 - r;
+                let rho = x.hypot(y);
+                let reach = (rho - centre).hypot(z - centre);
+                assert!(
+                    (reach - r).abs() <= 1e-6,
+                    "({x}, {y}, {z}) is {reach} from its centre, not {r}"
+                );
+                assert!(
+                    rho >= centre - 1e-6 && z >= centre - 1e-6,
+                    "({x}, {y}, {z}) leaves its quarter"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 40, "only {checked} section points checked");
+    // The band's boundary: a rail on the top at the contact r from the
+    // wall, a rail on the wall r below the top, and the end sections in the
+    // two end planes, at radius 1 where the law starts and 2 where it ends.
+    let definition = result.body().definition();
+    let mut kinds = Vec::new();
+    for trim in blend.loops.iter().flatten() {
+        let edge = &definition.edges[trim.edge];
+        let mut seen = [true; 4];
+        for i in 0..=16 {
+            let share = Rational::from_ratio(i, 16).unwrap();
+            let t = &edge.parameters[0] + &(&(&edge.parameters[1] - &edge.parameters[0]) * &share);
+            let [x, y, z] = match &edge.curve {
+                catallax_shapes::Curve::BSpline(curve) => curve
+                    .evaluate_box([&t, &t], 128, &dec)
+                    .unwrap()
+                    .map(|v| v.mid().to_f64_nearest()),
+                other => panic!("band edge curve {other:?}"),
+            };
+            let angle = y.atan2(x).clamp(0.0, std::f64::consts::FRAC_PI_2);
+            let r = 1.0 + 2.0 * angle / std::f64::consts::PI;
+            let rho = x.hypot(y);
+            seen[0] &= (z - 10.0).abs() <= 1e-6 && (rho - (10.0 - r)).abs() <= 1e-6;
+            seen[1] &= (rho - 10.0).abs() <= 1e-6 && (z - (10.0 - r)).abs() <= 1e-6;
+            seen[2] &= y.abs() <= 1e-6 && ((x - 9.0).hypot(z - 9.0) - 1.0).abs() <= 1e-6;
+            seen[3] &= x.abs() <= 1e-6 && ((y - 8.0).hypot(z - 8.0) - 2.0).abs() <= 1e-6;
+        }
+        let [kind] = seen
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| **s)
+            .map(|(k, _)| k)
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("band edge {} is no rail or end section: {seen:?}", edge.key);
+        };
+        kinds.push(kind);
+    }
+    kinds.sort_unstable();
+    assert_eq!(kinds, [0, 1, 2, 3]);
 }

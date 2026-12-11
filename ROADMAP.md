@@ -157,6 +157,7 @@ These items add to the steps above. None replaces a step or its done-when line. 
 
 - **P20 Variable fillets on curved edges and G2 sections.** Done when: each works on the agreed cases through the app.
 - **P21 General bend and twist (decision D2).** Lift the planar-face limit with a refit of every face and edge under the deformation map, with the error enclosed and tolerances grown only to proved bounds. Adapt solidcore's deform code with attribution; the outcome is numerical. Done when: the app bends or twists any body, as general input rather than a first build, meeting the COVERAGE C12 bar.
+  [P21 evidence](docs/evidence/p21-bend-twist.md): the kernel half. Bend and twist take analytic, spline and already numerical bodies. Each refitted face and edge carries a proved bound on its distance from the exact warp, and each edge tolerance is a proved bound. The SolidDraft half is a separate task.
 
 **6.14 Selected follow-ups**
 

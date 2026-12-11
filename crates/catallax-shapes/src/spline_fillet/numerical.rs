@@ -15,11 +15,14 @@ mod corner;
 pub use corner::NumericalFilletCorner;
 #[path = "numerical_carrier.rs"]
 mod carrier;
-pub use carrier::NumericalSplineFillet;
+pub use carrier::{NumericalFilletSection, NumericalSplineFillet};
 #[path = "numerical_cut.rs"]
 mod cut;
 #[path = "numerical_extend.rs"]
 mod extend;
+#[path = "numerical_law.rs"]
+mod law;
+pub use law::NumericalRadiusLaw;
 #[path = "numerical_support.rs"]
 mod support;
 pub use support::NumericalFilletSupport;
@@ -105,8 +108,56 @@ struct Problem {
     supports: [NumericalFilletSupport; 2],
     guide: SpineGuide,
     tolerance: f64,
+    /// A radius that changes along the guide; none keeps the supports'
+    /// constant offsets.
+    law: Option<NumericalRadiusLaw>,
 }
 impl Problem {
+    /// The station's offsets over the supports' signed distances.
+    fn scale(&self, tau: &Rational, dec: &mut Decider) -> Result<Option<(f64, Rational)>, Refusal> {
+        self.law.as_ref().map(|law| law.scale(tau, dec)).transpose()
+    }
+
+    /// The first stations: eighths of the range, halved wherever the guide
+    /// turns by more than 45 degrees between neighbours. A section plane
+    /// meets the ball's centre line twice about a sharply turning guide,
+    /// and a seed from the previous station must lie nearer the right one.
+    fn coarse_stations(
+        &self,
+        range: &[Rational; 2],
+        dec: &mut Decider,
+    ) -> Result<Vec<Rational>, Refusal> {
+        let mut stations: Vec<Rational> = (0..=8)
+            .map(|i| &range[0] + &((&range[1] - &range[0]) * Rational::from_ratio(i, 8).unwrap()))
+            .collect();
+        let SpineGuide::Curve(guide) = &self.guide else {
+            return Ok(stations);
+        };
+        let direction = |tau: &Rational, dec: &mut Decider| walk::guide_direction(guide, tau, dec);
+        let mut directions = stations
+            .iter()
+            .map(|tau| direction(tau, dec))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut index = 0;
+        while index + 1 < stations.len() {
+            let turn: f64 = (0..3)
+                .map(|i| directions[index][i] * directions[index + 1][i])
+                .sum();
+            if turn < std::f64::consts::FRAC_1_SQRT_2 {
+                if stations.len() >= MAX_NODES {
+                    return Err(bad(
+                        "the walk's guide turns too sharply to seed its stations",
+                    ));
+                }
+                let middle = (&stations[index] + &stations[index + 1]).mul_pow2(-1);
+                directions.insert(index + 1, direction(&middle, dec)?);
+                stations.insert(index + 1, middle);
+            } else {
+                index += 1;
+            }
+        }
+        Ok(stations)
+    }
     fn params<T: Clone>(&self, tau: T, x: &[T; 3]) -> [[T; 2]; 2] {
         let SpineGuide::Coordinate(axis) = self.guide else {
             unreachable!("coordinate solver needs a coordinate guide")
@@ -279,6 +330,7 @@ impl NumericalFilletSpine {
             supports,
             guide: SpineGuide::Coordinate(axis),
             tolerance,
+            law: None,
         };
         let parameters = problem.params(range[0].clone(), &seed);
         Self::trace_problem(
@@ -318,6 +370,50 @@ impl NumericalFilletSpine {
                 supports,
                 guide: SpineGuide::Curve(guide),
                 tolerance,
+                law: None,
+            },
+            range,
+            std::array::from_fn(|i| seed[i / 2][i % 2].to_f64_nearest()),
+            tolerance_mm,
+            dec,
+        )
+    }
+
+    /// [`Self::walk`] with a radius that follows `law` along the guide. Both
+    /// supports' signed distances must be the law's reference radius.
+    pub fn walk_with_law(
+        supports: [NumericalFilletSupport; 2],
+        guide: BSplineCurve,
+        range: [Rational; 2],
+        seed: [[Rational; 2]; 2],
+        tolerance_mm: Rational,
+        law: NumericalRadiusLaw,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let tolerance = tolerance_mm.to_f64_nearest();
+        if range[0] >= range[1]
+            || tolerance_mm.sign() != Sign::Positive
+            || !tolerance.is_finite()
+            || tolerance <= 0.0
+        {
+            return Err(bad(
+                "walking needs an increasing range and finite positive tolerance",
+            ));
+        }
+        if supports
+            .iter()
+            .any(|support| &support.distance.abs() != law.reference())
+        {
+            return Err(bad(
+                "a radius law scales offsets of its reference radius only",
+            ));
+        }
+        Self::trace_problem(
+            Problem {
+                supports,
+                guide: SpineGuide::Curve(guide),
+                tolerance,
+                law: Some(law),
             },
             range,
             std::array::from_fn(|i| seed[i / 2][i % 2].to_f64_nearest()),
@@ -370,13 +466,13 @@ impl NumericalFilletSpine {
             refusal
         })?;
         let mut nodes = vec![first];
-        for i in 1..=8 {
-            let tau = &range[0] + &((&range[1] - &range[0]) * Rational::from_ratio(i, 8).unwrap());
+        for tau in problem.coarse_stations(&range, dec)?.into_iter().skip(1) {
+            let i = nodes.len();
             let previous = nodes.last().expect("first station");
             let guess = problem.guess(previous, previous, 0.0);
             nodes.push(problem.solve(&tau, guess, dec).map_err(|mut refusal| {
                 refusal.detail.push_str(&format!(
-                    "; coarse offset station {i}/8, tau approx {:.9e}, seed {:?}",
+                    "; coarse offset station {i}, tau approx {:.9e}, seed {:?}",
                     tau.to_f64_nearest(),
                     guess,
                 ));

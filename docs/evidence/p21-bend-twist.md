@@ -213,8 +213,10 @@ its manifest and STEP bytes; the seamed wrapper wrote the same bytes.
 | Rounded pocket rim | 2,441,171 | 331,990 | 98,138 |
 
 The rim also recorded 282,057 refunded work for its refused exact attempts.
-The numerical manifest does not claim a complete body bound; the deformation
-bound applies to the last refit against the warp of its immediate source.
+The deformation bound covers the last refit against the warp of the geometry
+supplied to that step. An exact body's embedding can replace traced edges
+with fitted cubics before the warp. The reported bound excludes the earlier
+embedding error.
 
 At baseline `83a3d271` and verifier revision `896574c6`, an exact block
 (plain and seamed), the exact rational loft prism and the explicit numerical

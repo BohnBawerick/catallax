@@ -147,6 +147,7 @@ fn bend_recipe_builds_through_catallax_verify() {
             assert_eq!(numerical["complete_body_bound"], "unestablished");
             let proof = &numerical["deformation"];
             assert_eq!(proof["scope"], "refit-to-warped-source");
+            assert_eq!(proof["reference"], "warped-input-geometry");
             for (key, expected) in [
                 ("face_upper_mm", &bounds.faces),
                 ("edge_upper_mm", &bounds.edges),
@@ -431,13 +432,23 @@ fn exhausted_fillet_retry_reports_whole_request_exhaustion() {
     recipe["steps"].as_array_mut().unwrap().push(json!({
         "id":"rim","op":"fillet","body":"pocket","radius":"1","edges":edges
     }));
-    let response = answer_recipe(recipe, &dir, 1_000_000);
-    assert_eq!(response["work"]["exhausted"], true, "{response}");
-    assert_eq!(
-        response["manifest"]["refusal"]["code"],
-        "numbers.operation-budget"
-    );
-    assert!(!dir.join("answer.step").exists());
+    for problem in [
+        recipe.clone(),
+        json!({"format":"catallax-step/1","recipe":recipe}),
+        json!({"format":"catallax-numerical-step/1","recipe":recipe,"tolerance_mm":"0.01"}),
+    ] {
+        let response = answer_recipe(problem, &dir, 1_000_000);
+        assert_eq!(response["work"]["exhausted"], true, "{response}");
+        assert_eq!(
+            response["manifest"]["format"],
+            "catallax-numerical-manifest/1"
+        );
+        assert_eq!(
+            response["manifest"]["refusal"]["code"],
+            "numbers.operation-budget"
+        );
+        assert!(!dir.join("answer.step").exists());
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 

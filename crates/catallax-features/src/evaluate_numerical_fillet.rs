@@ -930,6 +930,43 @@ pub(super) fn rolls(overflow: Option<&FilletOverflow>, corner: Option<FilletCorn
         && !matches!(corner, Some(FilletCorner::Smooth))
 }
 
+/// Whether a validated fillet operation can use the fitted construction.
+pub fn fitted_fillet_eligible(op: &Operation) -> bool {
+    match op {
+        Operation::Fillet {
+            radius,
+            overflow,
+            corner,
+            ..
+        } => {
+            radius.value().sign() == catallax_numbers::Sign::Positive
+                && rolls(overflow.as_ref(), *corner)
+        }
+        Operation::FilletVariable { edges, .. } => edges
+            .iter()
+            .all(|edge| fitted_end_radii(&edge.radius).is_ok()),
+        Operation::FilletG2 { .. } => true,
+        _ => false,
+    }
+}
+
+fn fitted_end_radii(law: &catallax_recipe::RadiusLaw) -> Result<[&Rational; 2], Refusal> {
+    let unsupported =
+        |detail: &str| Refusal::new("fillet.unsupported-variable-contact", detail.to_owned());
+    let catallax_recipe::RadiusLaw::Linear { start, end } = law else {
+        return Err(unsupported("the radius law has no construction definition"));
+    };
+    let [start, end] = [start.value(), end.value()];
+    if start.sign() != catallax_numbers::Sign::Positive
+        || end.sign() != catallax_numbers::Sign::Positive
+    {
+        return Err(unsupported(
+            "a fitted variable round needs positive radii at both ends; a zero end needs its apex construction",
+        ));
+    }
+    Ok([start, end])
+}
+
 /// What the rolling ball's strips carry.
 #[derive(Clone, Copy)]
 pub(super) enum Rounding<'a> {
@@ -1025,18 +1062,9 @@ impl Rounding<'_> {
                     ));
                 }
             };
-            let catallax_recipe::RadiusLaw::Linear { start, end } = &law.radius else {
-                return Err(unsupported("the radius law has no construction definition"));
-            };
-            if start.value().sign() != catallax_numbers::Sign::Positive
-                || end.value().sign() != catallax_numbers::Sign::Positive
-            {
-                return Err(unsupported(
-                    "a fitted variable round needs positive radii at both ends; a zero end needs its apex construction",
-                ));
-            }
+            let [start, end] = fitted_end_radii(&law.radius)?;
             if resolved
-                .insert(edge, (from, [start.value().clone(), end.value().clone()]))
+                .insert(edge, (from, [start.clone(), end.clone()]))
                 .is_some()
             {
                 return Err(Refusal::new(

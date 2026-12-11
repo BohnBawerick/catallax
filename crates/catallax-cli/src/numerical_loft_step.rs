@@ -73,9 +73,6 @@ pub(crate) fn evaluate(
             )));
         }
     };
-    if catallax_features::StandIn::affects_result(recipe, &built.stand_ins) {
-        return Ok(None);
-    }
     let loft = built.bodies[target];
     let stock = built.bodies[tool];
     // Rule T2 for own fitted geometry (Checkpoint 2 decisions, section 4.3;

@@ -4,10 +4,10 @@ use std::{fs, io, path::Path, sync::Arc};
 
 use catallax_features::{
     BuildError, EvaluationOutcome, ImportFiles, NumericalFilletEvaluation, NumericalHoleBuilt,
-    StandIn,
+    StandIn, fitted_fillet_eligible,
 };
 use catallax_numbers::{Decider, OperationSpan, Rational, Sign, current_operation_work};
-use catallax_recipe::{FilletCorner, FilletOverflow, Operation, RadiusLaw, Recipe};
+use catallax_recipe::{Operation, Recipe};
 use catallax_step::numerical::{self as step, NumericalStepOptions};
 use catallax_topology::numerical::{self, NumericalOptions};
 use serde::Deserialize;
@@ -47,7 +47,7 @@ pub(crate) fn build_recipe<T>(
         Err(error)
             if !current_operation_work().exhausted
                 && matches!(&error, BuildError::Geometry { step, .. }
-                    if recipe.step(step).is_some_and(|entry| can_fit(&entry.op))) =>
+                    if recipe.step(step).is_some_and(|entry| fitted_fillet_eligible(&entry.op))) =>
         {
             Err(error)
         }
@@ -63,6 +63,7 @@ pub(crate) fn build_recipe<T>(
             });
             match retry {
                 Some(body) => RecipeBuild::Retained(Ok(body)),
+                None if current_operation_work().exhausted => RecipeBuild::Retained(Err(original)),
                 None => RecipeBuild::Standard(Err(original)),
             }
         }
@@ -76,32 +77,6 @@ fn refund_completed_refusal<T>(attempt: impl FnOnce() -> Option<T>) -> Option<T>
     })
     .ok()
     .flatten()
-}
-
-fn can_fit(op: &Operation) -> bool {
-    match op {
-        Operation::Fillet {
-            radius,
-            overflow,
-            corner,
-            ..
-        } => {
-            radius.value().sign() == Sign::Positive
-                && !matches!(overflow, Some(FilletOverflow::KeepNeighbours(_)))
-                && !matches!(corner, Some(FilletCorner::Smooth))
-        }
-        Operation::FilletVariable { edges, .. } => {
-            !edges.is_empty()
-                && edges.iter().all(|edge| {
-                    matches!(&edge.radius,
-                RadiusLaw::Linear { start, end }
-                    if start.value().sign() == Sign::Positive
-                        && end.value().sign() == Sign::Positive)
-                })
-        }
-        Operation::FilletG2 { radius, .. } => radius.value().sign() == Sign::Positive,
-        _ => false,
-    }
 }
 
 #[derive(Deserialize)]
@@ -524,7 +499,7 @@ impl Admitted {
                     .map(|(key, value)| (key.clone(), json!(value.to_string())))
                     .collect::<serde_json::Map<_, _>>()
             };
-            json!({"scope":"refit-to-warped-source",
+            json!({"scope":"refit-to-warped-source", "reference":"warped-input-geometry",
                 "face_upper_mm":upper_mm(&bounds.faces), "edge_upper_mm":upper_mm(&bounds.edges)})
         });
         let (body, _, _) = Arc::unwrap_or_clone(built).into_parts();
@@ -592,6 +567,10 @@ pub(crate) fn try_publish_hole(
             &mut dec,
         )
         .map(Some),
+        None if current_operation_work().exhausted => Ok(Some(refused(
+            "numbers.operation-budget",
+            "operation work allowance exhausted",
+        ))),
         None => Ok(None),
     }
 }

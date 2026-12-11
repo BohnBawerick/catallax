@@ -625,17 +625,6 @@ impl SmallBall {
         }
     }
 
-    /// The negation, which [`Ball`] does not count either.
-    pub fn negated(&self) -> Self {
-        Self {
-            mid: Kept {
-                negative: !self.mid.negative && !self.mid.is_zero(),
-                ..self.mid
-            },
-            rad: self.rad,
-        }
-    }
-
     /// `Ball::round_center_radius`.
     fn centered(center: Exact, radius: Exact, precision: u32) -> Option<Self> {
         let precision = precision.max(1);
@@ -712,8 +701,8 @@ impl SmallBall {
         Some(Self { mid, rad })
     }
 
-    /// `Ball::add` and `Ball::sub`.
-    fn sum(&self, other: &Self, subtract: bool, precision: u32) -> Option<Self> {
+    /// `Ball::add`.
+    fn sum(&self, other: &Self, precision: u32) -> Option<Self> {
         let parts = [&self.mid, &other.mid, &self.rad, &other.rad];
         let Some(base) = parts
             .iter()
@@ -735,7 +724,7 @@ impl SmallBall {
         let (mut left, mut right) = (Wide::ZERO, Wide::ZERO);
         place(&mut left, &self.mid)?;
         place(&mut right, &other.mid)?;
-        let right_negative = other.mid.negative != subtract;
+        let right_negative = other.mid.negative;
         let (negative, center) = if right.is_zero() {
             (self.mid.negative, left)
         } else if left.is_zero() {
@@ -884,16 +873,9 @@ impl SmallBalls {
 
     /// What [`Ball`]'s sum of the two is at this precision.
     pub fn add(&mut self, left: &SmallBall, right: &SmallBall) -> Option<SmallBall> {
-        let sum = left.sum(right, false, self.precision)?;
+        let sum = left.sum(right, self.precision)?;
         self.sums += 1;
         Some(sum)
-    }
-
-    /// What [`Ball`]'s difference of the two is at this precision.
-    pub fn sub(&mut self, left: &SmallBall, right: &SmallBall) -> Option<SmallBall> {
-        let difference = left.sum(right, true, self.precision)?;
-        self.sums += 1;
-        Some(difference)
     }
 
     /// What [`Ball`]'s product of the two is at this precision.
@@ -1064,18 +1046,10 @@ mod tests {
             };
             assert!(same(&a.ball(precision), &left));
             let mut balls = SmallBalls::new(precision);
-            let _ = &balls;
             if let Some(sum) = balls.add(&a, &b) {
                 assert!(
                     same(&sum.ball(precision), &(&left + &right)),
                     "{left:?} + {right:?}"
-                );
-                compared += 1;
-            }
-            if let Some(difference) = balls.sub(&a, &b) {
-                assert!(
-                    same(&difference.ball(precision), &(&left - &right)),
-                    "{left:?} - {right:?}"
                 );
                 compared += 1;
             }
@@ -1086,10 +1060,9 @@ mod tests {
                 );
                 compared += 1;
             }
-            assert!(same(&a.negated().ball(precision), &-left.clone()));
         }
         // Nearly every case fits the words.
-        assert!(compared > 16_000, "{compared}");
+        assert!(compared > 10_000, "{compared}");
     }
 
     #[test]
@@ -1107,10 +1080,10 @@ mod tests {
                 let Some(small) = SmallBall::of(&other) else {
                     break;
                 };
-                let next = match step % 3 {
-                    0 => balls.mul(&fast, &small).map(|ball| (ball, &slow * &other)),
-                    1 => balls.add(&fast, &small).map(|ball| (ball, &slow + &other)),
-                    _ => balls.sub(&small, &fast).map(|ball| (ball, &other - &slow)),
+                let next = if step % 2 == 0 {
+                    balls.mul(&fast, &small).map(|ball| (ball, &slow * &other))
+                } else {
+                    balls.add(&fast, &small).map(|ball| (ball, &slow + &other))
                 };
                 let Some((ball, expected)) = next else {
                     break;
@@ -1127,7 +1100,7 @@ mod tests {
         let pairs: Vec<(Ball, Ball)> = (0..50).map(|_| (cases.ball(96), cases.ball(96))).collect();
         let (_, slow) = with_operation_budget(u64::MAX, || {
             for (left, right) in &pairs {
-                let _ = (left + right, left - right, left * right);
+                let _ = (left + right, left * right);
             }
         });
         let small: Vec<_> = pairs
@@ -1138,13 +1111,36 @@ mod tests {
             let mut balls = SmallBalls::new(96);
             for (left, right) in &small {
                 balls.add(left, right).unwrap();
-                balls.sub(left, right).unwrap();
                 balls.mul(left, right).unwrap();
             }
             balls.counted();
         });
         assert!(slow.uncharged > 0);
         assert_eq!(fast.uncharged, slow.uncharged);
+    }
+
+    #[test]
+    fn reciprocal_cache_heat_does_not_change_trig_balls_or_work() {
+        for (trig, cosine) in [(Ball::sin as fn(&Ball) -> Ball, false), (Ball::cos, true)] {
+            std::thread::spawn(move || {
+                for precision in [64, 96] {
+                    let angle =
+                        Ball::from_rational(&Rational::from_ratio(1, 2).unwrap(), precision);
+                    let (cold, cold_work) = with_operation_budget(u64::MAX, || trig(&angle));
+                    let (warm, warm_work) = with_operation_budget(u64::MAX, || trig(&angle));
+                    let (walked, walked_work) =
+                        with_operation_budget(u64::MAX, || angle.trig_by(cosine, false));
+                    assert!(same(&cold, &walked) && same(&warm, &walked));
+                    for work in [cold_work, warm_work] {
+                        assert_eq!(work.uncharged, walked_work.uncharged);
+                        assert_eq!(work.used, walked_work.used);
+                        assert_eq!(work.refunded, walked_work.refunded);
+                    }
+                }
+            })
+            .join()
+            .unwrap();
+        }
     }
 
     #[test]

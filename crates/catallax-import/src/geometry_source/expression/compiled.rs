@@ -3,67 +3,58 @@
 //! [`Expr::evaluate`] walks its tree. A node several terms share is visited
 //! once for each of them, and every constant is enclosed again at each visit,
 //! which was most of a sample's time and nearly all of its charge. This
-//! program runs each distinct step once, on constants enclosed once for the
-//! chart, and returns the balls the walk returns, bit for bit.
+//! program runs each distinct step once, on constants enclosed once per working
+//! precision, and returns the balls the walk returns, bit for bit.
 //!
 //! A sample is charged for what it does: a unit a step, and a sine or a
-//! cosine at [`TURN`]. The constants are a memo on the chart, enclosed at
-//! its first sample and charged to no request ([`Kept`]), so the first
-//! sample of a chart costs what every other does, in any request.
+//! cosine at [`TURN`]. The chart encloses its constants at the first sample
+//! at each precision and charges them to no request ([`Kept`]).
 //!
 //! The program declines, and the caller walks, at a singularity, at a
-//! working precision other than the one its constants are kept at, and
-//! while the number types would not enclose a value the same way every time
+//! failed constant enclosure, and while the number types would not enclose
+//! a value the same way every time
 //! (`enclosure_price_is_fixed`).
 
 use super::{Expr, MappingError, Node, Triple};
 use catallax_numbers::{Ball, Decider, Rational, Real, SmallBall, SmallBalls};
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
 /// What a sine or a cosine is tallied at: about the ball operations of its
 /// series at the working precision of a sample.
 pub(in crate::geometry_source) const TURN: u64 = 64;
 
-/// Enclosures that every enclosing sample of one chart shares, at one
-/// working precision: its constants', enclosed once and charged to no
-/// request ([`catallax_numbers::uncharged_memo`]). A sample pays for the
-/// arithmetic it does with them.
+/// Chart constants enclosed once per working precision and charged to no request.
 #[derive(Debug, Default)]
-pub(in crate::geometry_source) struct Kept(OnceLock<(u32, Vec<Ball>)>);
+pub(in crate::geometry_source) struct Kept<T>(Mutex<BTreeMap<u32, Arc<T>>>);
 
-impl Kept {
-    /// The enclosures at `bits`, made by `enclose` at the first sample with
-    /// a decider of its own under `dec`'s policy and deadline.
-    ///
-    /// `None` where they are kept at another precision, where `enclose`
-    /// refuses, and while a kept enclosure could not stand in for the
-    /// decider's: the caller then samples the long way.
+impl<T> Kept<T> {
+    /// The constants at `bits`, or `None` when the caller must enclose them.
     pub(in crate::geometry_source) fn at(
         &self,
         bits: u32,
         dec: &Decider,
-        enclose: impl FnOnce(&mut Decider) -> Result<Vec<Ball>, MappingError>,
-    ) -> Option<&[Ball]> {
+        enclose: impl FnOnce(&mut Decider) -> Result<T, MappingError>,
+    ) -> Option<Arc<T>> {
         if !catallax_numbers::enclosure_price_is_fixed() {
             return None;
         }
-        if self.0.get().is_none() {
-            let found = catallax_numbers::uncharged_memo(|| {
-                let mut own = Decider::new(*dec.policy());
-                own.set_deadline(dec.deadline());
-                enclose(&mut own)
-            });
-            // A refusal is not kept: a deadline that passed says nothing of
-            // the next request.
-            if let Ok(balls) = found {
-                let _ = self.0.set((bits, balls));
-            }
+        if let Some(found) = self.0.lock().unwrap().get(&bits).cloned() {
+            return Some(found);
         }
-        self.0
-            .get()
-            .filter(|(kept, _)| *kept == bits)
-            .map(|(_, balls)| balls.as_slice())
+        let found = catallax_numbers::uncharged_memo(|| {
+            let mut own = Decider::new(*dec.policy());
+            own.set_deadline(dec.deadline());
+            enclose(&mut own)
+        })
+        .ok()?;
+        Some(Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(bits)
+                .or_insert_with(|| Arc::new(found)),
+        ))
     }
 }
 
@@ -109,9 +100,13 @@ pub(in crate::geometry_source) struct Compiled {
     /// What one sample is charged: a unit a step, and a sine or a cosine
     /// at [`TURN`].
     tally: u64,
-    kept: Kept,
-    /// The kept constants in machine words, where each fits them.
-    small: OnceLock<Option<Vec<SmallBall>>>,
+    kept: Kept<Constants>,
+}
+
+#[derive(Debug, Default)]
+struct Constants {
+    balls: Vec<Ball>,
+    small: Option<Vec<SmallBall>>,
 }
 
 struct Compiler {
@@ -230,7 +225,6 @@ impl Compiled {
             outputs,
             constants: compiler.constants,
             kept: Kept::default(),
-            small: OnceLock::new(),
         }
     }
 
@@ -244,7 +238,8 @@ impl Compiled {
         dec: &mut Decider,
     ) -> Result<Option<[Ball; 3]>, MappingError> {
         let constants = self.kept.at(bits, dec, |own| {
-            self.constants
+            let balls = self
+                .constants
                 .iter()
                 .map(|constant| {
                     Ok(match constant {
@@ -252,33 +247,27 @@ impl Compiled {
                         Constant::Pi => Ball::pi_checked(bits, own)?,
                     })
                 })
-                .collect()
+                .collect::<Result<Vec<_>, MappingError>>()?;
+            let small = balls
+                .iter()
+                .map(|ball| SmallBall::of(ball).filter(|_| ball.precision() == bits))
+                .collect();
+            Ok(Constants { balls, small })
         });
         let Some(constants) = constants else {
             return Ok(None);
         };
         // In machine words where every step fits them, and else in big
         // integers: the same balls either way.
-        let small = self
-            .small(constants, bits)
+        let small = constants
+            .small
+            .as_deref()
             .and_then(|small| self.run_small(parameters, small, bits));
-        let Some(point) = small.or_else(|| self.run(parameters, constants)) else {
+        let Some(point) = small.or_else(|| self.run(parameters, &constants.balls)) else {
             return Ok(None);
         };
         dec.charge_work(self.tally)?;
         Ok(Some(point))
-    }
-
-    /// The kept constants at `bits` in machine words.
-    fn small(&self, constants: &[Ball], bits: u32) -> Option<&[SmallBall]> {
-        self.small
-            .get_or_init(|| {
-                constants
-                    .iter()
-                    .map(|ball| SmallBall::of(ball).filter(|_| ball.precision() == bits))
-                    .collect()
-            })
-            .as_deref()
     }
 
     /// [`Self::run`] with its sums and products in machine words. `None`
@@ -423,15 +412,10 @@ mod tests {
     }
 
     #[test]
-    fn the_program_returns_the_walks_balls_for_a_unit_a_step() {
+    fn the_program_returns_the_walks_balls() {
         for turned in [false, true] {
             let chart = span(turned);
             let compiled = Compiled::new(&chart);
-            let tally = compiled.tally;
-            assert_eq!(
-                tally,
-                compiled.steps.len() as u64 + if turned { 2 * (TURN - 1) } else { 0 }
-            );
             for place in [[0.25, 0.5], [0.3, -1.75], [5.0, 0.001]] {
                 let mut walking = Decider::default();
                 let (expected, walked) =
@@ -441,72 +425,52 @@ mod tests {
                     compiled.evaluate(&balls(place), 96, &mut running).unwrap()
                 });
                 assert_eq!(bits(&found.unwrap()), bits(&expected), "{turned} {place:?}");
-                // A charge ends in a deadline check, which is a unit more.
-                assert_eq!(ran.used, tally + 1, "{turned} {place:?}");
-                assert_eq!(running.stats().work, tally, "{turned} {place:?}");
                 // The walk encloses every constant at every visit.
                 assert!(walked.used > 10 * ran.used, "{turned} {place:?}");
                 // Machine words and big integers make the same balls, and
                 // this chart fits the words.
-                let constants = &compiled.kept.0.get().unwrap().1;
-                let small = compiled.small(constants, 96).unwrap();
+                let constants = Arc::clone(&compiled.kept.0.lock().unwrap()[&96]);
+                let small = constants.small.as_deref().unwrap();
                 let words = compiled.run_small(&balls(place), small, 96).unwrap();
-                let big = compiled.run(&balls(place), constants).unwrap();
+                let big = compiled.run(&balls(place), &constants.balls).unwrap();
                 assert_eq!(bits(&words), bits(&big), "{turned} {place:?}");
             }
         }
     }
 
     #[test]
-    fn the_first_sample_of_a_chart_costs_what_every_other_does() {
-        for turned in [false, true] {
-            let chart = span(turned);
-            let sample = |compiled: &Compiled| {
-                with_operation_budget(u64::MAX, || {
-                    let mut dec = Decider::default();
-                    let point = compiled.evaluate(&balls([0.25, 0.5]), 96, &mut dec);
-                    (point.unwrap().unwrap(), dec.stats().work)
-                })
-            };
-            let compiled = Compiled::new(&chart);
-            // The first encloses the constants, pi among them. The second
-            // finds them kept. A third request starts from a chart another
-            // filled.
-            let ((first, tallied), cold) = sample(&compiled);
-            let ((second, again), warm) = sample(&compiled);
-            assert_eq!(bits(&first), bits(&second));
-            assert_eq!(tallied, again);
-            assert_eq!(
-                (cold.used, cold.refunded, cold.uncharged),
-                (warm.used, warm.refunded, warm.uncharged)
-            );
-            assert_eq!(cold.used, compiled.tally + 1);
+    fn every_sample_pays_for_distinct_steps_at_the_specified_tariff() {
+        let shifted = || Expr::parameter(0).add(&rational("0.125"));
+        let chart = [shifted().sin(), shifted().cos(), shifted().mul(&shifted())];
+        let compiled = Compiled::new(&chart);
+        let parameter_constant_add_and_multiply = 4;
+        let sine_and_cosine = 2 * 64;
+        let tally = parameter_constant_add_and_multiply + sine_and_cosine;
+        let parameters = balls([0.25, 0.5]);
+        let sample = |limit| {
+            let mut dec = Decider::default();
+            let (point, work) =
+                with_operation_budget(limit, || compiled.evaluate(&parameters, 96, &mut dec));
+            (point, work, dec.stats().work)
+        };
+        let (cold, cold_work, cold_charge) = sample(tally + 1);
+        let (warm, warm_work, warm_charge) = sample(tally + 1);
+        assert_eq!(bits(&cold.unwrap().unwrap()), bits(&warm.unwrap().unwrap()));
+        for (work, charge) in [(cold_work, cold_charge), (warm_work, warm_charge)] {
+            assert_eq!(charge, tally);
+            assert_eq!(work.used, tally + 1);
+            assert!(!work.exhausted);
         }
+        assert_eq!(cold_work.uncharged, warm_work.uncharged);
+        assert_eq!(cold_work.refunded, warm_work.refunded);
+        let (short, work, _) = sample(tally - 1);
+        assert!(short.is_err() && work.exhausted);
     }
 
     #[test]
     fn the_program_leaves_to_the_walk_what_it_cannot_match() {
         let chart = span(false);
         let compiled = Compiled::new(&chart);
-        let run = |limit: u64, at: [f64; 2], bits: u32| {
-            with_operation_budget(limit, || {
-                compiled.evaluate(
-                    &at.map(|value| {
-                        Ball::from_rational(&Rational::from_f64_exact(value).unwrap(), bits)
-                    }),
-                    bits,
-                    &mut Decider::default(),
-                )
-            })
-        };
-        let (whole, work) = run(u64::MAX, [0.25, 0.5], 96);
-        assert!(whole.unwrap().is_some() && work.used == compiled.tally + 1);
-        // A request without a sample's charge left is refused the sample.
-        let (short, work) = run(compiled.tally - 1, [0.25, 0.5], 96);
-        assert!(short.is_err() && work.exhausted);
-        // The constants are kept at one precision. Another is walked.
-        let (other, work) = run(u64::MAX, [0.25, 0.5], 64);
-        assert!(other.unwrap().is_none() && work.used == 0);
         // A request that reuses enclosures has the decider enclose.
         let (reusing, _) = with_operation_budget(u64::MAX, || {
             catallax_numbers::reuse_operation_enclosures();
@@ -516,7 +480,9 @@ mod tests {
         });
         assert!(reusing.is_none());
         // The weight is zero at u = -8, v = 0: the walk refuses, at its charge.
-        let (singular, work) = run(u64::MAX, [-8.0, 0.0], 96);
+        let (singular, work) = with_operation_budget(u64::MAX, || {
+            compiled.evaluate(&balls([-8.0, 0.0]), 96, &mut Decider::default())
+        });
         assert!(singular.unwrap().is_none() && work.used == 0);
         assert!(walk(&chart, [-8.0, 0.0], &mut Decider::default()).is_none());
     }

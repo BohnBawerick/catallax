@@ -40,6 +40,21 @@ Measurement enclosures retain their ordinary width marks. This feature does not 
 
 SolidDraft still needs its Loft command and document conversion: collect profile references, one ordered start id per loop and section, and the ruled/smooth choice; emit the existing version 4/5 recipe fields. No SolidDraft source is changed here. Fixed spline sweeps are a separate operation slice.
 
+## Guided lofts
+
+A loft with `rails` ([RECIPE 4.12.1](RECIPE.md#4121-guide-rails)) is a numerical body built by `catallax_app::numerical_sweeps::build`. Tests live in `crates/catallax-app/tests/guided_lofts.rs`. Each guided case also states the plain loft's exact volume, so one recipe is checked with and without its rails. Volumes are of the fit, under the default 0.01 mm tolerance.
+
+| Case | Contract test | Required result |
+|---|---|---|
+| Straight rail, similar squares | `a_straight_rail_tapering_similar_sections_gives_the_frustum` | Plain loft exactly 280/3. With the rail, rail bound within the tolerance and volume within 0.05 of 280/3. Measured: every station map is the identity, one span, rail bound under 1e-14 mm. |
+| Arched spline rail, equal squares | `an_arched_rail_bulges_the_sides_of_a_square_loft` | Plain prism exactly 40. The rail rises unevenly, so the stations refine to more than one span; volume within 0.2 of 72. Measured: four spans. |
+| Two arched rails, quarter-turn correspondence | `two_rails_turn_and_size_a_twisted_loft` | Plain twisted loft exactly 80/3. With both rails, volume within 0.2 of 128/3. |
+| Arc rail between circles | `an_arc_rail_bulges_a_loft_between_circles` | Volume of a 1e-3 mm preview mesh within 0.5 of `pi (1130/3 - 100 pi)`. Enclosing the area of rational-weight fits is the rational-patch area follow-up below, so this case uses the mesh. |
+| Rail off the correspondence; exact entry | `rails_off_the_correspondence_and_exact_builds_refuse` | `loft.rail-off-section`; the exact entry reports `loft.requires-numerical-evaluation`. |
+| Section matching proposal | `the_matching_proposal_starts_each_loop_at_its_corresponding_corner` | An upper square drawn from another corner gets start `c_3`; that loft is exactly 280/3. |
+
+Three or more rails, helix rails, arcs of a half turn or more, open sections and elliptic sections keep typed refusals. [P16 evidence](evidence/p16-guided-lofts.md) lists solidcore's rail cases against these.
+
 ## Where the 20M allowance goes
 
 This count follows the deterministic work profile of [NOT-EXACT-INVENTORY.md](archive/NOT-EXACT-INVENTORY.md), applied to the eager application build. The `app_work_profile` example (feature `work-profile`) runs `catallax_app::build` on one recipe with display, chord tolerance 1e-2 and 200,000 display vertices, the suite's options. It attributes every unit of the build's work to a decider call, its calling line and the logged operation. Work outside the loft operation is display and naming. Work units are the same on any machine and under any load.

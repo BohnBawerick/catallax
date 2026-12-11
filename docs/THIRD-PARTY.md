@@ -146,6 +146,21 @@ its tests under MIT OR Apache-2.0, and Catallax uses the MIT terms
 | `tools/checks/p2-case-inputs.json` | [Pinned solidcore fillet case records](https://github.com/tangency-labs/solidcraft/tree/fa961941203541412a870b17e5c72b2e594794ad/solidcore/crates/solidcore/tests/kernel_cases/fillets) | Blend calls, expected volumes where available, and operand contact geometry for the circular loft, spline loft and split spherical rim checks |
 | `crates/catallax-import/tests/fixtures/iges/exchange/*.igs` | [SolidCraft `tests/kernel-cases/import`](https://github.com/tangency-labs/solidcraft/tree/fa961941203541412a870b17e5c72b2e594794ad/tests/kernel-cases/import), the seven IGES cases | Input files copied unchanged. The expected values in `crates/catallax-import/tests/iges_exchange.rs` are Catallax's own closed-form answers; the `catallax-import` manifest declares MIT |
 
+## solidcore guided lofts
+
+Guided lofts in `catallax-features` adapt the station maps and station
+refinement of solidcore's guided loft. solidcore is Apache-2.0
+([licence](../licenses/solidcore-APACHE-2.0.txt)); its station maps come from
+SolidCraft (MIT OR Apache-2.0). The adapted file names its donor and the
+solidcore copyright. The `catallax-features` and `catallax-app` manifests
+declare `MIT AND Apache-2.0`.
+
+| Catallax file | Donor unit | Adaptation |
+| --- | --- | --- |
+| `crates/catallax-features/src/general_sweep/guided_loft.rs` (`Guided::station`, the refinement loop in `definition`) | [solidcore `solidcore-sweep/src/sweep/loft_rails.rs`](https://github.com/tangency-labs/solidcraft/blob/5c447c9e92b9d217998f01f8001d4bdfdc79b4e9/solidcore/crates/solidcore-sweep/src/sweep/loft_rails.rs) (`loft_rails`, `station_map`; SolidCraft's `railed` and `station_map`) | Rewritten in binary64 on Catallax's rational-chart correspondence. A rail guides one loop parameter at every section instead of a parameter blended between per-section crossings. Station planes blend the section normals. The one-rail map keeps each point's component along the loft's direction; the two-rail map uses the smallest rotation. The certificate is new: an exact rational Bernstein bound on the guided edge instead of solidcore's binary64 distance bound. No warp for three or more rails |
+| `crates/catallax-features/src/loft_proposal.rs` | The idea of [solidcore `solidcore-sweep/src/sweep/loft_sections.rs`](https://github.com/tangency-labs/solidcraft/blob/5c447c9e92b9d217998f01f8001d4bdfdc79b4e9/solidcore/crates/solidcore-sweep/src/sweep/loft_sections.rs) (`match_loft_sections`) | Idea only, no code carried: pairs loops and picks starts under Catallax's own chart law |
+| `crates/catallax-app/tests/guided_lofts.rs` | Case names and set-ups of [solidcore `tests/loft_rails.rs`](https://github.com/tangency-labs/solidcraft/blob/5c447c9e92b9d217998f01f8001d4bdfdc79b4e9/solidcore/crates/solidcore/tests/loft_rails.rs) | Closed into solid profiles, with Catallax's own closed-form volumes |
+
 ## solidcore curve fitting
 
 The least-squares curve fit in `catallax-trace` adapts solidcore's Rust port of

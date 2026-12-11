@@ -438,7 +438,22 @@ impl Ctx<'_> {
                 }
                 Ok(())
             }
-            Operation::Loft { sections, .. } => {
+            Operation::Loft {
+                sections, rails, ..
+            } => {
+                if !rails.is_empty() && self.recipe.format == FORMAT {
+                    return Err(RecipeError::Parse {
+                        message: format!(
+                            "step {}: loft rails need the rational-chart correspondence of format 4 or later",
+                            self.step
+                        ),
+                    });
+                }
+                if rails.iter().collect::<BTreeSet<_>>().len() != rails.len() {
+                    return Err(RecipeError::Parse {
+                        message: format!("step {}: a loft names each rail once", self.step),
+                    });
+                }
                 if sections.len() < 2 {
                     return Err(RecipeError::LoftSections {
                         step: self.step.clone(),

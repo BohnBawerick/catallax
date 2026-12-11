@@ -8,15 +8,12 @@
 //! box the two constant terms span: a single point for a tight Taylor
 //! polynomial, or a whole cell for the bound of a remainder.
 
-use catallax_numbers::{Ball, Interval, Rational};
+use catallax_numbers::{Interval, Rational};
 
-/// The highest power of an increment a jet keeps.
-pub(super) const ORDER: usize = 4;
+/// The highest power of an increment a jet keeps: one over the degree of a
+/// quintic fit, for the remainder of its Taylor polynomial.
+pub(super) const ORDER: usize = 6;
 const N: usize = ORDER + 1;
-/// Sines and cosines are enclosed at this precision. A binary64 end point is
-/// exact in it, and the enclosure is far tighter than the interval it
-/// returns to.
-const TRIG_BITS: u32 = 64;
 
 pub(super) type I = Interval;
 
@@ -62,24 +59,92 @@ pub(super) fn up(value: f64) -> f64 {
     }
 }
 
-/// Enclosures of the sine and cosine over an interval, from the kernel's
-/// ball arithmetic, whose series carry their own tail bounds. An interval a
-/// quarter radian or more across gets `[-1, 1]` from it, which is still an
-/// enclosure.
+/// `sum_k (-1)^k y^k / (2k + offset)!` for `k` up to seven, by Horner's
+/// rule: the sine's series over its argument with `offset` one, the
+/// cosine's with `offset` zero, both in the square `y` of the argument.
+fn alternating(y: I, offset: usize) -> I {
+    let mut factorials = [1.0_f64; 16];
+    for n in 1..16 {
+        factorials[n] = factorials[n - 1] * n as f64;
+    }
+    let term = |k: usize| {
+        let value = one() / point(factorials[2 * k + offset]);
+        if k % 2 == 0 { value } else { -value }
+    };
+    let mut sum = term(7);
+    for k in (0..7).rev() {
+        sum = term(k) + y * sum;
+    }
+    sum
+}
+
+/// An interval round zero that holds `magnitude^power / factorial`.
+fn remainder(magnitude: f64, power: usize, factorial: f64) -> I {
+    let mut bound = one();
+    for _ in 0..power {
+        bound = bound * point(magnitude);
+    }
+    let bound = (bound / point(factorial)).hi();
+    between(-bound, bound)
+}
+
+/// The sine or the cosine over an interval inside `[-2, 2]`: its Taylor
+/// polynomial to the fifteenth or fourteenth power in interval arithmetic,
+/// with Lagrange's remainder.
+fn series(r: I, sine: bool) -> I {
+    const FACTORIAL_16: f64 = 20_922_789_888_000.0;
+    const FACTORIAL_17: f64 = 355_687_428_096_000.0;
+    let y = r.square();
+    if sine {
+        r * alternating(y, 1) + remainder(magnitude(&r), 17, FACTORIAL_17)
+    } else {
+        alternating(y, 0) + remainder(magnitude(&r), 16, FACTORIAL_16)
+    }
+}
+
+/// Enclosures of the sine and the cosine over an interval, in outward-rounded
+/// binary64 arithmetic.
+///
+/// The argument is reduced by a whole number of quarter turns, with pi
+/// over two as the two neighbouring binary64 values that hold it. On the
+/// reduced interval each function is its Taylor polynomial with Lagrange's
+/// remainder. Where the other function keeps its sign the function is
+/// monotone, and its range is the hull of its two end values; elsewhere the
+/// polynomial's own interval value stands. An interval more than a radian
+/// across gets `[-1, 1]`.
 pub(super) fn sin_cos(x: I) -> (I, I) {
+    use std::f64::consts::FRAC_PI_2;
     let whole = between(-1.0, 1.0);
-    let (Some(lo), Some(hi)) = (
-        Rational::from_f64_exact(x.lo()),
-        Rational::from_f64_exact(x.hi()),
-    ) else {
+    if !x.is_finite() || x.width() > 1.0 {
         return (whole, whole);
-    };
-    let ball = Ball::from_rational(&lo, TRIG_BITS).hull(&Ball::from_rational(&hi, TRIG_BITS));
-    let clamp = |value: Ball| {
-        let value = value.to_interval();
-        between(value.lo().max(-1.0), value.hi().min(1.0))
-    };
-    (clamp(ball.sin()), clamp(ball.cos()))
+    }
+    let turns = (x.mid() / FRAC_PI_2).round();
+    if turns.abs() > 1e9 {
+        return (whole, whole);
+    }
+    // The binary64 value of pi over two is under it by less than its last
+    // place.
+    let quarter = between(FRAC_PI_2, FRAC_PI_2.next_up());
+    let r = x - point(turns) * quarter;
+    let clamp = |value: I| between(value.lo().max(-1.0), value.hi().min(1.0));
+    let wide = [series(r, true), series(r, false)];
+    let ends = |sine: bool| series(point(r.lo()), sine).hull(&series(point(r.hi()), sine));
+    let sin = clamp(if wide[1].contains_zero() {
+        wide[0]
+    } else {
+        ends(true)
+    });
+    let cos = clamp(if wide[0].contains_zero() {
+        wide[1]
+    } else {
+        ends(false)
+    });
+    match (turns as i64).rem_euclid(4) {
+        0 => (sin, cos),
+        1 => (cos, -sin),
+        2 => (-sin, -cos),
+        _ => (-cos, sin),
+    }
 }
 
 /// The highest powers of the two increments a jet keeps.
@@ -294,6 +359,46 @@ pub(super) fn cross(a: &[I; 3], p: &Jet3) -> Jet3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use catallax_numbers::Ball;
+
+    /// The sine and cosine enclosures against the kernel's ball arithmetic:
+    /// at points they are tight and overlap its enclosure, and over an
+    /// interval they hold its value at every sampled point.
+    #[test]
+    fn sines_and_cosines_hold_the_ball_arithmetic_values() {
+        let ball = |value: f64| Ball::from_rational(&Rational::from_f64_exact(value).unwrap(), 96);
+        let overlaps = |mine: I, theirs: I| mine.lo() <= theirs.hi() && theirs.lo() <= mine.hi();
+        let pi = Ball::pi(96).to_interval();
+        assert!(2.0 * std::f64::consts::FRAC_PI_2 <= pi.lo());
+        assert!(pi.hi() <= 2.0 * std::f64::consts::FRAC_PI_2.next_up());
+        for i in 0..4000 {
+            let x = -40.0 + 80.0 * (i as f64 / 4000.0).powf(1.3) + 1e-3 * (i % 7) as f64;
+            let (sin, cos) = sin_cos(point(x));
+            assert!(overlaps(sin, ball(x).sin().to_interval()), "sin {x}");
+            assert!(overlaps(cos, ball(x).cos().to_interval()), "cos {x}");
+            assert!(
+                sin.width() <= 1e-14 && cos.width() <= 1e-14,
+                "{x}: {sin:?} {cos:?}"
+            );
+            for width in [1e-9, 1e-3, 0.3, 0.9] {
+                let (sin, cos) = sin_cos(between(x, x + width));
+                for part in 0..=8 {
+                    let at = x + width * part as f64 / 8.0;
+                    assert!(
+                        overlaps(sin, ball(at).sin().to_interval()),
+                        "sin {x} {width}"
+                    );
+                    assert!(
+                        overlaps(cos, ball(at).cos().to_interval()),
+                        "cos {x} {width}"
+                    );
+                }
+                // Not much wider than the interval itself.
+                assert!(sin.width() <= 3.0 * width + 1e-14, "{x} {width}: {sin:?}");
+                assert!(cos.width() <= 3.0 * width + 1e-14, "{x} {width}: {cos:?}");
+            }
+        }
+    }
 
     fn holds(x: I, value: f64) -> bool {
         x.lo() <= value && value <= x.hi() && x.width() <= 1e-9 * (1.0 + value.abs())
@@ -303,7 +408,7 @@ mod tests {
     /// here against the closed forms of a few of them.
     #[test]
     fn a_jet_holds_the_normalised_derivatives() {
-        let shape = Shape::square(ORDER);
+        let shape = Shape::square(4);
         let (u0, v0) = (0.375_f64, -1.25_f64);
         let u = Jet::variable(shape, 0, point(u0));
         let v = Jet::variable(shape, 1, point(v0));

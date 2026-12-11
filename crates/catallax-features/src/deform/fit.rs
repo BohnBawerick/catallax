@@ -141,6 +141,8 @@ impl Solver {
 /// first derivative at the ends of every smooth run and at every C1 knot.
 #[derive(Debug)]
 pub(super) struct Layout {
+    /// Three, or five for a source without knots that curves.
+    degree: usize,
     range: [Rational; 2],
     breaks: Vec<(Rational, Join)>,
     /// How many equal parts each interval between source knots is cut into.
@@ -155,13 +157,21 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    /// `degree` is three or five. A source with knots is always fitted with
+    /// cubics, which is what its joins are written for.
     pub(super) fn new(
         range: [Rational; 2],
         breaks: Vec<(Rational, Join)>,
+        degree: usize,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let parts = if breaks.is_empty() { FIRST_SPANS } else { 1 };
+        let (degree, parts) = match (breaks.is_empty(), degree) {
+            (false, _) => (3, 1),
+            (true, 5) => (5, 2 * FIRST_SPANS),
+            (true, _) => (3, FIRST_SPANS),
+        };
         let mut layout = Self {
+            degree,
             range,
             breaks,
             parts,
@@ -245,11 +255,14 @@ impl Layout {
                 "the nodes of a fit are not distinct binary64 values",
             ));
         }
-        self.knots = vec![self.nodes[0].clone(); 4];
+        self.knots = vec![self.nodes[0].clone(); self.degree + 1];
         self.conditions.clear();
         self.solver = None;
         if self.plain() {
-            self.knots.extend_from_slice(&self.nodes[2..last - 1]);
+            // Not-a-knot ends: the nodes next to each end are not knots.
+            let skip = self.degree.div_ceil(2);
+            self.knots
+                .extend_from_slice(&self.nodes[skip..=last - skip]);
             self.conditions = (0..=last)
                 .map(|node| Condition {
                     node,
@@ -316,8 +329,10 @@ impl Layout {
                 start = end;
             }
         }
-        self.knots
-            .extend(std::iter::repeat_n(self.nodes[last].clone(), 4));
+        self.knots.extend(std::iter::repeat_n(
+            self.nodes[last].clone(),
+            self.degree + 1,
+        ));
         self.knots64 = self.knots.iter().map(Rational::to_f64_nearest).collect();
         if !self.plain() {
             let n = self.conditions.len();
@@ -351,6 +366,7 @@ impl Layout {
         dec: &mut Decider,
     ) -> Result<Vec<[f64; D]>, Refusal> {
         match &self.solver {
+            None if self.degree == 5 => Ok(nurbs::interpolate_quintic(&self.at, data, dec)?.1),
             None => Ok(nurbs::interpolate(&self.at, data, dec)?.1),
             Some(solver) => {
                 dec.charge_work(data.len() as u64)?;
@@ -411,16 +427,43 @@ fn powers(h: f64) -> [I; ORDER + 1] {
     out
 }
 
-/// The Bernstein coefficients on `[-1, 1]` of the cubic with the monomial
-/// coefficients `g`. Its values there lie in their hull.
-fn bernstein(g: [I; 4]) -> [I; 4] {
-    let third = one() / point(3.0);
-    [
-        g[0] - g[1] + g[2] - g[3],
-        g[0] - g[1] * third - g[2] * third + g[3],
-        g[0] + g[1] * third - g[2] * third - g[3],
-        g[0] + g[1] + g[2] + g[3],
-    ]
+fn binomial(n: usize, k: usize) -> f64 {
+    (0..k).fold(1.0, |value, i| value * (n - i) as f64 / (i + 1) as f64)
+}
+
+/// The Bernstein coefficients on `[-1, 1]` of the polynomial with the
+/// monomial coefficients `g`. Its values there lie in their hull.
+///
+/// With `x = 2 t - 1` the polynomial has the coefficients
+/// `a_k = sum_{i >= k} g_i C(i, k) 2^k (-1)^(i - k)` in `t`, and those have
+/// the Bernstein coefficients `b_k = sum_{i <= k} a_i C(k, i) / C(d, i)`.
+fn bernstein(g: &[I]) -> Vec<I> {
+    let degree = g.len() - 1;
+    let in_t: Vec<I> = (0..=degree)
+        .map(|k| {
+            (k..=degree).fold(point(0.0), |sum, i| {
+                let factor = binomial(i, k) * 2.0_f64.powi(k as i32);
+                let term = g[i] * point(factor);
+                if (i - k) % 2 == 0 {
+                    sum + term
+                } else {
+                    sum - term
+                }
+            })
+        })
+        .collect();
+    (0..=degree)
+        .map(|k| {
+            (0..=k).fold(point(0.0), |sum, i| {
+                sum + in_t[i] * (point(binomial(k, i)) / point(binomial(degree, i)))
+            })
+        })
+        .collect()
+}
+
+/// The largest magnitude among the Bernstein coefficients of a polynomial.
+fn bernstein_magnitude(g: &[I]) -> f64 {
+    bernstein(g).iter().map(magnitude).fold(0.0, f64::max)
 }
 
 fn norm_up(parts: [f64; 3]) -> f64 {
@@ -431,11 +474,17 @@ fn norm_up(parts: [f64; 3]) -> f64 {
 }
 
 /// A proved bound on `|fit - warp(source)|` over one cell of a curve, or
-/// infinity where an enclosure failed.
-fn curve_cell(source: &CurveSource, fit: &SplineCurve, bounds: &WarpBounds, cell: I) -> f64 {
+/// infinity where an enclosure failed. `degree` is the fit's.
+fn curve_cell(
+    source: &CurveSource,
+    fit: &SplineCurve,
+    bounds: &WarpBounds,
+    degree: usize,
+    cell: I,
+) -> f64 {
     let (m, h) = middle(cell);
-    let at = Jet::variable(Shape::line(3), 0, point(m));
-    let over = Jet::variable(Shape::line(ORDER), 0, cell);
+    let at = Jet::variable(Shape::line(degree), 0, point(m));
+    let over = Jet::variable(Shape::line(degree + 1), 0, cell);
     let (Some(source_at), Some(fit_at), Some(source_over)) =
         (source.jet(&at, m), fit.jet(&at, m), source.jet(&over, m))
     else {
@@ -445,12 +494,12 @@ fn curve_cell(source: &CurveSource, fit: &SplineCurve, bounds: &WarpBounds, cell
     let target_over = bounds.map(&source_over);
     let h = powers(h);
     norm_up(std::array::from_fn(|c| {
-        let g = std::array::from_fn(|i| {
-            (fit_at[c].coefficient(i, 0) - target[c].coefficient(i, 0)) * h[i]
-        });
-        let cubic = bernstein(g).iter().map(magnitude).fold(0.0, f64::max);
-        let remainder = point(magnitude(&target_over[c].coefficient(ORDER, 0))) * h[ORDER];
-        (point(cubic) + remainder).hi()
+        let g: Vec<I> = (0..=degree)
+            .map(|i| (fit_at[c].coefficient(i, 0) - target[c].coefficient(i, 0)) * h[i])
+            .collect();
+        let remainder =
+            point(magnitude(&target_over[c].coefficient(degree + 1, 0))) * h[degree + 1];
+        (point(bernstein_magnitude(&g)) + remainder).hi()
     }))
 }
 
@@ -468,7 +517,7 @@ fn certify_curve(
     let mut stack: Vec<(I, usize)> = layout.cells().into_iter().map(|c| (c, 0)).collect();
     while let Some((cell, depth)) = stack.pop() {
         dec.charge_work(CURVE_CELL_WORK)?;
-        let bound = curve_cell(source, fit, bounds, cell);
+        let bound = curve_cell(source, fit, bounds, layout.degree, cell);
         if bound <= limit {
             worst = worst.max(bound);
         } else if depth < CELL_DEPTH {
@@ -526,7 +575,7 @@ pub(super) fn fit_curve(
     dec: &mut Decider,
 ) -> Result<CurveFit, Refusal> {
     let breaks = source.breaks(range.each_ref());
-    let mut layout = Layout::new(range, breaks, dec)?;
+    let mut layout = Layout::new(range, breaks, source.fit_degree(), dec)?;
     let too_many = || {
         fit_failure(format!(
             "a warped edge needs more than {MAX_SPANS} spans to come within {goal:e} mm; no tolerance was enlarged"
@@ -572,13 +621,22 @@ struct Tensor<'a> {
 }
 
 impl Tensor<'_> {
+    /// The point at `uv`: the rows of the u span, each evaluated along v.
     fn point(&self, uv: [f64; 2]) -> V {
-        let column: Vec<V> = self
-            .controls
-            .iter()
-            .map(|row| nurbs::evaluate(self.knots[1], row, uv[1]))
-            .collect();
-        nurbs::evaluate(self.knots[0], &column, uv[0])
+        let knots = self.knots[0];
+        let rows = self.controls.len();
+        let degree = knots.len() - rows - 1;
+        let u = uv[0].clamp(knots[degree], knots[rows]);
+        let index = nurbs::span(knots, degree, rows, u);
+        let (basis, _) = nurbs::basis(knots, degree, index, u);
+        let mut point = [0.0; 3];
+        for (k, value) in basis.into_iter().enumerate() {
+            let row = nurbs::evaluate(self.knots[1], &self.controls[index - degree + k], uv[1]);
+            for c in 0..3 {
+                point[c] += value * row[c];
+            }
+        }
+        point
     }
 }
 
@@ -593,21 +651,26 @@ fn surface_cell(
     source: &SurfaceSource,
     fit: &SplineSurface,
     bounds: &WarpBounds,
+    degrees: [usize; 2],
     cell: [I; 2],
 ) -> CellBound {
     let failed = CellBound {
         bound: f64::INFINITY,
         along: [f64::INFINITY; 2],
     };
+    let [du, dv] = degrees;
     let (mu, hu) = middle(cell[0]);
     let (mv, hv) = middle(cell[1]);
     let at = [mu, mv];
-    let tight = Shape::square(3);
+    let tight = Shape { u: du, v: dv };
     let seeds = [
         Jet::variable(tight, 0, point(mu)),
         Jet::variable(tight, 1, point(mv)),
     ];
-    let wide = Shape::square(ORDER);
+    let wide = Shape {
+        u: du + 1,
+        v: dv + 1,
+    };
     let over = [
         Jet::variable(wide, 0, cell[0]),
         Jet::variable(wide, 1, cell[1]),
@@ -624,30 +687,34 @@ fn surface_cell(
     let (hu, hv) = (powers(hu), powers(hv));
     let mut along = [0.0_f64; 2];
     let bound = norm_up(std::array::from_fn(|c| {
-        // The bicubic part, in Bernstein form over the cell.
-        let mut g = [[point(0.0); 4]; 4];
-        for (i, row) in g.iter_mut().enumerate() {
-            for (j, slot) in row.iter_mut().enumerate() {
-                *slot = (fit_at[c].coefficient(i, j) - target[c].coefficient(i, j)) * hu[i] * hv[j];
-            }
+        // The fit's own part, in Bernstein form over the cell: along v for
+        // each power of u, then along u for each Bernstein index of v.
+        let rows: Vec<Vec<I>> = (0..=du)
+            .map(|i| {
+                let g: Vec<I> = (0..=dv)
+                    .map(|j| {
+                        (fit_at[c].coefficient(i, j) - target[c].coefficient(i, j)) * hu[i] * hv[j]
+                    })
+                    .collect();
+                bernstein(&g)
+            })
+            .collect();
+        let mut own = 0.0_f64;
+        for j in 0..=dv {
+            let column: Vec<I> = rows.iter().map(|row| row[j]).collect();
+            own = own.max(bernstein_magnitude(&column));
         }
-        let rows = g.map(bernstein);
-        let mut cubic = 0.0_f64;
-        for j in 0..4 {
-            let column = bernstein(std::array::from_fn(|i| rows[i][j]));
-            cubic = column.iter().map(magnitude).fold(cubic, f64::max);
-        }
-        // Taylor's remainder: the fourth power of u, then of v at each of
-        // the kept powers of u.
-        let in_u = (point(magnitude(&target_over[c].coefficient(ORDER, 0))) * hu[ORDER]).hi();
+        // Taylor's remainder: the next power of u, then the next power of v
+        // at each of the kept powers of u.
+        let in_u = (point(magnitude(&target_over[c].coefficient(du + 1, 0))) * hu[du + 1]).hi();
         let mut in_v = point(0.0);
-        for i in 0..ORDER {
-            in_v =
-                in_v + point(magnitude(&target_over[c].coefficient(i, ORDER))) * hu[i] * hv[ORDER];
+        for i in 0..=du {
+            in_v = in_v
+                + point(magnitude(&target_over[c].coefficient(i, dv + 1))) * hu[i] * hv[dv + 1];
         }
         let in_v = in_v.hi();
         along = [along[0].max(in_u), along[1].max(in_v)];
-        (point(cubic) + point(in_u) + point(in_v)).hi()
+        (point(own) + point(in_u) + point(in_v)).hi()
     }));
     CellBound { bound, along }
 }
@@ -672,7 +739,8 @@ fn certify_surface(
     }
     while let Some((cell, depth)) = stack.pop() {
         dec.charge_work(SURFACE_CELL_WORK)?;
-        let found = surface_cell(source, fit, bounds, cell);
+        let degrees = [layouts[0].degree, layouts[1].degree];
+        let found = surface_cell(source, fit, bounds, degrees, cell);
         if found.bound <= limit {
             worst = worst.max(found.bound);
         } else if depth < CELL_DEPTH {
@@ -759,9 +827,10 @@ pub(super) fn fit_surface(
             "the face's spline is only C0 across a knot inside the face, and a fitted face must be smooth there",
         ));
     }
+    let degree = source.fit_degree();
     let mut layouts = [
-        Layout::new(u_range, u_breaks, dec)?,
-        Layout::new(v_range, v_breaks, dec)?,
+        Layout::new(u_range, u_breaks, degree, dec)?,
+        Layout::new(v_range, v_breaks, degree, dec)?,
     ];
     let too_many = || {
         fit_failure(format!(
@@ -857,6 +926,86 @@ pub(super) fn fit_surface(
             }
         }
     }
+}
+
+/// The power the gap of an edge use is expanded to; the next is its
+/// remainder.
+const GAP_ORDER: usize = ORDER - 1;
+
+/// A proved bound on `|curve(t) - surface(copy(t))|` over one cell of an
+/// edge's range, or infinity where an enclosure failed.
+fn gap_cell(curve: &CurveSource, surface: &SurfaceSource, copy: &SplineCurve, cell: I) -> f64 {
+    let (m, h) = middle(cell);
+    let gap = |shape: Shape, seed: I| -> Option<Jet3> {
+        let t = Jet::variable(shape, 0, seed);
+        let on_curve = curve.jet(&t, m)?;
+        let [u, v, _] = copy.jet(&t, m)?;
+        let on_face = surface.along(&u, &v)?;
+        Some(std::array::from_fn(|c| on_curve[c].sub(&on_face[c])))
+    };
+    let (Some(at), Some(over)) = (
+        gap(Shape::line(GAP_ORDER), point(m)),
+        gap(Shape::line(GAP_ORDER + 1), cell),
+    ) else {
+        return f64::INFINITY;
+    };
+    let h = powers(h);
+    norm_up(std::array::from_fn(|c| {
+        let g: Vec<I> = (0..=GAP_ORDER)
+            .map(|i| at[c].coefficient(i, 0) * h[i])
+            .collect();
+        let remainder = point(magnitude(&over[c].coefficient(GAP_ORDER + 1, 0))) * h[GAP_ORDER + 1];
+        (point(bernstein_magnitude(&g)) + remainder).hi()
+    }))
+}
+
+/// A proved bound on the gap of a source edge use on an analytic face: the
+/// largest distance, over the edge's range, between the edge's curve and
+/// the face's surface at the u/v curve `copy`, both at the edge's parameter.
+///
+/// The range is cut at the knots of the curve and of the copy, so that both
+/// are one polynomial piece on a cell, and the gap is enclosed there as a
+/// fit is ([`curve_cell`]). A cell is halved until its bound is a sixteenth
+/// of `limit`, or, after three halvings, within `limit`. `None` where the
+/// face is a spline or a cell stays over `limit`.
+pub(super) fn use_gap(
+    curve: &CurveSource,
+    surface: &SurfaceSource,
+    copy: &SplineCurve,
+    range: [&Rational; 2],
+    limit: f64,
+    dec: &mut Decider,
+) -> Result<Option<f64>, Refusal> {
+    const EARLY: usize = 3;
+    const DEPTH: usize = 12;
+    let mut inner: Vec<Rational> = curve
+        .breaks(range)
+        .into_iter()
+        .map(|(knot, _)| knot)
+        .chain(copy.knots_inside(range))
+        .collect();
+    inner.sort();
+    inner.dedup();
+    let mut cuts = vec![range[0].clone()];
+    cuts.extend(inner);
+    cuts.push(range[1].clone());
+    let mut stack: Vec<(I, usize)> = cuts
+        .windows(2)
+        .map(|pair| (between(rational(&pair[0]).lo(), rational(&pair[1]).hi()), 0))
+        .collect();
+    let mut worst = 0.0_f64;
+    while let Some((cell, depth)) = stack.pop() {
+        dec.charge_work(CURVE_CELL_WORK)?;
+        let bound = gap_cell(curve, surface, copy, cell);
+        if bound <= limit / 16.0 || (depth >= EARLY && bound <= limit) {
+            worst = worst.max(bound);
+        } else if depth < DEPTH && bound.is_finite() {
+            stack.extend(halves(cell).map(|half| (half, depth + 1)));
+        } else {
+            return Ok(None);
+        }
+    }
+    Ok(Some(worst))
 }
 
 /// An upper bound on the warp's stretch along a source curve, for segments

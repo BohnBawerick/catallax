@@ -40,7 +40,7 @@ use catallax_topology::numerical::{
     CopyRule, CopySource, CopyTag, NumericalBody, NumericalDefinition, NumericalEdge,
     NumericalFace, NumericalNativeTrim, NumericalTrim, NumericalVertex, tolerance,
 };
-use source::{CurveSource, SurfaceSource};
+use source::{CurveSource, SplineCurve, SurfaceSource};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod fit;
@@ -870,18 +870,41 @@ pub(crate) fn warp(
     let mut request_trims = Vec::new();
     let mut requested: BTreeMap<usize, usize> = BTreeMap::new();
     let mut stated: Vec<Vec<Vec<Option<Rational>>>> = Vec::with_capacity(source.faces.len());
-    for (index, (face, (_, copies, _))) in source.faces.iter().zip(&surfaces).enumerate() {
+    for (index, (face, (carrier, copies, _))) in source.faces.iter().zip(&surfaces).enumerate() {
         let mut asked = Vec::new();
         let mut rows = Vec::with_capacity(face.loops.len());
         for (boundary, (row, uses)) in face.loops.iter().zip(copies).enumerate() {
             let mut known = Vec::with_capacity(row.len());
             for (use_index, (trim, copy)) in row.iter().zip(uses).enumerate() {
                 dec.charge_work(1)?;
-                let gap = if copy.kept {
+                let mut gap = if copy.kept {
                     (gaps.stated)(index, boundary, use_index)
                 } else {
                     None
                 };
+                if gap.is_none() && carrier.is_chart() {
+                    // An analytic face: the gap is enclosed here.
+                    let edge = &source.edges[trim.edge];
+                    let uv = SplineCurve::of(&copy.curve, dec)?;
+                    let found = fit::use_gap(
+                        &curves[trim.edge],
+                        carrier,
+                        &uv,
+                        ascending(edge),
+                        limit,
+                        dec,
+                    )?
+                    .ok_or_else(|| {
+                        refusal(
+                            "deform.source",
+                            format!(
+                                "the gap of edge {} on face {} is not proved within {limit:e} mm",
+                                edge.key, face.key
+                            ),
+                        )
+                    })?;
+                    gap = Some(exact(found)?);
+                }
                 if gap.is_none() {
                     let edge = *requested.entry(trim.edge).or_insert_with(|| {
                         request.edges.push(source.edges[trim.edge].clone());

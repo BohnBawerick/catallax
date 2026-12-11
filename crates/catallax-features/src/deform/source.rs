@@ -512,7 +512,7 @@ pub(super) struct SplineCurve {
 }
 
 impl SplineCurve {
-    fn of(source: &BSplineCurve, dec: &mut Decider) -> Result<Self, Refusal> {
+    pub(super) fn of(source: &BSplineCurve, dec: &mut Decider) -> Result<Self, Refusal> {
         let unit = Rational::one();
         let mut rational_weights = false;
         let mut controls = Vec::with_capacity(source.control_count());
@@ -532,7 +532,15 @@ impl SplineCurve {
         })
     }
 
-    /// A fitted cubic from its knots and controls.
+    /// The distinct knots strictly inside a parameter range.
+    pub(super) fn knots_inside(&self, range: [&Rational; 2]) -> Vec<Rational> {
+        breaks(self.degree, &self.knots, range)
+            .into_iter()
+            .map(|(knot, _)| knot)
+            .collect()
+    }
+
+    /// A fitted spline from its knots and controls.
     pub(super) fn fitted(knots: Vec<Rational>, controls: &[V]) -> Self {
         Self {
             degree: knots.len() - controls.len() - 1,
@@ -592,6 +600,32 @@ impl SurfaceSource {
 
     pub(super) fn is_plane(&self) -> bool {
         matches!(self, Self::Chart(chart) if chart.kind == ChartKind::Plane)
+    }
+
+    /// Whether the surface is an analytic chart, with no knots.
+    pub(super) fn is_chart(&self) -> bool {
+        matches!(self, Self::Chart(_))
+    }
+
+    /// The degree of the fit of this surface's warp. A chart that curves is
+    /// fitted with quintics, which follow a turn of a circle in an eighth of
+    /// the spans a cubic needs; a plane and a spline keep the first build's
+    /// cubics.
+    pub(super) fn fit_degree(&self) -> usize {
+        match self {
+            Self::Chart(chart) if chart.kind != ChartKind::Plane => 5,
+            _ => 3,
+        }
+    }
+
+    /// The series of an analytic chart along a curve in its parameters,
+    /// given as the series `u` and `v` of the curve's own variable.
+    /// `None` for a spline, whose pieces a curve can cross.
+    pub(super) fn along(&self, u: &Jet, v: &Jet) -> Option<Jet3> {
+        match self {
+            Self::Chart(chart) => Some(chart.jet(u, v)),
+            Self::Spline { .. } => None,
+        }
     }
 
     /// The plane coordinates of a point on a planar source.
@@ -708,6 +742,15 @@ impl CurveSource {
 
     pub(super) fn is_line(&self) -> bool {
         matches!(self, Self::Line { .. })
+    }
+
+    /// The degree of the fit of this curve's warp: quintic for a circle,
+    /// cubic for a line and for a spline ([`SurfaceSource::fit_degree`]).
+    pub(super) fn fit_degree(&self) -> usize {
+        match self {
+            Self::Circle { .. } => 5,
+            _ => 3,
+        }
     }
 
     /// The source's knots strictly inside a parameter range.

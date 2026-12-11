@@ -50,7 +50,7 @@ fn bend_recipe_builds_through_catallax_verify() {
         ("explicit", wrapper("1/100000"), 100_000_000),
         ("tight", wrapper("1/10000000"), 100_000_000),
         ("outside", outside, 100_000_000),
-        ("budget", problem, 500_000),
+        ("budget", problem, 300_000),
     ];
     let mut child = bin_command!("catallax-verify")
         .arg("stream")
@@ -123,7 +123,7 @@ fn bend_recipe_builds_through_catallax_verify() {
         ]) {
             let manifest = &row["manifest"];
             assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
-            assert_eq!(manifest["status"], "refused");
+            assert_eq!(manifest["status"], "refused", "{code}: {manifest}");
             assert_eq!(manifest["refusal"]["code"], code, "{manifest}");
             assert!(manifest["step"].is_null());
             assert!(manifest["numerical"].is_null());

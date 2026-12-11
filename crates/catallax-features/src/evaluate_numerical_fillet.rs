@@ -806,9 +806,88 @@ impl Context {
     }
 }
 
+/// Whether an edge of `face` leaves `vertex` along the tangent `edge`
+/// arrives on, so that `edge` runs on into it. An edge that leaves back along
+/// that tangent makes a cusp with `edge` and does not continue it: the
+/// rim of a peg at the point where a bar's side runs tangent into its wall.
+/// A tangent that cannot be read counts as a continuation.
+fn runs_on(
+    model: &Model,
+    edge: catallax_topology::EdgeId,
+    vertex: catallax_topology::VertexId,
+    face: catallax_topology::FaceId,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    // The direction from the vertex into an edge that ends there.
+    let mut into = |id: catallax_topology::EdgeId,
+                    dec: &mut Decider|
+     -> Result<Option<[catallax_numbers::Ball; 3]>, Refusal> {
+        let ends = model.edge(id);
+        if ends.start == ends.end {
+            return Ok(None);
+        }
+        let positive =
+            (ends.start == Some(vertex)) == (ends.sense == catallax_topology::Sense::Same);
+        let Ok(tangents) = catallax_intersect::tangent_at(
+            model.geom(),
+            ends.curve,
+            model.vertex(vertex).point,
+            dec,
+        ) else {
+            return Ok(None);
+        };
+        let tangent = &tangents[usize::from(positive)];
+        let mut values = [
+            dec.enclose_budgeted_at(&tangent.x, 128)?,
+            dec.enclose_budgeted_at(&tangent.y, 128)?,
+            dec.enclose_budgeted_at(&tangent.z, 128)?,
+        ];
+        if !positive {
+            values = values.map(|value| -value);
+        }
+        Ok(Some(values))
+    };
+    let Some(own) = into(edge, dec)? else {
+        return Ok(true);
+    };
+    for boundary in &model.face(face).loops {
+        let catallax_topology::Loop::Coedges(uses) = model.loop_(*boundary) else {
+            continue;
+        };
+        for coedge in uses {
+            let other = model.coedge(*coedge).edge;
+            let ends = model.edge(other);
+            if other == edge || (ends.start != Some(vertex) && ends.end != Some(vertex)) {
+                continue;
+            }
+            dec.charge_work(1)?;
+            let Some(theirs) = into(other, dec)? else {
+                return Ok(true);
+            };
+            let separated = |value: &catallax_numbers::Ball| {
+                value.lo().sign() == catallax_numbers::Sign::Positive
+                    || value.hi().sign() == catallax_numbers::Sign::Negative
+            };
+            let parallel = (0..3).all(|i| {
+                let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                !separated(&(&(&own[j] * &theirs[k]) - &(&own[k] * &theirs[j])))
+            });
+            let along =
+                &(&(&own[0] * &theirs[0]) + &(&own[1] * &theirs[1])) + &(&own[2] * &theirs[2]);
+            // Both directions lead away from the vertex: opposite ones are
+            // one curve through it.
+            if parallel && along.lo().sign() != catallax_numbers::Sign::Positive {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Refuses a strip whose edge runs on tangentially at an end into an edge it
 /// is not blended with: a face there is tangent to one of the strip's
-/// supports, so it cannot cut the strip off.
+/// supports and holds the edge's continuation, so it cannot cut the strip
+/// off.
 fn continues_tangentially(
     model: &Model,
     body: BodyId,
@@ -852,7 +931,7 @@ fn continues_tangentially(
                         parallel = false;
                     }
                 }
-                if parallel {
+                if parallel && runs_on(model, source.edge, vertex, face, dec)? {
                     let mut at = [0.0; 3];
                     for (slot, value) in at.iter_mut().zip([&point.x, &point.y, &point.z]) {
                         *slot = dec.enclose_budgeted_at(value, 64)?.mid().to_f64_nearest();

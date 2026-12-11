@@ -37,8 +37,8 @@ use catallax_shapes::{
 };
 use catallax_topology::Sense;
 use catallax_topology::numerical::{
-    CopyTag, NumericalBody, NumericalDefinition, NumericalEdge, NumericalFace, NumericalNativeTrim,
-    NumericalTrim, NumericalVertex,
+    CopyRule, CopySource, CopyTag, NumericalBody, NumericalDefinition, NumericalEdge,
+    NumericalFace, NumericalNativeTrim, NumericalTrim, NumericalVertex, tolerance,
 };
 use source::{CurveSource, SurfaceSource};
 use std::collections::{BTreeMap, BTreeSet};

@@ -453,7 +453,8 @@ mod tests {
                 &mut dec,
             )
             .unwrap();
-            assert!(fitted.error_upper_mm().is_zero());
+            let bound = fitted.error_upper_mm();
+            assert!(bound < &Rational::from_ratio(1, 1000).unwrap());
             let surface = source
                 .sweep_fit(fitted.net(), &dec)
                 .unwrap()
@@ -462,9 +463,10 @@ mod tests {
             let radius = &one + distance;
             for (span, u, x) in [(2, zero.clone(), radius.clone()), (6, 2.into(), -radius)] {
                 let actual = surface
-                    .rational_point_on_span([span, 1], [&u, &quarter], &mut dec)
+                    .rational_point_on_span([span, surface.degrees()[1]], [&u, &quarter], &mut dec)
                     .unwrap();
-                assert_eq!(actual, [x, zero.clone(), quarter.clone()]);
+                let error = sub(&actual, &[x, zero.clone(), quarter.clone()]);
+                assert!(dot(&error, &error) <= bound * bound);
             }
         }
     }

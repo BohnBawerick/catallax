@@ -840,7 +840,6 @@ fn search<T>(
         #[cfg(feature = "work-span")]
         let span_tasks = catallax_numbers::work_span::search("probe depths");
         let mut ahead = catallax_numbers::run_ahead!(dec, depths as usize);
-        let mut deferred = Vec::new();
         for depth in 0..depths {
             #[cfg(feature = "work-span")]
             let _span_task = span_tasks.task();
@@ -865,30 +864,20 @@ fn search<T>(
                 }
             });
             let step = (depth, Step::Chart);
-            match probe_at(model, &f, &surface, &start, step, &mut order, dec)? {
+            let exact = match probe_at(model, &f, &surface, &start, step, &mut order, dec)? {
                 Probed::Witness(query, candidate, charted) => {
                     if let Some(result) = accept(model, query, &candidate, dec)? {
                         return Ok(result);
                     }
-                    // The caller may decline a witness and ask for another.
-                    // The chart's witness is not the exact probe's, which
-                    // keeps its turn at this step.
-                    if charted {
-                        deferred.push(depth);
-                    }
+                    charted
                 }
-                Probed::Nothing => {}
-                Probed::Deferred => deferred.push(depth),
-            }
-        }
-        // The chart's step is one path among several, and a rejection of it
-        // says nothing of the others. Where this arc gave no witness, the
-        // exact probe takes its own path at each step the chart rejected or
-        // the caller declined, before the search moves to the next arc.
-        for depth in deferred {
+                Probed::Nothing => false,
+                Probed::Deferred => true,
+            };
             let step = (depth, Step::Exact);
-            if let Probed::Witness(query, candidate, _) =
-                probe_at(model, &f, &surface, &start, step, &mut order, dec)?
+            if exact
+                && let Probed::Witness(query, candidate, _) =
+                    probe_at(model, &f, &surface, &start, step, &mut order, dec)?
                 && let Some(result) = accept(model, query, &candidate, dec)?
             {
                 return Ok(result);

@@ -802,7 +802,94 @@ fn block_into_cylinder() -> Value {
 #[test]
 fn a_block_edge_running_into_a_cylinder_wall_is_fitted() {
     // Every vertex of the wall's rim lies on a line the wall shares with a
-    // side of the block. The wall's seam must not run along such a line.
+    // side of the block, so a seam from the top ring down to any of them
+    // runs along such a line or through its other end.
     let recipe = parse(&block_into_cylinder()).unwrap();
+    let (result, blend) = fitted(&recipe);
+    // The wall's seam ends at a vertex of its own in the middle of the rim's
+    // long arc, at (-10, 0, 0).
+    let cuts: Vec<_> = result
+        .body()
+        .definition()
+        .vertices
+        .iter()
+        .filter(|vertex| vertex.key.ends_with(":seam-vertex"))
+        .map(|vertex| vertex.position.each_ref().map(Rational::to_f64_nearest))
+        .collect();
+    let [at] = cuts[..] else {
+        panic!("one seam vertex, found {cuts:?}");
+    };
+    assert!(
+        (at[0] + 10.0).abs() <= 1e-9 && at[1].abs() <= 1e-9 && at[2].abs() <= 1e-9,
+        "{at:?}"
+    );
+    let (step, export) = with_operation_budget(100_000_000, || {
+        catallax_step::numerical::build(result.body(), &Default::default(), &mut Decider::default())
+    });
+    assert!(!export.exhausted, "{export:?}");
+    println!("{}: STEP export work {}", recipe.name, export.used);
+    keep("g2-block-into-cylinder.step", step.unwrap().bytes());
+    // The top z = 15 and the side y = 5 are square to each other, so the
+    // band is the right-angle section along x, from the end face x = 40 to
+    // the wall.
+    let section = quintic_points(&section(2.0, 1.0));
+    let (carrier, boundary) = carrier_and_boundary(&result, blend);
+    for p in &carrier {
+        let gap = distance_to(&section, [p[1] - 5.0, p[2] - 15.0]);
+        assert!(gap <= 1e-6, "{p:?} is {gap} from the section");
+    }
+    let mut kinds: Vec<_> = boundary
+        .iter()
+        .map(|curve| {
+            let on = |q: [f64; 2]| {
+                curve
+                    .iter()
+                    .all(|p| (p[1] - q[0]).hypot(p[2] - q[1]) <= 1e-6)
+            };
+            if on([3.0, 15.0]) {
+                "top rail"
+            } else if on([5.0, 13.0]) {
+                "side rail"
+            } else if curve.iter().all(|p| (p[0] - 40.0).abs() <= 1e-6) {
+                "end face"
+            } else if curve
+                .iter()
+                .all(|p| (p[0].hypot(p[1]) - 10.0).abs() <= 1e-6)
+            {
+                "wall"
+            } else {
+                panic!("a band edge is no rail or end section: {curve:?}")
+            }
+        })
+        .collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["end face", "side rail", "top rail", "wall"]);
+}
+
+/// The agreed case report-peg-front-curvature-round-r2: a bar 40 x 16 x 10
+/// whose far end is a half disc of radius 8 about (40, 8), with a peg of
+/// that radius about the same axis standing 10 high on its top. The bar's
+/// front face y = 0 runs tangent into the peg's wall along x = 40.
+fn peg() -> Value {
+    json!({"format": "catallax-recipe/5", "name": "g2 peg front", "result": "round", "steps": [
+        {"id": "outline", "op": "sketch",
+         "plane": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]},
+         "loops": [[
+            {"kind": "line", "id": "front", "to": ["40", "0"]},
+            {"kind": "arc", "id": "nose", "centre": ["40", "8"], "to": ["40", "16"], "turn": "ccw"},
+            {"kind": "line", "id": "back", "to": ["0", "16"]},
+            {"kind": "line", "id": "left", "to": ["0", "0"]}]]},
+        {"id": "bar", "op": "extrude", "profile": "outline", "distance": "10"},
+        {"id": "peg", "op": "cylinder", "radius": "8", "height": "10",
+         "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["40", "8", "10"]}},
+        {"id": "joined", "op": "boolean", "kind": "union", "target": "bar", "tool": "peg"},
+        {"id": "round", "op": "fillet_g2", "body": "joined", "radius": "2", "edges": [
+            {"between": [{"step": "bar", "role": "end"},
+                         {"step": "bar", "role": {"side": {"segment": "front"}}}]}]}]})
+}
+
+#[test]
+fn a_bar_edge_running_tangent_into_a_peg_is_fitted() {
+    let recipe = parse(&peg()).unwrap();
     let (_result, _blend) = fitted(&recipe);
 }

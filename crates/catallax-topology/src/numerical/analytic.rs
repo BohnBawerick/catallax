@@ -1,8 +1,8 @@
 //! Finite analytic numerical admission. No exact incidence is inferred.
 
-use std::collections::BTreeMap;
+use std::{cmp::Ordering, collections::BTreeMap};
 
-use catallax_numbers::with_local_work_budget;
+use catallax_numbers::count_uncharged_work;
 
 use super::*;
 
@@ -191,7 +191,7 @@ pub(super) fn check_loops(
             }
         }
     }
-    let cleared = if complete && face.loops.len() > 1 {
+    let enclosed = if complete && face.loops.len() > 1 {
         circle_clearance(face, edges, tolerance, dec)?
     } else {
         BTreeMap::new()
@@ -202,7 +202,7 @@ pub(super) fn check_loops(
         Some(ClearedCircles {
             face,
             edges,
-            cleared,
+            enclosed,
         }),
         dec,
     )
@@ -373,28 +373,34 @@ fn segment_distance_squared(
     Ok(residual[0].square() + residual[1].square())
 }
 
-type ClearedArcPairs = BTreeMap<(usize, usize), Vec<ClearedArc>>;
+/// A complete rim, by its loop and another boundary's, whose cleared disk
+/// lies in the carrier disk of at least one of that boundary's arcs.
+type EnclosedRims = BTreeMap<(usize, usize), EnclosedRim>;
 
-const ARC_NESTING_WORK: u64 = 1_000_000;
+#[derive(Debug)]
+struct EnclosedRim {
+    // The rim's projected centre, a point of its cleared disk.
+    center: [Rational; 2],
+    // The projected carrier centre of each arc that holds the disk, by the
+    // arc's trim in its boundary.
+    arcs: BTreeMap<usize, [Rational; 2]>,
+}
 
+/// The complete rims of a planar face and what their disk clearance found.
 pub(super) struct ClearedCircles<'a> {
     face: &'a NumericalFace,
     edges: &'a [NumericalEdge],
-    cleared: ClearedArcPairs,
-}
-
-#[derive(Debug)]
-struct ClearedArc {
-    trim: usize,
-    center: [Rational; 2],
+    enclosed: EnclosedRims,
 }
 
 impl<'a> ClearedCircles<'a> {
+    /// Names the complete rims only. A native polygon keeps its sampled
+    /// witnesses, and the analytic pass before it has decided the arcs.
     pub(super) fn for_native_polygon(face: &'a NumericalFace, edges: &'a [NumericalEdge]) -> Self {
         Self {
             face,
             edges,
-            cleared: BTreeMap::new(),
+            enclosed: BTreeMap::new(),
         }
     }
 
@@ -402,112 +408,77 @@ impl<'a> ClearedCircles<'a> {
         complete_circle(&self.face.loops[index], self.edges).is_some()
     }
 
-    pub(super) fn nests(
+    /// Whether the complete rim `circle` lies inside `boundary`, decided
+    /// against that boundary's arcs. `sampled` is the boundary's polygon,
+    /// with `SUBDIVISIONS` chords for each trim. It is `None` when no arc's
+    /// carrier holds the rim. Every chord is then clear of the rim and the
+    /// polygon witness stands.
+    ///
+    /// Clearance left the rim's whole disk off the boundary, so every point
+    /// of the disk has the same answer and the centre gives it. The boundary
+    /// winds round the centre as its polygon does, plus once for each region
+    /// between an arc and one of its chords that holds the centre. Such a
+    /// region lies in the arc's carrier disk. A carrier clear of the rim
+    /// therefore adds nothing. A carrier that holds the rim adds each chord
+    /// that the segment from the carrier's centre to the rim's centre
+    /// crosses, because that segment stays inside the carrier and off the arc.
+    ///
+    /// The answer is exact and never a refusal, because `side` breaks every
+    /// tie. It charges nothing, so an allowance that covered the polygon
+    /// checks still covers the face. The chords it reads and its arithmetic
+    /// are counted as uncharged work. The polygon witness has already paid
+    /// for a walk over the same chords.
+    pub(super) fn inside(
         &self,
         circle: usize,
         boundary: usize,
         sampled: &[NumericalTrim],
-        point: &[Rational; 2],
-        dec: &mut Decider,
-    ) -> Result<bool, Refusal> {
-        let Some(arcs) = self.cleared.get(&(circle, boundary)) else {
-            return Ok(false);
-        };
-        let subdivisions = SUBDIVISIONS as usize;
-        let mut candidates = arcs
-            .iter()
-            .flat_map(|arc| {
-                let trim = &self.face.loops[boundary][arc.trim];
-                let edge = &self.edges[trim.edge];
-                let [a, b] = if trim.sense == Sense::Same {
-                    edge.parameters.each_ref()
-                } else {
-                    [&edge.parameters[1], &edge.parameters[0]]
-                };
-                let chords = &sampled[arc.trim * subdivisions..(arc.trim + 1) * subdivisions];
-                (0..SUBDIVISIONS)
-                    .zip(chords)
-                    .filter_map(move |(index, chord)| {
-                        let [start, end] = chord.uv.each_ref();
-                        let side = super::orient(start, end, point).sign();
-                        (side == Sign::Zero
-                            || side != super::orient(start, end, &arc.center).sign())
-                        .then_some((edge, a, b, index, start, end))
-                    })
-            })
-            .peekable();
-        if candidates.peek().is_none() {
-            return Ok(false);
-        }
-        with_local_work_budget(ARC_NESTING_WORK, || {
-            let mut inside = false;
-            for (edge, a, b, index, start, end) in candidates {
-                let step = (b - a) * Rational::from_ratio(1, SUBDIVISIONS).unwrap();
-                let lo = a + &(&step * &Rational::from_i64(index));
-                let hi = &lo + &step;
-                inside ^= super::crosses_right_ray(point, start, end)
-                    ^ arc_ray_parity(
-                        &self.face.surface,
-                        &edge.curve,
-                        point,
-                        [&lo, &hi],
-                        [start, end],
-                        0,
-                        dec,
-                    )?;
+    ) -> Option<bool> {
+        let rim = self.enclosed.get(&(circle, boundary))?;
+        let point = &rim.center;
+        let mut inside = false;
+        for (trim, chords) in sampled.chunks(SUBDIVISIONS as usize).enumerate() {
+            let carrier = rim.arcs.get(&trim);
+            for chord in chords {
+                count_uncharged_work(1);
+                let [a, b] = &chord.uv;
+                let level = (a[1] > point[1]) != (b[1] > point[1]);
+                if !level && carrier.is_none() {
+                    continue;
+                }
+                let side_of_chord = side(a, b, point);
+                // The polygon's own crossing of the ray to the right.
+                inside ^= level && (side_of_chord == Sign::Positive) == (b[1] > a[1]);
+                if let Some(carrier) = carrier {
+                    let side_of_carrier = super::orient(a, b, carrier).sign();
+                    inside ^= side_of_carrier != Sign::Zero
+                        && side_of_chord != side_of_carrier
+                        && side(carrier, a, point) != side(carrier, b, point);
+                }
             }
-            Ok(inside)
-        })
+        }
+        Some(inside)
     }
 }
 
-// A box missing the witness lets us deform the arc to its chord without
-// crossing the witness. Bisect only the spans whose boxes cannot prove this.
-fn arc_ray_parity(
-    surface: &Surface,
-    curve: &Curve,
-    point: &[Rational; 2],
-    range: [&Rational; 2],
-    ends: [&[Rational; 2]; 2],
-    depth: u32,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    dec.charge_work(1)?;
-    let at = |parameter: &Ball| {
-        let xyz = curve
-            .evaluate(parameter, dec)?
-            .expect("circular arc evaluates");
-        surface
-            .parameters_of(&xyz, dec)?
-            .ok_or_else(|| bad("trim", "planar arc projection is unresolved"))
+// The side of the line from `a` to `b` that holds `point` after a move by
+// (e, e^2), for every small enough positive e. The move keeps a point of an
+// open disk inside it and takes it off every line through two distinct
+// points, so a centre on a chord or in line with a vertex still has a side.
+fn side(a: &[Rational; 2], b: &[Rational; 2], point: &[Rational; 2]) -> Sign {
+    let sign = |order| match order {
+        Ordering::Less => Sign::Negative,
+        Ordering::Equal => Sign::Zero,
+        Ordering::Greater => Sign::Positive,
     };
-    let [a, b] = range;
-    let interval = Ball::from_rational(a, BITS).hull(&Ball::from_rational(b, BITS));
-    let bounds = at(&interval)?;
-    let [start, end] = ends;
-    if (0..2).any(|axis| {
-        let p = &point[axis];
-        (bounds[axis].hi() < *p && start[axis] < *p && end[axis] < *p)
-            || (bounds[axis].lo() > *p && start[axis] > *p && end[axis] > *p)
-    }) {
-        return Ok(super::crosses_right_ray(point, start, end));
+    match super::orient(a, b, point).sign() {
+        // orient gains e^2 (b.x - a.x) - e (b.y - a.y).
+        Sign::Zero => match a[1].cmp(&b[1]) {
+            Ordering::Equal => sign(b[0].cmp(&a[0])),
+            order => sign(order),
+        },
+        decided => decided,
     }
-    if depth == BITS {
-        return Err(bad("trim", "circular arc nesting is unresolved"));
-    }
-    let mid = (a + b) * Rational::from_ratio(1, 2).unwrap();
-    let uv = at(&Ball::from_rational(&mid, BITS))?
-        .each_ref()
-        .map(Ball::mid);
-    Ok(arc_ray_parity(
-        surface,
-        curve,
-        point,
-        [a, &mid],
-        [start, &uv],
-        depth + 1,
-        dec,
-    )? ^ arc_ray_parity(surface, curve, point, [&mid, b], [&uv, end], depth + 1, dec)?)
 }
 
 fn circle_clearance(
@@ -515,7 +486,7 @@ fn circle_clearance(
     edges: &[NumericalEdge],
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<ClearedArcPairs, Refusal> {
+) -> Result<EnclosedRims, Refusal> {
     let mut circles = Vec::with_capacity(face.loops.len());
     for (index, boundary) in face.loops.iter().enumerate() {
         circles.push(
@@ -524,7 +495,7 @@ fn circle_clearance(
                 .transpose()?,
         );
     }
-    let mut cleared = BTreeMap::new();
+    let mut enclosed = BTreeMap::new();
     for (i, circle) in circles.iter().enumerate() {
         let Some(circle) = circle else { continue };
         for (j, boundary) in face.loops.iter().enumerate() {
@@ -563,7 +534,7 @@ fn circle_clearance(
                 }
                 continue;
             }
-            let mut arcs = Vec::new();
+            let mut arcs = BTreeMap::new();
             for (index, trim) in boundary.iter().enumerate() {
                 let edge = edges
                     .get(trim.edge)
@@ -577,26 +548,21 @@ fn circle_clearance(
                         + (&circle.center[1] - &other.center[1]).square())
                     .sqrt()
                     .ok_or_else(|| bad("trim", "circle/arc separation is unresolved"))?;
-                    let inside_arc = circle.interior_radius.is_none()
+                    let holds_rim = circle.interior_radius.is_none()
                         && other.interior_radius.as_ref().is_some_and(|radius| {
                             &distance.hi() + &circle.enclosing_radius < *radius
                         });
                     let clear = if let Some(radius) = &circle.interior_radius {
                         &distance.hi() + &other.enclosing_radius < *radius
                     } else {
-                        inside_arc
+                        holds_rim
                             || distance.lo() > &circle.enclosing_radius + &other.enclosing_radius
                     };
                     if !clear {
                         return Err(bad("trim", "circular arc lacks continuous rim clearance"));
                     }
-                    // A separated carrier cannot change the witness's winding.
-                    // Only arcs on carriers enclosing a complete interior rim can.
-                    if j != 0 && inside_arc {
-                        arcs.push(ClearedArc {
-                            trim: index,
-                            center: other.center.each_ref().map(Ball::mid),
-                        });
+                    if holds_rim {
+                        arcs.insert(index, other.center.each_ref().map(Ball::mid));
                     }
                     continue;
                 }
@@ -626,11 +592,12 @@ fn circle_clearance(
                 }
             }
             if !arcs.is_empty() {
-                cleared.insert((i, j), arcs);
+                let center = circle.center.each_ref().map(Ball::mid);
+                enclosed.insert((i, j), EnclosedRim { center, arcs });
             }
         }
     }
-    Ok(cleared)
+    Ok(enclosed)
 }
 
 // A regular longitude/latitude chart excludes both poles. SMLib's analytic

@@ -104,11 +104,19 @@ fn complete_rims_clear_finite_arc_neighbours_in_both_nesting_directions() {
     }
 }
 
-#[test]
-fn complete_circle_between_an_arc_and_its_chord_cannot_hide_a_nested_hole() {
+// The work the base revision fec6609e0 charged each valid fixture, measured
+// there with the uncapped allowance. There is one figure for each hole order.
+const D_SHAPED_HOLE_MAIN_WORK: [u64; 2] = [7_724, 7_724];
+const OUTER_HALF_ANNULUS_MAIN_WORK: u64 = 9_728;
+const HALF_ANNULUS_SURFACE_MAIN_WORK: [u64; 2] = [22_074, 22_074];
+// Without and with whole turns added to the arcs' parameters.
+const HALF_ANNULUS_RECORDED_MAIN_WORK: [[u64; 2]; 2] = [[13_730, 13_730], [13_730, 13_730]];
+
+// The split circular hole of `split_annulus("1", false)` and a complete rim
+// 199/200 of the way from (1, 0) to (8/5, 4/5). That is outside the hole's
+// sampled polygon and inside its right arc.
+fn rim_between_chord_and_arc() -> (NumericalFace, Vec<NumericalEdge>) {
     let (mut face, mut edges) = split_annulus("1", false);
-    // The witness is 199/200 of the way from (1, 0) to (8/5, 4/5),
-    // outside the sampled polygon but inside the split circular hole.
     let at = [q("1597/1000"), q("199/250")];
     let mut circle = complete_circle(&face.loops[0], &edges).unwrap().clone();
     circle.center = RPoint3::new(q("319/200"), at[1].clone(), q("0")).to_real();
@@ -120,53 +128,18 @@ fn complete_circle_between_an_arc_and_its_chord_cannot_hide_a_nested_hole() {
         uv: [at.clone(), at],
     }]);
     edges.push(NumericalEdge {
-        key: "nested".into(),
+        key: "rim".into(),
         curve: Curve::Circle(circle),
         parameters: [q("0"), period()],
         vertices: [4, 4],
     });
+    (face, edges)
+}
 
-    let tolerance = q("1/1000");
-    for (circle, boundary) in [(2, 1), (1, 2)] {
-        let sampled = sample_planar_loops(&face, &edges, &mut Decider::default()).unwrap();
-        super::super::check_loops(
-            &sampled,
-            Some(ClearedCircles::for_native_polygon(&face, &edges)),
-            &mut Decider::default(),
-        )
-        .unwrap();
-        let error = check_loops(&face, &edges, &tolerance, &mut Decider::default()).unwrap_err();
-        assert_eq!(error.code, "numerical.invalid-trim");
-        assert!(error.to_string().contains("interior holes overlap or nest"));
-
-        let dec = &mut Decider::default();
-        let rims = ClearedCircles {
-            face: &face,
-            edges: &edges,
-            cleared: circle_clearance(&face, &edges, &tolerance, dec).unwrap(),
-        };
-        let (result, work) = with_operation_budget(1, || {
-            assert!(
-                rims.nests(
-                    circle,
-                    boundary,
-                    &sampled.loops[boundary],
-                    &sampled.loops[circle][0].uv[0],
-                    dec,
-                )
-                .unwrap()
-            );
-            dec.charge_work(1)
-        });
-        result.unwrap();
-        assert_eq!(work.used, 1);
-        assert!(work.refunded > 0);
-        assert!(!work.exhausted);
-        face.loops.swap(1, 2);
-    }
-
-    // Replace the right semicircle with its diameter. The complete circle
-    // stays inside the left arc's carrier disk but is outside the D-shaped hole.
+// The same face with the right semicircle replaced by its diameter. The rim
+// stays inside the left arc's carrier disk and is outside the D-shaped hole.
+fn rim_beside_d_shaped_hole() -> (NumericalFace, Vec<NumericalEdge>) {
+    let (mut face, mut edges) = rim_between_chord_and_arc();
     let diameter = &mut edges[3];
     diameter.curve = Curve::Line(catallax_shapes::Line {
         origin: RPoint3::new(q("1"), q("1"), q("0")).to_real(),
@@ -175,38 +148,11 @@ fn complete_circle_between_an_arc_and_its_chord_cannot_hide_a_nested_hole() {
     diameter.parameters = [q("0"), q("2")];
     diameter.vertices.swap(0, 1);
     face.loops[1][0].sense = Sense::Same;
-
-    for _ in 0..2 {
-        let dec = &mut Decider::default();
-        let cleared = circle_clearance(&face, &edges, &tolerance, dec).unwrap();
-        let sampled = sample_planar_loops(&face, &edges, dec).unwrap();
-        let (result, baseline) = with_operation_budget(u64::MAX, || {
-            super::super::check_loops(
-                &sampled,
-                Some(ClearedCircles::for_native_polygon(&face, &edges)),
-                dec,
-            )
-        });
-        result.unwrap();
-
-        let (result, work) = with_operation_budget(baseline.used, || {
-            super::super::check_loops(
-                &sampled,
-                Some(ClearedCircles {
-                    face: &face,
-                    edges: &edges,
-                    cleared,
-                }),
-                dec,
-            )
-        });
-        result.unwrap();
-        assert_eq!(work.used, baseline.used);
-        assert_eq!(work.refunded, 0);
-        face.loops.swap(1, 2);
-    }
+    (face, edges)
 }
 
+// A hole between radii 1 and 1.005 on the right of the origin, inside a
+// complete outer circle, and a complete rim of the given centre and radius.
 fn half_annulus(center: [Rational; 2], radius: &Rational) -> NumericalDefinition {
     let (mut face, mut edges) = split_annulus("0", false);
     let quarter = period().mul_pow2(-2);
@@ -284,33 +230,23 @@ fn half_annulus(center: [Rational; 2], radius: &Rational) -> NumericalDefinition
     }
 }
 
-#[test]
-fn overlapping_arc_lenses_preserve_the_surface_admission_budget() {
-    let mut definition = half_annulus([q("0.971"), q("0.193")], &q("0.001"));
-    let options = NumericalOptions {
-        tolerance_mm: q("0.001"),
-        ..NumericalOptions::default()
-    };
-    for main_allowance in [22_074, 22_074] {
-        let admit = |limit| {
-            with_operation_budget(limit, || {
-                build_surface(definition.clone(), options.clone(), &mut Decider::default())
-            })
-        };
-        let (result, uncapped) = admit(u64::MAX);
-        result.unwrap();
-        assert!(uncapped.refunded > 0);
-        assert!(!uncapped.exhausted);
-        let (result, work) = admit(main_allowance);
-        result.unwrap();
-        assert_eq!(work.used, main_allowance);
-        assert!(!work.exhausted);
-        definition.faces[0].loops.swap(1, 2);
-    }
+// The half-annulus as the outer loop of its own face, with the rim as its
+// only hole. The inner arc is then concave and its chords cut into the bay.
+fn rim_in_outer_half_annulus(center: [Rational; 2]) -> (NumericalFace, Vec<NumericalEdge>) {
+    let NumericalDefinition {
+        edges, mut faces, ..
+    } = half_annulus(center, &q("0.001"));
+    let mut face = faces.remove(0);
+    face.loops.remove(0);
+    face.sense = Sense::Reversed;
+    face.loops[1][0].sense = Sense::Same;
+    (face, edges)
 }
 
-#[test]
-fn recorded_half_annulus_admits_a_circle_close_to_the_inner_arc() {
+// A rim of radius 2^-80 whose centre is eight radii inside the half-annulus's
+// inner arc, a third of the way along the chord that starts on the x axis.
+// `turns` adds 2^90 turns to both arcs' parameters, which moves no point.
+fn recorded_rim_near_inner_arc(turns: bool) -> (NumericalDefinition, Rational) {
     let radius = Rational::one().mul_pow2(-80);
     let angle = Ball::from_rational(&(&period() * &q("1/48")), BITS);
     let center_distance = Rational::one() - radius.mul_pow2(3);
@@ -321,27 +257,212 @@ fn recorded_half_annulus_admits_a_circle_close_to_the_inner_arc() {
         ],
         &radius,
     );
+    if turns {
+        let turns = Ball::pi(256).mid().mul_pow2(91);
+        for edge in [2, 4] {
+            for parameter in &mut definition.edges[edge].parameters {
+                *parameter = &*parameter + &turns;
+            }
+        }
+    }
+    (definition, radius)
+}
+
+// The sampled polygon check alone, which decided nesting before the arcs did.
+fn polygon_check(face: &NumericalFace, edges: &[NumericalEdge]) -> Result<(), Refusal> {
+    let dec = &mut Decider::default();
+    let sampled = sample_planar_loops(face, edges, dec)?;
+    super::super::check_loops(
+        &sampled,
+        Some(ClearedCircles::for_native_polygon(face, edges)),
+        dec,
+    )
+}
+
+// Runs `admit` inside the work the base revision charged the same call,
+// measured there with the uncapped allowance. The arc decision charges
+// nothing, so the face admits with exactly that work.
+fn admits_within<T>(main_work: u64, admit: impl FnOnce() -> Result<T, Refusal>) {
+    let (result, work) = with_operation_budget(main_work, admit);
+    result.unwrap();
+    assert_eq!(work.used, main_work);
+    assert!(!work.exhausted);
+}
+
+#[test]
+fn a_complete_rim_between_a_chord_and_its_arc_is_decided_against_the_arc() {
+    let tolerance = q("1/1000");
+    let (mut face, edges) = rim_between_chord_and_arc();
+    for _ in 0..2 {
+        circle_clearance(&face, &edges, &tolerance, &mut Decider::default()).unwrap();
+        polygon_check(&face, &edges).unwrap();
+        let error = check_loops(&face, &edges, &tolerance, &mut Decider::default()).unwrap_err();
+        assert_eq!(error.code, "numerical.invalid-trim");
+        assert!(error.to_string().contains("interior holes overlap or nest"));
+        face.loops.swap(1, 2);
+    }
+
+    let (mut face, edges) = rim_beside_d_shaped_hole();
+    for main_work in D_SHAPED_HOLE_MAIN_WORK {
+        admits_within(main_work, || {
+            check_loops(&face, &edges, &tolerance, &mut Decider::default())
+        });
+        face.loops.swap(1, 2);
+    }
+}
+
+#[test]
+fn a_complete_rim_in_the_bay_of_a_concave_outer_arc_is_outside_the_face() {
+    let tolerance = q("0.0005");
+    // The rim is at radius 0.983, opposite the middle of the inner chord that
+    // starts on the x axis. That is between the chord and its arc, so inside
+    // the outer polygon and off the face.
+    let (face, edges) = rim_in_outer_half_annulus([q("0.9641"), q("0.1918")]);
+    circle_clearance(&face, &edges, &tolerance, &mut Decider::default()).unwrap();
+    polygon_check(&face, &edges).unwrap();
+    let error = check_loops(&face, &edges, &tolerance, &mut Decider::default()).unwrap_err();
+    assert_eq!(error.code, "numerical.invalid-trim");
+    assert!(
+        error
+            .to_string()
+            .contains("hole is not strictly inside the outer loop")
+    );
+
+    // Between the two arcs the rim is on the face.
+    let (face, edges) = rim_in_outer_half_annulus([q("1.0025"), q("0")]);
+    admits_within(OUTER_HALF_ANNULUS_MAIN_WORK, || {
+        check_loops(&face, &edges, &tolerance, &mut Decider::default())
+    });
+}
+
+#[test]
+fn a_rim_in_the_bay_of_a_half_annular_hole_admits_within_the_base_allowance() {
+    // The rim is outside the hole's sampled polygon and between a chord and
+    // the arc of both of its arcs.
+    let mut definition = half_annulus([q("0.971"), q("0.193")], &q("0.001"));
     let options = NumericalOptions {
-        tolerance_mm: radius.clone(),
+        tolerance_mm: q("0.001"),
         ..NumericalOptions::default()
     };
-    for main_allowance in [13_730, 13_730] {
-        let (result, work) = with_operation_budget(main_allowance, || {
-            admit_recorded(
-                BodyKind::Surface,
-                definition.clone(),
-                Vec::new(),
-                options.clone(),
-                &radius,
-                &mut Decider::default(),
-            )
+    for main_work in HALF_ANNULUS_SURFACE_MAIN_WORK {
+        admits_within(main_work, || {
+            build_surface(definition.clone(), options.clone(), &mut Decider::default())
         });
-        result.unwrap();
-        assert_eq!(work.used, main_allowance);
-        assert!(work.refunded > 0);
-        assert!(!work.exhausted);
         definition.faces[0].loops.swap(1, 2);
     }
+
+    for (turns, main_work) in [false, true]
+        .into_iter()
+        .zip(HALF_ANNULUS_RECORDED_MAIN_WORK)
+    {
+        let (mut definition, radius) = recorded_rim_near_inner_arc(turns);
+        let options = NumericalOptions {
+            tolerance_mm: radius.clone(),
+            ..NumericalOptions::default()
+        };
+        for main_work in main_work {
+            admits_within(main_work, || {
+                admit_recorded(
+                    BodyKind::Surface,
+                    definition.clone(),
+                    Vec::new(),
+                    options.clone(),
+                    &radius,
+                    &mut Decider::default(),
+                )
+            });
+            definition.faces[0].loops.swap(1, 2);
+        }
+    }
+}
+
+#[test]
+fn a_rim_centre_on_a_chord_or_level_with_a_vertex_is_still_decided() {
+    // Nine rational points of the unit circle's upper half, from (1, 0).
+    let upper = [
+        ("1", "0"),
+        ("15/17", "8/17"),
+        ("3/5", "4/5"),
+        ("7/25", "24/25"),
+        ("0", "1"),
+        ("-7/25", "24/25"),
+        ("-3/5", "4/5"),
+        ("-15/17", "8/17"),
+        ("-1", "0"),
+    ]
+    .map(|(x, y)| [q(x), q(y)]);
+    let chords = |points: Vec<[Rational; 2]>| -> Vec<NumericalTrim> {
+        points
+            .windows(2)
+            .map(|ends| NumericalTrim {
+                tag: CopyTag::Independent,
+                edge: 0,
+                sense: Sense::Same,
+                uv: [ends[0].clone(), ends[1].clone()],
+            })
+            .collect()
+    };
+    let arc = |scale: &str, lower: bool| -> Vec<[Rational; 2]> {
+        let y = q(if lower { "-1" } else { "1" });
+        upper
+            .iter()
+            .map(|[x, height]| [x * &q(scale), &(height * &q(scale)) * &y])
+            .collect()
+    };
+    let line = |from: i64, to: i64| -> Vec<[Rational; 2]> {
+        (0..=SUBDIVISIONS)
+            .map(|i| {
+                let share = Rational::from_ratio(i, SUBDIVISIONS).unwrap();
+                let x = Rational::from_i64(from) + &share * &Rational::from_i64(to - from);
+                [x, q("0")]
+            })
+            .collect()
+    };
+    let (face, edges) = split_annulus("1", false);
+    let origin = [q("0"), q("0")];
+    let decide = |sampled: &[NumericalTrim], arcs: &[usize], center: [&str; 2]| {
+        ClearedCircles {
+            face: &face,
+            edges: &edges,
+            enclosed: BTreeMap::from([(
+                (1, 0),
+                EnclosedRim {
+                    center: center.map(q),
+                    arcs: arcs.iter().map(|trim| (*trim, origin.clone())).collect(),
+                },
+            )]),
+        }
+        .inside(1, 0, sampled)
+    };
+
+    // The unit circle as two semicircles. A centre on a chord, on either
+    // side of the carrier, or level with two vertices is inside the circle.
+    let mut circle = chords(arc("1", false));
+    let mut lower = arc("1", true);
+    lower.reverse();
+    circle.extend(chords(lower));
+    for center in [
+        ["16/17", "4/17"],
+        ["-16/17", "4/17"],
+        ["0", "4/5"],
+        ["0", "0"],
+    ] {
+        assert_eq!(decide(&circle, &[0, 1], center), Some(true), "{center:?}");
+    }
+
+    // The upper half-annulus between radii 1 and 2. The same centres lie in
+    // its bay, on a chord of the inner arc or clear of it, and are outside.
+    let mut inner = arc("1", false);
+    inner.reverse();
+    let mut annulus = chords(arc("2", false));
+    annulus.extend(chords(line(-2, -1)));
+    annulus.extend(chords(inner));
+    annulus.extend(chords(line(1, 2)));
+    for center in [["16/17", "4/17"], ["-16/17", "4/17"], ["0", "1/2"]] {
+        assert_eq!(decide(&annulus, &[0, 2], center), Some(false), "{center:?}");
+    }
+    // Between the arcs only the outer carrier holds the rim.
+    assert_eq!(decide(&annulus, &[0], ["0", "3/2"]), Some(true));
 }
 
 #[test]

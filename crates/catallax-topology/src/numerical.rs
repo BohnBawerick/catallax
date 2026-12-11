@@ -2467,11 +2467,6 @@ fn check_distinct_boundary_vertices(
     Ok(())
 }
 
-fn crosses_right_ray(point: &[Rational; 2], a: &[Rational; 2], b: &[Rational; 2]) -> bool {
-    (a[1] > point[1]) != (b[1] > point[1])
-        && (orient(a, b, point).sign() == Sign::Positive) == (b[1] > a[1])
-}
-
 fn inside_loop(
     point: &[Rational; 2],
     boundary: &[NumericalTrim],
@@ -2481,7 +2476,11 @@ fn inside_loop(
     for edge in boundary {
         dec.charge_work(1)?;
         let [a, b] = &edge.uv;
-        inside ^= crosses_right_ray(point, a, b);
+        if (a[1] > point[1]) != (b[1] > point[1])
+            && (orient(a, b, point).sign() == Sign::Positive) == (b[1] > a[1])
+        {
+            inside = !inside;
+        }
     }
     Ok(inside)
 }
@@ -2528,17 +2527,21 @@ fn check_boundaries(
             }
             // Simple disjoint boundaries need one strict witness per component.
             let contained = inside_loop(&hole[0].uv[0], other, dec)?;
+            // A chord polygon misplaces a witness that lies between a chord
+            // and its arc. A cleared complete rim is also decided against
+            // the arcs themselves.
+            let rim_inside = || match &cleared_circles {
+                Some(rims) if hole_circle => rims.inside(i, j, other),
+                Some(rims) if other_circle => rims.inside(j, i, hole),
+                _ => None,
+            };
             if j == 0 {
-                if !contained {
+                if !contained || rim_inside() == Some(false) {
                     return Err(bad("trim", "hole is not strictly inside the outer loop"));
                 }
             } else if contained
                 || inside_loop(&other[0].uv[0], hole, dec)?
-                || match &cleared_circles {
-                    Some(rims) if hole_circle => rims.nests(i, j, other, &hole[0].uv[0], dec)?,
-                    Some(rims) if other_circle => rims.nests(j, i, hole, &other[0].uv[0], dec)?,
-                    _ => false,
-                }
+                || rim_inside() == Some(true)
             {
                 return Err(bad("trim", "interior holes overlap or nest"));
             }

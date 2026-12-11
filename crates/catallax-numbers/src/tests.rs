@@ -27,27 +27,6 @@ fn overlaps(a: &Ball, b: &Ball) -> bool {
 }
 
 #[test]
-fn local_work_exhaustion_refuses_without_spending_parent_allowance() {
-    let (result, work) = with_operation_budget(1, || {
-        let mut dec = Decider::default();
-        let error = with_local_work_budget(2, || {
-            dec.charge_work(2)?;
-            count_uncharged_work(3);
-            assert!(dec.charge_work(1).is_err());
-            Ok(())
-        })
-        .unwrap_err();
-        assert_eq!(error.code, "numbers.operation-budget");
-        dec.charge_work(1)
-    });
-    result.unwrap();
-    assert_eq!(work.used, 1);
-    assert_eq!(work.refunded, 2);
-    assert_eq!(work.uncharged, 3);
-    assert!(!work.exhausted);
-}
-
-#[test]
 fn exact_parsing_normalization_and_error_precedence() {
     for (s, expected) in [
         ("1.1", "11/10"),

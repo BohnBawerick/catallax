@@ -127,9 +127,10 @@ formula and grades the exact answer as `wrong`.
 
 The gap proof requires a request work allowance, one stored polynomial map per
 cover, a nonlinear coordinate on each side and a common invertible affine
-projection. The proof first compares the bounds of the two covers. If the
-bounds are disjoint or the proof otherwise declines, the cell search keeps
-its original allowance.
+projection. The cell search tries the proof once, when root pruning first
+leaves a candidate. The proof subdivides only along the higher-degree gap
+axis. If the proof declines, the search continues with the refined cover and
+keeps the same allowance it had before the attempt.
 
 The initial graph-gap replay covered all 119 pinned pairs in each pose, using
 the 100,000,000-unit allowance. `y23_fig1d_two_quads` timed out once in the

@@ -30,6 +30,7 @@ pub(super) fn search(
         })
         .collect();
     let mut arcs = Vec::new();
+    let mut first_candidate = true;
     while !level.is_empty() {
         record.levels += 1;
         record.cells += level.len();
@@ -45,13 +46,19 @@ pub(super) fn search(
         // The writer refines every cell's cover first, in order. Children
         // of second-patch cells are shared and built once, so their charge
         // falls on the first cell in this order that needs them.
-        for node in &mut level {
+        for (index, node) in level.iter_mut().enumerate() {
             let cover = unit::refine(ctx, &node.cell, &node.cover, &node.cell.extent, dec)
                 .map_err(|e| named(e, node))?;
             // Tangent and normal nets, and the span pair's equations, only
             // for cells that are proved against something, so excluded
             // cells never pay for them.
             if !cover.is_empty() {
+                if std::mem::take(&mut first_candidate) && correlated::separated(&ctx.sides, dec) {
+                    record.cells = index + 1;
+                    record.excluded = index;
+                    record.cover = cover.len();
+                    return Ok((arcs, record));
+                }
                 node.cell.ensure_derived(dec).map_err(|e| named(e, node))?;
                 for beta in &cover {
                     beta.ensure_derived(dec).map_err(|e| named(e, node))?;

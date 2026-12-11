@@ -241,11 +241,6 @@ pub(super) fn separated(sides: &[Side; 2], dec: &mut Decider) -> bool {
         catallax_numbers::cap_attempt(200_000);
         if one_map(&sides[0].spans, dec)?
             && one_map(&sides[1].spans, dec)?
-            && !net::disjoint(
-                &cover_box(&sides[0], dec)?,
-                &cover_box(&sides[1], dec)?,
-                dec,
-            )?
             && strictly_separated(sides, dec)?
         {
             Ok(())
@@ -268,21 +263,6 @@ fn one_map(spans: &[SideSpan], dec: &mut Decider) -> Result<bool, Refusal> {
         }
     }
     Ok(true)
-}
-
-fn cover_box(side: &Side, dec: &mut Decider) -> Result<net::Bounds3, Refusal> {
-    let mut bounds = side.spans[0].root.bbox.clone();
-    for span in &side.spans[1..] {
-        for ([min, max], [lo, hi]) in bounds.iter_mut().zip(&span.root.bbox) {
-            if net::less(lo, min, dec)? {
-                *min = lo.clone();
-            }
-            if net::less(max, hi, dec)? {
-                *max = hi.clone();
-            }
-        }
-    }
-    Ok(bounds)
 }
 
 fn strictly_separated(sides: &[Side; 2], dec: &mut Decider) -> Result<bool, Refusal> {
@@ -391,13 +371,8 @@ fn strict_gap(
         return Ok(false);
     }
     let [low, high] = grid.split(axis, half, dec)?;
-    let next = if grid.deg[1 - axis] != 0 {
-        1 - axis
-    } else {
-        axis
-    };
-    Ok(strict_gap(&low, sign, next, splits - 1, half, dec)?
-        && strict_gap(&high, sign, next, splits - 1, half, dec)?)
+    Ok(strict_gap(&low, sign, axis, splits - 1, half, dec)?
+        && strict_gap(&high, sign, axis, splits - 1, half, dec)?)
 }
 
 #[cfg(test)]

@@ -21,7 +21,9 @@ is a later task. RECIPE section 4.11.1 states the rules.
 - A stationary turn between non-perpendicular tangents builds when the
   product of the tangent lengths is rational.
 - An ellipse or Bezier profile sweeps along a single line, and along lines
-  that need no turn. On main any sweep of these profiles refused.
+  that need no turn. On main any sweep of these profiles refused. A Bezier
+  wall has no strict STEP form yet, so a request that writes STEP still
+  refuses `step.unsupported-geometry`, as a plain Bezier extrusion does.
 - STEP export writes a torus face bounded only by whole tube circles, such
   as the bend of a pipe, with the existing toroidal encoding. On main the
   chart search refused `step.budget-exhausted` on any such face, including
@@ -53,6 +55,33 @@ Face counts are the same on both sides.
 | Single arc, 90, 180 or 270 degrees | 407 | 407 | 6 |
 | Straight sweep fixture | 355 | 355 | 6 |
 | Circle pipe bend | refused at 2,077 | 33 | 5 |
+
+## Live check through catallax-verify
+
+Release builds of `catallax-verify` at main (`f9b61a1a9`) and at this
+change ran the same eleven recipes through the verify driver with
+`--source recipe` and the default 100M allowance. Each answered request
+builds the B-rep and writes strict STEP. OpenCASCADE 8.0.1.1 read every
+STEP file this change wrote as one valid solid with no free edges, and its
+volume matched the exact value to 1e-15.
+
+| Recipe | Main | This change | Work, main / this change |
+| --- | --- | --- | ---: |
+| Circle along line, quarter arc, line | `intersect.traced-pair-required` | answered, 5 faces, volume `8 pi + 5 pi^2/2` | 2,077 / 2,153 |
+| Circle along a 3-4-5 arc | `features.unsupported-path` | answered, 4 faces | 1 / 2,150 |
+| Rectangle with a turn of cosine 4/5 | `features.unsupported-path` | answered, 10 faces, volume `18 + 6 atan(1/3)` | 355 / 18,679 |
+| Ellipse along one line | `sweep.ellipse-profile` | answered, 3 faces, volume `2 pi` | 1 / 825 |
+| Bezier arch along two fixed lines | `features.bezier-profile` | B-rep builds; STEP refuses `step.unsupported-geometry` | 19 / 3,955 |
+| 90 degree revolve of a circle | `step.budget-exhausted` | answered, 3 faces | 7,807 / 897 |
+| Rectangle round turn (existing) | answered | same manifest and STEP bytes | 221,419 / 18,579 |
+| Rectangle line, arc, line (existing) | answered | same manifest and STEP bytes | 547,226 / 19,473 |
+| Ellipse along an arc | `sweep.ellipse-profile` | same refusal | 1 / 1 |
+| Bezier arch through a turn | `features.bezier-profile` | same refusal | 19 / 35 |
+| Turn whose tangent lengths multiply to an irrational | `features.unsupported-path` | same refusal | 355 / 355 |
+
+The Bezier STEP refusal is not new: a Bezier arch swept along one line,
+which is a plain extrusion, refuses `step.unsupported-geometry` the same
+way, because strict STEP has no form for a Bezier extrusion wall yet.
 
 ## What P15 still needs
 

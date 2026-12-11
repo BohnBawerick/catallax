@@ -7,6 +7,7 @@ use catallax_shapes::{
     Plane, Point3, RationalAtlas, SectionHits, SectionSurface, SplineSupport, Surface, Vector3,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 /// A quadratic roof over the floor from (4,0) to (0,0), peaking at y = 2,
 /// 3 and 2 at heights 0, 1 and 2.
@@ -275,7 +276,7 @@ fn roof_branches_join_chart_seams_and_meet_the_other_box_planes() {
 }
 
 /// The Boolean of the loft with a box and its charged work.
-fn boolean(kind: &str, case: &str) -> (String, u64) {
+fn boolean(kind: &str, case: &str) -> ((usize, usize, usize), u64) {
     let (size, at) = match case {
         // Crosses the roof's sides and ridge between the end caps.
         "side" => (["2", "10", "1"], ["1", "1", "1/2"]),
@@ -290,36 +291,42 @@ fn boolean(kind: &str, case: &str) -> (String, u64) {
     let (result, work) = with_operation_budget(20_000_000, || {
         catallax_features::evaluate(&recipe, &mut Decider::default())
     });
-    let answer = match result {
-        Ok(built) => {
-            let body = built.model.body(built.result);
-            assert_eq!(
-                body.kind,
-                catallax_topology::BodyKind::Solid,
-                "{kind} {case}"
-            );
-            assert_eq!(body.lumps.len(), 1, "{kind} {case}: connected material");
-            let faults = built.model.check(built.result);
-            assert!(faults.is_empty(), "{kind} {case}: {faults:?}");
-            "solid".to_string()
-        }
-        Err(catallax_features::BuildError::Geometry { refusal, .. }) => refusal.code.to_string(),
-        Err(other) => format!("{other:?}"),
-    };
-    if work.exhausted {
-        assert!(
-            answer.starts_with("numbers.operation-budget"),
-            "{kind} {case}: {answer}"
-        );
-    }
-    (answer, work.used)
+    let built = result.unwrap_or_else(|error| panic!("{kind} {case} {work:?}: {error:?}"));
+    assert!(!work.exhausted, "{kind} {case}: {work:?}");
+    let body = built.model.body(built.result);
+    assert_eq!(
+        body.kind,
+        catallax_topology::BodyKind::Solid,
+        "{kind} {case}"
+    );
+    assert_eq!(body.lumps.len(), 1, "{kind} {case}: connected material");
+    assert!(body.wires.is_empty(), "{kind} {case}: stray wires");
+    let faults = built.model.check(built.result);
+    assert!(faults.is_empty(), "{kind} {case}: {faults:?}");
+    let faces = built.model.faces_of_body(built.result);
+    let edges = built.model.edges_of_body(built.result);
+    let vertices: BTreeSet<_> = edges
+        .iter()
+        .flat_map(|&id| {
+            let edge = built.model.edge(id);
+            [edge.start, edge.end].into_iter().flatten()
+        })
+        .collect();
+    ((faces.len(), edges.len(), vertices.len()), work.used)
 }
 
-fn assert_boolean_matrix(mut check: impl FnMut(&str, &str, &str, u64)) {
-    let jobs = ["subtract", "union", "intersect"]
-        .into_iter()
-        .flat_map(|kind| ["side", "top"].map(|case| (kind, case)))
-        .collect::<Vec<_>>();
+// The top cut fits the 20M proof allowance since the P15 third batch: its
+// sections are read through certified boxes. Main refused it there.
+#[test]
+fn box_loft_booleans_build_with_same_answers_on_every_worker_count() {
+    let jobs = [
+        ("subtract", "side", (9, 18, 12)),
+        ("subtract", "top", (7, 12, 8)),
+        ("union", "side", (9, 18, 12)),
+        ("union", "top", (11, 24, 16)),
+        ("intersect", "side", (6, 12, 8)),
+        ("intersect", "top", (4, 6, 4)),
+    ];
     let mut runs = Vec::new();
     for workers in [1, 2, 4] {
         let mut rows = std::thread::scope(|scope| {
@@ -331,7 +338,7 @@ fn assert_boolean_matrix(mut check: impl FnMut(&str, &str, &str, u64)) {
                             .enumerate()
                             .skip(worker)
                             .step_by(workers)
-                            .map(|(i, &(kind, case))| (i, boolean(kind, case)))
+                            .map(|(i, &(kind, case, _))| (i, boolean(kind, case)))
                             .collect::<Vec<_>>()
                     })
                 })
@@ -343,10 +350,8 @@ fn assert_boolean_matrix(mut check: impl FnMut(&str, &str, &str, u64)) {
         });
         rows.sort_by_key(|row| row.0);
         for (i, (answer, work)) in &rows {
-            println!(
-                "WORK boolean workers={workers} {:?}: {work} units; {answer}",
-                jobs[*i]
-            );
+            let (kind, case, _) = jobs[*i];
+            println!("WORK boolean workers={workers} {kind} {case}: {work} units; {answer:?}");
         }
         let answers = rows.into_iter().map(|row| row.1).collect::<Vec<_>>();
         if let Some(baseline) = runs.first() {
@@ -356,8 +361,8 @@ fn assert_boolean_matrix(mut check: impl FnMut(&str, &str, &str, u64)) {
     }
     // Check every worker count before a changed frozen cost can stop the run.
     for answers in &runs {
-        for ((kind, case), (answer, work)) in jobs.iter().zip(answers) {
-            check(kind, case, answer, *work);
+        for ((kind, case, expected), (answer, _)) in jobs.iter().zip(answers) {
+            assert_eq!(answer, expected, "{kind} {case}");
         }
     }
 }
@@ -456,13 +461,4 @@ fn through_all_cut_keeps_one_solid_with_two_openings() {
         "WORK through-cut: {} units; solid with two openings",
         work.used
     );
-}
-
-// The top cut fits the 20M proof allowance since the P15 third batch: its
-// sections are read through certified boxes. Main refused it there.
-#[test]
-fn box_loft_booleans_build_with_same_answers_on_every_worker_count() {
-    assert_boolean_matrix(|kind, case, answer, _| {
-        assert_eq!(answer, "solid", "{kind} {case}: {answer}");
-    });
 }

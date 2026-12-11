@@ -54,8 +54,8 @@ line against one.
 - [imprinting.rs](../../crates/catallax-boolean/src/imprinting.rs): where two
   halfedges leave a vertex the way on needs no radial order. Elsewhere the
   order is found once for the vertex, and a curvature is computed only when
-  two tangents agree. A face bounded by a spline curve that no section
-  edge lies on keeps its split boundary as its one piece.
+  two tangents agree. A face bounded by a recorded row of a screw wall
+  that no section edge lies on keeps its split boundary as its one piece.
 - [probe_path/bezier.rs](../../crates/catallax-boolean/src/probe_path/bezier.rs):
   whether a straight probe path on a plane face meets a section edge is
   settled by certified boxes of the edge: clear, crossed, or undecided. Only
@@ -64,7 +64,9 @@ line against one.
 - [probe_path/chart.rs](../../crates/catallax-boolean/src/probe_path/chart.rs):
   an interior point of a cut wall patch is reached from its section arc by
   a straight step in the patch's own parameters, ending at a rational
-  point, with the same box proof in two dimensions.
+  point, with the same box proof in two dimensions. Where the chart
+  rejects its own step, the exact probe is asked at that step only if no
+  step of the face gives a witness.
 - [containment.rs](../../crates/catallax-boolean/src/containment.rs): a ray
   whose hit a face cannot place leaves that ray undecided, and another
   direction is tried. The boss wall, bounded by about 150 thread rows,
@@ -93,22 +95,27 @@ that built before:
   main's.
 - The top cut of the box loft
   ([m10_box_loft.rs](../../crates/catallax-features/tests/m10_box_loft.rs))
-  fits its 20M allowance: 16.4M to 17.5M work, where main refuses at 20M
-  and needs 24.4M to 25.7M. The side cut takes 1.7M against 4.0M. The
+  fits its 20M allowance: 16.5M to 17.6M work, where main refuses at 20M
+  and needs 24.4M to 25.7M. The side cut takes 1.8M against 4.0M. The
   face, edge and vertex counts of all six Booleans are those main builds
   with a larger allowance. The test that waited for the top cut,
   `box_loft_booleans_build_with_same_answers_on_every_worker_count`, now
   runs.
-- STEP export of the partial oblique rim
+- A changed export of an existing part. STEP export of the partial oblique
+  rim
   ([partial_oblique.rs](../../crates/catallax-features/tests/partial_oblique.rs)),
-  whose fillet face is bounded by two section arcs, takes 14.2M work after
-  a 5.6M build, against 19.8M on main, and its file has other bytes: 444 kB
-  against 576 kB. A 20M request now succeeds, so the test of a refused
-  export asks at 15M.
-- A face bounded by analytic curves alone still goes through the
-  arrangement. Its probe adds a temporary face to the model, which numbers
-  every later face, so analytic parts keep that numbering, their display
-  digests and their STEP bytes.
+  whose fillet face is bounded by two section arcs, writes other bytes
+  than main: 444 kB against 576 kB, in 14.2M work after a 5.6M build
+  against 19.8M. The cause is the new root enclosure of a section arc:
+  with main's routine put back in its place the bytes are main's. Both
+  files build in OpenCASCADE's raw STEP builder with no healing. Under
+  adaptive integration their volume and area agree to 12 digits, and the
+  two refitted edges lie within 5e-11 mm of main's. A 20M request now
+  succeeds, so the test of a refused export asks at 15M.
+- Only a face bounded by a recorded row of a screw wall skips the
+  arrangement. Every other face still goes through it. Its probe adds a
+  temporary face to the model, which numbers every later face, so other
+  parts keep main's numbering, display digests and STEP bytes.
 
 ## Properties of screw walls
 
@@ -152,7 +159,12 @@ encloses 10000 + 1282.304 pi + 23.04 pi^2.
   wall patch cut by the plate is no whole patch, and the measure reads only
   whole ones.
 
-ROADMAP lists these as follow-ups of P15.
+ROADMAP lists these as follow-ups of P15. The head-to-head harness
+([general_sweeps.rs](../../crates/catallax-cli/examples/head_to_head/general_sweeps.rs))
+asks display and properties of the built part at the default accuracy, each
+as its own request. Until the follow-up lands, its P8 row will report those
+two as not finished, as it would the properties of the threaded boss and
+the display of the thread asked on their own.
 
 ## Tests
 

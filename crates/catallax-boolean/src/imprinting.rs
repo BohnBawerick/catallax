@@ -508,19 +508,18 @@ fn cuts_follow_boundary(
     sections.iter().all(|(edge, _)| parts.contains(edge))
 }
 
-/// Whether a spline or a patch section is among the face's boundary curves.
-fn spline_bounded(model: &Model, face: FaceId) -> bool {
+/// Whether a row that a builder recorded on an embedded wall patch is among
+/// the face's boundary curves.
+fn bounded_by_wall_row(model: &Model, face: FaceId) -> bool {
     model
         .face(face)
         .loops
         .iter()
         .any(|&lp| match model.loop_(lp) {
             Loop::Coedges(coedges) => coedges.iter().any(|&coedge| {
-                matches!(
-                    model
-                        .geom()
-                        .curve(model.edge(model.coedge(coedge).edge).curve),
-                    Curve::BSpline(_) | Curve::PatchSection(_)
+                crate::curve_pair::PatchWalls::is_recorded_row(
+                    model,
+                    model.edge(model.coedge(coedge).edge).curve,
                 )
             }),
             Loop::Vertex(_) => false,
@@ -1032,12 +1031,14 @@ fn imprint_groups(
             }
             // A face that no section edge lies on keeps its region whole,
             // whatever cuts its boundary took, so its split boundary is its
-            // one piece and no cell of it needs a probe. A face bounded by
-            // analytic curves alone keeps the arrangement: its probe is
-            // cheap, and the entities the probe adds number every later one.
+            // one piece and no cell of it needs a probe. Only a face bounded
+            // by a recorded row of an embedded wall takes this way, as a
+            // screw sweep's caps and the wall its thread winds round do.
+            // Every other face keeps the arrangement, whose probe adds the
+            // entities that number every later one.
             if local
                 && !sections.contains_key(&face)
-                && spline_bounded(model, face)
+                && bounded_by_wall_row(model, face)
                 && model
                     .face(face)
                     .loops

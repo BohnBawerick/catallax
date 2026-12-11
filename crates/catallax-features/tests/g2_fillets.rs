@@ -782,3 +782,27 @@ fn a_rods_two_rims_round_in_one_step() {
         .count();
     assert_eq!(blends, 2);
 }
+
+/// The agreed case every-block-cylinder-crease-block-top-edge-r2-curvature:
+/// a 40 x 10 x 15 block joined to a cylinder of radius 10 and height 30 on
+/// the z axis, the block's end on the cylinder's diameter, so its sides
+/// y = -5 and y = 5 meet the wall along two lines parallel to the axis.
+fn block_into_cylinder() -> Value {
+    json!({"format": "catallax-recipe/5", "name": "g2 block into cylinder", "result": "round", "steps": [
+        {"id": "block", "op": "block", "size": ["40", "10", "15"],
+         "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "-5", "0"]}},
+        {"id": "rod", "op": "cylinder", "radius": "10", "height": "30",
+         "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}},
+        {"id": "joined", "op": "boolean", "kind": "union", "target": "block", "tool": "rod"},
+        {"id": "round", "op": "fillet_g2", "body": "joined", "radius": "2", "edges": [
+            {"between": [{"step": "block", "role": "end"},
+                         {"step": "block", "role": {"side": {"segment": "y_max"}}}]}]}]})
+}
+
+#[test]
+fn a_block_edge_running_into_a_cylinder_wall_is_fitted() {
+    // Every vertex of the wall's rim lies on a line the wall shares with a
+    // side of the block. The wall's seam must not run along such a line.
+    let recipe = parse(&block_into_cylinder()).unwrap();
+    let (_result, _blend) = fitted(&recipe);
+}

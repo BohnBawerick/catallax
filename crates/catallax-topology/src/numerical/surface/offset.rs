@@ -843,6 +843,10 @@ fn offset_within<'a>(
         let mut maximum = Rational::zero();
         for (i, u) in intervals[0].iter().enumerate() {
             for (j, v) in intervals[1].iter().enumerate() {
+                if splits[0][i] && splits[1][j] {
+                    // This cell cannot change the next grid or certify this one.
+                    continue;
+                }
                 // Open clamped cubics with simple internal knots: the
                 // first nonempty knot span in either axis has index 3.
                 match fit.normal_offset_span_error(

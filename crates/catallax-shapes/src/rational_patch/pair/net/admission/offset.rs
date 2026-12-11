@@ -143,6 +143,47 @@ fn midpoint(p: &Dense, dec: &mut Decider) -> Result<Rational, Refusal> {
     Ok(value)
 }
 
+/// For a fit on the correct side of the source, test the actual error at
+/// the centre before spending work on a bound over the whole cell.
+fn misses_at_midpoint(
+    a: &[Dense; 3],
+    n: &[Dense; 3],
+    w: &Dense,
+    distance: &Rational,
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let w = midpoint(w, dec)?;
+    let d = dec.exact_mul(distance, &w)?;
+    let t = dec.exact_mul(tolerance, &w)?;
+    let d2 = dec.exact_mul(&d, &d)?;
+    let t2 = dec.exact_mul(&t, &t)?;
+    let mut residual = dec.exact_sub(&d2, &t2)?;
+    let mut dot = Rational::zero();
+    let mut normal_squared = Rational::zero();
+    for (a, n) in a.iter().zip(n) {
+        let a = midpoint(a, dec)?;
+        let n = midpoint(n, dec)?;
+        let a2 = dec.exact_mul(&a, &a)?;
+        residual = dec.exact_add(&residual, &a2)?;
+        let an = dec.exact_mul(&a, &n)?;
+        dot = dec.exact_add(&dot, &an)?;
+        let n2 = dec.exact_mul(&n, &n)?;
+        normal_squared = dec.exact_add(&normal_squared, &n2)?;
+    }
+    if residual.sign() != Sign::Positive {
+        return Ok(false);
+    }
+    // A = W (G − S). Both sides of R |N| > 2 d W (A · N) are positive,
+    // where R = |A|² + d²W² − t²W². Squaring preserves the strict test.
+    let projected = dec.exact_mul(&d, &dot)?;
+    let projected = dec.exact_add(&projected, &projected)?;
+    let residual2 = dec.exact_mul(&residual, &residual)?;
+    let lhs = dec.exact_mul(&residual2, &normal_squared)?;
+    let rhs = dec.exact_mul(&projected, &projected)?;
+    Ok(dec.exact_cmp(&lhs, &rhs)?.is_gt())
+}
+
 struct CellProof {
     error: Option<Rational>,
     varies: [bool; 2],
@@ -444,6 +485,21 @@ fn cell_bound(
                 varies,
             });
         }
+    }
+    if misses_at_midpoint(&a, &n, w, distance, tolerance, dec)? {
+        // Subdivision cannot certify this fit. Return a cheap upper bound
+        // so the caller can refine the fit instead of the proof.
+        let mut upper = Rational::zero();
+        for coordinate in &a {
+            let coordinate = magnitude(range(coordinate, dec)?, dec)?;
+            upper = dec.exact_add(&upper, &coordinate)?;
+        }
+        let upper = dec.exact_div(&upper, w_min)?;
+        let distance = absolute(dec.exact_clone(distance)?, dec)?;
+        return Ok(CellProof {
+            error: Some(dec.exact_add(&upper, &distance)?),
+            varies: [false; 2],
+        });
     }
     // A separated component is a lower bound on |N|. With a strict dot
     // product above, at least one component's interval excludes zero.

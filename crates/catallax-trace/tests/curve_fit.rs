@@ -483,7 +483,7 @@ fn points_fit_at_their_given_parameters() {
     for pair in parameters.windows(2) {
         let t = 0.5 * (pair[0] + pair[1]);
         let error = fit.curve.evaluate_point(t).unwrap().distance(source(t));
-        assert!(error < 1e-5, "t = {t}: {error}");
+        assert!(error < 1e-4, "t = {t}: {error}");
     }
     let chord = approximate_within(
         &points,

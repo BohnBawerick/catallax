@@ -15,10 +15,10 @@
 //! under the stated tolerance, and the numerical STEP writer gives each use
 //! its u/v curve as a pcurve.
 //!
-//! The exact chart covers are built last, once every u/v curve fits, and
-//! each offset fit and chart cover has a work cap of its own. A refused
-//! attempt gives its work back, so the native admission that follows starts
-//! with the allowance it had before this family existed.
+//! An opened file tries this family last for a body, after every exact
+//! source repair. The exact chart covers are built once every u/v curve
+//! fits, each offset fit and chart cover has a work cap of its own, and a
+//! refused attempt gives its work back.
 
 use catallax_numbers::Ball;
 use catallax_shapes::spline_tools::{RationalSplineCurve, RationalSplineSurface};

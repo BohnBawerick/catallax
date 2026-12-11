@@ -404,12 +404,14 @@ fn open_prepared(
         checked_upgrade_work_used: 0,
     };
     let before = current_operation_work().used;
+    let mut spline = Vec::new();
     let repairs = if operation_budget_active() {
         checked_admit(
             &parsed,
             step,
             &mut result,
             healing::IncidenceBounds::CapCertified,
+            &mut spline,
             dec,
         )
     } else {
@@ -421,6 +423,7 @@ fn open_prepared(
                     step,
                     &mut result,
                     healing::IncidenceBounds::CapCertified,
+                    &mut spline,
                     dec,
                 )
             })
@@ -462,13 +465,15 @@ fn open_prepared(
     if !current_operation_work().exhausted {
         let before = current_operation_work().used;
         if operation_budget_active() {
-            upgrade_native(&mut result, step, dec);
+            upgrade_native(&mut result, step, &mut spline, dec);
             repair_refused(&parsed, &mut result, repairs, step, dec);
+            admit_spline_family(&parsed, &mut result, spline, dec);
         } else {
             let reservation = catallax_numbers::OperationAllowance::reserve(n::DEFAULT_WORK)?;
             reservation.run(|| {
-                upgrade_native(&mut result, step, dec);
+                upgrade_native(&mut result, step, &mut spline, dec);
                 repair_refused(&parsed, &mut result, repairs, step, dec);
+                admit_spline_family(&parsed, &mut result, spline, dec);
             });
         }
         result.checked_upgrade_work_used += current_operation_work().used.saturating_sub(before);
@@ -484,7 +489,12 @@ fn upgrade_options(maximum_mm: &catallax_numbers::Rational) -> n::NumericalOptio
     n::tolerance::import_options(maximum_mm.clone().min(n::tolerance::import_cap_mm()))
 }
 
-fn upgrade_native(result: &mut OpenedStep, step: &StepId, dec: &mut Decider) {
+fn upgrade_native(
+    result: &mut OpenedStep,
+    step: &StepId,
+    spline: &mut Vec<SplineCandidate>,
+    dec: &mut Decider,
+) {
     let native = result.native_admission.as_ref().expect("native outcomes");
     let options = upgrade_options(&result.source.options.maximum_mm);
     for (index, body) in native.bodies().iter().enumerate() {
@@ -511,13 +521,26 @@ fn upgrade_native(result: &mut OpenedStep, step: &StepId, dec: &mut Decider) {
             }
             let admitted = numerical::admit_retained_definition(
                 &definition,
+                None,
                 result.source.source_sha256(),
-                strict_refusal,
+                strict_refusal.clone(),
                 &options,
                 body.recorded_tolerance_mm(),
                 &mut numerical::EdgeCap::of_the_checker(),
                 dec,
-            )?;
+            )
+            .inspect_err(|_| {
+                if numerical::spline_parts(&definition) {
+                    let index = body.source_index();
+                    spline.retain(|candidate| candidate.index != index);
+                    spline.push(SplineCandidate {
+                        index,
+                        definition: definition.clone(),
+                        refusal: strict_refusal.clone(),
+                        recorded: body.recorded_tolerance_mm().cloned(),
+                    });
+                }
+            })?;
             outcome.tier = Tier::RepairedSolid;
             outcome.approximate = true;
             outcome.storage = Storage::Numerical(Box::new(admitted));
@@ -594,14 +617,17 @@ pub fn open_checked_step(
         native_admission_work_used: 0,
         checked_upgrade_work_used: 0,
     };
+    let mut spline = Vec::new();
     let repairs = checked_admit(
         &parsed,
         step,
         &mut result,
         healing::IncidenceBounds::Tight,
+        &mut spline,
         dec,
     );
     repair_refused(&parsed, &mut result, repairs, step, dec);
+    admit_spline_family(&parsed, &mut result, spline, dec);
     Ok(result)
 }
 
@@ -610,15 +636,74 @@ fn checked_admit(
     step: &StepId,
     result: &mut OpenedStep,
     bounds: healing::IncidenceBounds,
+    spline: &mut Vec<SplineCandidate>,
     dec: &mut Decider,
 ) -> Vec<RepairCandidate> {
-    checked_admit_under(n::gap::EDGE_WORK, parsed, step, result, bounds, dec)
+    checked_admit_under(n::gap::EDGE_WORK, parsed, step, result, bounds, spline, dec)
 }
 
 struct RepairCandidate {
     index: usize,
     definition: Option<crate::StepFile>,
     refusal: BuildRefusal,
+}
+
+/// A body with spline parts the analytic family refused, for the spline
+/// family to try once every exact repair has had its turn.
+struct SplineCandidate {
+    index: usize,
+    definition: crate::StepFile,
+    refusal: ImportRefusal,
+    recorded: Option<catallax_numbers::Rational>,
+}
+
+/// The spline family, tried last. A body an exact repair, the analytic
+/// family or a left-out face took keeps that answer; only one still kept as
+/// its source, or as a native tolerant body, can become numerical here.
+fn admit_spline_family(
+    parsed: &ParsedStep,
+    result: &mut OpenedStep,
+    candidates: Vec<SplineCandidate>,
+    dec: &mut Decider,
+) {
+    let options = upgrade_options(&result.source.options.maximum_mm);
+    for SplineCandidate {
+        index,
+        definition,
+        refusal,
+        recorded,
+    } in candidates
+    {
+        if current_operation_work().exhausted {
+            return;
+        }
+        let outcome = &mut result.bodies[index];
+        if !matches!(outcome.storage, Storage::Source | Storage::Tolerant(_)) {
+            continue;
+        }
+        match numerical::admit_retained_definition(
+            &definition,
+            Some(parsed),
+            parsed.source_sha256(),
+            refusal,
+            &options,
+            recorded.as_ref(),
+            &mut numerical::EdgeCap::of_the_checker(),
+            dec,
+        ) {
+            Ok(admitted) => {
+                outcome.tier = Tier::RepairedSolid;
+                outcome.approximate = true;
+                outcome.storage = Storage::Numerical(Box::new(admitted));
+                outcome.refusal = None;
+            }
+            Err(error) => {
+                if control_refusal(&error) {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// [`checked_admit`] with `edge_work` units for each edge's gap readings in
@@ -639,6 +724,7 @@ fn checked_admit_under(
     step: &StepId,
     result: &mut OpenedStep,
     bounds: healing::IncidenceBounds,
+    spline: &mut Vec<SplineCandidate>,
     dec: &mut Decider,
 ) -> Vec<RepairCandidate> {
     let mut repairs = Vec::new();
@@ -787,7 +873,7 @@ fn checked_admit_under(
                     || issue.code == "wire.small-line-requires-curved-or-empty-boundary-analysis"
             });
         if may_admit {
-            match healed.definition(dec).and_then(|mut definition| {
+            let candidate = healed.definition(dec).map(|mut definition| {
                 // Only an already connected, closed candidate reaches here.
                 // Source surface declarations remain unchanged in `source`.
                 if let Some(surface) = definition.surface_models.pop() {
@@ -797,18 +883,22 @@ fn checked_admit_under(
                         faces: shells.remove(0).faces,
                     });
                 }
-                // Check once: a candidate healing left as the file wrote it
-                // is taken with the tolerance the file records. One whose
-                // topology healing changed is no longer the file's own, and
-                // is measured.
-                let recorded = recorded
-                    .as_ref()
-                    .filter(|_| healed.report().changes.is_empty())
-                    .map(|record| &record.tolerance_mm);
+                definition
+            });
+            // Check once: a candidate healing left as the file wrote it
+            // is taken with the tolerance the file records. One whose
+            // topology healing changed is no longer the file's own, and
+            // is measured.
+            let recorded = recorded
+                .as_ref()
+                .filter(|_| healed.report().changes.is_empty())
+                .map(|record| &record.tolerance_mm);
+            match candidate.and_then(|definition| {
                 numerical::admit_retained_definition(
                     &definition,
+                    None,
                     expected_sha256,
-                    error,
+                    error.clone(),
                     &numerical_options,
                     recorded,
                     &mut numerical::EdgeCap {
@@ -817,6 +907,16 @@ fn checked_admit_under(
                     },
                     dec,
                 )
+                .inspect_err(|_| {
+                    if numerical::spline_parts(&definition) {
+                        spline.push(SplineCandidate {
+                            index,
+                            definition: definition.clone(),
+                            refusal: error.clone(),
+                            recorded: recorded.cloned(),
+                        });
+                    }
+                })
             }) {
                 Ok(admitted) => {
                     outcome.tier = Tier::RepairedSolid;
@@ -1390,6 +1490,7 @@ mod tests {
                     &step,
                     &mut result,
                     healing::IncidenceBounds::CapCertified,
+                    &mut Vec::new(),
                     &mut dec,
                 );
                 result

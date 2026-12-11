@@ -179,6 +179,7 @@ fn add_vertex(
 
 fn curve(
     edge: &crate::OrientedEdge,
+    spline: bool,
     dec: &mut Decider,
 ) -> Result<(Curve, [Rational; 2]), ImportError> {
     use crate::planar_arithmetic as a;
@@ -229,7 +230,7 @@ fn curve(
                 ts.try_into().unwrap(),
             ))
         }
-        crate::Curve::BSpline(_) => spline::curve(edge, dec),
+        crate::Curve::BSpline(_) if spline => spline::curve(edge, dec),
         _ => Err(unsupported(
             "the retained analytic source family requires finite lines and circular arcs",
         )),
@@ -249,6 +250,7 @@ fn definition(
     repairs: &mut Vec<NumericalTopologyRepair>,
     parts: &mut SplineParts,
     options: &n::NumericalOptions,
+    spline: bool,
     dec: &mut Decider,
 ) -> Result<n::NumericalDefinition, ImportError> {
     let mut result = n::NumericalDefinition {
@@ -266,7 +268,11 @@ fn definition(
         if let crate::Surface::Retained(source) = &face.surface {
             toroids::retained_refusal(source, dec)?;
         }
-        let spline_carrier = spline::carrier(solid, face, options, &mut parts.tolerances, dec)?;
+        let spline_carrier = if spline {
+            spline::carrier(solid, face, options, &mut parts.tolerances, dec)?
+        } else {
+            None
+        };
         let analytic = match &spline_carrier {
             Some(_) => None,
             None => Some(surface(face)?.0),
@@ -292,7 +298,7 @@ fn definition(
                         add_vertex(&mut result, &mut vertices, &source.start, dec)?,
                         add_vertex(&mut result, &mut vertices, &source.end, dec)?,
                     ];
-                    let (curve, ts) = curve(source, dec)?;
+                    let (curve, ts) = curve(source, spline, dec)?;
                     let index = if let Some(index) = edges.get(&source.edge) {
                         let prior = &result.edges[*index];
                         if prior.vertices != ends
@@ -873,6 +879,7 @@ pub(super) fn import(
     admit_definition(
         cap,
         &file,
+        None,
         parsed.source_sha256(),
         refusal,
         options,
@@ -890,9 +897,30 @@ fn spline_face(face: &crate::Face) -> bool {
     )
 }
 
+/// Whether `file` has a face or an edge only the spline family admits.
+pub(crate) fn spline_parts(file: &crate::StepFile) -> bool {
+    file.solids
+        .iter()
+        .flat_map(|solid| &solid.faces)
+        .any(|face| {
+            spline_face(face)
+                || face
+                    .loops
+                    .iter()
+                    .flat_map(|bound| &bound.edges)
+                    .any(|edge| matches!(edge.curve, crate::Curve::BSpline(_)))
+        })
+}
+
 /// The refusal `definition` would reach for a face or edge kind outside
-/// both families, found before any carrier is built.
-fn unsupported_kind(file: &crate::StepFile) -> Result<(), ImportError> {
+/// both families, found before any carrier is built. A spline face whose
+/// file gives its edges u/v curves is left to the native admission, which
+/// reads them, and the tolerance a file records with them.
+fn outside_family(
+    file: &crate::StepFile,
+    parsed: &crate::geometry_source::ParsedStep,
+    dec: &mut Decider,
+) -> Result<(), ImportError> {
     for face in file.solids.iter().flat_map(|solid| &solid.faces) {
         if matches!(
             face.surface,
@@ -918,16 +946,32 @@ fn unsupported_kind(file: &crate::StepFile) -> Result<(), ImportError> {
             }
         }
     }
+    for face in file
+        .solids
+        .iter()
+        .flat_map(|solid| &solid.faces)
+        .filter(|face| spline_face(face))
+    {
+        for edge in face.loops.iter().flat_map(|bound| &bound.edges) {
+            if parsed.gives_uv_curve(&face.name, &edge.edge, dec)? {
+                return Err(unsupported(
+                    "a spline face whose file gives its u/v curves is read by the native admission",
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
-/// [`admit_definition_inner`]. A file with a spline face is an optional
-/// attempt: a refusal gives its work back, so the native admission that
-/// follows starts with the allowance it had before this family existed.
+/// [`admit_definition_inner`]. With `family`, the source of the file, a
+/// file with spline parts also goes to the spline family. That is an
+/// optional attempt: a refusal gives its work back. Without it, spline parts
+/// are refused as the analytic family refuses them.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn admit_definition(
     cap: &mut super::EdgeCap,
     file: &crate::StepFile,
+    family: Option<&crate::geometry_source::ParsedStep>,
     verified_sha256: &str,
     refusal: ImportRefusal,
     options: &n::NumericalOptions,
@@ -935,14 +979,9 @@ pub(super) fn admit_definition(
     recorded: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
-    if file
-        .solids
-        .iter()
-        .flat_map(|solid| &solid.faces)
-        .any(spline_face)
-    {
-        catallax_numbers::refund_on_refusal(|| {
-            unsupported_kind(file)?;
+    if let Some(parsed) = family.filter(|_| spline_parts(file)) {
+        return catallax_numbers::refund_on_refusal(|| {
+            outside_family(file, parsed, dec)?;
             admit_definition_inner(
                 cap,
                 file,
@@ -951,21 +990,22 @@ pub(super) fn admit_definition(
                 options,
                 permit_planar,
                 recorded,
+                true,
                 dec,
             )
-        })
-    } else {
-        admit_definition_inner(
-            cap,
-            file,
-            verified_sha256,
-            refusal,
-            options,
-            permit_planar,
-            recorded,
-            dec,
-        )
+        });
     }
+    admit_definition_inner(
+        cap,
+        file,
+        verified_sha256,
+        refusal,
+        options,
+        permit_planar,
+        recorded,
+        false,
+        dec,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -977,6 +1017,7 @@ fn admit_definition_inner(
     options: &n::NumericalOptions,
     permit_planar: bool,
     recorded: Option<&Rational>,
+    spline: bool,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
     if !file.surface_models.is_empty() {
@@ -1037,6 +1078,7 @@ fn admit_definition_inner(
             &mut topology_repairs,
             &mut parts,
             &continuation_options,
+            spline,
             dec,
         )?;
         // The recorded tolerance is that of the file's own entities. A cone

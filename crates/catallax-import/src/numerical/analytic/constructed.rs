@@ -103,22 +103,19 @@ pub(crate) fn sew_with_reconstruction(
     reconstruct(&mut file.solids[0].faces, dec)?;
     let source_checks = intersection_checks(&file, OPTIONAL_EXACT_WORK, dec)?;
     let mut topology_repairs = Vec::new();
-    let mut parts = SplineParts::default();
-    let definition = definition(
-        &file.solids[0],
-        &mut topology_repairs,
-        &mut parts,
-        &options,
+    let body = n::admit_import(
+        definition(
+            &file.solids[0],
+            &mut topology_repairs,
+            &mut SplineParts::default(),
+            &options,
+            false,
+            dec,
+        )?,
+        Vec::new(),
+        options,
         dec,
     )?;
-    if !parts.tolerances.is_empty() {
-        // A sewn surface body keeps no face tolerances, so a fitted face's
-        // deviation would be lost.
-        return Err(unsupported(
-            "a sewn surface body cannot record a fitted face's deviation",
-        ));
-    }
-    let body = n::admit_import(definition, parts.native, options, dec)?;
     dec.check_deadline()?;
     let faces = file
         .solids

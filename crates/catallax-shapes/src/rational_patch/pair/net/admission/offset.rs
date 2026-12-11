@@ -1,5 +1,7 @@
-//! Position error of a fitted normal offset. All ranges are convex hulls of
-//! exact tensor Bernstein coefficients on the same closed parameter rectangle.
+//! Position error of a fitted normal offset. All ranges use convex hulls
+//! of tensor Bernstein coefficients on the same closed rectangle.
+
+mod interval;
 
 use super::super::{Dense, Grid};
 use super::unit;
@@ -556,8 +558,8 @@ impl OffsetFit {
     /// its v tangent. The fit rectangle must lie inside the selected source
     /// span, whose homogeneous coefficients must be rational.
     /// Subdivision can tighten the bound without changing the fit.
-    /// A returned bound can exceed tolerance. `Ok(None)` means the proof
-    /// could not bound the error with the requested side over the entire rectangle.
+    /// A returned bound can exceed tolerance. `Ok(None)` means the fit failed
+    /// a tolerance witness or the proof could not resolve the whole rectangle.
     /// Zero distance returns `shapes.normal-offset-distance`.
     pub fn normal_offset_span_error(
         &self,
@@ -606,6 +608,11 @@ impl Net {
             offset_nets(self, source_span, bounds, dec)?,
             offset_nets(fit, fit_span, bounds, dec)?,
         );
+        match interval::prove(&cell.0, &cell.1, distance, tolerance, dec)? {
+            interval::Span::Within(bound) => return Ok(Some(bound)),
+            interval::Span::Outside => return Ok(None),
+            interval::Span::Unresolved => {}
+        }
         let result = bound(&cell, dec)?;
         let mut split = |(source, fit): &([Grid; 4], [Grid; 3]), axis, dec: &mut Decider| {
             let [source_lo, source_hi] = split_net(source, axis, dec)?;

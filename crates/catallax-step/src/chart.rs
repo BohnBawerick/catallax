@@ -538,37 +538,6 @@ fn meridian_with(
     ))
 }
 
-/// Whether every boundary of a torus face is a whole circle in a plane through
-/// the torus axis: a tube circle, as where a swept circle meets a straight
-/// span.
-fn tube_band(
-    geometry: &mut Geometry,
-    model: &Model,
-    face: FaceId,
-    center: &Point3,
-    axis: &Vector3,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    let boundaries = geometry.boundaries(model, face, dec)?;
-    if boundaries.is_empty() {
-        return Ok(false);
-    }
-    for boundary in boundaries.iter() {
-        if boundary.from.is_some() || boundary.to.is_some() {
-            return Ok(false);
-        }
-        let Curve::Circle(circle) = geometry.store.curve(boundary.curve).clone() else {
-            return Ok(false);
-        };
-        if trim::sign(&circle.normal.dot(axis), dec)? != Sign::Zero
-            || trim::sign(&circle.normal.dot(&circle.center.minus(center)), dec)? != Sign::Zero
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 /// The written toroidal chart puts its v seam on the outer equator. Accept a
 /// torus face only when that whole circle is outside the face: no boundary arc
 /// meets it, and the meridian's crossings alternate from entering to exiting
@@ -593,11 +562,6 @@ pub(crate) fn torus_seam_outside(
     // through the face instead.
     let probe;
     let meridian = if meridian.crossings.is_empty() {
-        // A band bounded only by whole tube circles meets no meridian, and
-        // its tube circles all cross the outer equator.
-        if tube_band(geometry, model, face, &center, &axis, dec)? {
-            return Ok(false);
-        }
         probe = meridian_with(geometry, model, face, false, false, dec)?;
         &probe
     } else {

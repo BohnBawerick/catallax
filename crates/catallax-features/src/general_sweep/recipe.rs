@@ -13,6 +13,7 @@ pub struct RecipeCandidate {
     recipe: Recipe,
     options: NumericalOptions,
     checks: BTreeMap<StepId, SweepChecks>,
+    stand_ins: Vec<crate::StandIn>,
 }
 
 /// An ordinary saved recipe with an admitted numerical sweep result.
@@ -39,6 +40,11 @@ fn require_budget() -> Result<(), Refusal> {
 }
 
 impl RecipeCandidate {
+    /// Field steps represented by their region envelopes in this candidate.
+    pub fn stand_ins(&self) -> &[crate::StandIn] {
+        &self.stand_ins
+    }
+
     /// Embeds the fitted geometry and admits only a numerical body. This follows
     /// the existing numerical Boolean selection callback convention. No exact
     /// evaluation checkpoint is returned or made available by this producer.
@@ -135,7 +141,8 @@ pub fn prepare_recipe(
         tolerance: options.tolerance_mm.clone(),
         checks: BTreeMap::new(),
     };
-    let (mut model, body) = crate::evaluate::numerical_sweep_impl(recipe, &mut context, dec)?;
+    let (mut model, body, stand_ins) =
+        crate::evaluate::numerical_sweep_impl(recipe, &mut context, dec)?;
     // A boss wall around a thread has no single sheet of parameters; cut it
     // before the numerical embedding lays its trims out.
     let body = super::meridians::split(&mut model, body, dec).map_err(|refusal| {
@@ -150,6 +157,7 @@ pub fn prepare_recipe(
         recipe: recipe.clone(),
         options,
         checks: context.checks,
+        stand_ins,
     })
 }
 

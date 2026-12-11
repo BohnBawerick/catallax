@@ -485,6 +485,43 @@ fn hole_request<T>(
         result
     }
 }
+fn terminal_through_hole(recipe: &Recipe) -> Option<&catallax_recipe::Step> {
+    let step = recipe
+        .steps
+        .last()
+        .filter(|step| step.id == recipe.result)?;
+    let Operation::Hole {
+        at,
+        depth,
+        tip,
+        head,
+        ..
+    } = &step.op
+    else {
+        return None;
+    };
+    (at.len() == 1
+        && matches!(depth, catallax_recipe::HoleDepth::Through)
+        && matches!(tip, catallax_recipe::HoleTip::Flat)
+        && head.is_none()
+        && recipe.materials.is_empty())
+    .then_some(step)
+}
+
+/// Whether a terminal Hole has supported controls and valid dimensions.
+pub fn numerical_hole_eligible(recipe: &Recipe) -> bool {
+    terminal_through_hole(recipe).is_some_and(|step| match &step.op {
+        Operation::Hole {
+            diameter,
+            depth,
+            tip,
+            head,
+            ..
+        } => crate::hole::validate(diameter.value(), depth, tip, head.as_ref()).is_ok(),
+        _ => false,
+    })
+}
+
 fn numerical_hole_impl(
     recipe: &Recipe,
     previous: Option<&NumericalHoleBuilt>,
@@ -492,7 +529,7 @@ fn numerical_hole_impl(
     dec: &mut Decider,
 ) -> Result<HoleAttempt, BuildError> {
     recipe.check().map_err(BuildError::Recipe)?;
-    let Some(step) = recipe.steps.last().filter(|step| step.id == recipe.result) else {
+    let Some(step) = terminal_through_hole(recipe) else {
         return Ok(HoleAttempt::standard());
     };
     let Operation::Hole {
@@ -504,16 +541,8 @@ fn numerical_hole_impl(
         head,
     } = &step.op
     else {
-        return Ok(HoleAttempt::standard());
+        unreachable!("terminal_through_hole returns a Hole step");
     };
-    if at.len() != 1
-        || !matches!(depth, catallax_recipe::HoleDepth::Through)
-        || !matches!(tip, catallax_recipe::HoleTip::Flat)
-        || head.is_some()
-        || !recipe.materials.is_empty()
-    {
-        return Ok(HoleAttempt::standard());
-    }
     let mut prefix = recipe.clone();
     prefix.steps.pop();
     prefix.result = target.clone();
@@ -537,7 +566,7 @@ fn numerical_hole_impl(
     };
     let operation = catallax_numbers::OperationSpan::begin("brep", &step.id, "hole", dec);
     let result = (|| -> Result<Option<NumericalHoleBuilt>, Refusal> {
-        if StandIn::affects_result(recipe, &state.stand_ins) {
+        if !state.stand_ins.is_empty() {
             return Err(Refusal::new(
                 "field.stand-in-export",
                 "numerical Hole requires retained boundary geometry",
@@ -926,7 +955,7 @@ pub(crate) fn numerical_sweep_impl(
     recipe: &Recipe,
     context: &mut crate::general_sweep::Context,
     dec: &mut Decider,
-) -> Result<(Model, BodyId), BuildError> {
+) -> Result<(Model, BodyId, Vec<StandIn>), BuildError> {
     let state = evaluate_impl(
         recipe,
         &ImportFiles::new(),
@@ -937,17 +966,8 @@ pub(crate) fn numerical_sweep_impl(
         None,
         dec,
     )?;
-    if StandIn::affects_result(recipe, &state.stand_ins) {
-        return Err(BuildError::Geometry {
-            step: recipe.result.clone(),
-            refusal: Refusal::new(
-                "field.stand-in-export",
-                "numerical sweep requires retained boundary geometry",
-            ),
-        });
-    }
     let body = state.values.bodies[&recipe.result].body;
-    Ok((state.values.model, body))
+    Ok((state.values.model, body, state.stand_ins))
 }
 
 /// Evaluate the opt-in numerical source and its edits atomically. Every stage shares

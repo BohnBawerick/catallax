@@ -148,11 +148,12 @@ fn bend_recipe_builds_through_catallax_verify() {
             let proof = &numerical["deformation"];
             assert_eq!(proof["scope"], "refit-to-warped-source");
             assert_eq!(proof["reference"], "warped-input-geometry");
-            for (key, expected) in [
-                ("face_upper_mm", &bounds.faces),
-                ("edge_upper_mm", &bounds.edges),
+            for (key, expected, count) in [
+                ("face_upper_mm", &bounds.faces, 6),
+                ("edge_upper_mm", &bounds.edges, 12),
             ] {
                 let actual = proof[key].as_object().unwrap();
+                assert_eq!(actual.len(), count, "{key}");
                 assert_eq!(actual.len(), expected.len());
                 for (key, bound) in expected {
                     let actual =
@@ -393,13 +394,150 @@ fn standalone_sweep_refuses_extra_envelope_controls() {
     for request in [
         conflict.clone(),
         json!({"format":"catallax-step/1","recipe":conflict}),
-        json!({"format":"catallax-numerical-step/1","recipe":conflict,"tolerance_mm":"0.001"}),
     ] {
         let response = answer_recipe(request, &dir, 20_000_000);
         assert_eq!(
             response["manifest"]["status"], "invalid-question",
             "{response}"
         );
+        assert!(!dir.join("answer.step").exists());
+    }
+    let explicit = answer_recipe(
+        json!({"format":"catallax-numerical-step/1","recipe":conflict,"tolerance_mm":"0.001"}),
+        &dir,
+        20_000_000,
+    );
+    assert_eq!(explicit["manifest"]["status"], "answered", "{explicit}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn collar_with_skew_hole(diameter: &str) -> Value {
+    let mut recipe: Value =
+        serde_json::from_str(include_str!("../../../parts/P2-collar.json")).unwrap();
+    recipe["steps"].as_array_mut().unwrap().push(json!({
+        "id":"hole","op":"hole","target":"collar","diameter":diameter,"depth":"through","tip":"flat",
+        "at":[{"id":"radial-0","point":["21/2","12","0"],"direction":["1","-1","1"]}]
+    }));
+    recipe["result"] = json!("hole");
+    recipe
+}
+
+#[test]
+fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
+    let dir = std::env::temp_dir().join(format!("catallax-verify-route-{}", std::process::id()));
+    let pose = json!({"rotation":["1","0","0","0"],"translation":["0","0","0"]});
+    let block = |id| json!({"id":id,"op":"block","size":["40","30","10"],"pose":pose});
+    let lattice = |region| {
+        json!({"id":"infill","op":"lattice","region":region,
+        "cell":"cubic","size":"2","frame":pose,"radius":{"constant":"0.3"}})
+    };
+    let seamed = |recipe: &Value| json!({"format":"catallax-step/1","recipe":recipe});
+    let explicit = |recipe: &Value| json!({"format":"catallax-numerical-step/1","recipe":recipe,"tolerance_mm":"0.01"});
+    let forms = |recipe: &Value| [recipe.clone(), seamed(recipe), explicit(recipe)];
+    let sweep_fixture: Value =
+        serde_json::from_str(include_str!("fixtures/fitted-quarter-helix.json")).unwrap();
+    for (region, result, accepted) in [("body", "infill", false), ("stock", "body", true)] {
+        let mut recipe = sweep_fixture["recipe"].clone();
+        recipe["steps"]
+            .as_array_mut()
+            .unwrap()
+            .extend([block("stock"), lattice(region)]);
+        recipe["result"] = json!(result);
+        let app_recipe = catallax_recipe::Recipe::parse(&recipe.to_string()).unwrap();
+        let faces = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                let (app, _) = with_operation_budget(20_000_000, || {
+                    catallax_app::numerical_sweeps::build(
+                        &app_recipe,
+                        Default::default(),
+                        &mut Decider::default(),
+                    )
+                });
+                app.unwrap().body().counts().faces
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(faces, 10);
+        for problem in forms(&recipe) {
+            let answer = answer_recipe(problem, &dir, 20_000_000);
+            let manifest = &answer["manifest"];
+            if accepted {
+                assert_eq!(manifest["status"], "answered", "{manifest}");
+                assert_eq!(manifest["result"]["faces"], 10);
+            } else {
+                assert_eq!(
+                    manifest["refusal"]["code"], "field.stand-in-export",
+                    "{manifest}"
+                );
+            }
+            assert_eq!(dir.join("answer.step").exists(), accepted);
+        }
+    }
+
+    let exact = json!({"format":"catallax-recipe/5","name":"independent lattice","result":"a",
+        "steps":[block("a"), block("stock"), lattice("stock")]});
+    for problem in forms(&exact) {
+        let response = answer_recipe(problem, &dir, 20_000_000);
+        assert_eq!(
+            response["manifest"]["refusal"]["code"],
+            "field.stand-in-export"
+        );
+        assert!(!dir.join("answer.step").exists());
+    }
+
+    let fillet = json!({"format":"catallax-recipe/3","name":"oversized fillet","result":"round",
+    "steps":[block("a"), {"id":"round","op":"fillet","body":"a","radius":"50","edges":[{
+        "between":[{"step":"a","role":"end"},{"step":"a","role":{"side":{"segment":"x_min"}}}]
+    }]}]});
+    let plain = answer_recipe(fillet.clone(), &dir, 20_000_000);
+    let explicit_fillet = answer_recipe(explicit(&fillet), &dir, 20_000_000);
+    assert_eq!(plain["manifest"]["format"], "catallax-manifest/3");
+    assert_eq!(
+        plain["manifest"]["refusal"]["code"],
+        "fillet.radius-too-large"
+    );
+    assert_eq!(
+        plain["manifest"]["refusal"],
+        explicit_fillet["manifest"]["refusal"]
+    );
+    assert_eq!(plain["work"]["used"], explicit_fillet["work"]["used"]);
+    assert!(plain["work"]["used"].as_u64().unwrap() > 0);
+    assert!(plain["work"]["refunded"].as_u64().unwrap() > 0);
+
+    let zero = collar_with_skew_hole("0");
+    let used = answer_recipe(zero.clone(), &dir, 100_000_000)["work"]["used"]
+        .as_u64()
+        .unwrap();
+    for limit in [100_000_000, used + 2] {
+        let response = answer_recipe(zero.clone(), &dir, limit);
+        assert_eq!(
+            response["manifest"]["refusal"]["code"],
+            "hole.non-positive-diameter"
+        );
+        assert_eq!(response["work"]["refunded"], 0);
+        assert_eq!(
+            response["operation_log"]["operations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+    }
+
+    let skew = collar_with_skew_hole("2");
+    for problem in [skew.clone(), seamed(&skew)] {
+        let response = answer_recipe(problem, &dir, 1_000_000);
+        assert_eq!(
+            response["manifest"]["format"],
+            "catallax-numerical-manifest/1"
+        );
+        assert_eq!(
+            response["manifest"]["refusal"]["code"],
+            "numbers.operation-budget"
+        );
+        assert_eq!(response["work"]["exhausted"], true);
         assert!(!dir.join("answer.step").exists());
     }
     fs::remove_dir_all(dir).unwrap();

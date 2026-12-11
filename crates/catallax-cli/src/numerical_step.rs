@@ -43,30 +43,25 @@ pub(crate) fn build_recipe<T>(
             body
         }));
     }
-    let attempt = catallax_numbers::refund_on_refusal(|| match exact(dec) {
+    let original = match exact(dec) {
         Err(error)
             if !current_operation_work().exhausted
                 && matches!(&error, BuildError::Geometry { step, .. }
                     if recipe.step(step).is_some_and(|entry| fitted_fillet_eligible(&entry.op))) =>
         {
-            Err(error)
+            error
         }
-        result => Ok(result),
+        result => return RecipeBuild::Standard(result),
+    };
+    *dec = Decider::default();
+    let retry = refund_completed_refusal(|| match numerical(dec) {
+        Ok(EvaluationOutcome::Numerical(body)) => Some(body),
+        _ => None,
     });
-    match attempt {
-        Ok(result) => RecipeBuild::Standard(result),
-        Err(original) => {
-            *dec = Decider::default();
-            let retry = refund_completed_refusal(|| match numerical(dec) {
-                Ok(EvaluationOutcome::Numerical(body)) => Some(body),
-                _ => None,
-            });
-            match retry {
-                Some(body) => RecipeBuild::Retained(Ok(body)),
-                None if current_operation_work().exhausted => RecipeBuild::Retained(Err(original)),
-                None => RecipeBuild::Standard(Err(original)),
-            }
-        }
+    match retry {
+        Some(body) => RecipeBuild::Retained(Ok(body)),
+        None if current_operation_work().exhausted => RecipeBuild::Retained(Err(original)),
+        None => RecipeBuild::Standard(Err(original)),
     }
 }
 
@@ -172,8 +167,13 @@ fn publish_sweep_definition(
     export_tolerance: Option<&Rational>,
     out: &Path,
 ) -> io::Result<Value> {
-    let SweepProblem { definition, .. } = match serde_json::from_value(value.clone()) {
-        Ok(problem) => problem,
+    let parsed = if export_tolerance.is_some() {
+        serde_json::from_value(value["definition"].clone())
+    } else {
+        serde_json::from_value(value.clone()).map(|problem: SweepProblem| problem.definition)
+    };
+    let definition: catallax_features::general_sweep::SweepRecipe = match parsed {
+        Ok(definition) => definition,
         Err(error) => return invalid_wrapper(error),
     };
     let tolerance = definition.tolerance_mm.value();
@@ -544,9 +544,7 @@ pub(crate) fn try_publish_hole(
 ) -> io::Result<Option<Value>> {
     if current_operation_work().exhausted
         || *step != recipe.result
-        || !recipe
-            .step(step)
-            .is_some_and(|entry| matches!(entry.op, Operation::Hole { .. }))
+        || !catallax_features::numerical_hole_eligible(recipe)
     {
         return Ok(None);
     }
@@ -589,6 +587,9 @@ fn admit_sweep(
         dec,
     )
     .map_err(build_refusal)?;
+    if StandIn::affects_result(recipe, candidate.stand_ins()) {
+        return Err(stand_in_refusal());
+    }
     let recipe_work = current_operation_work().used;
     let built = candidate
         .admit(
@@ -653,7 +654,7 @@ fn admit(
             return Ok(admitted);
         }
     };
-    if StandIn::affects_result(recipe, &built.stand_ins) {
+    if !built.stand_ins.is_empty() {
         return Err(stand_in_refusal());
     }
     let recipe_work = current_operation_work().used;

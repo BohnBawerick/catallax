@@ -575,7 +575,7 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
                 }
                 Err(error) => return Ok(refused("cli.invalid-recipe", error)),
             };
-            if catallax_features::StandIn::affects_result(&recipe, &built.stand_ins) {
+            if !built.stand_ins.is_empty() {
                 return Ok(refused(
                     "field.stand-in-export",
                     "a field envelope alone is not a mass-equivalent stand-in",

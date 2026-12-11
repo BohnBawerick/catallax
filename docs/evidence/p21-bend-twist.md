@@ -226,6 +226,60 @@ Charged work was 645 for either exact block, 9,689 for the loft and 18,466
 for the explicit numerical block. Revision `fc5e5c4f` later added
 `numerical.admission` to the explicit numerical block's manifest.
 
+## Consolidated route compatibility
+
+The build station ran the same 45-case debug probe on base `83a3d271` and
+on the fixes applied to `25b0245b`. The probe made 42 verifier requests and
+three application builds. The base answered nine verifier requests. Eight
+still answer with identical STEP file SHA-256 hashes, including all three
+exact answers. The remaining case is the intentional export refusal below.
+The candidate answered 17 requests. All three application sweeps built 10
+faces at 406,992 work units each, including the selected lattice envelope.
+
+| Probe request | Base outcome | Candidate outcome | Charged work, base to candidate | Refunded work, base to candidate |
+| --- | --- | --- | ---: | ---: |
+| Quarter helix, plain, with or without an unrelated lattice | `sweep.requires-numerical-evaluation` | answered | 355 to 610,904 | 0 to 0 |
+| Quarter helix with an unrelated lattice, seamed | `sweep.requires-numerical-evaluation` | answered | 355 to 610,904 | 0 to 0 |
+| Quarter helix with the lattice selected, plain and seamed | `sweep.requires-numerical-evaluation` | `field.stand-in-export` | 355 to 145,941 | 0 to 0 |
+| Quarter helix with the lattice selected, explicit | answered | `field.stand-in-export` | 610,904 to 145,941 | 0 to 0 |
+| Standalone sweep definition, plain | `cli.invalid-recipe` | answered | 0 to 95,369 | 0 to 0 |
+| Recipe/3 block fillet R50, plain and explicit | `fillet.radius-too-large` | same refusal | 6,285 to 6,285 | 0 to 16,150 |
+| Pocket rim at 1M, plain and explicit | `fillet.unsupported-topology` | `numbers.operation-budget` | 281,146 to 1,000,000 | 0 to 911 |
+| Pocket rim at 100M, plain | `fillet.unsupported-topology` | answered | 281,146 to 3,054,307 | 0 to 911 |
+| Skew through hole at 20M, plain | `intersect.trace-native-cover` | answered | 60,089 to 6,572,926 | 0 to 0 |
+| Skew through hole at 1M, plain | `intersect.trace-native-cover` | `numbers.operation-budget` | 60,089 to 999,985 | 0 to 0 |
+| Skew through hole with an unrelated lattice, plain | `intersect.trace-native-cover` | same refusal | 60,089 to 60,089 | 0 to 1,271 |
+| Bend after an invalid hole, plain | `hole.non-positive-diameter` | same refusal in a numerical manifest | 0 to 0 | 0 to 0 |
+| Bend beside the selected exact plate, plain | `deform.requires-numerical-evaluation` | `features.numerical-mixed-checkpoint` | 0 to 203,395 | 0 to 0 |
+| Bend, plain, with or without an unrelated lattice, and explicit with an unrelated lattice | `deform.requires-numerical-evaluation` | answered | 0 to 421,304 | 0 to 0 |
+| Bend of the selected lattice, plain | `deform.requires-numerical-evaluation` | `field.stand-in-export` | 0 to 203,395 | 0 to 0 |
+
+The explicit sweep wrapper now refuses a selected lattice because the
+swept solid is only its envelope. Exporting that solid would publish
+different geometry from what the recipe selected. Application builds
+still admit the envelope.
+
+The exact block with an unread lattice kept its base refusal in all
+three request forms. The explicit standalone sweep with an extra
+envelope key kept its answer and used 95,369 work units on both runs.
+The zero-diameter Hole kept its dimension refusal and 1,345 charged
+units at every probed allowance. The explicit skew Hole kept its STEP
+hash and 6,468,432 charged units. The probe's increases above 10%
+occurred on requests entering a new numerical route or attempting a
+new fallback, as shown in the table.
+
+### Parts scoreboard at 1M
+
+Release builds of both revisions completed all 18 parts with the recipe,
+field and comparison columns enabled. The 54 adapter rows and five
+configured name-edit rows kept their statuses, refusal codes, charged work
+and refunded work. There were no changed work or refusal rows and no
+comparison disagreements. All nine exported STEP files matched their
+base hashes. The only field manifest differences after excluding revision
+and display telemetry were first-mesh wall times. The OpenCASCADE Python
+binding was unavailable, so the scoreboard recorded the independent STEP
+import checks as not run.
+
 ## Rerunning
 
 ```

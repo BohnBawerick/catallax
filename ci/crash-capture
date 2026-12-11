@@ -10,7 +10,7 @@
 # raises its own shell's core size limit, since ulimit is per process.
 set -euo pipefail
 
-# Cores above this total size are reported but not uploaded.
+# Cores above this total size on disk are reported but not uploaded.
 UPLOAD_LIMIT_BYTES=$((1024 * 1024 * 1024))
 
 prepare() {
@@ -48,9 +48,9 @@ report() {
     rest=${name#core.}
     exe=${rest#*.}
     exe=${exe//!//}
-    size=$(stat -c %s -- "$core")
+    size=$(( $(stat -c '%b * %B' -- "$core") ))
     total=$((total + size))
-    echo "crash-capture: $core ($size bytes) from $exe"
+    echo "crash-capture: $core ($size bytes on disk) from $exe"
     if ! command -v gdb >/dev/null; then
       continue
     fi
@@ -63,7 +63,7 @@ report() {
   if (( total <= UPLOAD_LIMIT_BYTES )); then
     echo "upload=true" >> "${GITHUB_OUTPUT:-/dev/null}"
   else
-    echo "crash-capture: $total bytes of cores exceed the upload limit; only the backtraces above remain"
+    echo "crash-capture: $total bytes of cores on disk exceed the upload limit; only the backtraces above remain"
   fi
 }
 

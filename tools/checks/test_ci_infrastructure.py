@@ -1,5 +1,6 @@
 """Runner routing and package failures must preserve every check."""
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -121,11 +122,13 @@ class PackageTests(unittest.TestCase):
 
 
 class CrashCaptureTests(unittest.TestCase):
-    def report(self, directory, cores):
+    def report(self, directory, cores, apparent_size=None):
         temp = Path(directory)
         (temp / 'cores').mkdir()
         for name in cores:
             (temp / 'cores' / name).write_bytes(b'core')
+            if apparent_size:
+                os.truncate(temp / 'cores' / name, apparent_size)
         (temp / 'bin').mkdir()
         gdb = temp / 'bin' / 'gdb'
         gdb.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {temp / "gdb-args"}\necho "Thread 1"\n')
@@ -149,6 +152,11 @@ class CrashCaptureTests(unittest.TestCase):
             stdout, args, output = self.report(directory, [])
             self.assertEqual((stdout, args, output), (f'crash-capture: no core files in {directory}/cores\n',
                                                       None, None))
+
+    def test_a_sparse_core_counts_its_blocks_on_disk_not_its_apparent_size(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, _, output = self.report(directory, ['core.77.!bin!sh'], apparent_size=2 << 30)
+            self.assertEqual(output, 'upload=true\n')
 
 
 if __name__ == '__main__':

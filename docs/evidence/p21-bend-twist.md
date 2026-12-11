@@ -228,13 +228,14 @@ for the explicit numerical block. Revision `fc5e5c4f` later added
 
 ## Consolidated route compatibility
 
-The build station ran the same 45-case debug probe on base `83a3d271` and
-on the fixes applied to `79bac19f`. The probe made 42 verifier requests and
-three application builds. The base answered nine verifier requests. Eight
-still answer with identical STEP file SHA-256 hashes, including all three
-exact answers. The remaining case is the intentional export refusal below.
-The candidate answered 17 requests. All three application sweeps built 10
-faces at 406,992 work units each, including the selected lattice envelope.
+The same 45-case debug probe ran on main `fec6609e` and on the final
+recovery patch. It made 42 verifier requests and three application builds.
+Main answered nine verifier requests. Eight still answer with identical
+STEP file SHA-256 hashes. All three exact answers also have matching
+manifests (excluding the kernel revision) and identical work counters.
+The ninth answer is the intentional export refusal below. The candidate
+answered 17 requests. All three application sweeps built 10 faces at
+406,992 work units each, including the selected lattice envelope.
 
 | Probe request | Base outcome | Candidate outcome | Charged work, base to candidate | Refunded work, base to candidate |
 | --- | --- | --- | ---: | ---: |
@@ -276,7 +277,11 @@ and its 281,146 charged units after a successful fit failed the export cap.
 Plain and seamed zero-direction Holes kept `hole.zero-direction` at an
 allowance two units above the exact refusal's charge. An unrelated bend
 before the final original-loft and original-block Boolean kept the legacy
-`catallax-manifest/5` source-build refusal in both request forms.
+`catallax-manifest/5` source-build refusal in both request forms. A fillet
+selecting opposite faces after a STEP import kept `fillet.lost-edge` at its
+exact allowance of 1,516 units, with no replay or budget refusal. At metadata
+publication failure the new numerical route removes its STEP file; the
+legacy numerical embedding still leaves the original file unchanged.
 
 ### Parts scoreboard at 1M
 

@@ -26,6 +26,31 @@ fn recipe() -> Value {
     recipe
 }
 
+fn assert_step_has_vertex(file: &[u8], expected: [f64; 3]) {
+    let text = std::str::from_utf8(file).unwrap();
+    let vertex_points: std::collections::HashSet<_> = text
+        .lines()
+        .filter_map(|line| {
+            let (_, fields) = line.split_once("=VERTEX_POINT(")?;
+            let (_, point) = fields.rsplit_once(',')?;
+            point.strip_suffix(");")
+        })
+        .collect();
+    let found = text.lines().any(|line| {
+        let Some((id, fields)) = line.split_once("=CARTESIAN_POINT('',(") else {
+            return false;
+        };
+        if !vertex_points.contains(id) {
+            return false;
+        }
+        let mut coordinates = fields.strip_suffix("));").unwrap().split(',');
+        expected.into_iter().all(|expected| {
+            (coordinates.next().unwrap().parse::<f64>().unwrap() - expected).abs() < 1e-6
+        }) && coordinates.next().is_none()
+    });
+    assert!(found, "STEP has no vertex at {expected:?}");
+}
+
 #[test]
 fn bend_recipe_builds_through_catallax_verify() {
     let dir = std::env::temp_dir().join(format!("catallax-verify-bend-{}", std::process::id()));
@@ -131,11 +156,16 @@ fn bend_recipe_builds_through_catallax_verify() {
         .map(|name| fs::read(dir.join(name).join("answer.step")));
 
         assert_eq!(rows.len(), files.len());
-        for ((row, file), bounds) in
-            rows[..3]
-                .iter()
-                .zip(&files[..3])
-                .zip([&expected[0], &expected[1], &expected[0]])
+        // The authored corner (15, 19, 20) moves in both warps.
+        let (sin, cos) = (15.0_f64 / 400.0).sin_cos();
+        let bent_corner = [19.0 * sin, 19.0 * cos, 20.0];
+        let (sin, cos) = 5.0_f64.to_radians().sin_cos();
+        let twisted_corner = [15.0 * cos - 19.0 * sin, 15.0 * sin + 19.0 * cos, 20.0];
+        for (((row, file), bounds), corner) in rows[..3]
+            .iter()
+            .zip(&files[..3])
+            .zip([&expected[0], &expected[1], &expected[0]])
+            .zip([bent_corner, twisted_corner, bent_corner])
         {
             let manifest = &row["manifest"];
             assert_eq!(manifest["status"], "answered", "{manifest}");
@@ -168,6 +198,7 @@ fn bend_recipe_builds_through_catallax_verify() {
                 format!("{:x}", Sha256::digest(file))
             );
             assert!(catallax_step::check_seams(file).is_ok());
+            assert_step_has_vertex(file, corner);
         }
         assert_eq!(files[0].as_ref().unwrap(), files[2].as_ref().unwrap());
         for ((row, file), code) in rows[3..].iter().zip(&files[3..]).zip([
@@ -506,6 +537,31 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
     assert!(plain["work"]["used"].as_u64().unwrap() > 0);
     assert!(plain["work"]["refunded"].as_u64().unwrap() > 0);
 
+    let source = include_str!("../../catallax-import/tests/fixtures/surface-square.step");
+    let sha = format!("{:x}", Sha256::digest(source.as_bytes()));
+    let unresolved_edge = json!({
+        "format":"catallax-import-recipe/1", "files":{sha.as_str():source},
+        "recipe":{"format":"catallax-recipe/5","name":"opposite faces","result":"round","steps":[
+            {"id":"sheet","op":"import_step","file":{"name":"surface.step","sha256":sha},"pose":pose},
+            block("a"),
+            {"id":"round","op":"fillet","body":"a","radius":"1","edges":[{
+                "between":[{"step":"a","role":{"side":{"segment":"x_min"}}},
+                           {"step":"a","role":{"side":{"segment":"x_max"}}}]
+            }]}
+        ]}
+    });
+    let high = answer_recipe(unresolved_edge.clone(), &dir, 100_000_000);
+    assert_eq!(high["manifest"]["refusal"]["code"], "fillet.lost-edge");
+    let used = high["work"]["used"].as_u64().unwrap();
+    for problem in forms(&unresolved_edge) {
+        let low = answer_recipe(problem, &dir, used);
+        assert_eq!(low["manifest"]["refusal"], high["manifest"]["refusal"]);
+        assert_eq!(low["work"]["used"], used);
+        assert_eq!(low["work"]["refunded"], 0);
+        assert_eq!(low["work"]["exhausted"], false);
+        assert!(!dir.join("answer.step").exists());
+    }
+
     let mut zero_direction = collar_with_skew_hole("2");
     zero_direction["steps"]
         .as_array_mut()
@@ -833,18 +889,24 @@ fn numerical_step_requests_keep_tolerance_evidence_and_refused_artifacts_separat
         "numerical-step-reread"
     );
     assert!(!late.join("answer.step").exists());
-    let broken = dir.join("broken-metadata");
-    fs::create_dir_all(broken.join("operations.json")).unwrap();
-    let output = bin_command!("catallax-verify")
-        .arg("replay")
-        .arg(dir.join("0/question.json"))
-        .arg("--out")
-        .arg(&broken)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(!broken.join("answer.step").exists());
+    for (request, expected_step) in [("0/question.json", None), ("7/question.json", Some(file))] {
+        let broken = dir.join("broken-metadata");
+        fs::create_dir_all(broken.join("operations.json")).unwrap();
+        let output = bin_command!("catallax-verify")
+            .arg("replay")
+            .arg(dir.join(request))
+            .arg("--out")
+            .arg(&broken)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let written = fs::read(broken.join("answer.step"));
+        match expected_step {
+            Some(file) => assert_eq!(written.unwrap(), file),
+            None => assert_eq!(written.unwrap_err().kind(), std::io::ErrorKind::NotFound),
+        }
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 

@@ -262,8 +262,7 @@ fn answer_isolated(request: &Request) -> std::io::Result<Value> {
         "refusal":manifest["refusal"],"marks":manifest["marks"],
         "work":{"used":work.used,"target":catallax_app::TARGET_BUILD_WORK,
             "over_target":work.used > catallax_app::TARGET_BUILD_WORK},"operations":operations});
-    let numerical_step = manifest["format"] == crate::numerical_step::MANIFEST
-        || manifest["step"]["proof"] == "numerical";
+    let numerical_step = manifest["format"] == crate::numerical_step::MANIFEST;
     let response = json!({"format":"catallax-response/1", "manifest":manifest,
         "operation_log":log,
         "work":work_summary(work, request.max_work),

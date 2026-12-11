@@ -49,8 +49,10 @@ pub(crate) fn build_recipe<T>(
     let original = match exact(dec) {
         Err(error)
             if !current_operation_work().exhausted
-                && matches!(&error, BuildError::Geometry { step, .. }
-                    if recipe.step(step).is_some_and(|entry| fitted_fillet_eligible(&entry.op))) =>
+                && matches!(&error, BuildError::Geometry { step, refusal }
+                    // Both fillet constructions resolve the same edge selection.
+                    if refusal.code != "fillet.lost-edge"
+                        && recipe.step(step).is_some_and(|entry| fitted_fillet_eligible(&entry.op))) =>
         {
             error
         }

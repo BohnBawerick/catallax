@@ -90,13 +90,13 @@ pose.
 The plan expected the refusal count to drop. It cannot drop from tracer fixes,
 because none of the 32 refusals on the corpus starts in the tracer. As given:
 
-| Refusal | Pairs | Where it is raised |
-| --- | ---: | --- |
-| `work-limit` | 15 | The exact section and pair searches in `catallax-shapes` spend the allowance. |
-| `intersect.rational-patch-section` | 11 | The exact cell search of a spline patch against an analytic surface, in `catallax-shapes`. |
-| `intersect.traced-pair-required` | 2 | Pair planning in `catallax-intersect`. Cone with cone and sphere with torus have no traced plan, so the tracer is never called. |
-| `intersect.spline-pair-tangent` | 2 | The exact spline pair search in `catallax-shapes`, at a nonregular contact. |
-| `shapes.rational-atlas-unproven` | 2 | The exact chart cover of a spline patch in `catallax-shapes`. |
+| Refusal | P7 baseline | After [exact contact proof](#exact-contact-proof-follow-up) | Where it is raised |
+| --- | ---: | ---: | --- |
+| `work-limit` | 15 | 14 | The exact section and pair searches in `catallax-shapes` spend the allowance. |
+| `intersect.rational-patch-section` | 11 | 11 | The exact cell search of a spline patch against an analytic surface, in `catallax-shapes`. |
+| `intersect.traced-pair-required` | 2 | 2 | Pair planning in `catallax-intersect`. Cone with cone and sphere with torus have no traced plan, so the tracer is never called. |
+| `intersect.spline-pair-tangent` | 2 | 2 | The exact spline pair search in `catallax-shapes`, at a nonregular contact. |
+| `shapes.rational-atlas-unproven` | 2 | 2 | The exact chart cover of a spline patch in `catallax-shapes`. |
 
 Catallax calls the tracer in three places: the native windows of a cylinder
 with a torus, a cone with a perpendicular cylinder and a cone with a sphere,
@@ -111,6 +111,40 @@ tangent curves that WR-74, WR-79 and WR-75 now find as candidates. Turning
 those candidates into answers needs an exact contact proof in the cell
 search, which is the later roadmap item on exact contact proof. A candidate
 cannot replace it.
+
+## Exact contact proof follow-up
+
+`c2n_quartic_contact_parabola`, the first case in the work-limit group,
+exhausted the allowance in the exact pair search. Its written control nets
+share the same affine projection onto x and y. Subtracting their corresponding
+z controls gives three Bernstein rows in v. After at most five levels of
+dyadic subdivision in v, every coefficient in each row is positive; the
+smallest certified coefficient is `2263/409600000000000000000`. The rows
+combine with nonnegative Bernstein weights in u, so the written sheets are
+strictly disjoint. The scorer still expects contact from the nominal formula.
+The new exact answer is recorded as `runner.input`, not a new scored pass.
+
+The kernel now checks for a strictly signed gap before the cell search when
+both covers share an invertible affine projection. The proof works across
+chart boundaries when each cover uses one polynomial map. If it cannot
+prove separation, the cell search keeps its original allowance.
+
+Replay of all 119 pinned pairs in each pose, using the 100,000,000-unit
+allowance. `y23_fig1d_two_quads` timed out once in the turned baseline scorer
+run. Replayed alone, both runners returned `work-limit` at 99,999,998 units;
+the turned baseline below uses that result.
+
+| Pose | Refusals before | Refusals after | Quartic work before | Quartic work after |
+| --- | ---: | ---: | ---: | ---: |
+| as given | 32 | 31 | 99,999,995 | 110,452 |
+| moved | 33 | 32 | 99,999,996 | 111,696 |
+| turned | 34 | 33 | 99,999,974 | 866,534 |
+| scaled | 32 | 31 | 99,999,987 | 114,983 |
+
+All 249 previously passing case/pose outputs retained their answer kind,
+exactness flag and sampled geometry. No previously answered pair refused.
+No untouched case used more than 10% extra work, even counting refunded
+proof work against the new runner.
 
 ## The tracer's candidates on the corpus
 

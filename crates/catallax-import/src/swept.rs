@@ -53,6 +53,9 @@ fn curve_range(
     })
 }
 
+const REVOLUTION_DEGREE: usize = 2;
+const REVOLUTION_ROWS: usize = 9;
+
 // Four rational quadratic arcs sweep each profile control through one turn.
 // Axis ratios keep the resulting controls and weights rational. With s = a·a,
 // the first span turns through 2 atan(sqrt(s)); the second completes a half turn.
@@ -77,8 +80,8 @@ fn revolved(
     let two = Rational::from_i64(2);
     let next = &one + &s;
     let rotation_weights = [&one, &one, &next, &s, &s, &s, &next, &one, &one];
-    let mut controls: [Vec<Vec3>; 9] = std::array::from_fn(|_| Vec::new());
-    let mut weights: [Vec<Rational>; 9] = std::array::from_fn(|_| Vec::new());
+    let mut controls: [Vec<Vec3>; REVOLUTION_ROWS] = std::array::from_fn(|_| Vec::new());
+    let mut weights: [Vec<Rational>; REVOLUTION_ROWS] = std::array::from_fn(|_| Vec::new());
     for (point, weight) in profile
         .geometry
         .controls()
@@ -89,7 +92,7 @@ fn revolved(
         let k = cross(&direction, &sub(point, origin));
         let l = cross(&direction, &k);
         let negative_k = k.each_ref().map(|value| -value.clone());
-        for row in 0..9 {
+        for row in 0..REVOLUTION_ROWS {
             meter.charge_work(1).map_err(spline::source_error)?;
             controls[row].push(std::array::from_fn(|i| {
                 let offset = match row {
@@ -119,9 +122,9 @@ fn revolved(
         v_knots.push(knot.clone());
     }
     let geometry = RationalSplineSurface::new(
-        [2, profile.geometry.degree()],
+        [REVOLUTION_DEGREE, profile.geometry.degree()],
         [u_knots, v_knots],
-        [9, profile.geometry.controls().len()],
+        [REVOLUTION_ROWS, profile.geometry.controls().len()],
         controls.into_iter().flatten().collect(),
         weights.into_iter().flatten().collect(),
         dec,
@@ -145,6 +148,13 @@ pub(crate) struct Revolution {
 impl Revolution {
     pub(crate) fn surface(self, dec: &Decider) -> Result<StepSplineSurface, ImportRefusal> {
         revolved(self.profile, &self.origin, &self.axis, dec)
+    }
+
+    pub(crate) fn sweep_shape(&self) -> ([usize; 2], [usize; 2]) {
+        (
+            [REVOLUTION_DEGREE, self.profile.geometry.degree()],
+            [REVOLUTION_ROWS, self.profile.geometry.controls().len()],
+        )
     }
 
     /// A strip whose normal at its first row is the revolution's starting

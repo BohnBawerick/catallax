@@ -129,14 +129,18 @@ fn curve64(source: &RationalSplineCurve) -> Result<Curve64, ImportError> {
 }
 
 type OffsetCertificate = n::surface::CertifiedSplineOffset;
-type ExtendedFits = Vec<(OffsetInput, OffsetCertificate)>;
+
+struct CachedFit {
+    input: OffsetInput,
+    fit: OffsetCertificate,
+    // Some also marks a legacy certificate after replay has restored its work.
+    legacy_work: Option<u64>,
+}
 
 #[derive(Default)]
 pub(crate) struct OffsetFits {
-    legacy: Vec<(OffsetInput, OffsetCertificate, u64)>,
+    fits: Vec<CachedFit>,
     refused: Option<LegacyRefusal>,
-    splines: ExtendedFits,
-    meridians: ExtendedFits,
     prepared: Option<(crate::geometry_source::RetainedGeometry, PreparedMeridian)>,
 }
 
@@ -173,7 +177,7 @@ impl PreparedMeridian {
         self,
         face: &crate::Face,
         target: Rational,
-        fits: &mut ExtendedFits,
+        offsets: &mut OffsetFits,
         dec: &mut Decider,
     ) -> Result<(RationalSplineSurface, Option<Rational>), ImportError> {
         let input = OffsetInput {
@@ -181,8 +185,7 @@ impl PreparedMeridian {
             distance: self.distance,
             target,
         };
-        let fit = extended_fit(fits, input, n::surface::certified_offset, dec)
-            .map_err(|error| offset_fit_error(face, &error))?;
+        let fit = offsets.extended_fit(input, face, dec)?;
         Ok((
             self.revolution.sweep_fit(fit.net(), dec)?,
             Some(fit.error_upper_mm().clone()),
@@ -220,11 +223,7 @@ impl OffsetFits {
         let Some(refusal) = &self.refused else {
             return Ok(false);
         };
-        if self
-            .legacy
-            .iter()
-            .any(|(input, _, _)| input == &refusal.input)
-        {
+        if self.fits.iter().any(|cached| cached.input == refusal.input) {
             return Ok(true);
         }
         if let Some((revolution, distance)) = refusal.source.offset_revolution(dec)? {
@@ -235,19 +234,17 @@ impl OffsetFits {
         Ok(refusal.adaptive_eligible)
     }
 
-    fn replay_legacy(
-        &mut self,
-        input: &OffsetInput,
+    fn replay<'a>(
+        cached: &'a mut CachedFit,
         dec: &mut Decider,
-    ) -> Result<Option<&OffsetCertificate>, ImportError> {
-        let Some((_, fit, work)) = self.legacy.iter_mut().find(|(key, _, _)| key == input) else {
-            return Ok(None);
-        };
-        if *work != 0 {
+    ) -> Result<&'a OffsetCertificate, Refusal> {
+        if let Some(work) = &mut cached.legacy_work
+            && *work != 0
+        {
             dec.charge_work(*work)?;
             *work = 0;
         }
-        Ok(Some(fit))
+        Ok(&cached.fit)
     }
 
     fn replay_revolution(
@@ -257,11 +254,16 @@ impl OffsetFits {
         target: &Rational,
         dec: &mut Decider,
     ) -> Result<Option<&OffsetCertificate>, ImportError> {
-        if !self
-            .legacy
-            .iter()
-            .any(|(input, _, _)| &input.distance == distance && &input.target == target)
-        {
+        let (degrees, counts) = revolution.sweep_shape();
+        let plausible = |cached: &CachedFit| {
+            let input = &cached.input;
+            cached.legacy_work.is_some()
+                && &input.distance == distance
+                && &input.target == target
+                && input.basis.degrees() == degrees
+                && input.basis.control_count() == counts
+        };
+        if !self.fits.iter().any(plausible) {
             return Ok(None);
         }
         let input = OffsetInput {
@@ -269,7 +271,14 @@ impl OffsetFits {
             distance: distance.clone(),
             target: target.clone(),
         };
-        self.replay_legacy(&input, dec)
+        let Some(cached) = self
+            .fits
+            .iter_mut()
+            .find(|cached| plausible(cached) && cached.input == input)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self::replay(cached, dec)?))
     }
 
     fn spline_fit(
@@ -281,23 +290,7 @@ impl OffsetFits {
         dec: &mut Decider,
     ) -> Result<(RationalSplineSurface, Option<Rational>), ImportError> {
         if extended {
-            if let Some(fit) = self.replay_legacy(&input, dec)? {
-                return Ok(offset_net(fit));
-            }
-            let previous = self
-                .refused
-                .as_ref()
-                .filter(|refusal| refusal.input == input);
-            let fitter = match previous {
-                Some(refusal) if !refusal.adaptive_eligible => {
-                    return Err(offset_fit_error(face, &refusal.error));
-                }
-                Some(_) => n::surface::certified_adaptive_offset,
-                None => n::surface::certified_offset,
-            };
-            return extended_fit(&mut self.splines, input, fitter, dec)
-                .map(offset_net)
-                .map_err(|error| offset_fit_error(face, &error));
+            return self.extended_fit(input, face, dec).map(offset_net);
         }
 
         // Legacy admission always performs and charges the original fit in
@@ -325,7 +318,11 @@ impl OffsetFits {
                 let work = catallax_numbers::current_operation_work()
                     .used
                     .saturating_sub(before);
-                self.legacy.push((input, fit, work));
+                self.fits.push(CachedFit {
+                    input,
+                    fit,
+                    legacy_work: Some(work),
+                });
                 Ok(result)
             }
             Err(error) => {
@@ -355,26 +352,33 @@ impl OffsetFits {
             None
         }
     }
-}
 
-fn extended_fit<'a>(
-    fits: &'a mut ExtendedFits,
-    input: OffsetInput,
-    fitter: impl FnOnce(
-        &RationalSplineSurface,
-        Rational,
-        &Rational,
-        &mut Decider,
-    ) -> Result<OffsetCertificate, Refusal>,
-    dec: &mut Decider,
-) -> Result<&'a OffsetCertificate, Refusal> {
-    if let Some(index) = fits.iter().position(|(key, _)| key == &input) {
-        return Ok(&fits[index].1);
+    fn extended_fit(
+        &mut self,
+        input: OffsetInput,
+        face: &crate::Face,
+        dec: &mut Decider,
+    ) -> Result<&OffsetCertificate, ImportError> {
+        if let Some(index) = self.fits.iter().position(|cached| cached.input == input) {
+            return Ok(Self::replay(&mut self.fits[index], dec)?);
+        }
+        let fitter = match self.refused.as_ref().filter(|prior| prior.input == input) {
+            Some(prior) if !prior.adaptive_eligible => {
+                return Err(offset_fit_error(face, &prior.error));
+            }
+            Some(_) => n::surface::certified_adaptive_offset,
+            None => n::surface::certified_offset,
+        };
+        let fit = fit_offset(&input.basis, &input.distance, &input.target, fitter, dec)
+            .map_err(|error| offset_fit_error(face, &error))?;
+        let index = self.fits.len();
+        self.fits.push(CachedFit {
+            input,
+            fit,
+            legacy_work: None,
+        });
+        Ok(&self.fits[index].fit)
     }
-    let fit = fit_offset(&input.basis, &input.distance, &input.target, fitter, dec)?;
-    let index = fits.len();
-    fits.push((input, fit));
-    Ok(&fits[index].1)
 }
 
 fn fit_offset(
@@ -409,7 +413,7 @@ pub(super) fn carrier(
         crate::Surface::Retained(retained) => {
             let target = &options.tolerance_mm / &Rational::from_i64(OFFSET_SHARE);
             if let Some(prepared) = offsets.take_meridian(retained) {
-                prepared.fit(face, target, &mut offsets.meridians, dec)?
+                prepared.fit(face, target, offsets, dec)?
             } else {
                 let Some((basis, distance)) = retained.offset_basis(&face.loops, extended, dec)?
                 else {
@@ -441,7 +445,7 @@ pub(super) fn carrier(
                                     face,
                                     "the revolution offset needs a certified meridian strip and nonzero distance",
                                 ))?;
-                            prepared.fit(face, target, &mut offsets.meridians, dec)?
+                            prepared.fit(face, target, offsets, dec)?
                         }
                     }
                     OffsetBasis::Other => {
@@ -1240,31 +1244,34 @@ fn p22_offset_carrier_reuses_fit_across_distinct_face_trims() {
 }
 
 #[cfg(test)]
-#[test]
-fn p22_offset_carrier_replays_legacy_revolution_once() {
-    use catallax_numbers::{current_operation_work, with_operation_budget};
-
+fn p22_revolution_offset_step(profile_y: u8) -> String {
     let ridge = include_str!("../../../tests/fixtures/offset-spline-ridge.step");
     let basis = ridge.lines().find(|line| line.starts_with("#83=")).unwrap();
-    let step = ridge
+    ridge
         .replace(
             basis,
-            "#200=CARTESIAN_POINT('',(0.,0.,0.));\n\
-             #201=CARTESIAN_POINT('',(1.,0.,0.));\n\
-             #202=CARTESIAN_POINT('',(1.,1.,1.));\n\
-             #203=B_SPLINE_CURVE_WITH_KNOTS('',1,(#201,#202),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);\n\
-             #204=AXIS1_PLACEMENT('',#200,$);\n\
-             #83=SURFACE_OF_REVOLUTION('',#203,#204);",
+            &format!(
+                "#200=CARTESIAN_POINT('',(0.,0.,0.));\n\
+                 #201=CARTESIAN_POINT('',(1.,0.,0.));\n\
+                 #202=CARTESIAN_POINT('',(1.,{profile_y}.,1.));\n\
+                 #203=B_SPLINE_CURVE_WITH_KNOTS('',1,(#201,#202),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);\n\
+                 #204=AXIS1_PLACEMENT('',#200,$);\n\
+                 #83=SURFACE_OF_REVOLUTION('',#203,#204);",
+            ),
         )
         .replace("#83,1.,.F.", "#83,0.01,.F.")
         .replace(
             "#144=ADVANCED_FACE('right',(#138),#143,.T.);",
             "#205=OFFSET_SURFACE('',#83,0.01,.F.);\n\
              #144=ADVANCED_FACE('right',(#138),#205,.T.);",
-        );
+        )
+}
+
+#[cfg(test)]
+fn p22_offset_file(step: &str) -> crate::StepFile {
     let mut dec = Decider::default();
     let bytes = step.as_bytes();
-    let file = crate::tolerant::read_step(
+    crate::tolerant::read_step(
         bytes,
         &crate::sha256_hex(bytes),
         Default::default(),
@@ -1272,7 +1279,15 @@ fn p22_offset_carrier_replays_legacy_revolution_once() {
     )
     .unwrap()
     .definition(&mut dec)
-    .unwrap();
+    .unwrap()
+}
+
+#[cfg(test)]
+#[test]
+fn p22_offset_carrier_replays_legacy_revolution_once() {
+    use catallax_numbers::{current_operation_work, with_operation_budget};
+
+    let file = p22_offset_file(&p22_revolution_offset_step(1));
     let solid = &file.solids[0];
     let first = solid.faces.iter().find(|face| face.name == "#151").unwrap();
     let second = solid.faces.iter().find(|face| face.name == "#144").unwrap();
@@ -1300,7 +1315,13 @@ fn p22_offset_carrier_replays_legacy_revolution_once() {
     let mut offsets = OffsetFits::default();
     let (legacy, _) = with_operation_budget(budget, || build(first, false, &mut offsets));
     let legacy = legacy.unwrap().unwrap();
-    let [(_, _, fit_work)] = offsets.legacy.as_slice() else {
+    let [
+        CachedFit {
+            legacy_work: Some(fit_work),
+            ..
+        },
+    ] = offsets.fits.as_slice()
+    else {
         panic!("legacy admission must retain the certified fit");
     };
     let fit_work = *fit_work;
@@ -1322,4 +1343,62 @@ fn p22_offset_carrier_replays_legacy_revolution_once() {
             "the second trim only builds its carrier"
         );
     });
+}
+
+#[cfg(test)]
+#[test]
+fn p22_revolution_reuses_matching_direct_certificate() {
+    use catallax_numbers::with_operation_budget;
+
+    // The authored plane is exactly the cylinder's unit tangent strip.
+    // Its angular degree and control count cannot match the cylinder's sweep.
+    let step = p22_revolution_offset_step(0).replace(
+        "#84=OFFSET_SURFACE('',#83,0.01,.F.);",
+        "#206=CARTESIAN_POINT('',(1.,1.,0.));\n\
+         #207=CARTESIAN_POINT('',(1.,1.,1.));\n\
+         #208=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#201,#202),(#206,#207)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);\n\
+         #84=OFFSET_SURFACE('',#208,0.01,.F.);",
+    );
+    let file = p22_offset_file(&step);
+    let solid = &file.solids[0];
+    let direct = solid.faces.iter().find(|face| face.name == "#151").unwrap();
+    let revolved = solid.faces.iter().find(|face| face.name == "#144").unwrap();
+    let options = n::NumericalOptions {
+        tolerance_mm: Rational::one(),
+        vertex_tolerance_mm: None,
+    };
+    let build = |face, extended, offsets: &mut OffsetFits| {
+        carrier(
+            solid,
+            face,
+            &options,
+            &mut Vec::new(),
+            extended,
+            offsets,
+            &mut Decider::default(),
+        )
+    };
+    let budget = 100_000_000;
+    let (cold, cold_work) =
+        with_operation_budget(budget, || build(revolved, true, &mut OffsetFits::default()));
+    let cold = cold.unwrap().unwrap();
+    let mut offsets = OffsetFits::default();
+    with_operation_budget(budget, || {
+        build(direct, false, &mut offsets).unwrap().unwrap();
+    });
+    let (replay, work) = with_operation_budget(budget, || {
+        build(direct, true, &mut offsets).unwrap().unwrap();
+        let before = catallax_numbers::current_operation_work().used;
+        let carrier = build(revolved, true, &mut offsets).unwrap().unwrap();
+        (
+            carrier,
+            catallax_numbers::current_operation_work().used - before,
+        )
+    })
+    .0;
+    assert_eq!(replay.source, cold.source);
+    assert!(
+        work < cold_work.used,
+        "the sweep spends no work refitting the strip"
+    );
 }

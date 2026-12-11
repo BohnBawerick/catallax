@@ -370,7 +370,20 @@ impl DirectSolid {
                     Err(error) => return Err(error),
                 }
             }
-            Edit::DeleteHole { face } => removal::hole(&mut faces, face, dec)?,
+            Edit::DeleteHole { face } => {
+                // Conical walls join only where the cylinders alone refuse.
+                let mut cylinders = faces.clone();
+                match removal::hole(&mut cylinders, face, false, dec) {
+                    Ok(construction) => {
+                        faces = cylinders;
+                        construction
+                    }
+                    Err(ImportError::Numerical(refusal)) if refusal.code.starts_with("direct.") => {
+                        removal::hole(&mut faces, face, true, dec)?
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             Edit::MoveFace {
                 face,
                 translation_mm,

@@ -279,7 +279,8 @@ impl Soup {
 
     /// A conical wall with its normal reversed, as a countersink or a chamfer at
     /// a hole's mouth: radius `r0` at `base` and `r1` at `base + height` along
-    /// `axis`, written with the given semi-angle text.
+    /// `axis`, written with the given semi-angle text. `base_outer` writes the
+    /// rim at `base` as the face's outer bound.
     pub fn hole_cone(
         &mut self,
         base: [&str; 3],
@@ -287,6 +288,7 @@ impl Soup {
         height: &str,
         radii: [&str; 2],
         angle: &str,
+        base_outer: bool,
     ) {
         let base: P3 = base.map(r);
         let ref_axis = (axis + 1) % 3;
@@ -303,7 +305,7 @@ impl Soup {
             self.oriented(bottom_ring, false),
             self.oriented(top_ring, true),
         );
-        let (b1, b2) = (self.bound(&[o1], true), self.bound(&[o2], false));
+        let (b1, b2) = (self.bound(&[o1], base_outer), self.bound(&[o2], false));
         self.finish_face(&[b1, b2], wall, false);
     }
 

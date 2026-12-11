@@ -34,7 +34,7 @@ Two agreed cases already build with unchanged paths. Two sequential `OffsetFace`
 
 ## No changed answer
 
-Each new rule runs only where main's rule refuses with a `direct.` refusal. Main's rule then runs first on a copy of the faces, which charges no work, so every edit that built on main takes the same path and charges the same work. The turn is a new request. The cone rim replaces a refusal of `plane_vertices`, and the conical hole walls widen a refusal of `hole`. The tangency test of `DeleteFillet` moved into a function that makes the same calls in the same order.
+Each new rule runs only where main's rule refuses with a `direct.` refusal. Main's rule then runs first on a copy of the faces, which charges no work, so every edit that built on main takes the same path and charges the same work. The turn is a new request. The cone rim replaces a refusal of `plane_vertices`, and the conical hole walls widen a refusal of `hole`. A countersink whose rim on the cylinder is an inner bound keeps main's answer when the cylinder is picked: only the cylinder goes, and the cone left with one rim refuses admission. The tangency test of `DeleteFillet` moved into a function that makes the same calls in the same order.
 
 ## Still refused
 

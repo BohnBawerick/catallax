@@ -780,7 +780,7 @@ fn deleting_a_chamfered_hole_closes_the_block() {
             let mut soup = common::Soup::new();
             soup.box_with_holes(["0", "0", "0"], ["40", "40", "20"], &holes);
             soup.hole_wall(["20", "20", "0"], 2, "19", "3");
-            soup.hole_cone(["20", "20", "19"], 2, "1", ["3", "4"], "45.");
+            soup.hole_cone(["20", "20", "19"], 2, "1", ["3", "4"], "45.", true);
             let before = imported(&common::in_degrees(&soup.finish()));
             let chamfer = before
                 .faces()
@@ -803,6 +803,45 @@ fn deleting_a_chamfered_hole_closes_the_block() {
                 matches!(face.surface, Surface::Plane(_)) && face.loops.len() == 1
             }));
         });
+    assert!(!work.exhausted);
+}
+
+/// The same block, but the countersink's small rim, the loop it shares with
+/// the cylinder, is a FACE_BOUND. Picking the cylinder gives main's answer:
+/// its two mouths are complete inner loops, so only the cylinder goes, and the
+/// countersink left with one rim refuses admission.
+#[test]
+fn deleting_the_wall_under_an_inner_bound_countersink_keeps_mains_answer() {
+    let ((), work) = with_operation_budget(100_000_000, || {
+        let centre = |z: &str| ["20", "20", z].map(r);
+        let mut holes = std::collections::BTreeMap::new();
+        holes.insert(4, vec![(centre("0"), 2, 0, r("3"), true)]);
+        holes.insert(5, vec![(centre("20"), 2, 0, r("4"), false)]);
+        let mut soup = common::Soup::new();
+        soup.box_with_holes(["0", "0", "0"], ["40", "40", "20"], &holes);
+        soup.hole_wall(["20", "20", "0"], 2, "19", "3");
+        soup.hole_cone(["20", "20", "19"], 2, "1", ["3", "4"], "45.", false);
+        let before = imported(&common::in_degrees(&soup.finish()));
+        let wall = before
+            .faces()
+            .iter()
+            .find(|face| matches!(face.surface, Surface::Cylinder(..)))
+            .unwrap()
+            .name
+            .clone();
+        let refusal = before
+            .apply(
+                Edit::DeleteHole { face: wall },
+                Default::default(),
+                Default::default(),
+                &mut Decider::default(),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&refusal, ImportError::Numerical(r) if r.code == "import.numerical-unsupported-family"),
+            "{refusal:?}"
+        );
+    });
     assert!(!work.exhausted);
 }
 

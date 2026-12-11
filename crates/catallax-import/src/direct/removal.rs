@@ -677,26 +677,26 @@ pub(super) fn coaxial(
         && parallel(&a0.axis, &a::sub(&b.origin, &a0.origin, dec)?, dec)?)
 }
 
-/// The axis of a cylindrical or conical support.
-fn wall_axis(surface: &Surface) -> Option<&Placement> {
+/// The axis of a cylindrical support, or of a conical one when `cones` holds.
+fn wall_axis(surface: &Surface, cones: bool) -> Option<&Placement> {
     match surface {
-        Surface::Cylinder(axis, _) | Surface::Cone45(axis, _) | Surface::Cone(axis, ..) => {
-            Some(axis)
-        }
+        Surface::Cylinder(axis, _) => Some(axis),
+        Surface::Cone45(axis, _) | Surface::Cone(axis, ..) if cones => Some(axis),
         _ => None,
     }
 }
 
-/// Connected inward cylindrical and conical walls, such as a countersink or a
-/// chamfer at a mouth, including internal blind/step caps.
+/// Connected inward cylindrical walls, and with `cones` conical walls such as a
+/// countersink or a chamfer at a mouth, including internal blind/step caps.
 /// Only complete inner loops on retained exterior faces may disappear.
 pub(super) fn hole(
     faces: &mut Vec<Face>,
     key: &str,
+    cones: bool,
     dec: &mut Decider,
 ) -> Result<Construction, ImportError> {
     let selected = index(faces, key)?;
-    let Some(axis) = wall_axis(&faces[selected].surface) else {
+    let Some(axis) = wall_axis(&faces[selected].surface, cones) else {
         return Err(bad(
             "direct.hole-wall",
             "select an inward cylindrical or conical hole wall",
@@ -712,7 +712,7 @@ pub(super) fn hole(
     let mut walls = BTreeSet::new();
     for (i, face) in faces.iter().enumerate() {
         if !face.same_sense
-            && let Some(candidate) = wall_axis(&face.surface)
+            && let Some(candidate) = wall_axis(&face.surface, cones)
             && coaxial(axis, candidate, dec)?
         {
             walls.insert(i);

@@ -52,6 +52,23 @@ impl PatchWalls {
             })
     }
 
+    /// Whether a builder recorded `curve` as a row of the embedded wall
+    /// patch `surface`: one of the four sides of its parameter rectangle.
+    pub(crate) fn is_row(model: &Model, surface: SurfaceId, curve: CurveId) -> bool {
+        model
+            .geom()
+            .facts()
+            .facts_about(GeomKey::Curve(curve))
+            .into_iter()
+            .any(|fact| {
+                fact.kind == FactKind::Incident
+                    && fact.a == GeomKey::Curve(curve)
+                    && fact.b == GeomKey::Surface(surface)
+                    && fact.at == Some(fact.a)
+                    && fact.origin == FactOrigin::Construction(EMBEDDED_PATCH_ROWS)
+            })
+    }
+
     /// The rows a builder recorded on each embedded wall patch.
     pub(crate) fn recorded_rows(model: &Model) -> BTreeMap<SurfaceId, Vec<CurveId>> {
         let mut rows: BTreeMap<SurfaceId, Vec<CurveId>> = BTreeMap::new();

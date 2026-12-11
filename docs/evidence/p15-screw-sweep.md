@@ -5,6 +5,11 @@ the P8 thread now builds on its boss, and the last union of P8, where the
 spring passes through the plate, still refuses. The SolidDraft half is a
 later task. RECIPE sections 4.11 and 4.11.2 state the rules.
 
+The last union builds since the third batch:
+[p15-spring-junction.md](p15-spring-junction.md) has its measurements and
+the properties path. The sections below record the second batch as it
+merged.
+
 ## Where the result lives
 
 A helix has no exact algebraic form, so a screw sweep is not an exact

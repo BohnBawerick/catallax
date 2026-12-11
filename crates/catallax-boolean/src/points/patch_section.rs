@@ -78,10 +78,13 @@ pub(super) fn sample(
     // surface.
     if let (Some(from), Some(to)) = (from, to) {
         let (a, b) = (model.geom().position(from), model.geom().position(to));
-        if let Some(position) = branch.between(&a, &b, dec)?
-            && let Some(point) = retain(model, curve, Some(from), Some(to), position, dec)?
-        {
-            return Ok(point);
+        // The branch gives a point strictly after the first end and before
+        // the second in its own traversal, so nothing is left to prove.
+        if let Some(position) = branch.between(&a, &b, dec)? {
+            return Ok(model.geom_mut().add_point(PointDef::Meet(Meet {
+                of: MeetOf::Curves(curve, curve),
+                position: Position::Closed(position),
+            })));
         }
     }
     let (Some(from), Some(to)) = (from, to) else {

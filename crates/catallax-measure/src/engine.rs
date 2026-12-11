@@ -644,7 +644,7 @@ pub(crate) fn measure_with_work(
             analytic_only,
         }));
     }
-    if let Some(band) = marginals.finish() {
+    for band in marginals.finish() {
         prepared.push(Prepared::RationalPatch(band));
     }
     // A band sets its effort by what the other faces leave, so it comes last.
@@ -664,6 +664,9 @@ pub(crate) fn measure_with_work(
             .iter()
             .any(|face| matches!(face, Prepared::RationalPatch(band) if band.has_native_area()));
     let mut volume_enclosure_reached = false;
+    let grouped = prepared
+        .iter()
+        .any(|face| matches!(face, Prepared::RationalPatch(band) if band.is_grouped()));
     loop {
         dec.check_deadline()?;
         let precision = if rectangle {
@@ -719,7 +722,13 @@ pub(crate) fn measure_with_work(
                     depth = 0;
                 } else if work.quadrature_dominates {
                     depth += 1;
-                    if native_area {
+                    // Grouped wall areas keep their panels while the other
+                    // faces' error is the larger part of the width.
+                    let width = best.as_ref().map_or(0., |answer: &Answer<Vec<Enclosure>>| {
+                        (&answer.value[0].hi - &answer.value[0].lo).to_f64_nearest()
+                    });
+                    let walls = work.tensor_error[0] + work.tensor_error[1];
+                    if native_area && !(grouped && walls * 16. < width) {
                         let axis = usize::from(work.tensor_error[0] < work.tensor_error[1]);
                         tensor_depth[axis] += 1;
                     }
@@ -739,7 +748,16 @@ pub(crate) fn measure_with_work(
             Err(Stop::Budget) => break,
             Err(Stop::Refusal(refusal)) => return Err(refusal),
             Err(Stop::Split | Stop::GaugeSplit) => {
-                if rectangle && depth < 2 {
+                if !rectangle
+                    && native_area
+                    && work.tensor_split
+                    && tensor_depth[0].max(tensor_depth[1]) < 12
+                {
+                    // Only the grouped wall areas asked for finer panels:
+                    // the other faces keep their depth.
+                    let axis = usize::from(tensor_depth[0] > tensor_depth[1]);
+                    tensor_depth[axis] += 1;
+                } else if rectangle && depth < 2 {
                     depth += 1;
                 } else if rectangle {
                     rectangle = false;

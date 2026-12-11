@@ -346,6 +346,26 @@ impl TracePiece {
         }
     }
 
+    /// Whether [`Self::enclose`] can give a tighter box than
+    /// [`Self::evaluate`] over a range, at the price of more arithmetic.
+    pub fn encloses_tighter(&self) -> bool {
+        matches!(self.coords, TraceCoordinates::Section(_))
+    }
+
+    /// The parameter of a section piece at a point of its branch in the
+    /// piece's cell; see [`catallax_shapes::SectionTracePiece::parameter_of`].
+    /// `None` for any other piece.
+    pub fn section_parameter_of(
+        &self,
+        point: &Point3,
+        dec: &mut Decider,
+    ) -> Result<Option<catallax_numbers::Real>, Refusal> {
+        match &self.coords {
+            TraceCoordinates::Section(piece) => piece.parameter_of(point, dec),
+            _ => Ok(None),
+        }
+    }
+
     /// Proven enclosure of the point at parameter `t`, or a deadline refusal.
     pub fn evaluate(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 3], Refusal> {
         Ok(self.enclose_jets(t, 0, dec)?.remove(0))
@@ -362,6 +382,9 @@ impl TracePiece {
             && let Some(found) = span.enclose(t, dec)?
         {
             return Ok(found);
+        }
+        if let TraceCoordinates::Section(piece) = &self.coords {
+            return piece.enclose(t, dec);
         }
         self.evaluate(t, dec)
     }

@@ -43,11 +43,40 @@ pub struct PatchSectionBranch {
     surface: SectionSurface,
     cells: Arc<[ArcCell]>,
     closed: bool,
+    /// Where the branch has already placed a point, shared by its clones.
+    #[transfer(skip)]
+    placed: Arc<crate::rational_patch::Placed<Place>>,
 }
+
+/// The cell that holds a point, the point's traversal fraction there and its
+/// chart parameters: what [`PatchSectionBranch::locate`] finds.
+type Place = (usize, Real, Option<[Real; 2]>);
 
 impl PatchSectionBranch {
     pub(crate) fn same_definition(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.cells, &other.cells)
+    }
+    /// The chart holding a point of the branch and the point's parameters
+    /// there. `None` for a point off the branch.
+    pub fn parameters_of(
+        &self,
+        point: &Point3,
+        dec: &mut Decider,
+    ) -> Result<Option<(usize, [Real; 2])>, Refusal> {
+        let Some((index, fraction, at)) = self.locate(point, dec)? else {
+            return Ok(None);
+        };
+        let cell = &self.cells[index];
+        let at = match at {
+            Some(at) => at,
+            None => cell.ends[usize::from(exact_sign(&fraction, dec)? != Sign::Zero)].clone(),
+        };
+        Ok(Some((cell.chart, at)))
+    }
+    /// Whether both are the same retained component in the same traversal:
+    /// one search's cells, not only equal point sets.
+    pub fn same_branch(&self, other: &Self) -> bool {
+        self.same_definition(other)
     }
     /// Exact carrier charts retained beside the branch selector. A single
     /// patch is one chart; a joined atlas keeps every chart of its face, in
@@ -112,6 +141,8 @@ impl PatchSectionBranch {
             .collect::<Vec<_>>();
         Self {
             cells: cells.into(),
+            // Cell numbers change with the traversal, so no place carries over.
+            placed: Arc::default(),
             ..self.clone()
         }
     }
@@ -132,12 +163,17 @@ impl PatchSectionBranch {
     }
     /// The cell holding a point, its traversal fraction there and, away from
     /// exact cell ends, its chart parameters.
-    #[allow(clippy::type_complexity)]
-    fn locate(
-        &self,
-        point: &Point3,
-        dec: &mut Decider,
-    ) -> Result<Option<(usize, Real, Option<[Real; 2]>)>, Refusal> {
+    fn locate(&self, point: &Point3, dec: &mut Decider) -> Result<Option<Place>, Refusal> {
+        if let Some(place) = self.placed.get(point) {
+            return Ok(Some(place));
+        }
+        let place = self.locate_anew(point, dec)?;
+        if let Some(place) = &place {
+            self.placed.keep(point, place);
+        }
+        Ok(place)
+    }
+    fn locate_anew(&self, point: &Point3, dec: &mut Decider) -> Result<Option<Place>, Refusal> {
         for (i, cell) in self.cells.iter().enumerate() {
             let span = self.span(cell);
             for (end, parameters) in cell.ends.iter().enumerate() {
@@ -259,7 +295,12 @@ impl PatchSectionBranch {
             Real::from_rational(value),
         ];
         at[cell.solved] = root;
-        Ok(Some(span.point(&at)))
+        let point = span.point(&at);
+        let fraction =
+            (&at[axis] - &cell.ends[0][axis]) / (&cell.ends[1][axis] - &cell.ends[0][axis]);
+        self.charts[cell.chart].data.placed.keep(&point, &at);
+        self.placed.keep(&point, &(index, fraction, Some(at)));
+        Ok(Some(point))
     }
     /// Whether two branches have the same point set. Components of one
     /// complete section are maximal and pairwise disjoint, and the search is
@@ -892,6 +933,7 @@ pub(crate) fn search_cover(
             surface: surface.clone(),
             cells: ordered.into(),
             closed: here == start,
+            placed: Arc::default(),
         });
     }
     let mut isolated = Vec::new();

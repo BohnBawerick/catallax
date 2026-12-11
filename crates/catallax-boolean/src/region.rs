@@ -37,6 +37,8 @@ struct ProjectionKey {
     bits: u32,
     from: Rational,
     to: Rational,
+    /// Whether the box is the tighter of a piece's two enclosures.
+    tight: bool,
 }
 type TraceEnclosures = std::collections::BTreeMap<ProjectionKey, Option<Box2>>;
 const MAX_TRACE_BOXES: usize = 4096;
@@ -138,10 +140,27 @@ impl<const CACHE: bool> Sampling<'_, CACHE> {
         from: &Rational,
         to: &Rational,
     ) -> Result<Option<Box2>, Refusal> {
+        // A piece with a dearer, tighter box gives its plain one first.
+        let tight = !self.piece.encloses_tighter();
+        self.project_as(parameter, from, to, tight)
+    }
+
+    fn project_as(
+        &mut self,
+        parameter: Ball,
+        from: &Rational,
+        to: &Rational,
+        tight: bool,
+    ) -> Result<Option<Box2>, Refusal> {
         if !CACHE {
-            return self
-                .projection
-                .project_certified(&self.piece.enclose(&parameter, self.dec)?, self.dec);
+            return self.projection.project_certified(
+                &if tight {
+                    self.piece.enclose(&parameter, self.dec)?
+                } else {
+                    self.piece.evaluate(&parameter, self.dec)?
+                },
+                self.dec,
+            );
         }
         self.dec.check_deadline()?;
         let room = self.enclosures.len() < MAX_TRACE_BOXES;
@@ -156,6 +175,7 @@ impl<const CACHE: bool> Sampling<'_, CACHE> {
             bits: self.bits,
             from: from.clone(),
             to: to.clone(),
+            tight,
         };
         #[cfg(feature = "work-span")]
         let span_key = {
@@ -168,9 +188,14 @@ impl<const CACHE: bool> Sampling<'_, CACHE> {
             std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.get().clone()),
             std::collections::btree_map::Entry::Vacant(entry) => {
                 count(self.missed);
-                let value = self
-                    .projection
-                    .project_certified(&self.piece.enclose(&parameter, self.dec)?, self.dec)?;
+                let value = self.projection.project_certified(
+                    &if tight {
+                        self.piece.enclose(&parameter, self.dec)?
+                    } else {
+                        self.piece.evaluate(&parameter, self.dec)?
+                    },
+                    self.dec,
+                )?;
                 if room {
                     #[cfg(feature = "work-span")]
                     catallax_numbers::work_span::write_at(
@@ -246,6 +271,39 @@ impl<const CACHE: bool> Sampling<'_, CACHE> {
                     if !disjoint {
                         clear = false;
                         break;
+                    }
+                }
+                // The tighter box of a piece that has one, where the plain
+                // one reaches a query.
+                if !clear
+                    && self.piece.encloses_tighter()
+                    && (depth >= 2 || matches!(projection, Projection::Plane { .. }))
+                    && from < to
+                    && let Some(mut tighter) =
+                        self.project_as(ball(from, to, bits), from, to, true)?
+                {
+                    if projection.periodic() {
+                        align(&mut tighter, &entire);
+                    }
+                    for i in 0..2 {
+                        tighter[i] = tighter[i].hull(&start[i]).hull(&end[i]);
+                    }
+                    clear = true;
+                    for query in queries {
+                        let disjoint = if projection.periodic() {
+                            let mut q = query.clone();
+                            align(&mut q, &tighter);
+                            separated(&tighter, &q, self.dec)?
+                        } else {
+                            separated(&tighter, query, self.dec)?
+                        };
+                        if !disjoint {
+                            clear = false;
+                            break;
+                        }
+                    }
+                    if clear {
+                        entire = tighter;
                     }
                 }
                 // In a plane the enclosure is convex. Moving this arc to

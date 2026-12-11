@@ -783,6 +783,25 @@ fn search<T>(
         })
         .flatten()
         .collect();
+    // On a rational patch a section arc gives a rational witness by a step
+    // in the patch's parameters, so its probes go first.
+    let coedges = if matches!(
+        surface,
+        Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(_))
+    ) {
+        let section = |coedge: &catallax_topology::CoedgeId| {
+            matches!(
+                model
+                    .geom()
+                    .curve(model.edge(model.coedge(*coedge).edge).curve),
+                catallax_shapes::Curve::PatchSection(_)
+            )
+        };
+        let (first, rest): (Vec<_>, Vec<_>) = coedges.into_iter().partition(section);
+        first.into_iter().chain(rest).collect()
+    } else {
+        coedges
+    };
     // The first certified probe that settles the query ends the search.
     // Workers certify probes from later boundary arcs and at later depths
     // ahead, in case the earlier ones fail.
@@ -989,15 +1008,31 @@ fn probe_at(
     } = start;
     let step = scale.mul_pow2(-i64::from(depth));
     if matches!(surface, Surface::BSpline(_)) {
-        let candidate = match crate::probe_path::spline_probe(
+        // From a section arc of a rational patch, a step in the patch's own
+        // parameters ends at a rational point and solves nothing.
+        let stepped = crate::probe_path::chart_probe(
             model,
-            surface,
-            p,
+            (f.surface, surface),
+            (p, *curve),
             inward,
             &Real::from(&step / upper),
             order,
             dec,
-        ) {
+        )?;
+        let candidate = match stepped {
+            crate::probe_path::ChartProbe::Found(candidate) => Ok(Some(candidate)),
+            crate::probe_path::ChartProbe::Blocked => return Ok(None),
+            crate::probe_path::ChartProbe::Declined => crate::probe_path::spline_probe(
+                model,
+                surface,
+                p,
+                inward,
+                &Real::from(&step / upper),
+                order,
+                dec,
+            ),
+        };
+        let candidate = match candidate {
             Ok(candidate) => candidate,
             Err(e) if e.code == "boolean.imprint-ambiguous" => None,
             Err(e) => return Err(e),

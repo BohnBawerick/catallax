@@ -890,6 +890,67 @@ fn peg() -> Value {
 
 #[test]
 fn a_bar_edge_running_tangent_into_a_peg_is_fitted() {
+    // Every vertex of the peg wall's rim lies on one of the two lines where
+    // the bar's sides run tangent into it, so its seam ends at a vertex of
+    // its own on a rim arc. The front face is tangent to the wall at the
+    // round's end, where no other edge continues the rounded one, so the wall
+    // still cuts the strip off: the front rail touches it at (40, 0, 8).
     let recipe = parse(&peg()).unwrap();
-    let (_result, _blend) = fitted(&recipe);
+    let (result, blend) = fitted(&recipe);
+    let cuts = result
+        .body()
+        .definition()
+        .vertices
+        .iter()
+        .filter(|vertex| vertex.key.ends_with(":seam-vertex"))
+        .count();
+    assert_eq!(cuts, 1);
+    let (step, export) = with_operation_budget(100_000_000, || {
+        catallax_step::numerical::build(result.body(), &Default::default(), &mut Decider::default())
+    });
+    assert!(!export.exhausted, "{export:?}");
+    println!("{}: STEP export work {}", recipe.name, export.used);
+    keep("g2-peg-front.step", step.unwrap().bytes());
+    // The top z = 10 and the front y = 0 are square to each other.
+    let section = quintic_points(&section(2.0, 1.0));
+    let (carrier, boundary) = carrier_and_boundary(&result, blend);
+    for p in &carrier {
+        let gap = distance_to(&section, [-p[1], p[2] - 10.0]);
+        assert!(gap <= 1e-6, "{p:?} is {gap} from the section");
+    }
+    let on_wall = |p: &[f64; 3]| ((p[0] - 40.0).hypot(p[1] - 8.0) - 8.0).abs() <= 1e-6;
+    let mut kinds: Vec<_> = boundary
+        .iter()
+        .map(|curve| {
+            let on = |q: [f64; 2]| {
+                curve
+                    .iter()
+                    .all(|p| (p[1] - q[0]).hypot(p[2] - q[1]) <= 1e-6)
+            };
+            if on([2.0, 10.0]) {
+                "top rail"
+            } else if on([0.0, 8.0]) {
+                "front rail"
+            } else if curve.iter().all(|p| p[0].abs() <= 1e-6) {
+                "end face"
+            } else if curve.iter().all(on_wall) {
+                // From where the top rail meets the wall to where the front
+                // rail touches it.
+                let ends = [curve[0], curve[curve.len() - 1]];
+                let reach = 40.0 - 28f64.sqrt();
+                for want in [[reach, 2.0, 10.0], [40.0, 0.0, 8.0]] {
+                    assert!(
+                        ends.iter()
+                            .any(|p| (0..3).all(|i| (p[i] - want[i]).abs() <= 1e-6)),
+                        "the wall's cut ends at {ends:?}, not at {want:?}"
+                    );
+                }
+                "wall"
+            } else {
+                panic!("a band edge is no rail or end section: {curve:?}")
+            }
+        })
+        .collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["end face", "front rail", "top rail", "wall"]);
 }

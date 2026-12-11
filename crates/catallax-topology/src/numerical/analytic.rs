@@ -1,5 +1,7 @@
 //! Finite analytic numerical admission. No exact incidence is inferred.
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 mod periodic;
@@ -190,8 +192,25 @@ pub(super) fn check_loops(
     let cleared = if complete && face.loops.len() > 1 {
         circle_clearance(face, edges, tolerance, dec)?
     } else {
-        Vec::new()
+        BTreeMap::new()
     };
+    let sampled = sample_planar_loops(face, edges, dec)?;
+    super::check_loops(
+        &sampled,
+        Some(ClearedCircles {
+            face,
+            edges,
+            cleared,
+        }),
+        dec,
+    )
+}
+
+fn sample_planar_loops(
+    face: &NumericalFace,
+    edges: &[NumericalEdge],
+    dec: &mut Decider,
+) -> Result<NumericalFace, Refusal> {
     let mut sampled = face.clone();
     sampled.loops.clear();
     for boundary in &face.loops {
@@ -228,15 +247,7 @@ pub(super) fn check_loops(
         }
         sampled.loops.push(polygon);
     }
-    super::check_loops(
-        &sampled,
-        Some(ClearedCircles {
-            face,
-            edges,
-            cleared,
-        }),
-        dec,
-    )
+    Ok(sampled)
 }
 
 fn period() -> Rational {
@@ -360,18 +371,18 @@ fn segment_distance_squared(
     Ok(residual[0].square() + residual[1].square())
 }
 
+type ClearedArcPairs = BTreeMap<(usize, usize), Vec<ClearedArc>>;
+
 pub(super) struct ClearedCircles<'a> {
     face: &'a NumericalFace,
     edges: &'a [NumericalEdge],
-    cleared: Vec<ArcNesting>,
+    cleared: ClearedArcPairs,
 }
 
 #[derive(Debug)]
-struct ArcNesting {
-    circle: usize,
-    boundary: usize,
+struct ClearedArc {
+    trim: usize,
     center: [Rational; 2],
-    arcs: Vec<usize>,
 }
 
 impl<'a> ClearedCircles<'a> {
@@ -379,7 +390,7 @@ impl<'a> ClearedCircles<'a> {
         Self {
             face,
             edges,
-            cleared: Vec::new(),
+            cleared: BTreeMap::new(),
         }
     }
 
@@ -391,37 +402,44 @@ impl<'a> ClearedCircles<'a> {
         &self,
         circle: usize,
         boundary: usize,
+        sampled: &[NumericalTrim],
+        point: &[Rational; 2],
         dec: &mut Decider,
     ) -> Result<bool, Refusal> {
-        let Some(proof) = self
-            .cleared
-            .iter()
-            .find(|proof| proof.circle == circle && proof.boundary == boundary)
-        else {
+        let Some(arcs) = self.cleared.get(&(circle, boundary)) else {
             return Ok(false);
         };
-        let loop_ = &self.face.loops[boundary];
-        let point = &proof.center;
-        let mut inside = super::inside_loop(point, loop_, dec)?;
-        for &index in &proof.arcs {
-            let trim = &loop_[index];
+        let mut inside = false;
+        let subdivisions = SUBDIVISIONS as usize;
+        for arc in arcs {
+            let trim = &self.face.loops[boundary][arc.trim];
             let edge = &self.edges[trim.edge];
-            let mut range = edge.parameters.each_ref();
-            if trim.sense == Sense::Reversed {
-                range.swap(0, 1);
+            let [a, b] = if trim.sense == Sense::Same {
+                edge.parameters.each_ref()
+            } else {
+                [&edge.parameters[1], &edge.parameters[0]]
+            };
+            let chords = &sampled[arc.trim * subdivisions..(arc.trim + 1) * subdivisions];
+            for (index, chord) in (0..SUBDIVISIONS).zip(chords) {
+                let [start, end] = chord.uv.each_ref();
+                let side = super::orient(start, end, point).sign();
+                if side != Sign::Zero && side == super::orient(start, end, &arc.center).sign() {
+                    continue;
+                }
+                let step = (b - a) * Rational::from_ratio(1, SUBDIVISIONS).unwrap();
+                let lo = a + &(&step * &Rational::from_i64(index));
+                let hi = &lo + &step;
+                inside ^= super::crosses_right_ray(point, start, end)
+                    ^ arc_ray_parity(
+                        &self.face.surface,
+                        &edge.curve,
+                        point,
+                        [&lo, &hi],
+                        [start, end],
+                        0,
+                        dec,
+                    )?;
             }
-            // Substitute the true arc's parity for that of the endpoint chord.
-            let [a, b] = trim.uv.each_ref();
-            inside ^= super::crosses_right_ray(point, a, b)
-                ^ arc_ray_parity(
-                    &self.face.surface,
-                    &edge.curve,
-                    point,
-                    range,
-                    [a, b],
-                    0,
-                    dec,
-                )?;
         }
         Ok(inside)
     }
@@ -481,7 +499,7 @@ fn circle_clearance(
     edges: &[NumericalEdge],
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<Vec<ArcNesting>, Refusal> {
+) -> Result<ClearedArcPairs, Refusal> {
     let mut circles = Vec::with_capacity(face.loops.len());
     for (index, boundary) in face.loops.iter().enumerate() {
         circles.push(
@@ -490,7 +508,7 @@ fn circle_clearance(
                 .transpose()?,
         );
     }
-    let mut cleared = Vec::new();
+    let mut cleared = BTreeMap::new();
     for (i, circle) in circles.iter().enumerate() {
         let Some(circle) = circle else { continue };
         for (j, boundary) in face.loops.iter().enumerate() {
@@ -559,7 +577,10 @@ fn circle_clearance(
                     // A separated carrier cannot change the witness's winding.
                     // Only arcs on carriers enclosing a complete interior rim can.
                     if j != 0 && inside_arc {
-                        arcs.push(index);
+                        arcs.push(ClearedArc {
+                            trim: index,
+                            center: other.center.each_ref().map(Ball::mid),
+                        });
                     }
                     continue;
                 }
@@ -589,12 +610,7 @@ fn circle_clearance(
                 }
             }
             if !arcs.is_empty() {
-                cleared.push(ArcNesting {
-                    circle: i,
-                    boundary: j,
-                    center: circle.center.each_ref().map(Ball::mid),
-                    arcs,
-                });
+                cleared.insert((i, j), arcs);
             }
         }
     }

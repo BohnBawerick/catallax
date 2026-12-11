@@ -128,6 +128,13 @@ fn complete_circle_between_an_arc_and_its_chord_cannot_hide_a_nested_hole() {
 
     let tolerance = q("1/1000");
     for _ in 0..2 {
+        let sampled = sample_planar_loops(&face, &edges, &mut Decider::default()).unwrap();
+        super::super::check_loops(
+            &sampled,
+            Some(ClearedCircles::for_native_polygon(&face, &edges)),
+            &mut Decider::default(),
+        )
+        .unwrap();
         let error = check_loops(&face, &edges, &tolerance, &mut Decider::default()).unwrap_err();
         assert_eq!(error.code, "numerical.invalid-trim");
         assert!(error.to_string().contains("interior holes overlap or nest"));
@@ -146,7 +153,31 @@ fn complete_circle_between_an_arc_and_its_chord_cannot_hide_a_nested_hole() {
     face.loops[1][0].sense = Sense::Same;
 
     for _ in 0..2 {
-        check_loops(&face, &edges, &tolerance, &mut Decider::default()).unwrap();
+        let dec = &mut Decider::default();
+        let cleared = circle_clearance(&face, &edges, &tolerance, dec).unwrap();
+        let sampled = sample_planar_loops(&face, &edges, dec).unwrap();
+        let (result, baseline) = with_operation_budget(u64::MAX, || {
+            super::super::check_loops(
+                &sampled,
+                Some(ClearedCircles::for_native_polygon(&face, &edges)),
+                dec,
+            )
+        });
+        result.unwrap();
+
+        let (result, work) = with_operation_budget(baseline.used, || {
+            super::super::check_loops(
+                &sampled,
+                Some(ClearedCircles {
+                    face: &face,
+                    edges: &edges,
+                    cleared,
+                }),
+                dec,
+            )
+        });
+        result.unwrap();
+        assert_eq!(work.used, baseline.used);
         face.loops.swap(1, 2);
     }
 }

@@ -2535,8 +2535,8 @@ fn check_boundaries(
             } else if contained
                 || inside_loop(&other[0].uv[0], hole, dec)?
                 || match &cleared_circles {
-                    Some(rims) if hole_circle => rims.nests(i, j, dec)?,
-                    Some(rims) if other_circle => rims.nests(j, i, dec)?,
+                    Some(rims) if hole_circle => rims.nests(i, j, other, &hole[0].uv[0], dec)?,
+                    Some(rims) if other_circle => rims.nests(j, i, hole, &other[0].uv[0], dec)?,
                     _ => false,
                 }
             {

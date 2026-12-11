@@ -6,7 +6,7 @@
 use super::*;
 use catallax_numbers::scoped_try_collect;
 use join::Resolved;
-use unit::{Done, Node, Step};
+use unit::{Cover, Done, Node, Step};
 
 /// The complete search: every accepted arc in a fixed order, and the counts.
 pub(super) fn search(
@@ -30,6 +30,7 @@ pub(super) fn search(
         })
         .collect();
     let mut arcs = Vec::new();
+    let mut try_gap = true;
     while !level.is_empty() {
         record.levels += 1;
         record.cells += level.len();
@@ -45,9 +46,18 @@ pub(super) fn search(
         // The writer refines every cell's cover first, in order. Children
         // of second-patch cells are shared and built once, so their charge
         // falls on the first cell in this order that needs them.
-        for node in &mut level {
-            let cover = unit::refine(ctx, &node.cell, &node.cover, &node.cell.extent, dec)
+        for (index, node) in level.iter_mut().enumerate() {
+            let cover = unit::refine(ctx, &node.cell, &node.cover, &mut try_gap, dec)
                 .map_err(|e| named(e, node))?;
+            let cover = match cover {
+                Cover::Kept(cells) => cells,
+                Cover::Separated => {
+                    record.cells = index + 1;
+                    record.excluded = index;
+                    record.cover = 1;
+                    return Ok((arcs, record));
+                }
+            };
             // Tangent and normal nets, and the span pair's equations, only
             // for cells that are proved against something, so excluded
             // cells never pay for them.

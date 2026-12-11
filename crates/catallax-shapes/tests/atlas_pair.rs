@@ -12,6 +12,97 @@ fn q(n: i64, d: i64) -> Real {
     Real::from_rational(Rational::from_ratio(n, d).unwrap())
 }
 
+#[test]
+fn disjoint_multispan_graphs_use_box_exclusion() {
+    let mut dec = Decider::default();
+    let mut graph = |lift| {
+        let knots = [0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8];
+        let row = knots[1..knots.len() - 1].windows(2).map(|pair| {
+            let [left, right] = [pair[0], pair[1]];
+            let v = q(left + right, 16);
+            let z = &q((left - 4) * (right - 4), 64) + &q(lift, 5);
+            (v, z)
+        });
+        let controls = [0, 1]
+            .into_iter()
+            .flat_map(|u| row.clone().map(move |(v, z)| Point3::new(q(u, 1), v, z)))
+            .collect();
+        let surface = BSplineSurface::new(
+            [1, 2],
+            [
+                [0, 0, 1, 1].map(Rational::from_i64).to_vec(),
+                knots.map(|v| Rational::from_ratio(v, 8).unwrap()).to_vec(),
+            ],
+            [2, 10],
+            controls,
+            vec![Real::one(); 20],
+            &mut dec,
+        )
+        .unwrap();
+        let mut atlases = RationalAtlas::partition(surface, [false, false], &mut dec).unwrap();
+        assert_eq!(atlases.len(), 1);
+        atlases.pop().unwrap()
+    };
+    let a = graph(0);
+    let b = graph(1);
+    for meet in [
+        RationalAtlas::patch_meeting_with_cached_spans,
+        RationalAtlas::patch_meeting_with_original_spans,
+    ] {
+        let (answer, work) = with_operation_budget(20_000_000, || meet(&a, &b, &mut dec));
+        assert!(!work.exhausted);
+        let answer = answer.unwrap();
+        assert!(answer.branches().is_empty());
+        assert!(answer.search().cells >= 8);
+        assert_eq!(answer.search().excluded, answer.search().cells);
+        assert_eq!(answer.search().levels, 1);
+    }
+}
+
+#[test]
+fn strict_gap_precedes_wide_cover_refinement() {
+    let mut dec = Decider::default();
+    let mut graph = |heights: [Real; 3]| {
+        let controls = [0, 1]
+            .into_iter()
+            .flat_map(|u| {
+                [0, 1, 2]
+                    .into_iter()
+                    .zip(&heights)
+                    .map(move |(v, z)| Point3::new(q(u, 1), q(v, 2), z.clone()))
+            })
+            .collect();
+        let surface = BSplineSurface::new(
+            [1, 2],
+            [
+                [0, 0, 1, 1].map(Rational::from_i64).to_vec(),
+                [0, 0, 0, 1, 1, 1].map(Rational::from_i64).to_vec(),
+            ],
+            [2, 3],
+            controls,
+            vec![Real::one(); 6],
+            &mut dec,
+        )
+        .unwrap();
+        let mut atlases = RationalAtlas::partition(surface, [false, false], &mut dec).unwrap();
+        assert_eq!(atlases.len(), 1);
+        atlases.pop().unwrap()
+    };
+    let epsilon = q(1, 100_000_000_000_000);
+    let a = graph([Real::zero(), Real::zero(), Real::one()]);
+    // These graphs share x and y. Their gap is 10^12 (1-v)^2 + epsilon.
+    let b = graph([
+        &q(1_000_000_000_000, 1) + &epsilon,
+        epsilon.clone(),
+        &Real::one() + &epsilon,
+    ]);
+    let (answer, work) = with_operation_budget(100_000_000, || {
+        a.patch_meeting_with_original_spans(&b, &mut Decider::default())
+    });
+    assert!(answer.unwrap().branches().is_empty());
+    assert!(!work.exhausted);
+}
+
 fn split_vertical_plane(first: bool, dec: &mut Decider) -> RationalAtlas {
     let controls = [-1, 1]
         .into_iter()

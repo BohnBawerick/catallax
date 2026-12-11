@@ -52,6 +52,7 @@ Catallax does not include the donor oracle, C++ runtime emulation or TBB.
 
 Catallax adapts patch conventions, angle wrapping, frame setup, analytic
 membership and control-net bounds from the SSI corpus (scoring/ssi_geom.py).
+It also includes the written inputs of the c2n_quartic_contact_parabola case.
 Donor revision: b04c8a6093a8b3505d865d1dd874ec3879ccb1f9
 Donor repository: https://github.com/jyviko/ssi-corpus
 Copyright (c) 2026 SolidCraft contributors

@@ -76,22 +76,30 @@ pub(super) struct Done {
     pub(super) systems: usize,
 }
 
-/// The cover cells that may meet `alpha`, each split until it is no larger
-/// than `size`. Order is deterministic: breadth first in cover order.
+pub(super) enum Cover {
+    Kept(Vec<Arc<Cell>>),
+    Separated,
+}
+
+/// Refine in breadth-first cover order. Try graph separation once, at the
+/// first pair that survives root exclusion and before splitting its cover.
 pub(super) fn refine(
     ctx: &Context,
     alpha: &Cell,
     cover: &[Arc<Cell>],
-    size: &Rational,
+    try_gap: &mut bool,
     dec: &mut Decider,
-) -> Result<Vec<Arc<Cell>>, Refusal> {
+) -> Result<Cover, Refusal> {
     let mut queue: VecDeque<Arc<Cell>> = cover.iter().cloned().collect();
     let mut kept = Vec::new();
     while let Some(beta) = queue.pop_front() {
         if excluded(ctx, alpha, &beta, dec)? {
             continue;
         }
-        if beta.depth < MAX_COVER_DEPTH && less(size, &beta.extent, dec)? {
+        if std::mem::take(try_gap) && correlated::separated(&ctx.sides, dec) {
+            return Ok(Cover::Separated);
+        }
+        if beta.depth < MAX_COVER_DEPTH && less(&alpha.extent, &beta.extent, dec)? {
             // The second patch splits at two and four fifths; the first in
             // thirds. The rules never share a split value and never split at
             // a half, so cell faces of the two patches meet only on knot
@@ -103,7 +111,7 @@ pub(super) fn refine(
         }
         kept.push(beta);
     }
-    Ok(kept)
+    Ok(Cover::Kept(kept))
 }
 
 /// The parameter box round some cells of one knot span.

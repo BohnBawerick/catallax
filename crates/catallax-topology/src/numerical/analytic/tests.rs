@@ -105,6 +105,33 @@ fn complete_rims_clear_finite_arc_neighbours_in_both_nesting_directions() {
 }
 
 #[test]
+fn complete_circle_between_an_arc_and_its_chord_cannot_hide_a_nested_hole() {
+    let (mut face, mut edges) = split_annulus("1", false);
+    // The witness is 199/200 of the way from (1, 0) to (8/5, 4/5),
+    // outside the sampled polygon but inside the split circular hole.
+    let at = [q("1597/1000"), q("199/250")];
+    let mut circle = complete_circle(&face.loops[0], &edges).unwrap().clone();
+    circle.center = RPoint3::new(q("319/200"), at[1].clone(), q("0")).to_real();
+    circle.radius_sq = q("1/250000").into();
+    face.loops.push(vec![NumericalTrim {
+        tag: CopyTag::Independent,
+        edge: edges.len(),
+        sense: Sense::Reversed,
+        uv: [at.clone(), at],
+    }]);
+    edges.push(NumericalEdge {
+        key: "nested".into(),
+        curve: Curve::Circle(circle),
+        parameters: [q("0"), period()],
+        vertices: [4, 4],
+    });
+
+    let error = check_loops(&face, &edges, &q("1/1000"), &mut Decider::default()).unwrap_err();
+    assert_eq!(error.code, "numerical.invalid-trim");
+    assert!(error.to_string().contains("interior holes overlap or nest"));
+}
+
+#[test]
 fn arc_bulges_and_sub_tolerance_rim_gaps_do_not_pass_endpoint_clearance() {
     for (center, split_outer) in [("5/2", false), ("5/2", true), ("1999/1000", false)] {
         let (face, edges) = split_annulus(center, split_outer);

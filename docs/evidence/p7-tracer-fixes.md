@@ -191,23 +191,61 @@ for over 93 million units. The profiles report work inside the logged
 decider calls, not every charge in the solver.
 
 For the quilt seam, both single-span rational extrusions have the same
-straight border. The attempt runs at the first chart pair that survives
-root exclusion, after graph separation and before cover refinement. It
-matches opposite u borders with v endpoints in the same order, then proves
-the other control rows lie strictly on opposite sides of a plane through
-the border. Positive weights preserve that strict separation off the border.
-Independent normals certify a crossing and orient the finite segment.
-The proof has a 100,000-unit cap. On a decline, the cell search resumes
-with its original allowance.
+straight border. The proof matches opposite u borders with v endpoints in
+the same order, then proves the other control rows lie strictly on opposite
+sides of a plane through the border. Positive weights preserve that strict
+separation off the border. Independent normals certify a crossing and orient
+the finite segment. The next section says where the attempt runs and what it
+may spend.
 
-### Replay before the proof changes
+### Chart cover of a moved face
 
-This replay compared release `ssi_case` at `fec6609e0675` and
-`1c76216f5a22` on the same pinned corpus, scorer mode, tolerance and work
-allowance as the graph-gap replay. Each build ran all 119 pairs in all
-four poses. The results below predate the change to root exclusion ordering
-and the restriction to transverse borders with matching v endpoints.
-The final solver still needs a four-pose replay.
+The proof reads the two written control nets, so it holds in every pose. The
+moved pose still refused while the attempt sat at the first chart pair that
+survives root exclusion, because the search never reached such a pair. Chart
+admission bounds the derivatives of a rational patch with the interval
+quotient rule, which subtracts the position times the weight derivative. Over
+a parameter box that product keeps the distance from the origin, so the same
+face gets smaller charts the farther away it sits. A scratch build that
+printed each chart cover and the work charged up to it gave:
+
+| Pose | Charts of the two quilt faces | Chart admission work |
+| --- | ---: | ---: |
+| As given | 2 and 2 | 16,158 |
+| Moved | 1,520 and 1,688 | 10,728,128 |
+| Turned | 12 and 6 | 72,967 |
+| Scaled | 2 and 2 | 16,395 |
+
+In the moved pose, span preparation for the 3,208 charts took another
+36,032,371 units, and the scan of chart pairs spent the rest of the allowance
+before any pair survived root exclusion.
+
+The proof therefore runs before the cell search, on the faces read as their
+original tensor spans. Each quilt face is one cell there, whatever chart cover
+admission needed. The attempt first proves by exact area that the charts of
+each face cover its whole tensor rectangle. It then asks the existing root
+exclusion about that one pair of cells, and proves the border only if the pair
+survives. The attempt has a 250,000-unit cap. A declined attempt returns every
+charge, and the cached-span cell search then runs exactly as on main. The
+search loop itself is main's.
+
+Chart admission is unchanged, so the moved pose still pays for its charts.
+Scratch builds that bounded a failing atlas cell a second time, from the
+cell's own first control, gave the moved faces 2 charts each and the moved
+quilt between 86,925 and 100,761 units. Their replays kept every corpus
+answer, but the coarser charts made the exact mass properties of a rational
+loft refuse with `measure.budget-exhausted`, because integration reads the
+chart cells. That change is not part of this work. The roadmap carries it as
+a later item.
+
+### Final replay
+
+This replay compared release builds of `ssi_case` at baseline
+`fec6609e0675` and at `b0ca21755a65`, on the same pinned corpus revision,
+scorer mode, tolerance and work allowance as the graph-gap replay. Each build
+ran all 119 pairs in all four poses. The comparison read the raw runner
+answers, drawings and refusal codes and the unmodified scorer's verdicts from
+all 476 runs per build.
 
 | As-given work-limit subgroup | Before | After |
 | --- | ---: | ---: |
@@ -222,25 +260,53 @@ The final solver still needs a four-pose replay.
 | `intersect.traced-pair-required` | 2 → 2 | 2 → 2 | 2 → 2 | 2 → 2 |
 | `intersect.spline-pair-tangent` | 2 → 2 | 2 → 2 | 2 → 2 | 2 → 2 |
 | `shapes.rational-atlas-unproven` | 2 → 2 | 3 → 3 | 2 → 2 | 2 → 2 |
+| Total | 31 → 30 | 32 → 31 | 33 → 32 | 31 → 30 |
 
-Only `c5n_cylN_quilt_seam` changed. The tested build returned the exact
-segment and the unmodified scorer marked it `PASS` in all four poses,
-up from `ERROR`. The 257 previously delivered exact answers retained their
-exactness flag, answer kind and sampled geometry. No previously answered
-case refused or lost a scorer pass. No untouched case exceeded a 10% work
-increase, comparing charged plus refunded work on both builds.
+| Outcome | As given | Moved | Turned | Scaled |
+| --- | ---: | ---: | ---: | ---: |
+| answered | 63 → 64 | 62 → 63 | 61 → 62 | 63 → 64 |
+| refused | 31 → 30 | 32 → 31 | 33 → 32 | 31 → 30 |
+| wrong | 1 → 1 | 1 → 1 | 1 → 1 | 1 → 1 |
+| crashed | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
+| runner error | 24 → 24 | 24 → 24 | 24 → 24 | 24 → 24 |
 
-| Pose | Quilt charged work before | Quilt charged work after |
-| --- | ---: | ---: |
-| As given | 99,999,918 | 82,542 |
-| Moved | 99,999,998 | 46,763,889 |
-| Turned | 99,999,988 | 404,432 |
-| Scaled | 99,999,913 | 83,177 |
+Only `c5n_cylN_quilt_seam` changed. It returns the exact segment in all four
+poses, and the unmodified scorer marks it `PASS`, up from `ERROR`. The
+257 previously delivered exact answers (65, 64, 63, 65 by pose) kept
+their exactness flag, answer kind and sampled geometry. No case that answered
+before refuses, and no other scorer verdict or refusal code changed.
+
+Work is compared as charged plus refunded units. No untouched run rose by more
+than 10%. The other 472 runs have the same charged and refunded work on both
+builds.
+
+| Pose | Quilt charged work before | After | Of that, chart admission |
+| --- | ---: | ---: | ---: |
+| As given | 99,999,918 | 48,898 | 16,158 |
+| Moved | 99,999,998 | 10,765,384 | 10,728,128 |
+| Turned | 99,999,988 | 125,527 | 72,967 |
+| Scaled | 99,999,913 | 49,619 | 16,395 |
+
+The quilt refunds no work in any pose. Outside chart admission the quilt costs
+between 32,740 and 52,560 units. The moved and turned poses cost more than
+the as-given pose, and chart admission accounts for
+10,711,970 of the 10,716,486 more units when moved and
+56,809 of the 76,629 when turned.
+
+### Checks outside the corpus
+
+Release builds of the same two revisions were compared on the 18 recipes
+under `parts/`. Manifests and STEP bytes are equal, and each of the 782
+recorded work counts is equal, 107,010,300 units in total. The rounded STEP
+probe of the filleted boss gives the same bytes, the same report and 193,934
+units on both.
 
 ### Atlas regression
 
-The atlas SDK regression checks that the exact crossing is one straight
-segment and that swapping the arguments reverses its direction.
+The atlas SDK regression builds the pair at the origin and shifted by
+(125.4, -80.2, 40.6). It checks that both poses return the same exact
+straight segment inside one 3,000,000-unit allowance, and that swapping the
+arguments reverses its direction.
 
 ## The tracer's candidates on the corpus
 

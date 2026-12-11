@@ -212,7 +212,8 @@ impl PatchPairBranch {
     }
 }
 
-/// Counts and work of one complete search, for the record.
+/// Counts and work of one complete search. The cell counts are zero when a
+/// whole-cover graph certificate proves separation without a cell search.
 #[derive(Clone, Debug, Default, PartialEq, Eq, catallax_numbers::Transfer)]
 pub struct PatchPairSearch {
     /// First-patch cells examined.
@@ -878,16 +879,7 @@ fn finish(
     dec: &mut Decider,
 ) -> Result<PatchPairIntersection, Refusal> {
     let (rotation, branches, mut search) = if correlated::separated(&sides, dec) {
-        (
-            rotation,
-            Vec::new(),
-            PatchPairSearch {
-                levels: 1,
-                cells: 1,
-                excluded: 1,
-                ..PatchPairSearch::default()
-            },
-        )
+        (rotation, Vec::new(), PatchPairSearch::default())
     } else {
         let pairs = sides[0].spans.len() * sides[1].spans.len();
         let context = Context {

@@ -125,21 +125,28 @@ fn projection_stopping(target: [f64; 3]) -> f64 {
     1e-7 + 32.0 * f64::EPSILON * target.iter().map(|x| x.abs()).fold(1.0, f64::max)
 }
 
-/// `parameter`, a step between the two `ends` of a sampled range, kept on
-/// the closed range between them. The step `a + (b - a) * s` need not round
-/// back to `b` at `s = 1`: it can land a rounding past the end of a knot
-/// domain, or lose a `b` tiny beside `a` altogether, and a parameter past
-/// the end of a curve's knots lies outside every chart of it. A step that
-/// rounds inside the range keeps its bits.
-pub(crate) fn kept_between(parameter: f64, ends: [f64; 2]) -> f64 {
-    let (low, high) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
-    if parameter < low {
-        low
-    } else if parameter > high {
-        high
-    } else {
-        parameter
+/// A station on a closed parameter range, in either traversal direction.
+pub(crate) fn sample_station([start, end]: [f64; 2], station: usize, stations: usize) -> f64 {
+    if station == 0 {
+        return start;
     }
+    if station == stations {
+        return end;
+    }
+
+    let width = end - start;
+    let parameter = start + width * station as f64 / stations as f64;
+    let parameter = if parameter.is_finite() {
+        parameter
+    } else {
+        let fraction = station as f64 / stations as f64;
+        if width.is_finite() {
+            start + width * fraction
+        } else {
+            start * (1.0 - fraction) + end * fraction
+        }
+    };
+    parameter.clamp(start.min(end), start.max(end))
 }
 
 impl Carrier {
@@ -1571,6 +1578,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stations_remain_spaced_when_parameter_arithmetic_overflows() {
+        for (range, expected) in [
+            ([0.0, 2e307], 1.125e307),
+            ([2e307, 0.0], 8.75e306),
+            ([-1e308, 1e308], 1.25e307),
+            ([1e308, -1e308], -1.25e307),
+        ] {
+            let station = sample_station(range, 9, 16);
+            assert!((station / expected - 1.0).abs() <= f64::EPSILON);
+        }
+        assert_eq!(sample_station([-1e16, 1.0], 16, 16), 1.0);
+        assert_eq!(sample_station([1.0, -1e16], 0, 16), 1.0);
+    }
+
+    #[test]
     fn projection_residual_has_platform_independent_bits() {
         // System hypot on Linux and macOS round these pairs differently.
         for (x, y, expected) in [
@@ -1654,7 +1676,8 @@ mod tests {
         text += "#3=B_SPLINE_CURVE_WITH_KNOTS('',3,(#100,#106,#112,#118,#124,#130,#136),.UNSPECIFIED.,.F.,.F.,(4,1,1,1,4),(0.,0.25,0.5,0.75,1.),.UNSPECIFIED.);\n\
                  #4=DIRECTION('',(1.,1.,1.));\n#5=VECTOR('',#4,1.);\n#6=SURFACE_OF_LINEAR_EXTRUSION('',#3,#5);\n\
                  #7=CARTESIAN_POINT('',(0.,-40.,0.));\n#8=DIRECTION('',(1.,0.,0.));\n#9=AXIS1_PLACEMENT('',#7,#8);\n#10=SURFACE_OF_REVOLUTION('',#3,#9);\n\
-                 #11=OFFSET_SURFACE('',#1,0.5,.F.);\nENDSEC;\nEND-ISO-10303-21;\n";
+                 #11=OFFSET_SURFACE('',#1,0.5,.F.);\n\
+                 #12=AXIS2_PLACEMENT_3D('',#7,$,$);\n#13=CYLINDRICAL_SURFACE('',#12,5.);\nENDSEC;\nEND-ISO-10303-21;\n";
         ParsedStep::read(text.as_bytes(), &mut Decider::default()).unwrap()
     }
 
@@ -1667,6 +1690,43 @@ mod tests {
             &mut Decider::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn retained_charts_charge_the_same_after_a_lower_precision_sample() {
+        use catallax_numbers::{reuse_operation_enclosures, with_operation_budget};
+
+        let parsed = spans();
+        let bounds = [0.125, 0.25].map(|value| {
+            let exact = Rational::from_f64_exact(value).unwrap();
+            [exact.clone(), exact]
+        });
+        for entity in [2, 13] {
+            let mixed = surface(&parsed, entity);
+            let fresh = surface(&parsed, entity);
+            let sample = |carrier: &NativeSurface, precision, reuse| {
+                let (point, work) = with_operation_budget(u64::MAX, || {
+                    if reuse {
+                        reuse_operation_enclosures();
+                    }
+                    carrier.0.charts[0].sample_box(&bounds, precision, &mut Decider::default())
+                });
+                let bits = point
+                    .unwrap()
+                    .map(|ball| (ball.mid(), ball.rad(), ball.precision()));
+                (bits, work.used)
+            };
+            let (_, low_work) = sample(&mixed, 64, false);
+            let (expected, fresh_work) = sample(&fresh, 96, false);
+            let (actual, mixed_work) = sample(&mixed, 96, false);
+            assert_eq!(mixed_work, fresh_work, "entity {entity}");
+            assert_eq!(low_work, fresh_work, "entity {entity}");
+            assert_eq!(actual, expected, "entity {entity}");
+
+            let (walked, walk_work) = sample(&mixed, 96, true);
+            assert_eq!(walked, expected, "entity {entity}");
+            assert_eq!(sample(&fresh, 96, true).1, walk_work, "entity {entity}");
+        }
     }
 
     fn every_chart(carrier: &Carrier) -> Carrier {

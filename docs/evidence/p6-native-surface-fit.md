@@ -7,14 +7,14 @@ This note covers two ROADMAP 6.1 lines: fair sharing of the native admission all
 P12's edge-sample fix keeps the last sample of an edge on the edge's range. With it, bodies that used to stop at the curve fit reach the native surface fit, which projects edge samples onto each face. A projection that does not land within tolerance from its seed scans every chart of the surface, and a spline surface has a chart for each knot span. Each sample of a chart walked the chart's expression tree and enclosed every constant again.
 
 - **The scan tries only charts that can hold the nearest sample.** Binary64 polynomial models bound where a chart's samples can be. A chart, or a grid station on it, whose bound is farther than a residual already held is left out. A span that binary64 loses to cancellation is read exactly about its middle first. A projection returns the same bits as the scan of every chart.
-- **A sample runs as one program.** The program runs each shared step once on constants enclosed once for the chart, and returns the balls the tree walk returns.
+- **A sample runs as one program.** The program runs each shared step once on constants enclosed once per working precision, and returns the balls the tree walk returns.
 - **Ball sums, products and the sine and cosine series run in machine words** where the mantissas fit, to the same balls as the big-integer code.
-- **A sample is charged for what it does.** The charge is one unit a step, with a sine or a cosine at 64. The walk's charge was mostly the enclosing of constants that the program no longer does. The constants are enclosed once for a chart and charged to no request, so the first sample of a chart costs what every other does.
+- **A sample is charged for what it does.** The charge is one unit a step, with a sine or a cosine at 64. The walk's charge was mostly the enclosing of constants that the program no longer does. Each chart encloses its constants once per working precision and charges them to no request, so the first sample of a chart costs what every other does.
 - **The sharing rounds keep sharing at exactly four times the allowance.** A round stopped sharing once it had given back four times its allowance. Four bodies that never finish reach exactly that when each stops on its share, and the fourth then spent the request. Main escaped this on 00001085 only because its stops fell 2 to 31 units short of their shares. The round now stops sharing once it has given back more than four times the allowance.
 
 ## Same answers
 
-Three tests hold the projections to the old bits. The filtered scan is compared with the scan of every chart on polynomial, rational, extruded, revolved and offset surfaces and on a curve. The program is compared with the tree walk, ball for ball. The machine-word arithmetic is compared with the big-integer arithmetic on over 16,000 sums, differences and products and on 800 sines and cosines, with the same count of uncharged work.
+Three tests hold the projections to the old bits. The filtered scan is compared with the scan of every chart on polynomial, rational, extruded, revolved and offset surfaces and on a curve. The program is compared with the tree walk, ball for ball. The machine-word arithmetic is compared with the big-integer arithmetic on over 10,000 sums and products and on 800 sines and cosines, with the same count of uncharged work.
 
 On the census controls, a build with every change except the charge wrote each export byte for byte as the fix alone does.
 
@@ -42,16 +42,27 @@ The observer ran with `u64::MAX` for its allowance, opening only, 300 s per file
 
 This is the one exception to "no file newly past the census deadline", and it holds with no work cap only.
 
+The census ran 12 observers at a time. Memory figures are peak resident memory. The observer capped address space at 6 GB.
+
 | File | Main | Head | Head under the default allowance |
 | --- | --- | --- | --- |
-| 00007512 | 0.17 s, 23 MB, one body refused at the curve fit | past 300 s. Run to its end on another machine it takes about 2,100 s and refuses the same body at the surface fit | opens in 4.2 s with the same one surface body. Main takes 0.17 s |
-| 00009206 | 111 s, 539 MB, 3 of 13 bodies build | past 300 s at 3.9 GB, and past 3,600 s on another machine | refused at reading with `resource_limit` in 0.03 s, as at main |
-| 00000623 | 64 s, 803 MB, 2 of 898 bodies build | stopped by the observer's 6 GB memory limit after 75 s. With the limit lifted it ends in 256 s at 5.9 GB | refused at reading with `resource_limit` in 0.04 s, as at main |
-| 00004332 | 63 s, 801 MB, 2 of 898 bodies build | stopped by the observer's 6 GB memory limit after 76 s | refused at reading with `resource_limit` in 0.03 s, as at main |
+| 00007512 | 0.17 s, 23 MB, one body refused at the curve fit | stopped at 300 s, 84 MB | opens in 4.2 s with the same one surface body. Main takes 0.17 s |
+| 00009206 | 111 s, 539 MB, 3 of 13 bodies build | stopped at 300 s, 3,929 MB | refused at reading with `resource_limit` in 0.03 s, as at main |
+| 00000623 | 64 s, 803 MB, 2 of 898 bodies build | address-space limit after 75 s, 4,380 MB | refused at reading with `resource_limit` in 0.04 s, as at main |
+| 00004332 | 63 s, 801 MB, 2 of 898 bodies build | address-space limit after 76 s, 4,379 MB | refused at reading with `resource_limit` in 0.03 s, as at main |
+
+Separate runs used one file at a time with a 12 GB address-space limit.
+
+| File | Main | Head |
+| --- | --- | --- |
+| 00007512 | 0.19 s, 22 MB | 1,431 s, 85 MB, one body refused at the surface fit |
+| 00009206 | 78 s, 557 MB | an earlier revision ran past 3,600 s. The sole measured head peak is 3,929 MB at the census stop |
+| 00000623 | 34 s, 822 MB, 2 of 898 bodies build | 175 s, 5,809 MB, 9 of 898 bodies build |
+| 00004332 | 36 s, 822 MB, 2 of 898 bodies build | 199 s, 5,809 MB, 9 of 898 bodies build |
 
 With no work cap these four records are lost, and with them the 7 bodies that built at main in three of the files. Under the default allowance all four read as at main.
 
-The cause is not the surface fit's speed alone. The two slow files hold hundreds of thousands of edge samples that lie off their surface by more than the projection's tolerance. Each costs a Newton run from its seed and a second one from the scan, 56 to 70 enclosing samples, and both runs are needed to return the same bits. They would need 7 to 12 times more speed. The two memory stops happen with the fix alone as well. This change's caches hold a few hundred MB of the 5.9 GB. Both causes are filed as ROADMAP follow-ups.
+The cause is not the surface fit's speed alone. The two slow files hold hundreds of thousands of edge samples that lie off their surface by more than the projection's tolerance. Each costs a Newton run from its seed and a second one from the scan, 56 to 70 enclosing samples, and both runs are needed to return the same bits. They would need 7 to 12 times more speed. The two memory stops happen with the fix alone as well. This change's caches hold a few hundred MB of the 5,809 MB resident peak. Both causes are filed as ROADMAP follow-ups.
 
 ### Default 20M allowance
 

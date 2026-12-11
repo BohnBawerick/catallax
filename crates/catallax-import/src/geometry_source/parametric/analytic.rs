@@ -21,7 +21,7 @@ pub(super) struct AnalyticChart {
     pub(super) kind: Kind,
     /// The enclosures of the unit's factor, where the chart has one, and of
     /// the frame.
-    pub(super) kept: super::ex::Kept,
+    pub(super) kept: super::ex::Kept<Vec<Ball>>,
 }
 
 impl AnalyticChart {
@@ -93,9 +93,8 @@ impl AnalyticChart {
             .axes
             .each_ref()
             .map(|axis| [&axis.x, &axis.y, &axis.z]);
-        // The unit's factor and the frame are the same balls at every
-        // sample. They are enclosed once for the chart, and a sample is
-        // charged for the arithmetic it does with them.
+        // The unit's factor and frame are enclosed once per working precision.
+        // A sample pays for the arithmetic it does with them.
         let kept = self.kept.at(bits, dec, |own| {
             let mut kept = Vec::with_capacity(13);
             if !plane {

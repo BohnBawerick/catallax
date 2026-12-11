@@ -213,12 +213,11 @@ pub(super) fn prepare(
     fields(first, second, &ctx.rotation, dec)
 }
 
-/// A cheap whole-pair exclusion for two single polynomial spans. An
-/// inconclusive attempt leaves the cell search its original allowance.
+/// A whole-pair exclusion when each cover uses one polynomial map, even
+/// when admission split that map into several charts. An inconclusive
+/// attempt leaves the cell search its original allowance.
 pub(super) fn separated(sides: &[Side; 2], dec: &mut Decider) -> bool {
-    let ([a], [b]) = (sides[0].spans.as_slice(), sides[1].spans.as_slice()) else {
-        return false;
-    };
+    let [a, b] = sides.each_ref().map(|side| &side.spans[0]);
     if [a, b].iter().any(|span| {
         span.offset.is_some()
             || span.homogeneous[3].total_degree() != Some(0)
@@ -237,7 +236,7 @@ pub(super) fn separated(sides: &[Side; 2], dec: &mut Decider) -> bool {
     }
     catallax_numbers::capped_attempt(|| {
         catallax_numbers::cap_attempt(200_000);
-        if strictly_separated(a, b, dec)? {
+        if strictly_separated(sides, dec)? {
             Ok(())
         } else {
             Err(Refusal::new(
@@ -249,10 +248,29 @@ pub(super) fn separated(sides: &[Side; 2], dec: &mut Decider) -> bool {
     .is_ok()
 }
 
-fn strictly_separated(a: &SideSpan, b: &SideSpan, dec: &mut Decider) -> Result<bool, Refusal> {
-    let a = &a.homogeneous;
-    let rect = &b.root.rect;
-    let b = &b.homogeneous;
+/// Charts with different domains may share identical global polynomials.
+fn one_map(spans: &[SideSpan], dec: &mut Decider) -> Result<bool, Refusal> {
+    let first = &spans[0].homogeneous;
+    for span in &spans[1..] {
+        dec.charge_traversal(1)?;
+        if std::ptr::eq(first, &span.homogeneous) {
+            continue;
+        }
+        for (a, b) in first.iter().zip(&span.homogeneous) {
+            dec.charge_traversal(size(a).min(size(b)))?;
+            if !a.eq_budgeted(b, dec)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn strictly_separated(sides: &[Side; 2], dec: &mut Decider) -> Result<bool, Refusal> {
+    if !one_map(&sides[0].spans, dec)? || !one_map(&sides[1].spans, dec)? {
+        return Ok(false);
+    }
+    let [a, b] = sides.each_ref().map(|side| &side.spans[0].homogeneous);
     let wa = constant(&a[3], dec)?.expect("positive constant span weight");
     let wb = constant(&b[3], dec)?.expect("positive constant span weight");
     let scaled_difference =
@@ -306,9 +324,21 @@ fn strictly_separated(a: &SideSpan, b: &SideSpan, dec: &mut Decider) -> Result<b
         return Ok(false);
     }
 
-    // Equal parameters at a meeting must lie in this span's rectangle.
-    // Bound the gap on the whole closed rectangle, including its borders.
-    let grid = net::Dense::local(&delta[pivot], rect, dec)?.bernstein(dec)?;
+    // Equal parameters at a meeting lie in the cover's bounding rectangle.
+    // Certify the whole closed rectangle, including all chart borders.
+    let spans = &sides[1].spans;
+    let mut rect = spans[0].root.rect.clone();
+    for span in &spans[1..] {
+        for (range, [lo, hi]) in rect.iter_mut().zip(&span.root.rect) {
+            if net::less(lo, &range[0], dec)? {
+                range[0] = lo.clone();
+            }
+            if net::less(&range[1], hi, dec)? {
+                range[1] = hi.clone();
+            }
+        }
+    }
+    let grid = net::Dense::local(&delta[pivot], &rect, dec)?.bernstein(dec)?;
     let sign = grid.v[0].sign();
     let axis = usize::from(grid.deg[1] > grid.deg[0]);
     strict_gap(

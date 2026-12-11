@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 pub(super) struct Plan {
     pub(super) axes: [Vec<OffsetInterval>; 2],
     pub(super) joins: [BTreeSet<Rational>; 2],
+    pub(super) precut: bool,
 }
 
 fn cross_derivative(
@@ -93,7 +94,7 @@ pub(super) fn plan(
     distance: f64,
     target: f64,
     dec: &mut Decider,
-) -> Result<Option<Plan>, Refusal> {
+) -> Result<Plan, Refusal> {
     let mut joins = [BTreeSet::new(), BTreeSet::new()];
     let mut axes = [Vec::new(), Vec::new()];
     let mut precut = false;
@@ -144,5 +145,9 @@ pub(super) fn plan(
         }
         axes[axis] = pieces;
     }
-    Ok(precut.then_some(Plan { axes, joins }))
+    Ok(Plan {
+        axes,
+        joins,
+        precut,
+    })
 }

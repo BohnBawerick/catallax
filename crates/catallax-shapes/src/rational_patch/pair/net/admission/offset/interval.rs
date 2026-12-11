@@ -339,8 +339,8 @@ pub(super) fn prove(
     dec: &mut Decider,
 ) -> Result<Span<Rational>, Refusal> {
     let [degree_u, degree_v] = source[0].deg;
-    if !(2..=3).contains(&degree_u)
-        || !(2..=3).contains(&degree_v)
+    if !(1..=3).contains(&degree_u)
+        || !(1..=3).contains(&degree_v)
         || tolerance.sign() != Sign::Positive
     {
         return Ok(Span::Unresolved);

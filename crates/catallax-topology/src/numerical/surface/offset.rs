@@ -760,7 +760,7 @@ fn offset_within<'a>(
         && source
             .degrees()
             .iter()
-            .all(|degree| (2..=3).contains(degree))
+            .all(|degree| (1..=3).contains(degree))
         && catallax_numbers::operation_work_left().is_some_and(|left| left >= ADAPTIVE_WORK)
     {
         let before = catallax_numbers::current_operation_work().refunded;

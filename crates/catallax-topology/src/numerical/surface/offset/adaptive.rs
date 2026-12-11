@@ -195,7 +195,7 @@ impl Fit<'_> {
                 Vector3::new(x, y, z)
             })
         });
-        let distance = self.distance.to_f64_nearest();
+        let distance = self.distance64;
         let mut worst = 0.0_f64;
         for u in PROBES {
             for v in PROBES {
@@ -409,20 +409,31 @@ pub(super) fn fit(
     digits: u32,
     dec: &mut Decider,
 ) -> Result<Option<CertifiedSplineOffset>, Refusal> {
-    if !initial.iter().zip(source.degrees()).any(|(axis, degree)| {
+    let degrees = source.degrees();
+    let ruled = degrees.contains(&1) && initial.iter().any(|axis| axis.len() > 1);
+    let kinked = initial.iter().zip(degrees).any(|(axis, degree)| {
         axis.windows(2)
             .any(|pair| pair[1].source_span - pair[0].source_span + 1 >= degree)
-    }) {
+    });
+    if !kinked && !ruled {
         return Ok(None);
     }
     let approx = approximation(source, dec)?;
     let distance64 = distance.to_f64_nearest();
     let target = tolerance * &Rational::from_ratio(49, 50).unwrap();
     let target64 = target.to_f64_nearest();
-    let Some(kinks::Plan { mut axes, joins }) =
-        kinks::plan(&approx, initial, distance64, target64, dec)?
-    else {
-        return Ok(None);
+    let (mut axes, joins) = if kinked {
+        let kinks::Plan {
+            axes,
+            joins,
+            precut,
+        } = kinks::plan(&approx, initial, distance64, target64, dec)?;
+        if !precut && !ruled {
+            return Ok(None);
+        }
+        (axes, joins)
+    } else {
+        (initial.clone(), [BTreeSet::new(), BTreeSet::new()])
     };
     let mut fit = Fit {
         source: carrier,

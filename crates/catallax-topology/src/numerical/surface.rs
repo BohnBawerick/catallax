@@ -598,6 +598,7 @@ fn sampled_candidate(
     candidate.extracted(requested.each_ref().map(|a| a.each_ref()), dec)
 }
 
+#[derive(Clone)]
 struct OffsetInterval {
     source_span: usize,
     bounds: [Rational; 2],

@@ -318,6 +318,49 @@ fn certified_offsets_bound_both_sides_of_rational_saddles() {
 }
 
 #[test]
+fn imported_nonplanar_offset_bounds_signed_position_after_refinement() {
+    let target = q("1/400");
+    let (fit, work) = with_operation_budget(100_000_000, || {
+        let mut dec = Decider::default();
+        // A bicubic representation of S(u,v) = (u, v, uv).
+        let coordinates = ["0", "1/3", "2/3", "1"].map(q);
+        let points = coordinates
+            .iter()
+            .flat_map(|u| {
+                coordinates
+                    .iter()
+                    .map(move |v| [u.clone(), v.clone(), u * v])
+            })
+            .collect();
+        let knots = || ["0", "0", "0", "0", "1", "1", "1", "1"].map(q).to_vec();
+        let source = RationalSplineSurface::new(
+            [3; 2],
+            [knots(), knots()],
+            [4; 2],
+            points,
+            vec![q("1"); 16],
+            &dec,
+        )
+        .unwrap();
+        catallax_topology::numerical::surface::certified_offset(
+            &source,
+            q("1/8"),
+            &target,
+            &mut dec,
+        )
+    });
+    let fit = fit.unwrap();
+    assert!(!work.exhausted && fit.error_upper_mm() <= &target);
+    // The unit normal at (3/4, 0) is (0, -3/5, 4/5).
+    assert_offset_point(
+        &fit,
+        [&q("3/4"), &q("0")],
+        ["3/4", "-3/40", "1/10"].map(q),
+        &Decider::default(),
+    );
+}
+
+#[test]
 fn certified_offset_preserves_tiny_signed_steps_on_a_translated_saddle() {
     let mut dec = Decider::default();
     let knots = ["0", "0", "1", "1"].map(q).to_vec();

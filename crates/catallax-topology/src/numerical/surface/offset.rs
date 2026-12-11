@@ -3,6 +3,10 @@ use catallax_numbers::{MPoly, UPoly};
 use catallax_shapes::{SplineSupport, spline_tools::BicubicGrid};
 use std::borrow::Cow;
 
+mod adaptive;
+
+const ADAPTIVE_WORK: u64 = 60_000_000;
+
 /// A fitted spline and its proved whole-face position error bound.
 /// This certificate makes no claim about offset regularity or solid topology.
 #[derive(Debug)]
@@ -751,6 +755,37 @@ fn offset_within<'a>(
         ));
     }
     let normal = planar_normal(source, dec)?;
+    if let Some(digits) = digits
+        && normal.is_none()
+        && source
+            .degrees()
+            .iter()
+            .all(|degree| (2..=3).contains(degree))
+        && catallax_numbers::operation_work_left().is_some_and(|left| left >= ADAPTIVE_WORK)
+    {
+        let before = catallax_numbers::current_operation_work().refunded;
+        let fit = catallax_numbers::capped_attempt(|| {
+            catallax_numbers::cap_attempt(ADAPTIVE_WORK);
+            adaptive::fit(
+                source,
+                carrier,
+                &intervals,
+                &distance_mm,
+                tolerance,
+                digits,
+                dec,
+            )
+        });
+        if let Ok(fit) = fit {
+            return Ok(fit);
+        }
+        // Keep both strategies within the caller's fit cap. Refunding the
+        // adaptive strategy clears its own cap, not the work it already did.
+        let spent = catallax_numbers::current_operation_work()
+            .refunded
+            .saturating_sub(before);
+        dec.charge_work(spent)?;
+    }
     let classify = if normal.is_some() {
         cubic_planar_direction
     } else {

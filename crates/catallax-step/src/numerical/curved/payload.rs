@@ -173,6 +173,14 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
             curves.push(CurveValues::Native(written.entity));
             continue;
         }
+        if let Curve::Ellipse(source) = &edge.curve {
+            let (entity, written, parameters) =
+                super::super::analytic::rounded_ellipse(w, source, edge, &definition.vertices)?;
+            edge.parameters = parameters;
+            edge.curve = Curve::Ellipse(written);
+            curves.push(CurveValues::Native(entity));
+            continue;
+        }
         let original_parameters = edge.parameters.clone();
         for value in &mut edge.parameters {
             *value = parameter(value, &mut errors, options, w.dec)?;
@@ -268,7 +276,10 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                     reference,
                 }));
             }
-            Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_) => {
+            Surface::Cylinder(_)
+            | Surface::EllipticCylinder(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_) => {
                 let (entity, surface) =
                     super::super::analytic::rounded_native_surface(w, &face.key, &face.surface)?;
                 face.surface = surface;
@@ -344,6 +355,12 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                 return Err(bad(
                     "unsupported",
                     "a closed circle with a fitted pcurve needs a jointly representable full-period knot domain",
+                ));
+            }
+            if matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1] {
+                return Err(bad(
+                    "unsupported",
+                    "a closed ellipse with a fitted pcurve needs a jointly representable full-period knot domain",
                 ));
             }
             trim.curve = spline::uv_curve(

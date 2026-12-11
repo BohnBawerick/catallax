@@ -164,7 +164,10 @@ pub(super) fn build(
             }
             if matches!(
                 definition.faces[*face_index].surface,
-                Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_)
+                Surface::Cylinder(_)
+                    | Surface::EllipticCylinder(_)
+                    | Surface::Sphere(_)
+                    | Surface::Torus(_)
             ) {
                 let (curve, actual) = super::analytic::pcurve(
                     &mut w,
@@ -233,14 +236,15 @@ pub(super) fn build(
                 })
             };
             let start = match face.surface {
-                Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_) => {
-                    super::analytic::seam_loop_start(
-                        boundary,
-                        &definition.edges,
-                        face.sense,
-                        w.dec,
-                    )?
-                }
+                Surface::Cylinder(_)
+                | Surface::EllipticCylinder(_)
+                | Surface::Sphere(_)
+                | Surface::Torus(_) => super::analytic::seam_loop_start(
+                    boundary,
+                    &definition.edges,
+                    face.sense,
+                    w.dec,
+                )?,
                 Surface::BSpline(_) if seam() => super::analytic::seam_loop_start(
                     boundary,
                     &definition.edges,

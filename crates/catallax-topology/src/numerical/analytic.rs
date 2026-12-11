@@ -286,6 +286,7 @@ struct ProjectedCircle {
     center: [Ball; 2],
     enclosing_radius: Rational,
     interior_radius: Option<Rational>,
+    facing: Sign,
 }
 
 fn projected_circle(
@@ -308,6 +309,7 @@ fn projected_circle(
         .enclose_budgeted_at(&circle.radius_sq, BITS)?
         .sqrt()
         .ok_or_else(|| bad("trim", "circular boundary radius is unresolved"))?;
+    let mut facing = Sign::Zero;
     let interior_radius = if outer {
         let Surface::Plane(plane) = &face.surface else {
             return Err(bad("trim", "circular boundary needs a planar support"));
@@ -325,6 +327,11 @@ fn projected_circle(
         let dot = &normal[0] * &plane_normal[0]
             + &normal[1] * &plane_normal[1]
             + &normal[2] * &plane_normal[2];
+        if dot.lo().sign() == Sign::Positive {
+            facing = Sign::Positive;
+        } else if dot.hi().sign() == Sign::Negative {
+            facing = Sign::Negative;
+        }
         let normal_sq = normal[0].square() + normal[1].square() + normal[2].square();
         let plane_sq =
             plane_normal[0].square() + plane_normal[1].square() + plane_normal[2].square();
@@ -343,6 +350,7 @@ fn projected_circle(
         center,
         enclosing_radius: &radius.hi() + tolerance,
         interior_radius,
+        facing,
     })
 }
 
@@ -381,9 +389,46 @@ type EnclosedRims = BTreeMap<(usize, usize), EnclosedRim>;
 struct EnclosedRim {
     // The rim's projected centre, a point of its cleared disk.
     center: [Rational; 2],
-    // The projected carrier centre of each arc that holds the disk, by the
-    // arc's trim in its boundary.
-    arcs: BTreeMap<usize, [Rational; 2]>,
+    arcs: BTreeMap<usize, HoldingArc>,
+}
+
+#[derive(Debug)]
+struct HoldingArc {
+    center: [Rational; 2],
+    turn: Sign,
+    wide: bool,
+}
+
+impl HoldingArc {
+    fn segment_holds(&self, a: &[Rational; 2], b: &[Rational; 2], point: &[Rational; 2]) -> bool {
+        let center = &self.center;
+        let from = side(center, a, point);
+        let to = side(center, b, point);
+        let against = opposite(self.turn);
+        let across = super::orient(center, a, b).sign();
+        let apart = (0..2)
+            .map(|axis| (&a[axis] - &center[axis]) * (&b[axis] - &center[axis]))
+            .fold(Rational::zero(), |sum, product| sum + product)
+            .sign();
+        let under = from == self.turn && to == against;
+        let over = !(to == self.turn && from == against);
+        let meets_arc = if apart != Sign::Positive {
+            match across {
+                Sign::Zero => from == self.turn,
+                _ if across == self.turn => under,
+                _ => over,
+            }
+        } else if self.wide {
+            across != against || over
+        } else {
+            across == self.turn && under
+        };
+
+        let ahead = super::orient(a, b, point);
+        let nearing = moved(&(&ahead - &super::orient(a, b, center)), a, b);
+        let meets_chord = from != to && nearing == opposite(moved(&ahead, a, b));
+        meets_arc != meets_chord
+    }
 }
 
 /// The complete rims of a planar face and what their disk clearance found.
@@ -408,53 +453,17 @@ impl<'a> ClearedCircles<'a> {
         complete_circle(&self.face.loops[index], self.edges).is_some()
     }
 
-    /// Whether the complete rim `circle` lies inside `boundary`, decided
-    /// against that boundary's arcs. `sampled` is the boundary's polygon,
-    /// with `SUBDIVISIONS` chords for each trim. It is `None` when no arc's
-    /// carrier holds the rim. Every chord is then clear of the rim and the
-    /// polygon witness stands.
-    ///
-    /// Clearance left the rim's whole disk off the boundary, so every point
-    /// of the disk has the same answer and the centre gives it. The boundary
-    /// winds round the centre as its polygon does, plus once for each region
-    /// between an arc and one of its chords that holds the centre. Such a
-    /// region lies in the arc's carrier disk. A carrier clear of the rim
-    /// therefore adds nothing. A carrier that holds the rim adds each chord
-    /// that the segment from the carrier's centre to the rim's centre
-    /// crosses, because that segment stays inside the carrier and off the arc.
-    ///
-    /// The answer is exact and never a refusal, because `side` breaks every
-    /// tie. It charges nothing, so an allowance that covered the polygon
-    /// checks still covers the face. The chords it reads and its arithmetic
-    /// are counted as uncharged work. The polygon witness has already paid
-    /// for a walk over the same chords.
-    pub(super) fn inside(
-        &self,
-        circle: usize,
-        boundary: usize,
-        sampled: &[NumericalTrim],
-    ) -> Option<bool> {
+    pub(super) fn inside(&self, circle: usize, boundary: usize) -> Option<bool> {
         let rim = self.enclosed.get(&(circle, boundary))?;
         let point = &rim.center;
         let mut inside = false;
-        for (trim, chords) in sampled.chunks(SUBDIVISIONS as usize).enumerate() {
-            let carrier = rim.arcs.get(&trim);
-            for chord in chords {
-                count_uncharged_work(1);
-                let [a, b] = &chord.uv;
-                let level = (a[1] > point[1]) != (b[1] > point[1]);
-                if !level && carrier.is_none() {
-                    continue;
-                }
-                let side_of_chord = side(a, b, point);
-                // The polygon's own crossing of the ray to the right.
-                inside ^= level && (side_of_chord == Sign::Positive) == (b[1] > a[1]);
-                if let Some(carrier) = carrier {
-                    let side_of_carrier = super::orient(a, b, carrier).sign();
-                    inside ^= side_of_carrier != Sign::Zero
-                        && side_of_chord != side_of_carrier
-                        && side(carrier, a, point) != side(carrier, b, point);
-                }
+        for (index, trim) in self.face.loops[boundary].iter().enumerate() {
+            count_uncharged_work(1);
+            let [a, b] = &trim.uv;
+            inside ^= (a[1] > point[1]) != (b[1] > point[1])
+                && (side(a, b, point) == Sign::Positive) == (b[1] > a[1]);
+            if let Some(arc) = rim.arcs.get(&index) {
+                inside ^= arc.segment_holds(a, b, point);
             }
         }
         Some(inside)
@@ -466,18 +475,30 @@ impl<'a> ClearedCircles<'a> {
 // open disk inside it and takes it off every line through two distinct
 // points, so a centre on a chord or in line with a vertex still has a side.
 fn side(a: &[Rational; 2], b: &[Rational; 2], point: &[Rational; 2]) -> Sign {
+    moved(&super::orient(a, b, point), a, b)
+}
+
+fn moved(value: &Rational, a: &[Rational; 2], b: &[Rational; 2]) -> Sign {
     let sign = |order| match order {
         Ordering::Less => Sign::Negative,
         Ordering::Equal => Sign::Zero,
         Ordering::Greater => Sign::Positive,
     };
-    match super::orient(a, b, point).sign() {
+    match value.sign() {
         // orient gains e^2 (b.x - a.x) - e (b.y - a.y).
         Sign::Zero => match a[1].cmp(&b[1]) {
             Ordering::Equal => sign(b[0].cmp(&a[0])),
             order => sign(order),
         },
         decided => decided,
+    }
+}
+
+fn opposite(sign: Sign) -> Sign {
+    match sign {
+        Sign::Negative => Sign::Positive,
+        Sign::Zero => Sign::Zero,
+        Sign::Positive => Sign::Negative,
     }
 }
 
@@ -562,7 +583,21 @@ fn circle_clearance(
                         return Err(bad("trim", "circular arc lacks continuous rim clearance"));
                     }
                     if holds_rim {
-                        arcs.insert(index, other.center.each_ref().map(Ball::mid));
+                        let span = &edge.parameters[1] - &edge.parameters[0];
+                        let forward =
+                            (span.sign() == Sign::Positive) == (trim.sense == Sense::Same);
+                        arcs.insert(
+                            index,
+                            HoldingArc {
+                                center: other.center.each_ref().map(Ball::mid),
+                                turn: if forward {
+                                    other.facing
+                                } else {
+                                    opposite(other.facing)
+                                },
+                                wide: span.abs() > Ball::pi(BITS).mid(),
+                            },
+                        );
                     }
                     continue;
                 }

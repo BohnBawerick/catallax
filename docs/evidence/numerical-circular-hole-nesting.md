@@ -5,17 +5,21 @@ Numerical admission samples each arc of a planar boundary into eight chords. It 
 - a complete circular hole inside another hole whose rim is two semicircles, placed between a chord and its arc
 - a complete circular hole in the bay of a concave outer arc, which is off the face
 
-Both now refuse with `numerical.invalid-trim`.
+A recorded arc with parameters near 2^126 can also put an interior sample at the carrier centre. The resulting polygon misses a complete rim inside the arc and its closing line.
+
+The corrected check refuses these cases with `numerical.invalid-trim`.
 
 ## The decision
 
 A complete rim reaches the nesting check only after disk clearance. Clearance proves that the rim's disk, grown by the tolerance, misses every line of the other boundary. For each arc it proves that the disk lies outside the arc's carrier disk or inside it, again with the tolerance to spare. The disk therefore meets no part of the boundary, and all of it is on one side. [`ClearedCircles::inside`](../../crates/catallax-topology/src/numerical/analytic.rs) finds that side at the rim's centre.
 
-The boundary winds round the centre as its chord polygon does, plus once for each region between an arc and one of its chords that holds the centre. Such a region lies in the arc's carrier disk, so an arc whose carrier is clear of the rim adds nothing. A carrier that holds the rim also holds the segment from its own centre to the rim's centre. That segment cannot meet the arc, so it ends in one of the arc's regions exactly when it crosses the arc's chords an odd number of times. The decision is the polygon's ray crossings plus those chord crossings, taken modulo two. Clearance leaves the tolerance between the rim's disk and each carrier on both sides, so a trim end that sits within the tolerance of its arc changes neither statement.
+The check starts with the winding parity of the chords between the declared trim ends. An arc changes that parity when the rim's centre lies between the arc and its chord. Clearance excludes that region for any arc whose carrier excludes the rim. For a carrier that holds the rim, the check takes the ray from the rim centre away from the carrier centre. The parity changes when the ray crosses exactly one of the arc and the chord.
 
-- **No refusal.** The check returns inside or outside for every input. An orientation of zero takes the sign it has after the centre moves by (e, e^2) for small positive e. The moved point is still in the disk and on no line through two sampled points, so its answer is the disk's answer.
-- **No charge.** The polygon checks run first with their old charges, and the new check charges nothing. A request allowance that admitted a face on the base admits it here with the same charged work. The chords the check reads and its arithmetic go to the request's uncharged work. The polygon witness has already paid for a walk over the same chords.
-- **No second evaluation of an arc.** The check reads the sampled points the polygon check already holds and the carrier centres that clearance enclosed. Whole turns added to an arc's parameters cannot change it.
+The two trim ends and the projected carrier centre give the angle of the arc in the face's parameters. The order of the parameters, the trim sense and the carrier's facing give the direction of travel. When the endpoints lie within a quarter turn of each other, the parameter span distinguishes an almost full turn from a short arc. The test uses the declared ends within the admitted tolerance, which the clearance margin covers.
+
+- **Sampling.** The arc decision uses the declared ends and the parameter span. It evaluates no interior samples. The earlier polygon checks still use samples and can depend on the absolute parameters.
+- **Ties.** An orientation of zero takes the sign it has after the centre moves by (e, e^2) for small positive e. The moved point stays in the cleared disk.
+- **Work.** The polygon checks keep their charges. The analytic decision adds only uncharged work for the trims it reads and the arithmetic it performs.
 - **Refusals only grow.** A hole is refused when the polygon or the arcs put it inside another hole, and when either puts it outside the outer loop. Every face the base refused still refuses.
 
 The check runs for a pair of one complete rim and one other boundary that has an arc whose carrier holds the rim. Both hole orders, recorded admission and the analytic pass ahead of a native polygon reach it through the same call. Every other pair keeps the polygon decision. That includes two boundaries of lines and arcs with no complete rim, which have no clearance proof to build on.
@@ -34,27 +38,27 @@ The tests are in [`analytic/tests.rs`](../../crates/catallax-topology/src/numeri
 | Recorded rim of radius 2^-80, eight radii inside the inner arc, tolerance 2^-80, both hole orders | `admit_recorded` | admits, 13,730 work | admits, 13,730 work |
 | The same with 2^90 turns added to both arcs' parameters, both hole orders | `admit_recorded` | admits, 13,730 work | admits, 13,730 work |
 
-`a_rim_centre_on_a_chord_or_level_with_a_vertex_is_still_decided` runs the decision on chords with exact rational ends. A centre that lies on a chord, or level with two vertices, or at the carrier's centre gets the answer of the points beside it. The same test runs the decision under an allowance of zero. It still answers, charges nothing and reports the chords it read as uncharged work.
+The recorded-arc regression uses five radians from 2^126 + 39/4 and a rim of radius 0.001 at (0.95, 0). The polygon alone passes. The recorded admission test requires a nesting refusal in both hole orders.
 
-At the head, `cargo clippy --workspace --all-targets -- -D warnings` is clean and the `catallax-numbers`, `catallax-topology`, `catallax-import` and `catallax-step` suites pass in a release build.
+The rational-endpoint test covers centres on chords, at the carrier centre and beside a chord that narrowly misses the carrier centre. It also checks that an allowance of zero leaves the decision available and that the work is counted.
 
 ## Census controls
 
-All 822 published Phase 6 passes ran on base `fec6609e0675f531935dddd1c4d94acf46c86bb1` and head `67665c917175095e8572cb3ff1504f985029c8ba`, at the default allowance of 20 million and at `u64::MAX`. The observer's response records each body's admission, tier and proof, every charged work counter and the SHA-256 of each exported STEP file. It does not record exact query answers, so the admissions and export hashes stand in for them.
+All 822 published Phase 6 passes ran on base `fec6609e0675f531935dddd1c4d94acf46c86bb1` and snapshot `67665c917175095e8572cb3ff1504f985029c8ba`, at the default allowance of 20 million and at `u64::MAX`. The observer's response records each body's admission, tier and proof, every charged work counter and the SHA-256 of each exported STEP file. It does not record exact query answers, so the admissions and export hashes stand in for them.
 
 | Work allowance | Identical responses | Controls with different total work | Controls with over 10% more total work |
 | --- | ---: | ---: | ---: |
 | Default (20 million) | 822 / 822 | 124 | 0 |
 | Uncapped (`u64::MAX`) | 822 / 822 | 137 | 0 |
 
-| Work allowance | Stage | Charged work, base | Charged work, head | Total work, base | Total work, head |
+| Work allowance | Stage | Charged work, base | Charged work, snapshot | Total work, base | Total work, snapshot |
 | --- | --- | ---: | ---: | ---: | ---: |
 | Default | Open | 2,601,051,195 | 2,601,051,195 | 13,651,735,965 | 13,652,931,960 |
 | Default | Export | 445,324,426 | 445,324,426 | 4,393,984,656 | 4,393,984,656 |
 | Uncapped | Open | 2,926,612,703,482 | 2,926,612,703,482 | 4,566,434,449,160 | 4,566,437,298,185 |
 | Uncapped | Export | 891,755,478 | 891,755,478 | 6,936,688,310 | 6,936,688,310 |
 
-Total work adds refunded and uncharged work to charged work. The compared responses leave those two counters out, because the scratch observer adds them. Opening total work rose by 0.009% at the default allowance and by less than 0.0001% uncapped. Later commits on the branch change only tests and this page.
+Total work adds refunded and uncharged work to charged work. The compared responses leave those two counters out, because the scratch observer adds them. Opening total work rose by 0.009% at the default allowance and by less than 0.0001% uncapped. These figures predate the correction for collapsed arc samples.
 
 ### Rerun procedure
 

@@ -279,15 +279,13 @@ pub(super) fn check_loops(
     if !index.has_face(face_index) {
         return analytic::check_loops(face, edges, tolerance, dec);
     }
-    let analytic_family = matches!(
-        face.surface,
-        Surface::Cylinder(_) | Surface::EllipticCylinder(_)
-    ) || (matches!(face.surface, Surface::Plane(_))
-        && face.loops.iter().flatten().any(|trim| {
-            edges
-                .get(trim.edge)
-                .is_some_and(|edge| analytic::is_conic(&edge.curve))
-        }));
+    let analytic_family = matches!(face.surface, Surface::Cylinder(_))
+        || (matches!(face.surface, Surface::Plane(_))
+            && face.loops.iter().flatten().any(|trim| {
+                edges
+                    .get(trim.edge)
+                    .is_some_and(|edge| matches!(edge.curve, Curve::Circle(_)))
+            }));
     if analytic_family {
         analytic::check_loops(face, edges, tolerance, dec)?;
     }
@@ -317,7 +315,7 @@ pub(super) fn check_loops(
                     });
                     previous = at;
                 }
-            } else if (analytic::is_conic(&edge.curve) || matches!(edge.curve, Curve::BSpline(_)))
+            } else if matches!(edge.curve, Curve::Circle(_) | Curve::BSpline(_))
                 && matches!(face.surface, Surface::Plane(_))
             {
                 let [a, b] = if trim.sense == Sense::Same {

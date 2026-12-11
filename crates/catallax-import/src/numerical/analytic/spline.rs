@@ -224,57 +224,42 @@ pub(super) fn carrier(
                         (fit.net().clone(), Some(fit.error_upper_mm().clone()))
                     }
                     OffsetBasis::Revolution(revolution) => {
-                        let full = if previous.is_none() {
+                        let global = if previous.is_none() {
                             let full =
                                 decimal_parameters(revolution.clone().surface(dec)?.geometry, dec)?;
-                            match fit_offset(
+                            Some(fit_offset(
                                 &full,
                                 &distance,
                                 &target,
                                 n::surface::certified_global_offset,
                                 dec,
-                            ) {
-                                Ok(fit) => Some((full, Some(fit))),
-                                Err(_) => Some((full, None)),
-                            }
+                            ))
                         } else {
                             None
                         };
-                        if let Some((_, Some(fit))) = full {
+                        if let Some(Ok(fit)) = global {
                             (fit.net().clone(), Some(fit.error_upper_mm().clone()))
                         } else {
                             dec.check_deadline()?;
-                            if let Some(strip) = revolution.meridian_strip(dec)? {
-                                let strip = decimal_parameters(strip, dec)?;
-                                let fit = fit_offset(
-                                    &strip,
-                                    &distance,
-                                    &target,
-                                    n::surface::certified_offset,
-                                    dec,
+                            let strip = revolution.meridian_strip(dec)?.ok_or_else(|| {
+                                refused(
+                                    face,
+                                    "the revolution offset needs a certified meridian strip",
                                 )
-                                .map_err(|error| fit_error(&error))?;
-                                (
-                                    revolution.sweep_fit(fit.net(), dec)?,
-                                    Some(fit.error_upper_mm().clone()),
-                                )
-                            } else {
-                                let full = match full {
-                                    Some((full, _)) => full,
-                                    None => {
-                                        decimal_parameters(revolution.surface(dec)?.geometry, dec)?
-                                    }
-                                };
-                                let fit = fit_offset(
-                                    &full,
-                                    &distance,
-                                    &target,
-                                    n::surface::certified_adaptive_offset,
-                                    dec,
-                                )
-                                .map_err(|error| fit_error(&error))?;
-                                (fit.net().clone(), Some(fit.error_upper_mm().clone()))
-                            }
+                            })?;
+                            let strip = decimal_parameters(strip, dec)?;
+                            let fit = fit_offset(
+                                &strip,
+                                &distance,
+                                &target,
+                                n::surface::certified_offset,
+                                dec,
+                            )
+                            .map_err(|error| fit_error(&error))?;
+                            (
+                                revolution.sweep_fit(fit.net(), dec)?,
+                                Some(fit.error_upper_mm().clone()),
+                            )
                         }
                     }
                     OffsetBasis::Surface(_) => {

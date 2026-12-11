@@ -158,7 +158,6 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
     }
     let mut curves = Vec::with_capacity(definition.edges.len());
     let mut phase_checks = Vec::new();
-    let mut ellipse_phase_error = Rational::zero();
     for edge in &mut definition.edges {
         if let Curve::Circle(source) = &edge.curve {
             let written =
@@ -172,15 +171,6 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
             edge.curve = Curve::Circle(written.circle);
             phase_checks.push(written.phase);
             curves.push(CurveValues::Native(written.entity));
-            continue;
-        }
-        if let Curve::Ellipse(source) = &edge.curve {
-            let (entity, written, parameters, shift) =
-                super::super::analytic::rounded_ellipse(w, source, edge, &definition.vertices)?;
-            edge.parameters = parameters;
-            ellipse_phase_error = ellipse_phase_error.max(shift);
-            edge.curve = Curve::Ellipse(written);
-            curves.push(CurveValues::Native(entity));
             continue;
         }
         let original_parameters = edge.parameters.clone();
@@ -278,10 +268,7 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                     reference,
                 }));
             }
-            Surface::Cylinder(_)
-            | Surface::EllipticCylinder(_)
-            | Surface::Sphere(_)
-            | Surface::Torus(_) => {
+            Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_) => {
                 let (entity, surface) =
                     super::super::analytic::rounded_native_surface(w, &face.key, &face.surface)?;
                 face.surface = surface;
@@ -293,19 +280,12 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                         [edge.vertices[1], edge.vertices[0]]
                     };
                     for (slot, vertex) in vertices.into_iter().enumerate() {
-                        let written = super::super::analytic::uv(
+                        trim.uv[slot] = super::super::analytic::uv(
                             &face.surface,
                             &definition.vertices[vertex].position,
                             &trim.uv[slot],
                             w.dec,
                         )?;
-                        if matches!(face.surface, Surface::EllipticCylinder(_)) {
-                            for (after, before) in written.iter().zip(&trim.uv[slot]) {
-                                ellipse_phase_error =
-                                    ellipse_phase_error.max((after - before).abs());
-                            }
-                        }
-                        trim.uv[slot] = written;
                     }
                 }
                 super::super::analytic::normalize_cylinder_cell(face, w.dec)?;
@@ -366,12 +346,6 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                     "a closed circle with a fitted pcurve needs a jointly representable full-period knot domain",
                 ));
             }
-            if matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1] {
-                return Err(bad(
-                    "unsupported",
-                    "a closed ellipse with a fitted pcurve needs a jointly representable full-period knot domain",
-                ));
-            }
             trim.curve = spline::uv_curve(
                 &trim.curve,
                 parameters,
@@ -382,7 +356,6 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
             )?;
         }
     }
-    errors.spline.max_parameter_error = &errors.spline.max_parameter_error + &ellipse_phase_error;
     Ok(Payload {
         definition,
         native_trims,

@@ -10,8 +10,6 @@ use catallax_topology::numerical::{self as n, NumericalDefinition};
 const BITS: u32 = 128;
 
 mod cones;
-mod ellipses;
-pub(super) use ellipses::rounded_ellipse;
 mod spheres;
 mod toroids;
 
@@ -161,7 +159,6 @@ pub(super) fn uv(
             let [x, y, z] = local(&cylinder.origin, &cylinder.axis, &cylinder.ref_dir, p)?;
             Ok([angle(&x, &y, &old[0], dec)?, z.mid()])
         }
-        Surface::EllipticCylinder(cylinder) => ellipses::uv(cylinder, p, old, dec),
         Surface::Cone(cone) => cones::uv(cone, p, old, dec),
         Surface::Sphere(sphere) => spheres::uv(sphere, p, old, dec),
         Surface::Torus(torus) => toroids::uv(torus, p, old, dec),
@@ -252,7 +249,6 @@ pub(super) fn rounded_native_surface(
                 }),
             ))
         }
-        Surface::EllipticCylinder(cylinder) => ellipses::surface(w, key, cylinder),
         Surface::Sphere(sphere) => spheres::rounded(w, key, sphere),
         Surface::Torus(torus) => toroids::rounded(w, key, torus),
         _ => Err(bad(
@@ -668,10 +664,7 @@ pub(super) fn normalize_cylinder_cell(
     face: &mut n::NumericalFace,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
-    if !matches!(
-        face.surface,
-        Surface::Cylinder(_) | Surface::EllipticCylinder(_)
-    ) {
+    if !matches!(face.surface, Surface::Cylinder(_)) {
         return Ok(());
     }
     let [boundary] = face.loops.as_mut_slice() else {

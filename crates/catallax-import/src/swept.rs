@@ -231,14 +231,6 @@ impl Revolution {
     }
 }
 
-/// The exact source frame of an axial ellipse extrusion, before any
-/// numerical trim admission. A negative sweep reverses the source normal.
-pub(crate) struct AxialEllipse {
-    pub(crate) frame: Placement,
-    pub(crate) axes: [Rational; 2],
-    pub(crate) reversed: bool,
-}
-
 impl Reader<'_> {
     pub(super) fn revolution(&self, id: u64) -> Result<Surface, ImportRefusal> {
         Ok(Surface::BSpline(
@@ -268,42 +260,6 @@ impl Reader<'_> {
             origin,
             axis,
         })
-    }
-
-    pub(super) fn axial_ellipse(&self, id: u64) -> Result<Option<AxialEllipse>, ImportRefusal> {
-        use crate::planar_arithmetic as a;
-        use catallax_numbers::Sign;
-
-        let args = self.args(id, "SURFACE_OF_LINEAR_EXTRUSION")?;
-        let Curve::Ellipse(frame, first, second) = self.curve(reference(args, 1)?)? else {
-            return Ok(None);
-        };
-        if first == second {
-            return Ok(None);
-        }
-        let vector = self.args(reference(args, 2)?, "VECTOR")?;
-        let direction = self.direction(reference(vector, 1)?)?;
-        let magnitude = self.length(vector, 2)?;
-        if magnitude.is_zero() {
-            return Err(malformed("extrusion vector must not be zero"));
-        }
-        let mut meter = Decider::new(*self.dec.policy());
-        meter.set_deadline(self.dec.deadline());
-        if a::cross(&direction, &frame.axis, &mut meter)?
-            .iter()
-            .any(|x| !x.is_zero())
-        {
-            return Ok(None);
-        }
-        let alignment = a::dot(&direction, &frame.axis, &mut meter)?.sign();
-        if alignment == Sign::Zero {
-            return Err(malformed("extrusion direction must not be zero"));
-        }
-        Ok(Some(AxialEllipse {
-            frame,
-            axes: [first, second],
-            reversed: alignment != magnitude.sign(),
-        }))
     }
 
     pub(super) fn linear_extrusion(

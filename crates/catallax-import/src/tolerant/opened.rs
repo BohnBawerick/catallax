@@ -405,7 +405,7 @@ fn open_prepared(
         checked_upgrade_work_used: 0,
     };
     let before = current_operation_work().used;
-    let mut spline = PendingSplines::default();
+    let mut spline = BTreeMap::new();
     let repairs = if operation_budget_active() {
         checked_admit(
             &parsed,
@@ -492,7 +492,7 @@ fn upgrade_options(maximum_mm: &catallax_numbers::Rational) -> n::NumericalOptio
 fn upgrade_native(
     result: &mut OpenedStep,
     step: &StepId,
-    spline: &mut PendingSplines,
+    spline: &mut BTreeMap<usize, SplineCandidate>,
     dec: &mut Decider,
 ) -> Vec<(usize, SplineCandidate)> {
     let native = result.native_admission.as_ref().expect("native outcomes");
@@ -533,8 +533,8 @@ fn upgrade_native(
             .inspect_err(|_| {
                 if numerical::spline_parts(&definition) {
                     let index = body.source_index();
-                    spline.checked.remove(&index);
-                    spline.original.remove(&index);
+                    spline.remove(&index);
+
                     candidates.push((
                         index,
                         SplineCandidate {
@@ -623,7 +623,7 @@ pub fn open_checked_step(
         native_admission_work_used: 0,
         checked_upgrade_work_used: 0,
     };
-    let mut spline = PendingSplines::default();
+    let mut spline = BTreeMap::new();
     let repairs = checked_admit(
         &parsed,
         step,
@@ -642,7 +642,7 @@ fn checked_admit(
     step: &StepId,
     result: &mut OpenedStep,
     bounds: healing::IncidenceBounds,
-    spline: &mut PendingSplines,
+    spline: &mut BTreeMap<usize, SplineCandidate>,
     dec: &mut Decider,
 ) -> Vec<RepairCandidate> {
     checked_admit_under(n::gap::EDGE_WORK, parsed, step, result, bounds, spline, dec)
@@ -663,34 +663,24 @@ struct SplineCandidate {
     recorded: Option<catallax_numbers::Rational>,
 }
 
-#[derive(Default)]
-struct PendingSplines {
-    checked: BTreeMap<usize, SplineCandidate>,
-    original: BTreeMap<usize, SplineCandidate>,
-}
-
 fn admit_spline_candidates(
     parsed: &ParsedStep,
     result: &mut OpenedStep,
-    spline: &mut PendingSplines,
+    spline: &mut BTreeMap<usize, SplineCandidate>,
     native: &mut [(usize, SplineCandidate)],
     dec: &mut Decider,
 ) {
-    let checked = spline.checked.iter_mut().chain(
+    let checked = spline.iter_mut().chain(
         native
             .iter_mut()
             .map(|(index, candidate)| (&*index, candidate)),
     );
     if admit_spline_family(parsed, result, checked, SplineFamily::Legacy, dec) {
-        let extended = spline
-            .checked
-            .iter_mut()
-            .chain(
-                native
-                    .iter_mut()
-                    .map(|(index, candidate)| (&*index, candidate)),
-            )
-            .chain(&mut spline.original);
+        let extended = spline.iter_mut().chain(
+            native
+                .iter_mut()
+                .map(|(index, candidate)| (&*index, candidate)),
+        );
         admit_spline_family(parsed, result, extended, SplineFamily::Extended, dec);
     }
 }
@@ -724,16 +714,7 @@ fn admit_spline_family<'a>(
             continue;
         }
         if family == SplineFamily::Extended && !offsets.has_refusal() {
-            match numerical::has_axial_ellipse(definition, dec) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(error) => {
-                    if control_refusal(&error) {
-                        return false;
-                    }
-                    continue;
-                }
-            }
+            continue;
         }
         match numerical::admit_retained_definition(
             definition,
@@ -785,7 +766,7 @@ fn checked_admit_under(
     step: &StepId,
     result: &mut OpenedStep,
     bounds: healing::IncidenceBounds,
-    spline: &mut PendingSplines,
+    spline: &mut BTreeMap<usize, SplineCandidate>,
     dec: &mut Decider,
 ) -> Vec<RepairCandidate> {
     let mut repairs = Vec::new();
@@ -901,17 +882,6 @@ fn checked_admit_under(
         };
         let error = strict_refusal.error.clone();
         outcome.refusal = Some(error.clone().into());
-        if numerical::has_ellipse_extrusion_declaration(&definition) {
-            spline.original.insert(
-                index,
-                SplineCandidate {
-                    offsets: OffsetFits::default(),
-                    definition: definition.clone(),
-                    refusal: error.clone(),
-                    recorded: recorded.as_ref().map(|record| record.tolerance_mm.clone()),
-                },
-            );
-        }
         repairs.push(RepairCandidate {
             index,
             definition: Some(definition),
@@ -981,8 +951,7 @@ fn checked_admit_under(
                 )
                 .inspect_err(|_| {
                     if numerical::spline_parts(&definition) {
-                        spline.original.remove(&index);
-                        spline.checked.insert(
+                        spline.insert(
                             index,
                             SplineCandidate {
                                 offsets: OffsetFits::default(),
@@ -1566,7 +1535,7 @@ mod tests {
                     &step,
                     &mut result,
                     healing::IncidenceBounds::CapCertified,
-                    &mut PendingSplines::default(),
+                    &mut BTreeMap::new(),
                     &mut dec,
                 );
                 result

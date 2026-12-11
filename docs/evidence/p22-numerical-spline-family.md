@@ -123,9 +123,14 @@ bound. In `00004060` face `#49`, the full circular trim `#3088` has one
 It still needs a winding proof on the rational chart. Moving the angular
 seam alone cannot unwrap the loop.
 
-An axial ellipse fixture with retained elliptical rims exported as one solid:
-7 faces, 15 edges and 10 vertices. The independent raw builder accepted it.
-Batch 2 did not establish a new checked whole-file export in the census.
+Axial ellipse extrusions are deferred to a later P22 batch. The review found
+nested-hole and open-arc clearance gaps, ellipse acceptance outside the axial
+import in shared topology, and a risk that new fallbacks could spend work
+needed by earlier imports. A body combining an elliptic bore and a conical face
+could also pass admission and then fail STEP export. Batch 2 keeps the
+legacy-first order and leaves ellipse behavior as on main.
+
+Batch 2 has no new checked whole-file export established by the census.
 
 The whole-body probe for `00008292` did not export a solid even though all
 13 offset faces exported individually. Sending the original verified
@@ -159,8 +164,9 @@ the same tiers, work and output. Before the crease preflight, the
 `00009391` candidate took 56.90 s against 14.69 s at the same charged
 work in a separate paired run.
 
-These Batch 2 measurements predate the separate legacy and extended passes,
-reuse of legacy offset results, and the restriction to complete elliptical
-rims. The counts, timings and raw builder result above describe those earlier
-checkpoints. The revised census, clearance refusal count, paired timings and
-independent bore check await the evidence gate.
+These Batch 2 measurements predate the final retry and fit reuse changes.
+The earlier counts and timings describe partial checkpoints. Acceptance
+still requires the paired 35-file census and 40 controls at both allowances,
+work comparisons for untouched cases, and interleaved timings for
+`00009391` and `00009712` against main. The timing target is within 10%.
+Individual face exports do not establish checked whole-file export.

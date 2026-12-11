@@ -845,6 +845,14 @@ fn checked_admit_under(
         };
         let error = strict_refusal.error.clone();
         outcome.refusal = Some(error.clone().into());
+        if numerical::has_axial_ellipse(&definition, dec) {
+            spline.push(SplineCandidate {
+                index,
+                definition: definition.clone(),
+                refusal: error.clone(),
+                recorded: recorded.as_ref().map(|record| record.tolerance_mm.clone()),
+            });
+        }
         repairs.push(RepairCandidate {
             index,
             definition: Some(definition),
@@ -914,6 +922,7 @@ fn checked_admit_under(
                 )
                 .inspect_err(|_| {
                     if numerical::spline_parts(&definition) {
+                        spline.retain(|candidate| candidate.index != index);
                         spline.push(SplineCandidate {
                             index,
                             definition: definition.clone(),

@@ -954,6 +954,15 @@ pub(crate) fn spline_parts(file: &crate::StepFile) -> bool {
         })
 }
 
+/// An axial wall with separate rims needs the original loops, even when
+/// native healing has no closed candidate to send to numerical admission.
+pub(crate) fn has_axial_ellipse(file: &crate::StepFile, dec: &mut Decider) -> bool {
+    file.solids
+        .iter()
+        .flat_map(|solid| &solid.faces)
+        .any(|face| matches!(ellipses::Extrusion::read(face, dec), Ok(Some(_))))
+}
+
 /// The refusal `definition` would reach for a face or edge kind outside
 /// both families, found before any carrier is built. A spline face whose
 /// file gives its edges u/v curves is left to the native admission, which

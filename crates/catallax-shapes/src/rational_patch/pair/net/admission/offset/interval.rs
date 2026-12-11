@@ -7,8 +7,8 @@ use catallax_numbers::{Decider, Interval, Rational, Refusal, Sign};
 
 type Degrees = [usize; 2];
 
-pub(super) enum Span {
-    Within(Rational),
+pub(super) enum Span<T> {
+    Within(T),
     Outside,
     Unresolved,
 }
@@ -276,24 +276,58 @@ impl ErrorPolynomials {
         ])
     }
 
-    fn prove(
+    fn misses_at_corner(
         &self,
         distance: Interval,
         target: f64,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        dec.charge_work(4 * 16)?;
+        for i in [0, 1] {
+            for j in [0, 1] {
+                let at = |p: &Polynomial| p.at(i * p.degree[0], j * p.degree[1]);
+                let weight = at(&self.weight);
+                let n = self.normal.each_ref().map(at);
+                let norm = length(n);
+                if weight.lo() > 0.0 && norm.lo() > 0.0 {
+                    let error = std::array::from_fn(|k| {
+                        at(&self.delta[k]) / weight - distance * n[k] / norm
+                    });
+                    if length(error).lo() > target {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn prove(
+        &self,
+        distance: Interval,
+        tolerance: Interval,
         depth: usize,
         dec: &mut Decider,
-    ) -> Result<f64, Refusal> {
+    ) -> Result<Span<f64>, Refusal> {
         let bound = self.bound(distance, dec)?;
-        if bound <= target || depth == 6 {
-            return Ok(bound);
+        if bound <= tolerance.lo() {
+            return Ok(Span::Within(bound));
+        }
+        if self.misses_at_corner(distance, tolerance.hi(), dec)? {
+            return Ok(Span::Outside);
+        }
+        if depth == 6 {
+            return Ok(Span::Unresolved);
         }
         let [lo, hi] = self.split(depth % 2, dec)?;
-        let low = lo.prove(distance, target, depth + 1, dec)?;
-        if low > target {
-            return Ok(bound);
-        }
-        let high = hi.prove(distance, target, depth + 1, dec)?;
-        Ok(if high > target { bound } else { low.max(high) })
+        let low = match lo.prove(distance, tolerance, depth + 1, dec)? {
+            Span::Within(low) => low,
+            failure => return Ok(failure),
+        };
+        Ok(match hi.prove(distance, tolerance, depth + 1, dec)? {
+            Span::Within(high) => Span::Within(low.max(high)),
+            failure => failure,
+        })
     }
 }
 
@@ -303,7 +337,7 @@ pub(super) fn prove(
     distance: &Rational,
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<Span, Refusal> {
+) -> Result<Span<Rational>, Refusal> {
     let [degree_u, degree_v] = source[0].deg;
     if !(2..=3).contains(&degree_u)
         || !(2..=3).contains(&degree_v)
@@ -363,10 +397,11 @@ pub(super) fn prove(
         transverse: [t0.bernstein(dec)?, t1.bernstein(dec)?, t2.bernstein(dec)?],
         residual: residual.bernstein(dec)?,
     };
-    let bound = error.prove(distance, tolerance.lo(), 0, dec)?;
-    Ok(if bound <= tolerance.lo() {
-        Span::Within(Rational::from_f64_exact(bound).expect("finite nonnegative bound"))
-    } else {
-        Span::Unresolved
+    Ok(match error.prove(distance, tolerance, 0, dec)? {
+        Span::Within(bound) => {
+            Span::Within(Rational::from_f64_exact(bound).expect("finite nonnegative bound"))
+        }
+        Span::Outside => Span::Outside,
+        Span::Unresolved => Span::Unresolved,
     })
 }

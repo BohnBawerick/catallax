@@ -214,9 +214,13 @@ fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
     )
     .unwrap();
     let Some(BodyView::Numerical(body)) = opened.body(0) else {
+        let outcome = &opened.bodies()[0];
         panic!(
-            "elliptic extrusion was not admitted: {:?}",
-            opened.bodies()[0].refusal()
+            "elliptic extrusion was not admitted: {:?}: {:?}, {:?}, {:?}",
+            outcome.tier(),
+            outcome.refusal(),
+            outcome.checked_refusal(),
+            outcome.upgrade_refusal()
         );
     };
     assert!(body.definition().faces.iter().any(|face| {

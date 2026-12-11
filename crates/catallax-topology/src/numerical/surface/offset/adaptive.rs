@@ -315,11 +315,30 @@ impl Fit<'_> {
         let weights = vec![Rational::one(); points.len()];
         let unrounded = RationalSplineSurface::new([3; 2], knots, count, points, weights, dec)?;
         let mut max = Rational::zero();
-        for u in &axes[0] {
-            for v in &axes[1] {
+        for (i, u) in axes[0].iter().enumerate() {
+            for (j, v) in axes[1].iter().enumerate() {
                 let bounds = [u.bounds.clone(), v.bounds.clone()];
-                let tile =
-                    unrounded.extracted(bounds.each_ref().map(|axis| axis.each_ref()), dec)?;
+                // Only four controls per axis are active on this span.
+                // Extracting the full net again for every cell is quadratic.
+                let start = [2 * i, 2 * j];
+                let knots = unrounded.knots();
+                let local_knots =
+                    [0, 1].map(|axis| knots[axis][start[axis]..start[axis] + 8].to_vec());
+                let local_points = (start[0]..start[0] + 4)
+                    .flat_map(|row| {
+                        let first = row * count[1] + start[1];
+                        unrounded.controls()[first..first + 4].iter().cloned()
+                    })
+                    .collect();
+                let local = RationalSplineSurface::new(
+                    [3; 2],
+                    local_knots,
+                    [4; 2],
+                    local_points,
+                    vec![Rational::one(); 16],
+                    dec,
+                )?;
+                let tile = local.extracted(bounds.each_ref().map(|axis| axis.each_ref()), dec)?;
                 let certified = self.controls(&bounds, dec)?;
                 if tile.control_count() != [4; 2]
                     || tile.weights().iter().any(|w| w != &Rational::one())

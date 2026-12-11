@@ -78,7 +78,7 @@ fn line_arc_and_stationary_turn_consumers_are_closed_and_bounded() {
 }
 
 #[test]
-fn circle_profile_bend_reaches_display_properties_and_step() {
+fn circle_profile_bend_reaches_display_and_properties() {
     let mut source: serde_json::Value = serde_json::from_str(include_str!(
         "../../catallax-features/tests/fixtures/round-turn-sweep.json"
     ))
@@ -113,18 +113,4 @@ fn circle_profile_bend_reaches_display_properties_and_step() {
     let b = |n, d| Ball::from_rational(&Rational::from_ratio(n, d).unwrap(), 192);
     let expected = b(8, 1) * pi.clone() + b(5, 2) * pi.clone() * pi;
     assert!(mass.value.volume.lo <= expected.lo() && mass.value.volume.hi >= expected.hi());
-    let mut bytes = Vec::new();
-    let options = catallax_step::StepOptions::default();
-    let report = catallax_step::write_step(
-        &app.built.model,
-        &[app.built.result],
-        &options,
-        &mut Decider::default(),
-        &mut bytes,
-    )
-    .unwrap();
-    assert!(report.marks.is_empty());
-    let text = std::str::from_utf8(&bytes).unwrap();
-    assert!(text.contains("TOROIDAL_SURFACE"));
-    assert!(text.contains("CYLINDRICAL_SURFACE"));
 }

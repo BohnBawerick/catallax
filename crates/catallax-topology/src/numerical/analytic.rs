@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use catallax_numbers::refund_on_refusal;
+use catallax_numbers::with_local_work_budget;
 
 use super::*;
 
@@ -375,6 +375,8 @@ fn segment_distance_squared(
 
 type ClearedArcPairs = BTreeMap<(usize, usize), Vec<ClearedArc>>;
 
+const ARC_NESTING_WORK: u64 = 1_000_000;
+
 pub(super) struct ClearedCircles<'a> {
     face: &'a NumericalFace,
     edges: &'a [NumericalEdge],
@@ -411,43 +413,35 @@ impl<'a> ClearedCircles<'a> {
         let Some(arcs) = self.cleared.get(&(circle, boundary)) else {
             return Ok(false);
         };
-        match refund_on_refusal(|| -> Result<(), Option<Refusal>> {
-            let nested = self
-                .arc_nesting_parity(boundary, sampled, point, arcs, dec)
-                .map_err(Some)?;
-            nested.then_some(()).ok_or(None)
-        }) {
-            Ok(()) => Ok(true),
-            Err(None) => Ok(false),
-            Err(Some(refusal)) => Err(refusal),
-        }
-    }
-
-    fn arc_nesting_parity(
-        &self,
-        boundary: usize,
-        sampled: &[NumericalTrim],
-        point: &[Rational; 2],
-        arcs: &[ClearedArc],
-        dec: &mut Decider,
-    ) -> Result<bool, Refusal> {
-        let mut inside = false;
         let subdivisions = SUBDIVISIONS as usize;
-        for arc in arcs {
-            let trim = &self.face.loops[boundary][arc.trim];
-            let edge = &self.edges[trim.edge];
-            let [a, b] = if trim.sense == Sense::Same {
-                edge.parameters.each_ref()
-            } else {
-                [&edge.parameters[1], &edge.parameters[0]]
-            };
-            let chords = &sampled[arc.trim * subdivisions..(arc.trim + 1) * subdivisions];
-            for (index, chord) in (0..SUBDIVISIONS).zip(chords) {
-                let [start, end] = chord.uv.each_ref();
-                let side = super::orient(start, end, point).sign();
-                if side != Sign::Zero && side == super::orient(start, end, &arc.center).sign() {
-                    continue;
-                }
+        let mut candidates = arcs
+            .iter()
+            .flat_map(|arc| {
+                let trim = &self.face.loops[boundary][arc.trim];
+                let edge = &self.edges[trim.edge];
+                let [a, b] = if trim.sense == Sense::Same {
+                    edge.parameters.each_ref()
+                } else {
+                    [&edge.parameters[1], &edge.parameters[0]]
+                };
+                let chords = &sampled[arc.trim * subdivisions..(arc.trim + 1) * subdivisions];
+                (0..SUBDIVISIONS)
+                    .zip(chords)
+                    .filter_map(move |(index, chord)| {
+                        let [start, end] = chord.uv.each_ref();
+                        let side = super::orient(start, end, point).sign();
+                        (side == Sign::Zero
+                            || side != super::orient(start, end, &arc.center).sign())
+                        .then_some((edge, a, b, index, start, end))
+                    })
+            })
+            .peekable();
+        if candidates.peek().is_none() {
+            return Ok(false);
+        }
+        with_local_work_budget(ARC_NESTING_WORK, || {
+            let mut inside = false;
+            for (edge, a, b, index, start, end) in candidates {
                 let step = (b - a) * Rational::from_ratio(1, SUBDIVISIONS).unwrap();
                 let lo = a + &(&step * &Rational::from_i64(index));
                 let hi = &lo + &step;
@@ -462,8 +456,8 @@ impl<'a> ClearedCircles<'a> {
                         dec,
                     )?;
             }
-        }
-        Ok(inside)
+            Ok(inside)
+        })
     }
 }
 

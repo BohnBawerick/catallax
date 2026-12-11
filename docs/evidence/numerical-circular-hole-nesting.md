@@ -4,9 +4,13 @@
 
 The full-admission half-annulus fixture used 22,074 charged work units in each hole order on main at `fec6609e0675f531935dddd1c4d94acf46c86bb1`. The measurement used the same fixture with the uncapped allowance and unchanged main production code. The regression uses those allowances directly and separately checks that the uncapped arc attempt returns work.
 
+The recorded half-annulus fixture uses a circular hole of radius 2^-80 and puts its center eight radii inside the inner rim near angle π/24. The baseline allowance for this fixture is pending measurement in both hole orders. A pair whose witness could lie in a chord-to-arc lens has a local allowance of one million work units. Subdivision also stops at depth 128. The request reports the proof's accepted charges as refunded work and includes its uncharged arithmetic in the total. A proof that runs out of work refuses admission.
+
+To measure the recorded baseline, copy `half_annulus` and `recorded_half_annulus_admits_a_circle_close_to_the_inner_arc` into the base revision's analytic tests on the offload runner. Run at `u64::MAX`, omit the refund assertion for the base, and record `work.used` after successful admission in each hole order. Use those allowances for the corresponding candidate test and retain its refund assertion.
+
 ## Full census controls
 
-Compared all 822 published Phase 6 passes on base `fec6609e0675f531935dddd1c4d94acf46c86bb1` and review snapshot `874dedfd8a66f47af8eba73e598cc3cb389f9703`. Admission decisions, tiers, proofs, STEP export hashes, and charged work matched for all 822 controls at both allowances. The observer does not record exact query answers. Admission decisions and STEP export hashes serve as proxies.
+Compared all 822 published Phase 6 passes on base `fec6609e0675f531935dddd1c4d94acf46c86bb1` and review snapshot `874dedfd8a66f47af8eba73e598cc3cb389f9703`. Admission decisions, tiers, proofs, STEP export hashes, and charged work matched for all 822 controls at both allowances. The observer does not record exact query answers. Admission decisions and STEP export hashes serve as proxies. These results predate the local arc proof allowance. The comparison for the current implementation is pending.
 
 | Work allowance | Matching observer responses | Controls with different total work | Controls with over 10% more total work |
 | --- | ---: | ---: | ---: |
@@ -121,22 +125,3 @@ PYTHON
 ```
 
 Retain the comparison output with both revision IDs. Report any allowance or observer failure as a missing measurement. Clear an incomplete capture directory before retrying its model.
-
-## Earlier sample
-
-Use the [Phase 6 observer and pinned STEP sources](../research/step-census-phase-6/README.md#rerun-procedure). Run the six spline, offset or sweep cases among the Phase 6 passes and 34 passes at even steps through the rest. Compare the complete observer JSON, including body tiers, proofs, work counters, and STEP export hashes. Separate release targets prevent one revision from reusing the other's local crate artifacts.
-
-| Work allowance | Identical observer responses |
-| --- | ---: |
-| Default (20 million) | 40 / 40 |
-| Uncapped (`u64::MAX`) | 40 / 40 |
-
-Public model IDs:
-
-```text
-00000005 00000331 00000704 00000929 00001314 00001413 00001624 00001771
-00001975 00002240 00002588 00002916 00003187 00003643 00004002 00004283
-00004519 00004724 00004982 00005289 00005387 00005643 00005665 00005857
-00006027 00006273 00006681 00006877 00007136 00007326 00007353 00007551
-00007839 00008275 00008645 00008951 00009321 00009747 00009779 00009988
-```

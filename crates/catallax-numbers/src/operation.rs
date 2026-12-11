@@ -286,6 +286,33 @@ pub fn with_operation_budget<T>(limit: u64, run: impl FnOnce() -> T) -> (T, Oper
     budget_scope(limit, false, run)
 }
 
+/// Runs a bounded proof without spending its caller's allowance. Its charges
+/// enter the caller's refunded count, and its uncharged arithmetic is counted
+/// once. Exhaustion of the local allowance refuses the proof.
+pub fn with_local_work_budget<T>(
+    limit: u64,
+    run: impl FnOnce() -> Result<T, crate::Refusal>,
+) -> Result<T, crate::Refusal> {
+    let ((result, uncharged), work) = OperationAllowance { limit }.run(|| (run(), uncharged()));
+    ACTIVE.with(|slot| {
+        if let Some(state) = slot.borrow_mut().as_mut() {
+            state.refunded = state
+                .refunded
+                .saturating_add(work.used)
+                .saturating_add(work.refunded);
+            state.uncharged = state.uncharged.wrapping_add(uncharged);
+        }
+    });
+    let value = result?;
+    if work.exhausted {
+        return Err(crate::Refusal::new(
+            "numbers.operation-budget",
+            "local work allowance exhausted",
+        ));
+    }
+    Ok(value)
+}
+
 /// Runs an optional attempt whose refusal must not spend the caller's allowance.
 ///
 /// A success keeps every charge, exactly as if the attempt had run inline, so

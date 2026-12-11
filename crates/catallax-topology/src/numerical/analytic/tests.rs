@@ -145,21 +145,21 @@ fn complete_circle_between_an_arc_and_its_chord_cannot_hide_a_nested_hole() {
             edges: &edges,
             cleared: circle_clearance(&face, &edges, &tolerance, dec).unwrap(),
         };
-        let (result, work) = with_operation_budget(2, || {
-            let error = rims
-                .nests(
+        let (result, work) = with_operation_budget(1, || {
+            assert!(
+                rims.nests(
                     circle,
                     boundary,
                     &sampled.loops[boundary],
                     &sampled.loops[circle][0].uv[0],
                     dec,
                 )
-                .unwrap_err();
-            assert_eq!(error.code, "numbers.operation-budget");
+                .unwrap()
+            );
             dec.charge_work(1)
         });
         result.unwrap();
-        assert_eq!(work.used, 2);
+        assert_eq!(work.used, 1);
         assert!(work.refunded > 0);
         assert!(!work.exhausted);
         face.loops.swap(1, 2);
@@ -202,19 +202,18 @@ fn complete_circle_between_an_arc_and_its_chord_cannot_hide_a_nested_hole() {
         });
         result.unwrap();
         assert_eq!(work.used, baseline.used);
+        assert_eq!(work.refunded, 0);
         face.loops.swap(1, 2);
     }
 }
 
-#[test]
-fn overlapping_arc_lenses_preserve_the_surface_admission_budget() {
-    use super::super::{NumericalDefinition, NumericalOptions, NumericalVertex, build_surface};
-
+fn half_annulus(center: [Rational; 2], radius: &Rational) -> NumericalDefinition {
     let (mut face, mut edges) = split_annulus("0", false);
     let quarter = period().mul_pow2(-2);
     let mut small = complete_circle(&face.loops[0], &edges).unwrap().clone();
-    small.center = RPoint3::new(q("0.971"), q("0.193"), q("0")).to_real();
-    small.radius_sq = q("0.000001").into();
+    let [x, y] = center;
+    small.center = RPoint3::new(x.clone(), y.clone(), q("0")).to_real();
+    small.radius_sq = (radius * radius).into();
     edges[1].curve = Curve::Circle(small);
     let inner = match &edges[2].curve {
         Curve::Circle(circle) => circle.clone(),
@@ -226,7 +225,7 @@ fn overlapping_arc_lenses_preserve_the_surface_admission_budget() {
 
     let uv = [
         [q("3"), q("0")],
-        [q("0.972"), q("0.193")],
+        [&x + radius, y],
         [q("0"), q("1.005")],
         [q("0"), q("-1.005")],
         [q("0"), q("-1")],
@@ -270,7 +269,7 @@ fn overlapping_arc_lenses_preserve_the_surface_admission_budget() {
         sense: Sense::Reversed,
         uv: [uv[1].clone(), uv[1].clone()],
     }]);
-    let mut definition = NumericalDefinition {
+    NumericalDefinition {
         name: "half-annulus with disjoint circular hole".into(),
         vertices: uv
             .into_iter()
@@ -282,7 +281,12 @@ fn overlapping_arc_lenses_preserve_the_surface_admission_budget() {
             .collect(),
         edges,
         faces: vec![face],
-    };
+    }
+}
+
+#[test]
+fn overlapping_arc_lenses_preserve_the_surface_admission_budget() {
+    let mut definition = half_annulus([q("0.971"), q("0.193")], &q("0.001"));
     let options = NumericalOptions {
         tolerance_mm: q("0.001"),
         ..NumericalOptions::default()
@@ -300,6 +304,40 @@ fn overlapping_arc_lenses_preserve_the_surface_admission_budget() {
         let (result, work) = admit(main_allowance);
         result.unwrap();
         assert_eq!(work.used, main_allowance);
+        assert!(!work.exhausted);
+        definition.faces[0].loops.swap(1, 2);
+    }
+}
+
+#[test]
+fn recorded_half_annulus_admits_a_circle_close_to_the_inner_arc() {
+    let radius = Rational::one().mul_pow2(-80);
+    let angle = Ball::from_rational(&(&period() * &q("1/48")), BITS);
+    let center_distance = Rational::one() - radius.mul_pow2(3);
+    let mut definition = half_annulus(
+        [
+            &center_distance * &angle.cos().mid(),
+            &center_distance * &angle.sin().mid(),
+        ],
+        &radius,
+    );
+    let options = NumericalOptions {
+        tolerance_mm: radius.clone(),
+        ..NumericalOptions::default()
+    };
+    for _ in 0..2 {
+        let (result, work) = with_operation_budget(DEFAULT_WORK, || {
+            admit_recorded(
+                BodyKind::Surface,
+                definition.clone(),
+                Vec::new(),
+                options.clone(),
+                &radius,
+                &mut Decider::default(),
+            )
+        });
+        result.unwrap();
+        assert!(work.refunded > 0);
         assert!(!work.exhausted);
         definition.faces[0].loops.swap(1, 2);
     }

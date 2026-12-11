@@ -221,9 +221,11 @@ pub(super) fn build(
     for (index, face) in definition.faces.iter().enumerate() {
         let mut bounds = Vec::new();
         for (number, boundary) in face.loops.iter().enumerate() {
+            // A closed spline face has a seam as a periodic analytic face
+            // has: a bent or twisted cylinder wall is one.
             let start = if matches!(
                 face.surface,
-                Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_)
+                Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_) | Surface::BSpline(_)
             ) {
                 super::analytic::seam_loop_start(boundary, &definition.edges, face.sense, w.dec)?
             } else {

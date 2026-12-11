@@ -463,6 +463,13 @@ fn a_rim_centre_on_a_chord_or_level_with_a_vertex_is_still_decided() {
     }
     // Between the arcs only the outer carrier holds the rim.
     assert_eq!(decide(&annulus, &[0], ["0", "3/2"]), Some(true));
+
+    // The decision takes nothing from a request: it answers under an empty
+    // allowance and reports the chords it read as uncharged work.
+    let (decided, work) = with_operation_budget(0, || decide(&annulus, &[0, 2], ["16/17", "4/17"]));
+    assert_eq!(decided, Some(false));
+    assert_eq!((work.used, work.exhausted), (0, false));
+    assert!(work.uncharged >= annulus.len() as u64);
 }
 
 #[test]

@@ -537,8 +537,10 @@ fn join_rims(
     ];
     if rims.iter().any(|e| {
         e.vertices[0] != e.vertices[1]
-            || !(matches!(e.curve, Curve::Circle(_))
-                || (elliptic.is_some() && matches!(e.curve, Curve::Ellipse(_))))
+            || match elliptic {
+                Some(_) => !matches!(e.curve, Curve::Ellipse(_)),
+                None => !matches!(e.curve, Curve::Circle(_)),
+            }
     }) {
         return Ok(());
     }
@@ -945,22 +947,17 @@ pub(crate) fn spline_parts(file: &crate::StepFile) -> bool {
                     .loops
                     .iter()
                     .flat_map(|bound| &bound.edges)
-                    .any(|edge| {
-                        matches!(
-                            edge.curve,
-                            crate::Curve::BSpline(_) | crate::Curve::Ellipse(..)
-                        )
-                    })
+                    .any(|edge| matches!(edge.curve, crate::Curve::BSpline(_)))
         })
 }
 
-/// An axial wall with separate rims needs the original loops, even when
-/// native healing has no closed candidate to send to numerical admission.
-pub(crate) fn has_axial_ellipse(file: &crate::StepFile, dec: &mut Decider) -> bool {
+pub(crate) fn has_ellipse_extrusion(file: &crate::StepFile) -> bool {
     file.solids
         .iter()
         .flat_map(|solid| &solid.faces)
-        .any(|face| matches!(ellipses::Extrusion::read(face, dec), Ok(Some(_))))
+        .any(|face| {
+            matches!(&face.surface, crate::Surface::Retained(source) if source.is_ellipse_extrusion())
+        })
 }
 
 /// The refusal `definition` would reach for a face or edge kind outside

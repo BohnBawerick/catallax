@@ -145,10 +145,7 @@ pub(in crate::numerical) fn rounded_ellipse(
         &start + &period
     } else {
         let extent = (&edge.parameters[1] - &edge.parameters[0]).abs();
-        let mut end = p(1 - anchor, &(&start + &extent), w.dec)?;
-        if end <= start {
-            end = &end + &period;
-        }
+        let end = p(1 - anchor, &(&start + &extent), w.dec)?;
         if end <= start || &end - &start >= period {
             return Err(bad(
                 "rounding-topology",

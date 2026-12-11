@@ -1835,16 +1835,28 @@ fn build_inner_kind_on(
             });
         }
         if face.loops.len() > 1 {
-            // This family necessarily ran analytic::circle_clearance during
-            // loop validation. Native curves on rational patches did not.
-            let planar_circle_clearance = matches!(face.surface, Surface::Plane(_))
-                && face.loops.iter().any(|boundary| {
-                    analytic::complete_circle(boundary, &definition.edges).is_some()
-                });
+            let sampled_carrier = sampled_carriers.contains(&face.key);
+            let mut outer = None;
+            let mut circle_hole = false;
+            let mut ellipse_hole = false;
+            if matches!(face.surface, Surface::Plane(_)) && !sampled_carrier {
+                outer = analytic::complete_conic(&face.loops[0], &definition.edges);
+                for boundary in &face.loops[1..] {
+                    if let Some(conic) = analytic::complete_conic(boundary, &definition.edges) {
+                        if conic.is_ellipse() {
+                            ellipse_hole = true;
+                        } else {
+                            circle_hole = true;
+                        }
+                    }
+                }
+            }
             checks.push(NumericalCheck::Passed {
-                name: if sampled_carriers.contains(&face.key) {
+                name: if sampled_carrier {
                     "trim.numerical-carrier-sampled-hole-contained-disjoint"
-                } else if planar_circle_clearance {
+                } else if ellipse_hole || outer.as_ref().is_some_and(analytic::Conic::is_ellipse) {
+                    "trim.sampled-boundaries-with-continuous-conic-clearance"
+                } else if circle_hole || outer.is_some() {
                     "trim.sampled-boundaries-with-continuous-circle-clearance"
                 } else if sampled {
                     "trim.sampled-hole-contained-disjoint"
@@ -1854,21 +1866,25 @@ fn build_inner_kind_on(
                 .into(),
                 scope: face.key.clone(),
             });
-            if planar_circle_clearance
-                && face.loops.iter().skip(1).any(|boundary| {
-                    analytic::complete_circle(boundary, &definition.edges).is_some()
-                })
-            {
-                checks.push(NumericalCheck::Passed {
-                    name: "trim.continuous-circle-hole-clearance".into(),
-                    scope: face.key.clone(),
-                });
+            for (present, name) in [
+                (circle_hole, "trim.continuous-circle-hole-clearance"),
+                (ellipse_hole, "trim.continuous-ellipse-hole-clearance"),
+            ] {
+                if present {
+                    checks.push(NumericalCheck::Passed {
+                        name: name.into(),
+                        scope: face.key.clone(),
+                    });
+                }
             }
-            if planar_circle_clearance
-                && analytic::complete_circle(&face.loops[0], &definition.edges).is_some()
-            {
+            if let Some(conic) = outer {
                 checks.push(NumericalCheck::Passed {
-                    name: "trim.continuous-circle-outer-clearance".into(),
+                    name: if conic.is_ellipse() {
+                        "trim.continuous-ellipse-outer-clearance"
+                    } else {
+                        "trim.continuous-circle-outer-clearance"
+                    }
+                    .into(),
                     scope: face.key.clone(),
                 });
             }

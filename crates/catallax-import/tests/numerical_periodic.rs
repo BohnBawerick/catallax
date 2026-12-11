@@ -161,6 +161,7 @@ fn missing_seam_joins_retained_rims_and_records_the_derived_edge() {
 #[test]
 fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
     use catallax_import::tolerant::opened::{self, BodyView};
+    use catallax_numbers::NumericalCheck;
     use catallax_shapes::Surface;
 
     let original = String::from_utf8(source("-1.99999999")).unwrap();
@@ -228,6 +229,24 @@ fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
             if ellipse.major_sq.as_rational() == Some(1.into())
                 && ellipse.minor_sq.as_rational() == Some(fixture::q("1/4")))
     }));
+    let caps: Vec<_> = body
+        .definition()
+        .faces
+        .iter()
+        .filter(|face| face.loops.len() == 2)
+        .collect();
+    assert_eq!(caps.len(), 2);
+    for cap in caps {
+        for expected in [
+            "trim.sampled-boundaries-with-continuous-conic-clearance",
+            "trim.continuous-ellipse-hole-clearance",
+        ] {
+            assert!(body.evidence().checks().iter().any(|check| {
+                matches!(check, NumericalCheck::Passed { name, scope }
+                    if name == expected && scope == &cap.key)
+            }));
+        }
+    }
     let file = output::build(body, &NumericalStepOptions::default(), &mut dec).unwrap();
     assert!(
         std::str::from_utf8(file.bytes())

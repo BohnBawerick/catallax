@@ -16,6 +16,9 @@ impl Profile {
         [first, second]: [Rational; 2],
         dec: &mut Decider,
     ) -> Result<Self, ImportError> {
+        if first == second {
+            return Err(unsupported("an ellipse needs unequal semi-axes"));
+        }
         let (major, minor) = if first < second {
             frame.ref_dir = a::cross(&frame.axis, &frame.ref_dir, dec)?;
             (second, first)
@@ -41,26 +44,13 @@ impl Profile {
     }
 
     fn curve(&self) -> Curve {
-        let center = point(&self.frame.origin);
-        let normal = vector(&self.frame.axis);
-        let reference = vector(&self.frame.ref_dir);
-        let major_sq = Real::from(&self.major * &self.major);
-        if self.major == self.minor {
-            Curve::Circle(Circle {
-                center,
-                normal,
-                radius_sq: major_sq,
-                ref_dir: reference,
-            })
-        } else {
-            Curve::Ellipse(Ellipse {
-                center,
-                normal,
-                major_dir: reference,
-                major_sq,
-                minor_sq: Real::from(&self.minor * &self.minor),
-            })
-        }
+        Curve::Ellipse(Ellipse {
+            center: point(&self.frame.origin),
+            normal: vector(&self.frame.axis),
+            major_dir: vector(&self.frame.ref_dir),
+            major_sq: Real::from(&self.major * &self.major),
+            minor_sq: Real::from(&self.minor * &self.minor),
+        })
     }
 }
 
@@ -85,26 +75,13 @@ impl Extrusion {
 
     pub(super) fn surface(&self) -> Surface {
         let profile = &self.profile;
-        let origin = point(&profile.frame.origin);
-        let axis = vector(&profile.frame.axis);
-        let reference = vector(&profile.frame.ref_dir);
-        let major_sq = Real::from(&profile.major * &profile.major);
-        if profile.major == profile.minor {
-            Surface::Cylinder(Cylinder {
-                origin,
-                axis,
-                radius_sq: major_sq,
-                ref_dir: reference,
-            })
-        } else {
-            Surface::EllipticCylinder(EllipticCylinder {
-                origin,
-                axis,
-                major_dir: reference,
-                major_sq,
-                minor_sq: Real::from(&profile.minor * &profile.minor),
-            })
-        }
+        Surface::EllipticCylinder(EllipticCylinder {
+            origin: point(&profile.frame.origin),
+            axis: vector(&profile.frame.axis),
+            major_dir: vector(&profile.frame.ref_dir),
+            major_sq: Real::from(&profile.major * &profile.major),
+            minor_sq: Real::from(&profile.minor * &profile.minor),
+        })
     }
 
     pub(super) fn parameters(
@@ -129,9 +106,6 @@ impl Extrusion {
             crate::Curve::Ellipse(frame, first, second) => {
                 Profile::new(frame.clone(), [first.clone(), second.clone()], dec)?
             }
-            crate::Curve::Circle(frame, radius) if self.profile.major == self.profile.minor => {
-                Profile::new(frame.clone(), [radius.clone(), radius.clone()], dec)?
-            }
             _ => {
                 return Err(unsupported(
                     "a periodic elliptic rim must be a complete ellipse",
@@ -148,10 +122,9 @@ impl Extrusion {
             || a::cross(&centered, &frame.axis, dec)?
                 .iter()
                 .any(|q| !q.is_zero())
-            || (profile.major != profile.minor
-                && a::cross(&profile.frame.ref_dir, &frame.ref_dir, dec)?
-                    .iter()
-                    .any(|q| !q.is_zero()))
+            || a::cross(&profile.frame.ref_dir, &frame.ref_dir, dec)?
+                .iter()
+                .any(|q| !q.is_zero())
         {
             return Err(unsupported(
                 "periodic elliptic rims must share the wall's profile",

@@ -282,22 +282,6 @@ pub(super) fn periodic_cell(
     periodic::paired_seam(face, edges, 0, dec)
 }
 
-/// A complete finite circular boundary, independently of its material role.
-pub(super) fn complete_circle<'a>(
-    boundary: &[NumericalTrim],
-    edges: &'a [NumericalEdge],
-) -> Option<&'a catallax_shapes::Circle> {
-    let [trim] = boundary else { return None };
-    let edge = edges.get(trim.edge)?;
-    if edge.vertices[0] != edge.vertices[1] {
-        return None;
-    }
-    match &edge.curve {
-        Curve::Circle(circle) => Some(circle),
-        _ => None,
-    }
-}
-
 pub(super) fn is_conic(curve: &Curve) -> bool {
     matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
 }
@@ -310,6 +294,10 @@ pub(super) struct Conic<'a> {
 }
 
 impl<'a> Conic<'a> {
+    pub(super) fn is_ellipse(&self) -> bool {
+        self.inscribed_squared.is_some()
+    }
+
     fn from_curve(curve: &'a Curve) -> Option<Self> {
         match curve {
             Curve::Circle(c) => Some(Self {

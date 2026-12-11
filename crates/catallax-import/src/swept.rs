@@ -274,13 +274,12 @@ impl Reader<'_> {
         use catallax_numbers::Sign;
 
         let args = self.args(id, "SURFACE_OF_LINEAR_EXTRUSION")?;
-        let profile = reference(args, 1)?;
-        if self.entity(profile)?.part("ELLIPSE").is_none() {
-            return Ok(None);
-        }
-        let Curve::Ellipse(frame, first, second) = self.curve(profile)? else {
+        let Curve::Ellipse(frame, first, second) = self.curve(reference(args, 1)?)? else {
             return Ok(None);
         };
+        if first == second {
+            return Ok(None);
+        }
         let vector = self.args(reference(args, 2)?, "VECTOR")?;
         let direction = self.direction(reference(vector, 1)?)?;
         let magnitude = self.length(vector, 2)?;

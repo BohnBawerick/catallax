@@ -658,6 +658,7 @@ impl Carrier {
         ];
         let scale = width[0].max(width[1]);
         let mut failure = "no u/v curve was fitted".to_owned();
+        let mut end_gap = None;
         for density in DENSITIES {
             let ts = samples(&edge.curve, range, density);
             dec.charge_work(ts.len() as u64)?;
@@ -684,13 +685,20 @@ impl Carrier {
             }
             // Each use ends at its vertices' shared u/v points, where the edge's
             // own ends may drop elsewhere; the fit may differ by that much there.
-            let mut end_gap = 0.0f64;
-            for (slot, &t) in [ts[0], ts[ts.len() - 1]].iter().enumerate() {
-                let p = edge_point(&edge.curve, binary64.as_ref(), t, dec)?;
-                if let Some((dropped, _)) = self.drop(p, Some(ends[slot])) {
-                    end_gap = end_gap.max(distance(self.point(dropped)?, self.point(ends[slot])?));
+            let end_gap = match end_gap {
+                Some(gap) => gap,
+                None => {
+                    let mut gap = 0.0f64;
+                    for (slot, t) in range.into_iter().enumerate() {
+                        let p = edge_point(&edge.curve, binary64.as_ref(), t, dec)?;
+                        if let Some((dropped, _)) = self.drop(p, Some(ends[slot])) {
+                            gap = gap.max(distance(self.point(dropped)?, self.point(ends[slot])?));
+                        }
+                    }
+                    end_gap = Some(gap);
+                    gap
                 }
-            }
+            };
             let data: Vec<Vector3> = uvs
                 .iter()
                 .map(|uv| Vector3::new(uv[0], uv[1], 0.0))
@@ -698,12 +706,16 @@ impl Carrier {
             // The loosest u/v tolerance whose curve follows the edge: fewer
             // spans cost the admission less.
             let mut chosen = None;
+            let mut midpoint_drops = Vec::new();
             for share in UV_SHARES {
                 let Ok(fit) = approximate_within_at(&data, &ts, 3, share * scale, ts.len()) else {
                     continue;
                 };
-                let worst =
-                    self.fit_error(face, edge, binary64.as_ref(), &fit.curve, &ts, &uvs, dec)?;
+                if midpoint_drops.is_empty() {
+                    midpoint_drops =
+                        self.midpoint_drops(face, edge, binary64.as_ref(), &ts, &uvs, dec)?;
+                }
+                let worst = self.fit_error(&fit.curve, &midpoint_drops)?;
                 if worst <= fit_limit + end_gap {
                     chosen = Some(fit);
                     break;
@@ -744,26 +756,21 @@ impl Carrier {
         Err(refused(face, failure))
     }
 
-    /// The largest distance, between the samples, from where `fit` puts the
-    /// edge on the carrier to where the edge drops there.
-    #[allow(clippy::too_many_arguments)]
-    fn fit_error(
+    /// The carrier points used to compare candidate u/v fits at one density.
+    /// Point projection is independent of the candidate curve.
+    fn midpoint_drops(
         &self,
         face: &crate::Face,
         edge: &n::NumericalEdge,
         binary64: Option<&Curve64>,
-        fit: &Curve64,
+
         ts: &[f64],
         uvs: &[[f64; 2]],
         dec: &mut Decider,
-    ) -> Result<f64, ImportError> {
-        let mut worst = 0.0f64;
+    ) -> Result<Vec<(f64, [f64; 3])>, ImportError> {
+        let mut result = Vec::with_capacity(ts.len().saturating_sub(1));
         for (i, pair) in ts.windows(2).enumerate() {
             let t = 0.5 * (pair[0] + pair[1]);
-            let uv = fit
-                .evaluate_point(t)
-                .map_err(|_| unsupported("a u/v fit does not evaluate"))?;
-            let uv = self.inside([uv.x, uv.y]);
             let on_edge = edge_point(&edge.curve, binary64, t, dec)?;
             let Some((dropped, _)) = self.drop(on_edge, Some(uvs[i])) else {
                 return Err(refused(
@@ -771,7 +778,18 @@ impl Carrier {
                     format!("edge {} has no point drop", edge.key),
                 ));
             };
-            worst = worst.max(distance(self.point(uv)?, self.point(dropped)?));
+            result.push((t, self.point(dropped)?));
+        }
+        Ok(result)
+    }
+
+    fn fit_error(&self, fit: &Curve64, reference: &[(f64, [f64; 3])]) -> Result<f64, ImportError> {
+        let mut worst = 0.0f64;
+        for (t, point) in reference {
+            let uv = fit
+                .evaluate_point(*t)
+                .map_err(|_| unsupported("a u/v fit does not evaluate"))?;
+            worst = worst.max(distance(self.point(self.inside([uv.x, uv.y]))?, *point));
         }
         Ok(worst)
     }

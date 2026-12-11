@@ -508,6 +508,25 @@ fn cuts_follow_boundary(
     sections.iter().all(|(edge, _)| parts.contains(edge))
 }
 
+/// Whether a spline or a patch section is among the face's boundary curves.
+fn spline_bounded(model: &Model, face: FaceId) -> bool {
+    model
+        .face(face)
+        .loops
+        .iter()
+        .any(|&lp| match model.loop_(lp) {
+            Loop::Coedges(coedges) => coedges.iter().any(|&coedge| {
+                matches!(
+                    model
+                        .geom()
+                        .curve(model.edge(model.coedge(coedge).edge).curve),
+                    Curve::BSpline(_) | Curve::PatchSection(_)
+                )
+            }),
+            Loop::Vertex(_) => false,
+        })
+}
+
 /// Reuse the split boundary of a fitted face without probing its winding.
 /// A repeated vertex can change the walk successors; use the arrangement then.
 fn unsectioned_piece(
@@ -1013,9 +1032,12 @@ fn imprint_groups(
             }
             // A face that no section edge lies on keeps its region whole,
             // whatever cuts its boundary took, so its split boundary is its
-            // one piece and no cell of it needs a probe.
+            // one piece and no cell of it needs a probe. A face bounded by
+            // analytic curves alone keeps the arrangement: its probe is
+            // cheap, and the entities the probe adds number every later one.
             if local
                 && !sections.contains_key(&face)
+                && spline_bounded(model, face)
                 && model
                     .face(face)
                     .loops

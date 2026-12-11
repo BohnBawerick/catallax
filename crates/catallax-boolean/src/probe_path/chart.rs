@@ -142,16 +142,23 @@ pub(crate) fn probe(
     while digits < 96 && Rational::one().mul_pow2(-digits) > reach.mul_pow2(-6) {
         digits += 4;
     }
-    let to: [Rational; 2] =
-        std::array::from_fn(|axis| dyadic(&(at[axis].mid() + moves[axis].clone()), digits));
+    let target = std::array::from_fn(|axis| at[axis].mid() + moves[axis].clone());
+    let to = target.each_ref().map(|value| dyadic(value, digits));
     let domain = patch.domain();
-    if (0..2).any(|axis| {
-        to[axis] <= domain[axis][0]
-            || to[axis] >= domain[axis][1]
-            || to[axis] < knots[axis][span[axis]]
-            || to[axis] > knots[axis][span[axis] + 1]
-    }) {
-        return Ok(ChartProbe::Blocked);
+    let leaves_rectangle = |end: &[Rational; 2]| {
+        (0..2).any(|axis| {
+            end[axis] <= domain[axis][0]
+                || end[axis] >= domain[axis][1]
+                || end[axis] < knots[axis][span[axis]]
+                || end[axis] > knots[axis][span[axis] + 1]
+        })
+    };
+    if leaves_rectangle(&to) {
+        return Ok(if leaves_rectangle(&target) {
+            ChartProbe::Blocked
+        } else {
+            ChartProbe::Declined
+        });
     }
     let along: [Ball; 2] =
         std::array::from_fn(|axis| &Ball::from_rational(&to[axis], bits) - &at[axis]);

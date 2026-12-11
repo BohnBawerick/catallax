@@ -7,9 +7,10 @@ from solidcore's Rust port of the fork, and measures them.
 
 The short result: the fixes work on the tracer and change nothing in
 Catallax's answers. The tracer's own score on the public SSI corpus rises from
-35 to 57 of the 65 pairs it can trace. Catallax's score on the corpus stays at
-63 answered and 32 refused, because none of those 32 refusals starts in the
-tracer. Tracer fixes cannot lower that count.
+35 to 57 of the 65 pairs it can trace. In the P7 replay, Catallax's as-given
+score stayed at 63 answered and 32 refused. The later
+[exact contact proof replay](#exact-contact-proof-follow-up) measures the
+change in the pair search.
 
 The owner accepted this measured result as done for P7: the tracer's
 candidates pass 57 of the 65 corpus pairs it traces, up from 35, no exact
@@ -72,8 +73,8 @@ between the surface normals along a traced curve and splits that curve.
 
 ## Catallax on the SSI corpus
 
-Scored with [tools/ssi-corpus](../../tools/ssi-corpus/README.md) at 100,000,000
-work units per pair and pose.
+The P7 replay used [tools/ssi-corpus](../../tools/ssi-corpus/README.md)
+at 100,000,000 work units per pair and pose.
 
 | Pose | Answered | Refused | Wrong | Crashed | Runner error |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -88,15 +89,18 @@ same refusal code and the same work for every one of the 119 pairs in every
 pose.
 
 The plan expected the refusal count to drop. It cannot drop from tracer fixes,
-because none of the 32 refusals on the corpus starts in the tracer. As given:
+because none of the 32 as-given refusals starts in the tracer. The counts
+below show each group before and after the [exact contact proof
+follow-up](#exact-contact-proof-follow-up).
 
-| Refusal | Pairs | Where it is raised |
-| --- | ---: | --- |
-| `work-limit` | 15 | The exact section and pair searches in `catallax-shapes` spend the allowance. |
-| `intersect.rational-patch-section` | 11 | The exact cell search of a spline patch against an analytic surface, in `catallax-shapes`. |
-| `intersect.traced-pair-required` | 2 | Pair planning in `catallax-intersect`. Cone with cone and sphere with torus have no traced plan, so the tracer is never called. |
-| `intersect.spline-pair-tangent` | 2 | The exact spline pair search in `catallax-shapes`, at a nonregular contact. |
-| `shapes.rational-atlas-unproven` | 2 | The exact chart cover of a spline patch in `catallax-shapes`. |
+| Refusal | As given | Moved | Turned | Scaled | Where it is raised |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `work-limit` | 15 to 14 | 15 to 14 | 19 to 18 | 15 to 14 | The exact section and pair searches in `catallax-shapes` spend the allowance. |
+| `intersect.rational-patch-section` | 11 to 11 | 11 to 11 | 9 to 9 | 11 to 11 | The exact cell search of a spline patch against an analytic surface, in `catallax-shapes`. |
+| `intersect.traced-pair-required` | 2 to 2 | 2 to 2 | 2 to 2 | 2 to 2 | Pair planning in `catallax-intersect`. Cone with cone and sphere with torus have no traced plan, so the tracer is never called. |
+| `intersect.spline-pair-tangent` | 2 to 2 | 2 to 2 | 2 to 2 | 2 to 2 | The exact spline pair search in `catallax-shapes`, at a nonregular contact. |
+| `shapes.rational-atlas-unproven` | 2 to 2 | 3 to 3 | 2 to 2 | 2 to 2 | The exact chart cover of a spline patch in `catallax-shapes`. |
+| Total | 32 to 31 | 33 to 32 | 34 to 33 | 32 to 31 | |
 
 Catallax calls the tracer in three places: the native windows of a cylinder
 with a torus, a cone with a perpendicular cylinder and a cone with a sphere,
@@ -111,6 +115,56 @@ tangent curves that WR-74, WR-79 and WR-75 now find as candidates. Turning
 those candidates into answers needs an exact contact proof in the cell
 search, which is the later roadmap item on exact contact proof. A candidate
 cannot replace it.
+
+## Exact contact proof follow-up
+
+`c2n_quartic_contact_parabola`, the first case in the work-limit group,
+exhausted the allowance in the exact pair search. Its written control nets
+share the same affine projection onto x and y. Subtracting their corresponding
+z controls gives three Bernstein rows in v. After at most five levels of
+dyadic subdivision in v, every coefficient in each row is positive; the
+smallest certified coefficient is `2263/409600000000000000000`. The rows
+combine with nonnegative Bernstein weights in u, so the written sheets are
+strictly disjoint. The regression test uses the literal control nets and
+expects exact disjointness. The upstream scorer expects the nominal contact
+curve and returns `INCOMPLETE` in every pose. The corpus report
+classifies that verdict as `wrong`.
+
+The gap proof requires a request work allowance, one stored polynomial map per
+cover, a nonlinear coordinate on each side and a common invertible affine
+projection. The cell search tries the proof once, when root pruning first
+leaves a candidate, before subdividing its cover. The proof subdivides only
+along the higher-degree gap axis. If the proof declines, the search continues
+with the usual cover refinement and keeps the same allowance it had before
+the attempt.
+
+The original-span SDK regression intersects two unit-square graphs with a
+height gap of `10^12 (1-v)^2 + 10^-14`. The earlier ordering exhausted the
+100,000,000-unit allowance while refining the first root cover. Trying the
+gap proof first returns zero intersection branches in 12,336 units.
+
+The final replay compared release builds of `ssi_case` at baseline
+`a8b442777089` and at `dc6f4391ffe1` with the root-ordering fix above, on SSI
+corpus revision `b04c8a6093a8b3505d865d1dd874ec3879ccb1f9`. Each build ran all 119 pairs in
+each of four poses with scorer mode `gsi`, tolerance `1e-6`, and a work
+allowance of 100,000,000 units per pair and pose. The comparison used raw
+runner answers and drawings, along with refusal codes, from all 476 runs
+per build.
+
+| Pose | Quartic charged work before | Quartic charged work after |
+| --- | ---: | ---: |
+| as given | 99,999,995 | 103,415 |
+| moved | 99,999,996 | 104,664 |
+| turned | 99,999,974 | 857,923 |
+| scaled | 99,999,987 | 107,170 |
+
+All 253 previously delivered exact answers retained their exactness flag,
+answer kind and sampled geometry. That includes 64 as given, 63 moved, 62
+turned and 64 scaled. The replay found no new refusals or changes to a
+previously delivered answer. Only `c2n_quartic_contact_parabola` changed
+status, from `work-limit` to exact disjoint in all four poses. It refunded no
+work. No untouched case exceeded a 10% work increase when the final build's
+charged and refunded work were added and compared with baseline charged work.
 
 ## The tracer's candidates on the corpus
 

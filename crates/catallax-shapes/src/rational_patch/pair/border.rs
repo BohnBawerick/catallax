@@ -32,17 +32,7 @@ pub(super) fn prove(
         catallax_numbers::cap_attempt(100_000);
         let mut proof = Decider::new(*dec.policy());
         proof.set_deadline(dec.deadline());
-        // Use the cell search's closed-box exclusion before attempting the
-        // border proof. A box survivor is only a reason to try, not evidence.
-        let [left, right] = &ctx.sides;
-        for a in &left.spans {
-            for b in &right.spans {
-                if !net::disjoint(&a.root.bbox, &b.root.bbox, &mut proof)? {
-                    return certify(sources, &mut proof);
-                }
-            }
-        }
-        Err(declined())
+        certify(sources, &ctx.sides, &mut proof)
     })
     .ok()
 }
@@ -84,18 +74,46 @@ fn extrusion(source: &BSplineSurface, dec: &mut Decider) -> Result<V3, Refusal> 
     Ok(direction)
 }
 
-fn certify(sources: [&BSplineSurface; 2], dec: &mut Decider) -> Result<AtlasPairMeeting, Refusal> {
+fn corner<'a>(
+    side: &'a Side,
+    high_u: bool,
+    high_v: bool,
+    dec: &mut Decider,
+) -> Result<&'a Cell, Refusal> {
+    for span in &side.spans {
+        dec.charge_traversal(1)?;
+        if span.physical[usize::from(high_u)] && span.physical[2 + usize::from(high_v)] {
+            return Ok(&span.root);
+        }
+    }
+    Err(declined())
+}
+
+fn certify(
+    sources: [&BSplineSurface; 2],
+    sides: &[Side; 2],
+    dec: &mut Decider,
+) -> Result<AtlasPairMeeting, Refusal> {
     // One clamped span per direction, so this logical atlas covers the
     // entire tensor rectangle even if admission needed several charts.
     let [a, b] = sources.map(BSplineSurface::controls);
-    let [da, db] = [extrusion(sources[0], dec)?, extrusion(sources[1], dec)?];
     for i in [0, 4] {
         for j in [0, 4] {
-            if !(same(&a[i], &b[j], dec)? && same(&a[i + 1], &b[j + 1], dec)?
-                || same(&a[i], &b[j + 1], dec)? && same(&a[i + 1], &b[j], dec)?)
-            {
+            let reversed = if same(&a[i], &b[j], dec)? && same(&a[i + 1], &b[j + 1], dec)? {
+                false
+            } else if same(&a[i], &b[j + 1], dec)? && same(&a[i + 1], &b[j], dec)? {
+                true
+            } else {
+                continue;
+            };
+            // Test the same closed boxes as the cell search, starting with
+            // the charts at the candidate endpoint, not every chart pair.
+            let left = corner(&sides[0], i == 4, false, dec)?;
+            let right = corner(&sides[1], j == 4, reversed, dec)?;
+            if net::disjoint(&left.bbox, &right.bbox, dec)? {
                 continue;
             }
+            let [da, db] = [extrusion(sources[0], dec)?, extrusion(sources[1], dec)?];
             // Project the middle controls' difference normal to the ruling.
             // Since the other column is a translation along that ruling,
             // testing one control per row proves the whole signed hull.

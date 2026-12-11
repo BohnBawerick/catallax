@@ -29,7 +29,6 @@ WORK_ALLOWANCE = 100_000_000
 CASE_COUNT = 119
 OUTCOMES = ("answered", "refused", "wrong", "crashed", "runner error")
 INPUT_LIMITATIONS = {
-    "c2n_quartic_contact_parabola": "the written control nets have a strictly positive height gap",
     "y23_t6_ex4_tangential_point": "the written decimals separate the surfaces by about 5.9e-17",
 }
 ROOT = pathlib.Path(__file__).resolve().parents[2]

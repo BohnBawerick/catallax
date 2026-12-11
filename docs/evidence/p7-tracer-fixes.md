@@ -121,13 +121,14 @@ z controls gives three Bernstein rows in v. After at most five levels of
 dyadic subdivision in v, every coefficient in each row is positive; the
 smallest certified coefficient is `2263/409600000000000000000`. The rows
 combine with nonnegative Bernstein weights in u, so the written sheets are
-strictly disjoint. The scorer still expects contact from the nominal formula.
-The new exact answer is recorded as `runner.input`, not a new scored pass.
+strictly disjoint. The regression test uses the literal control nets and
+expects exact disjointness. The scorer still expects contact from the nominal
+formula and grades the exact answer as `wrong`.
 
-The kernel now checks for a strictly signed gap before the cell search when
-both covers share an invertible affine projection. The proof works across
-chart boundaries when each cover uses one polynomial map. If it cannot
-prove separation, the cell search keeps its original allowance.
+With a request work allowance, the kernel checks for a strictly signed gap
+before the cell search when both covers share an invertible affine projection.
+The proof works across chart boundaries when each cover uses one polynomial map.
+If it cannot prove separation, the cell search keeps its original allowance.
 
 Replay of all 119 pinned pairs in each pose, using the 100,000,000-unit
 allowance. `y23_fig1d_two_quads` timed out once in the turned baseline scorer

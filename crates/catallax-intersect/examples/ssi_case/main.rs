@@ -716,25 +716,14 @@ mod tests {
     }
 
     #[test]
-    fn a_positive_quartic_gap_is_disjoint_in_every_pose() {
-        // z_A = 3v²; z_B = 3v² + (2v-1)^4 + 10^-17. The Bezier gap
-        // controls alternate in sign, although the closed graphs never meet.
-        let ys = ["0", "0.25", "0.5", "0.75", "1"];
-        let a = graph_spline(ys, ["0", "0", "0.5", "1.5", "3"]);
-        let b = graph_spline(
-            ys,
-            [
-                "1.00000000000000001",
-                "-0.99999999999999999",
-                "1.50000000000000001",
-                "0.50000000000000001",
-                "4.00000000000000001",
-            ],
-        );
-        for (a, b) in [(&a, &b), (&b, &a)] {
-            let source = format!(r#"{{"id":"quartic-gap","surfaces":[{a},{b}]}}"#);
+    fn c2n_quartic_contact_parabola_is_disjoint_in_every_pose() {
+        let source = include_str!("c2n_quartic_contact_parabola.json");
+        let case: build::Fields<'_> = serde_json::from_str(source).unwrap();
+        let [a, b]: [&RawValue; 2] = serde_json::from_str(case["surfaces"].get()).unwrap();
+        let reversed = format!(r#"{{"id":"c2n_quartic_contact_parabola","surfaces":[{b},{a}]}}"#);
+        for source in [source, reversed.as_str()] {
             for name in ["as-given", "moved", "turned", "scaled"] {
-                let out = run(&source, &Pose::named(name).unwrap());
+                let out = run(source, &Pose::named(name).unwrap());
                 assert_eq!(out["status"], ANSWERED, "{out}");
                 assert_eq!(out["catallax"]["exact"], true, "{out}");
                 assert_eq!(out["catallax"]["answer"], "disjoint", "{out}");

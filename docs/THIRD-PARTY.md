@@ -117,13 +117,14 @@ records the licence check and the scores.
 ## SSI corpus
 
 The SSI corpus offers its source under MIT OR Apache-2.0. Catallax uses the
-MIT terms for the adapted routines. The `catallax-intersect` manifest declares
-MIT and [the donor licence](../licenses/ssi-corpus-MIT.txt) carries the
-SolidCraft contributors' copyright notice.
+MIT terms for the adapted routines and test fixture. The `catallax-intersect`
+manifest declares MIT and [the donor licence](../licenses/ssi-corpus-MIT.txt)
+carries the SolidCraft contributors' copyright notice.
 
 | Catallax file | Donor unit | Adaptation |
 | --- | --- | --- |
 | `crates/catallax-intersect/examples/ssi_case/patch.rs` | [SSI corpus `scoring/ssi_geom.py`](https://github.com/jyviko/ssi-corpus/blob/b04c8a6093a8b3505d865d1dd874ec3879ccb1f9/scoring/ssi_geom.py) | Finite patch conventions, angle wrapping, frame setup, analytic membership and control-net bounds for sampling and trimming. |
+| `crates/catallax-intersect/examples/ssi_case/c2n_quartic_contact_parabola.json` | [SSI corpus quartic contact case](https://github.com/jyviko/ssi-corpus/blob/b04c8a6093a8b3505d865d1dd874ec3879ccb1f9/cases/data/c2n_quartic_contact_parabola.json) | Literal input surfaces for the exact disjointness regression test. |
 
 ## SolidCraft and solidcore case collections
 

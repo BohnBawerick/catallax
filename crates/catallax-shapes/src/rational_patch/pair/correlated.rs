@@ -217,6 +217,9 @@ pub(super) fn prepare(
 /// when admission split that map into several charts. An inconclusive
 /// attempt leaves the cell search its original allowance.
 pub(super) fn separated(sides: &[Side; 2], dec: &mut Decider) -> bool {
+    if !catallax_numbers::operation_budget_active() {
+        return false;
+    }
     let [a, b] = sides.each_ref().map(|side| &side.spans[0]);
     if [a, b].iter().any(|span| {
         span.offset.is_some()

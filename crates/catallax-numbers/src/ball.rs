@@ -8,7 +8,9 @@ use std::{borrow::Cow, cell::RefCell, collections::HashMap};
 
 mod binary;
 mod pi_constant;
+mod small;
 use binary::Binary;
+pub use small::{SmallBall, SmallBalls};
 
 thread_local! {
     static SERIES_RECIPROCALS: RefCell<Option<HashMap<(u32, u64), Ball>>> =
@@ -568,6 +570,11 @@ impl Ball {
         }
     }
     fn trig(&self, cosine: bool) -> Self {
+        self.trig_by(cosine, true)
+    }
+    /// With `small` the series runs in machine words where it fits them
+    /// ([`small::series`]), to the same ball.
+    fn trig_by(&self, cosine: bool, small: bool) -> Self {
         let p = self.precision;
         let extra = if self.mid.is_zero() {
             0
@@ -591,6 +598,9 @@ impl Ball {
         } else {
             reduced.clone()
         };
+        if small && let Some((sum, last)) = small::series(&term, &square, cosine, g) {
+            return sum.inflate(&last.magnitude()).with_precision(p);
+        }
         let mut sum = term.clone();
         let mut k = 1u64;
         let eps = epsilon(g);

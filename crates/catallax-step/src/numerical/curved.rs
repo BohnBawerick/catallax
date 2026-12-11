@@ -222,14 +222,32 @@ pub(super) fn build(
         let mut bounds = Vec::new();
         for (number, boundary) in face.loops.iter().enumerate() {
             // A closed spline face has a seam as a periodic analytic face
-            // has: a bent or twisted cylinder wall is one.
-            let start = if matches!(
-                face.surface,
-                Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_) | Surface::BSpline(_)
-            ) {
-                super::analytic::seam_loop_start(boundary, &definition.edges, face.sense, w.dec)?
-            } else {
-                0
+            // has: a bent or twisted cylinder wall is one. Only a loop that
+            // uses an edge twice is read, so the work of every other spline
+            // face stays as it was.
+            let seam = || {
+                boundary.iter().enumerate().any(|(index, trim)| {
+                    boundary[..index]
+                        .iter()
+                        .any(|earlier| earlier.edge == trim.edge)
+                })
+            };
+            let start = match face.surface {
+                Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_) => {
+                    super::analytic::seam_loop_start(
+                        boundary,
+                        &definition.edges,
+                        face.sense,
+                        w.dec,
+                    )?
+                }
+                Surface::BSpline(_) if seam() => super::analytic::seam_loop_start(
+                    boundary,
+                    &definition.edges,
+                    face.sense,
+                    w.dec,
+                )?,
+                _ => 0,
             };
             let uses = boundary
                 .iter()

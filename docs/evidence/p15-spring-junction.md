@@ -138,6 +138,7 @@ ROADMAP lists these as follow-ups of P15.
   inside 100M and writes numerical STEP. On main it refuses.
 - `the_checkpoint_edit_builds`: the head-to-head case's edit builds inside
   100M.
-- `screw_wall_properties_fit_a_request`: properties of the thread and of the
-  threaded boss return inside 100M and enclose their closed forms. On main
-  both exhaust.
+- `thread_properties_at_default_accuracy_fit_100m` checks the thread at the
+  default accuracy. `threaded_boss_properties_at_1e_9_fit_100m` checks the
+  threaded boss with relative and absolute widths of 1e-9. Both tests check
+  the fitted volume, area and centroid against the screw geometry.

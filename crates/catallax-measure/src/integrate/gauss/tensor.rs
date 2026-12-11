@@ -89,7 +89,11 @@ impl Program {
                     work.tensor_error[axis] += (&error.hi() - &error.lo()).to_f64_nearest();
                 }
                 if track_dominance && error.rad() > sum.rad() {
-                    work.quadrature_dominates = true;
+                    if track_tensor_error {
+                        work.tensor_quadrature_dominates = true;
+                    } else {
+                        work.quadrature_dominates = true;
+                    }
                 }
                 *sum = work.add(sum, &error)?;
             }

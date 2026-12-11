@@ -808,7 +808,6 @@ fn search<T>(
     #[cfg(feature = "work-span")]
     let span_tasks = catallax_numbers::work_span::search("probe candidates");
     let mut ahead = catallax_numbers::run_ahead!(dec, coedges.len());
-    let mut deferred = Vec::new();
     for (index, &coedge_id) in coedges.iter().enumerate() {
         #[cfg(feature = "work-span")]
         let _span_task = span_tasks.task();
@@ -841,6 +840,7 @@ fn search<T>(
         #[cfg(feature = "work-span")]
         let span_tasks = catallax_numbers::work_span::search("probe depths");
         let mut ahead = catallax_numbers::run_ahead!(dec, depths as usize);
+        let mut deferred = Vec::new();
         for depth in 0..depths {
             #[cfg(feature = "work-span")]
             let _span_task = span_tasks.task();
@@ -874,24 +874,25 @@ fn search<T>(
                     // The chart's witness is not the exact probe's, which
                     // keeps its turn at this step.
                     if charted {
-                        deferred.push((start.clone(), depth));
+                        deferred.push(depth);
                     }
                 }
                 Probed::Nothing => {}
-                Probed::Deferred => deferred.push((start.clone(), depth)),
+                Probed::Deferred => deferred.push(depth),
             }
         }
-    }
-    // The chart's step is one path among several, and a rejection of it says
-    // nothing of the others. Where no arc gave a witness, the exact probe
-    // takes its own path at each step the chart rejected.
-    for (start, depth) in deferred {
-        let step = (depth, Step::Exact);
-        if let Probed::Witness(query, candidate, _) =
-            probe_at(model, &f, &surface, &start, step, &mut order, dec)?
-            && let Some(result) = accept(model, query, &candidate, dec)?
-        {
-            return Ok(result);
+        // The chart's step is one path among several, and a rejection of it
+        // says nothing of the others. Where this arc gave no witness, the
+        // exact probe takes its own path at each step the chart rejected or
+        // the caller declined, before the search moves to the next arc.
+        for depth in deferred {
+            let step = (depth, Step::Exact);
+            if let Probed::Witness(query, candidate, _) =
+                probe_at(model, &f, &surface, &start, step, &mut order, dec)?
+                && let Some(result) = accept(model, query, &candidate, dec)?
+            {
+                return Ok(result);
+            }
         }
     }
     if matches!(surface, Surface::BSpline(_)) {

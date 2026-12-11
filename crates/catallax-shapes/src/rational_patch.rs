@@ -130,6 +130,11 @@ pub(crate) struct Placed<T> {
 /// Placed points with what placing each found.
 type Places<T> = Vec<([Real; 3], T)>;
 
+/// The most places one list keeps, oldest dropped first. The probes of one
+/// face ask again for the few points they have just placed, so a patch that
+/// many operations reuse pays a bounded scan.
+const PLACED_LIMIT: usize = 64;
+
 impl<T> Default for Placed<T> {
     fn default() -> Self {
         Self {
@@ -168,6 +173,9 @@ impl<T: Clone> Placed<T> {
             return;
         };
         if !list.iter().any(|(kept, _)| Self::same(kept, point)) {
+            if list.len() >= PLACED_LIMIT {
+                list.remove(0);
+            }
             list.push((
                 [point.x.clone(), point.y.clone(), point.z.clone()],
                 place.clone(),

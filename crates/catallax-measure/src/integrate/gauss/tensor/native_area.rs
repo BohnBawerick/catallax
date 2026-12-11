@@ -86,7 +86,7 @@ impl NativeArea {
         }
         let lo = Rational::from_f64_exact(value.lo()).ok_or(Stop::Split)?;
         let hi = Rational::from_f64_exact(value.hi()).ok_or(Stop::Split)?;
-        work.quadrature_dominates |= dominates;
+        work.tensor_quadrature_dominates |= dominates;
         Ok(vec![work.interval(&lo, &hi)?])
     }
 

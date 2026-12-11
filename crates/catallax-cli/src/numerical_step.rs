@@ -6,7 +6,7 @@ use catallax_features::{
     BuildError, EvaluationOutcome, ImportFiles, NumericalFilletEvaluation, NumericalHoleBuilt,
     StandIn, fitted_fillet_eligible,
 };
-use catallax_numbers::{Decider, OperationSpan, Rational, Sign, current_operation_work};
+use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
 use catallax_recipe::{Operation, Recipe};
 use catallax_step::numerical::{self as step, NumericalStepOptions};
 use catallax_topology::numerical::{self, NumericalOptions};
@@ -50,9 +50,7 @@ pub(crate) fn build_recipe<T>(
         Err(error)
             if !current_operation_work().exhausted
                 && matches!(&error, BuildError::Geometry { step, refusal }
-                    // Both fillet constructions resolve the same edge selection.
-                    if refusal.code != "fillet.lost-edge"
-                        && recipe.step(step).is_some_and(|entry| fitted_fillet_eligible(&entry.op))) =>
+                    if recipe.step(step).is_some_and(|entry| fitted_fillet_eligible(&entry.op, refusal))) =>
         {
             error
         }
@@ -200,7 +198,19 @@ fn publish_sweep_definition(
         sweep_checks: checks,
         deformation: None,
     };
-    publish(admitted, &definition.name, tolerance, out, &mut dec)
+    let publication = if export_tolerance.is_some() {
+        Publication::Legacy
+    } else {
+        Publication::New
+    };
+    publish(
+        admitted,
+        &definition.name,
+        tolerance,
+        out,
+        &mut dec,
+        publication,
+    )
 }
 
 fn publish_saved_recipe(
@@ -216,8 +226,8 @@ fn publish_saved_recipe(
     let body = built.into_body();
     let tolerance = match export_tolerance {
         Some(tolerance) => {
-            if let Err(manifest) = check_entity_tolerance(&body, tolerance) {
-                return Ok(manifest);
+            if let Err(error) = check_entity_tolerance(&body, tolerance) {
+                return Ok(refused(error.code, error.detail));
             }
             tolerance.clone()
         }
@@ -230,7 +240,14 @@ fn publish_saved_recipe(
         sweep_checks: Value::Null,
         deformation: None,
     };
-    publish(admitted, &result, &tolerance, out, &mut dec)
+    publish(
+        admitted,
+        &result,
+        &tolerance,
+        out,
+        &mut dec,
+        Publication::New,
+    )
 }
 
 fn publish_recipe(
@@ -240,23 +257,35 @@ fn publish_recipe(
     export_tolerance: Option<&Rational>,
     dec: &mut Decider,
 ) -> io::Result<Value> {
-    let admitted = match built {
-        Ok(built) => match Admitted::retained(built) {
-            Ok(admitted) => admitted,
-            Err(manifest) => return Ok(manifest),
-        },
+    let built = match built {
+        Ok(built) => built,
         Err(error) => return Ok(build_refusal(error)),
     };
-    let tolerance = match export_tolerance {
-        Some(tolerance) => {
-            if let Err(manifest) = check_entity_tolerance(&admitted.body, tolerance) {
-                return Ok(manifest);
-            }
-            tolerance.clone()
+    let admitted = match Admitted::retained(built, export_tolerance) {
+        Ok(admitted) => admitted,
+        Err(error) => {
+            let span =
+                OperationSpan::begin("brep", &recipe.result, "numerical-step-preflight", dec);
+            span.finish(dec, Some(&error), None);
+            return Ok(refused(error.code, error.detail));
         }
-        None => admitted.body.evidence().tolerance_mm().clone(),
     };
-    publish(admitted, recipe.result.as_str(), &tolerance, out, dec)
+    let tolerance = export_tolerance
+        .unwrap_or_else(|| admitted.body.evidence().tolerance_mm())
+        .clone();
+    publish(
+        admitted,
+        recipe.result.as_str(),
+        &tolerance,
+        out,
+        dec,
+        Publication::New,
+    )
+}
+
+enum Publication {
+    Legacy,
+    New,
 }
 
 fn publish(
@@ -265,6 +294,7 @@ fn publish(
     tolerance: &Rational,
     out: &Path,
     dec: &mut Decider,
+    publication: Publication,
 ) -> io::Result<Value> {
     let Admitted {
         body,
@@ -321,10 +351,12 @@ fn publish(
         "work_stages":{"recipe":recipe_work,"numerical_admission":admitted_work-recipe_work,
             "step_and_reread":current_operation_work().used-admitted_work}
     });
-    manifest["numerical"]["admission"] = json!({
-        "verdict": "admitted",
-        "largest_entity_tolerance_mm": body.tolerances().largest_mm().to_string()
-    });
+    if matches!(publication, Publication::New) {
+        manifest["numerical"]["admission"] = json!({
+            "verdict": "admitted",
+            "largest_entity_tolerance_mm": body.tolerances().largest_mm().to_string()
+        });
+    }
     if let Some(deformation) = deformation {
         manifest["numerical"]["deformation"] = deformation;
     }
@@ -505,9 +537,15 @@ struct Admitted {
 }
 
 impl Admitted {
-    fn retained(built: Arc<NumericalFilletEvaluation>) -> Result<Self, Value> {
+    fn retained(
+        built: Arc<NumericalFilletEvaluation>,
+        export_tolerance: Option<&Rational>,
+    ) -> Result<Self, Refusal> {
         if StandIn::affects_result(built.recipe(), built.stand_ins()) {
             return Err(stand_in_refusal());
+        }
+        if let Some(tolerance) = export_tolerance {
+            check_entity_tolerance(built.body(), tolerance)?;
         }
         let deformation = built.deform_bounds().map(|bounds| {
             let upper_mm = |bounds: &std::collections::BTreeMap<String, Rational>| {
@@ -539,8 +577,8 @@ impl Admitted {
     }
 }
 
-fn stand_in_refusal() -> Value {
-    refused(
+fn stand_in_refusal() -> Refusal {
+    Refusal::new(
         "field.stand-in-export",
         "numerical STEP requires retained boundary geometry",
     )
@@ -549,7 +587,14 @@ fn stand_in_refusal() -> Value {
 pub(crate) fn publish_sweep(recipe: &Recipe, out: &Path, dec: &mut Decider) -> io::Result<Value> {
     let tolerance = NumericalOptions::default().tolerance_mm;
     match admit_sweep(recipe, &tolerance, dec) {
-        Ok(admitted) => publish(admitted, recipe.result.as_str(), &tolerance, out, dec),
+        Ok(admitted) => publish(
+            admitted,
+            recipe.result.as_str(),
+            &tolerance,
+            out,
+            dec,
+            Publication::New,
+        ),
         Err(manifest) => Ok(manifest),
     }
 }
@@ -578,6 +623,7 @@ pub(crate) fn try_publish_hole(
             &tolerance,
             out,
             &mut dec,
+            Publication::New,
         ))
     })
 }
@@ -597,7 +643,8 @@ fn admit_sweep(
     )
     .map_err(build_refusal)?;
     if StandIn::affects_result(recipe, candidate.stand_ins()) {
-        return Err(stand_in_refusal());
+        let error = stand_in_refusal();
+        return Err(refused(error.code, error.detail));
     }
     let recipe_work = current_operation_work().used;
     let built = candidate
@@ -638,7 +685,14 @@ fn publish_explicit_recipe(
         && !crate::import_recipe::uses_files(recipe)
     {
         return match admit_sweep(recipe, tolerance, dec) {
-            Ok(admitted) => publish(admitted, recipe.result.as_str(), tolerance, out, dec),
+            Ok(admitted) => publish(
+                admitted,
+                recipe.result.as_str(),
+                tolerance,
+                out,
+                dec,
+                Publication::Legacy,
+            ),
             Err(manifest) => Ok(manifest),
         };
     }
@@ -666,13 +720,21 @@ fn publish_explicit_recipe(
                 tolerance,
                 out,
                 dec,
+                Publication::Legacy,
             );
         }
         RecipeBuild::Standard(Err(error)) => return Ok(build_refusal(error)),
         RecipeBuild::Numerical(response) => return response,
     };
     match admit_exact(recipe, *built, tolerance, dec) {
-        Ok(admitted) => publish(admitted, recipe.result.as_str(), tolerance, out, dec),
+        Ok(admitted) => publish(
+            admitted,
+            recipe.result.as_str(),
+            tolerance,
+            out,
+            dec,
+            Publication::Legacy,
+        ),
         Err(manifest) => Ok(manifest),
     }
 }
@@ -684,7 +746,8 @@ fn admit_exact(
     dec: &mut Decider,
 ) -> Result<Admitted, Value> {
     if !built.stand_ins.is_empty() {
-        return Err(stand_in_refusal());
+        let error = stand_in_refusal();
+        return Err(refused(error.code, error.detail));
     }
     let recipe_work = current_operation_work().used;
     let span = OperationSpan::begin("brep", &recipe.result, "numerical-admission", dec);
@@ -716,10 +779,10 @@ fn admit_exact(
 fn check_entity_tolerance(
     body: &numerical::NumericalBody,
     tolerance: &Rational,
-) -> Result<(), Value> {
+) -> Result<(), Refusal> {
     let largest = body.tolerances().largest_mm();
     if &largest > tolerance {
-        return Err(refused(
+        return Err(Refusal::new(
             "numbers.numerical-tolerance-exceeded",
             format!("retained entity tolerance {largest} mm exceeds {tolerance} mm"),
         ));

@@ -510,7 +510,12 @@ fn terminal_through_hole(recipe: &Recipe) -> Option<&catallax_recipe::Step> {
 
 /// Whether a terminal Hole has supported controls and valid dimensions.
 pub fn numerical_hole_eligible(recipe: &Recipe) -> bool {
-    terminal_through_hole(recipe).is_some_and(|step| match &step.op {
+    !recipe.steps.iter().any(|step| {
+        matches!(
+            step.op,
+            Operation::Lattice { .. } | Operation::Gyroid { .. }
+        )
+    }) && terminal_through_hole(recipe).is_some_and(|step| match &step.op {
         Operation::Hole {
             at,
             diameter,

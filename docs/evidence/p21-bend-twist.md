@@ -228,8 +228,9 @@ for the explicit numerical block. Revision `fc5e5c4f` later added
 
 ## Consolidated route compatibility
 
-The same 45-case debug probe ran on main `fec6609e` and on the final
-recovery patch. It made 42 verifier requests and three application builds.
+The 45-case debug probe reported at `f5ee10df` compared main `fec6609e`
+with that revision's recovery patch. It made 42 verifier requests and
+three application builds.
 Main answered nine verifier requests. Eight still answer with identical
 STEP file SHA-256 hashes. All three exact answers also have matching
 manifests (excluding the kernel revision) and identical work counters.
@@ -254,6 +255,18 @@ answered 17 requests. All three application sweeps built 10 faces at
 | Bend beside the selected exact plate, plain | `deform.requires-numerical-evaluation` | `features.numerical-mixed-checkpoint` | 0 to 203,395 | 0 to 0 |
 | Bend, plain, with or without an unrelated lattice, and explicit with an unrelated lattice | `deform.requires-numerical-evaluation` | answered | 0 to 421,304 | 0 to 0 |
 | Bend of the selected lattice, plain | `deform.requires-numerical-evaluation` | `field.stand-in-export` | 0 to 203,395 | 0 to 0 |
+
+The earlier exact-answer comparison between `83a3d271` and `896574c6`
+recorded the individual results below. The manifest and operation log
+comparison excluded the kernel revision and wall times.
+
+| Exact request | STEP bytes | Manifest and operation log | Charged work, base to candidate |
+| --- | --- | --- | ---: |
+| Block, plain | matched | matched | 645 to 645 |
+| Block, seamed | matched | matched | 645 to 645 |
+| Rational loft prism | matched | matched | 9,689 to 9,689 |
+
+The full request-by-request table against the current review patch is pending.
 
 The explicit sweep wrapper now refuses a selected lattice because the
 swept solid is only its envelope. Exporting that solid would publish
@@ -283,7 +296,7 @@ exact allowance of 1,516 units, with no replay or budget refusal. At metadata
 publication failure the new numerical route removes its STEP file; the
 legacy numerical embedding still leaves the original file unchanged.
 
-### Parts scoreboard at 1M
+### Earlier parts scoreboard at 1M
 
 Release builds of `83a3d271` and `79bac19f` completed all 18 parts with the recipe,
 field and comparison columns enabled. The 54 adapter rows and five
@@ -294,6 +307,8 @@ base hashes. The only field manifest differences after excluding revision
 and display telemetry were first-mesh wall times. The OpenCASCADE Python
 binding was unavailable, so the scoreboard recorded the independent STEP
 import checks as not run.
+
+The 1M comparison against the current review patch is pending.
 
 ## Rerunning
 

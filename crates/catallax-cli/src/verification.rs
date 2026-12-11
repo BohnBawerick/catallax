@@ -527,18 +527,18 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
             }
             let mut dec = Decider::default();
             let uses_files = crate::import_recipe::uses_files(&recipe);
-            if checks.is_none()
-                && !uses_files
-                && catallax_features::general_sweep::requires_numerical(&recipe)
-            {
-                return crate::numerical_step::publish_sweep(&recipe, &request.out, &mut dec);
-            }
             if request.source == "recipe"
                 && checks.is_none()
                 && let Some(manifest) =
                     crate::numerical_loft_step::evaluate(&recipe, files, &request.out, &mut dec)?
             {
                 return Ok(manifest);
+            }
+            if checks.is_none()
+                && !uses_files
+                && catallax_features::general_sweep::requires_numerical(&recipe)
+            {
+                return crate::numerical_step::publish_sweep(&recipe, &request.out, &mut dec);
             }
             let built = if checks.is_none() {
                 use crate::numerical_step::RecipeBuild;

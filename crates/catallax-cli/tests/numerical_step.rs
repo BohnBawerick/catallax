@@ -398,6 +398,8 @@ fn saved_numerical_recipe_replays_in_all_request_forms() {
         assert_eq!(manifest["numerical"]["admission"]["verdict"], "admitted");
         let bytes = fs::read(out.join("answer.step")).unwrap();
         assert_eq!(bytes, expected.bytes());
+        assert_step_has_vertex(&bytes, [0.0, 0.0, 2.0]);
+        assert_eq!(manifest["step"]["tolerance_mm"], "1/500");
     }
     fs::remove_dir_all(dir).unwrap();
 }
@@ -420,6 +422,10 @@ fn standalone_sweep_refuses_extra_envelope_controls() {
     let sweep = json!({"format":"catallax-general-sweep/1","definition":definition});
     let answered = answer_recipe(sweep.clone(), &dir, 20_000_000);
     assert_eq!(answered["manifest"]["status"], "answered", "{answered}");
+    assert_eq!(
+        answered["manifest"]["numerical"]["admission"]["verdict"],
+        "admitted"
+    );
     let mut conflict = sweep;
     conflict["tolerance_mm"] = json!("1e-7");
     for request in [
@@ -439,6 +445,12 @@ fn standalone_sweep_refuses_extra_envelope_controls() {
         20_000_000,
     );
     assert_eq!(explicit["manifest"]["status"], "answered", "{explicit}");
+    assert!(
+        !explicit["manifest"]["numerical"]
+            .as_object()
+            .unwrap()
+            .contains_key("admission")
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -491,12 +503,19 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
             .join()
             .unwrap();
         assert_eq!(faces, 10);
-        for problem in forms(&recipe) {
+        for (i, problem) in forms(&recipe).into_iter().enumerate() {
             let answer = answer_recipe(problem, &dir, 20_000_000);
             let manifest = &answer["manifest"];
             if accepted {
                 assert_eq!(manifest["status"], "answered", "{manifest}");
                 assert_eq!(manifest["result"]["faces"], 10);
+                assert_eq!(
+                    manifest["numerical"]
+                        .as_object()
+                        .unwrap()
+                        .contains_key("admission"),
+                    i != 2
+                );
             } else {
                 assert_eq!(
                     manifest["refusal"]["code"], "field.stand-in-export",
@@ -550,16 +569,34 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
             }]}
         ]}
     });
-    let high = answer_recipe(unresolved_edge.clone(), &dir, 100_000_000);
-    assert_eq!(high["manifest"]["refusal"]["code"], "fillet.lost-edge");
-    let used = high["work"]["used"].as_u64().unwrap();
-    for problem in forms(&unresolved_edge) {
-        let low = answer_recipe(problem, &dir, used);
-        assert_eq!(low["manifest"]["refusal"], high["manifest"]["refusal"]);
-        assert_eq!(low["work"]["used"], used);
-        assert_eq!(low["work"]["refunded"], 0);
-        assert_eq!(low["work"]["exhausted"], false);
-        assert!(!dir.join("answer.step").exists());
+    let mut conflicting_laws = unresolved_edge.clone();
+    let top = json!({"step":"a","role":"end"});
+    let side = |segment: &str| json!({"step":"a","role":{"side":{"segment":segment}}});
+    conflicting_laws["recipe"]["steps"][2] = json!({
+        "id":"round","op":"fillet_variable","body":"a","edges":[
+            {"edge":{"between":[top,side("x_max")]},
+             "from":{"faces":[top,side("x_max"),side("y_min")]},
+             "radius":{"kind":"linear","start":"1","end":"2"}},
+            {"edge":{"between":[side("x_max"),top]},
+             "from":{"faces":[top,side("x_max"),side("y_min")]},
+             "radius":{"kind":"linear","start":"3","end":"5"}}
+        ]
+    });
+    for (recipe, code) in [
+        (unresolved_edge, "fillet.lost-edge"),
+        (conflicting_laws, "fillet.conflicting-radius-laws"),
+    ] {
+        let high = answer_recipe(recipe.clone(), &dir, 100_000_000);
+        assert_eq!(high["manifest"]["refusal"]["code"], code);
+        let used = high["work"]["used"].as_u64().unwrap();
+        for problem in forms(&recipe) {
+            let low = answer_recipe(problem, &dir, used);
+            assert_eq!(low["manifest"]["refusal"], high["manifest"]["refusal"]);
+            assert_eq!(low["work"]["used"], used);
+            assert_eq!(low["work"]["refunded"], 0);
+            assert_eq!(low["work"]["exhausted"], false);
+            assert!(!dir.join("answer.step").exists());
+        }
     }
 
     let mut zero_direction = collar_with_skew_hole("2");
@@ -591,6 +628,23 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
     }
 
     let skew = collar_with_skew_hole("2");
+    let mut with_lattice = skew.clone();
+    let steps = with_lattice["steps"].as_array_mut().unwrap();
+    steps.splice(
+        steps.len() - 1..steps.len() - 1,
+        [block("stock"), lattice("stock")],
+    );
+    for problem in [with_lattice.clone(), seamed(&with_lattice)] {
+        let response = answer_recipe(problem, &dir, 60_089);
+        assert_eq!(
+            response["manifest"]["refusal"]["code"], "intersect.trace-native-cover",
+            "{response}"
+        );
+        assert_eq!(response["work"]["used"], 60_089);
+        assert_eq!(response["work"]["refunded"], 0);
+        assert_eq!(response["work"]["exhausted"], false);
+        assert!(!dir.join("answer.step").exists());
+    }
     for problem in [skew.clone(), seamed(&skew)] {
         let response = answer_recipe(problem, &dir, 1_000_000);
         assert_eq!(
@@ -663,6 +717,14 @@ fn optional_fillet_preserves_work_and_refusal_until_step_answers() {
     assert_eq!(strict["manifest"]["refusal"]["step"], "rim");
     assert_eq!(strict["work"]["used"], 281_146);
     assert!(strict["work"]["refunded"].as_u64().unwrap() > 0);
+    assert!(
+        strict["operation_log"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|operation| operation["id"] == "rim"
+                && operation["refusal"]["code"] == "numbers.numerical-tolerance-exceeded")
+    );
     assert!(!dir.join("answer.step").exists());
     fs::remove_dir_all(dir).unwrap();
 }
@@ -682,10 +744,17 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
             "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"toward":["0","1","0"]
         }),
     );
-    for problem in [
-        recipe.clone(),
-        json!({"format":"catallax-step/1","recipe":recipe}),
-    ] {
+    let mut with_helix = recipe.clone();
+    let sweep: Value =
+        serde_json::from_str(include_str!("fixtures/fitted-quarter-helix.json")).unwrap();
+    let steps = with_helix["steps"].as_array_mut().unwrap();
+    steps.insert(steps.len() - 1, sweep["recipe"]["steps"][1].clone());
+    for problem in [recipe, with_helix].into_iter().flat_map(|recipe| {
+        [
+            recipe.clone(),
+            json!({"format":"catallax-step/1","recipe":recipe}),
+        ]
+    }) {
         let response = answer_recipe(problem, &dir, 20_000_000);
         let manifest = &response["manifest"];
         assert_eq!(manifest["format"], "catallax-manifest/5");
@@ -770,6 +839,12 @@ fn numerical_step_requests_keep_tolerance_evidence_and_refused_artifacts_separat
         assert_eq!(manifest["proof"], "numerical");
         assert_eq!(manifest["exact"], false);
         assert_eq!(manifest["category"], "approximate");
+        assert!(
+            !manifest["numerical"]
+                .as_object()
+                .unwrap()
+                .contains_key("admission")
+        );
         assert_eq!(manifest["result"]["faces"], 9);
         let source = &manifest["numerical"]["source"];
         assert_eq!(source["tolerance_mm"], "1/10000000");
@@ -944,6 +1019,12 @@ fn skew_collar_numerical_request_exports_the_actual_hole_with_step_trace_spans()
     assert_eq!(manifest["exact"], false);
     assert_eq!(manifest["category"], "approximate");
     assert_eq!(manifest["result"]["faces"], 23);
+    assert!(
+        !manifest["numerical"]
+            .as_object()
+            .unwrap()
+            .contains_key("admission")
+    );
     assert_eq!(manifest["step"]["tolerance_mm"], "1/10000000");
     assert!(row["work"]["used"].as_u64().unwrap() < 20_000_000);
     assert_eq!(

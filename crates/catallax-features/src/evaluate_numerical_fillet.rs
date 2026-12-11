@@ -931,7 +931,16 @@ pub(super) fn rolls(overflow: Option<&FilletOverflow>, corner: Option<FilletCorn
 }
 
 /// Whether a validated fillet operation can use the fitted construction.
-pub fn fitted_fillet_eligible(op: &Operation) -> bool {
+pub fn fitted_fillet_eligible(op: &Operation, refusal: &Refusal) -> bool {
+    if matches!(
+        refusal.code,
+        "fillet.lost-edge"
+            | "fillet.conflicting-radius-laws"
+            | "fillet.ambiguous-edge"
+            | "fillet.invalid-law-endpoint"
+    ) {
+        return false;
+    }
     match op {
         Operation::Fillet {
             radius,

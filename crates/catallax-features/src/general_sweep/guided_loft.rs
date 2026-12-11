@@ -1184,6 +1184,7 @@ pub(super) fn definition(
         dec.charge_work(spans as u64)?;
         let mut splits = Vec::new();
         let mut worst = q(0);
+        let mut worst_fit = 0.0_f64;
         for pair in stations.windows(2) {
             let key = (pair[0].clone(), pair[1].clone());
             if !fits.contains_key(&key) {
@@ -1196,6 +1197,7 @@ pub(super) fn definition(
                 splits.push((&pair[0] + &pair[1]).mul_pow2(-1));
             }
             worst = worst.max(bound);
+            worst_fit = worst_fit.max(fit.sample_error);
         }
         if splits.is_empty() {
             break;
@@ -1204,8 +1206,9 @@ pub(super) fn definition(
             return Err(refusal(
                 "loft.rail-station-cap",
                 format!(
-                    "{spans} spans reach a rail bound of {:e} mm against a tolerance of {tol:e} mm; no tolerance was enlarged",
-                    sample_error_bound(&worst)?
+                    "{spans} spans reach a rail bound of {:e} mm against a tolerance of {tol:e} mm and a sampled fit error of {worst_fit:e} mm against {:e} mm; no tolerance was enlarged",
+                    sample_error_bound(&worst)?,
+                    tol / 4.0
                 ),
             ));
         }

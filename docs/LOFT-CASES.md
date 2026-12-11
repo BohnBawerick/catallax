@@ -46,8 +46,8 @@ A loft with `rails` ([RECIPE 4.12.1](RECIPE.md#4121-guide-rails)) is a numerical
 
 | Case | Contract test | Required result |
 |---|---|---|
-| Straight rail, similar squares | `a_straight_rail_tapering_similar_sections_gives_the_frustum` | Plain loft exactly 280/3. With the rail, every station map is the identity: one span, rail bound under 1e-14 mm, volume within 0.05 of 280/3. |
-| Arched spline rail, equal squares | `an_arched_rail_bulges_the_sides_of_a_square_loft` | Plain prism exactly 40. The rail rises unevenly, so the stations refine (four spans); volume within 0.2 of 72. |
+| Straight rail, similar squares | `a_straight_rail_tapering_similar_sections_gives_the_frustum` | Plain loft exactly 280/3. With the rail, rail bound within the tolerance and volume within 0.05 of 280/3. Measured: every station map is the identity, one span, rail bound under 1e-14 mm. |
+| Arched spline rail, equal squares | `an_arched_rail_bulges_the_sides_of_a_square_loft` | Plain prism exactly 40. The rail rises unevenly, so the stations refine to more than one span; volume within 0.2 of 72. Measured: four spans. |
 | Two arched rails, quarter-turn correspondence | `two_rails_turn_and_size_a_twisted_loft` | Plain twisted loft exactly 80/3. With both rails, volume within 0.2 of 128/3. |
 | Arc rail between circles | `an_arc_rail_bulges_a_loft_between_circles` | Volume of a 1e-3 mm preview mesh within 0.5 of `pi (1130/3 - 100 pi)`. Enclosing the area of rational-weight fits is the rational-patch area follow-up below, so this case uses the mesh. |
 | Rail off the correspondence; exact entry | `rails_off_the_correspondence_and_exact_builds_refuse` | `loft.rail-off-section`; the exact entry reports `loft.requires-numerical-evaluation`. |

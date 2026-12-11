@@ -152,8 +152,8 @@ Guided lofts in `catallax-features` adapt the station maps and station
 refinement of solidcore's guided loft. solidcore is Apache-2.0
 ([licence](../licenses/solidcore-APACHE-2.0.txt)); its station maps come from
 SolidCraft (MIT OR Apache-2.0). The adapted file names its donor and the
-solidcore copyright. The `catallax-features` manifest declares
-`MIT AND Apache-2.0`.
+solidcore copyright. The `catallax-features` and `catallax-app` manifests
+declare `MIT AND Apache-2.0`.
 
 | Catallax file | Donor unit | Adaptation |
 | --- | --- | --- |

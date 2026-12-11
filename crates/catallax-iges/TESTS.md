@@ -25,6 +25,12 @@
 - Retention: STEP bytes and reports unchanged before/after IGES for all three
   requested fixtures; frozen-base CLI output is also compared externally.
 
+- Spline faces, sheets and face styles: the IGES exchange cases in
+  `catallax-import/tests/iges_exchange.rs` are written with `write_iges` and
+  read again with the same bodies, kinds, faces and measures; colours and
+  levels round-trip through `write_iges_styled` onto the same faces, and body
+  names round-trip through `write_iges_styled` and `read_iges_names`.
+
 Remaining coverage includes general algebraic coordinates, nonterminating
 circle-frame components, arbitrary cone half-angles, apex caps, noncardinal or
 nonrectangular periodic sector trims and nonaligned ring vertices. These are fail-closed limitations; no test

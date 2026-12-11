@@ -13,6 +13,8 @@ pub(crate) struct Prepared {
     pub bodies: Vec<BodyId>,
     pub plan: chart::Plan,
     face_map: BTreeMap<FaceId, FaceId>,
+    /// Source face to the faces an export-only cut adds beside its mapped face.
+    added: BTreeMap<FaceId, Vec<FaceId>>,
     edge_map: BTreeMap<EdgeId, Vec<EdgeId>>,
 }
 
@@ -25,6 +27,39 @@ impl Prepared {
         match mapped {
             Ok(pmi) => pmi,
             Err(never) => match never {},
+        }
+    }
+
+    /// Face styles moved onto the faces of this copy.
+    pub(crate) fn styles(
+        &self,
+        styles: &BTreeMap<FaceId, catallax_topology::FaceStyle>,
+    ) -> BTreeMap<FaceId, catallax_topology::FaceStyle> {
+        styles
+            .iter()
+            .flat_map(|(face, style)| {
+                std::iter::once(self.face_map.get(face).copied().unwrap_or(*face))
+                    .chain(self.added.get(face).into_iter().flatten().copied())
+                    .map(|face| (face, style.clone()))
+            })
+            .collect()
+    }
+
+    /// Names faces as the model before an export-only step names them. The
+    /// step replaced each key of `faces` with its value and put the `added`
+    /// faces beside it.
+    fn adopt(&mut self, faces: BTreeMap<FaceId, FaceId>, added: BTreeMap<FaceId, Vec<FaceId>>) {
+        for (source, moved) in faces {
+            let charted = self.face_map.get(&moved).copied().unwrap_or(moved);
+            self.face_map.insert(source, charted);
+            let mut beside = self.added.get(&moved).cloned().unwrap_or_default();
+            for face in added.get(&source).into_iter().flatten() {
+                beside.push(self.face_map.get(face).copied().unwrap_or(*face));
+                beside.extend(self.added.get(face).into_iter().flatten().copied());
+            }
+            if !beside.is_empty() {
+                self.added.insert(source, beside);
+            }
         }
     }
 
@@ -74,10 +109,12 @@ pub(crate) fn prepare(
         return Ok(None);
     };
     prepared.plan.added_edges += split.rings;
-    for (source, upper) in split.faces {
-        let charted = prepared.face_map.get(&upper).copied().unwrap_or(upper);
-        prepared.face_map.insert(source, charted);
-    }
+    let lowers = split
+        .lowers
+        .into_iter()
+        .map(|(source, lower)| (source, vec![lower]))
+        .collect();
+    prepared.adopt(split.faces, lowers);
     Ok(Some(prepared))
 }
 
@@ -117,10 +154,7 @@ fn prepare_framed(
         else {
             return Ok(None);
         };
-        for (source, moved) in framed.faces {
-            let charted = prepared.face_map.get(&moved).copied().unwrap_or(moved);
-            prepared.face_map.insert(source, charted);
-        }
+        prepared.adopt(framed.faces, BTreeMap::new());
         return Ok(Some(prepared));
     }
     let reframed = frames::perpendicular(model, bodies);
@@ -136,10 +170,7 @@ fn prepare_framed(
     else {
         return Ok(None);
     };
-    for (source, moved) in reframed.faces {
-        let charted = prepared.face_map.get(&moved).copied().unwrap_or(moved);
-        prepared.face_map.insert(source, charted);
-    }
+    prepared.adopt(reframed.faces, BTreeMap::new());
     Ok(Some(prepared))
 }
 
@@ -169,14 +200,7 @@ fn prepare_charts(
             else {
                 return Ok(None);
             };
-            for (source, replaced) in stripped.faces {
-                let charted = prepared
-                    .face_map
-                    .get(&replaced)
-                    .copied()
-                    .unwrap_or(replaced);
-                prepared.face_map.insert(source, charted);
-            }
+            prepared.adopt(stripped.faces, BTreeMap::new());
             return Ok(Some(prepared));
         }
     }
@@ -195,14 +219,7 @@ fn prepare_charts(
             else {
                 return Ok(None);
             };
-            for (source, replaced) in canonical.faces {
-                let charted = prepared
-                    .face_map
-                    .get(&replaced)
-                    .copied()
-                    .unwrap_or(replaced);
-                prepared.face_map.insert(source, charted);
-            }
+            prepared.adopt(canonical.faces, BTreeMap::new());
             return Ok(Some(prepared));
         }
     }
@@ -348,10 +365,7 @@ fn prepare_charts(
         else {
             return Ok(None);
         };
-        for (source, framed) in reframed.faces {
-            let charted = prepared.face_map.get(&framed).copied().unwrap_or(framed);
-            prepared.face_map.insert(source, charted);
-        }
+        prepared.adopt(reframed.faces, BTreeMap::new());
         return Ok(Some(prepared));
     }
     if !interior.is_empty() {
@@ -372,10 +386,7 @@ fn prepare_charts(
             return Ok(None);
         };
         prepared.plan.added_edges += split.rings;
-        for (source, holed) in split.faces {
-            let charted = prepared.face_map.get(&holed).copied().unwrap_or(holed);
-            prepared.face_map.insert(source, charted);
-        }
+        prepared.adopt(split.faces, split.caps);
         return Ok(Some(prepared));
     }
     if selected.is_empty() {
@@ -740,6 +751,7 @@ pub(crate) fn prepare_regular(
         bodies: replacements,
         plan,
         face_map,
+        added: BTreeMap::new(),
         edge_map,
     }))
 }

@@ -27,6 +27,7 @@ mod gap;
 pub mod geometry_source;
 mod hull;
 mod iges;
+mod iges_sew;
 mod incidence;
 mod incidence_arithmetic;
 mod incidence_circle;
@@ -56,10 +57,14 @@ mod spline_embedding;
 /// Source topology with individual, capped vertex and edge tolerances.
 pub mod tolerant;
 
+pub use assembly::read_step_styles;
 pub use build::{build_file, build_solid, build_surface_model};
 pub use consume::{import_iges_bodies, import_step_bodies, sha256_hex};
 pub use gap::{ImportOptions, propose, propose_source};
-pub use iges::{SourceFormat, read_iges, read_iges_with_decider};
+pub use iges::{
+    SourceFormat, read_iges, read_iges_assembly, read_iges_names, read_iges_styles,
+    read_iges_with_decider,
+};
 pub use incidence::measure_incidence;
 pub use intersect::check_self_intersection;
 pub use pmi::{

@@ -4,8 +4,8 @@ mod common;
 
 use catallax_numbers::{Decider, Rational};
 use catallax_shapes::{Pose, RVector3, Rotation};
-use catallax_step::{Seams, StepOptions, check_seams, write_step};
-use catallax_topology::{Model, block, torus};
+use catallax_step::{Seams, StepOptions, check_seams, write_step, write_step_styled};
+use catallax_topology::{FaceStyle, Model, block, torus};
 use common::{Step, list, number, r, reference};
 
 fn near_equator_step(seams: Seams) -> Vec<u8> {
@@ -90,4 +90,64 @@ fn legacy_near_equator_torus_keeps_its_positive_angle_lift() {
 #[test]
 fn required_near_equator_torus_keeps_its_negative_angle_lift() {
     check_lift(Seams::Required, Rational::zero());
+}
+
+/// The round on a dome's rim is a torus band across its outer equator,
+/// written as two faces cut there, and the dome's pole is written on its own
+/// cap. A style on a face belongs on every file face cut from it.
+#[test]
+fn styled_round_across_the_equator_styles_both_written_halves() {
+    let up = serde_json::json!(["1", "0", "0", "0"]);
+    let recipe = catallax_recipe::Recipe::parse(
+        &serde_json::json!({"format": "catallax-recipe/3", "name": "dome rim", "steps": [
+            {"id": "s", "op": "sphere", "radius": "5",
+             "pose": {"rotation": up, "translation": ["0", "0", "0"]}},
+            {"id": "b-section", "op": "sketch",
+             "plane": {"rotation": up, "translation": ["0", "0", "2"]},
+             "loops": [[
+                {"kind": "line", "id": "s", "to": ["20", "-20"]},
+                {"kind": "line", "id": "e", "to": ["20", "20"]},
+                {"kind": "line", "id": "n", "to": ["-20", "20"]},
+                {"kind": "line", "id": "w", "to": ["-20", "-20"]}]]},
+            {"id": "b", "op": "extrude", "profile": "b-section", "distance": "10"},
+            {"id": "j", "op": "boolean", "kind": "intersect", "target": "s", "tool": "b"},
+            {"id": "round", "op": "fillet", "body": "j", "radius": "1", "edges": [{"between": [
+                {"step": "b", "role": "start"},
+                {"step": "s", "role": {"side": {"segment": "wall"}}}]}]}],
+            "result": "round"})
+        .to_string(),
+    )
+    .unwrap();
+    let mut dec = Decider::default();
+    let built = catallax_features::evaluate(&recipe, &mut dec).unwrap();
+    let style = FaceStyle {
+        colour: Some([Rational::one(), Rational::zero(), Rational::zero()]),
+        layer: Some("Rounds".to_string()),
+    };
+    let styles = built
+        .model
+        .faces_of_body(built.result)
+        .into_iter()
+        .map(|face| (face, style.clone()))
+        .collect();
+    let mut bytes = Vec::new();
+    write_step_styled(
+        &built.model,
+        &[built.result],
+        &StepOptions::default(),
+        &styles,
+        &mut dec,
+        &mut bytes,
+    )
+    .unwrap();
+    let file = catallax_import::read_step(&bytes).unwrap();
+    let toroidal = file
+        .named_faces()
+        .filter(|(_, face)| matches!(face.surface, catallax_import::Surface::Torus(..)))
+        .count();
+    assert_eq!(toroidal, 2, "the round is cut at its equator");
+    let read = catallax_import::read_step_styles(&bytes).unwrap();
+    for (_, face) in file.named_faces() {
+        assert_eq!(read.get(&face.name), Some(&style), "{}", face.name);
+    }
 }

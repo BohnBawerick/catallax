@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use catallax_numbers::{Decider, Rational};
 use catallax_shapes::{Pose, RVector3, Rotation};
 use catallax_step::assembly::{Assembly, Colour, Occurrence, Product, ProductContent};
+use catallax_topology::FaceStyle;
 
 use crate::{
     ImportRefusal, StepFile, StepPmi,
@@ -481,65 +482,8 @@ fn part_colour(
 ) -> Result<Option<Colour>, ImportRefusal> {
     let mut colours = BTreeSet::new();
     for solid in solids {
-        let mut side_colours = [None, None];
-        let mut has_one_sided_style = false;
-        for assignment in styles.get(solid).into_iter().flatten() {
-            let fields = fields(graph, *assignment, "PRESENTATION_STYLE_ASSIGNMENT")?;
-            for style in references(fields, 0)? {
-                let Some(usage) = graph
-                    .get(&style)
-                    .and_then(|entry| entry.part("SURFACE_STYLE_USAGE"))
-                else {
-                    continue;
-                };
-                let sides: &[usize] = match usage.first() {
-                    Some(Param::Enum(side)) if side == "BOTH" => &[0, 1],
-                    Some(Param::Enum(side)) if side == "POSITIVE" => &[0],
-                    Some(Param::Enum(side)) if side == "NEGATIVE" => &[1],
-                    _ => return Err(invalid("unknown surface style side")),
-                };
-                has_one_sided_style |= sides.len() == 1;
-                let side = reference(usage, 1)?;
-                for fill in references(self::fields(graph, side, "SURFACE_SIDE_STYLE")?, 1)? {
-                    let Some(fill) = graph
-                        .get(&fill)
-                        .and_then(|entry| entry.part("SURFACE_STYLE_FILL_AREA"))
-                    else {
-                        continue;
-                    };
-                    let area = reference(fill, 0)?;
-                    for paint in references(self::fields(graph, area, "FILL_AREA_STYLE")?, 1)? {
-                        let Some(paint) = graph
-                            .get(&paint)
-                            .and_then(|entry| entry.part("FILL_AREA_STYLE_COLOUR"))
-                        else {
-                            continue;
-                        };
-                        let rgb = reference(paint, 1)?;
-                        let args = self::fields(graph, rgb, "COLOUR_RGB")?;
-                        let read = |i| {
-                            let q = args
-                                .get(i)
-                                .ok_or_else(|| invalid("expected an RGB channel"))
-                                .and_then(number)?;
-                            if q < Rational::zero() || q > Rational::one() {
-                                return Err(invalid("RGB channels must be between zero and one"));
-                            }
-                            Ok(q)
-                        };
-                        let current = [read(1)?, read(2)?, read(3)?];
-                        for &side in sides {
-                            let colour = &mut side_colours[side];
-                            if colour.as_ref().is_some_and(|previous| previous != &current) {
-                                return Err(invalid("one side of a solid has conflicting colours"));
-                            }
-                            *colour = Some(current.clone());
-                        }
-                    }
-                }
-            }
-        }
-        let [positive, negative] = side_colours;
+        let assignments = styles.get(solid).map_or(&[][..], Vec::as_slice);
+        let ([positive, negative], has_one_sided_style) = side_colours(graph, assignments)?;
         if positive != negative || (has_one_sided_style && positive.is_none()) {
             return Err(invalid("a part colour must resolve equally on both sides"));
         }
@@ -549,4 +493,125 @@ fn part_colour(
         return Err(invalid("bodies of one product have different colours"));
     }
     Ok(colours.pop_first().flatten())
+}
+
+/// The colours that presentation style assignments give the positive and
+/// negative sides of one item, and whether any style names only one side.
+fn side_colours(
+    graph: &Graph,
+    assignments: &[u64],
+) -> Result<([Option<Colour>; 2], bool), ImportRefusal> {
+    let mut side_colours = [None, None];
+    let mut has_one_sided_style = false;
+    for assignment in assignments {
+        let fields = fields(graph, *assignment, "PRESENTATION_STYLE_ASSIGNMENT")?;
+        for style in references(fields, 0)? {
+            let Some(usage) = graph
+                .get(&style)
+                .and_then(|entry| entry.part("SURFACE_STYLE_USAGE"))
+            else {
+                continue;
+            };
+            let sides: &[usize] = match usage.first() {
+                Some(Param::Enum(side)) if side == "BOTH" => &[0, 1],
+                Some(Param::Enum(side)) if side == "POSITIVE" => &[0],
+                Some(Param::Enum(side)) if side == "NEGATIVE" => &[1],
+                _ => return Err(invalid("unknown surface style side")),
+            };
+            has_one_sided_style |= sides.len() == 1;
+            let side = reference(usage, 1)?;
+            for fill in references(self::fields(graph, side, "SURFACE_SIDE_STYLE")?, 1)? {
+                let Some(fill) = graph
+                    .get(&fill)
+                    .and_then(|entry| entry.part("SURFACE_STYLE_FILL_AREA"))
+                else {
+                    continue;
+                };
+                let area = reference(fill, 0)?;
+                for paint in references(self::fields(graph, area, "FILL_AREA_STYLE")?, 1)? {
+                    let Some(paint) = graph
+                        .get(&paint)
+                        .and_then(|entry| entry.part("FILL_AREA_STYLE_COLOUR"))
+                    else {
+                        continue;
+                    };
+                    let rgb = reference(paint, 1)?;
+                    let args = self::fields(graph, rgb, "COLOUR_RGB")?;
+                    let read = |i| {
+                        let q = args
+                            .get(i)
+                            .ok_or_else(|| invalid("expected an RGB channel"))
+                            .and_then(number)?;
+                        if q < Rational::zero() || q > Rational::one() {
+                            return Err(invalid("RGB channels must be between zero and one"));
+                        }
+                        Ok(q)
+                    };
+                    let current = [read(1)?, read(2)?, read(3)?];
+                    for &side in sides {
+                        let colour = &mut side_colours[side];
+                        if colour.as_ref().is_some_and(|previous| previous != &current) {
+                            return Err(invalid("one side of an item has conflicting colours"));
+                        }
+                        *colour = Some(current.clone());
+                    }
+                }
+            }
+        }
+    }
+    Ok((side_colours, has_one_sided_style))
+}
+
+/// Face colours and layers of a STEP file, keyed by face entity name such as
+/// `"#17"`, as [`crate::read_step`] names faces. A colour comes from a
+/// `STYLED_ITEM` or `OVER_RIDING_STYLED_ITEM` on the face, the later one in
+/// file order winning; a layer from a `PRESENTATION_LAYER_ASSIGNMENT` that
+/// lists the face. Colours of shells, solids and parts are not given to
+/// faces here; [`read_step_assembly`] reads part colours.
+pub fn read_step_styles(bytes: &[u8]) -> Result<BTreeMap<String, FaceStyle>, ImportRefusal> {
+    let graph = parse(bytes)?;
+    let mut styled = BTreeMap::<u64, Vec<u64>>::new();
+    let mut layers = BTreeMap::<u64, String>::new();
+    for (&id, entry) in &graph {
+        let kind = entry.type_name();
+        if kind == "STYLED_ITEM" || kind == "OVER_RIDING_STYLED_ITEM" {
+            let fields = fields(&graph, id, kind)?;
+            // A later styling of the same item replaces an earlier one.
+            styled.insert(reference(fields, 2)?, references(fields, 1)?);
+        } else if kind == "PRESENTATION_LAYER_ASSIGNMENT" {
+            let fields = fields(&graph, id, kind)?;
+            let Some(Param::Str(name)) = fields.first() else {
+                return Err(invalid("a layer assignment needs a name"));
+            };
+            for item in references(fields, 2)? {
+                layers.insert(item, name.clone());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (&id, entry) in &graph {
+        if entry.part("ADVANCED_FACE").is_none() && entry.part("FACE_SURFACE").is_none() {
+            continue;
+        }
+        let colour = match styled.get(&id) {
+            Some(assignments) => {
+                let ([positive, negative], _) = side_colours(&graph, assignments)?;
+                if positive != negative {
+                    return Err(invalid(format!(
+                        "the colour of face #{id} differs between its sides"
+                    )));
+                }
+                positive
+            }
+            None => None,
+        };
+        let style = FaceStyle {
+            colour,
+            layer: layers.get(&id).cloned(),
+        };
+        if style != FaceStyle::default() {
+            out.insert(format!("#{id}"), style);
+        }
+    }
+    Ok(out)
 }

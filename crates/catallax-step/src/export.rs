@@ -6,10 +6,12 @@ use catallax_numbers::{
     Answer, Answered, BoundKind, Decider, Mark, Outcome, Rational, Real, Refusal, StrictSign,
 };
 use catallax_shapes::{CurveId, Point3, Surface, SurfaceId, Torus, TorusSheet, Vector3};
-use catallax_topology::{BodyId, BodyKind, EdgeId, FaceId, Loop, Model, Sense, ShellId, VertexId};
+use catallax_topology::{
+    BodyId, BodyKind, EdgeId, FaceId, FaceStyle, Loop, Model, Sense, ShellId, VertexId,
+};
 
 use crate::document::{BREP, MILLI, PartDocument, PartReferences, Preamble};
-use crate::graph::{Graph, Id, boolean, refs, text};
+use crate::graph::{Graph, Id, boolean, refs, string, text};
 use crate::number::{self, Number, Point};
 use crate::{StepOptions, StepReport};
 
@@ -112,6 +114,8 @@ pub(crate) struct Exporter<'a> {
     /// The written `ADVANCED_FACE` entities of each model face.
     written_faces: BTreeMap<FaceId, Vec<Id>>,
     pmi: Option<crate::pmi::Pmi<FaceId>>,
+    /// Face colours and layers to write with the faces.
+    styles: BTreeMap<FaceId, FaceStyle>,
 }
 
 impl<'a> Exporter<'a> {
@@ -146,7 +150,85 @@ impl<'a> Exporter<'a> {
             trimmed_faces: std::collections::BTreeSet::new(),
             written_faces: BTreeMap::new(),
             pmi: None,
+            styles: BTreeMap::new(),
         }
+    }
+
+    /// Writes these face colours and layers with the faces.
+    pub(crate) fn styles(mut self, styles: BTreeMap<FaceId, FaceStyle>) -> Self {
+        self.styles = styles;
+        self
+    }
+
+    /// Styles each written face: one `STYLED_ITEM` per face entity under one
+    /// presentation representation, and one `PRESENTATION_LAYER_ASSIGNMENT`
+    /// per layer. A face this file does not hold has nothing to style.
+    fn face_styles(&mut self, context: Id) -> Result<Vec<Id>, Refusal> {
+        let mut by_colour: BTreeMap<[Rational; 3], Vec<Id>> = BTreeMap::new();
+        let mut by_layer: BTreeMap<String, Vec<Id>> = BTreeMap::new();
+        for (face, style) in &self.styles {
+            let Some(ids) = self.written_faces.get(face) else {
+                continue;
+            };
+            if let Some(colour) = &style.colour {
+                by_colour.entry(colour.clone()).or_default().extend(ids);
+            }
+            if let Some(layer) = &style.layer {
+                by_layer.entry(layer.clone()).or_default().extend(ids);
+            }
+        }
+        let mut roots = Vec::new();
+        let mut styled = Vec::new();
+        for (colour, faces) in by_colour {
+            if colour
+                .iter()
+                .any(|value| value < &Rational::zero() || value > &Rational::one())
+            {
+                return Err(Refusal::new(
+                    "step.style-invalid",
+                    "RGB channels must be between zero and one",
+                ));
+            }
+            let [r, g, b] = colour.each_ref().map(|c| number::rational(c, 17).text);
+            let rgb = self
+                .graph
+                .add("COLOUR_RGB", vec![text("''"), text(r), text(g), text(b)]);
+            let paint = self
+                .graph
+                .add("FILL_AREA_STYLE_COLOUR", vec![text("''"), rgb.into()]);
+            let fill = self
+                .graph
+                .add("FILL_AREA_STYLE", vec![text("''"), refs([paint])]);
+            let area = self.graph.add("SURFACE_STYLE_FILL_AREA", vec![fill.into()]);
+            let side = self
+                .graph
+                .add("SURFACE_SIDE_STYLE", vec![text("''"), refs([area])]);
+            let usage = self
+                .graph
+                .add("SURFACE_STYLE_USAGE", vec![text(".BOTH."), side.into()]);
+            let assignment = self
+                .graph
+                .add("PRESENTATION_STYLE_ASSIGNMENT", vec![refs([usage])]);
+            for face in faces {
+                styled.push(self.graph.add(
+                    "STYLED_ITEM",
+                    vec![text("''"), refs([assignment]), face.into()],
+                ));
+            }
+        }
+        if !styled.is_empty() {
+            roots.push(self.graph.add(
+                "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION",
+                vec![text("''"), refs(styled), context.into()],
+            ));
+        }
+        for (layer, faces) in by_layer {
+            roots.push(self.graph.add(
+                "PRESENTATION_LAYER_ASSIGNMENT",
+                vec![text(string(&layer)), text("''"), refs(faces)],
+            ));
+        }
+        Ok(roots)
     }
 
     /// Writes this manufacturing information with the body.
@@ -1832,10 +1914,12 @@ impl<'a> Exporter<'a> {
                             // Manufacturing information follows its faces into the
                             // charted copy, and the report names the faces it was given.
                             let pmi = self.pmi.as_ref().map(|pmi| prepared.pmi(pmi));
+                            let styles = prepared.styles(&self.styles);
                             let sources = prepared.source_faces();
                             Exporter::new(&prepared.model, self.options, self.dec)
                                 .face_regions(pmi.is_some())
                                 .pmi(pmi)
+                                .styles(styles)
                                 .fillet_scope(self.fillet)
                                 .regularizations(
                                     self.report.regularizations.clone(),
@@ -2013,7 +2097,7 @@ impl<'a> Exporter<'a> {
             MILLI,
             false,
         );
-        let annotations = match self.pmi.take() {
+        let mut annotations = match self.pmi.take() {
             Some(pmi) => {
                 let [body] = bodies else {
                     unreachable!("PMI is written for one body")
@@ -2022,6 +2106,7 @@ impl<'a> Exporter<'a> {
             }
             None => Vec::new(),
         };
+        annotations.extend(self.face_styles(preamble.references.context)?);
         let layout = preamble.layout(&self.graph, &solids, &annotations);
         let mut answer = Answer::exact(PartDocument {
             graph: self.graph,

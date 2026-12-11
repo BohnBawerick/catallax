@@ -20,6 +20,8 @@ pub(crate) struct Split {
     pub bodies: Vec<BodyId>,
     /// Source face to its holed replacement.
     pub faces: BTreeMap<FaceId, FaceId>,
+    /// Source face to the caps cut out of it.
+    pub caps: BTreeMap<FaceId, Vec<FaceId>>,
     /// Export-only ring edges added around poles.
     pub rings: usize,
 }
@@ -148,6 +150,7 @@ pub(crate) fn split(
         model: split,
         bodies: replacements,
         faces,
+        caps,
         rings: count,
     }))
 }
@@ -228,6 +231,7 @@ pub(crate) fn strip(
         model: replaced,
         bodies: replacements,
         faces: stripped,
+        caps: BTreeMap::new(),
         rings: 0,
     }))
 }

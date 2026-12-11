@@ -163,6 +163,7 @@ pub(crate) fn circles(
         model: replaced,
         bodies: replacements,
         faces,
+        caps: BTreeMap::new(),
         rings: 0,
     }))
 }

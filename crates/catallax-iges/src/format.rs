@@ -17,6 +17,11 @@ pub(crate) struct Entity {
     pub transform: usize,
     pub root: bool,
     pub values: Vec<Value>,
+    /// Directory level number; zero for none.
+    pub level: usize,
+    /// Directory colour: a standard colour number, or the negated pointer to
+    /// a colour definition (type 314); zero for none.
+    pub colour: i64,
 }
 #[derive(Default)]
 pub(crate) struct Graph {
@@ -31,6 +36,8 @@ impl Graph {
             transform: 0,
             root: false,
             values,
+            level: 0,
+            colour: 0,
         });
         id
     }
@@ -76,13 +83,13 @@ impl Graph {
             let status = if e.root { "00000000" } else { "00010000" };
             let d1 = format!(
                 "{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{status}",
-                e.kind, pline, 0, 0, 0, 0, e.transform, 0
+                e.kind, pline, 0, 0, e.level, 0, e.transform, 0
             );
             let d2 = format!(
                 "{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}",
                 e.kind,
                 0,
-                0,
+                e.colour,
                 lines.len(),
                 e.form,
                 "",
@@ -118,15 +125,27 @@ impl Graph {
 fn record(file: &mut String, body: &str, section: char, sequence: usize) {
     file.push_str(&format!("{body:<72}{section}{sequence:>7}\n"));
 }
+/// Splits record text after a delimiter, or inside a Hollerith string that
+/// is longer than a record; IGES text may continue into the next record.
 fn chunks(mut s: &str, width: usize) -> Result<Vec<String>, IgesError> {
     let mut out = Vec::new();
+    let mut in_text = false;
     while s.len() > width {
-        let split = s[..width]
-            .rfind([',', ';'])
-            .ok_or(IgesError::UnrepresentableDefinition(
-                "numeric field exceeds IGES record width",
-            ))?
-            + 1;
+        let split = match s[..width].rfind([',', ';']) {
+            Some(at) => {
+                in_text = false;
+                at + 1
+            }
+            None if in_text || is_text(s) => {
+                in_text = true;
+                width
+            }
+            None => {
+                return Err(IgesError::UnrepresentableDefinition(
+                    "numeric field exceeds IGES record width",
+                ));
+            }
+        };
         out.push(s[..split].to_owned());
         s = &s[split..];
     }
@@ -134,6 +153,11 @@ fn chunks(mut s: &str, width: usize) -> Result<Vec<String>, IgesError> {
         out.push(s.to_owned());
     }
     Ok(out)
+}
+/// Whether `s` starts with a Hollerith string, such as `4HName`.
+fn is_text(s: &str) -> bool {
+    let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && s.as_bytes().get(digits) == Some(&b'H')
 }
 pub(crate) fn lengths(p: [Rational; 3]) -> Vec<Value> {
     p.into_iter().map(Value::Length).collect()

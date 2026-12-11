@@ -5,6 +5,7 @@
 //!
 //! The contract is `docs/pieces/07-step-export.md`.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 
 use catallax_numbers::{Answered, Decider, Rational};
@@ -193,6 +194,31 @@ pub fn write_step<W: Write>(
     })
 }
 
+/// [`write_step`] with face colours and layers. Each written face gets a
+/// `STYLED_ITEM` with its colour on both sides, and each layer a
+/// `PRESENTATION_LAYER_ASSIGNMENT` naming its faces. A face split into
+/// several file faces styles each of them. Refuses `step.style-invalid` for
+/// a colour channel outside zero to one, and `step.style-unsupported-body`
+/// for a body with expanded charts, a drafted cylinder or faces the export
+/// regularizes.
+pub fn write_step_styled<W: Write>(
+    model: &Model,
+    bodies: &[BodyId],
+    options: &StepOptions,
+    styles: &BTreeMap<catallax_topology::FaceId, catallax_topology::FaceStyle>,
+    dec: &mut Decider,
+    out: &mut W,
+) -> Answered<StepReport> {
+    let answer = build_part_styled(model, bodies, options, None, styles, dec)?;
+    let report = answer
+        .value
+        .write(&options.product_name, options.seams, dec, out)?;
+    Ok(catallax_numbers::Answer {
+        value: report,
+        marks: answer.marks,
+    })
+}
+
 /// Writes one body as a STEP AP242 file with its [`pmi::Pmi`].
 ///
 /// Every dimension's nominal value is measured from the exact geometry, so
@@ -251,6 +277,17 @@ fn build_part(
     pmi: Option<&pmi::Pmi<catallax_topology::FaceId>>,
     dec: &mut Decider,
 ) -> Answered<document::PartDocument> {
+    build_part_styled(model, bodies, options, pmi, &BTreeMap::new(), dec)
+}
+
+fn build_part_styled(
+    model: &Model,
+    bodies: &[BodyId],
+    options: &StepOptions,
+    pmi: Option<&pmi::Pmi<catallax_topology::FaceId>>,
+    styles: &BTreeMap<catallax_topology::FaceId, catallax_topology::FaceStyle>,
+    dec: &mut Decider,
+) -> Answered<document::PartDocument> {
     let pmi = if let Some(pmi) = pmi {
         pmi.validate()?;
         (!pmi.is_empty()).then_some(pmi)
@@ -270,9 +307,9 @@ fn build_part(
                 "manufacturing information is not written for a body with expanded charts or a drafted cylinder",
             ));
         }
-        build_prepared(model, bodies, options, dec, true, Some(pmi))?
+        build_prepared(model, bodies, options, dec, true, Some(pmi), styles)?
     } else {
-        build_geometry(model, bodies, options, dec)?
+        build_geometry(model, bodies, options, styles, dec)?
     };
     definition_deviation(model, bodies, &mut answer);
     Ok(answer)
@@ -282,18 +319,31 @@ fn build_geometry(
     model: &Model,
     bodies: &[BodyId],
     options: &StepOptions,
+    styles: &BTreeMap<catallax_topology::FaceId, catallax_topology::FaceStyle>,
     dec: &mut Decider,
 ) -> Answered<document::PartDocument> {
+    let unstyled = || {
+        if styles.is_empty() {
+            Ok(())
+        } else {
+            Err(catallax_numbers::Refusal::new(
+                "step.style-unsupported-body",
+                "face colours and layers are not written for a body with expanded charts or a drafted cylinder",
+            ))
+        }
+    };
     if bodies.iter().any(|body| {
         model
             .chart_expansion(*body)
             .is_some_and(catallax_topology::ChartExpansion::needs_cells)
     }) {
+        unstyled()?;
         return rational_atlas::build(model, bodies, options, dec);
     }
     if let [body] = bodies
         && catallax_topology::DraftedCylinder::of_body(model, *body, dec)?.is_some()
     {
+        unstyled()?;
         let spline_options = CertifiedSplineStepOptions {
             product_name: options.product_name.clone(),
             file_tolerance: options.curve_tolerance.clone(),
@@ -301,7 +351,7 @@ fn build_geometry(
         };
         return certified_spline::oblique::build(model, *body, &spline_options, dec);
     }
-    build_prepared(model, bodies, options, dec, false, None)
+    build_prepared(model, bodies, options, dec, false, None, styles)
 }
 
 fn build_prepared(
@@ -311,11 +361,18 @@ fn build_prepared(
     dec: &mut Decider,
     face_regions: bool,
     pmi: Option<&pmi::Pmi<catallax_topology::FaceId>>,
+    styles: &BTreeMap<catallax_topology::FaceId, catallax_topology::FaceStyle>,
 ) -> Answered<document::PartDocument> {
     let prepared = observe("step.regularize", &"export", dec, |dec| {
         regularize::prepare(model, bodies, options, dec)
     })?;
     if let Some(prepared) = prepared {
+        if !styles.is_empty() {
+            return Err(catallax_numbers::Refusal::new(
+                "step.style-unsupported-body",
+                "face colours and layers are not written for a body whose faces are regularized",
+            ));
+        }
         export::Exporter::new(&prepared.model, options, dec)
             .face_regions(face_regions)
             .regularizations(prepared.records, prepared.face_errors, prepared.edge_errors)
@@ -325,6 +382,7 @@ fn build_prepared(
         export::Exporter::new(model, options, dec)
             .face_regions(face_regions)
             .pmi(pmi.cloned())
+            .styles(styles.clone())
             .build(bodies)
     }
 }

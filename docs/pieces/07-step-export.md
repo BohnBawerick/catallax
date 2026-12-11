@@ -507,6 +507,7 @@ The export refuses with `step.budget-exhausted` and writes nothing when the budg
 
 `write_step(model, bodies, options, dec, out)` builds the whole file first and writes it to `out` only when everything succeeded, so a refusal writes nothing. An error from `out` is refused with `step.io-error`, whose detail is the error's text; the bytes already written are then undefined.
 The returned `StepReport` counts what the file holds: `solids` (items of `#16` other than `#17`), `faces`, `edges` (`EDGE_CURVE` entities) and `vertices` (`VERTEX_POINT` entities), each including what was added, and `added_vertices`, `added_edges`, `approximated_curves`, `max_deviation` and the per-gap `regularizations` records.
+`write_step_styled(model, bodies, options, styles, dec, out)` writes the same file with face colours and layers; its doc comment states the entities it writes.
 
 ## How this piece uses the earlier pieces
 
@@ -525,6 +526,8 @@ The returned `StepReport` counts what the file holds: `solids` (items of `#16` o
 | `step.sub-tolerance-edge` | a straight edge at or below the 1e-7 mm reader floor remains after certified export repairs, or a subdivision collapse fails the topology check |
 | `step.budget-exhausted` | the budget allowed no proven bound on a value or spline fit the file needs, or no enclosure narrow enough to write a number within one unit in its last written place |
 | `step.seam-unsupported` | `StepOptions::seams` is `Seams::Required` and the finished file breaks the seam contract; the detail counts the failing faces by surface type and names the first |
+| `step.style-invalid` | `write_step_styled` was given a colour channel outside zero to one |
+| `step.style-unsupported-body` | `write_step_styled` was given styles for a body with expanded charts, a drafted cylinder or faces the export regularizes |
 
 Refusals of pieces 1, 2 and 4 pass through unchanged.
 

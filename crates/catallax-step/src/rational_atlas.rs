@@ -43,7 +43,15 @@ pub(super) fn build(
             expanded.push(*body);
         }
     }
-    let mut answer = build_prepared(&prepared, &expanded, options, dec, true, None)?;
+    let mut answer = build_prepared(
+        &prepared,
+        &expanded,
+        options,
+        dec,
+        true,
+        None,
+        &std::collections::BTreeMap::new(),
+    )?;
     let report = &mut answer.value.report;
     report.added_edges += added_edges;
     report.added_vertices += added_vertices;

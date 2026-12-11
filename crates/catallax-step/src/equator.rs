@@ -20,6 +20,8 @@ pub(crate) struct Split {
     pub bodies: Vec<BodyId>,
     /// Source face to its upper half.
     pub faces: BTreeMap<FaceId, FaceId>,
+    /// Source face to its lower half, for faces cut across the equator.
+    pub lowers: BTreeMap<FaceId, FaceId>,
     /// Export-only equator edges added.
     pub rings: usize,
 }
@@ -219,6 +221,7 @@ pub(crate) fn split(
         model: split,
         bodies: replacements,
         faces: uppers,
+        lowers,
         rings: count,
     }))
 }

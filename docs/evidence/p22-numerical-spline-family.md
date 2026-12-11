@@ -2,6 +2,14 @@
 
 P22 admits spline faces, and `OFFSET_SURFACE` faces of spline surfaces, through numerical admission. It exports them through the numerical STEP writer with pcurves. This note measures the change against the [phase 6 census baseline](../research/step-census-phase-6/README.md) (P1) on the files [P8](p8-swept-offset-census.md) studied.
 
+This is P22 batch 1. The P22 done-when stays open. What is done: 295 of the 421 probed offset faces admit with a proved deviation. What is not done:
+
+- 109 offset faces stop at the 100M fit cap.
+- Offsets of revolutions do not admit.
+- In the probe, 3 files were not reached and 1 did not finish.
+- 0 of the 35 files gain a checked solid export.
+- Axial `ELLIPSE` extrusions are not built as elliptic cylinders.
+
 ## What the family does
 
 - A `B_SPLINE_SURFACE` face keeps its exact source carrier as one rational atlas. So does a swept face the exact reader reads as a spline: an extrusion or revolution of a B-spline curve.
@@ -48,6 +56,10 @@ The census observer ran at main `f9b61a1a9` and at the P22 head on the 35 P8 fil
 - None of the 12 extrusion files changes. The family refuses their bodies before any work: they carry `ELLIPSE` edges, or spheres and 45-degree cones, which neither family admits yet.
 
 An earlier revision ran the family before the native admission. That admitted 00005510 at the default allowance too, and opened 00001881 in 217 s where main reaches the deadline. It also took bodies that an exact source repair builds as certified solids, so it does not ship.
+
+## Work increase over 10%
+
+Two untouched files take more than 10% longer. 00009391 goes from 17 s to 22 s and 00009712 from 22 s to 36 s. No body changes in either file. Their offset fits run to the 100M cap and refuse. The refused attempt runs inside `refund_on_refusal`, so the charged work does not change. Only the machine time rises. Bounding the cost of a failed fit is a follow-up.
 
 ## The builder check
 

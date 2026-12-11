@@ -685,17 +685,22 @@ fn admit_spline_family(
             &definition,
             Some(parsed),
             parsed.source_sha256(),
-            refusal,
+            refusal.clone(),
             &options,
             recorded.as_ref(),
             &mut numerical::EdgeCap::of_the_checker(),
             dec,
         ) {
             Ok(admitted) => {
+                let original = outcome.refusal.take();
+                outcome
+                    .checked_refusal
+                    .get_or_insert_with(|| original.unwrap_or_else(|| refusal.into()));
+                outcome.upgrade_refusal = None;
+                outcome.first_blocker = None;
                 outcome.tier = Tier::RepairedSolid;
                 outcome.approximate = true;
                 outcome.storage = Storage::Numerical(Box::new(admitted));
-                outcome.refusal = None;
             }
             Err(error) => {
                 if control_refusal(&error) {

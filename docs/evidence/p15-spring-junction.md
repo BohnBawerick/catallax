@@ -50,7 +50,8 @@ line against one.
   [section/branch.rs](../../crates/catallax-shapes/src/rational_patch/section/branch.rs):
   a section branch keeps the witnesses it locates and the points it finds
   between them. The patch keeps the parameters of those between-witness
-  points and the chart probe's endpoints. On main each question about a
+  points and the chart probe's endpoints. Each list holds the last 64 and
+  only the request's own thread reads it. On main each question about a
   sample point cost about 0.6M work.
 - [imprinting.rs](../../crates/catallax-boolean/src/imprinting.rs): where two
   halfedges leave a vertex the way on needs no radial order. Elsewhere the
@@ -66,8 +67,9 @@ line against one.
   an interior point of a cut wall patch is reached from its section arc by
   a straight step in the patch's own parameters, ending at a rational
   point, with the same box proof in two dimensions. Where the chart
-  rejects its own step, the exact probe is asked at that step only if no
-  step of the face gives a witness.
+  rejects its own step, or the caller declines its witness, the exact probe
+  takes that step once the arc's other steps have given no witness, before
+  the search moves to the next arc.
 - [containment.rs](../../crates/catallax-boolean/src/containment.rs): a ray
   whose hit a face cannot place leaves that ray undecided, and another
   direction is tried. The boss wall, bounded by about 150 thread rows,

@@ -392,24 +392,9 @@ pub(crate) fn outgoing(
     dec: &mut Decider,
     context: &mut Context,
 ) -> Result<Germ, Refusal> {
-    let e = model.edge(edge);
-    let travel = product(e.sense, sense);
-    let ts = tangent_at(model.geom(), e.curve, point, dec)
-        .map_err(|refusal| fitted_budget(model, e.curve, context, refusal))?;
-    let tangent = if travel == Sense::Same {
-        ts[1].clone()
-    } else {
-        oriented(&ts[0], Sense::Reversed)
-    };
-    let curvature = curvature(model, e.curve, point, &tangent, dec, context)?;
-    Ok(Germ {
-        key,
-        tangent,
-        curvature,
-        source: Source::Curve(e.curve),
-        point,
-        pending: false,
-    })
+    let mut germ = outgoing_tangent(model, edge, sense, point, key, dec, context)?;
+    complete(model, &mut germ, dec, context)?;
+    Ok(germ)
 }
 
 /// The shape of [`outgoing`] and [`outgoing_tangent`].

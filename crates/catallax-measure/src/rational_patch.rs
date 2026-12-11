@@ -784,7 +784,7 @@ impl Band {
             && kept.depths == plan.depths
             && kept.precision == work.precision
         {
-            work.quadrature_dominates |= kept.quadrature_dominates;
+            work.tensor_quadrature_dominates |= kept.quadrature_dominates;
             for (total, error) in work.tensor_error.iter_mut().zip(kept.tensor_error) {
                 *total += error;
             }
@@ -816,7 +816,7 @@ impl Band {
             .then(catallax_numbers::current_operation_work);
         let prefix = grouped.then(|| {
             (
-                std::mem::take(&mut work.quadrature_dominates),
+                std::mem::take(&mut work.tensor_quadrature_dominates),
                 std::mem::take(&mut work.tensor_error),
             )
         });
@@ -833,9 +833,9 @@ impl Band {
             _ => self.integrate_panels(plan, rule.as_deref(), rectangle, work),
         };
         if let Some((prior_dominates, prior_error)) = prefix {
-            let quadrature_dominates = work.quadrature_dominates;
+            let quadrature_dominates = work.tensor_quadrature_dominates;
             let tensor_error = work.tensor_error;
-            work.quadrature_dominates |= prior_dominates;
+            work.tensor_quadrature_dominates |= prior_dominates;
             for (total, error) in work.tensor_error.iter_mut().zip(prior_error) {
                 *total += error;
             }
@@ -1121,7 +1121,8 @@ mod tests {
         assert_eq!(reused[0].lo(), integrated[0].lo());
         assert_eq!(reused[0].hi(), integrated[0].hi());
         assert_eq!(cached.remaining(), 1);
-        assert!(cached.quadrature_dominates);
+        assert!(cached.tensor_quadrature_dominates);
+        assert!(!cached.quadrature_dominates);
         assert!(cached.tensor_error.into_iter().all(|error| error > 1e-20));
         assert_eq!(cached.tensor_error, cold.tensor_error);
     }

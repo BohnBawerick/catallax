@@ -37,6 +37,22 @@ fn same_point(a: &Point3, b: &Point3, dec: &mut Decider) -> Result<bool, Refusal
     )? == Sign::Zero)
 }
 
+/// The row and the patch of a fact that a builder recorded for an embedded
+/// wall: the row is incident to the patch, at the row itself. `None` for any
+/// other fact.
+fn recorded_row(fact: &catallax_numbers::Fact<GeomKey>) -> Option<(CurveId, SurfaceId)> {
+    match (fact.a, fact.b) {
+        (GeomKey::Curve(row), GeomKey::Surface(patch))
+            if fact.kind == FactKind::Incident
+                && fact.at == Some(fact.a)
+                && fact.origin == FactOrigin::Construction(EMBEDDED_PATCH_ROWS) =>
+        {
+            Some((row, patch))
+        }
+        _ => None,
+    }
+}
+
 impl PatchWalls {
     /// Whether a builder recorded rows of an embedded wall on `surface`.
     pub(crate) fn records(model: &Model, surface: SurfaceId) -> bool {
@@ -45,11 +61,7 @@ impl PatchWalls {
             .facts()
             .facts_about(GeomKey::Surface(surface))
             .into_iter()
-            .any(|fact| {
-                fact.kind == FactKind::Incident
-                    && fact.at == Some(fact.a)
-                    && fact.origin == FactOrigin::Construction(EMBEDDED_PATCH_ROWS)
-            })
+            .any(|fact| recorded_row(fact).is_some_and(|(_, patch)| patch == surface))
     }
 
     /// Whether a builder recorded `curve` as a row of the embedded wall
@@ -60,13 +72,7 @@ impl PatchWalls {
             .facts()
             .facts_about(GeomKey::Curve(curve))
             .into_iter()
-            .any(|fact| {
-                fact.kind == FactKind::Incident
-                    && fact.a == GeomKey::Curve(curve)
-                    && fact.b == GeomKey::Surface(surface)
-                    && fact.at == Some(fact.a)
-                    && fact.origin == FactOrigin::Construction(EMBEDDED_PATCH_ROWS)
-            })
+            .any(|fact| recorded_row(fact) == Some((curve, surface)))
     }
 
     /// Whether a builder recorded `curve` as a row of some embedded wall
@@ -77,24 +83,14 @@ impl PatchWalls {
             .facts()
             .facts_about(GeomKey::Curve(curve))
             .into_iter()
-            .any(|fact| {
-                fact.kind == FactKind::Incident
-                    && fact.a == GeomKey::Curve(curve)
-                    && matches!(fact.b, GeomKey::Surface(_))
-                    && fact.at == Some(fact.a)
-                    && fact.origin == FactOrigin::Construction(EMBEDDED_PATCH_ROWS)
-            })
+            .any(|fact| recorded_row(fact).is_some_and(|(row, _)| row == curve))
     }
 
     /// The rows a builder recorded on each embedded wall patch.
     pub(crate) fn recorded_rows(model: &Model) -> BTreeMap<SurfaceId, Vec<CurveId>> {
         let mut rows: BTreeMap<SurfaceId, Vec<CurveId>> = BTreeMap::new();
         for fact in model.geom().facts().iter() {
-            if let (GeomKey::Curve(row), GeomKey::Surface(patch)) = (fact.a, fact.b)
-                && fact.kind == FactKind::Incident
-                && fact.at == Some(fact.a)
-                && fact.origin == FactOrigin::Construction(EMBEDDED_PATCH_ROWS)
-            {
+            if let Some((row, patch)) = recorded_row(fact) {
                 rows.entry(patch).or_default().push(row);
             }
         }
@@ -146,15 +142,9 @@ impl PatchWalls {
         let mut wall_of_row: BTreeMap<CurveId, usize> = BTreeMap::new();
         let mut members: Vec<Vec<SurfaceId>> = Vec::new();
         for fact in model.geom().facts().iter() {
-            let (GeomKey::Curve(row), GeomKey::Surface(patch)) = (fact.a, fact.b) else {
+            let Some((row, patch)) = recorded_row(fact) else {
                 continue;
             };
-            if fact.kind != FactKind::Incident
-                || fact.at != Some(fact.a)
-                || fact.origin != FactOrigin::Construction(EMBEDDED_PATCH_ROWS)
-            {
-                continue;
-            }
             result.rows.entry(patch).or_default().push(row);
             let wall = match (
                 wall_of_row.get(&row).copied(),

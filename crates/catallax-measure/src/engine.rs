@@ -720,29 +720,36 @@ pub(crate) fn measure_with_work(
                         tensor_depth[1] = depth.saturating_sub(1);
                     }
                     depth = 0;
-                } else if work.quadrature_dominates {
-                    depth += 1;
+                } else {
                     // Grouped wall areas keep their panels while the other
                     // faces' error is the larger part of the width.
-                    let width = best.as_ref().map_or(0., |answer: &Answer<Vec<Enclosure>>| {
-                        (&answer.value[0].hi - &answer.value[0].lo).to_f64_nearest()
-                    });
-                    let walls = work.tensor_error[0] + work.tensor_error[1];
-                    if native_area && !(grouped && walls * 16. < width) {
-                        let axis = usize::from(work.tensor_error[0] < work.tensor_error[1]);
-                        tensor_depth[axis] += 1;
+                    let width = if grouped && work.tensor_quadrature_dominates {
+                        best.as_ref().map_or(0., |answer: &Answer<Vec<Enclosure>>| {
+                            (&answer.value[0].hi - &answer.value[0].lo).to_f64_nearest()
+                        })
+                    } else {
+                        0.
+                    };
+                    if !refine_panels(
+                        &work,
+                        width,
+                        working_precision == policy.max_precision_bits,
+                        &mut depth,
+                        &mut tensor_depth,
+                    ) {
+                        if native_area && !work.tensor_quadrature_dominates {
+                            // Binary64 has reached its rounding floor. The ball
+                            // integrator can still answer tighter requests.
+                            native_area = false;
+                            depth = tensor_depth[0].max(tensor_depth[1]);
+                        } else if working_precision < policy.max_precision_bits {
+                            working_precision = working_precision
+                                .saturating_mul(2)
+                                .min(policy.max_precision_bits);
+                        } else {
+                            break;
+                        }
                     }
-                } else if native_area {
-                    // Binary64 has reached its rounding floor. The ball
-                    // integrator can still answer tighter requests.
-                    native_area = false;
-                    depth = tensor_depth[0].max(tensor_depth[1]);
-                } else if working_precision < policy.max_precision_bits {
-                    working_precision = working_precision
-                        .saturating_mul(2)
-                        .min(policy.max_precision_bits);
-                } else {
-                    break;
                 }
             }
             Err(Stop::Budget) => break,
@@ -836,6 +843,26 @@ fn finish(
         })
         .collect();
     Ok(Answer::exact(result))
+}
+
+fn refine_panels(
+    work: &Work,
+    width: f64,
+    at_precision_limit: bool,
+    depth: &mut u32,
+    tensor_depth: &mut [u32; 2],
+) -> bool {
+    let walls = work.tensor_error[0] + work.tensor_error[1];
+    let refine_tensor =
+        work.tensor_quadrature_dominates && (walls * 16. >= width || at_precision_limit);
+    if refine_tensor {
+        let axis = usize::from(work.tensor_error[0] < work.tensor_error[1]);
+        tensor_depth[axis] += 1;
+    }
+    if work.quadrature_dominates {
+        *depth += 1;
+    }
+    refine_tensor || work.quadrature_dominates
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1645,5 +1672,53 @@ mod native_scope_tests {
         }));
         assert!(result.is_err());
         assert!(!traces.native_conics);
+    }
+}
+
+#[cfg(test)]
+mod refinement_tests {
+    use super::*;
+
+    #[test]
+    fn wall_remainders_leave_room_to_refine_planar_precision() {
+        let dec = Decider::default();
+        let mut work = Work::new(dec.policy(), 64, 1_000, &dec).unwrap();
+        work.tensor_quadrature_dominates = true;
+        let mut depth = 0;
+        let mut tensor_depth = [1, 2];
+        for axis in 0..2 {
+            work.tensor_error = [0.; 2];
+            work.tensor_error[axis] = 1e-8;
+            assert!(!refine_panels(
+                &work,
+                1e-4,
+                false,
+                &mut depth,
+                &mut tensor_depth,
+            ));
+            assert_eq!((depth, tensor_depth), (0, [1, 2]));
+            let mut expected = [1, 2];
+            expected[axis] += 1;
+            for (width, at_precision_limit) in [(1e-8, false), (1e-4, true)] {
+                let mut next = tensor_depth;
+                assert!(refine_panels(
+                    &work,
+                    width,
+                    at_precision_limit,
+                    &mut depth,
+                    &mut next
+                ));
+                assert_eq!((depth, next), (0, expected));
+            }
+        }
+        work.quadrature_dominates = true;
+        assert!(refine_panels(
+            &work,
+            1e-4,
+            false,
+            &mut depth,
+            &mut tensor_depth
+        ));
+        assert_eq!((depth, tensor_depth), (1, [1, 2]));
     }
 }

@@ -1796,7 +1796,16 @@ pub(crate) fn fillet_guide(
     let coordinates = |p: &Point3| -> Result<[Rational; 3], Refusal> {
         Ok([scalar(&p.x, dec)?, scalar(&p.y, dec)?, scalar(&p.z, dec)?])
     };
-    let (curve, clock) = guides::join(fits, [coordinates(&first)?, coordinates(&last)?], dec)?;
+    let ends = [coordinates(&first)?, coordinates(&last)?];
+    let closed = ends[0] == ends[1];
+    let (curve, clock) = guides::join(fits, ends, dec)?;
+    // A closed guide's ends get one tangent, checked below with the rest,
+    // so a strip walked round it starts and ends in one section plane.
+    let curve = if closed {
+        one_tangent_at_closure(curve, dec)?
+    } else {
+        curve
+    };
     let mut checked = Vec::with_capacity(samples.len());
     for (index, local) in samples {
         dec.charge_work(1)?;
@@ -1832,6 +1841,215 @@ pub(crate) fn fillet_guide(
             scope: format!("{edge_id:?}"),
             samples: checked,
         },
+    })
+}
+
+/// A closed polynomial curve whose two ends share one tangent direction.
+/// Its second and second-last controls move; nothing else does.
+fn one_tangent_at_closure(curve: BSplineCurve, dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
+    let degree = curve.degree();
+    let knots = curve.knots().to_vec();
+    let rational = |point: &Point3| {
+        Some([
+            point.x.as_rational()?,
+            point.y.as_rational()?,
+            point.z.as_rational()?,
+        ])
+    };
+    let Some(mut controls) = curve.controls().map(rational).collect::<Option<Vec<_>>>() else {
+        return Ok(curve);
+    };
+    let count = controls.len();
+    if count < 4
+        || curve
+            .weights()
+            .any(|w| w.as_rational() != Some(Rational::one()))
+    {
+        return Ok(curve);
+    }
+    let widths = [
+        &knots[degree + 1] - &knots[1],
+        &knots[count + degree - 1] - &knots[count - 1],
+    ];
+    // The end derivatives are the degree times these difference quotients.
+    let quotients = [
+        std::array::from_fn::<_, 3, _>(|i| &(&controls[1][i] - &controls[0][i]) / &widths[0]),
+        std::array::from_fn::<_, 3, _>(|i| {
+            &(&controls[count - 1][i] - &controls[count - 2][i]) / &widths[1]
+        }),
+    ];
+    // Each end keeps its own speed along one shared rational direction, the
+    // mean of the two unit tangents: both end section planes are then one.
+    let speeds = quotients.each_ref().map(|q| {
+        q.iter()
+            .map(|v| v.to_f64_nearest() * v.to_f64_nearest())
+            .sum::<f64>()
+            .sqrt()
+    });
+    if !speeds.iter().all(|s| s.is_finite() && *s > 0.0) {
+        return Ok(curve);
+    }
+    let mean: [f64; 3] = std::array::from_fn(|i| {
+        quotients[0][i].to_f64_nearest() / speeds[0] + quotients[1][i].to_f64_nearest() / speeds[1]
+    });
+    let length = mean.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if !(length.is_finite() && length > 0.0) {
+        return Ok(curve);
+    }
+    let direction = mean.map(|v| exact(v / length));
+    let [d0, d1, d2] = direction;
+    let direction = [d0?, d1?, d2?];
+    let speeds = [exact(speeds[0])?, exact(speeds[1])?];
+    for i in 0..3 {
+        controls[1][i] = &controls[0][i] + &(&(&speeds[0] * &direction[i]) * &widths[0]);
+        controls[count - 2][i] =
+            &controls[count - 1][i] - &(&(&speeds[1] * &direction[i]) * &widths[1]);
+    }
+    dec.charge_work(count as u64)?;
+    BSplineCurve::new(
+        degree,
+        knots,
+        controls
+            .into_iter()
+            .map(|[x, y, z]| Point3::new(x.into(), y.into(), z.into()))
+            .collect(),
+        vec![Real::one(); count],
+        dec,
+    )
+}
+
+/// Where the embedding puts the one vertex of each circular ring: where the
+/// periodic faces beside the ring have their seams.
+pub(crate) fn ring_vertex_positions(
+    model: &Model,
+    body: BodyId,
+    dec: &mut Decider,
+) -> Result<BTreeMap<EdgeId, [Rational; 3]>, Refusal> {
+    let mut vertices = Vec::new();
+    let rings = rings::vertices(model, body, &mut vertices, dec)?;
+    Ok(rings
+        .into_iter()
+        .map(|(edge, index)| (edge, vertices[index].position.clone()))
+        .collect())
+}
+
+/// The guide of a closed edge, started at `start`, the edge's vertex in the
+/// numerical body. The curve is the same point set, cut at the point nearest
+/// `start` and joined where it closed, so a strip walked along it starts and
+/// ends in the plane through the seams of the periodic faces beside it.
+pub(crate) fn guide_started_at(
+    guide: FilletGuide,
+    start: &[Rational; 3],
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Result<FilletGuide, Refusal> {
+    let curve = &guide.curve;
+    let [lo, hi] = curve.domain().map(Clone::clone);
+    let (a, b) = (lo.to_f64_nearest(), hi.to_f64_nearest());
+    let target = start.each_ref().map(Rational::to_f64_nearest);
+    let jet = |t: f64, dec: &mut Decider| -> Result<([f64; 3], [f64; 3]), Refusal> {
+        dec.charge_work(1)?;
+        let t = exact(t)?;
+        let jet = curve.jet_box([&t, &t], SAMPLE_BITS, dec)?;
+        Ok((
+            jet.value.map(|v| v.mid().to_f64_nearest()),
+            jet.first.map(|v| v.mid().to_f64_nearest()),
+        ))
+    };
+    let mut best = (f64::INFINITY, a);
+    for k in 0..64 {
+        let t = a + (b - a) * f64::from(k) / 64.0;
+        let gap = distance(jet(t, dec)?.0, target);
+        if gap < best.0 {
+            best = (gap, t);
+        }
+    }
+    let mut t = best.1;
+    for _ in 0..32 {
+        let (point, first) = jet(t, dec)?;
+        let speed = dot(first, first);
+        if !(speed.is_finite() && speed > 0.0) {
+            return Err(fit_failure("a ring guide has a singular tangent"));
+        }
+        let mut next = t - dot(sub(point, target), first) / speed;
+        if next < a {
+            next += b - a;
+        } else if next > b {
+            next -= b - a;
+        }
+        let done = (next - t).abs() <= 1e-15 * (b - a);
+        t = next;
+        if done {
+            break;
+        }
+    }
+    let gap = distance(jet(t, dec)?.0, target);
+    if gap.is_nan() || gap > tolerance.to_f64_nearest() {
+        return Err(fit_failure(format!(
+            "a ring's vertex is {gap:e} mm from its guide"
+        )));
+    }
+    // A start within rounding of the guide's own needs no cut.
+    let width = b - a;
+    if t - a <= 1e-12 * width || b - t <= 1e-12 * width {
+        return Ok(guide);
+    }
+    let cut = exact(t)?;
+    let mut pieces = Vec::new();
+    for (from, to) in [(&cut, &hi), (&lo, &cut)] {
+        for (span, bounds) in curve.spans() {
+            let low = bounds[0].clone().max(from.clone());
+            let high = bounds[1].clone().min(to.clone());
+            if low >= high {
+                continue;
+            }
+            dec.charge_work(1)?;
+            let width = &high - &low;
+            pieces.push((
+                curve.span_bezier_controls_on(span, [&low, &high], dec)?,
+                width,
+            ));
+        }
+    }
+    let degree = curve.degree();
+    let mut knots = vec![lo.clone(); degree + 1];
+    let mut controls: Vec<Point3> = Vec::new();
+    let mut weights: Vec<Real> = Vec::new();
+    let mut at = lo.clone();
+    for (index, (data, width)) in pieces.into_iter().enumerate() {
+        if index > 0 {
+            // Each piece starts where the last one ended; across the cut
+            // the guide must close exactly.
+            let last = controls.last().expect("a piece has controls");
+            let first = &data[0];
+            let same = [&first[0], &first[1], &first[2]]
+                .into_iter()
+                .zip([&last.x, &last.y, &last.z])
+                .all(|(h, x)| {
+                    let point = h / &first[3];
+                    point.as_rational().is_some() && point.as_rational() == x.as_rational()
+                });
+            if !same {
+                return Err(fit_failure("a ring guide does not close where it is cut"));
+            }
+            knots.extend(std::iter::repeat_n(at.clone(), degree));
+        }
+        for (j, h) in data.into_iter().enumerate() {
+            if index > 0 && j == 0 {
+                continue;
+            }
+            controls.push(Point3::new(&h[0] / &h[3], &h[1] / &h[3], &h[2] / &h[3]));
+            weights.push(h[3].clone());
+        }
+        at = &at + &width;
+    }
+    knots.extend(std::iter::repeat_n(hi, degree + 1));
+    let first = controls[0].clone();
+    let curve = BSplineCurve::new(degree, knots, controls, weights, dec)?;
+    Ok(FilletGuide {
+        curve,
+        ends: [first.clone(), first],
+        check: guide.check,
     })
 }
 

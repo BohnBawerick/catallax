@@ -410,13 +410,26 @@ fn unsupported_and_invalid_g2_fillets_refuse_by_name() {
     );
     // A band wider than the side face reaches the bottom face.
     assert!(refusal(&rounded(&["x_max"], "12", None)).starts_with("fillet.unsupported-overflow"));
-    // A rod's rims are closed rings: a fitted ring strip has no band
-    // publication yet, so the exact refusal stays the outward one.
-    let rod = json!({"format": "catallax-recipe/5", "name": "rod", "result": "round", "steps": [
-        {"id": "b", "op": "cylinder", "radius": "5", "height": "10",
+    // A second round whose edge runs on tangentially into the first round's
+    // end section has no face to cut its strip off there.
+    let after = json!({"format": "catallax-recipe/5", "name": "after", "result": "round", "steps": [
+        {"id": "b", "op": "block", "size": ["40", "30", "20"],
          "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}},
-        {"id": "round", "op": "fillet_g2", "body": "b", "edges": "all", "radius": "1"}]});
-    assert!(refusal(&rod).starts_with("fillet.unsupported-g2-contact"));
+        {"id": "front", "op": "fillet_g2", "body": "b", "radius": "3",
+         "edges": [{"between": [top(), side("y_min")]}]},
+        {"id": "round", "op": "fillet_g2", "body": "front", "radius": "3",
+         "edges": [{"between": [top(), side("x_max")]}]}]});
+    let (outcome, work) = build(&parse(&after).unwrap());
+    assert!(!work.exhausted, "{work:?}");
+    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
+        panic!("expected a geometric refusal");
+    };
+    assert!(
+        refusal
+            .detail
+            .contains("continues tangentially at (40.000, 3.000, 20.000)"),
+        "{refusal:?}"
+    );
     // Structural rules: format 5, a positive radius, fullness in (0, 5/4].
     let mut old = rounded(&["x_max"], "2", None);
     old["format"] = json!("catallax-recipe/4");
@@ -657,6 +670,17 @@ fn a_pipe_root_takes_the_pipe_curvature_at_its_contact() {
 /// origin, the contacts at (-s, 0) on the top and (0, -s) on the wall).
 fn assert_ring(recipe: &Recipe, s: f64, local: impl Fn(&[f64; 3]) -> [f64; 2]) {
     let (result, blend) = fitted(recipe);
+    // The application writes the fitted body as STEP.
+    let (step, export) = with_operation_budget(100_000_000, || {
+        catallax_step::numerical::build(result.body(), &Default::default(), &mut Decider::default())
+    });
+    assert!(!export.exhausted, "{export:?}");
+    let step = step.unwrap();
+    println!("{}: STEP export work {}", recipe.name, export.used);
+    keep(
+        &format!("{}.step", recipe.name.replace(' ', "-")),
+        step.bytes(),
+    );
     let section = quintic_points(&section(s, 1.0));
     let (carrier, boundary) = carrier_and_boundary(&result, blend);
     for p in &carrier {
@@ -725,6 +749,6 @@ fn rings_take_the_curvature_section_in_every_meridian_plane() {
     )
     .unwrap();
     assert_ring(&boss, 2.0, |p| {
-        [(p[0] - 30.0).hypot(p[1] - 20.0) - 8.0, 10.0 - p[2]]
+        [8.0 - (p[0] - 30.0).hypot(p[1] - 20.0), 10.0 - p[2]]
     });
 }

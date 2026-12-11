@@ -48,9 +48,10 @@ Catallax's closed forms, not the donors'.
 | `every-l-bracket-inside-bend-r3-curvature` | Fitted, 9 faces (concave edge) |
 | `2708-fillet-curvature-continuous-angled-ends` | Fitted, 7 faces (oblique end faces) |
 | `cov-fillet-section-curvature-pipe-on-plate-r2` | Fitted. Test `a_pipe_root_takes_the_pipe_curvature_at_its_contact` |
-| `every-hole-top-rim-r1-curvature`, `cov-fillet-section-curvature-boss-root-r2` | Refused: a fitted ring needs a band publication split at its supports' seams (next batch) |
-| `every-block-cylinder-crease-block-top-edge-r2-curvature` | Refused before the fillet: the source body's embedding refuses its cylinder seam |
-| `report-peg-front-curvature-round-r2`, both `every-fillet-after-fillet-curvature-*` | Not run in this batch |
+| `every-hole-top-rim-r1-curvature`, `cov-fillet-section-curvature-boss-root-r2` | Fitted in the second batch, below. Test `rings_take_the_curvature_section_in_every_meridian_plane` |
+| `every-block-cylinder-crease-block-top-edge-r2-curvature`, `report-peg-front-curvature-round-r2` | Refused before the fillet: the source body's embedding has no valid cylinder seam (second batch, below) |
+| `every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain` | Refused: the edge continues tangentially into the first round's end section. The agreed answer allows this refusal |
+| `every-fillet-after-fillet-curvature-front-then-side-r3` | Refused. `fillet_g2` has no tangent-chain option, and the chain's three edges meet, so they refuse as strips that meet. The agreed answer is a refusal too |
 | The 19 corner and setback cases | Corners refuse by name. G2 corner patches are a later batch |
 
 The variable round on a circular edge has no agreed case: the only variable
@@ -97,3 +98,77 @@ flag line in proportion but under 1 ms each:
 
 The two-edge G2 corner fell from 5,791 to 707, and a hole's top rim from
 10,450 to 9,374.
+
+## Second batch: closed rings
+
+This batch fits `fillet_g2` round a closed edge, such as a hole's rim or a
+boss's root.
+
+- **Start at the seam.** The embedded body gives each circular ring one
+  vertex, and a periodic face beside it has its seam there. The ring's fitted
+  guide is cut at that vertex and joined where it closed
+  (`guide_started_at` in
+  `crates/catallax-features/src/numerical_embedding.rs`). The guide of a
+  closed edge has one tangent direction at both ends, so the walk's first and
+  last stations lie in one section plane.
+- **Close exactly.** The fit sets the last section to the first
+  (`NumericalSplineFillet::fit_closed_section`). Each rail is then a closed
+  curve with equal end points, which OpenCASCADE needs to read a closed
+  spline edge with its whole range.
+- **Publish.** Each rail replaces the ring on its support as one closed
+  edge. A straight support seam is drawn again from the rail's start. The band
+  has one loop: the two rails and its first section, used at both ends of the
+  strip. See `crates/catallax-features/src/fillet_rolling_ring.rs`.
+
+A G2 strip whose edge runs on tangentially at an end into an edge it is not
+blended with now refuses before the walk, because no face cuts the strip off
+there.
+
+### Checks
+
+In every meridian plane the fitted band lies within 1e-6 mm of the section of
+the square corner, and its two rails lie on their contact circles. The bodies
+were written as STEP and read with OpenCASCADE through cadquery-ocp 8.0.1.1
+(`tools/step-regressions/test_g2_fillets.py`). Both read as valid solids
+with the standard reader:
+
+| Body | OpenCASCADE volume (mm³) | Closed form (mm³) | Build work | STEP export work |
+| --- | --- | --- | --- | --- |
+| Hole rim, R5 through a plate, G2 1 | 15210.196792 | 15210.196792 | 33.4M | 10.6M |
+| Boss root, R8 on a plate, G2 2 | 26039.057234 | 26039.057234 | 37.7M | 12.1M |
+
+Closed form: each meridian section has area `A` and first moment `M` about
+the wall, and sweeps `2 pi (R A + M)` round the axis (Pappus), with `R`
+the wall's radius. At contact distance 1, `A = 0.1353298295` and
+`M = 0.0244354378`, both from Green's theorem on the quintic's controls. The
+volumes are OpenCASCADE's adaptive integration to 1e-10. They differ from the
+closed forms by 6e-8 and 4e-7 mm³.
+
+At its rails on the plane, OpenCASCADE reads both principal curvatures of the
+band as zero, the plane's. At its rails on the wall it reads 0 and 1/R to
+within 6e-5 per mm, the cylinder's. The raw builder at 1e-7 mm reads the boss
+root as valid. It drops the hole rim's fitted pcurves, as it does on other
+fitted faces whose fit is looser than 1e-7 mm.
+
+### Work
+
+A rod's two rims, `fillet_g2` radius 1, now build in 82M work (one rim in
+33M). The first batch refused them in 94. The pipe root, an untouched open
+strip, rose from 8,202,016 to 8,202,241 (+0.003%) for the tangential-end
+check.
+
+### Still refused
+
+- **Seams along a rim edge.** In
+  `every-block-cylinder-crease-block-top-edge-r2-curvature` and
+  `report-peg-front-curvature-round-r2` a block or a bar meets a cylinder
+  along edges parallel to its axis. Every vertex of the cylinder face's rim
+  lies on such an edge, so the embedding's seam, which runs from the top
+  ring's vertex down through a rim vertex, runs along a rim edge or through a
+  vertex. Admission refuses that seam (`numerical.invalid-trim` and rule T5).
+  The source needs a seam through a new vertex on a rim arc. That change is
+  in the embedding every numerical operation uses, and is left for the next
+  batch.
+- **Corners and setbacks.** The 19 corner and setback cases need G2 corner
+  patches, and several need a setback option `fillet_g2` does not have yet.
+  They are the next batch.

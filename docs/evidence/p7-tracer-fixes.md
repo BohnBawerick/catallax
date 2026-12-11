@@ -125,14 +125,15 @@ strictly disjoint. The regression test uses the literal control nets and
 expects exact disjointness. The scorer still expects contact from the nominal
 formula and grades the exact answer as `wrong`.
 
-With a request work allowance, the kernel checks for a strictly signed gap
-before the cell search when both covers share an invertible affine projection.
-The proof works across chart boundaries when each cover uses one polynomial map.
-If it cannot prove separation, the cell search keeps its original allowance.
+With a request work allowance and one stored polynomial map per cover, the
+kernel checks the root boxes first. If any overlap, it can still prove a
+strictly signed gap when the covers share an invertible affine projection.
+If neither check proves separation, the cell search keeps its original allowance.
 
-Replay of all 119 pinned pairs in each pose, using the 100,000,000-unit
-allowance. `y23_fig1d_two_quads` timed out once in the turned baseline scorer
-run. Replayed alone, both runners returned `work-limit` at 99,999,998 units;
+The initial graph-gap replay covered all 119 pinned pairs in each pose, using
+the 100,000,000-unit allowance. `y23_fig1d_two_quads` timed out once in the
+turned baseline scorer run. Replayed alone, both runners returned
+`work-limit` at 99,999,998 units;
 the turned baseline below uses that result.
 
 | Pose | Refusals before | Refusals after | Quartic work before | Quartic work after |

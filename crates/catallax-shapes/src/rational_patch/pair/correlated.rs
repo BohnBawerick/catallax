@@ -239,7 +239,10 @@ pub(super) fn separated(sides: &[Side; 2], dec: &mut Decider) -> bool {
     }
     catallax_numbers::capped_attempt(|| {
         catallax_numbers::cap_attempt(200_000);
-        if strictly_separated(sides, dec)? {
+        if one_map(&sides[0].spans, dec)?
+            && one_map(&sides[1].spans, dec)?
+            && (root_boxes_separate(sides, dec)? || strictly_separated(sides, dec)?)
+        {
             Ok(())
         } else {
             Err(Refusal::new(
@@ -251,17 +254,21 @@ pub(super) fn separated(sides: &[Side; 2], dec: &mut Decider) -> bool {
     .is_ok()
 }
 
-/// Charts with different domains may share identical global polynomials.
 fn one_map(spans: &[SideSpan], dec: &mut Decider) -> Result<bool, Refusal> {
     let first = &spans[0].homogeneous;
     for span in &spans[1..] {
         dec.charge_traversal(1)?;
-        if std::ptr::eq(first, &span.homogeneous) {
-            continue;
+        if !std::ptr::eq(first, &span.homogeneous) {
+            return Ok(false);
         }
-        for (a, b) in first.iter().zip(&span.homogeneous) {
-            dec.charge_traversal(size(a).min(size(b)))?;
-            if !a.eq_budgeted(b, dec)? {
+    }
+    Ok(true)
+}
+
+fn root_boxes_separate(sides: &[Side; 2], dec: &mut Decider) -> Result<bool, Refusal> {
+    for a in &sides[0].spans {
+        for b in &sides[1].spans {
+            if !net::disjoint(&a.root.bbox, &b.root.bbox, dec)? {
                 return Ok(false);
             }
         }
@@ -270,9 +277,6 @@ fn one_map(spans: &[SideSpan], dec: &mut Decider) -> Result<bool, Refusal> {
 }
 
 fn strictly_separated(sides: &[Side; 2], dec: &mut Decider) -> Result<bool, Refusal> {
-    if !one_map(&sides[0].spans, dec)? || !one_map(&sides[1].spans, dec)? {
-        return Ok(false);
-    }
     let [a, b] = sides.each_ref().map(|side| &side.spans[0].homogeneous);
     let wa = constant(&a[3], dec)?.expect("positive constant span weight");
     let wb = constant(&b[3], dec)?.expect("positive constant span weight");

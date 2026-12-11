@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Leave evidence when a test process crashes in the CI tests job.
+#
+#   ci/crash-capture prepare DIR   send core files to DIR (best effort)
+#   ci/crash-capture report DIR    print a gdb backtrace of every thread
+#                                  for each core in DIR
+#
+# prepare costs one sysctl call. report runs only after a failed step and
+# does nothing more than list DIR when no process left a core. The caller
+# raises its own shell's core size limit, since ulimit is per process.
+set -euo pipefail
+
+# Cores above this total size on disk are reported but not uploaded.
+UPLOAD_LIMIT_BYTES=$((1024 * 1024 * 1024))
+
+prepare() {
+  local dir=$1
+  mkdir -p -- "$dir"
+  chmod 1777 -- "$dir"
+  # %E is the executable path with each / written as !.
+  local pattern="$dir/core.%p.%E"
+  if (( ${#pattern} >= 128 )); then
+    echo "crash-capture: core pattern longer than the kernel's 128 bytes: $pattern"
+    return 0
+  fi
+  if sudo -n sysctl -q -w "kernel.core_pattern=$pattern" 2>/dev/null; then
+    echo "crash-capture: core files go to $dir"
+  else
+    echo "crash-capture: cannot set kernel.core_pattern, it stays $(cat /proc/sys/kernel/core_pattern 2>/dev/null || echo unknown)"
+  fi
+}
+
+report() {
+  local dir=$1 core name rest exe total=0 size
+  shopt -s nullglob
+  local cores=("$dir"/core.*)
+  if (( ${#cores[@]} == 0 )); then
+    echo "crash-capture: no core files in $dir"
+    return 0
+  fi
+  if ! command -v gdb >/dev/null; then
+    echo "crash-capture: installing gdb"
+    sudo -n apt-get update -qq >/dev/null && sudo -n apt-get install -y -qq gdb >/dev/null ||
+      echo "crash-capture: gdb install failed"
+  fi
+  for core in "${cores[@]}"; do
+    name=${core##*/}
+    rest=${name#core.}
+    exe=${rest#*.}
+    exe=${exe//!//}
+    size=$(( $(stat -c '%b * %B' -- "$core") ))
+    total=$((total + size))
+    echo "crash-capture: $core ($size bytes on disk) from $exe"
+    if ! command -v gdb >/dev/null; then
+      continue
+    fi
+    local target=()
+    if [[ -f $exe ]]; then target=("$exe"); fi
+    # shellcheck disable=SC2016 # $pc is a gdb register, not a shell variable.
+    gdb -batch -nx -iex 'set debuginfod enabled off' -ex 'set pagination off' -ex 'info registers' -ex 'x/8i $pc' \
+      -ex 'info sharedlibrary' -ex 'thread apply all bt' "${target[@]}" "$core" 2>&1 ||
+      echo "crash-capture: gdb exited with $?"
+  done
+  if (( total <= UPLOAD_LIMIT_BYTES )); then
+    echo "upload=true" >> "${GITHUB_OUTPUT:-/dev/null}"
+  else
+    echo "crash-capture: $total bytes of cores on disk exceed the upload limit; only the backtraces above remain"
+  fi
+}
+
+case "${1:-}" in
+  prepare) prepare "$2" ;;
+  report) report "$2" ;;
+  *) echo "Usage: ci/crash-capture {prepare|report} DIR" >&2; exit 2 ;;
+esac

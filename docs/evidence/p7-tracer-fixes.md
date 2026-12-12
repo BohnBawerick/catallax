@@ -418,9 +418,8 @@ inside the retained rectangle. Its center is $V+HL$ and its squared radius
 is $L(A\cdot A)$. Along the circle the two normals are independent; their
 cross product sets its direction, which reverses when the surfaces swap.
 
-The attempt has a 32,000-unit local limit, even on a standalone call with
-no request budget. A cold call can therefore prove the same circle as a
-cached call. The proof reserves work before realizing each rational weight,
+The circle proof has a 32,000-unit local limit, even without a request budget.
+The proof reserves work before realizing each rational weight,
 control or plane coordinate, including divisions in an extracted Bézier
 span. It reads each control once. A center or normal that matches the plane
 frame reuses the existing coordinates. The optional plane reference must
@@ -429,6 +428,11 @@ without evaluating the reference. For each new real coordinate and the
 squared radius it reserves 16 units per limb.
 A decline refunds its charges and returns the **original** refusal. Neither
 the generic search limits nor the scorer changed.
+The lazy-reference regression calls the internal section routine directly.
+On a cold public `intersect_surfaces` call, the existing shared cache-eligibility
+check can realize a lazy plane reference before dispatch, outside the proof's
+limit. That behavior remains an open follow-up. See `pair.rs:837` and
+`surface.rs:462`.
 
 The large-weight regression extracts a full span with constant weight
 $(2^{6400}+1)/2^{6400}$ and cuts it with a plane whose reference direction

@@ -368,19 +368,33 @@ pub(crate) fn build(
                     position,
                 });
                 let border = neighbour(original, sides[side], selected, at)?;
-                let t = project(
-                    &original.edges[border],
-                    &d.vertices[vertex].position,
-                    tolerance,
-                    dec,
-                )
+                let edge = &original.edges[border];
+                let slot = usize::from(edge.vertices[1] == at);
+                let mut bounds = edge.parameters.clone();
+                // The lip of a pocket runs past its side wall. The end
+                // section exposes a sliver of the planar cap, extending
+                // its top line by one radius, never past its other end.
+                if let Curve::Line(line) = &edge.curve
+                    && matches!(cap_face.surface,Surface::Plane(_))
+                    && let Some(mixed) = corners.iter().find(|corner|
+                        corner.plane_edge.is_some() && corner.faces[2] == strip.source.faces[side]
+                        && corner.sections.iter().any(|s| (s.strip.chain,s.strip.strip) == (*chain_index,*strip_index))) {
+                    let speed = scalar(&line.dir.norm_squared().sqrt(), dec)?;
+                    if speed.is_zero() {return Err(bad("the pocket lip has no direction"));}
+                    let extra = (mixed.ball.radius()+tolerance)/speed;
+                    bounds[slot] = if bounds[slot] < bounds[1-slot] {
+                        &bounds[slot] - extra
+                    } else {
+                        &bounds[slot] + extra
+                    };
+                }
+                let t = project_with_bounds(edge, &d.vertices[vertex].position, bounds, tolerance, dec)
                 .map_err(|error| {
                     at_stage(
                         &format!("border {} contact", original.edges[border].key),
                         error,
                     )
                 })?;
-                let slot = usize::from(original.edges[border].vertices[1] == at);
                 d.edges[border].vertices[slot] = vertex;
                 d.edges[border].parameters[slot] = t.clone();
                 for (face_at, face) in d.faces.iter_mut().enumerate() {

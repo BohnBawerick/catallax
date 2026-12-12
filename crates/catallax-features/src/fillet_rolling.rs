@@ -126,8 +126,8 @@ pub(crate) struct Profile<'a> {
     pub laws: Option<&'a Laws>,
     /// The corner the strips of one radius run into, where laws are absent.
     pub runs: Option<&'a Runs>,
-    /// On a curved corner the contact lies inside the source arc. Do not
-    /// march the extrapolated guide through the support's chart boundary.
+    /// Align both guide joins with coarse stations when an oblique
+    /// end plane needs a continuation of the corner's circular edge.
     pub bounded_arcs: bool,
     /// The strips' cross-section. A strip with a run passes from it to the
     /// corner's section instead.
@@ -293,15 +293,11 @@ pub(crate) fn construct_profile(
             // A law's strip extends past each end by twice its radius there,
             // so the law stays near its end value beyond the edge.
             let margins = match &law {
-                None if is_ring
-                    || (profile.bounded_arcs
-                        && matches!(
-                            model.geom().curve(model.edge(source.edge).curve),
-                            catallax_shapes::Curve::Circle(_)
-                        )) =>
-                {
-                    [Rational::zero(), Rational::zero()]
-                }
+                None if is_ring => [Rational::zero(), Rational::zero()],
+                None if profile.bounded_arcs && matches!(
+                    model.geom().curve(model.edge(source.edge).curve),
+                    catallax_shapes::Curve::Circle(_)
+                ) => std::array::from_fn(|_| Rational::one().mul_pow2(-1)),
                 None => {
                     let margin = radius.mul_pow2(1) / speed;
                     [margin.clone(), margin]

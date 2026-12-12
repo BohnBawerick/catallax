@@ -249,7 +249,16 @@ fn project(
     tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<Rational, Refusal> {
-    let mut bounds = edge.parameters.clone();
+    project_with_bounds(edge, point, edge.parameters.clone(), tolerance, dec)
+}
+
+fn project_with_bounds(
+    edge: &NumericalEdge,
+    point: &[Rational; 3],
+    mut bounds: [Rational;2],
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Result<Rational,Refusal> {
     bounds.sort();
     let target = point.each_ref().map(Rational::to_f64_nearest);
     let (mut lo, mut hi) = (bounds[0].to_f64_nearest(), bounds[1].to_f64_nearest());

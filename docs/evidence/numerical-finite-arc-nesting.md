@@ -49,7 +49,9 @@ The [focused fixtures](../../crates/catallax-topology/src/numerical/analytic/tes
 
 The new checks keep the projected carrier coefficients from the frames already enclosed for the first polygon sample. All four projections on a rational chart axis share one norm enclosure and square root. The unit tests run the unchanged admissions with exactly the allowances measured on main.
 
-| Fixture | Charged, main | Charged, head | Total, main | Total, head | Increase |
+These historical fixture measurements compare main with the finite-arc implementation before the line-displacement fix.
+
+| Fixture | Charged, main | Charged, pre-fix | Total, main | Total, pre-fix | Increase |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Recorded half-disk in the bay, false admission removed | 11,830 | 11,710 | 324,889 | 378,738 | **16.57%** |
 | Distant edge-on span, false admission removed | 22,854 | 22,654 | 308,683 | 388,870 | **25.98%** |
@@ -64,7 +66,7 @@ The new checks keep the projected carrier coefficients from the frames already e
 | Precision tie, witness inside the inner radius | 23,094 | 23,094 | 345,818 | 494,705 | **43.05%** |
 | Precision tie, witness outside the inner radius | 22,604 | 22,604 | 344,705 | 493,586 | **43.19%** |
 
-All twelve synthetic comparisons exceed the 10% total-work threshold. Every unchanged admission keeps its allowance. The uncapped exact proof for the algebraic split charges 461 units more than main's false admission and establishes `numerical.invalid-trim`. At main's 45,753-unit cap the proof cannot finish: the public call builds and the operation is not exhausted. Run `cargo test -p catallax-topology --lib numerical::analytic::`. For the totals, record `work.used + work.refunded + work.uncharged` from the operation budget around each call, using the same fixtures on main.
+Before the line-displacement fix, all twelve synthetic comparisons exceeded the 10% total-work threshold. Every unchanged admission kept its allowance. The uncapped exact proof for the algebraic split charged 461 units more than main's false admission and established `numerical.invalid-trim`. At main's 45,753-unit cap the proof did not finish. The public call built without exhausting the operation budget. Run `cargo test -p catallax-topology --lib numerical::analytic::`. For the totals, record `work.used + work.refunded + work.uncharged` from the operation budget around each call, using the same fixtures on main.
 
 ## Phase 6 census
 

@@ -348,7 +348,10 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
     }
     let mut native_trims = body.native_trims().to_vec();
     for trim in &mut native_trims {
-        trim.tag = catallax_topology::numerical::CopyTag::Independent;
+        use catallax_topology::numerical::CopyTag;
+        if matches!(trim.tag, CopyTag::Derived { .. }) {
+            trim.tag = CopyTag::Independent;
+        }
     }
     if !native_trims.is_empty() {
         let mut intervals = std::collections::BTreeMap::new();
@@ -374,10 +377,7 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                         .filter_map(|face| {
                             matches!(
                                 face.surface,
-                                Surface::BSpline(
-                                    SplineSupport::RationalPatch(_)
-                                        | SplineSupport::RationalAtlas(_)
-                                )
+                                Surface::BSpline(SplineSupport::RationalAtlas(_))
                             )
                             .then_some(face.key.as_str())
                         })
@@ -386,7 +386,7 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                 if !faces.contains(trim.face.as_str()) {
                     return Err(bad(
                         "unsupported",
-                        "a fitted full-circle pcurve requires a rational spline carrier",
+                        "a fitted full-circle pcurve requires a rational atlas",
                     ));
                 }
                 // Increasing curve parameter describes the same oriented circle

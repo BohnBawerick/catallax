@@ -1759,7 +1759,7 @@ impl CylinderChart {
                 use_index,
                 edge: edge.key.clone(),
                 curve: exact_uv_between(&fit.curve, &interval, ends, dec)?,
-                tag: CopyTag::Independent,
+                tag: CopyTag::FittedCylinder,
             });
             return Ok([declared[0].clone(), arrival]);
         }

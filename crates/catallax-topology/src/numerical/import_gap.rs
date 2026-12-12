@@ -381,7 +381,7 @@ pub(super) fn settle(
                 };
                 let binding = native_at(native_trims, &face.key, boundary, use_index);
                 let tag = binding.map_or(&trim.tag, |binding| &binding.tag);
-                if *tag != CopyTag::Independent {
+                if matches!(tag, CopyTag::Derived { .. }) {
                     continue;
                 }
                 let mut account = accounts.draw(slot)?;
@@ -421,7 +421,7 @@ pub(super) fn settle(
                             use_index,
                             edge: edge.key.clone(),
                             curve: next.curve,
-                            tag: CopyTag::Independent,
+                            tag: tag.clone(),
                         });
                     }
                 }

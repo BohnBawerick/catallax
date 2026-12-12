@@ -274,7 +274,12 @@ pub(super) fn check_loops(
         analytic::check_periodic_domain(face, edges, dec)?;
     }
     if index.has_face(face_index)
-        && (matches!(face.surface, Surface::Cone(_) | Surface::Cylinder(_))
+        && (matches!(face.surface, Surface::Cone(_))
+            || (matches!(face.surface, Surface::Cylinder(_))
+                && index
+                    .tags
+                    .range((face_index, 0, 0)..=(face_index, usize::MAX, usize::MAX))
+                    .any(|(_, tag)| **tag == CopyTag::FittedCylinder))
             || matches!(&face.surface, Surface::BSpline(source)
                 if !matches!(source, SplineSupport::RationalPatch(_) | SplineSupport::RationalAtlas(_))))
     {

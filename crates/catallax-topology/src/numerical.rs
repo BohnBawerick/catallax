@@ -105,14 +105,17 @@ pub struct NumericalEdge {
 /// a derived one.
 ///
 /// The tag is not written to a stored body. A body that is read back has
-/// every copy `Independent`, as an imported one has, and a rebuild from the
-/// recipe sets the tags again.
+/// every copy `Independent`. Rebuilding from a recipe sets its tags again.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum CopyTag {
     /// The two copies were made separately: fitted, traced, projected, read
     /// from a file, or edited on one side.
     #[default]
     Independent,
+    /// A native face copy fitted by projecting a source edge onto a cylinder.
+    /// Its gap is measured like an independent copy. Its unwrapped chart also
+    /// has to satisfy the fitter's single-sheet check.
+    FittedCylinder,
     /// One copy was made from the other by a rule whose gap has a known
     /// bound.
     Derived {
@@ -424,7 +427,7 @@ impl NumericalBody {
             })
             .filter(|(f, b, u, trim)| {
                 let key = definition.faces[*f].key.as_str();
-                trim.tag != CopyTag::Independent
+                matches!(trim.tag, CopyTag::Derived { .. })
                     && (same_use(before, definition, *f, *b, *u)
                         .is_none_or(|old| old.tag != trim.tag)
                         || !same_face_copy(
@@ -438,7 +441,7 @@ impl NumericalBody {
             definition.faces[f].loops[b][u].tag = CopyTag::Independent;
         }
         for binding in native_trims {
-            if binding.tag == CopyTag::Independent {
+            if !matches!(binding.tag, CopyTag::Derived { .. }) {
                 continue;
             }
             let kept = definition
@@ -619,7 +622,12 @@ impl NumericalBody {
                 use_index,
                 edge: edge.key.clone(),
                 curve: found.curve,
-                tag: CopyTag::Independent,
+                tag: if index.tag(face_index, boundary, use_index) == Some(&CopyTag::FittedCylinder)
+                {
+                    CopyTag::FittedCylinder
+                } else {
+                    CopyTag::Independent
+                },
             });
             rows.push(RefitRow {
                 face: face.key.clone(),

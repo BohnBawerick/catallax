@@ -73,6 +73,9 @@ fn check_hulls(
     let mut loose = false;
     for (row, boundary) in face.loops.iter().enumerate() {
         for (use_index, trim) in boundary.iter().enumerate() {
+            if cylinder && index.tag(face_index, row, use_index) != Some(&CopyTag::FittedCylinder) {
+                continue;
+            }
             let Some(curve) = index.get(face_index, row, use_index) else {
                 continue;
             };

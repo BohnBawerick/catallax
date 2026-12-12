@@ -127,6 +127,11 @@ fn native_cone_trims_keep_complete_positive_height_and_periodic_domains() {
 
 #[test]
 fn nearly_full_cylinder_keeps_an_authored_curve_whose_hull_crosses_one_turn() {
+    check_authored_cylinder(2);
+    check_authored_cylinder(3);
+}
+
+fn check_authored_cylinder(steps: i64) {
     use catallax_numbers::{Ball, Rational};
     let q = Rational::from_i64;
     let epsilon = Rational::parse("0.00000001").unwrap();
@@ -211,7 +216,7 @@ fn nearly_full_cylinder_keeps_an_authored_curve_whose_hull_crosses_one_turn() {
         edges,
         faces: vec![face],
     };
-    let controls = [u.clone(), &u + &epsilon.mul_pow2(1), u.clone(), u]
+    let controls = [u.clone(), &u + &(&epsilon * &q(steps)), u.clone(), u]
         .into_iter()
         .enumerate()
         .map(|(j, angle)| {
@@ -256,6 +261,52 @@ fn nearly_full_cylinder_keeps_an_authored_curve_whose_hull_crosses_one_turn() {
 }
 
 #[test]
+fn authored_bore_seams_can_bend_together_outside_the_affine_cell() {
+    let d = fixture::periodic::bore();
+    let wall = d.faces.last().unwrap();
+    let bend = catallax_numbers::Rational::parse("0.00000001").unwrap();
+    let bindings = [1, 3].map(|use_index| {
+        let trim = &wall.loops[0][use_index];
+        let angle = &trim.uv[0][0];
+        n::NumericalNativeTrim {
+            face: wall.key.clone(),
+            boundary: 0,
+            use_index,
+            edge: d.edges[trim.edge].key.clone(),
+            tag: n::CopyTag::Independent,
+            curve: BSplineCurve::new(
+                2,
+                [0, 0, 0, 1, 1, 1]
+                    .map(catallax_numbers::Rational::from_i64)
+                    .to_vec(),
+                vec![
+                    Point3::new(angle.clone().into(), 0.into(), 0.into()),
+                    Point3::new(
+                        (angle + &bend).into(),
+                        catallax_numbers::Rational::one().mul_pow2(-1).into(),
+                        0.into(),
+                    ),
+                    Point3::new(angle.clone().into(), 1.into(), 0.into()),
+                ],
+                vec![Real::one(); 3],
+                &mut Decider::default(),
+            )
+            .unwrap(),
+        }
+    });
+    let body = n::build_with_native_trims(
+        d,
+        bindings.into(),
+        n::NumericalOptions::default(),
+        &mut Decider::default(),
+    )
+    .unwrap();
+    assert_eq!(body.native_trims().len(), 2);
+    let c = body.counts();
+    assert_eq!((c.faces, c.edges, c.vertices), (7, 15, 10));
+}
+
+#[test]
 fn sloping_paired_cells_bound_the_complete_native_hull_not_its_u_box() {
     for (definition, error) in [
         (
@@ -287,7 +338,11 @@ fn check_sloping_cell(mut definition: n::NumericalDefinition, expected: &str) {
     {
         uv[0] = &uv[0] + &(&drift * &uv[1]);
     }
+    let fitted_cylinder = matches!(face.surface, Surface::Cylinder(_));
     let mut binding = native_seam(&definition);
+    if fitted_cylinder {
+        binding.tag = n::CopyTag::FittedCylinder;
+    }
     let options = n::NumericalOptions {
         tolerance_mm: Rational::parse("0.0000001").unwrap(),
         vertex_tolerance_mm: None,

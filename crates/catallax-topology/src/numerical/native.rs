@@ -109,6 +109,12 @@ impl<'a> Index<'a> {
             if edge.key != binding.edge {
                 return Err(bad("trim", "native trim address names a different edge"));
             }
+            if matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1] {
+                return Err(bad(
+                    "trim",
+                    "a complete ellipse rim requires its elementary trim",
+                ));
+            }
             let [lo, hi] = binding.curve.domain();
             if edge.parameters.iter().any(|t| t < lo || t > hi) {
                 return Err(bad(

@@ -676,22 +676,23 @@ fn admit_spline_candidates(
     native: &mut [(usize, SplineCandidate)],
     dec: &mut Decider,
 ) {
-    let checked = spline.checked.iter_mut().chain(
-        native
-            .iter_mut()
-            .map(|(index, candidate)| (&*index, candidate)),
-    );
-    if admit_spline_family(parsed, result, checked, SplineFamily::Legacy, dec) {
-        let extended = spline
-            .checked
-            .iter_mut()
-            .chain(
-                native
-                    .iter_mut()
-                    .map(|(index, candidate)| (&*index, candidate)),
-            )
-            .chain(&mut spline.original);
-        admit_spline_family(parsed, result, extended, SplineFamily::Extended, dec);
+    for family in [
+        SplineFamily::Legacy,
+        SplineFamily::Adaptive,
+        SplineFamily::Extended,
+    ] {
+        let established = spline.checked.iter_mut().chain(
+            native
+                .iter_mut()
+                .map(|(index, candidate)| (&*index, candidate)),
+        );
+        let original = (family == SplineFamily::Extended)
+            .then_some(&mut spline.original)
+            .into_iter()
+            .flatten();
+        if !admit_spline_family(parsed, result, established.chain(original), family, dec) {
+            break;
+        }
     }
 }
 
@@ -723,13 +724,17 @@ fn admit_spline_family<'a>(
         if !matches!(outcome.storage, Storage::Source | Storage::Tolerant(_)) {
             continue;
         }
-        if family == SplineFamily::Extended {
-            if catallax_numbers::operation_work_left() == Some(0) {
-                return false;
-            }
-            if !offsets.wants_retry() && !numerical::extended_parts(definition) {
+        if family != SplineFamily::Legacy && catallax_numbers::operation_work_left() == Some(0) {
+            return false;
+        }
+        match family {
+            SplineFamily::Adaptive if !offsets.has_refusal() => continue,
+            SplineFamily::Extended
+                if !offsets.has_closed_rim() && !numerical::extended_parts(definition) =>
+            {
                 continue;
             }
+            _ => {}
         }
         match numerical::admit_retained_definition(
             definition,
@@ -754,7 +759,14 @@ fn admit_spline_family<'a>(
                 outcome.storage = Storage::Numerical(Box::new(admitted));
             }
             Err(error) => {
-                if family == SplineFamily::Extended || !offsets.wants_retry() {
+                let keep = match family {
+                    SplineFamily::Legacy => offsets.wants_retry(),
+                    SplineFamily::Adaptive => {
+                        offsets.has_closed_rim() || numerical::extended_parts(definition)
+                    }
+                    SplineFamily::Extended => false,
+                };
+                if !keep {
                     *offsets = OffsetFits::default();
                 }
                 if control_refusal(&error) {

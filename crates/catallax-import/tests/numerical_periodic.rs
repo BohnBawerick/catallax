@@ -263,11 +263,75 @@ fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
         }
     }
     let file = output::build(body, &NumericalStepOptions::default(), &mut dec).unwrap();
-    assert!(
-        std::str::from_utf8(file.bytes())
+    let text = std::str::from_utf8(file.bytes()).unwrap();
+    let entity = |id| {
+        text.lines()
+            .find(|line| line.starts_with(&format!("#{id}=")))
             .unwrap()
-            .contains("SURFACE_OF_LINEAR_EXTRUSION(")
-    );
+    };
+    let wall = text
+        .lines()
+        .filter(|line| line.contains("=ADVANCED_FACE("))
+        .map(|face| entity(*refs(face).last().unwrap()))
+        .find(|surface| surface.contains("=SURFACE_OF_LINEAR_EXTRUSION("))
+        .unwrap();
+    assert!(entity(refs(wall)[0]).contains("=ELLIPSE("));
+
+    // The exported model uses elementary trims on both uses of each ellipse.
+    // A native binding must not turn it into an admitted, unwritable body.
+    for on_wall in [false, true] {
+        let definition = body.definition();
+        let (face, row, slot, trim) = definition
+            .faces
+            .iter()
+            .filter(|f| matches!(f.surface, Surface::EllipticCylinder(_)) == on_wall)
+            .find_map(|face| {
+                face.loops.iter().enumerate().find_map(|(row, b)| {
+                    b.iter()
+                        .enumerate()
+                        .find(|(_, t)| {
+                            matches!(
+                                definition.edges[t.edge].curve,
+                                catallax_shapes::Curve::Ellipse(_)
+                            )
+                        })
+                        .map(|(slot, trim)| (face, row, slot, trim))
+                })
+            })
+            .unwrap();
+        let edge = &definition.edges[trim.edge];
+        let mut ts = edge.parameters.clone();
+        ts.sort();
+        let [a, b] = ts;
+        let curve = catallax_shapes::BSplineCurve::new(
+            1,
+            vec![a.clone(), a.clone(), b.clone(), b.clone()],
+            vec![
+                catallax_shapes::Point3::new(a.into(), 0.into(), 0.into()),
+                catallax_shapes::Point3::new(b.into(), 0.into(), 0.into()),
+            ],
+            vec![catallax_numbers::Real::one(); 2],
+            &mut dec,
+        )
+        .unwrap();
+        let binding = n::NumericalNativeTrim {
+            face: face.key.clone(),
+            boundary: row,
+            use_index: slot,
+            edge: edge.key.clone(),
+            curve,
+            tag: n::CopyTag::Independent,
+        };
+        let error = n::build_with_native_trims(
+            definition.clone(),
+            vec![binding],
+            Default::default(),
+            &mut dec,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "numerical.invalid-trim");
+        assert!(error.detail.contains("elementary trim"), "{error:?}");
+    }
 }
 
 fn stock_with_conical_bore() -> String {

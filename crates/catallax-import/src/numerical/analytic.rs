@@ -253,6 +253,7 @@ struct SplineParts {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SplineFamily {
     Legacy,
+    Adaptive,
     Extended,
 }
 
@@ -294,7 +295,7 @@ fn definition(
                 face,
                 options,
                 &mut parts.tolerances,
-                extended,
+                family != Some(SplineFamily::Legacy),
                 offsets,
                 dec,
             )?,
@@ -398,7 +399,7 @@ fn definition(
                             vertex_uv,
                             sense,
                             options,
-                            extended,
+                            family.expect("a spline carrier has an admission family"),
                             spline.as_ref().and_then(|(_, offsets)| {
                                 offsets.failed_rim(&face.name, loops.len(), trims.len())
                             }),
@@ -1182,14 +1183,14 @@ pub(super) fn admit_definition(
 ) -> Result<StepImport, ImportError> {
     if let Some((parsed, family, offsets)) = family.filter(|_| spline_parts(file)) {
         let attempt = catallax_numbers::refund_on_refusal(|| {
-            if family == SplineFamily::Extended
-                && if offsets.has_refusal() {
-                    !offsets.prepare_retry(dec)?
-                } else {
-                    !offsets.wants_retry() && !extended_parts(file)
+            match family {
+                SplineFamily::Adaptive if !offsets.prepare_retry(dec)? => {
+                    return Err(refusal.into());
                 }
-            {
-                return Err(refusal.into());
+                SplineFamily::Extended if !offsets.wants_retry() && !extended_parts(file) => {
+                    return Err(refusal.into());
+                }
+                _ => {}
             }
             outside_family(file, parsed, family, dec)?;
             admit_definition_inner(

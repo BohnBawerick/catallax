@@ -1,8 +1,5 @@
 //! Cone chart constraints through the public native-trim build entry.
 #[allow(dead_code)]
-#[path = "common/periodic.rs"]
-mod cylinder;
-#[allow(dead_code)]
 #[path = "common/cones.rs"]
 mod fixture;
 
@@ -129,6 +126,98 @@ fn native_cone_trims_keep_complete_positive_height_and_periodic_domains() {
 }
 
 #[test]
+fn nearly_full_cylinder_keeps_an_authored_curve_whose_hull_crosses_one_turn() {
+    use catallax_numbers::{Ball, Rational};
+    let q = Rational::from_i64;
+    let epsilon = Rational::parse("0.00000001").unwrap();
+    let u = Ball::pi(128).mid().mul_pow2(1) - &epsilon;
+    let angle = Ball::from_rational(&u, 128);
+    let xy = [angle.cos().mid(), angle.sin().mid()];
+    let bore = fixture::periodic::bore();
+    let mut face = bore.faces.last().unwrap().clone();
+    let mut vertices = bore.vertices[8..].to_vec();
+    for (i, z) in [0, 1].into_iter().enumerate() {
+        vertices.push(n::NumericalVertex {
+            key: format!("end-{i}"),
+            position: [xy[0].clone(), xy[1].clone(), q(z)],
+        });
+    }
+    let mut edges = Vec::new();
+    for (i, trim) in face.loops[0].iter_mut().enumerate() {
+        let mut edge = bore.edges[trim.edge].clone();
+        if i == 0 || i == 2 {
+            let start = i / 2;
+            edge.vertices = [start, start + 2];
+            edge.parameters = [q(0), u.clone()];
+        } else if i == 1 {
+            edge.vertices = [0, 1];
+        } else {
+            edge.key = "right-generator".into();
+            edge.vertices = [2, 3];
+            let Curve::Line(line) = &mut edge.curve else {
+                unreachable!()
+            };
+            line.origin = Point3::new(xy[0].clone().into(), xy[1].clone().into(), 0.into());
+        }
+        for uv in &mut trim.uv {
+            if !uv[0].is_zero() {
+                uv[0] = u.clone();
+            }
+        }
+        trim.edge = edges.len();
+        edges.push(edge);
+    }
+    let source = n::NumericalDefinition {
+        name: "open-nearly-full-cylinder".into(),
+        vertices,
+        edges,
+        faces: vec![face],
+    };
+    let controls = [u.clone(), &u + &epsilon.mul_pow2(1), u.clone(), u]
+        .into_iter()
+        .enumerate()
+        .map(|(j, angle)| {
+            Point3::new(
+                angle.into(),
+                Rational::from_ratio(j as i64, 3).unwrap().into(),
+                0.into(),
+            )
+        })
+        .collect();
+    let curve = BSplineCurve::new(
+        3,
+        [0, 0, 0, 0, 1, 1, 1, 1].map(q).to_vec(),
+        controls,
+        vec![Real::one(); 4],
+        &mut Decider::default(),
+    )
+    .unwrap();
+    let binding = n::NumericalNativeTrim {
+        face: source.faces[0].key.clone(),
+        boundary: 0,
+        use_index: 3,
+        edge: source.edges[3].key.clone(),
+        curve,
+        tag: n::CopyTag::Independent,
+    };
+    let options = n::NumericalOptions {
+        tolerance_mm: Rational::parse("0.000001").unwrap(),
+        vertex_tolerance_mm: None,
+    };
+    let patch =
+        n::build_surface_with_native_trims(source, vec![binding], options, &mut Decider::default())
+            .unwrap();
+    assert_eq!(
+        (
+            patch.counts().faces,
+            patch.counts().edges,
+            patch.counts().vertices
+        ),
+        (1, 4, 4)
+    );
+}
+
+#[test]
 fn sloping_paired_cells_bound_the_complete_native_hull_not_its_u_box() {
     for (definition, error) in [
         (
@@ -136,7 +225,7 @@ fn sloping_paired_cells_bound_the_complete_native_hull_not_its_u_box() {
             "numerical.native-cone-domain-unverified",
         ),
         (
-            cylinder::bore(),
+            fixture::periodic::bore(),
             "numerical.native-cylinder-domain-unverified",
         ),
     ] {

@@ -145,6 +145,7 @@ pub(crate) struct OffsetFits {
     /// The first failed ordinary rim fit, retained until the extended pass
     /// either finds a different lift or returns this same refusal.
     closed_rim: Option<(String, usize, usize, ImportError)>,
+    failed_adaptive: Option<(OffsetInput, Refusal)>,
 }
 
 struct LegacyRefusal {
@@ -223,6 +224,10 @@ impl OffsetFits {
     /// refused offset fit it may retry, or a closed rim it reads.
     pub(crate) fn wants_retry(&self) -> bool {
         self.refused.is_some() || self.closed_rim.is_some()
+    }
+
+    pub(crate) fn has_closed_rim(&self) -> bool {
+        self.closed_rim.is_some()
     }
 
     pub(super) fn record_rim(
@@ -409,8 +414,14 @@ impl OffsetFits {
             Some(_) => n::surface::certified_adaptive_offset,
             None => n::surface::certified_offset,
         };
-        let fit = fit_offset(&input.basis, &input.distance, &input.target, fitter, dec)
-            .map_err(|error| offset_fit_error(face, &error))?;
+        let fit = match fit_offset(&input.basis, &input.distance, &input.target, fitter, dec) {
+            Ok(fit) => fit,
+            Err(error) => {
+                let refusal = offset_fit_error(face, &error);
+                self.failed_adaptive = Some((input, error));
+                return Err(refusal);
+            }
+        };
         let index = self.fits.len();
         self.fits.push(CachedFit {
             input,
@@ -950,7 +961,7 @@ impl Carrier {
         vertex_uv: [[f64; 2]; 2],
         sense: Sense,
         options: &n::NumericalOptions,
-        extended: bool,
+        family: SplineFamily,
         previous: Option<&ImportError>,
         native: &mut Vec<NumericalNativeTrim>,
         dec: &mut Decider,
@@ -1064,7 +1075,7 @@ impl Carrier {
                             gap = gap.max(distance(self.point(dropped)?, self.point(ends[slot])?));
                         }
                     }
-                    if extended {
+                    if family != SplineFamily::Legacy {
                         end_gap = Some(gap);
                     }
                     gap
@@ -1082,7 +1093,7 @@ impl Carrier {
                 let Ok(fit) = approximate_within_at(&data, &ts, 3, share * scale, ts.len()) else {
                     continue;
                 };
-                let worst = if extended {
+                let worst = if family != SplineFamily::Legacy {
                     if midpoint_drops.is_empty() {
                         midpoint_drops =
                             self.midpoint_drops(face, edge, binary64.as_ref(), &ts, &uvs, dec)?;
@@ -1918,7 +1929,7 @@ fn p22_interior_anchor_hole_keeps_its_first_fit_refusal() {
             dec,
         )
     };
-    let first = fit(false, None, &mut dec).unwrap_err();
+    let first = fit(SplineFamily::Legacy, None, &mut dec).unwrap_err();
     let mut cache = OffsetFits::default();
     cache.record_rim(&face.name, 0, 0, &first);
     let (retry, work) = catallax_numbers::with_operation_budget(1, || {
@@ -2180,7 +2191,7 @@ fn p22_declined_meridian_retry_surfaces_deadline_after_refund() {
             super::admit_definition(
                 &mut super::super::EdgeCap::of_the_checker(),
                 &file,
-                Some((&parsed, SplineFamily::Extended, &mut offsets)),
+                Some((&parsed, SplineFamily::Adaptive, &mut offsets)),
                 parsed.source_sha256(),
                 ImportRefusal::NotSolid {
                     detail: "the skew profile needs a meridian certificate".into(),

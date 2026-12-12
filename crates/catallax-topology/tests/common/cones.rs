@@ -1,7 +1,7 @@
 //! Authored conical bores with positive and signed negative axial charts.
 #[allow(dead_code)]
 #[path = "periodic.rs"]
-mod periodic;
+pub(super) mod periodic;
 use catallax_numbers::{Ball, Decider, Real};
 use catallax_shapes::{Cone, Curve, Point3, Surface, Vector3};
 use catallax_topology::numerical as n;

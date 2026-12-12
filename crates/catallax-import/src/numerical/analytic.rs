@@ -1205,7 +1205,7 @@ pub(super) fn admit_definition(
                 dec,
             )
         });
-        if family == SplineFamily::Extended && attempt.is_err() {
+        if family != SplineFamily::Legacy && attempt.is_err() {
             dec.check_deadline_if_set()?;
         }
         return attempt;

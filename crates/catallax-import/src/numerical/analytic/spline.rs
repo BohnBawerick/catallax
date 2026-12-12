@@ -1017,7 +1017,7 @@ impl Carrier {
         let tolerance = f64_of(&options.tolerance_mm);
         let drop_limit = tolerance / DROP_SHARE as f64;
         let fit_limit = tolerance / FIT_SHARE as f64;
-        let mut bind = |curve: BSplineCurve| {
+        let mut bind = |curve: BSplineCurve, tag| {
             let ends = [
                 curve.controls().next().expect("controls"),
                 curve.controls().last().expect("controls"),
@@ -1031,7 +1031,7 @@ impl Carrier {
                 use_index,
                 edge: edge.key.clone(),
                 curve,
-                tag: CopyTag::Independent,
+                tag,
             });
             let first = if sense == Sense::Same {
                 &edge.parameters[0]
@@ -1047,7 +1047,10 @@ impl Carrier {
         };
         if let Some(axis) = winding {
             return Ok((
-                bind(self.rim_curve(edge, &interval, axis, ends, fit_limit, dec)?),
+                bind(
+                    self.rim_curve(edge, &interval, axis, ends, fit_limit, dec)?,
+                    CopyTag::FittedWinding,
+                ),
                 true,
             ));
         }
@@ -1131,7 +1134,7 @@ impl Carrier {
                 continue;
             };
             let curve = self.exact_uv(&fit.curve, &interval, dec)?;
-            return Ok((bind(curve), false));
+            return Ok((bind(curve, CopyTag::Independent), false));
         }
         Err(refused(face, failure))
     }
@@ -2253,6 +2256,67 @@ fn p22_offset_file(step: &str) -> crate::StepFile {
     .unwrap()
     .definition(&mut dec)
     .unwrap()
+}
+
+#[test]
+fn p22_review_refunded_offset_fits_are_charged_on_the_next_admission() {
+    use catallax_numbers::with_operation_budget;
+
+    let step = include_str!("../../../tests/fixtures/offset-spline-ridge.step");
+    let valid = p22_offset_file(step);
+    let parsed =
+        crate::geometry_source::ParsedStep::read(step.as_bytes(), &mut Decider::default()).unwrap();
+    let mut open_shell = valid.clone();
+    open_shell.solids[0].faces.retain(|face| face.name != "#96");
+    let options = n::NumericalOptions::default();
+    let new_cache = || {
+        let mut offsets = OffsetFits::default();
+        offsets.record_rim("#151", 1, 0, &unsupported("the retry has a pending rim"));
+        offsets
+    };
+    let admit = |file, family, offsets: &mut OffsetFits, limit| {
+        with_operation_budget(limit, || {
+            super::admit_definition(
+                &mut super::super::EdgeCap::of_the_checker(),
+                file,
+                Some((&parsed, family, offsets)),
+                parsed.source_sha256(),
+                ImportRefusal::NotSolid {
+                    detail: "the offset requires numerical admission".into(),
+                },
+                &options,
+                true,
+                None,
+                &mut Decider::default(),
+            )
+        })
+    };
+    let ample = 100_000_000;
+    for first in [SplineFamily::Legacy, SplineFamily::Extended] {
+        let mut reference = new_cache();
+        if first == SplineFamily::Legacy {
+            assert!(admit(&open_shell, first, &mut reference, ample).0.is_err());
+            assert_eq!(reference.fits.len(), 1);
+        }
+        let (valid_body, full) = admit(&valid, SplineFamily::Extended, &mut reference, ample);
+        assert!(valid_body.is_ok(), "{valid_body:?}");
+
+        let mut offsets = new_cache();
+        let (refused, work) = admit(&open_shell, first, &mut offsets, ample);
+        assert!(refused.is_err());
+        assert!(work.refunded > 0 && work.used == 0);
+        assert_eq!(offsets.fits.len(), 1);
+        let (refused, work) = admit(&open_shell, SplineFamily::Extended, &mut offsets, ample);
+        assert!(refused.is_err());
+        assert!(work.refunded > 0 && work.used == 0);
+
+        let (short, work) = admit(&valid, SplineFamily::Extended, &mut offsets, full.used - 1);
+        assert!(short.is_err(), "the body admitted with a refunded fit");
+        assert_eq!(work.used, 0);
+        let (body, work) = admit(&valid, SplineFamily::Extended, &mut offsets, ample);
+        assert!(body.is_ok(), "{body:?}");
+        assert!(work.used >= full.used);
+    }
 }
 
 #[cfg(test)]

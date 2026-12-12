@@ -1,6 +1,8 @@
 //! One shared cylinder seam carries two explicit periodic pcurves.
 #[path = "../../catallax-topology/tests/common/periodic.rs"]
 mod fixture;
+#[path = "../../catallax-topology/tests/common/native_annulus.rs"]
+mod native_annulus;
 use catallax_numbers::{Ball, Decider, Rational};
 use catallax_shapes::{Curve, Point3, Surface};
 use catallax_step::numerical::{self as output, NumericalStepOptions};
@@ -344,4 +346,21 @@ fn cylinder_cells_keep_reader_compatible_charts_across_period_gauges() {
             }
         }
     }
+}
+
+#[test]
+fn p22_review_authored_atlas_annulus_keeps_the_main_writer_refusal() {
+    let body = native_annulus::native_annulus("1.1", true).unwrap();
+    let Err(error) = output::build(
+        &body,
+        &NumericalStepOptions::default(),
+        &mut Decider::default(),
+    ) else {
+        panic!("the writer accepted authored full-circle pcurves");
+    };
+    assert_eq!(error.code, "step.numerical-unsupported");
+    assert_eq!(
+        error.detail,
+        "a closed circle with a fitted pcurve needs a jointly representable full-period knot domain"
+    );
 }

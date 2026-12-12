@@ -116,6 +116,8 @@ pub enum CopyTag {
     /// Its gap is measured like an independent copy. Its unwrapped chart also
     /// has to satisfy the fitter's single-sheet check.
     FittedCylinder,
+    /// A native face copy fitted across one full turn of a rational atlas.
+    FittedWinding,
     /// One copy was made from the other by a rule whose gap has a known
     /// bound.
     Derived {
@@ -441,7 +443,10 @@ impl NumericalBody {
             definition.faces[f].loops[b][u].tag = CopyTag::Independent;
         }
         for binding in native_trims {
-            if !matches!(binding.tag, CopyTag::Derived { .. }) {
+            if !matches!(
+                binding.tag,
+                CopyTag::Derived { .. } | CopyTag::FittedWinding
+            ) {
                 continue;
             }
             let kept = definition
@@ -450,8 +455,9 @@ impl NumericalBody {
                 .position(|face| face.key == binding.face)
                 .filter(|&f| {
                     same_use(before, definition, f, binding.boundary, binding.use_index).is_some()
-                        && definition.faces[f].loops[binding.boundary][binding.use_index].tag
-                            == binding.tag
+                        && (binding.tag == CopyTag::FittedWinding
+                            || definition.faces[f].loops[binding.boundary][binding.use_index].tag
+                                == binding.tag)
                 })
                 .is_some()
                 && self.native_trims.iter().any(|old| {
@@ -622,11 +628,10 @@ impl NumericalBody {
                 use_index,
                 edge: edge.key.clone(),
                 curve: found.curve,
-                tag: if index.tag(face_index, boundary, use_index) == Some(&CopyTag::FittedCylinder)
-                {
-                    CopyTag::FittedCylinder
-                } else {
-                    CopyTag::Independent
+                tag: match index.tag(face_index, boundary, use_index) {
+                    Some(CopyTag::FittedCylinder) => CopyTag::FittedCylinder,
+                    Some(CopyTag::FittedWinding) => CopyTag::FittedWinding,
+                    _ => CopyTag::Independent,
                 },
             });
             rows.push(RefitRow {

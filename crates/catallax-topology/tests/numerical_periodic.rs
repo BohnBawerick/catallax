@@ -1,6 +1,9 @@
 //! Complete circular rims need an explicit paired seam before a cylinder chart closes.
 #[path = "common/periodic.rs"]
 mod fixture;
+#[path = "common/native_annulus.rs"]
+mod native_annulus;
+use native_annulus::native_annulus;
 
 use catallax_numbers::Decider;
 use catallax_topology::numerical::{self as n, NumericalOptions};
@@ -325,101 +328,10 @@ fn a_thin_annulus_uses_its_actual_rims_not_crossing_inscribed_chords() {
     }
 }
 
-/// An annulus on a flat rational patch, inner radius 1 and the given outer
-/// radius, each rim a cubic u/v approximation of its circle. The cubic is
-/// about 0.008 mm off the circle, so each rim stores about that tolerance.
-fn native_annulus(outer: &str) -> Result<n::NumericalBody, catallax_numbers::Refusal> {
-    use catallax_numbers::Real;
-    use catallax_shapes::{
-        BSplineCurve, BSplineSurface, Point3, RationalPatch, SplineSupport, Surface,
-    };
-    let mut definition = fixture::annulus(outer);
-    let mut dec = Decider::default();
-    let patch = BSplineSurface::new(
-        [1, 1],
-        [
-            vec![
-                fixture::q("-2"),
-                fixture::q("-2"),
-                fixture::q("2"),
-                fixture::q("2"),
-            ],
-            vec![
-                fixture::q("-2"),
-                fixture::q("-2"),
-                fixture::q("2"),
-                fixture::q("2"),
-            ],
-        ],
-        [2, 2],
-        [[-2, -2, 0], [-2, 2, 0], [2, -2, 0], [2, 2, 0]]
-            .into_iter()
-            .map(|[x, y, z]| Point3::new(x.into(), y.into(), z.into()))
-            .collect(),
-        vec![Real::one(); 4],
-        &mut dec,
-    )
-    .unwrap();
-    definition.faces[0].surface = Surface::BSpline(SplineSupport::RationalPatch(
-        RationalPatch::new(patch, &mut dec).unwrap(),
-    ));
-    let period = catallax_numbers::Ball::pi(128).mid() * fixture::q("2");
-    let quarter = &period / &fixture::q("4");
-    let knots = std::iter::repeat_n(fixture::q("0"), 4)
-        .chain((1..4).flat_map(|i| {
-            std::iter::repeat_n(&quarter * &catallax_numbers::Rational::from_i64(i), 3)
-        }))
-        .chain(std::iter::repeat_n(period, 4))
-        .collect::<Vec<_>>();
-    const K: &str = "0.5522847498307936";
-    const M: &str = "-0.5522847498307936";
-    const CONTROLS: [[&str; 2]; 13] = [
-        ["1", "0"],
-        ["1", K],
-        [K, "1"],
-        ["0", "1"],
-        [M, "1"],
-        ["-1", K],
-        ["-1", "0"],
-        ["-1", M],
-        [M, "-1"],
-        ["0", "-1"],
-        [K, "-1"],
-        ["1", M],
-        ["1", "0"],
-    ];
-    let mut bindings = Vec::new();
-    for (boundary, radius) in [(0, outer), (1, "1")] {
-        let radius = fixture::q(radius);
-        let controls = CONTROLS
-            .into_iter()
-            .map(|[u, v]| {
-                Point3::new(
-                    (&fixture::q(u) * &radius).into(),
-                    (&fixture::q(v) * &radius).into(),
-                    0.into(),
-                )
-            })
-            .collect();
-        bindings.push(n::NumericalNativeTrim {
-            tag: catallax_topology::numerical::CopyTag::Independent,
-            face: definition.faces[0].key.clone(),
-            boundary,
-            use_index: 0,
-            edge: definition.edges[definition.faces[0].loops[boundary][0].edge]
-                .key
-                .clone(),
-            curve: BSplineCurve::new(3, knots.clone(), controls, vec![Real::one(); 13], &mut dec)
-                .unwrap(),
-        });
-    }
-    n::build_with_native_trims(definition, bindings, NumericalOptions::default(), &mut dec)
-}
-
 #[test]
 fn rational_patch_native_circles_retain_only_sampled_boundary_evidence() {
     use catallax_numbers::NumericalCheck;
-    let body = native_annulus("1.1").unwrap();
+    let body = native_annulus("1.1", false).unwrap();
     let passed = |name: &str, scope: &str| {
         body.evidence().checks().iter().any(|check| {
             matches!(check, NumericalCheck::Passed { name: actual, scope: actual_scope }
@@ -444,9 +356,9 @@ fn rational_patch_native_circles_retain_only_sampled_boundary_evidence() {
 /// they add up to more than a fifth: a warning. At 0.1 mm the pair is clear.
 #[test]
 fn the_pair_rule_refuses_warns_and_clears_with_the_rims_distance() {
-    let refused = native_annulus("1.03").unwrap_err();
+    let refused = native_annulus("1.03", false).unwrap_err();
     assert_eq!(refused.code, "numerical.tolerance-pair");
-    let warned = native_annulus("1.05").unwrap();
+    let warned = native_annulus("1.05", false).unwrap();
     let pairs: Vec<_> = warned
         .tolerances()
         .warnings
@@ -462,7 +374,7 @@ fn the_pair_rule_refuses_warns_and_clears_with_the_rims_distance() {
         let sum = pair.tolerance_sum_mm.to_f64_nearest();
         assert!(sum > d / 5.0 && sum <= d / 2.0, "{pair:?}");
     }
-    let clear = native_annulus("1.1").unwrap();
+    let clear = native_annulus("1.1", false).unwrap();
     assert!(
         !clear
             .tolerances()

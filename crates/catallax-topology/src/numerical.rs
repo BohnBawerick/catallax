@@ -305,9 +305,10 @@ impl NumericalOptions {
 /// millimetres against the declared loop endpoints. Every edge endpoint is
 /// checked against its vertex. Projected or retained native UV walks keep
 /// their sampled simplicity checks. Complete planar circular boundaries
-/// additionally receive continuous projected-disk clearance checks, not
-/// chord-polygon pair tests. Other curved boundary containment remains
-/// sampled and explicitly unresolved between nodes.
+/// additionally receive continuous projected-disk clearance checks. Curved
+/// boundary nesting also has a finite-arc check for eligible planar pairs.
+/// See `docs/evidence/numerical-finite-arc-nesting.md` for its scope and
+/// precision limits. Curved containment outside these checks remains sampled.
 /// Explicitly declared numerical atlas carriers use a 9 by 9 chart-box grid
 /// and nine UV-walk locations per coedge for face-local checks. Their evidence
 /// says numerical samples, never continuous filled-box or curved-loop proof.
@@ -1209,8 +1210,9 @@ fn use_slot(
 ///
 /// What is still checked is what makes the tables a body at all: the
 /// topology, each carrier's definition, and each loop's simple, oriented u/v
-/// walk. No curve or surface is evaluated against another, and rule T5's
-/// distances are not taken again.
+/// walk. The boundary checks described on [`NumericalBody`] still apply.
+/// Admission uses recorded tolerances in place of gap measurements and skips
+/// rule T5's pair distance checks.
 ///
 /// The body's limit is `options` or the recorded tolerance, whichever is
 /// larger, so that a later operation, which measures again, is not refused
@@ -2469,6 +2471,11 @@ fn check_distinct_boundary_vertices(
     Ok(())
 }
 
+fn crosses_ray([a, b]: &[[Rational; 2]; 2], point: &[Rational; 2]) -> bool {
+    (a[1] > point[1]) != (b[1] > point[1])
+        && (orient(a, b, point).sign() == Sign::Positive) == (b[1] > a[1])
+}
+
 fn inside_loop(
     point: &[Rational; 2],
     boundary: &[NumericalTrim],
@@ -2477,12 +2484,7 @@ fn inside_loop(
     let mut inside = false;
     for edge in boundary {
         dec.charge_work(1)?;
-        let [a, b] = &edge.uv;
-        if (a[1] > point[1]) != (b[1] > point[1])
-            && (orient(a, b, point).sign() == Sign::Positive) == (b[1] > a[1])
-        {
-            inside = !inside;
-        }
+        inside ^= crosses_ray(&edge.uv, point);
     }
     Ok(inside)
 }

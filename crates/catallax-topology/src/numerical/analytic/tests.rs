@@ -598,7 +598,7 @@ fn rim_astride_a_line_end_chord() -> NumericalDefinition {
 // The sampled polygon check alone, which decided nesting before the arcs did.
 fn polygon_check(face: &NumericalFace, edges: &[NumericalEdge]) -> Result<(), Refusal> {
     let dec = &mut Decider::default();
-    let sampled = sample_planar_loops(face, edges, dec)?;
+    let sampled = sample_planar_loops(face, edges, None, dec)?;
     super::super::check_loops(
         &sampled,
         Some(ClearedCircles::for_native_polygon(face, edges)),
@@ -713,6 +713,778 @@ fn a_complete_rim_in_the_bay_of_a_concave_outer_arc_is_outside_the_face() {
             &mut Decider::default(),
         )
     });
+}
+
+// Close half of the small rim of `half_annulus` with its diameter.
+fn half_disk(face: &mut NumericalFace, edges: &mut Vec<NumericalEdge>, boundary: usize) {
+    let arc = &mut face.loops[boundary][0];
+    arc.uv[1][0] = &arc.uv[0][0] - &q("0.002");
+    let half = period().mul_pow2(-1);
+    edges[arc.edge].parameters[1] = if arc.sense == Sense::Same {
+        half
+    } else {
+        -half
+    };
+    arc.sense = Sense::Same;
+    edges[arc.edge].vertices[1] = 6;
+    let [left, y] = &arc.uv[1];
+    edges.push(NumericalEdge {
+        key: "diameter".into(),
+        curve: Curve::Line(catallax_shapes::Line {
+            origin: RPoint3::new(left.clone(), y.clone(), q("0")).to_real(),
+            dir: RVector3::new(q("1"), q("0"), q("0")).to_real(),
+        }),
+        parameters: [q("0"), q("0.002")],
+        vertices: [6, 1],
+    });
+    let uv = [arc.uv[1].clone(), arc.uv[0].clone()];
+    face.loops[boundary].push(NumericalTrim {
+        edge: edges.len() - 1,
+        tag: CopyTag::Independent,
+        sense: Sense::Same,
+        uv,
+    });
+}
+
+fn half_disk_in_bay() -> NumericalDefinition {
+    let mut def = half_annulus([q("0.9641"), q("0.1918")], &q("0.001"));
+    let face = &mut def.faces[0];
+    face.loops.remove(0);
+    face.sense = Sense::Reversed;
+    face.loops[1][0].sense = Sense::Same;
+    half_disk(face, &mut def.edges, 1);
+    let [x, y] = &face.loops[1][0].uv[1];
+    def.vertices.push(NumericalVertex {
+        key: "diameter-end".into(),
+        position: [x.clone(), y.clone(), q("0")],
+    });
+    // The annulus now owns the face: remove the unused enclosing circle.
+    def.vertices.remove(0);
+    def.edges.remove(0);
+    for edge in &mut def.edges {
+        edge.vertices = edge.vertices.map(|v| v - 1);
+    }
+    for trim in face.loops.iter_mut().flatten() {
+        trim.edge -= 1;
+    }
+    def
+}
+
+#[test]
+fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
+    let def = half_disk_in_bay();
+    polygon_check(&def.faces[0], &def.edges).unwrap();
+    let tolerance = q("0.0005");
+    let (answer, work) = with_operation_budget(11_830, || {
+        admit_recorded(
+            BodyKind::Surface,
+            def,
+            Vec::new(),
+            NumericalOptions {
+                tolerance_mm: tolerance,
+                ..NumericalOptions::default()
+            },
+            &q("0.000001"),
+            &mut Decider::default(),
+        )
+    });
+    assert!(!work.exhausted);
+    let err = answer.unwrap_err();
+    assert_eq!(err.code, "numerical.invalid-trim");
+    assert!(
+        err.to_string()
+            .contains("hole is not strictly inside the outer loop")
+    );
+}
+
+#[test]
+fn distant_edge_on_arc_does_not_hide_a_hole_in_the_bay() {
+    let mut def = half_disk_in_bay();
+    let trims = &mut def.faces[0].loops[0];
+    let outer = trims.remove(0);
+    let [start, end] = def.edges[outer.edge].vertices;
+    let y = q("0.1918");
+    let waypoints = [
+        [q("2"), q("1.005")],
+        [q("2"), y.clone()],
+        [q("1.5"), y.clone()],
+        [q("1.5"), q("-1.005")],
+    ];
+    let mut vertices = vec![start];
+    for [x, y] in waypoints {
+        vertices.push(def.vertices.len());
+        def.vertices.push(NumericalVertex {
+            key: format!("turn-{}", vertices.len()),
+            position: [x, y, q("0")],
+        });
+    }
+    vertices.push(end);
+    for (i, v) in vertices.windows(2).enumerate() {
+        let [a, b] = [v[0], v[1]].map(|j| {
+            let [x, y, _] = &def.vertices[j].position;
+            [x.clone(), y.clone()]
+        });
+        let (curve, parameters) = if i == 2 {
+            // At witness height, the full projection spans the witness.
+            // The finite arc runs from x=2 to x≈1.5, with <1e-6 mm sag.
+            (
+                Curve::Circle(catallax_shapes::Circle {
+                    center: RPoint3::new(q("2"), y.clone(), q("-10000000")).to_real(),
+                    normal: RVector3::new(q("0"), q("1"), q("0")).to_real(),
+                    ref_dir: RVector3::new(q("0"), q("0"), q("1")).to_real(),
+                    radius_sq: q("100000000000000").into(),
+                }),
+                [q("0"), q("-0.00000005")],
+            )
+        } else {
+            let [dx, dy] = std::array::from_fn(|j| &b[j] - &a[j]);
+            let len = dx.abs() + dy.abs();
+            (
+                Curve::Line(catallax_shapes::Line {
+                    origin: RPoint3::new(a[0].clone(), a[1].clone(), q("0")).to_real(),
+                    dir: RVector3::new(
+                        dx.checked_div(&len).unwrap(),
+                        dy.checked_div(&len).unwrap(),
+                        q("0"),
+                    )
+                    .to_real(),
+                }),
+                [q("0"), len],
+            )
+        };
+        let edge = NumericalEdge {
+            key: format!("outer-{i}"),
+            curve,
+            parameters,
+            vertices: [v[0], v[1]],
+        };
+        let index = if i == 0 {
+            def.edges[outer.edge] = edge;
+            outer.edge
+        } else {
+            def.edges.push(edge);
+            def.edges.len() - 1
+        };
+        trims.insert(
+            i,
+            NumericalTrim {
+                edge: index,
+                uv: [a, b],
+                ..outer.clone()
+            },
+        );
+    }
+    polygon_check(&def.faces[0], &def.edges).unwrap();
+    let err = admit_recorded(
+        BodyKind::Surface,
+        def,
+        Vec::new(),
+        NumericalOptions::default(),
+        &q("0.000001"),
+        &mut Decider::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "numerical.invalid-trim");
+    assert!(err.detail.contains("hole is not strictly inside"));
+}
+
+#[test]
+fn opposite_joins_at_a_split_end_do_not_obscure_the_point_winding() {
+    let (mut face, mut edges) = rim_in_outer_half_annulus([q("0.9988"), q("0")]);
+    half_disk(&mut face, &mut edges, 1);
+    // Replace the inner semicircle by two quarter arcs. Both visit (1,0)
+    // at t=0 but their common declared end lies to the left of the witness.
+    let mut right = edges[4].clone();
+    edges[4].parameters[1] = q("0");
+    edges[4].vertices[1] = 7;
+    right.parameters[0] = q("0");
+    right.vertices[0] = 7;
+    let mut second = face.loops[0][2].clone();
+    second.edge = edges.len();
+    edges.push(right);
+    let join = [q("0.9997"), q("0")];
+    face.loops[0][2].uv[1] = join.clone();
+    second.uv[0] = join;
+    face.loops[0].insert(3, second);
+    let mut wind = nesting::Arcs::for_face(&face, &edges, &q("0.0005")).unwrap();
+    let sampled =
+        sample_planar_loops(&face, &edges, Some(&mut wind), &mut Decider::default()).unwrap();
+    let p = &face.loops[1][0].uv[0];
+    assert_eq!(wind.point_winding(0, p, &sampled.loops[0]), Some(false));
+}
+
+#[test]
+fn two_line_and_arc_holes_use_the_projected_arcs_in_either_order() {
+    let tolerance = q("0.0005");
+    for (distance, nested) in [(q("1.0025"), true), (q("0.991"), false)] {
+        let NumericalDefinition {
+            mut faces,
+            mut edges,
+            ..
+        } = half_annulus(
+            [&distance * &q("99/101"), &distance * &q("20/101")],
+            &q("0.001"),
+        );
+        let face = &mut faces[0];
+        half_disk(face, &mut edges, 2);
+        // Project both holes by (x,y) -> (x,4y/5). Comparing to carrier
+        // circles rather than projected ellipses misplaces the nested hole.
+        for edge in &mut edges[1..] {
+            match &mut edge.curve {
+                Curve::Circle(c) => {
+                    c.normal = RVector3::new(q("0"), q("3"), q("4")).to_real();
+                    c.center.y = &c.center.y * &q("4/5").into();
+                }
+                Curve::Line(l) => {
+                    l.origin.y = &l.origin.y * &q("4/5").into();
+                    l.dir.y = &l.dir.y * &q("4/5").into();
+                }
+                _ => unreachable!(),
+            }
+        }
+        for trim in face.loops[1..].iter_mut().flatten() {
+            for uv in &mut trim.uv {
+                uv[1] = &uv[1] * &q("4/5");
+            }
+        }
+        for _ in 0..2 {
+            polygon_check(face, &edges).unwrap();
+            let admit = || {
+                check_loops(
+                    face,
+                    &edges,
+                    &tolerance,
+                    &tolerance,
+                    &mut Decider::default(),
+                )
+            };
+            if nested {
+                let error = admit().unwrap_err();
+                assert_eq!(error.code, "numerical.invalid-trim");
+                assert!(error.to_string().contains("interior holes overlap or nest"));
+            } else {
+                admits_within(14_784, admit);
+            }
+            face.loops.swap(1, 2);
+        }
+    }
+}
+
+// Place the near end of a half-disk on the radius (9999, 200)/10001
+// of the inner arc. At this angle the two sampled semicircles of the
+// half-annulus put both sides of the true inner arc inside the face.
+fn radial_half_disk(
+    distance: Rational,
+    radius_sq: catallax_numbers::Real,
+    h: Rational,
+    r: Rational,
+    unit: [Rational; 2],
+) -> NumericalDefinition {
+    let uv = |d: &Rational| unit.each_ref().map(|v| v * d);
+    let mut def = half_annulus(uv(&(&distance + &r)), &r);
+    let face = &mut def.faces[0];
+    face.loops.remove(0);
+    face.sense = Sense::Reversed;
+    let pi = Ball::pi(512).mid();
+    let half_pi = pi.mul_pow2(-1);
+    def.edges[2].parameters = [half_pi.clone(), -&half_pi];
+    def.edges[4].parameters = [-&half_pi, half_pi];
+    let Curve::Circle(inner) = &mut def.edges[4].curve else {
+        unreachable!()
+    };
+    inner.radius_sq = radius_sq;
+    for (i, y) in [(4, -&h), (5, h.clone())] {
+        def.vertices[i].position[1] = y;
+    }
+    for trim in &mut face.loops[0] {
+        trim.uv = def.edges[trim.edge].vertices.map(|v| {
+            let [x, y, _] = &def.vertices[v].position;
+            [x.clone(), y.clone()]
+        });
+    }
+    for edge in [3, 5] {
+        def.edges[edge].parameters[1] = &q("1.005") - &h;
+    }
+    let Curve::Line(line) = &mut def.edges[5].curve else {
+        unreachable!()
+    };
+    line.origin = RPoint3::new(q("0"), h, q("0")).to_real();
+    let [a, b] = [uv(&distance), uv(&(&distance + &r.mul_pow2(1)))];
+    let Curve::Circle(small) = &mut def.edges[1].curve else {
+        unreachable!()
+    };
+    small.ref_dir = RVector3::new(-&unit[0], -&unit[1], q("0")).to_real();
+    def.edges[1].parameters[1] = pi;
+    def.edges[1].vertices[1] = 6;
+    def.vertices[1].position = [a[0].clone(), a[1].clone(), q("0")];
+    def.vertices.push(NumericalVertex {
+        key: "far".into(),
+        position: [b[0].clone(), b[1].clone(), q("0")],
+    });
+    let arc = &mut face.loops[1][0];
+    arc.sense = Sense::Same;
+    arc.uv = [a.clone(), b.clone()];
+    face.loops[1].push(NumericalTrim {
+        edge: def.edges.len(),
+        sense: Sense::Same,
+        tag: CopyTag::Independent,
+        uv: [b.clone(), a],
+    });
+    def.edges.push(NumericalEdge {
+        key: "diameter".into(),
+        curve: Curve::Line(catallax_shapes::Line {
+            origin: RPoint3::new(b[0].clone(), b[1].clone(), q("0")).to_real(),
+            dir: RVector3::new(-&unit[0], -&unit[1], q("0")).to_real(),
+        }),
+        parameters: [q("0"), r.mul_pow2(1)],
+        vertices: [6, 1],
+    });
+    def.vertices.remove(0);
+    def.edges.remove(0);
+    for edge in &mut def.edges {
+        edge.vertices = edge.vertices.map(|v| v - 1);
+    }
+    for trim in face.loops.iter_mut().flatten() {
+        trim.edge -= 1;
+    }
+    def
+}
+
+fn split_half_annulus(
+    mut def: NumericalDefinition,
+    h: Rational,
+    split: Rational,
+    alter: impl Fn(&mut catallax_shapes::Circle),
+) -> NumericalDefinition {
+    let trims = &mut def.faces[0].loops[0];
+    // Split both sides at the same angle so the coarser convex polygon
+    // cannot cross the inner polygon. Only the concave UV join moves.
+    let angle = Ball::from_rational(&split, BITS);
+    for (i, r, offset) in [(2, h, q("0.00098")), (0, q("1.005"), q("0"))] {
+        let index = trims[i].edge;
+        let mut right = def.edges[index].clone();
+        let vertex = def.vertices.len();
+        let x = &r * &angle.cos().mid();
+        let y = &r * &angle.sin().mid();
+        def.vertices.push(NumericalVertex {
+            key: format!("split-{i}"),
+            position: [x.clone(), y.clone(), q("0")],
+        });
+        def.edges[index].parameters[1] = split.clone();
+        def.edges[index].vertices[1] = vertex;
+        right.parameters[0] = split.clone();
+        right.vertices[0] = vertex;
+        right.key = format!("quarter-{i}");
+        if i == 2 {
+            let Curve::Circle(c) = &mut right.curve else {
+                unreachable!()
+            };
+            c.normal.z = -&c.normal.z;
+            alter(c);
+            right.parameters = right.parameters.map(|t| -t);
+        }
+        let mut second = trims[i].clone();
+        second.edge = def.edges.len();
+        def.edges.push(right);
+        let uv = [x - offset, y];
+        trims[i].uv[1] = uv.clone();
+        second.uv[0] = uv;
+        trims.insert(i + 1, second);
+    }
+    def
+}
+
+fn split_bay(split: Rational, alter: impl Fn(&mut catallax_shapes::Circle)) -> NumericalDefinition {
+    split_bay_at_radius(q("1.00001"), split, alter)
+}
+
+fn split_bay_at_radius(
+    h: Rational,
+    split: Rational,
+    alter: impl Fn(&mut catallax_shapes::Circle),
+) -> NumericalDefinition {
+    let def = radial_half_disk(
+        &h - &q("0.001015"),
+        (&h * &h).into(),
+        h.clone(),
+        q("0.000001"),
+        [q("99999991/100000009"), q("60000/100000009")],
+    );
+    split_half_annulus(def, h, split, alter)
+}
+
+fn algebraic_zero() -> catallax_numbers::Real {
+    let root = catallax_numbers::Real::from_i64(2).sqrt();
+    // sqrt(3+2 sqrt(2)) = 1+sqrt(2), without matching definitions.
+    (&catallax_numbers::Real::from_i64(3) + &(&root + &root)).sqrt()
+        - (&catallax_numbers::Real::one() + &root)
+}
+
+fn half_disk_at_algebraic_split() -> NumericalDefinition {
+    split_bay(q("0.000001"), |c| {
+        let zero = algebraic_zero();
+        c.center.x = zero.clone();
+        c.radius_sq = &c.radius_sq + &zero;
+        c.ref_dir.x = catallax_numbers::Real::from_i64(2).sqrt();
+        c.normal.z = -catallax_numbers::Real::from_i64(3).sqrt();
+    })
+}
+
+#[test]
+fn distinct_circles_join_at_the_same_parameter_origin_in_the_bay() {
+    let def = split_bay(q("0"), |c| {
+        // Move the center by precisely the increase in radius: the
+        // endpoints coincide at (h,0), although neither carrier is the other.
+        c.radius_sq = &c.radius_sq + &catallax_numbers::Real::from(q("0.00000001"));
+        c.center.x = &catallax_numbers::Real::from(q("1.00001")) - &c.radius_sq.sqrt();
+    });
+    polygon_check(&def.faces[0], &def.edges).unwrap();
+    let err = admit_recorded(
+        BodyKind::Surface,
+        def,
+        Vec::new(),
+        NumericalOptions::default(),
+        &q("0.0005"),
+        &mut Decider::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "numerical.invalid-trim");
+    assert!(err.detail.contains("hole is not strictly inside"));
+}
+
+#[test]
+fn a_displaced_witness_touching_a_true_arc_needs_no_join_proof() {
+    let mut def = radial_half_disk(
+        q("1.0001"),
+        q("1").into(),
+        q("1"),
+        q("0.0002"),
+        [q("1"), q("0")],
+    );
+    let hole = &mut def.faces[0].loops[1];
+    let p = [q("0.9992"), q("0")];
+    hole[0].uv[0] = p.clone();
+    hole[1].uv[1] = p;
+    let def = split_half_annulus(def, q("1"), q("0"), |c| c.center.x = algebraic_zero());
+    let face = &def.faces[0];
+    let mut wind = nesting::Arcs::for_face(face, &def.edges, &q("0.0005")).unwrap();
+    let sampled =
+        sample_planar_loops(face, &def.edges, Some(&mut wind), &mut Decider::default()).unwrap();
+    // Geometry and polygon sampling are already available. The disk hits
+    // the unit arc, so this nesting check must need zero exact-proof work.
+    let dec = Decider::new(catallax_numbers::BudgetPolicy {
+        max_work: 0,
+        ..Default::default()
+    });
+    wind.check(&sampled, &dec).unwrap();
+    admits_within(17_987, || {
+        admit_recorded(
+            BodyKind::Surface,
+            def,
+            Vec::new(),
+            NumericalOptions::default(),
+            &q("0.0005"),
+            &mut Decider::default(),
+        )
+    });
+}
+
+fn two_split_bay() -> NumericalDefinition {
+    let mut def = half_disk_at_algebraic_split();
+    // Split the algebraically reparameterized concave arc again, moving
+    // its following true endpoint outwards but both declared ends inwards.
+    let angle = q("0.00002");
+    let t = Ball::from_rational(&angle, BITS);
+    let h = q("1.00001");
+    let (x, y) = (&h * &t.cos().mid(), &h * &t.sin().mid());
+    let trims = &mut def.faces[0].loops[0];
+    let i = 4;
+    let edge = &mut def.edges[trims[i].edge];
+    let mut following = edge.clone();
+    let mut tail = trims[i].clone();
+    let v = def.vertices.len();
+    def.vertices.push(NumericalVertex {
+        key: "second-split".into(),
+        position: [x.clone(), y.clone(), q("0")],
+    });
+    edge.parameters[1] = -&angle;
+    edge.vertices[1] = v;
+    following.parameters[0] = -&angle;
+    following.vertices[0] = v;
+    following.key = "after-second-split".into();
+    let Curve::Circle(c) = &mut following.curve else {
+        unreachable!()
+    };
+    let r = h + q("0.000000001");
+    c.radius_sq = (&r * &r).into();
+    tail.edge = def.edges.len();
+    def.edges.push(following);
+    let uv = [x - q("0.00098"), y];
+    trims[i].uv[1] = uv.clone();
+    tail.uv[0] = uv;
+    trims.insert(i + 1, tail);
+    def
+}
+
+#[test]
+fn a_later_disjoint_split_needs_no_earlier_join_proof() {
+    let def = two_split_bay();
+    let face = &def.faces[0];
+    let mut wind = nesting::Arcs::for_face(face, &def.edges, &q("0.0005")).unwrap();
+    let sampled =
+        sample_planar_loops(face, &def.edges, Some(&mut wind), &mut Decider::default()).unwrap();
+    let dec = Decider::new(catallax_numbers::BudgetPolicy {
+        max_work: 0,
+        ..Default::default()
+    });
+    wind.check(&sampled, &dec).unwrap();
+    admits_within(74_102, || {
+        admit_recorded(
+            BodyKind::Surface,
+            def,
+            Vec::new(),
+            NumericalOptions::default(),
+            &q("0.0005"),
+            &mut Decider::default(),
+        )
+    });
+}
+
+#[test]
+fn projected_singleton_ends_at_different_heights_keep_main_admission() {
+    let def = split_bay_at_radius(q("1"), q("0"), |c| {
+        let delta = Rational::one().mul_pow2(-20);
+        let r = &q("1") + &delta;
+        c.radius_sq = (&r * &r).into();
+        c.center.x = (-delta).into();
+        c.center.z = Rational::one().mul_pow2(-23).into();
+    });
+    admits_within(16_522, || {
+        admit_recorded(
+            BodyKind::Surface,
+            def,
+            Vec::new(),
+            NumericalOptions::default(),
+            &q("0.0005"),
+            &mut Decider::default(),
+        )
+    });
+}
+
+#[test]
+fn two_separated_bays_keep_main_admission() {
+    let mut first = split_bay(q("0"), |c| {
+        c.center.x = algebraic_zero();
+        c.center.z = q("0.0000001").into();
+    });
+    let mut second = two_split_bay();
+    // Turn the second bay through half a turn and put it four units left.
+    // Join the parallel radial edges by two horizontal lines, making one
+    // outer boundary. Each bay keeps its own witness and displaced joins.
+    let shift = q("-4");
+    let dx = catallax_numbers::Real::from(shift.clone());
+    let translate = |x: &catallax_numbers::Real| &dx - x;
+    let nv = first.vertices.len();
+    let ne = first.edges.len();
+    for v in &mut second.vertices {
+        v.position[0] = &shift - &v.position[0];
+        v.position[1] = -&v.position[1];
+        v.key.insert_str(0, "second-");
+    }
+    for e in &mut second.edges {
+        e.vertices = e.vertices.map(|v| nv + v);
+        match &mut e.curve {
+            Curve::Line(l) => {
+                l.origin.x = translate(&l.origin.x);
+                l.origin.y = -&l.origin.y;
+                l.dir.x = -&l.dir.x;
+                l.dir.y = -&l.dir.y;
+            }
+            Curve::Circle(c) => {
+                c.center.x = translate(&c.center.x);
+                c.center.y = -&c.center.y;
+                c.ref_dir.x = -&c.ref_dir.x;
+                c.ref_dir.y = -&c.ref_dir.y;
+                c.normal.x = -&c.normal.x;
+                c.normal.y = -&c.normal.y;
+            }
+            _ => unreachable!(),
+        }
+        e.key.insert_str(0, "second-");
+    }
+    first.vertices.extend(second.vertices);
+    first.edges.extend(second.edges);
+    let [mut outer, mut hole]: [_; 2] = second.faces.remove(0).loops.try_into().unwrap();
+    for t in outer.iter_mut().chain(&mut hole) {
+        t.edge += ne;
+        for uv in &mut t.uv {
+            uv[0] = &shift - &uv[0];
+            uv[1] = -&uv[1];
+        }
+    }
+    let join = outer
+        .iter()
+        .position(|t| first.edges[t.edge].key == "second-half-annulus-1")
+        .unwrap();
+    outer.rotate_left(join + 1);
+    let boundary = &mut first.faces[0].loops[0];
+    let a = boundary.last_mut().unwrap();
+    let b = outer.last_mut().unwrap();
+    assert_eq!(first.edges[a.edge].key, "half-annulus-3");
+    std::mem::swap(&mut a.uv[1], &mut b.uv[1]);
+    let av = first.edges[a.edge].vertices[1];
+    first.edges[a.edge].vertices[1] = first.edges[b.edge].vertices[1];
+    first.edges[b.edge].vertices[1] = av;
+    for (trim, dx) in [(a, q("-1")), (b, q("1"))] {
+        let edge = &mut first.edges[trim.edge];
+        let [x, y] = &trim.uv[0];
+        edge.curve = Curve::Line(catallax_shapes::Line {
+            origin: RPoint3::new(x.clone(), y.clone(), q("0")).to_real(),
+            dir: RVector3::new(dx, q("0"), q("0")).to_real(),
+        });
+        edge.parameters = [q("0"), q("4")];
+    }
+    boundary.extend(outer);
+    first.faces[0].loops.push(hole);
+    admits_within(104_669, || {
+        admit_recorded(
+            BodyKind::Surface,
+            first,
+            Vec::new(),
+            NumericalOptions::default(),
+            &q("0.0005"),
+            &mut Decider::default(),
+        )
+    });
+}
+
+#[test]
+fn an_unproved_join_keeps_the_polygon_verdict() {
+    let def = half_disk_at_algebraic_split();
+    let face = &def.faces[0];
+    let mut wind = nesting::Arcs::for_face(face, &def.edges, &q("0.0005")).unwrap();
+    let sampled =
+        sample_planar_loops(face, &def.edges, Some(&mut wind), &mut Decider::default()).unwrap();
+    let dec = Decider::new(catallax_numbers::BudgetPolicy {
+        max_work: 0,
+        ..Default::default()
+    });
+    wind.check(&sampled, &dec).unwrap();
+
+    let mut expired = Decider::default();
+    expired.set_deadline(Some(std::time::Instant::now()));
+    assert_eq!(
+        wind.check(&sampled, &expired).unwrap_err().code,
+        "numbers.deadline"
+    );
+}
+
+#[test]
+fn a_reversed_circle_frame_cancels_the_shared_join_over_the_disk() {
+    let def = half_disk_at_algebraic_split();
+    polygon_check(&def.faces[0], &def.edges).unwrap();
+    // Main admits at this allowance. Without a completed join proof
+    // the optional search must return its work and preserve that verdict.
+    let limited = def.clone();
+    admits_within(45_753, || {
+        admit_recorded(
+            BodyKind::Surface,
+            limited,
+            Vec::new(),
+            NumericalOptions::default(),
+            &q("0.0005"),
+            &mut Decider::default(),
+        )
+    });
+    let err = admit_recorded(
+        BodyKind::Surface,
+        def,
+        Vec::new(),
+        NumericalOptions::default(),
+        &q("0.0005"),
+        &mut Decider::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "numerical.invalid-trim");
+    assert!(err.detail.contains("hole is not strictly inside"));
+}
+
+#[test]
+fn an_allowed_witness_displacement_cannot_refuse_a_disjoint_half_disk() {
+    let tol = q("0.0005");
+    let mut def = radial_half_disk(
+        q("1.0001"),
+        q("1").into(),
+        q("1"),
+        q("0.0002"),
+        [q("9999/10001"), q("200/10001")],
+    );
+    let declared = [q("9999/10001"), q("200/10001")].map(|v| v * q("0.9999"));
+    let hole = &mut def.faces[0].loops[1];
+    hole[0].uv[0] = declared.clone();
+    hole[1].uv[1] = declared;
+    // The curve and vertex stay at radius 1.0001; only the UV end moves.
+    // The whole physical half-disk remains outside the unit-radius bay.
+    admits_within(11_830, || {
+        admit_recorded(
+            BodyKind::Surface,
+            def,
+            Vec::new(),
+            NumericalOptions {
+                tolerance_mm: tol.clone(),
+                ..NumericalOptions::default()
+            },
+            &tol,
+            &mut Decider::default(),
+        )
+    });
+}
+
+#[test]
+fn main_admission_of_a_strict_gap_that_ties_at_clearance_precision() {
+    let dec = &mut Decider::default();
+    let radius_sq = catallax_numbers::Real::from(q("1.0002")).sqrt();
+    let radius = |bits| dec.enclose_at(&radius_sq, bits).unwrap().sqrt().unwrap();
+    let fine = radius(512);
+    let coarse = radius(BITS);
+    let step = Rational::one().mul_pow2(-160);
+    let recorded = Rational::one().mul_pow2(-180);
+    let options = NumericalOptions {
+        tolerance_mm: recorded.clone(),
+        ..NumericalOptions::default()
+    };
+    for outside in [false, true] {
+        let distance = if outside {
+            &fine.hi() + &step
+        } else {
+            &fine.lo() - &step
+        };
+        assert!(coarse.lo() < distance && distance < coarse.hi());
+        assert!(
+            if outside {
+                &distance - &fine.hi()
+            } else {
+                &fine.lo() - &distance
+            } > recorded
+        );
+        let def = radial_half_disk(
+            distance,
+            radius_sq.clone(),
+            fine.mid(),
+            q("0.0002"),
+            [q("9999/10001"), q("200/10001")],
+        );
+        admits_within(if outside { 22_604 } else { 23_094 }, || {
+            admit_recorded(
+                BodyKind::Surface,
+                def,
+                Vec::new(),
+                options.clone(),
+                &recorded,
+                dec,
+            )
+        });
+    }
 }
 
 #[test]

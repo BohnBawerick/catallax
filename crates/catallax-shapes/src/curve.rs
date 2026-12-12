@@ -128,6 +128,103 @@ impl Circle {
         })
     }
 }
+struct EllipseFrame {
+    center: [Ball; 3],
+    x: [Ball; 3],
+    y: [Ball; 3],
+    a: Ball,
+    b: Ball,
+}
+
+impl EllipseFrame {
+    fn new(
+        center: &Point3,
+        normal: &Vector3,
+        reference: &Vector3,
+        major: &Real,
+        minor: &Real,
+        precision: u32,
+        dec: &Decider,
+    ) -> Result<Self, Refusal> {
+        let [x, y, _] = math::frame(normal, reference, precision, dec)?;
+        // Keep the chart's rounding order and its two radius enclosures.
+        let radius = |sq| {
+            Ok::<_, Refusal>(
+                dec.enclose_at(sq, precision)?
+                    .sqrt()
+                    .expect("positive squared radius"),
+            )
+        };
+        let (a, b) = (radius(major)?, radius(minor)?);
+        Ok(Self {
+            center: math::point(center, precision, dec)?,
+            x,
+            y,
+            a,
+            b,
+        })
+    }
+
+    fn at(&self, t: &Ball) -> [Ball; 3] {
+        let a = &self.a * &t.cos();
+        let b = &self.b * &t.sin();
+        math::add(
+            &self.center,
+            &math::add(&math::scale(&self.x, &a), &math::scale(&self.y, &b)),
+        )
+    }
+}
+
+impl Circle {
+    /// Exact point at parameter zero, independent of the normal.
+    pub fn parameter_origin(&self) -> Point3 {
+        self.center.plus(
+            &self
+                .ref_dir
+                .scaled(&(&self.radius_sq / &self.ref_dir.norm_squared()).sqrt()),
+        )
+    }
+
+    /// The ordinary sample in the plane chart, followed by the projected
+    /// centre and the cosine and sine radius vectors. All four use the two
+    /// frames already enclosed to evaluate and project that one sample.
+    pub fn sample_with_planar_carrier(
+        &self,
+        t: &Ball,
+        plane: &crate::Plane,
+        dec: &Decider,
+    ) -> Result<[[Ball; 2]; 4], Refusal> {
+        let bits = t.precision();
+        let frame = EllipseFrame::new(
+            &self.center,
+            &self.normal,
+            &self.ref_dir,
+            &self.radius_sq,
+            &self.radius_sq,
+            bits,
+            dec,
+        )?;
+        let p = frame.at(t);
+        let x = math::scale(&frame.x, &frame.a);
+        let y = math::scale(&frame.y, &frame.b);
+        let inputs = [(&p, true), (&frame.center, true), (&x, false), (&y, false)];
+        let project = |axis: &Vector3| {
+            math::project_many(
+                inputs,
+                &plane.origin,
+                axis,
+                bits.max(64).saturating_add(32),
+                dec,
+            )
+        };
+        let u = project(&plane.ref_dir)?;
+        let v = project(&plane.normal.cross(&plane.ref_dir))?;
+        Ok(std::array::from_fn(|i| {
+            [u[i].with_precision(bits), v[i].with_precision(bits)]
+        }))
+    }
+}
+
 impl Ellipse {
     /// Validates expression domains before proving the strict ellipse axes.
     pub fn new(
@@ -382,33 +479,16 @@ impl Curve {
             }
             Self::BSpline(curve) => return curve.evaluate(t, dec).map(Some),
         };
-        let [e1, e2, _] = math::frame(normal, reference, precision, dec)?;
-        // Keep the rational chart's rounding order: enclose squared dimension,
-        // then take its square root at the input precision.
-        let a = dec
-            .enclose_at(major, precision)?
-            .sqrt()
-            .expect("positive squared radius")
-            * t.cos();
-        let b = dec
-            .enclose_at(minor, precision)?
-            .sqrt()
-            .expect("positive squared radius")
-            * t.sin();
-        Ok(Some(math::add(
-            &math::point(center, precision, dec)?,
-            &math::add(&math::scale(&e1, &a), &math::scale(&e2, &b)),
-        )))
+        Ok(Some(
+            EllipseFrame::new(center, normal, reference, major, minor, precision, dec)?.at(t),
+        ))
     }
 
     /// Exact parameter-origin point, retaining expressions and meeting definitions.
     pub fn parameter_origin(&self, store: &GeomStore) -> Point3 {
         match self {
             Self::Line(c) | Self::Ray(Ray(c)) => c.origin.clone(),
-            Self::Circle(c) => c.center.plus(
-                &c.ref_dir
-                    .scaled(&(&c.radius_sq / &c.ref_dir.norm_squared()).sqrt()),
-            ),
+            Self::Circle(c) => c.parameter_origin(),
             Self::Ellipse(c) => c.center.plus(
                 &c.major_dir
                     .scaled(&(&c.major_sq / &c.major_dir.norm_squared()).sqrt()),

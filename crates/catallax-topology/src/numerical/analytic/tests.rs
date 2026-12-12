@@ -770,18 +770,21 @@ fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
         trim.edge -= 1;
     }
     polygon_check(face, &def.edges).unwrap();
-    let err = admit_recorded(
-        BodyKind::Surface,
-        def,
-        Vec::new(),
-        NumericalOptions {
-            tolerance_mm: tolerance,
-            ..NumericalOptions::default()
-        },
-        &q("0.000001"),
-        &mut Decider::default(),
-    )
-    .unwrap_err();
+    let (answer, work) = with_operation_budget(11_830, || {
+        admit_recorded(
+            BodyKind::Surface,
+            def,
+            Vec::new(),
+            NumericalOptions {
+                tolerance_mm: tolerance,
+                ..NumericalOptions::default()
+            },
+            &q("0.000001"),
+            &mut Decider::default(),
+        )
+    });
+    assert!(!work.exhausted);
+    let err = answer.unwrap_err();
     assert_eq!(err.code, "numerical.invalid-trim");
     assert!(
         err.to_string()
@@ -961,18 +964,19 @@ fn an_allowed_witness_displacement_cannot_refuse_a_disjoint_half_disk() {
     hole[1].uv[1] = declared;
     // The curve and vertex stay at radius 1.0001; only the UV end moves.
     // The whole physical half-disk remains outside the unit-radius bay.
-    admit_recorded(
-        BodyKind::Surface,
-        def,
-        Vec::new(),
-        NumericalOptions {
-            tolerance_mm: tol.clone(),
-            ..NumericalOptions::default()
-        },
-        &tol,
-        &mut Decider::default(),
-    )
-    .unwrap();
+    admits_within(11_830, || {
+        admit_recorded(
+            BodyKind::Surface,
+            def,
+            Vec::new(),
+            NumericalOptions {
+                tolerance_mm: tol.clone(),
+                ..NumericalOptions::default()
+            },
+            &tol,
+            &mut Decider::default(),
+        )
+    });
 }
 
 #[test]

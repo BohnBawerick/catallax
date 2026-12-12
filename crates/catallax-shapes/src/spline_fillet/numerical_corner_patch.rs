@@ -188,17 +188,6 @@ impl Shape {
         Ok(sum / weights)
     }
 
-    /// Plane coordinates and height of a world point, over the radius.
-    fn local(&self, point: [f64; 3]) -> [f64; 3] {
-        let from = [
-            point[0] - self.centre[0],
-            point[1] - self.centre[1],
-            point[2] - self.centre[2],
-        ];
-        let own = self.axes.map(|axis| dot3(from, axis) / self.radius);
-        self.frame.map(|row| dot3(own, row))
-    }
-
     /// A direction of the frame in world coordinates.
     fn world(&self, row: usize) -> [f64; 3] {
         std::array::from_fn(|axis| {
@@ -287,7 +276,6 @@ pub struct NumericalCornerPatch {
     /// Each carrier parameter is a row's product with a point, less its
     /// last entry.
     rows: [[Rational; 4]; 2],
-    shape: Shape,
     sampled_error_mm: Rational,
     section_error_mm: Rational,
 }
@@ -598,7 +586,6 @@ impl NumericalCornerPatch {
         Ok(Self {
             surface,
             rows: rows.try_into().expect("two parameter rows"),
-            shape,
             sampled_error_mm: rational(worst)?,
             section_error_mm: rational(edge_worst)?,
         })
@@ -618,13 +605,6 @@ impl NumericalCornerPatch {
             });
             &along - &self.rows[row][3]
         })
-    }
-
-    /// How far `point` stands over the definition along the height
-    /// direction, in millimetres and binary64: zero on the patch.
-    pub fn height_over(&self, point: [f64; 3]) -> Result<f64, Refusal> {
-        let [u, v, h] = self.shape.local(point);
-        Ok((h - self.shape.height([u, v], &mut [[0.25; 2]; 3])?) * self.shape.radius)
     }
 
     /// Largest sampled distance of the carrier from the definition, measured
@@ -697,6 +677,77 @@ mod tests {
         [coordinate(&|j| x[j]), coordinate(&|j| x[5 - j]), lift - 2.0]
     }
 
+    /// How far `point` stands over the patch of RECIPE.md section 4.5.3
+    /// along the cube's diagonal, in millimetres: the definition written out
+    /// again for this corner, apart from the fit. The section is evaluated
+    /// by de Casteljau's rule. The point of a sliding surface over `point`
+    /// is `point` moved along the diagonal, so its two section coordinates
+    /// give its parameters, and its third then falls as the move grows:
+    /// both are found by bisection.
+    fn over_definition(point: [f64; 3]) -> f64 {
+        let sine = 0.5f64.sqrt();
+        let step = 6.0 * sine / (5.0 * (1.0 + 2.0 * sine));
+        let along = |t: f64| {
+            let mut row = [0.0, step, 2.0 * step, 1.0, 1.0, 1.0];
+            for level in 1..6 {
+                for i in 0..6 - level {
+                    row[i] = (1.0 - t) * row[i] + t * row[i + 1];
+                }
+            }
+            row[0]
+        };
+        // The section's coordinate rises from -1/2 to 3/2.
+        let (first, last) = (-0.5, 1.5);
+        let parameter = |value: f64| {
+            let (mut lo, mut hi) = (first, last);
+            for _ in 0..64 {
+                let middle = 0.5 * (lo + hi);
+                if along(middle) < value {
+                    lo = middle;
+                } else {
+                    hi = middle;
+                }
+            }
+            0.5 * (lo + hi)
+        };
+        // The ball's centre is (-2, -2, -2), its radius 2 and its contacts
+        // lie along the axes from the centre.
+        let own = point.map(|c| (c + 2.0) / 2.0);
+        let moves: [f64; 3] = std::array::from_fn(|i| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            let miss = |shift: f64| {
+                let (s, t) = (parameter(own[j] + shift), parameter(own[k] + shift));
+                along(1.0 - s) + along(1.0 - t) - 1.0 - own[i] - shift
+            };
+            let mut lo = along(first) - own[j].min(own[k]);
+            let mut hi = along(last) - own[j].max(own[k]);
+            assert!(
+                miss(lo) >= 0.0 && miss(hi) <= 0.0,
+                "sliding surface {i} has no point over {point:?}"
+            );
+            for _ in 0..64 {
+                let middle = 0.5 * (lo + hi);
+                if miss(middle) > 0.0 {
+                    lo = middle;
+                } else {
+                    hi = middle;
+                }
+            }
+            0.5 * (lo + hi)
+        });
+        let mut sum = 0.0;
+        let mut weights = 0.0;
+        for i in 0..3 {
+            let mean = own[i] + 0.5 * (moves[(i + 1) % 3] + moves[(i + 2) % 3]);
+            let weight = mean.powi(4);
+            sum += weight * moves[i];
+            weights += weight;
+        }
+        // A move of one along each axis is the square root of three along
+        // the diagonal, and the unit is the radius.
+        -sum / weights * 3.0f64.sqrt() * 2.0
+    }
+
     #[test]
     fn a_fitted_corner_patch_lies_on_its_definition_and_ends_on_the_sections() {
         let mut dec = Decider::default();
@@ -734,7 +785,7 @@ mod tests {
                 if !p.iter().all(|c| (-2.0..=0.0).contains(c)) {
                     continue;
                 }
-                let gap = patch.height_over(p).unwrap();
+                let gap = over_definition(p);
                 assert!(gap.abs() <= 5e-6, "{p:?} is {gap:e} from the patch");
                 checked += 1;
             }
@@ -743,7 +794,7 @@ mod tests {
         // A strip's end section is a curve of the patch and of its carrier.
         for step in 0..=20 {
             let point = section(f64::from(step) / 20.0, 0.0);
-            let gap = patch.height_over(point).unwrap();
+            let gap = over_definition(point);
             assert!(gap.abs() <= 1e-12, "{point:?} is {gap:e} from the patch");
             let exact = point.map(|c| Rational::from_f64_exact(c).unwrap());
             let on = on_carrier(&patch.parameters(&exact), &mut dec);
@@ -754,14 +805,19 @@ mod tests {
             assert!(gap <= 5e-7, "{point:?} is {gap:e} from the carrier");
         }
         // Beside the section the patch leaves the strip's cylinder as the
-        // cube of the distance: no step in tangent plane or curvature.
+        // cube of the distance: no step in tangent plane or curvature. The
+        // carrier over those points of the cylinder lies on the patch.
         for step in 1..20 {
             let t = f64::from(step) / 20.0;
-            let near = patch.height_over(section(t, 0.01)).unwrap().abs();
-            let far = patch.height_over(section(t, 0.02)).unwrap().abs();
+            let near = over_definition(section(t, 0.01)).abs();
+            let far = over_definition(section(t, 0.02)).abs();
             assert!(far <= 2e-5, "{far:e} at {t}");
             assert!(far <= 10.0 * near + 1e-12, "{near:e} then {far:e} at {t}");
             assert!(far >= 6.0 * near - 1e-12, "{near:e} then {far:e} at {t}");
+            let beside = section(t, 0.02).map(|c| Rational::from_f64_exact(c).unwrap());
+            let on = on_carrier(&patch.parameters(&beside), &mut dec);
+            let gap = over_definition(on);
+            assert!(gap.abs() <= 5e-6, "{on:?} is {gap:e} from the patch");
         }
     }
 }

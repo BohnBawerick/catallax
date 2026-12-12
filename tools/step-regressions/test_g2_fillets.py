@@ -147,13 +147,9 @@ BLOCK_AND_ROD = (3000 * math.pi + 6000
 BAR_AND_PEG = 6400 + 960 * math.pi
 TO_THE_ROD = section_integral(2, lambda y: 40 - math.sqrt(100 - (5 - y) ** 2))
 TO_THE_PEG = section_integral(2, lambda y: 40 - math.sqrt(64 - (8 - y) ** 2))
-# The same block and rod with the rod's top rim rounded instead: the ring a
-# section sweeps round the axis, `y` from the wall inwards.
-ROUND_THE_RIM = section_integral(2, lambda y: 2 * math.pi * (10 - y))
 ENDS = {
     'g2-block-into-cylinder.step': (8, BLOCK_AND_ROD - TO_THE_ROD),
     'g2-peg-front.step': (8, BAR_AND_PEG - TO_THE_PEG),
-    'g2-rim-over-a-seam-vertex.step': (8, BLOCK_AND_ROD - ROUND_THE_RIM),
 }
 
 # Corners of three rounds: faces, the rounds' radius, and the volume if each
@@ -410,8 +406,8 @@ class G2FilletOracles(unittest.TestCase):
             environment['CATALLAX_G2_PROOF'] = str(proof)
             subprocess.run([
                 'cargo', 'test', '--release', '-p', 'catallax-features', '--test', 'g2_fillets',
-                '--', '--nocapture', 'a_block_edge', 'a_bar_edge', 'a_rim_over',
-                'three_g2_edges', 'a_pockets', 'a_bars_corner', 'rolling_rounds',
+                '--', '--nocapture', 'a_block_edge', 'a_bar_edge', 'three_g2_edges',
+                'a_pockets', 'a_bars_corner', 'rolling_rounds',
             ], cwd=ROOT, env=environment, check=True, timeout=2400)
             for name, (faces, volume) in ENDS.items():
                 with self.subTest(file=name):

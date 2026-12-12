@@ -223,6 +223,7 @@ fn rational_project(
     origin: Option<&[&Rational; 3]>,
     dir: &[&Rational; 3],
     precision: u32,
+    length: &Ball,
 ) -> Ball {
     let mut lo = Rational::zero();
     let mut hi = Rational::zero();
@@ -239,11 +240,8 @@ fn rational_project(
         hi = hi + upper;
     }
     let numerator = ball(&lo, precision).hull(&ball(&hi, precision));
-    let length = ball(&rational_squared_norm(dir), precision)
-        .sqrt()
-        .expect("positive squared length");
     numerator
-        .checked_div(&length)
+        .checked_div(length)
         .expect("positive length enclosure")
 }
 
@@ -268,8 +266,11 @@ pub(crate) fn project_many<const N: usize>(
     dec: &Decider,
 ) -> Result<[Ball; N], Refusal> {
     if let (Some(origin), Some(dir)) = (origin.rational_components(), dir.rational_components()) {
+        let length = ball(&rational_squared_norm(&dir), precision)
+            .sqrt()
+            .expect("positive squared length");
         return Ok(inputs.map(|(p, translate)| {
-            rational_project(p, translate.then_some(&origin), &dir, precision)
+            rational_project(p, translate.then_some(&origin), &dir, precision, &length)
         }));
     }
     let origin = point(origin, precision, dec)?;

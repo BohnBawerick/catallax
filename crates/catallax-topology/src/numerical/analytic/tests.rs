@@ -746,9 +746,7 @@ fn half_disk(face: &mut NumericalFace, edges: &mut Vec<NumericalEdge>, boundary:
     });
 }
 
-#[test]
-fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
-    let tolerance = q("0.0005");
+fn half_disk_in_bay() -> NumericalDefinition {
     let mut def = half_annulus([q("0.9641"), q("0.1918")], &q("0.001"));
     let face = &mut def.faces[0];
     face.loops.remove(0);
@@ -769,7 +767,14 @@ fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
     for trim in face.loops.iter_mut().flatten() {
         trim.edge -= 1;
     }
-    polygon_check(face, &def.edges).unwrap();
+    def
+}
+
+#[test]
+fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
+    let def = half_disk_in_bay();
+    polygon_check(&def.faces[0], &def.edges).unwrap();
+    let tolerance = q("0.0005");
     let (answer, work) = with_operation_budget(11_830, || {
         admit_recorded(
             BodyKind::Surface,
@@ -790,6 +795,97 @@ fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
         err.to_string()
             .contains("hole is not strictly inside the outer loop")
     );
+}
+
+#[test]
+fn distant_edge_on_arc_does_not_hide_a_hole_in_the_bay() {
+    let mut def = half_disk_in_bay();
+    let trims = &mut def.faces[0].loops[0];
+    let outer = trims.remove(0);
+    let [start, end] = def.edges[outer.edge].vertices;
+    let y = q("0.1918");
+    let waypoints = [
+        [q("2"), q("1.005")],
+        [q("2"), y.clone()],
+        [q("1.5"), y.clone()],
+        [q("1.5"), q("-1.005")],
+    ];
+    let mut vertices = vec![start];
+    for [x, y] in waypoints {
+        vertices.push(def.vertices.len());
+        def.vertices.push(NumericalVertex {
+            key: format!("turn-{}", vertices.len()),
+            position: [x, y, q("0")],
+        });
+    }
+    vertices.push(end);
+    for (i, v) in vertices.windows(2).enumerate() {
+        let [a, b] = [v[0], v[1]].map(|j| {
+            let [x, y, _] = &def.vertices[j].position;
+            [x.clone(), y.clone()]
+        });
+        let (curve, parameters) = if i == 2 {
+            // At witness height, the full projection spans the witness.
+            // The finite arc runs from x=2 to x≈1.5, with <1e-6 mm sag.
+            (
+                Curve::Circle(catallax_shapes::Circle {
+                    center: RPoint3::new(q("2"), y.clone(), q("-10000000")).to_real(),
+                    normal: RVector3::new(q("0"), q("1"), q("0")).to_real(),
+                    ref_dir: RVector3::new(q("0"), q("0"), q("1")).to_real(),
+                    radius_sq: q("100000000000000").into(),
+                }),
+                [q("0"), q("-0.00000005")],
+            )
+        } else {
+            let [dx, dy] = std::array::from_fn(|j| &b[j] - &a[j]);
+            let len = dx.abs() + dy.abs();
+            (
+                Curve::Line(catallax_shapes::Line {
+                    origin: RPoint3::new(a[0].clone(), a[1].clone(), q("0")).to_real(),
+                    dir: RVector3::new(
+                        dx.checked_div(&len).unwrap(),
+                        dy.checked_div(&len).unwrap(),
+                        q("0"),
+                    )
+                    .to_real(),
+                }),
+                [q("0"), len],
+            )
+        };
+        let edge = NumericalEdge {
+            key: format!("outer-{i}"),
+            curve,
+            parameters,
+            vertices: [v[0], v[1]],
+        };
+        let index = if i == 0 {
+            def.edges[outer.edge] = edge;
+            outer.edge
+        } else {
+            def.edges.push(edge);
+            def.edges.len() - 1
+        };
+        trims.insert(
+            i,
+            NumericalTrim {
+                edge: index,
+                uv: [a, b],
+                ..outer.clone()
+            },
+        );
+    }
+    polygon_check(&def.faces[0], &def.edges).unwrap();
+    let err = admit_recorded(
+        BodyKind::Surface,
+        def,
+        Vec::new(),
+        NumericalOptions::default(),
+        &q("0.000001"),
+        &mut Decider::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "numerical.invalid-trim");
+    assert!(err.detail.contains("hole is not strictly inside"));
 }
 
 #[test]
@@ -882,8 +978,8 @@ fn radial_half_disk(
     radius_sq: catallax_numbers::Real,
     h: Rational,
     r: Rational,
+    unit: [Rational; 2],
 ) -> NumericalDefinition {
-    let unit = [q("9999/10001"), q("200/10001")];
     let uv = |d: &Rational| unit.each_ref().map(|v| v * d);
     let mut def = half_annulus(uv(&(&distance + &r)), &r);
     let face = &mut def.faces[0];
@@ -955,9 +1051,63 @@ fn radial_half_disk(
 }
 
 #[test]
+fn a_reversed_circle_frame_cancels_the_shared_join_over_the_disk() {
+    let h = q("1.00001");
+    let mut def = radial_half_disk(
+        &h - &q("0.001015"),
+        (&h * &h).into(),
+        h.clone(),
+        q("0.000001"),
+        [q("99999991/100000009"), q("60000/100000009")],
+    );
+    let trims = &mut def.faces[0].loops[0];
+    let index = trims[2].edge;
+    let mut right = def.edges[index].clone();
+    let vertex = def.vertices.len();
+    def.vertices.push(NumericalVertex {
+        key: "split".into(),
+        position: [h.clone(), q("0"), q("0")],
+    });
+    def.edges[index].parameters[1] = q("0");
+    def.edges[index].vertices[1] = vertex;
+    right.parameters = [q("0"), -&right.parameters[1]];
+    right.vertices[0] = vertex;
+    right.key = "equivalent-quarter".into();
+    let Curve::Circle(c) = &mut right.curve else {
+        unreachable!()
+    };
+    c.normal = RVector3::new(q("0"), q("0"), q("-1")).to_real();
+    let mut second = trims[2].clone();
+    second.edge = def.edges.len();
+    def.edges.push(right);
+    let join = [&h - &q("0.00098"), q("0")];
+    trims[2].uv[1] = join.clone();
+    second.uv[0] = join;
+    trims.insert(3, second);
+    polygon_check(&def.faces[0], &def.edges).unwrap();
+    let err = admit_recorded(
+        BodyKind::Surface,
+        def,
+        Vec::new(),
+        NumericalOptions::default(),
+        &q("0.0005"),
+        &mut Decider::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "numerical.invalid-trim");
+    assert!(err.detail.contains("hole is not strictly inside"));
+}
+
+#[test]
 fn an_allowed_witness_displacement_cannot_refuse_a_disjoint_half_disk() {
     let tol = q("0.0005");
-    let mut def = radial_half_disk(q("1.0001"), q("1").into(), q("1"), q("0.0002"));
+    let mut def = radial_half_disk(
+        q("1.0001"),
+        q("1").into(),
+        q("1"),
+        q("0.0002"),
+        [q("9999/10001"), q("200/10001")],
+    );
     let declared = [q("9999/10001"), q("200/10001")].map(|v| v * q("0.9999"));
     let hole = &mut def.faces[0].loops[1];
     hole[0].uv[0] = declared.clone();
@@ -1006,7 +1156,13 @@ fn main_admission_of_a_strict_gap_that_ties_at_clearance_precision() {
                 &fine.lo() - &distance
             } > recorded
         );
-        let def = radial_half_disk(distance, radius_sq.clone(), fine.mid(), q("0.0002"));
+        let def = radial_half_disk(
+            distance,
+            radius_sq.clone(),
+            fine.mid(),
+            q("0.0002"),
+            [q("9999/10001"), q("200/10001")],
+        );
         admits_within(if outside { 22_604 } else { 23_094 }, || {
             admit_recorded(
                 BodyKind::Surface,

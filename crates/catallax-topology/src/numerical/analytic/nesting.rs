@@ -98,11 +98,12 @@ impl Arc {
         cross(v, &self.y).square() + cross(&self.x, v).square() - self.det.square()
     }
 
-    fn crossing(
+    fn crossing<'a>(
         &self,
         declared: &[Point; 2],
         p: &Point,
-        cancels: impl Fn(usize) -> bool,
+        parameters: &[Rational; 2],
+        common_end: impl Fn(usize) -> Option<&'a Box2>,
     ) -> Option<bool> {
         let pb = p.each_ref().map(ball);
         let v = difference(&pb, &self.center);
@@ -110,14 +111,28 @@ impl Arc {
         // iff its two squared numerators sum to less than det squared.
         let disk = certain(&self.disk_equation(&v));
         let [a, b] = &self.ends;
-        let mids = self.ends.each_ref().map(|e| e.each_ref().map(Ball::mid));
+        let mut mids = self.ends.each_ref().map(|e| e.each_ref().map(Ball::mid));
         for (index, (own, end)) in self.ends.iter().zip(declared).enumerate() {
-            let fixed = end.each_ref().map(ball);
-            if !misses(&fixed, own, p, || {
-                certain(&cross(&difference(own, &fixed), &difference(&pb, &fixed)))
-            }) && !cancels(index)
-            {
-                return None;
+            if let Some(other) = common_end(index) {
+                // Opposite joins must use one representative even when
+                // equivalent parameterizations rounded to different boxes.
+                for i in 0..2 {
+                    if mids[index][i] != other[i].mid() {
+                        let lo = own[i].lo().max(other[i].lo());
+                        let hi = own[i].hi().min(other[i].hi());
+                        if lo > hi {
+                            return None;
+                        }
+                        mids[index][i] = (lo + hi).mul_pow2(-1);
+                    }
+                }
+            } else {
+                let fixed = end.each_ref().map(ball);
+                if !misses(&fixed, own, p, || {
+                    certain(&cross(&difference(own, &fixed), &difference(&pb, &fixed)))
+                }) {
+                    return None;
+                }
             }
         }
         let orientation = || certain(&cross(&difference(b, a), &difference(&pb, a)));
@@ -132,6 +147,15 @@ impl Arc {
             Sign::Zero
                 if certain(&self.det) != Sign::Zero
                     && orientation() == if ccw { Sign::Positive } else { Sign::Negative } =>
+            {
+                true
+            }
+            // An exactly rank-one carrier traces a line, possibly with
+            // backtracking. A finite walk on that line which misses the
+            // witness has the same crossing as the segment between its ends.
+            Sign::Zero
+                if self.det.is_exact_zero()
+                    && self.clears_disk(p, &Rational::zero(), parameters, false) =>
             {
                 true
             }
@@ -171,6 +195,32 @@ impl Arc {
         }
         None
     }
+}
+
+// Circle frames normalize their directions. Positive rescaling has no
+// geometric effect; the normal may also reverse if the parameter reverses.
+fn same_direction(
+    a: &catallax_shapes::Vector3,
+    b: &catallax_shapes::Vector3,
+    reverse: bool,
+) -> bool {
+    if let (Some(a), Some(b)) = (a.rational_components(), b.rational_components()) {
+        let Some(i) = a.iter().position(|v| !v.is_zero()) else {
+            return false;
+        };
+        return !b[i].is_zero()
+            && ((a[i].sign() != b[i].sign()) == reverse)
+            && (0..3).all(|j| a[i] * b[j] == b[i] * a[j]);
+    }
+    [(&a.x, &b.x), (&a.y, &b.y), (&a.z, &b.z)]
+        .into_iter()
+        .all(|(a, b)| {
+            if reverse {
+                a.same_definition(&-b)
+            } else {
+                a.same_definition(b)
+            }
+        })
 }
 
 pub(super) struct Arcs<'a> {
@@ -250,51 +300,53 @@ impl<'a> Arcs<'a> {
 
     // The two joins at a split arc are the same segment traversed in
     // opposite directions. Overlapping endpoint boxes alone are not proof:
-    // require an exact common point or the same circle at the same parameter.
-    fn cancels(&self, boundary: usize, index: usize, end: usize) -> bool {
+    // require an exact common point or equal evaluated circle endpoints.
+    fn common_end(&self, boundary: usize, index: usize, end: usize) -> Option<&Box2> {
         let trims = &self.face.loops[boundary];
         let next = if end == 0 {
             (index + trims.len() - 1) % trims.len()
         } else {
             (index + 1) % trims.len()
         };
-        let Some(neighbour) = self.by_trim.get(&(boundary, next)) else {
-            return false;
-        };
-        let a = &self.by_trim[&(boundary, index)].ends[end];
-        let b = &neighbour.ends[1 - end];
-        if !(0..2).all(|i| a[i].mid() == b[i].mid()) {
-            return false;
-        }
-        if (0..2).all(|i| a[i].rad().is_zero() && b[i].rad().is_zero()) {
-            return true;
-        }
         let trim_a = &trims[index];
         let trim_b = &trims[next];
+        if trim_a.uv[end] != trim_b.uv[1 - end] {
+            return None;
+        }
+        let neighbour = &self.by_trim.get(&(boundary, next))?.ends[1 - end];
+        let own = &self.by_trim[&(boundary, index)].ends[end];
+        if (0..2).all(|i| {
+            own[i].rad().is_zero()
+                && neighbour[i].rad().is_zero()
+                && own[i].mid() == neighbour[i].mid()
+        }) {
+            return Some(neighbour);
+        }
         let (a, b) = (&self.edges[trim_a.edge], &self.edges[trim_b.edge]);
         let endpoint = |end: usize, sense| if sense == Sense::Same { end } else { 1 - end };
-        if a.parameters[endpoint(end, trim_a.sense)]
-            != b.parameters[endpoint(1 - end, trim_b.sense)]
-        {
-            return false;
-        }
+        let ta = &a.parameters[endpoint(end, trim_a.sense)];
+        let tb = &b.parameters[endpoint(1 - end, trim_b.sense)];
         let (Curve::Circle(a), Curve::Circle(b)) = (&a.curve, &b.curve) else {
-            return false;
+            return None;
         };
-        a.radius_sq.same_definition(&b.radius_sq)
-            && [
+        if !a.radius_sq.same_definition(&b.radius_sq)
+            || ![
                 (&a.center.x, &b.center.x),
                 (&a.center.y, &b.center.y),
                 (&a.center.z, &b.center.z),
-                (&a.normal.x, &b.normal.x),
-                (&a.normal.y, &b.normal.y),
-                (&a.normal.z, &b.normal.z),
-                (&a.ref_dir.x, &b.ref_dir.x),
-                (&a.ref_dir.y, &b.ref_dir.y),
-                (&a.ref_dir.z, &b.ref_dir.z),
             ]
             .iter()
             .all(|(a, b)| a.same_definition(b))
+            || !same_direction(&a.ref_dir, &b.ref_dir, false)
+        {
+            return None;
+        }
+        // X = unit(reference); Y = unit(normal × reference). At zero,
+        // Y drops out. Otherwise reversing both normal and t preserves
+        // X cos(t) + Y sin(t), including at a nonzero split parameter.
+        ((ta == tb && (ta.is_zero() || same_direction(&a.normal, &b.normal, false)))
+            || (ta == &-tb && same_direction(&a.normal, &b.normal, true)))
+        .then_some(neighbour)
     }
 
     fn clears_witness(&self, boundary: usize, p: &Point, sampled: &[NumericalTrim]) -> bool {
@@ -322,7 +374,7 @@ impl<'a> Arcs<'a> {
                                 &own.each_ref().map(Ball::mid),
                                 p,
                                 &(&self.gap + &error),
-                            ) || self.cancels(boundary, i, end)
+                            ) || self.common_end(boundary, i, end).is_some()
                         })
                 } else {
                     let first = i * SUBDIVISIONS as usize;
@@ -358,7 +410,9 @@ impl<'a> Arcs<'a> {
         for (i, trim) in trims.iter().enumerate() {
             if let Some(arc) = self.by_trim.get(&(boundary, i)) {
                 count_uncharged_work(1);
-                inside ^= arc.crossing(&trim.uv, p, |end| self.cancels(boundary, i, end))?;
+                inside ^= arc.crossing(&trim.uv, p, &self.edges[trim.edge].parameters, |end| {
+                    self.common_end(boundary, i, end)
+                })?;
             } else {
                 let first = i * SUBDIVISIONS as usize;
                 for chord in &sampled[first..first + SUBDIVISIONS as usize] {

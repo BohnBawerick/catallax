@@ -159,7 +159,8 @@ mod tests {
             arc.crossing(
                 &[point("6", "0"), point("5", "0")],
                 &point("0", "0"),
-                |_| false
+                &quarter,
+                |_| None
             ),
             Some(false)
         );

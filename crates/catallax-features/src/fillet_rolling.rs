@@ -326,7 +326,7 @@ pub(crate) fn construct_profile(
                 |radii| radii[0].clone().max(radii[1].clone()),
             );
             let seed = |side: usize, dec: &mut Decider| -> Result<SideSeed, Refusal> {
-                let endpoints = [
+                let mut endpoints = [
                     numerical_embedding::surface_parameters(
                         &surfaces[side],
                         &guide.ends[0],
@@ -340,6 +340,12 @@ pub(crate) fn construct_profile(
                         dec,
                     )?,
                 ];
+                if arc && matches!(surfaces[side],Surface::Cylinder(_)) {
+                    // Extrapolating wrapped angles can put the first
+                    // section solve on the antipodal offset branch.
+                    let shift = super::nearest_turn(&endpoints[1][0],&endpoints[0][0]);
+                    endpoints[1][0] = &endpoints[1][0] + &shift;
+                }
                 let normal = surfaces[side].normal_at(&guide.ends[0], dec)?;
                 let values = [
                     dec.enclose_budgeted_at(&normal.x, 128)?,
@@ -424,9 +430,7 @@ pub(crate) fn construct_profile(
                     guide.curve,
                     range,
                     initial,
-                    // The section must meet both the fitted centre and
-                    // the independently solved common ball.
-                    if arc { tolerance.mul_pow2(-2) } else { tolerance.clone() },
+                    tolerance.clone(),
                     dec,
                 ),
                 Some(law) => NumericalFilletSpine::walk_with_law(

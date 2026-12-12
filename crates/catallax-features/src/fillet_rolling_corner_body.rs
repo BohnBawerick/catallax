@@ -180,7 +180,17 @@ pub(crate) fn build(
                             },
                             position: contact.xyz.clone(),
                         });
-                        parameters.insert((face_index(face)?, id), corner.contact(index).1.clone());
+                        let support = face_index(face)?;
+                        let mut uv = corner.contact(index).1.clone();
+                        if matches!(original.faces[support].surface,Surface::Cylinder(_)) {
+                            let start = original.faces[support].loops.iter().flatten()
+                                .find_map(|trim| {
+                                    let ends = walked(&original.edges[trim.edge],trim.sense);
+                                    ends.iter().position(|vertex| *vertex == at).map(|slot| &trim.uv[slot][0])
+                                }).ok_or_else(||bad("missing cylinder corner on its source rim"))?;
+                            uv[0] = &uv[0] + &nearest_turn(&uv[0],start);
+                        }
+                        parameters.insert((support, id), uv);
                         parameters.insert((corner_face, id), contact.sphere_uv.clone());
                         vertices[index] = Some(id);
                         id
@@ -447,16 +457,21 @@ pub(crate) fn build(
             }
             let endpoints =
                 rail_vertices[side].map(|vertex| parameters[&(sides[side], vertex)].clone());
-            let (pcurve, _) = constrained_rail(
-                strip
-                    .fillet
-                    .parameter_rail(side)
-                    .ok_or_else(|| bad("a rolling contact pcurve is missing"))?,
-                &interval,
-                &endpoints,
-                None,
-                dec,
-            )?;
+            let mut rail = strip.fillet.parameter_rail(side)
+                .ok_or_else(||bad("a rolling contact pcurve is missing"))?;
+            let lifted;
+            if matches!(original.faces[sides[side]].surface,Surface::Cylinder(_)) {
+                let start = uv_at(rail,&interval[0],dec)?;
+                let shift = nearest_turn(&start[0], &endpoints[0][0]);
+                if !shift.is_zero() {
+                    let delta = Real::from_rational(shift);
+                    lifted = BSplineCurve::new(rail.degree(),rail.knots().to_vec(),
+                        rail.controls().map(|p| Point3::new(&p.x+&delta,p.y.clone(),p.z.clone())).collect(),
+                        rail.weights().cloned().collect(),dec)?;
+                    rail = &lifted;
+                }
+            }
+            let (pcurve, _) = constrained_rail(rail,&interval,&endpoints,None,dec)?;
             let (boundary, use_index) = occurrences[side];
             native[sides[side]][boundary][use_index] = Some(pcurve);
             rails[side] = d.edges.len();

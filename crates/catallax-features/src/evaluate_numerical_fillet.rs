@@ -125,6 +125,16 @@ impl Context {
         self.bodies.contains_key(step)
     }
 
+    pub(super) fn has_corner(&self, id: &StepId) -> bool {
+        self.bodies.get(id).is_some_and(|source| {
+            source
+                .origins
+                .values()
+                .flatten()
+                .any(|origin| matches!(origin.role, Role::Corner { .. }))
+        })
+    }
+
     pub(super) fn continues_fillet(&self, target: &StepId, recipe: &Recipe) -> bool {
         if !self.has(target) {
             return false;
@@ -135,7 +145,7 @@ impl Context {
                 continue;
             }
             match &step.op {
-                Operation::Fillet { .. } | Operation::FilletG2 { .. } => return true,
+                Operation::Fillet { .. } => return true,
                 Operation::Hole { target, .. } | Operation::Boolean { target, .. } => {
                     ancestor = target
                 }
@@ -247,11 +257,51 @@ impl Context {
         target: &StepId,
         tool: BodyId,
         kind: catallax_recipe::BooleanKind,
-        step: &StepId,
+        operation: &Step,
         recipe: &Recipe,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let source = Arc::clone(&self.bodies[target]);
+        let step = &operation.id;
+        if kind == catallax_recipe::BooleanKind::Subtract
+            && self.has_corner(target)
+            && let Operation::Boolean { tool: id, .. } = &operation.op
+            && let Some(Operation::Cylinder { height, .. }) =
+                recipe.steps.iter().find(|s| s.id == *id).map(|s| &s.op)
+            && let Some((wall, cylinder)) = model.faces_of_body(tool).into_iter().find_map(|face| {
+                match model.geom().surface(model.face(face).surface) {
+                    catallax_shapes::Surface::Cylinder(c) => Some((face, c)),
+                    _ => None,
+                }
+            })
+        {
+            match crate::hole::through_tolerant::subtract_cylinder(
+                &source.body,
+                step.as_str(),
+                cylinder,
+                height.value(),
+                dec,
+            ) {
+                Ok(drilled) => {
+                    let mut origins = source.origins.clone();
+                    for (key, _) in drilled.walls {
+                        origins.insert(key, model.face_origins(wall).to_vec());
+                    }
+                    self.bodies.insert(
+                        step.clone(),
+                        Arc::new(NumericalFilletEvaluation {
+                            recipe: Arc::new(recipe.clone()),
+                            body: drilled.body,
+                            origins,
+                            deformation: None,
+                        }),
+                    );
+                    return Ok(());
+                }
+                Err(error) if error.code.starts_with("hole.") => (),
+                Err(error) => return Err(error),
+            }
+        }
         let fit = tolerance::own_fitted(&source.body.tolerances().floor_mm, None).target_mm;
         let shells = crate::boolean_tolerant::tool_shells(model, tool, &fit, dec)?;
         let built = crate::boolean_tolerant::boolean(
@@ -577,6 +627,7 @@ impl Context {
                 radius: radius.clone(),
                 laws: laws.as_ref(),
                 runs: runs.as_ref(),
+                bounded_arcs: corners.as_ref().is_some_and(|map|map.values().any(|square| !square)),
                 section: rounding.section(),
                 ring_starts: ring_starts.as_ref(),
             };
@@ -585,17 +636,19 @@ impl Context {
                     model, target.body, &selected, profile, &tolerance, dec,
                 )
             };
-            let mut chains = walk(&profile, dec)?;
+            let early = ring_starts.is_some() && crate::numerical_embedding::may_move_ring(model, target.body, &keep);
+            let mut chains = if early { None } else { Some(walk(&profile,dec)?) };
             let embedded = embed(dec)?;
             if embedded.moved_seam && let Some(original) = &ring_starts {
                 let starts = crate::numerical_embedding::ring_vertices_in(&embedded.definition, &selected);
                 if starts.iter().any(|(edge, at)| original.get(edge) != Some(at)) {
-                    chains = walk(&crate::fillet::numerical::rolling::Profile {
+                    chains = Some(walk(&crate::fillet::numerical::rolling::Profile {
                         ring_starts: Some(&starts),
                         ..profile
-                    }, dec)?;
+                    }, dec)?);
                 }
             }
+            let chains = match chains {Some(c)=>c,None=>walk(&profile,dec)?};
             let source = catallax_topology::numerical::build_with_native_trims(
                 embedded.definition, embedded.trims, cap, dec,
             )?;

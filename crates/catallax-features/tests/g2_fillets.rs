@@ -1392,7 +1392,7 @@ fn mixed_selections_only_promote_the_named_corner_verdicts() {
     check(
         &doc,
         "fillet.unsupported-g2-contact",
-        "ring beside other strips",
+        "meet two at a vertex",
     );
 }
 

@@ -201,14 +201,25 @@ impl Frame {
                 "only a hole of one radius has a construction on a body with tolerant entities",
             )
         })?;
-        let origin = rationals(&tool.point.x, &tool.point.y, &tool.point.z, "point")?;
-        let axis = rationals(&tool.axis.x, &tool.axis.y, &tool.axis.z, "direction")?;
-        let reference = rationals(
-            &tool.reference.x,
-            &tool.reference.y,
-            &tool.reference.z,
-            "seam direction",
-        )?;
+        Self::new(
+            &tool.point,
+            &tool.axis,
+            &tool.reference,
+            &span.cylinder.radius_sq,
+            dec,
+        )
+    }
+
+    fn new(
+        point: &Point3,
+        axis: &Vector3,
+        reference: &Vector3,
+        radius_sq: &Real,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let origin = rationals(&point.x, &point.y, &point.z, "point")?;
+        let axis = rationals(&axis.x, &axis.y, &axis.z, "direction")?;
+        let reference = rationals(&reference.x, &reference.y, &reference.z, "seam direction")?;
         let length = crate::extrude::sqrt(&dot(&reference, &reference, dec)?)
             .filter(|length| length.sign() == Sign::Positive)
             .ok_or_else(|| {
@@ -228,7 +239,7 @@ impl Frame {
         let second = cross(&axis, &first, dec)?;
         let opposite =
             |v: &[Rational; 3]| -> [Rational; 3] { std::array::from_fn(|i| -v[i].clone()) };
-        let radius = crate::extrude::sqrt(&rational(&span.cylinder.radius_sq, "radius")?)
+        let radius = crate::extrude::sqrt(&rational(radius_sq, "radius")?)
             .ok_or_else(|| refuse("hole.numerical-frame", "the hole's radius is not rational"))?;
         Ok(Self {
             line: predicate::Line {
@@ -490,7 +501,35 @@ pub fn through(
     tool: &HoleTool,
     dec: &mut Decider,
 ) -> Result<Drilled, Refusal> {
-    let frame = Frame::of(tool, dec)?;
+    drill(source, key, Frame::of(tool, dec)?, None, dec)
+}
+
+/// The exact tool is a finite cylinder. Only use the through construction
+/// if its caps clear every entry and exit and the side clears every trim.
+pub(crate) fn subtract_cylinder(
+    source: &NumericalBody,
+    key: &str,
+    cylinder: &Cylinder,
+    height: &Rational,
+    dec: &mut Decider,
+) -> Result<Drilled, Refusal> {
+    let frame = Frame::new(
+        &cylinder.origin,
+        &cylinder.axis,
+        &cylinder.ref_dir,
+        &cylinder.radius_sq,
+        dec,
+    )?;
+    drill(source, key, frame, Some(height), dec)
+}
+
+fn drill(
+    source: &NumericalBody,
+    key: &str,
+    frame: Frame,
+    height: Option<&Rational>,
+    dec: &mut Decider,
+) -> Result<Drilled, Refusal> {
     let mut reading = Reading {
         frame: &frame,
         stages: Stages::default(),
@@ -707,6 +746,17 @@ pub fn through(
         ));
     }
 
+    if let Some(height) = height {
+        let gap = &source.tolerances().cap_mm;
+        if crossings[0].depth <= *gap
+            || &crossings.last().expect("a crossing").depth + gap >= *height
+        {
+            return Err(refuse(
+                NOT_CLEAR,
+                "the tool caps do not clear all crossings of the fitted body",
+            ));
+        }
+    }
     let mut next = definition.clone();
     let quarter = Ball::pi(ADMISSION_BITS).mid().mul_pow2(-1);
     let zero = Rational::zero();

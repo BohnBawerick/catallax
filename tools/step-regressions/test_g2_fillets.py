@@ -168,9 +168,9 @@ CORNERS = {
     'rolling-reduce.step': (10, 2.0, 48000 - 120 * BALL * 4),
     'rolling-taper.step': (10, 2.0, 48000 - 120 * BALL * 4),
     'g2-residue.step': (11, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1)),
-    'g2-residue-cut.step': (12, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1) - 40 * math.pi),
+    'g2-residue-cut.step': (15, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1) - 40 * math.pi),
     'rolling-bar.step': (11, 2.0, BAR_AND_PEG - 66 * BALL * 4),
-    'rolling-bar-cut.step': (12, 2.0, BAR_AND_PEG - 66 * BALL * 4 - 40 * math.pi),
+    'rolling-bar-cut.step': (15, 2.0, BAR_AND_PEG - 66 * BALL * 4 - 40 * math.pi),
 }
 
 

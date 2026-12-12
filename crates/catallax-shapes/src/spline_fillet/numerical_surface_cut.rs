@@ -98,6 +98,16 @@ impl NumericalSplineFillet {
         seed: [Rational; 3],
         dec: &mut Decider,
     ) -> Result<NumericalSurfaceCut, Refusal> {
+        if self
+            .spine()
+            .problem
+            .law
+            .as_ref()
+            .is_some_and(NumericalRadiusLaw::has_corner)
+            && self.spine().problem.morph(&seed[0]) == 0.0
+        {
+            return self.translated_cut(cylinder, seed, dec);
+        }
         let neighbour = Surface::Cylinder(cylinder);
         let refused = match self.surface_cut(neighbour.clone(), seed.clone(), dec) {
             Err(refusal) if refusal.code == "fillet.numerical-spine" => refusal,
@@ -110,6 +120,90 @@ impl NumericalSplineFillet {
             }
         }
         Err(refused)
+    }
+
+    /// Outside the setback a straight round translates its circular
+    /// section. Intersect those lines with the wall directly: at tangency
+    /// the two roots coincide and the offset Newton equations lose rank.
+    /// Check every proposal against the actual strip and cylinder below.
+    fn translated_cut(
+        &self,
+        wall: crate::Cylinder,
+        seed: [Rational; 3],
+        dec: &mut Decider,
+    ) -> Result<NumericalSurfaceCut, Refusal> {
+        let strip = self.surface().source();
+        let scalar = |x: &Real, dec: &mut Decider| -> Result<f64, Refusal> {
+            Ok(dec.enclose_budgeted_at(x, 128)?.mid().to_f64_nearest())
+        };
+        let origin = [
+            scalar(&wall.origin.x, dec)?,
+            scalar(&wall.origin.y, dec)?,
+            scalar(&wall.origin.z, dec)?,
+        ];
+        let axis = [
+            scalar(&wall.axis.x, dec)?,
+            scalar(&wall.axis.y, dec)?,
+            scalar(&wall.axis.z, dec)?,
+        ];
+        let radius_sq = scalar(&wall.radius_sq, dec)?;
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let radial = |v: [f64; 3]| -> [f64; 3] {
+            let along = dot(v, axis) / dot(axis, axis);
+            std::array::from_fn(|i| v[i] - axis[i] * along)
+        };
+        let neighbour = Surface::Cylinder(wall);
+        let toward = if seed[0].is_zero() { 1.0 } else { -1.0 };
+        let period = Ball::pi(128).mid().mul_pow2(1);
+        let node = |v: &Rational, dec: &mut Decider| -> Result<NumericalSpineNode, Refusal> {
+            let jet = strip.jet_box([&seed[0], &seed[0]], [v, v], 128, dec)?;
+            let p = radial(std::array::from_fn(|i| {
+                jet.value[i].mid().to_f64_nearest() - origin[i]
+            }));
+            let d = radial(jet.first[0].each_ref().map(|x| x.mid().to_f64_nearest()));
+            let (a, b, c) = (dot(d, d), dot(p, d), dot(p, p) - radius_sq);
+            let discriminant = b * b - a * c;
+            let root = if (v.is_zero() || v == &Rational::one())
+                && c.abs() <= 64.0 * f64::EPSILON * radius_sq
+            {
+                0.0
+            } else {
+                (-b + toward * discriminant.sqrt()) / a
+            };
+            let u = &seed[0] + &rational(root)?;
+            if self.spine().problem.morph(&u) != 0.0 {
+                return Err(bad("the tangent cut reaches the corner transition"));
+            }
+            let xyz = strip.evaluate_box([&u, &u], [v, v], 128, dec)?;
+            let mut uv = neighbour
+                .parameters_of(&xyz, dec)?
+                .ok_or_else(|| bad("no parameters on the tangent wall"))?
+                .map(|x| x.mid());
+            let turns = ((&seed[1] - &uv[0]).to_f64_nearest() / std::f64::consts::TAU).round();
+            uv[0] = &uv[0] + &(&period * &rational(turns)?);
+            Ok(NumericalSpineNode {
+                tau: v.clone(),
+                centre: xyz.map(|c| c.mid()),
+                parameters: [[u, v.clone()], uv],
+                charts: [0, 0],
+            })
+        };
+        let nodes = (0..=16)
+            .map(|i| node(&Rational::from_ratio(i, 16).unwrap(), dec))
+            .collect::<Result<Vec<_>, _>>()?;
+        let curve = centre_fit(&nodes, dec)?;
+        let surfaces = [
+            Surface::BSpline(SplineSupport::RationalAtlas(self.surface().clone())),
+            neighbour.clone(),
+        ];
+        self.checked_cut(
+            &surfaces,
+            nodes,
+            curve,
+            false,
+            |_, _, v, _, dec| node(v, dec),
+            dec,
+        )
     }
 
     /// [`Self::surface_cut`] by the ordinary march, or with `touching` from
@@ -128,10 +222,9 @@ impl NumericalSplineFillet {
             NumericalFilletSupport::new(surfaces[0].clone(), Rational::zero(), dec)?,
             NumericalFilletSupport::new(surfaces[1].clone(), Rational::zero(), dec)?,
         ];
-        let limit = self.spine().tolerance_mm().mul_pow2(-2);
         let range = [Rational::zero(), Rational::one()];
         let tolerance = self.spine().tolerance_mm().mul_pow2(-1);
-        let mut spine = match touching {
+        let spine = match touching {
             None => NumericalFilletSpine::trace(supports, 1, range, seed, tolerance, dec)?,
             Some(from_end) => {
                 // The cut runs from the touching rail into the strip.
@@ -144,10 +237,35 @@ impl NumericalSplineFillet {
         };
         // The curves run from the first rail to the second, whichever way
         // the spine was marched.
-        let turn = touching == Some(true);
+        self.checked_cut(
+            &surfaces,
+            spine.nodes,
+            spine.centre_curve,
+            touching == Some(true),
+            |index, first, t, guess, dec| spine.problem.solve_in_span(index, first, t, guess, dec),
+            dec,
+        )
+    }
+
+    fn checked_cut(
+        &self,
+        surfaces: &[Surface; 2],
+        mut march: Vec<NumericalSpineNode>,
+        mut fitted: BSplineCurve,
+        turn: bool,
+        insert: impl Fn(
+            usize,
+            &NumericalSpineNode,
+            &Rational,
+            [f64; 4],
+            &mut Decider,
+        ) -> Result<NumericalSpineNode, Refusal>,
+        dec: &mut Decider,
+    ) -> Result<NumericalSurfaceCut, Refusal> {
+        let limit = self.spine().tolerance_mm().mul_pow2(-2);
         for depth in 0..=MAX_DEPTH {
             let across_strip = if turn {
-                let nodes = turned(&spine.nodes);
+                let nodes = turned(&march);
                 let centre = centre_fit(&nodes, dec)?;
                 Some((nodes, centre))
             } else {
@@ -155,7 +273,7 @@ impl NumericalSplineFillet {
             };
             let (nodes, centre) = match &across_strip {
                 Some((nodes, centre)) => (nodes.as_slice(), centre),
-                None => (spine.nodes.as_slice(), &spine.centre_curve),
+                None => (march.as_slice(), &fitted),
             };
             let parameters = [native_curve(nodes, 0, dec)?, native_curve(nodes, 1, dec)?];
             let mut upper = Rational::zero();
@@ -197,7 +315,7 @@ impl NumericalSplineFillet {
                     tau_ends,
                     curve: match across_strip {
                         Some((_, centre)) => centre,
-                        None => spine.centre_curve,
+                        None => fitted,
                     },
                     parameters,
                     sampled_error_mm: upper,
@@ -208,17 +326,14 @@ impl NumericalSplineFillet {
                     },
                 });
             }
-            if depth == MAX_DEPTH
-                || spine.nodes.len() + refine.len() > MAX_NODES
-                || refine.is_empty()
-            {
+            if depth == MAX_DEPTH || march.len() + refine.len() > MAX_NODES || refine.is_empty() {
                 return Err(bad(format!(
                     "neighbour cut reaches sampled world/native residual {upper} mm against {limit} mm"
                 )));
             }
             // Spans of the march, last first, so that each insertion leaves
             // the earlier indices as they are.
-            let spans = spine.nodes.len() - 1;
+            let spans = march.len() - 1;
             if turn {
                 refine = refine
                     .into_iter()
@@ -227,21 +342,18 @@ impl NumericalSplineFillet {
                     .collect();
             }
             for index in refine.into_iter().rev() {
-                let a = &spine.nodes[index];
-                let b = &spine.nodes[index + 1];
+                let a = &march[index];
+                let b = &march[index + 1];
                 let across = (&a.tau + &b.tau).mul_pow2(-1);
                 let seed = std::array::from_fn(|i| {
                     (&a.parameters[i / 2][i % 2] + &b.parameters[i / 2][i % 2])
                         .mul_pow2(-1)
                         .to_f64_nearest()
                 });
-                let node =
-                    spine
-                        .problem
-                        .solve_in_span(index, &spine.nodes[0], &across, seed, dec)?;
-                spine.nodes.insert(index + 1, node);
+                let node = insert(index, &march[0], &across, seed, dec)?;
+                march.insert(index + 1, node);
             }
-            spine.centre_curve = centre_fit(&spine.nodes, dec)?;
+            fitted = centre_fit(&march, dec)?;
         }
         unreachable!("last refinement level returns its measured refusal")
     }

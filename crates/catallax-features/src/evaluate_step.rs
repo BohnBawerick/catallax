@@ -423,14 +423,14 @@ fn build(
         // subtracted once (RECIPE.md section 4.13).
         if let Operation::Boolean { kind, target, tool } = &step.op
             && matches!(kind, BooleanKind::Subtract | BooleanKind::Union)
-            && context.continues_fillet(target, recipe)
+            && (context.continues_fillet(target, recipe) || context.has_corner(target))
             && !context.has(tool)
         {
             let tool = &bodies[tool];
             let lumps = model.body(tool.body).lumps.len();
             if lumps == 1 || (*kind == BooleanKind::Subtract && lumps > 1) {
                 require_material(model, &[tool.body])?;
-                context.boolean(model, target, tool.body, *kind, &step.id, recipe, dec)?;
+                context.boolean(model, target, tool.body, *kind, step, recipe, dec)?;
                 return Ok(Value::Numerical);
             }
         }

@@ -96,6 +96,61 @@ fn meridians(
         .collect())
 }
 
+/// A step rising from the initial meridian toward the ring can hide the
+/// seam. In that case embed first, so we never walk a strip from a vertex
+/// which is about to move. The chart test still decides whether to move it.
+pub(crate) fn may_move_ring(model: &Model, body: BodyId, selected: &BTreeSet<EdgeId>) -> bool {
+    for face in model.faces_of_body(body) {
+        let face = model.face(face);
+        let Surface::Cylinder(wall) = model.geom().surface(face.surface) else {
+            continue;
+        };
+        let mut level = None;
+        let mut anchor = None;
+        let mut steps = Vec::new();
+        for lp in &face.loops {
+            let Loop::Coedges(uses) = model.loop_(*lp) else {
+                continue;
+            };
+            for id in uses {
+                let co = model.coedge(*id);
+                let edge = model.edge(co.edge);
+                let curve = model.geom().curve(edge.curve);
+                if selected.contains(&co.edge)
+                    && let Curve::Circle(ring) = curve
+                {
+                    level = Some(&ring.center);
+                }
+                if let (Some(a), Some(b)) = (edge.start, edge.end) {
+                    anchor.get_or_insert(if co.sense == Sense::Same { a } else { b });
+                    if matches!(curve, Curve::Line(_)) {
+                        steps.push((a, b));
+                    }
+                }
+            }
+        }
+        if let (Some(ring), Some(start)) = (level, anchor) {
+            let p = model.geom().position(model.vertex(start).point);
+            let along = |v: &Point3| v.minus(&p).dot(&wall.axis).as_rational();
+            for (a, b) in steps {
+                let end = if a == start {
+                    b
+                } else if b == start {
+                    a
+                } else {
+                    continue;
+                };
+                let q = model.geom().position(model.vertex(end).point);
+                match (along(ring), along(&q)) {
+                    (Some(s), Some(t)) if s.sign() != t.sign() => (),
+                    _ => return true,
+                }
+            }
+        }
+    }
+    false
+}
+
 pub(super) fn vertices(
     model: &Model,
     body: BodyId,

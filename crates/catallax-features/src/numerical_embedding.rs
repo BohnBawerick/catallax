@@ -2006,6 +2006,8 @@ fn one_tangent_at_closure(curve: BSplineCurve, dec: &mut Decider) -> Result<BSpl
 
 /// Where the embedding puts the one vertex of each circular ring: where the
 /// periodic faces beside the ring have their seams.
+pub(crate) use rings::may_move_ring;
+
 pub(crate) fn ring_vertex_positions(
     model: &Model,
     body: BodyId,

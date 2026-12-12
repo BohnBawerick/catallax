@@ -28,9 +28,9 @@ fn unit(v: V) -> Result<V, Refusal> {
 }
 
 // Differentiate the Cox-de Boor recurrence twice in span units.
-fn basis(spans: usize, x: f64) -> (usize, [V; N]) {
-    let span = (x.floor() as usize).min(spans - 1);
-    let knot = |index: usize| index.saturating_sub(DEGREE).min(spans) as f64;
+fn basis(knots: &[f64], x: f64) -> (usize, [V; N]) {
+    let span = knots.partition_point(|&k| k <= x).clamp(N, knots.len() - N) - N;
+    let knot = |index: usize| knots[index];
     let mut values = [[0.0; 3]; N];
     values[0][0] = 1.0;
     for degree in 1..=DEGREE {
@@ -86,16 +86,21 @@ impl Sample {
         })
     }
 
-    fn row(&self, spans: usize, ranges: [[f64; 2]; 2]) -> ([(usize, [f64; 6]); N * N], [f64; 6]) {
-        let [dx, dy] = ranges.map(|[lo, hi]| (hi - lo) / spans as f64);
-        let (i, u) = basis(spans, (self.uv[0] - ranges[0][0]) / dx);
-        let (j, v) = basis(spans, (self.uv[1] - ranges[1][0]) / dy);
+    fn row(
+        &self,
+        knots: &[Vec<f64>; 2],
+        ranges: [[f64; 2]; 2],
+    ) -> ([(usize, [f64; 6]); N * N], [f64; 6]) {
+        let spans = *knots[0].last().expect("nonempty knots");
+        let [dx, dy] = ranges.map(|[lo, hi]| (hi - lo) / spans);
+        let (i, u) = basis(&knots[0], (self.uv[0] - ranges[0][0]) / dx);
+        let (j, v) = basis(&knots[1], (self.uv[1] - ranges[1][0]) / dy);
         let row = std::array::from_fn(|k| {
             let (a, b) = (k / N, k % N);
             let [x, x1, x2] = u[a];
             let [y, y1, y2] = v[b];
             (
-                (i + a) * (spans + DEGREE) + j + b,
+                (i + a) * (knots[1].len() - N) + j + b,
                 [x * y, x1 * y, x * y1, x2 * y, x1 * y1, x * y2],
             )
         });
@@ -106,37 +111,37 @@ impl Sample {
 fn fit(
     samples: &[Sample],
     ranges: [[f64; 2]; 2],
-    spans: usize,
+    knots: &[Vec<f64>; 2],
     dec: &mut Decider,
 ) -> Result<Vec<f64>, Refusal> {
-    let count = spans + DEGREE;
-    let band = DEGREE * (count + 1);
+    let [nu, nv] = knots.each_ref().map(|k| k.len() - N);
+    let band = DEGREE * (nv + 1);
     let width = band + 1;
-    let size = count * count;
+    let size = nu * nv;
     let mut matrix = vec![0.0; size * width];
     let mut heights = vec![0.0; size];
     // Penalise changes in bending, not slope or height. A quadratic graph
     // on the uniform interior grid has zero penalty.
     let differences = [1.0, -3.0, 3.0, -1.0];
     for i in 0..size {
-        for (stride, index) in [(1, i % count), (count, i / count)] {
+        for (stride, index, count) in [(1, i % nv, nv), (nv, i / nv, nu)] {
             if index + 3 >= count {
                 continue;
             }
             for a in 0..4 {
                 for b in 0..=a {
                     matrix[(i + a * stride) * width + band - (a - b) * stride] +=
-                        1e-8 * differences[a] * differences[b];
+                        1e-11 * differences[a] * differences[b];
                 }
             }
         }
     }
     // All residuals are in units of height. Scale derivatives by their
     // Taylor contribution over a fraction of a cell on either side.
-    let weights = [1.0, 0.01, 0.01, 0.000025, 0.00005, 0.000025];
+    let weights = [1.0, 0.09, 0.09, 0.002025, 0.00405, 0.002025];
     for sample in samples.iter().step_by(2) {
         dec.charge_work((N * N) as u64)?;
-        let (row, scale) = sample.row(spans, ranges);
+        let (row, scale) = sample.row(knots, ranges);
         for (k, &(i, a)) in row.iter().enumerate() {
             let weighted: [f64; 6] = std::array::from_fn(|d| weights[d] * a[d]);
             for d in 0..6 {
@@ -169,29 +174,24 @@ impl NumericalCornerPatch {
         let point = |p: &[Ball; 3]| -> V {
             std::array::from_fn(|i| (&p[i].mid() - &centre[i]).to_f64_nearest() / radius)
         };
-        let mut sum = [0.0; 3];
-        let mut first = [0.0; 3];
-        for &(surface, tau) in sections {
-            for v in surface.domain()[1] {
-                let p = point(&surface.evaluate_box([tau, tau], [v, v], 128, dec)?);
-                first = p;
-                for i in 0..3 {
-                    sum[i] += p[i];
-                }
-            }
-        }
         let ray = |index: usize| -> V {
             std::array::from_fn(|i| {
                 (&corner.contacts()[index][i] - &centre[i]).to_f64_nearest() / radius
             })
         };
-        if plane_edge.is_some() {
-            let [a, b, c] = [0, 1, 2].map(ray);
-            sum = std::array::from_fn(|i| c[i] - a[i] - b[i]);
-            first = a;
-        }
-        let height = unit(sum)?;
-        let u = unit(cross(height, first))?;
+        let [a, b, c] = [0, 1, 2].map(ray);
+        let direction = if plane_edge.is_some() {
+            std::array::from_fn(|i| c[i] - a[i] - b[i])
+        } else {
+            // Equal projection slope at each contact, even on acute wedges.
+            let normal = cross(
+                std::array::from_fn(|i| b[i] - a[i]),
+                std::array::from_fn(|i| c[i] - a[i]),
+            );
+            normal.map(|x| x * dot3(normal, a).signum())
+        };
+        let height = unit(direction)?;
+        let u = unit(cross(height, a))?;
         let frame = [u, cross(height, u), height];
         let project = |p| frame.map(|axis| dot3(axis, p));
         let vector = |v: [Ball; 3]| project(v.map(|c| c.mid().to_f64_nearest() / radius));
@@ -243,16 +243,42 @@ impl NumericalCornerPatch {
             }
         }
         for range in &mut ranges {
-            range[0] -= super::MARGIN;
-            range[1] += super::MARGIN;
+            range[0] -= 0.05;
+            range[1] += 0.05;
         }
         let mut worst = [0.0_f64; 3];
-        for spans in [12, 20, 32, 48] {
-            let heights = fit(&samples, ranges, spans, dec)?;
+        for spans in [16, 24, 32, 40] {
+            // Two incident sections agree to order two but do not, in
+            // general, admit a common cubic jet. Keep C2 at each contact
+            // rather than forcing a fourth-order join through the vertex.
+            let knots = std::array::from_fn(|axis| {
+                let [lo, hi] = ranges[axis];
+                let mut contacts = Vec::new();
+                for section in samples.chunks(2 * SAMPLES + 2) {
+                    for end in [&section[0], &section[2 * SAMPLES]] {
+                        let t = (end.uv[axis] - lo) / (hi - lo) * spans as f64;
+                        if contacts.iter().all(|a: &f64| (t - *a).abs() > 1e-5) {
+                            contacts.push(t);
+                        }
+                    }
+                }
+                let mut knots: Vec<_> = (1..spans)
+                    .map(f64::from)
+                    .filter(|t| contacts.iter().all(|x| (t - x).abs() > 0.12))
+                    .collect();
+                for t in contacts {
+                    knots.extend([t; 3]);
+                }
+                knots.extend([0.0; N]);
+                knots.extend([spans as f64; N]);
+                knots.sort_by(f64::total_cmp);
+                knots
+            });
+            let heights = fit(&samples, ranges, &knots, dec)?;
             worst = [0.0; 3];
             for sample in &samples {
                 dec.charge_work(1)?;
-                let (row, scale) = sample.row(spans, ranges);
+                let (row, scale) = sample.row(&knots, ranges);
                 for (d, order) in [0, 1, 1, 2, 2, 2].into_iter().enumerate() {
                     let value: f64 = row.iter().map(|(i, b)| heights[*i] * b[d]).sum();
                     let gap = (value / scale[d] - sample.jet[d]).abs();
@@ -266,7 +292,7 @@ impl NumericalCornerPatch {
                 && worst[1] <= 5e-5
                 && worst[2] <= 0.0025
             {
-                return Self::admitted(centre, radius, frame, ranges, spans, &heights, dec);
+                return Self::admitted(centre, radius, frame, ranges, knots, &heights, dec);
             }
         }
         Err(bad(format!(

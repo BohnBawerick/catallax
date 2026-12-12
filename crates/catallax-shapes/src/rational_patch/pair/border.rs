@@ -1,7 +1,7 @@
 //! Complete border meetings of a narrow class of rational extrusions.
 
 use super::*;
-use net::{Root, add, cross, limbs, mul, sub};
+use net::{Root, add, cross, disjoint, limbs, mul, sub};
 
 type V3 = [Rational; 3];
 
@@ -57,7 +57,12 @@ fn attempt(sources: [&BSplineSurface; 2], dec: &mut Decider) -> Result<BSplineCu
     let second = root(sources[1], dec)?;
     // A whole physical span leaves no border to a neighbour, so the touch
     // rule of the search's exclusion could drop nothing here.
-    if face::separated(first.hull(), second.hull(), dec)? {
+    if disjoint(&first.bbox, &second.bbox, dec)? {
+        return Err(excluded());
+    }
+    let first_slabs = first.slabs(dec)?;
+    let second_slabs = second.slabs(dec)?;
+    if face::slabs_separated(first.hull(&first_slabs), second.hull(&second_slabs), dec)? {
         return Err(excluded());
     }
     let ends = certify([&first, &second], dec)?;
@@ -85,7 +90,7 @@ fn segment(ends: [V3; 2], dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
 }
 
 /// One face as the root of its single tensor span, in the face's own frame:
-/// its exact controls and the bounds that box and slab exclusion reads.
+/// its exact controls and their box.
 ///
 /// No chart is read and no cover is checked again. Atlas admission cuts a
 /// tensor span into a grid of charts and joins neighbours cut from the same

@@ -344,8 +344,9 @@ arguments reverses its direction.
 
 A second regression lifts one face three units in z, so the pair no longer
 meets. The attempt declines and the cell search returns no branch. The charged
-work is 25,763 units, the same as the cached-span search alone. The declined
-attempt's 4,476 units are refunded, inside its cap.
+work is 25,763 units, the same as the cached-span search alone. The earlier
+implementation built both slabs before checking the boxes and refunded 4,476
+units. The box check now runs before slab preparation.
 
 A unit test of the attempt tells its two ways of declining apart. With the
 face lifted three units, root exclusion ends the attempt. Lifted one unit, the

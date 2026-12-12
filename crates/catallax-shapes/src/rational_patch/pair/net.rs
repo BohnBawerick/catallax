@@ -985,7 +985,6 @@ impl Cell {
     /// The bounds that exclusion by boxes and slabs reads.
     pub(super) fn hull(&self) -> Hull<'_> {
         Hull {
-            bbox: &self.bbox,
             coarse: &self.coarse,
             degree: self.degree,
             frame: &self.frame[0],
@@ -1354,12 +1353,10 @@ fn frame_of(
     small_direction(&cross(&du, &dv, dec)?, dec)
 }
 
-/// The bounds that exclusion by boxes and slabs reads of a patch over a
-/// cell: its box, its control boxes, a direction near its normal and its own
-/// slab along it.
+/// A patch's control boxes, a direction near its normal and its own slab
+/// along it.
 #[derive(Clone, Copy)]
 pub(super) struct Hull<'a> {
-    pub(super) bbox: &'a Bounds3,
     coarse: &'a [[[Rational; 2]; 3]],
     degree: [usize; 2],
     pub(super) frame: &'a [Rational; 3],
@@ -1402,7 +1399,10 @@ pub(super) struct Root {
     pub(super) weights: Vec<Rational>,
     degree: [usize; 2],
     coarse: Vec<[[Rational; 2]; 3]>,
-    bbox: Bounds3,
+    pub(super) bbox: Bounds3,
+}
+
+pub(super) struct RootSlabs {
     frame: [Rational; 3],
     own: [Rational; 2],
     rough: Rough,
@@ -1444,30 +1444,29 @@ impl Root {
         let width = coarse.iter().flatten().flatten().map(limbs).sum::<u64>();
         dec.charge_work(width.saturating_mul(ROOT_COPIES))?;
         let bbox = box_over(&coarse, &mut (0..coarse.len()), dec)?;
-        let frame = frame_of(&coarse, degree, dec)?;
-        let own = slab_of(&coarse, &frame, None, degree, dec)?;
-        let rough = Rough::of(&coarse, &frame, &own);
         Ok(Self {
             points,
             weights,
             degree,
             coarse,
             bbox,
-            frame,
-            own,
-            rough,
         })
     }
 
-    /// The bounds that exclusion by boxes and slabs reads.
-    pub(super) fn hull(&self) -> Hull<'_> {
+    pub(super) fn slabs(&self, dec: &mut Decider) -> Result<RootSlabs, Refusal> {
+        let frame = frame_of(&self.coarse, self.degree, dec)?;
+        let own = slab_of(&self.coarse, &frame, None, self.degree, dec)?;
+        let rough = Rough::of(&self.coarse, &frame, &own);
+        Ok(RootSlabs { frame, own, rough })
+    }
+
+    pub(super) fn hull<'a>(&'a self, slabs: &'a RootSlabs) -> Hull<'a> {
         Hull {
-            bbox: &self.bbox,
             coarse: &self.coarse,
             degree: self.degree,
-            frame: &self.frame,
-            own: &self.own,
-            rough: &self.rough,
+            frame: &slabs.frame,
+            own: &slabs.own,
+            rough: &slabs.rough,
         }
     }
 }

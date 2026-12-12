@@ -157,7 +157,7 @@ pub(super) fn excluded(
     b: &Cell,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
-    if separated(a.hull(), b.hull(), dec)? {
+    if disjoint(&a.bbox, &b.bbox, dec)? || slabs_separated(a.hull(), b.hull(), dec)? {
         return Ok(true);
     }
     // Boxes that touch exactly: only cells on knot lines, where the two
@@ -192,13 +192,8 @@ pub(super) fn excluded(
     Ok(false)
 }
 
-/// Whether boxes or slabs prove that two patches meet nowhere over their
-/// cells: disjoint boxes, or disjoint slabs along either cell's normal
-/// direction. This is the part of [`excluded`] that reads no border.
-pub(super) fn separated(a: Hull<'_>, b: Hull<'_>, dec: &mut Decider) -> Result<bool, Refusal> {
-    if disjoint(a.bbox, b.bbox, dec)? {
-        return Ok(true);
-    }
+/// Whether disjoint slabs along either cell's normal direction exclude a meeting.
+pub(super) fn slabs_separated(a: Hull<'_>, b: Hull<'_>, dec: &mut Decider) -> Result<bool, Refusal> {
     // A binary64 estimate skips a slab test that clearly fails; only exact
     // arithmetic excludes.
     Ok(

@@ -296,7 +296,7 @@ fn atlas_pair_apart_in_z_declines_the_border_and_searches_as_before() {
     assert!(!work.exhausted);
     assert_eq!(work.used, alone.used);
     assert!(work.refunded > alone.refunded);
-    assert!(work.refunded - alone.refunded <= 250_000);
+    assert!(work.refunded - alone.refunded < 4_476);
 }
 
 /// The meetings of the z = 3/10 loop with a third surface, as enclosed

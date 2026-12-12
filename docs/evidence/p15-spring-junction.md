@@ -18,6 +18,10 @@ recipe up to that step, built from nothing.
 | part = threaded and spring | refuses `boolean.sampling-budget` at 155M work | 80,052,506 work, 341 faces |
 | part after the edit, spring rise 17.5 | not reached | 85,545,272 work, 343 faces |
 
+The [roadmap](../../ROADMAP.md) records the earlier run: 82,149,576 work
+for the part and 87,194,320 for the edit. The table measures the same
+recipes after the section enclosure stopped contracting the same root twice.
+
 Numerical STEP of the part takes 31.9M work as its own request. Preview of
 the part works.
 
@@ -50,9 +54,10 @@ line against one.
   [section/branch.rs](../../crates/catallax-shapes/src/rational_patch/section/branch.rs):
   a section branch keeps the witnesses it locates and the points it finds
   between them. The patch keeps the parameters of those between-witness
-  points and the chart probe's endpoints. Each list holds the last 64 and
-  only the request's own thread reads it. On main each question about a
-  sample point cost about 0.6M work.
+  points and the chart probe's endpoints. Each request's writer keeps up to
+  64 placements per list. A different request solves the point again; even
+  a hit in the same request respects its deadline and remaining allowance.
+  On main each question about a sample point cost about 0.6M work.
 - [imprinting.rs](../../crates/catallax-boolean/src/imprinting.rs): where two
   halfedges leave a vertex the way on needs no radial order. Elsewhere the
   order is found once for the vertex, and a curvature is computed only when

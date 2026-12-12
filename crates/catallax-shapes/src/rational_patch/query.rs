@@ -689,7 +689,7 @@ impl RationalPatch {
         let point = Point3::new(x.into(), y.into(), z.into());
         self.data
             .placed
-            .keep(&point, &at.clone().map(Real::from_rational));
+            .keep(&point, &at.clone().map(Real::from_rational), dec);
         Ok(point)
     }
 
@@ -701,7 +701,7 @@ impl RationalPatch {
         point: &Point3,
         dec: &mut Decider,
     ) -> Result<Option<[Real; 2]>, Refusal> {
-        if let Some(at) = self.data.placed.get(point) {
+        if let Some(at) = self.data.placed.get(point, dec)? {
             return Ok(Some(at));
         }
         // A rational point equal to a corner control is that corner. The

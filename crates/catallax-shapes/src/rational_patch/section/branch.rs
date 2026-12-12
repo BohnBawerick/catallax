@@ -159,12 +159,12 @@ impl PatchSectionBranch {
     /// The cell holding a point, its traversal fraction there and, away from
     /// exact cell ends, its chart parameters.
     fn locate(&self, point: &Point3, dec: &mut Decider) -> Result<Option<Place>, Refusal> {
-        if let Some(place) = self.placed.get(point) {
+        if let Some(place) = self.placed.get(point, dec)? {
             return Ok(Some(place));
         }
         let place = self.locate_anew(point, dec)?;
         if let Some(place) = &place {
-            self.placed.keep(point, place);
+            self.placed.keep(point, place, dec);
         }
         Ok(place)
     }
@@ -293,8 +293,8 @@ impl PatchSectionBranch {
         let point = span.point(&at);
         let fraction =
             (&at[axis] - &cell.ends[0][axis]) / (&cell.ends[1][axis] - &cell.ends[0][axis]);
-        self.charts[cell.chart].data.placed.keep(&point, &at);
-        self.placed.keep(&point, &(index, fraction, Some(at)));
+        self.charts[cell.chart].data.placed.keep(&point, &at, dec);
+        self.placed.keep(&point, &(index, fraction, Some(at)), dec);
         Ok(Some(point))
     }
     /// Whether two branches have the same point set. Components of one

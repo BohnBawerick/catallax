@@ -120,15 +120,17 @@ struct BezierSpan {
 /// coordinate nodes, or by equal rational coordinates.
 ///
 /// Placing a point is charged and a kept place skips the charge, so only
-/// the request's own thread keeps and reads the list. A run-ahead worker
-/// places its points anew.
+/// the writer keeps and reads its request's list. A run-ahead worker
+/// places its points anew, as does a different request.
 #[derive(Debug)]
 pub(crate) struct Placed<T> {
-    writer: std::sync::Mutex<Places<T>>,
+    writer: std::sync::Mutex<RequestPlaces<T>>,
 }
 
 /// Placed points with what placing each found.
-type Places<T> = Vec<([Real; 3], T)>;
+type Places<T> = Vec<([Real; 3], catallax_numbers::BudgetPolicy, T)>;
+
+type RequestPlaces<T> = Vec<(catallax_numbers::ProofOwner, Places<T>)>;
 
 /// The most places one list keeps, oldest dropped first. The probes of one
 /// face ask again for the few points they have just placed, so a patch that
@@ -144,7 +146,7 @@ impl<T> Default for Placed<T> {
 }
 
 impl<T: Clone> Placed<T> {
-    fn list(&self) -> Option<std::sync::MutexGuard<'_, Places<T>>> {
+    fn list(&self) -> Option<std::sync::MutexGuard<'_, RequestPlaces<T>>> {
         catallax_numbers::shared_caches().then(|| {
             self.writer
                 .lock()
@@ -162,22 +164,50 @@ impl<T: Clone> Placed<T> {
                     )
             })
     }
-    pub(crate) fn get(&self, point: &Point3) -> Option<T> {
-        self.list()?
+    pub(crate) fn get(&self, point: &Point3, dec: &mut Decider) -> Result<Option<T>, Refusal> {
+        let Some(lists) = self.list() else {
+            return Ok(None);
+        };
+        if lists.is_empty() {
+            return Ok(None);
+        }
+        let owner = dec.proof_owner();
+        let found = lists
             .iter()
-            .find(|(kept, _)| Self::same(kept, point))
-            .map(|(_, place)| place.clone())
+            .find(|(key, _)| *key == owner)
+            .and_then(|(_, list)| {
+                list.iter()
+                    .find(|(kept, policy, _)| policy == dec.policy() && Self::same(kept, point))
+            });
+        if let Some((_, _, place)) = found {
+            dec.check_proof_reuse()?;
+            Ok(Some(place.clone()))
+        } else {
+            Ok(None)
+        }
     }
-    pub(crate) fn keep(&self, point: &Point3, place: &T) {
-        let Some(mut list) = self.list() else {
+    pub(crate) fn keep(&self, point: &Point3, place: &T, dec: &mut Decider) {
+        let Some(mut lists) = self.list() else {
             return;
         };
-        if !list.iter().any(|(kept, _)| Self::same(kept, point)) {
+        let owner = dec.proof_owner();
+        let list = if let Some(index) = lists.iter().position(|(key, _)| *key == owner) {
+            &mut lists[index].1
+        } else {
+            lists.retain(|(key, _)| key.is_live());
+            lists.push((owner, Vec::new()));
+            &mut lists.last_mut().unwrap().1
+        };
+        if !list
+            .iter()
+            .any(|(kept, policy, _)| policy == dec.policy() && Self::same(kept, point))
+        {
             if list.len() >= PLACED_LIMIT {
                 list.remove(0);
             }
             list.push((
                 [point.x.clone(), point.y.clone(), point.z.clone()],
+                *dec.policy(),
                 place.clone(),
             ));
         }

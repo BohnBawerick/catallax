@@ -744,10 +744,131 @@ fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
     });
 
     polygon_check(&face, &edges).unwrap();
-    let err = check_loops(&face, &edges, &tolerance, &tolerance, &mut Decider::default())
-        .unwrap_err();
+    let err = check_loops(
+        &face,
+        &edges,
+        &tolerance,
+        &tolerance,
+        &mut Decider::default(),
+    )
+    .unwrap_err();
     assert_eq!(err.code, "numerical.invalid-trim");
-    assert!(err.to_string().contains("hole is not strictly inside the outer loop"));
+    assert!(
+        err.to_string()
+            .contains("hole is not strictly inside the outer loop")
+    );
+}
+
+// Place the near end of a half-disk on the radius (9999, 200)/10001
+// of the inner arc. At this angle the two sampled semicircles of the
+// half-annulus put both sides of the true inner arc inside the face.
+#[test]
+fn main_admission_of_a_strict_gap_that_ties_at_clearance_precision() {
+    let dec = &mut Decider::default();
+    let radius_sq = Real::from(q("1.0002")).sqrt();
+    let radius = |bits| dec.enclose_at(&radius_sq, bits).unwrap().sqrt().unwrap();
+    let fine = radius(512);
+    let coarse = radius(BITS);
+    let step = Rational::one().mul_pow2(-160);
+    let recorded = Rational::one().mul_pow2(-180);
+    let options = NumericalOptions {
+        tolerance_mm: recorded.clone(),
+        ..NumericalOptions::default()
+    };
+    for outside in [false, true] {
+        let distance = if outside {
+            fine.hi() + &step
+        } else {
+            fine.lo() - &step
+        };
+        assert!(coarse.lo() < distance && distance < coarse.hi());
+        assert!(
+            if outside {
+                &distance - &fine.hi()
+            } else {
+                &fine.lo() - &distance
+            } > recorded
+        );
+        let unit = [q("9999/10001"), q("200/10001")];
+        let r = q("0.0002");
+        let uv = |d: &Rational| unit.each_ref().map(|v| v * d);
+        let mut def = half_annulus(uv(&(&distance + &r)), &r);
+        let face = &mut def.faces[0];
+        face.loops.remove(0);
+        face.sense = Sense::Reversed;
+        let pi = Ball::pi(512).mid();
+        let half_pi = pi.mul_pow2(-1);
+        def.edges[2].parameters = [half_pi.clone(), -&half_pi];
+        def.edges[4].parameters = [-&half_pi, half_pi];
+        let Curve::Circle(inner) = &mut def.edges[4].curve else {
+            unreachable!()
+        };
+        inner.radius_sq = radius_sq.clone();
+        let h = fine.mid();
+        for (i, y) in [(4, -&h), (5, h.clone())] {
+            def.vertices[i].position[1] = y;
+        }
+        for trim in &mut face.loops[0] {
+            trim.uv = def.edges[trim.edge].vertices.map(|v| {
+                let [x, y, _] = &def.vertices[v].position;
+                [x.clone(), y.clone()]
+            });
+        }
+        for edge in [3, 5] {
+            def.edges[edge].parameters[1] = q("1.005") - &h;
+        }
+        let Curve::Line(line) = &mut def.edges[5].curve else {
+            unreachable!()
+        };
+        line.origin = RPoint3::new(q("0"), h, q("0")).to_real();
+        let [a, b] = [uv(&distance), uv(&(&distance + &r.mul_pow2(1)))];
+        let Curve::Circle(small) = &mut def.edges[1].curve else {
+            unreachable!()
+        };
+        small.ref_dir = RVector3::new(-&unit[0], -&unit[1], q("0")).to_real();
+        def.edges[1].parameters[1] = pi;
+        def.edges[1].vertices[1] = 6;
+        def.vertices[1].position = [a[0].clone(), a[1].clone(), q("0")];
+        def.vertices.push(NumericalVertex {
+            key: "far".into(),
+            position: [b[0].clone(), b[1].clone(), q("0")],
+        });
+        let arc = &mut face.loops[1][0];
+        arc.sense = Sense::Same;
+        arc.uv = [a.clone(), b.clone()];
+        face.loops[1].push(NumericalTrim {
+            edge: def.edges.len(),
+            sense: Sense::Same,
+            tag: CopyTag::Independent,
+            uv: [b.clone(), a],
+        });
+        def.edges.push(NumericalEdge {
+            key: "diameter".into(),
+            curve: Curve::Line(catallax_shapes::Line {
+                origin: RPoint3::new(b[0].clone(), b[1].clone(), q("0")).to_real(),
+                dir: RVector3::new(-&unit[0], -&unit[1], q("0")).to_real(),
+            }),
+            parameters: [q("0"), r.mul_pow2(1)],
+            vertices: [6, 1],
+        });
+        def.vertices.remove(0);
+        def.edges.remove(0);
+        for edge in &mut def.edges {
+            edge.vertices = edge.vertices.map(|v| v - 1);
+        }
+        for trim in face.loops.iter_mut().flatten() {
+            trim.edge -= 1;
+        }
+        admit_recorded(
+            BodyKind::Surface,
+            def,
+            Vec::new(),
+            options.clone(),
+            &recorded,
+            dec,
+        )
+        .unwrap();
+    }
 }
 
 #[test]

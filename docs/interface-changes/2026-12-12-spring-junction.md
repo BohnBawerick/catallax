@@ -1,8 +1,8 @@
 ## 2026-12-12: spring junction and section trace queries
 
-Pieces: 2 (shapes), 4 (intersection), 5 (Boolean), 6 (measurement)
+Pieces: 1 (numbers), 2 (shapes), 4 (intersection), 5 (Boolean), 6 (measurement)
 
-Change: Section probes can use `RationalPatch::point_kept`, `PatchSectionBranch::parameters_of`, `SectionTracePiece::{enclose, parameter_of}` and `TracePiece::{encloses_tighter, section_parameter_of}`. The P8 recipe and spring-rise edit now build and admit through the [numerical screw sweep path](../RECIPE.md#4112-numerical-guides-twist-and-helices).
+Change: Section probes can use `RationalPatch::point_kept`, `PatchSectionBranch::{parameters_of, spans_are_rational}`, `SectionTracePiece::{about_middle, enclose, parameter_of}` and `TracePiece::{encloses_tighter, section_parameter_of}`. Placement caches use `ProofOwner` and `Decider::check_proof_reuse`. The [numerical screw sweep reference](../RECIPE.md#4112-numerical-guides-twist-and-helices) describes the P8 recipe path.
 
 Why: Certified section enclosures and patch-chart probes let the Boolean trim the spring from the [screw sweep change](2026-12-11-screw-sweep-orientation.md) where it crosses the plate. The [spring junction evidence](../evidence/p15-spring-junction.md) records build and property request work.
 

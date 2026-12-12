@@ -701,9 +701,6 @@ impl RationalPatch {
         point: &Point3,
         dec: &mut Decider,
     ) -> Result<Option<[Real; 2]>, Refusal> {
-        if let Some(at) = self.data.placed.get(point, dec)? {
-            return Ok(Some(at));
-        }
         // A rational point equal to a corner control is that corner. The
         // embedding makes the preimage unique, so no solve is needed.
         if let Some(rational) = point.as_rational() {
@@ -727,6 +724,9 @@ impl RationalPatch {
                     ]));
                 }
             }
+        }
+        if let Some(at) = self.data.placed.get(point, dec)? {
+            return Ok(Some(at));
         }
         match affine::parameters(self, point, dec)? {
             affine::Preimage::Point(at) => return Ok(Some(at)),

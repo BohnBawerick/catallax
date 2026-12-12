@@ -14,7 +14,12 @@ A declared UV end can differ from its geometric end by two admitted gaps. A cont
 
 That control uses `admit_recorded` at 0.0005 mm. Recorded admission trusts the file's tolerances and does not remeasure T5 pair distances. Measured admission refused this fixture under T5; the recorded result is not evidence that it passes measured admission. No T5 rule changed.
 
-At a split arc, two joins to the same declared end cancel when they return to the same geometric endpoint. Coincident enclosure midpoints alone do not establish that identity. At declared radius 0.9998 the split unit semicircle puts the point in the bay even though the two joins pass through it. That point winding does not establish clearance of its entire displacement disk.
+At a split arc, two joins to the same declared end cancel when they return to the same geometric endpoint. Equal enclosure midpoints alone do not establish identity. A circle's cosine axis does not depend on its normal; reversing both normal and parameter preserves its sine term. Equivalent ends share a representative in the intersection of their enclosures. At declared radius 0.9998 the split unit semicircle puts the point in the bay even though both joins pass through it. That point winding does not establish clearance of its entire displacement disk.
+
+Two complete recorded fixtures distinguish these cases:
+
+- Split the inner arc of radius 1.00001 at zero and reverse the normal and parameters of the next quarter. Move the shared declared join inward by 0.00098 mm. A tiny half-disk 0.001015 mm inward has a 0.001 mm witness disk that hits the cancelling joins but misses the true arcs.
+- Route the outer loop through a radius-10,000,000 mm edge-on arc at the witness height. Its projected carrier spans the witness; its finite span from x = 2 to x ≈ 1.5 does not. When the carrier test ties, enclose the finite span as four rational quadratics. Their weights are positive, so the direction from the witness is that of the numerator. A subspan contracts to its chord only when its three Bernstein controls and the two endpoint representatives lie in the same open coordinate half-plane. A span that cannot be separated at clearance precision leaves the winding unresolved.
 
 ## Precision floor
 
@@ -24,29 +29,31 @@ The [focused fixtures](../../crates/catallax-topology/src/numerical/analytic/tes
 
 ## Fixture work
 
-The new checks keep the projected carrier coefficients from the frames already enclosed for the first polygon sample. They do not enclose the same exact-real fields a second time. The unit tests run the unchanged admissions with exactly the allowances measured on main.
+The new checks keep the projected carrier coefficients from the frames already enclosed for the first polygon sample. All four projections on a rational chart axis share one norm enclosure and square root. The unit tests run the unchanged admissions with exactly the allowances measured on main.
 
 | Fixture | Charged, main | Charged, head | Total, main | Total, head | Increase |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Recorded half-disk in the bay, false admission removed | 11,830 | 11,710 | 324,889 | 379,914 | **16.94%** |
-| Recorded half-disk with displaced UV end, still admitted | 11,830 | 11,830 | 322,704 | 416,119 | **28.95%** |
-| Disjoint tilted holes, private loop check, either order | 14,784 | 14,784 | 397,990 | 468,945 | **17.83%** |
-| Precision tie, witness inside the inner radius | 23,094 | 23,094 | 345,818 | 398,037 | **15.10%** |
-| Precision tie, witness outside the inner radius | 22,604 | 22,604 | 344,705 | 396,920 | **15.15%** |
+| Recorded half-disk in the bay, false admission removed | 11,830 | 11,710 | 324,889 | 378,738 | **16.57%** |
+| Distant edge-on span, false admission removed | 22,854 | 22,654 | 308,683 | 388,870 | **25.98%** |
+| Reversed circle at the join, false admission removed | 16,522 | 16,366 | 530,379 | 598,248 | **12.80%** |
+| Recorded half-disk with displaced UV end, still admitted | 11,830 | 11,830 | 322,704 | 414,943 | **28.58%** |
+| Disjoint tilted holes, private loop check, either order | 14,784 | 14,784 | 397,990 | 467,181 | **17.39%** |
+| Precision tie, witness inside the inner radius | 23,094 | 23,094 | 345,818 | 494,705 | **43.05%** |
+| Precision tie, witness outside the inner radius | 22,604 | 22,604 | 344,705 | 493,586 | **43.19%** |
 
-All five synthetic comparisons exceed the 10% total-work threshold. None needs a larger allowance. Run `cargo test -p catallax-topology --lib numerical::analytic::`. For the totals, record `work.used + work.refunded + work.uncharged` from the operation budget around each call, using the same fixtures on main.
+All seven synthetic comparisons exceed the 10% total-work threshold. None needs a larger allowance. Run `cargo test -p catallax-topology --lib numerical::analytic::`. For the totals, record `work.used + work.refunded + work.uncharged` from the operation budget around each call, using the same fixtures on main.
 
 ## Phase 6 census
 
-All 822 frozen passing controls produced identical observer responses on main (`c23055a4190453d1d5f1f3cd9c94d16469f4a536`) and this change at each allowance. That comparison includes admission, tier, proof, charged work and exported STEP hashes. The observer does not issue exact geometry queries. Total work includes refunded and uncharged work.
+All 822 frozen passing controls produced identical observer responses on main (`e7cfc6d584eae2aac854a0177edc447393c3eafd`) and the measured kernel (`c334011088931ba1f0a37dbd2c38d58045a8f875`) at each allowance. That comparison includes admission, tier, proof, charged work and exported STEP hashes. The observer does not issue exact geometry queries. Total work includes refunded and uncharged work. The shipping rerun uses the same main revision and the full checkout including this evidence.
 
 | Allowance | Stage | Charged, both | Total, main | Total, head |
 | --- | --- | ---: | ---: | ---: |
-| 20 million | Open | 2,601,051,195 | 13,662,552,231 | 13,766,746,615 |
+| 20 million | Open | 2,601,051,195 | 13,662,552,231 | 13,764,069,541 |
 | 20 million | Export | 445,324,426 | 4,393,984,656 | 4,393,984,656 |
-| Uncapped | Open | 2,926,612,703,482 | 4,566,454,456,379 | 4,566,564,946,137 |
+| Uncapped | Open | 2,926,612,703,482 | 4,566,454,456,379 | 4,566,562,123,827 |
 | Uncapped | Export | 891,755,478 | 6,936,688,310 | 6,936,688,310 |
 
-Total open-plus-export work changed on 96 controls at 20 million and 101 uncapped. **No census control exceeded 10%.** The largest rise at either allowance was 3.47% on `00004862`, from 11,892,961 to 12,305,800 units.
+Total open-plus-export work changed on 96 controls at 20 million and 101 uncapped. **No census control exceeded 10%.** The largest rise at either allowance was 3.39% on `00004862`, from 11,892,961 to 12,296,392 units.
 
 Use the [census rerun procedure](numerical-circular-hole-nesting.md#rerun-procedure) with the main revision above and the checkout's `HEAD`. Build each instrumented `opened_import` observer in its own target directory. Verify each input against its pinned source hash. Compare the complete responses after removing only the observer's two extra work counters; compare those counters separately, per control and stage.

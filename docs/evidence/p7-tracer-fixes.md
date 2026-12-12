@@ -403,9 +403,10 @@ equation vanishes on the entire span.
 ### The circle proof
 
 Only a plane cutting one complete, clamped, polynomial biquadratic span is
-eligible. The existing section runs first, including its cheap exclusion.
-An exact answer never reaches the new proof. On a section refusal, the proof
-checks all nine written controls for the identity
+eligible. The circle proof runs only when the complete cell search reaches
+its depth or cell limit, after the cheap exclusion. An exact answer, a whole
+span in the plane or a failed graph reduction bypasses it.
+The proof checks all nine written controls for the identity
 $P(s,t)=V+As+Bt+H(s^2+t^2)$ on the normalized square $[-1,1]^2$.
 It requires equal positive weights, equal nonzero lengths for $A$ and $B$,
 and $A$, $B$ and the plane normal $n$ pairwise perpendicular.
@@ -417,8 +418,10 @@ inside the retained rectangle. Its center is $V+HL$ and its squared radius
 is $L(A\cdot A)$. Along the circle the two normals are independent; their
 cross product sets its direction, which reverses when the surfaces swap.
 
-The attempt has a 32,000-unit local limit. It charges rational reads by limb
-count and uses the decider's size-priced arithmetic and comparisons. Before
+The attempt has a 32,000-unit local limit, even on a standalone call with
+no request budget. A cold call can therefore prove the same circle as a
+cached call. The proof charges rational reads by limb count and uses the
+decider's size-priced arithmetic and comparisons. Before
 building the circle, it reserves 16 units per limb of its center, normal,
 reference direction and squared radius for the real constructors. A decline
 refunds its charges and returns the **original** refusal. Neither the generic
@@ -426,10 +429,15 @@ search limits nor the scorer changed.
 
 ### Four-pose replay
 
-Base `e7cfc6d584ea`, kernel candidate `e47033170224`, public corpus
+Base `e7cfc6d584ea`, kernel candidate `4dd28af457b5`, public corpus
 `b04c8a6093a8b3505d865d1dd874ec3879ccb1f9`. Release `ssi_case`,
 119 pairs per pose, unmodified `gsi` scorer at `1e-6`, 100,000,000 work units
 per pair. Each cell below is before → after; a single count is unchanged.
+
+The first replay at `e47033170224` also applies to `22aeb5133611`, which
+changed only this evidence file. After narrowing the trigger and bounding
+standalone calls, we replayed all 476 pair/pose combinations at `4dd28af457b5`.
+The comparisons against the base were identical, including work.
 
 | `intersect.rational-patch-section` by cause | As given | Moved | Turned | Scaled |
 | --- | ---: | ---: | ---: | ---: |

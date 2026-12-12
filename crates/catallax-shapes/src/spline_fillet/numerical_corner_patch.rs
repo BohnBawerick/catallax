@@ -276,8 +276,6 @@ pub struct NumericalCornerPatch {
     /// Each carrier parameter is a row's product with a point, less its
     /// last entry.
     rows: [[Rational; 4]; 2],
-    sampled_error_mm: Rational,
-    section_error_mm: Rational,
 }
 
 impl NumericalCornerPatch {
@@ -495,14 +493,7 @@ impl NumericalCornerPatch {
             if !(edge_worst <= tolerance / 2.0 && worst <= INSIDE * tolerance) {
                 continue;
             }
-            return Self::admitted(
-                shape,
-                [across, upright],
-                spans,
-                &heights,
-                [worst, edge_worst],
-                dec,
-            );
+            return Self::admitted(shape, [across, upright], spans, &heights, dec);
         }
         Err(bad(format!(
             "corner patch fit reaches a sampled {edge_worst:.3e} mm along its sections against {:.3e} mm, and {worst:.3e} mm elsewhere against {:.3e} mm",
@@ -518,7 +509,6 @@ impl NumericalCornerPatch {
         ranges: [[f64; 2]; 2],
         spans: usize,
         heights: &[f64],
-        [worst, edge_worst]: [f64; 2],
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let count = spans + DEGREE;
@@ -586,8 +576,6 @@ impl NumericalCornerPatch {
         Ok(Self {
             surface,
             rows: rows.try_into().expect("two parameter rows"),
-            sampled_error_mm: rational(worst)?,
-            section_error_mm: rational(edge_worst)?,
         })
     }
 
@@ -605,17 +593,6 @@ impl NumericalCornerPatch {
             });
             &along - &self.rows[row][3]
         })
-    }
-
-    /// Largest sampled distance of the carrier from the definition, measured
-    /// along the height direction. Not a bound between the samples.
-    pub fn sampled_error_mm(&self) -> &Rational {
-        &self.sampled_error_mm
-    }
-
-    /// The same along the three sections the patch shares with its strips.
-    pub fn section_error_mm(&self) -> &Rational {
-        &self.section_error_mm
     }
 }
 
@@ -757,13 +734,10 @@ mod tests {
         let before = dec.stats().work;
         let patch = NumericalCornerPatch::fit(&corner, &Rational::one(), &mut dec).unwrap();
         println!(
-            "corner patch: {} charts, sampled error {:e} mm, {:e} mm along its sections, work {}",
+            "corner patch: {} charts, work {}",
             patch.surface().charts().len(),
-            patch.sampled_error_mm().to_f64_nearest(),
-            patch.section_error_mm().to_f64_nearest(),
             dec.stats().work - before
         );
-        assert!(patch.section_error_mm().to_f64_nearest() <= 5e-7);
         let carrier = patch.surface().source();
         let on_carrier = |uv: &[Rational; 2], dec: &mut Decider| -> [f64; 3] {
             carrier

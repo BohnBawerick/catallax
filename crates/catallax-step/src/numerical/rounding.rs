@@ -212,6 +212,11 @@ impl RoundingLevers {
                     // A circle's parameter is its angle in radians.
                     levers.speed_mm = levers.speed_mm.max(radius);
                 }
+                Curve::Ellipse(ellipse) => {
+                    let radius = size(&ellipse.major_sq).sqrt();
+                    levers.reach_mm = levers.reach_mm.max(point_size(&ellipse.center)).max(radius);
+                    levers.speed_mm = levers.speed_mm.max(radius);
+                }
                 Curve::BSpline(curve) => {
                     for control in curve.controls() {
                         levers.reach_mm = levers.reach_mm.max(point_size(control));
@@ -238,6 +243,14 @@ impl RoundingLevers {
                         .max(point_size(&cylinder.origin))
                         .max(radius);
                     // u is the angle; v is millimetres along the axis.
+                    levers.speed_mm = levers.speed_mm.max(radius).max(1.0);
+                }
+                Surface::EllipticCylinder(cylinder) => {
+                    let radius = size(&cylinder.major_sq).sqrt();
+                    levers.reach_mm = levers
+                        .reach_mm
+                        .max(point_size(&cylinder.origin))
+                        .max(radius);
                     levers.speed_mm = levers.speed_mm.max(radius).max(1.0);
                 }
                 Surface::Cone(cone) => {

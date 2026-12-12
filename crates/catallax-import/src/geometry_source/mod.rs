@@ -24,7 +24,7 @@ pub(crate) use tolerant_step::{StepGraphKind, product_representations, step_reac
 pub use units::ContextUnits;
 
 use crate::ImportRefusal;
-use crate::part21::{Entity, Graph};
+use crate::part21::{Entity, Graph, Param};
 use catallax_numbers::Decider;
 use std::sync::Arc;
 
@@ -411,6 +411,34 @@ impl RetainedGeometry {
         }
         crate::recognize::source_revolution(&self.source.graph, basis, &self.length_mm, dec)
             .map(Some)
+    }
+
+    pub(crate) fn is_ellipse_extrusion(&self) -> bool {
+        self.source
+            .graph
+            .get(&self.entity)
+            .and_then(|entity| entity.part("SURFACE_OF_LINEAR_EXTRUSION"))
+            .and_then(|args| args.get(1))
+            .and_then(|profile| match profile {
+                Param::Ref(id) => self.source.graph.get(id),
+                _ => None,
+            })
+            .is_some_and(|profile| profile.part("ELLIPSE").is_some())
+    }
+
+    pub(crate) fn elliptic_extrusion(
+        &self,
+        dec: &Decider,
+    ) -> Result<Option<crate::recognize::AxialEllipse>, ImportRefusal> {
+        if !self.is_ellipse_extrusion() {
+            return Ok(None);
+        }
+        crate::recognize::source_axial_ellipse(
+            &self.source.graph,
+            self.entity,
+            &self.length_mm,
+            dec,
+        )
     }
 
     /// An `OFFSET_SURFACE`'s exact basis and signed distance in millimetres.

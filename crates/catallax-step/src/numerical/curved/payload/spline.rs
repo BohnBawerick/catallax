@@ -107,16 +107,22 @@ fn finite_curve(
     BSplineCurve::new(degree, knots, controls, weights, dec)
 }
 
+/// The written u/v curve of an edge use over the edge's written parameters.
+///
+/// A closed circle's written parameters end at one whole turn, which no
+/// decimal holds. With `cover` the last written knot is the next decimal at
+/// or above that end, so the written curve spans the whole edge.
 pub(super) fn uv_curve(
     source: &BSplineCurve,
     parameters: &[Rational; 2],
     target_parameters: &[Rational; 2],
+    cover: bool,
     errors: &mut Errors,
     options: &NumericalStepOptions,
     dec: &mut Decider,
 ) -> Result<BSplineCurve, Refusal> {
     let source = finite_curve(source, parameters, true, dec)?;
-    let knots = if parameters == target_parameters {
+    let mut knots = if parameters == target_parameters {
         knots(source.knots(), errors, options, dec)?
     } else {
         let scale =
@@ -140,6 +146,30 @@ pub(super) fn uv_curve(
         }
         knots
     };
+    let end = target_parameters[0]
+        .clone()
+        .max(target_parameters[1].clone());
+    if cover && knots.last().is_some_and(|last| last < &end) {
+        // One unit of the last written digit is at most this step, and the
+        // nearest decimal to a value lies within half a unit of it.
+        let mut step = end.abs();
+        for _ in 1..options.significant_digits {
+            step = &step / &Rational::from_i64(10);
+        }
+        let raised = written(&(&end + &step), options)?;
+        errors.spline.max_parameter_error = errors
+            .spline
+            .max_parameter_error
+            .clone()
+            .max(&raised - &end);
+        let last = knots.last().expect("a spline has knots").clone();
+        for knot in knots.iter_mut().rev() {
+            if *knot != last {
+                break;
+            }
+            *knot = raised.clone();
+        }
+    }
     let controls = source
         .controls()
         .map(|p| {

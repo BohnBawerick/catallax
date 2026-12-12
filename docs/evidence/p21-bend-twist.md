@@ -233,11 +233,8 @@ embedding error.
 
 ## Consolidated route compatibility
 
-The verifier runs the evaluation main ran first, charged in full. One
-decision, `route` in `crates/catallax-cli/src/numerical_step.rs`, then opens a
-numerical route from what that evaluation refused. Plain, seamed and explicit
-requests and the loft cut preflight all ask it. A request main answered, or
-refused for a reason of its own, never reaches a numerical evaluator.
+See [Numerical STEP output](../VERIFY-INTERFACE.md#numerical-step-output)
+for the routing and publication rules.
 
 A scratch test sent the same 45 requests through `verification::answer` on
 both trees, base `fec6609e` and candidate `crates/` tree `30908ef96eb6`: 42
@@ -388,31 +385,17 @@ retry would spend that allowance and change the refusal.
   `numbers.operation-budget` as before. So the budget refusal of a Hole
   retry now needs a stock the construction has taken.
 
-### Open
+### Recorded review decisions
 
-Two review warnings are left for the owner to decide.
+The owner kept the [documented tolerance and Hole retry rules](../VERIFY-INTERFACE.md#numerical-step-output).
+The owner also kept the existing work accounting for the explicit wrapper's
+check of paths skipped during sweep preparation. When the check keeps
+preparation's refusal, the verdict, step, format, charged and refunded work
+and operation log match main. The check's rational arithmetic increases
+`work.uncharged`.
 
-- The STEP tolerance of a retained body. An answer with a bend, a twist or
-  a fitted fillet is written under the tolerance its body declares, which is
-  the kernel's T2 tolerance. An explicit wrapper tolerance only tightens it.
-  Main's `catallax-step/1` numerical route stores the T2 cap in the same
-  way. The warning asked for the numerical builder's default of 0.01 mm
-  where the request states no tolerance, with the kernel's tolerance kept in
-  the source evidence. That would loosen the tolerance of every bend and
-  twist file and change the files and numbers recorded above. This branch
-  keeps the rule the interface documents.
-- The uncharged count of an explicit sweep request whose preparation stops
-  at a bend. Before the wrapper asks the retained evaluator, it checks
-  whether the exact evaluator would have refused a path that preparation
-  left to its sweep. That check runs the path's own construction, and the
-  meter counts its rational arithmetic in `work.uncharged`. Where the check
-  keeps preparation's refusal, the verdict, step, format, charged and
-  refunded work and operation log are main's, and `work.uncharged` is higher
-  by that arithmetic. The warning asked for main's whole work record there.
-  That needs arithmetic the meter leaves out, and the meter counts every
-  operation by design.
-
-A sweep beside an embedded source is a roadmap follow-up of P21.
+See the [P21 follow-up](../../ROADMAP.md) for
+sweeps beside embedded sources.
 
 ### Parts scoreboard at 1M
 

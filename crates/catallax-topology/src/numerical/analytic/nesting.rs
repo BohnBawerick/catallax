@@ -477,15 +477,6 @@ impl<'a> Arcs<'a> {
         if let Some(shared) = cache.get() {
             return Ok(shared.then_some(neighbour));
         }
-        let own = &arc.ends[end];
-        if (0..2).all(|i| {
-            own[i].rad().is_zero()
-                && neighbour[i].rad().is_zero()
-                && own[i].mid() == neighbour[i].mid()
-        }) {
-            cache.set(Some(true));
-            return Ok(Some(neighbour));
-        }
         let (a, b) = (&self.edges[trim_a.edge], &self.edges[trim_b.edge]);
         let endpoint = |end: usize, sense| if sense == Sense::Same { end } else { 1 - end };
         let ta = &a.parameters[endpoint(end, trim_a.sense)];
@@ -663,37 +654,34 @@ impl<'a> Arcs<'a> {
     }
 
     pub(super) fn check(&self, sampled: &NumericalFace, caller: &Decider) -> Result<(), Refusal> {
-        match self.contradiction(sampled, &mut None) {
-            Ok(None) => return Ok(()),
-            Ok(Some(reason)) => return Err(reason),
-            Err(UndecidedJoin) => {}
-        }
-        // Only an actual join in the way of the witness needs exact work.
-        // Fund the search from the request; if no contradiction is found,
-        // return its charges to the original admission and report them as
-        // refunded work. A required but undecidable identity is a refusal.
-        let mut policy = *caller.policy();
-        policy.max_precision_bits = policy.max_precision_bits.min(BITS);
-        let mut dec = Decider::new(policy);
-        dec.set_deadline(caller.deadline());
-        match refund_on_refusal(|| match self.contradiction(sampled, &mut Some(&mut dec)) {
-            Ok(Some(reason)) => Ok(reason),
-            Ok(None) => Err(None),
-            Err(UndecidedJoin) => Err(Some(bad(
-                "trim",
-                "could not certify a common arc endpoint within the identity budget",
-            ))),
-        }) {
-            Ok(reason) | Err(Some(reason)) => Err(reason),
-            Err(None) => Ok(()),
-        }
-    }
-
-    fn contradiction(
-        &self,
-        sampled: &NumericalFace,
-        dec: &mut Option<&mut Decider>,
-    ) -> Result<Option<Refusal>, UndecidedJoin> {
+        let mut funded = None;
+        let mut proves = |boundary: usize, p: &Point, expected: bool| -> Result<bool, Refusal> {
+            let walk = &sampled.loops[boundary];
+            match self.contradicts(boundary, p, walk, expected, &mut None) {
+                Ok(verdict) => Ok(verdict),
+                Err(UndecidedJoin) => {
+                    let dec = funded.get_or_insert_with(|| {
+                        let mut policy = *caller.policy();
+                        policy.max_precision_bits = policy.max_precision_bits.min(BITS);
+                        let mut dec = Decider::new(policy);
+                        dec.set_deadline(caller.deadline());
+                        dec
+                    });
+                    // This witness can overturn the polygon only on proof.
+                    // Return the charges of an inconclusive optional attempt.
+                    let proven = refund_on_refusal(|| {
+                        match self.contradicts(boundary, p, walk, expected, &mut Some(dec)) {
+                            Ok(true) => Ok(()),
+                            Ok(false) | Err(UndecidedJoin) => Err(()),
+                        }
+                    })
+                    .is_ok();
+                    // An expired request is not a geometric verdict.
+                    caller.check_deadline_if_set()?;
+                    Ok(proven)
+                }
+            }
+        };
         for (i, hole) in self
             .face
             .loops
@@ -707,21 +695,16 @@ impl<'a> Arcs<'a> {
                 .enumerate()
                 .filter(|(j, _)| self.eligible[*j])
             {
-                let wrong = self.contradicts(j, &hole[0].uv[0], &sampled.loops[j], j == 0, dec)?;
+                let wrong = proves(j, &hole[0].uv[0], j == 0)?;
                 if j == 0 {
                     if wrong {
-                        return Ok(Some(bad(
-                            "trim",
-                            "hole is not strictly inside the outer loop",
-                        )));
+                        return Err(bad("trim", "hole is not strictly inside the outer loop"));
                     }
-                } else if wrong
-                    || self.contradicts(i, &other[0].uv[0], &sampled.loops[i], false, dec)?
-                {
-                    return Ok(Some(bad("trim", "interior holes overlap or nest")));
+                } else if wrong || proves(i, &other[0].uv[0], false)? {
+                    return Err(bad("trim", "interior holes overlap or nest"));
                 }
             }
         }
-        Ok(None)
+        Ok(())
     }
 }

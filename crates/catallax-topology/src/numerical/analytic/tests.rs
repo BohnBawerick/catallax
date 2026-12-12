@@ -1095,7 +1095,14 @@ fn split_half_annulus(
 }
 
 fn split_bay(split: Rational, alter: impl Fn(&mut catallax_shapes::Circle)) -> NumericalDefinition {
-    let h = q("1.00001");
+    split_bay_at_radius(q("1.00001"), split, alter)
+}
+
+fn split_bay_at_radius(
+    h: Rational,
+    split: Rational,
+    alter: impl Fn(&mut catallax_shapes::Circle),
+) -> NumericalDefinition {
     let def = radial_half_disk(
         &h - &q("0.001015"),
         (&h * &h).into(),
@@ -1182,8 +1189,7 @@ fn a_displaced_witness_touching_a_true_arc_needs_no_join_proof() {
     });
 }
 
-#[test]
-fn a_later_disjoint_split_needs_no_earlier_join_proof() {
+fn two_split_bay() -> NumericalDefinition {
     let mut def = half_disk_at_algebraic_split();
     // Split the algebraically reparameterized concave arc again, moving
     // its following true endpoint outwards but both declared ends inwards.
@@ -1217,7 +1223,12 @@ fn a_later_disjoint_split_needs_no_earlier_join_proof() {
     trims[i].uv[1] = uv.clone();
     tail.uv[0] = uv;
     trims.insert(i + 1, tail);
+    def
+}
 
+#[test]
+fn a_later_disjoint_split_needs_no_earlier_join_proof() {
+    let def = two_split_bay();
     let face = &def.faces[0];
     let mut wind = nesting::Arcs::for_face(face, &def.edges, &q("0.0005")).unwrap();
     let sampled =
@@ -1240,7 +1251,112 @@ fn a_later_disjoint_split_needs_no_earlier_join_proof() {
 }
 
 #[test]
-fn a_required_join_identity_cannot_be_admitted_on_an_exhausted_proof() {
+fn projected_singleton_ends_at_different_heights_keep_main_admission() {
+    let def = split_bay_at_radius(q("1"), q("0"), |c| {
+        let delta = Rational::one().mul_pow2(-20);
+        let r = q("1") + &delta;
+        c.radius_sq = (&r * &r).into();
+        c.center.x = (-delta).into();
+        c.center.z = Rational::one().mul_pow2(-23).into();
+    });
+    admit_recorded(
+        BodyKind::Surface,
+        def,
+        Vec::new(),
+        NumericalOptions::default(),
+        &q("0.0005"),
+        &mut Decider::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn two_separated_bays_keep_main_admission() {
+    let mut first = split_bay(q("0"), |c| {
+        c.center.x = algebraic_zero();
+        c.center.z = q("0.0000001").into();
+    });
+    let mut second = two_split_bay();
+    // Turn the second bay through half a turn and put it four units left.
+    // Join the parallel radial edges by two horizontal lines, making one
+    // outer boundary. Each bay keeps its own witness and displaced joins.
+    let shift = q("-4");
+    let translate = |x: &catallax_numbers::Real| catallax_numbers::Real::from(shift.clone()) - x;
+    let nv = first.vertices.len();
+    let ne = first.edges.len();
+    for v in &mut second.vertices {
+        v.position[0] = &shift - &v.position[0];
+        v.position[1] = -&v.position[1];
+        v.key.insert_str(0, "second-");
+    }
+    for e in &mut second.edges {
+        e.vertices = e.vertices.map(|v| nv + v);
+        match &mut e.curve {
+            Curve::Line(l) => {
+                l.origin.x = translate(&l.origin.x);
+                l.origin.y = -&l.origin.y;
+                l.dir.x = -&l.dir.x;
+                l.dir.y = -&l.dir.y;
+            }
+            Curve::Circle(c) => {
+                c.center.x = translate(&c.center.x);
+                c.center.y = -&c.center.y;
+                c.ref_dir.x = -&c.ref_dir.x;
+                c.ref_dir.y = -&c.ref_dir.y;
+                c.normal.x = -&c.normal.x;
+                c.normal.y = -&c.normal.y;
+            }
+            _ => unreachable!(),
+        }
+        e.key.insert_str(0, "second-");
+    }
+    first.vertices.extend(second.vertices);
+    first.edges.extend(second.edges);
+    let [mut outer, mut hole]: [_; 2] = second.faces.remove(0).loops.try_into().unwrap();
+    for t in outer.iter_mut().chain(&mut hole) {
+        t.edge += ne;
+        for uv in &mut t.uv {
+            uv[0] = &shift - &uv[0];
+            uv[1] = -&uv[1];
+        }
+    }
+    let join = outer
+        .iter()
+        .position(|t| first.edges[t.edge].key == "second-half-annulus-1")
+        .unwrap();
+    outer.rotate_left(join + 1);
+    let boundary = &mut first.faces[0].loops[0];
+    let a = boundary.last_mut().unwrap();
+    let b = outer.last_mut().unwrap();
+    assert_eq!(first.edges[a.edge].key, "half-annulus-3");
+    std::mem::swap(&mut a.uv[1], &mut b.uv[1]);
+    let av = first.edges[a.edge].vertices[1];
+    first.edges[a.edge].vertices[1] = first.edges[b.edge].vertices[1];
+    first.edges[b.edge].vertices[1] = av;
+    for (trim, dx) in [(a, q("-1")), (b, q("1"))] {
+        let edge = &mut first.edges[trim.edge];
+        let [x, y] = &trim.uv[0];
+        edge.curve = Curve::Line(catallax_shapes::Line {
+            origin: RPoint3::new(x.clone(), y.clone(), q("0")).to_real(),
+            dir: RVector3::new(dx, q("0"), q("0")).to_real(),
+        });
+        edge.parameters = [q("0"), q("4")];
+    }
+    boundary.extend(outer);
+    first.faces[0].loops.push(hole);
+    admit_recorded(
+        BodyKind::Surface,
+        first,
+        Vec::new(),
+        NumericalOptions::default(),
+        &q("0.0005"),
+        &mut Decider::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_unproved_join_keeps_the_polygon_verdict() {
     let def = half_disk_at_algebraic_split();
     let face = &def.faces[0];
     let mut wind = nesting::Arcs::for_face(face, &def.edges, &q("0.0005")).unwrap();
@@ -1250,19 +1366,24 @@ fn a_required_join_identity_cannot_be_admitted_on_an_exhausted_proof() {
         max_work: 0,
         ..Default::default()
     });
-    let error = wind.check(&sampled, &dec).unwrap_err();
-    assert_eq!(error.code, "numerical.invalid-trim");
-    assert!(error.detail.contains("identity budget"));
+    wind.check(&sampled, &dec).unwrap();
+
+    let mut expired = Decider::default();
+    expired.set_deadline(Some(std::time::Instant::now()));
+    assert_eq!(
+        wind.check(&sampled, &expired).unwrap_err().code,
+        "numbers.deadline"
+    );
 }
 
 #[test]
 fn a_reversed_circle_frame_cancels_the_shared_join_over_the_disk() {
     let def = half_disk_at_algebraic_split();
     polygon_check(&def.faces[0], &def.edges).unwrap();
-    // Main admitted this definition at 45,753 units. A bounded identity
-    // decision may refuse sooner, but must not leak a spent request or admit.
+    // Main admits at this allowance. Without a completed join proof
+    // the optional search must return its work and preserve that verdict.
     let limited = def.clone();
-    let (bounded, work) = with_operation_budget(45_753, || {
+    admits_within(45_753, || {
         admit_recorded(
             BodyKind::Surface,
             limited,
@@ -1272,8 +1393,6 @@ fn a_reversed_circle_frame_cancels_the_shared_join_over_the_disk() {
             &mut Decider::default(),
         )
     });
-    assert_eq!(bounded.unwrap_err().code, "numerical.invalid-trim");
-    assert!(!work.exhausted);
     let err = admit_recorded(
         BodyKind::Surface,
         def,

@@ -120,7 +120,8 @@ that built before:
   face, edge and vertex counts of all six Booleans are those main builds
   with a larger allowance. The test that waited for the top cut,
   `box_loft_booleans_build_with_same_answers_on_every_worker_count`, now
-  runs.
+  runs. Its adoption assertion uses one count for the entire batch,
+  pooling decisions from all Boolean builds and side-case point classification.
 - A changed export of an existing part. STEP export of the partial oblique
   rim
   ([partial_oblique.rs](../../crates/catallax-features/tests/partial_oblique.rs)),
@@ -214,6 +215,9 @@ encloses 10000 + 1282.304 pi + 23.04 pi^2.
 - A section start exactly on a shared knot can likewise be tried before a
   boundary row. Neither adjacent span owns the start uniquely, so the
   chart declines and the exact probe runs. Only the search order changes.
+- Even on an ordinary-width patch, a section arc can be too short for the
+  chart grid to resolve its longest step. The search may try the section
+  before a boundary row. The exact probe still runs and gives the same answer.
 - A funded placement-cache hit in the same request checks the deadline and
   cancellation but charges no additional work. Its recorded work is not
   the cost of a fresh inversion.

@@ -145,6 +145,9 @@ def section_integral(s, length, steps=20000):
 BLOCK_AND_ROD = (3000 * math.pi + 6000
                  - 15 * (5 * math.sqrt(75) + 100 * math.asin(0.5)))
 BAR_AND_PEG = 6400 + 960 * math.pi
+# A convex rim sweeps inwards from the rod wall.
+RINGS['g2-rod-rim.step'] = ((0, 0), 10.0, BLOCK_AND_ROD - 2 * math.pi * (
+    10 * removed_area(2, 1) - section_first_moment(2, 1)))
 TO_THE_ROD = section_integral(2, lambda y: 40 - math.sqrt(100 - (5 - y) ** 2))
 TO_THE_PEG = section_integral(2, lambda y: 40 - math.sqrt(64 - (8 - y) ** 2))
 ENDS = {
@@ -162,6 +165,15 @@ CORNERS = {
     'g2-bar-corner.step': (11, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1)),
     'rolling-corner-curvature.step': (10, 5.0, 48000 - 120 * BALL * 25),
     'rolling-corner-tight.step': (10, 3.0, 24000 - 90 * BALL * 9),
+    'rolling-box-cut.step': (14, 3.0, 24000 - 90 * BALL * 9 - 80 * math.pi),
+    'rolling-reduce.step': (10, 2.0, 12000 - 105 * BALL * 4),
+    'rolling-taper.step': (10, 2.0, 12000 - 105 * BALL * 4),
+    'g2-residue.step': (11, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1)),
+    'g2-residue-cut.step': (15, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1) - 40 * math.pi),
+    'rolling-bar.step': (11, 2.0, BAR_AND_PEG - 66 * BALL * 4),
+    'rolling-bar-cut.step': (15, 2.0, BAR_AND_PEG - 66 * BALL * 4 - 40 * math.pi),
+    'rolling-residue.step': (11, 2.0, BAR_AND_PEG - 66 * BALL * 4),
+    'rolling-residue-cut.step': (15, 2.0, BAR_AND_PEG - 66 * BALL * 4 - 40 * math.pi),
 }
 
 
@@ -206,8 +218,8 @@ def second_form(face, point, frame):
     return normal, (form(along, along), form(along, across), form(across, across))
 
 
-def patch_seams(shape):
-    """The corner patch, the spline face of three edges, and for each of its
+def patch_seams(shape, count=1):
+    """The biquintic patches, and for each of their
     edges the largest angle between the normals of the patch and the round
     beside it and the largest step in the second fundamental form across the
     edge. Both forms are taken on one frame, the edge's tangent and the
@@ -217,12 +229,12 @@ def patch_seams(shape):
     faces = [TopoDS.Face(f) for f in items(shape, TopAbs_FACE)]
     splines = [f for f in faces
                if BRepAdaptor_Surface(f).GetType() == GeomAbs_BSplineSurface]
-    patches = [f for f in splines if len(list(items(f, TopAbs_EDGE))) == 3]
-    assert len(patches) == 1, len(patches)
-    patch = patches[0]
+    patches = [f for f in splines if BRepAdaptor_Surface(f).UDegree() == 5
+               and BRepAdaptor_Surface(f).VDegree() == 5]
+    assert len(patches) == count, len(patches)
     found = []
-    for edge in items(patch, TopAbs_EDGE):
-        beside = [f for f in splines if not f.IsSame(patch)
+    for patch, edge in ((p, e) for p in patches for e in items(p, TopAbs_EDGE)):
+        beside = [f for f in faces if not f.IsSame(patch)
                   and any(e.IsSame(edge) for e in items(f, TopAbs_EDGE))]
         assert len(beside) == 1, len(beside)
         curve = BRepAdaptor_Curve(TopoDS.Edge(edge))
@@ -267,6 +279,7 @@ def check_corner(case, path, faces, radius, whole):
         print(f'{path.name}: seam normals {angle:.3e} rad apart, second form step {step:.3e} / mm')
         case.assertLess(angle, 1e-4)
         case.assertLess(step, 0.005 / radius)
+    return found
 
 
 CASES = {
@@ -394,13 +407,49 @@ class G2FilletOracles(unittest.TestCase):
                 self.assertLess(worst['plane'], 1e-6)
                 self.assertLess(worst['wall'], 5e-4)
 
+    def test_section_fans(self):
+        # Number of patch edges and unrounded volume. A mixed pocket lip
+        # removes material above the rim and adds it at the inside bend.
+        for name, edges, radius, volume in [
+                ('g2-two-corners', 6, 2, 48000),
+                ('g2-disjoint', 6, 2, 48000),
+                ('g2-oblique', 3, 2, 16000),
+                ('g2-four', 4, 0.5, 4000 / 3),
+                ('g2-five', 5, 0.5, 4000 / 3 - 500 / 9),
+                ('g2-cylinder-corner', 3, 2, 15 * (5 * math.sqrt(75) + 100 * math.asin(0.5))),
+                ('g2-mixed', 4, 2, 21000)]:
+            with self.subTest(case=name):
+                shape = read_step(self.proof / f'{name}.step')
+                self.assertTrue(BRepCheck_Analyzer(shape).IsValid())
+                self.assertEqual(len(list(items(shape, TopAbs_SOLID))), 1)
+                found = volume_of(shape)
+                print(f'{name}: volume {found!r} mm^3')
+                self.assertLess(found, volume)
+                self.assertGreater(found, volume * 0.9)
+                seams = patch_seams(shape, 2 if edges == 6 else 1)
+                self.assertEqual(len(seams), edges)
+                print(f'{name}: max normal angle {max(a for a, _ in seams):.3e} rad, '
+                      f'max second form step {max(s for _, s in seams):.3e} / mm')
+                for angle, step in seams:
+                    self.assertLess(angle, 1e-4)
+                    self.assertLess(step, 0.005 / radius)
+
     def test_fitted_ends_and_corners_read_as_valid_with_curvature_continuous_seams(self):
         for name, (faces, volume) in ENDS.items():
             with self.subTest(file=name):
                 check_end(self, self.proof / name, faces, volume)
+        volumes = {}
         for name, (faces, radius, whole) in CORNERS.items():
             with self.subTest(file=name):
-                check_corner(self, self.proof / name, faces, radius, whole)
+                volumes[name] = check_corner(self, self.proof / name, faces, radius, whole)
+        # Only taper preserves the longer transitions, removing less stock.
+        self.assertGreater(volumes['rolling-taper.step'], volumes['rolling-reduce.step'])
+        removed = volumes['rolling-corner-tight.step'] - volumes['rolling-box-cut.step']
+        self.assertAlmostEqual(removed, 80 * math.pi, delta=1e-5)
+        for case in ('rolling-bar', 'rolling-residue', 'g2-residue'):
+            with self.subTest(bore=case):
+                removed = volumes[f'{case}.step'] - volumes[f'{case}-cut.step']
+                self.assertAlmostEqual(removed, 40 * math.pi, delta=1e-5)
 
 
 class CircularFilletControl(unittest.TestCase):

@@ -115,9 +115,8 @@ fn support(
 /// and at the other end (RECIPE.md section 4.5.2).
 pub(crate) type Laws = BTreeMap<EdgeId, (VertexId, [Rational; 2])>;
 
-/// The end of an edge that runs into the operation's corner, its start (0)
-/// or its end (1), and the run (RECIPE.md section 4.5.3).
-pub(crate) type Runs = BTreeMap<EdgeId, (usize, NumericalCornerRun)>;
+/// Runs indexed by source edge, then by its start (0) and end (1).
+pub(crate) type Runs = BTreeMap<EdgeId, [Option<NumericalCornerRun>; 2]>;
 
 /// What every strip carries.
 pub(crate) struct Profile<'a> {
@@ -127,6 +126,8 @@ pub(crate) struct Profile<'a> {
     pub laws: Option<&'a Laws>,
     /// The corner the strips of one radius run into, where laws are absent.
     pub runs: Option<&'a Runs>,
+    /// Only strips incident to a non-square corner need continued guides.
+    pub square_corners: Option<&'a BTreeMap<VertexId, bool>>,
     /// The strips' cross-section. A strip with a run passes from it to the
     /// corner's section instead.
     pub section: NumericalFilletSection,
@@ -151,6 +152,7 @@ pub(crate) fn construct(
         radius: radius.clone(),
         laws: None,
         runs: None,
+        square_corners: None,
         section: NumericalFilletSection::Circular,
         ring_starts: None,
     };
@@ -218,8 +220,24 @@ pub(crate) fn construct_profile(
         };
         for source in chain.edges {
             dec.charge_work(1)?;
-            let is_ring = model.edge(source.edge).start == model.edge(source.edge).end;
-            let guide = numerical_embedding::fillet_guide(model, source.edge, tolerance, dec)?;
+            let edge = model.edge(source.edge);
+            let is_ring = edge.start == edge.end;
+            let arc = !is_ring
+                && matches!(
+                    model.geom().curve(edge.curve),
+                    catallax_shapes::Curve::Circle(_)
+                )
+                && profile.square_corners.is_some_and(|corners| {
+                    [edge.start, edge.end]
+                        .into_iter()
+                        .flatten()
+                        .any(|vertex| corners.get(&vertex) == Some(&false))
+                });
+            let guide = if arc {
+                numerical_embedding::corner_arc_guide(model, source.edge, tolerance, dec)?
+            } else {
+                numerical_embedding::fillet_guide(model, source.edge, tolerance, dec)?
+            };
             let guide = match profile
                 .ring_starts
                 .and_then(|starts| starts.get(&source.edge))
@@ -268,7 +286,7 @@ pub(crate) fn construct_profile(
             // The run into a corner at one of this edge's ends, by the
             // guide's end: the guide may run the other way from the edge.
             let run = match profile.runs.and_then(|runs| runs.get(&source.edge)) {
-                Some((end, run)) if law.is_none() && !is_ring => {
+                Some(runs) if law.is_none() && !is_ring => {
                     let start = model
                         .edge(source.edge)
                         .start
@@ -279,7 +297,11 @@ pub(crate) fn construct_profile(
                         let d = from.minus(end);
                         *gap = dec.enclose_budgeted_at(&d.dot(&d), 128)?.mid();
                     }
-                    Some((if gaps[0] <= gaps[1] { *end } else { 1 - *end }, run))
+                    let mut ordered = runs.each_ref().map(Option::as_ref);
+                    if gaps[0] > gaps[1] {
+                        ordered.reverse();
+                    }
+                    Some(ordered)
                 }
                 _ => None,
             };
@@ -287,6 +309,10 @@ pub(crate) fn construct_profile(
             // so the law stays near its end value beyond the edge.
             let margins = match &law {
                 None if is_ring => [Rational::zero(), Rational::zero()],
+                None if arc => [
+                    -guide.curve.domain()[0],
+                    guide.curve.domain()[1] - &Rational::one(),
+                ],
                 None => {
                     let margin = radius.mul_pow2(1) / speed;
                     [margin.clone(), margin]
@@ -312,7 +338,7 @@ pub(crate) fn construct_profile(
                 |radii| radii[0].clone().max(radii[1].clone()),
             );
             let seed = |side: usize, dec: &mut Decider| -> Result<SideSeed, Refusal> {
-                let endpoints = [
+                let mut endpoints = [
                     numerical_embedding::surface_parameters(
                         &surfaces[side],
                         &guide.ends[0],
@@ -326,6 +352,12 @@ pub(crate) fn construct_profile(
                         dec,
                     )?,
                 ];
+                if arc && matches!(surfaces[side], Surface::Cylinder(_)) {
+                    // Extrapolating wrapped angles can put the first
+                    // section solve on the antipodal offset branch.
+                    let shift = super::nearest_turn(&endpoints[1][0], &endpoints[0][0]);
+                    endpoints[1][0] = &endpoints[1][0] + &shift;
+                }
                 let normal = surfaces[side].normal_at(&guide.ends[0], dec)?;
                 let values = [
                     dec.enclose_budgeted_at(&normal.x, 128)?,
@@ -389,11 +421,10 @@ pub(crate) fn construct_profile(
                 })
             });
             let law = match (&run, law) {
-                (Some((end, run)), _) => Some(NumericalRadiusLaw::into_corner(
+                (Some(runs), _) => Some(NumericalRadiusLaw::into_corners(
                     &guide.curve,
                     radius,
-                    *end,
-                    run,
+                    *runs,
                     dec,
                 )?),
                 (None, law) => law

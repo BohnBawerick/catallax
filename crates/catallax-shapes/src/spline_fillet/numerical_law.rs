@@ -52,8 +52,8 @@ struct Zone {
 enum Shape {
     /// From the first radius at the guide's start to the second at its end.
     Linear([f64; 2]),
-    /// One radius, with the run into a corner at one of its ends.
-    Constant(Option<Zone>),
+    /// One radius, with a run into a corner at either or both ends.
+    Constant(Vec<Zone>),
 }
 
 /// The sixteenths of a run's zone that are stations: five to each of its
@@ -137,16 +137,42 @@ impl NumericalRadiusLaw {
         run: &NumericalCornerRun,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let from_start = match end {
-            0 => true,
-            1 => false,
-            _ => return Err(bad("a corner run needs guide end 0 or 1")),
-        };
+        let mut runs = [None, None];
+        *runs
+            .get_mut(end)
+            .ok_or_else(|| bad("a corner run needs guide end 0 or 1"))? = Some(run);
+        Self::into_corners(guide, radius, runs, dec)
+    }
+
+    /// Place independent transitions at either end of one measured guide.
+    pub fn into_corners(
+        guide: &BSplineCurve,
+        radius: &Rational,
+        runs: [Option<&NumericalCornerRun>; 2],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
         if radius.sign() != Sign::Positive {
             return Err(bad("a fitted radius law needs a positive radius"));
         }
-        let mut law = Self::measured(guide, Shape::Constant(None), radius.clone(), dec)?;
-        let total = *law.lengths.last().expect("an end");
+        if runs.iter().all(Option::is_none) {
+            return Err(bad("a corner law needs at least one run"));
+        }
+        let mut law = Self::measured(guide, Shape::Constant(Vec::new()), radius.clone(), dec)?;
+        for (end, run) in runs.into_iter().enumerate() {
+            if let Some(run) = run {
+                law.place(end == 0, run, dec)?;
+            }
+        }
+        Ok(law)
+    }
+
+    fn place(
+        &mut self,
+        from_start: bool,
+        run: &NumericalCornerRun,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let total = *self.lengths.last().expect("an end");
         let [corner, flat, setback] =
             [&run.corner, &run.flat, &run.setback].map(Rational::to_f64_nearest);
         if ![corner, flat, setback].iter().all(|v| v.is_finite())
@@ -170,7 +196,7 @@ impl NumericalRadiusLaw {
         // towards one at its end.
         let away = if from_start { 1.0 } else { -1.0 };
         let at = |from: f64, dec: &mut Decider| {
-            law.parameter(if from_start { from } else { total - from }, dec)
+            self.parameter(if from_start { from } else { total - from }, dec)
         };
         let [at_corner, at_flat, at_setback] =
             [at(corner, dec)?, at(flat, dec)?, at(setback, dec)?];
@@ -179,7 +205,7 @@ impl NumericalRadiusLaw {
             return Err(bad("a corner's run is too short for the guide"));
         }
         let limit = transition.mul_pow2(-5);
-        let [start, end] = guide.domain();
+        let [start, end] = self.guide.domain();
         let mut spacing = end - start;
         while spacing > limit {
             spacing = spacing.mul_pow2(-1);
@@ -202,16 +228,22 @@ impl NumericalRadiusLaw {
             return Err(bad("a corner's run is too short for the guide"));
         }
         let station = |k: i64| &inner + &(&stride * &Rational::from_i64(k));
-        law.marks = ZONE_STATIONS.into_iter().map(station).collect();
-        law.marks.sort();
-        law.breaks = ZONE_BREAKS.into_iter().map(station).collect();
-        law.breaks.sort();
-        law.shape = Shape::Constant(Some(Zone {
+        let Shape::Constant(zones) = &mut self.shape else {
+            unreachable!()
+        };
+        if zones.first().is_some_and(|zone| zone.setback >= outer) {
+            return Err(bad("the corner runs overlap on their shared guide"));
+        }
+        self.marks.extend(ZONE_STATIONS.into_iter().map(station));
+        self.marks.sort();
+        self.breaks.extend(ZONE_BREAKS.into_iter().map(station));
+        self.breaks.sort();
+        zones.push(Zone {
             corner: at_corner,
             flat: inner,
             setback: outer,
-        }));
-        Ok(law)
+        });
+        Ok(())
     }
 
     /// The guide parameter at an arc length from the guide's start: the
@@ -299,7 +331,11 @@ impl NumericalRadiusLaw {
     }
 
     pub(super) fn accepts_guide(&self, guide: &BSplineCurve) -> bool {
-        !matches!(&self.shape, Shape::Constant(Some(_))) || self.guide.same_definition(guide)
+        !self.has_corner() || self.guide.same_definition(guide)
+    }
+
+    pub(super) fn has_corner(&self) -> bool {
+        matches!(&self.shape, Shape::Constant(_))
     }
 
     fn speed(&self, at: &Rational, dec: &mut Decider) -> Result<f64, Refusal> {
@@ -366,11 +402,12 @@ impl NumericalRadiusLaw {
     }
 
     pub(super) fn corner_run_in(&self, lo: &Rational, hi: &Rational) -> bool {
-        let Shape::Constant(Some(zone)) = &self.shape else {
+        let Shape::Constant(zones) = &self.shape else {
             return false;
         };
-        lo <= &zone.corner
-            && &zone.corner <= hi
+        zones
+            .iter()
+            .all(|zone| lo <= &zone.corner && &zone.corner <= hi)
             && lo <= &self.marks[0]
             && self.marks.last().expect("corner stations") <= hi
     }
@@ -379,10 +416,15 @@ impl NumericalRadiusLaw {
     /// corner's: one up to a run's flat length, none from its setback on,
     /// and the step between.
     pub(super) fn morph(&self, tau: &Rational) -> f64 {
-        let Shape::Constant(Some(zone)) = &self.shape else {
+        let Shape::Constant(zones) = &self.shape else {
             return 0.0;
         };
-        1.0 - step((&(tau - &zone.flat) / &(&zone.setback - &zone.flat)).to_f64_nearest())
+        zones
+            .iter()
+            .map(|zone| {
+                1.0 - step((&(tau - &zone.flat) / &(&zone.setback - &zone.flat)).to_f64_nearest())
+            })
+            .fold(0.0, f64::max)
     }
 
     /// The station's radius over the reference radius, in binary64 and as

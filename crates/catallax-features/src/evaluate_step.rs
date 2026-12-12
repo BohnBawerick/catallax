@@ -423,15 +423,46 @@ fn build(
         // subtracted once (RECIPE.md section 4.13).
         if let Operation::Boolean { kind, target, tool } = &step.op
             && matches!(kind, BooleanKind::Subtract | BooleanKind::Union)
-            && context.continues_fillet(target, recipe)
             && !context.has(tool)
         {
-            let tool = &bodies[tool];
-            let lumps = model.body(tool.body).lumps.len();
-            if lumps == 1 || (*kind == BooleanKind::Subtract && lumps > 1) {
-                require_material(model, &[tool.body])?;
-                context.boolean(model, target, tool.body, *kind, &step.id, recipe, dec)?;
-                return Ok(Value::Numerical);
+            // Certify a clear through-bore before paying for whole-edge
+            // intersection. A miss, a partial cut or an inconclusive proof
+            // leaves the original Boolean its full allowance and deadline.
+            if *kind == BooleanKind::Subtract
+                && context.has_fitted_corner(target)
+                && let Some(Operation::Cylinder { height, .. }) =
+                    recipe.steps.iter().find(|s| s.id == *tool).map(|s| &s.op)
+            {
+                let cylinder = bodies[tool].body;
+                require_material(model, &[cylinder])?;
+                match catallax_numbers::refund_on_refusal(|| {
+                    context.cut_corner_cylinder(
+                        model,
+                        target,
+                        cylinder,
+                        height.value(),
+                        &step.id,
+                        recipe,
+                        dec,
+                    )
+                }) {
+                    Ok(()) => {
+                        catallax_numbers::record_operation_path("boolean.fitted-corner-bore");
+                        return Ok(Value::Numerical);
+                    }
+                    Err(error) if error.code == "numbers.deadline" => return Err(error),
+                    Err(_) => {}
+                }
+            }
+            if context.continues_fillet(target, recipe) {
+                let tool = &bodies[tool];
+                let lumps = model.body(tool.body).lumps.len();
+                if lumps == 1 || (*kind == BooleanKind::Subtract && lumps > 1) {
+                    require_material(model, &[tool.body])?;
+                    catallax_numbers::record_operation_path("boolean.tolerant");
+                    context.boolean(model, target, tool.body, *kind, &step.id, recipe, dec)?;
+                    return Ok(Value::Numerical);
+                }
             }
         }
         // So do a fillet and a chamfer of its edges.
@@ -1092,6 +1123,7 @@ fn build(
             overflow,
             corner,
             setback,
+            fit,
         } => {
             let target = &bodies[body];
             let exact = |model: &mut Model, dec: &mut Decider| {
@@ -1126,6 +1158,7 @@ fn build(
                 radius: radius.value(),
                 corner: *corner,
                 setback: setback.as_ref().map(|setback| setback.value()),
+                fit: *fit,
             };
             let fitted = |context: &mut numerical_fillet::Context,
                           model: &Model,

@@ -94,10 +94,18 @@ pub(crate) fn check(recipe: &Recipe) -> Result<(), RecipeError> {
             });
         }
         if let Operation::Fillet {
-            corner, setback, ..
+            corner,
+            setback,
+            fit,
+            ..
         } = &step.op
         {
             let curvature = matches!(corner, Some(crate::FilletCorner::Curvature));
+            if fit.is_some() && !curvature {
+                return Err(RecipeError::Parse {
+                    message: "a fillet's transition fit needs a curvature corner".into(),
+                });
+            }
             if before_v5 && curvature {
                 return Err(RecipeError::Parse {
                     message: "curvature-continuous fillet corners require catallax-recipe/5".into(),

@@ -247,6 +247,92 @@ impl RationalPatch {
     }
 
     // The owning rolling envelope proves regularity on every source span.
+    /// Recover the common frame from a graph chart's unit-square projection.
+    pub(crate) fn graph_frame(&self) -> [Vector3; 2] {
+        std::array::from_fn(|i| {
+            self.data.projection[i].scaled(&Real::from_rational(self.data.widths[i].clone()))
+        })
+    }
+
+    /// The derivative of a polynomial Bezier patch on the unit square is
+    /// a convex combination of degree-scaled control differences. Project
+    /// *before* taking hulls: even a steep graph has near-identity projected
+    /// derivatives. A strictly positive symmetric-part bound is the same
+    /// injectivity certificate as in `projection_margin`.
+    pub(crate) fn graph_cell(
+        carrier: BSplineSurface,
+        frame: &[Vector3; 2],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let indices = carrier.degrees();
+        let [nu, nv] = carrier.control_count();
+        let bits = dec.policy().max_precision_bits.min(128);
+        let invalid = || {
+            Refusal::new(
+                "shapes.graph-unproven",
+                "the polynomial graph has no positive projected derivative bound",
+            )
+        };
+        if bits == 0
+            || [nu, nv] != indices.map(|degree| degree + 1)
+            || carrier
+                .weights()
+                .iter()
+                .any(|w| w.rational_ref().is_none_or(|x| x != &Rational::one()))
+        {
+            return Err(invalid());
+        }
+        let domain = carrier.domain().map(|ends| ends.map(Clone::clone));
+        let widths = domain.each_ref().map(|[a, b]| b - a);
+        let projection: [Vector3; 2] = std::array::from_fn(|i| {
+            frame[i].scaled(&Real::from_rational(&Rational::one() / &widths[i]))
+        });
+        let rows = [
+            math::budgeted_vector(&projection[0], bits, dec)?,
+            math::budgeted_vector(&projection[1], bits, dec)?,
+        ];
+        let mut diagonal = Rational::one();
+        let mut off = Rational::zero();
+        for (axis, stride) in [nv, 1].into_iter().enumerate() {
+            let degree = Ball::from_rational(&Rational::from_i64(indices[axis] as i64), bits);
+            for (k, p) in carrier.controls().iter().enumerate() {
+                if (axis == 0 && k / nv + 1 == nu) || (axis == 1 && k % nv + 1 == nv) {
+                    continue;
+                }
+                dec.charge_work(1)?;
+                let delta = carrier.controls()[k + stride].minus(p);
+                let v = math::budgeted_vector(&delta, bits, dec)?;
+                diagonal = diagonal.min((&dot(&rows[axis], &v) * &degree).lo());
+                off = off.max(magnitude(&(&dot(&rows[1 - axis], &v) * &degree)));
+            }
+        }
+        let lower = diagonal - off;
+        if lower.sign() != Sign::Positive {
+            return Err(invalid());
+        }
+        let span = Span::new(
+            indices,
+            domain.clone(),
+            carrier.span_polynomials(indices, dec)?,
+        );
+        Ok(Self {
+            data: Arc::new(Data {
+                carrier,
+                domain: domain.clone(),
+                widths,
+                spans: vec![span],
+                projection,
+                cover: Arc::from([ProjectionCell {
+                    domain,
+                    lower: lower.clone(),
+                }]),
+                lower,
+                beziers: OnceLock::new(),
+                ahead_beziers: OnceLock::new(),
+            }),
+        })
+    }
+
     pub(crate) fn new_regular_cell(
         carrier: BSplineSurface,
         dec: &mut Decider,

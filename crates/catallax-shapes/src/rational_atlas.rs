@@ -39,7 +39,14 @@ struct Data {
     source: BSplineSurface,
     charts: Vec<AtlasChart>,
     periodic: [bool; 2],
-    polynomial_bounds: bool,
+    bounds: Bounds,
+}
+
+#[derive(Clone, Copy, Debug, catallax_numbers::Transfer)]
+enum Bounds {
+    General,
+    Polynomial,
+    Graph,
 }
 
 /// One connected G1 logical face, covered by regular exact rational charts.
@@ -60,6 +67,7 @@ type CertifiedCover = (Vec<Band>, Vec<Band>, Vec<RationalPatch>);
 enum CoverProof<'a> {
     General,
     Polynomial(&'a BTreeMap<[usize; 2], PolynomialBounds>),
+    Graph(&'a [crate::Vector3; 2]),
     RollingEnvelope,
 }
 
@@ -137,6 +145,7 @@ fn cover(
                             dec,
                         )
                     }
+                    CoverProof::Graph(frame) => RationalPatch::graph_cell(carrier, frame, dec),
                     CoverProof::RollingEnvelope => RationalPatch::new_regular_cell(carrier, dec),
                     CoverProof::General => RationalPatch::new_cell(carrier, dec),
                 };
@@ -211,7 +220,7 @@ impl RationalAtlas {
         dec: &mut Decider,
     ) -> Result<Vec<Self>, Refusal> {
         let cover = cover(&source, CoverProof::General, dec)?;
-        Self::joined(source, periodic, false, false, cover, dec)
+        Self::joined(source, periodic, Bounds::General, false, cover, dec)
     }
 
     /// Covers the unchanged carrier of a certified rolling envelope. Its
@@ -223,7 +232,7 @@ impl RationalAtlas {
     ) -> Result<Vec<Self>, Refusal> {
         let source = envelope.carrier().clone();
         let cover = cover(&source, CoverProof::RollingEnvelope, dec)?;
-        Self::joined(source, [false, false], false, true, cover, dec)
+        Self::joined(source, [false, false], Bounds::General, true, cover, dec)
     }
 
     /// Opt-in admission from exact rational homogeneous span coefficients.
@@ -240,7 +249,18 @@ impl RationalAtlas {
             bounds.insert(indices, PolynomialBounds::from_span(&source, indices, dec)?);
         }
         let cover = cover(&source, CoverProof::Polynomial(&bounds), dec)?;
-        Self::joined(source, periodic, true, false, cover, dec)
+        Self::joined(source, periodic, Bounds::Polynomial, false, cover, dec)
+    }
+
+    /// A single projection separates all the spans of a polynomial graph.
+    /// Recheck that projection on the actual controls, including on STEP replay.
+    pub(crate) fn partition_graph(
+        source: BSplineSurface,
+        frame: &[crate::Vector3; 2],
+        dec: &mut Decider,
+    ) -> Result<Vec<Self>, Refusal> {
+        let cover = cover(&source, CoverProof::Graph(frame), dec)?;
+        Self::joined(source, [false; 2], Bounds::Graph, false, cover, dec)
     }
 
     /// Re-admit a rewritten source with this atlas's finite-cover method and
@@ -251,17 +271,21 @@ impl RationalAtlas {
         source: BSplineSurface,
         dec: &mut Decider,
     ) -> Result<Vec<Self>, Refusal> {
-        if self.data.polynomial_bounds {
-            Self::partition_with_polynomial_bounds(source, self.data.periodic, dec)
-        } else {
-            Self::partition(source, self.data.periodic, dec)
+        match self.data.bounds {
+            Bounds::General => Self::partition(source, self.data.periodic, dec),
+            Bounds::Polynomial => {
+                Self::partition_with_polynomial_bounds(source, self.data.periodic, dec)
+            }
+            Bounds::Graph => {
+                Self::partition_graph(source, &self.data.charts[0].patch.graph_frame(), dec)
+            }
         }
     }
 
     fn joined(
         source: BSplineSurface,
         periodic: [bool; 2],
-        polynomial_bounds: bool,
+        bounds: Bounds,
         smooth_source: bool,
         (u, v, patches): CertifiedCover,
         dec: &mut Decider,
@@ -349,7 +373,7 @@ impl RationalAtlas {
                     source: source.clone(),
                     charts,
                     periodic,
-                    polynomial_bounds,
+                    bounds,
                 }),
             });
         }

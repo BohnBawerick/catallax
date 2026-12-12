@@ -55,9 +55,9 @@ pub use names::{
 };
 pub use number::{Axis, Number, Plane, Point2, Point3, Pose, Vector3};
 pub use operation::{
-    BooleanKind, FileRef, FilletCorner, FilletOverflow, FilletSetback, Grade, GyroidKind,
-    HoleDepth, HoleHead, HolePlacement, HoleTip, LatticeCell, LoftSection, LoftShape, Loop,
-    Operation, PathSegment, PatternLayout, RadiusLaw, Segment, SplitSide, SweepOrientation,
+    BooleanKind, FileRef, FilletCorner, FilletFit, FilletOverflow, FilletSetback, Grade,
+    GyroidKind, HoleDepth, HoleHead, HolePlacement, HoleTip, LatticeCell, LoftSection, LoftShape,
+    Loop, Operation, PathSegment, PatternLayout, RadiusLaw, Segment, SplitSide, SweepOrientation,
     ThickenSide, ThroughSide, Turn, ValueKind, VariableFilletEdge,
 };
 pub use recipe::{

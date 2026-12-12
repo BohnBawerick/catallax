@@ -668,7 +668,14 @@ fn a_pipe_root_takes_the_pipe_curvature_at_its_contact() {
 /// every meridian plane the section of the two faces' square corner, with
 /// `local` taking a point to that plane's frame (the edge station at the
 /// origin, the contacts at (-s, 0) on the top and (0, -s) on the wall).
-fn assert_ring(recipe: &Recipe, s: f64, local: impl Fn(&[f64; 3]) -> [f64; 2]) {
+fn assert_ring(
+    recipe: &Recipe,
+    s: f64,
+    local: impl Fn(&[f64; 3]) -> [f64; 2],
+) -> (
+    std::sync::Arc<catallax_features::NumericalFilletEvaluation>,
+    usize,
+) {
     let (result, blend) = fitted(recipe);
     // The application writes the fitted body as STEP.
     let (step, export) = with_operation_budget(100_000_000, || {
@@ -712,6 +719,7 @@ fn assert_ring(recipe: &Recipe, s: f64, local: impl Fn(&[f64; 3]) -> [f64; 2]) {
         .collect();
     kinds.sort_unstable();
     assert_eq!(kinds, ["seam", "seam", "top", "wall"]);
+    (result, blend)
 }
 
 #[test]
@@ -797,6 +805,51 @@ fn block_into_cylinder() -> Value {
         {"id": "round", "op": "fillet_g2", "body": "joined", "radius": "2", "edges": [
             {"between": [{"step": "block", "role": "end"},
                          {"step": "block", "role": {"side": {"segment": "y_max"}}}]}]}]})
+}
+
+#[test]
+fn a_rim_over_a_seam_vertex_starts_its_strip_there() {
+    // The body above with the rod's top rim rounded. The wall's seam ends at
+    // a vertex of its own at (-10, 0, 0), so the rim's vertex stands over it
+    // at (-10, 0, 30), not over a corner of the block: the strip starts and
+    // ends in the plane y = 0, and the seam below it stays on the wall.
+    let mut recipe = block_into_cylinder();
+    recipe["name"] = json!("g2 rim over a seam vertex");
+    recipe["steps"][3]["edges"] = json!([
+        {"between": [{"step": "rod", "role": "end"},
+                     {"step": "rod", "role": {"side": {"segment": "wall"}}}]}]);
+    let recipe = parse(&recipe).unwrap();
+    let (result, blend) = assert_ring(&recipe, 2.0, |p| [p[0].hypot(p[1]) - 10.0, p[2] - 30.0]);
+    let (_, boundary) = carrier_and_boundary(&result, blend);
+    let seams = boundary
+        .iter()
+        .filter(|curve| curve.iter().all(|p| p[1].abs() <= 1e-6 && p[0] < 0.0))
+        .count();
+    assert_eq!(seams, 2, "both ends of the strip lie over the seam vertex");
+    let wall = result
+        .body()
+        .definition()
+        .edges
+        .iter()
+        .filter(|edge| edge.key.ends_with(":periodic-seam"))
+        .map(|edge| {
+            edge.vertices.map(|vertex| {
+                result.body().definition().vertices[vertex]
+                    .position
+                    .each_ref()
+                    .map(Rational::to_f64_nearest)
+            })
+        })
+        .collect::<Vec<_>>();
+    assert!(!wall.is_empty());
+    for [a, b] in wall {
+        for p in [a, b] {
+            assert!(
+                (p[0] + 10.0).abs() <= 1e-6 && p[1].abs() <= 1e-6,
+                "the wall's seam runs from {a:?} to {b:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1204,6 +1257,7 @@ fn a_curvature_corner_of_rolling_rounds_needs_its_setback_past_the_radius() {
         let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
             panic!("expected a geometric refusal");
         };
+        assert_eq!(refusal.code, "fillet.setback-too-short", "{refusal:?}");
         assert!(
             refusal.detail.contains(
                 "the setback must be more than the radius (2 mm) at the corner (60.000, 40.000, 20.000)"
@@ -1213,6 +1267,20 @@ fn a_curvature_corner_of_rolling_rounds_needs_its_setback_past_the_radius() {
         // The refusal comes before any strip is walked.
         assert!(work.used < 100_000, "{work:?}");
     }
+    // The box's upright edge is 20 mm long: a setback of 21 leaves its
+    // round no room.
+    let (outcome, work) = build(&parse(&rounds(Some("21"))).unwrap());
+    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
+        panic!("expected a geometric refusal");
+    };
+    assert_eq!(refusal.code, "fillet.setback-too-long", "{refusal:?}");
+    assert!(
+        refusal
+            .detail
+            .contains("the setback (21 mm) from its corner does not fit an edge 20.000000 mm long"),
+        "{refusal:?}"
+    );
+    assert!(work.used < 100_000, "{work:?}");
     // A setback names a curvature corner, and both need format 5.
     let mut plain = rounds(Some("3"));
     plain["steps"][1].as_object_mut().unwrap().remove("corner");

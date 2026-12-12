@@ -358,3 +358,110 @@ pub(super) fn close_band(
     face.loops = vec![boundary];
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catallax_shapes::{Cone, Cylinder, Vector3};
+    use catallax_topology::numerical::CopyTag;
+
+    fn real(n: i64) -> Real {
+        Real::from_rational(Rational::from_i64(n))
+    }
+
+    /// A wall about the z axis with its closed ring at height 30 and a rim
+    /// of four edges: an arc at height 0 over half a turn, a line up to 15,
+    /// the arc back at 15 and a line down again, on the meridian the rim
+    /// started on. The rim's loop starts with its edge `start`.
+    fn band(surface: Surface, start: usize) -> (NumericalFace, Vec<NumericalEdge>) {
+        let axis = || Vector3::new(real(0), real(0), real(1));
+        let circle = |height: i64| {
+            Curve::Circle(Circle {
+                center: Point3::new(real(0), real(0), real(height)),
+                normal: axis(),
+                radius_sq: real(1),
+                ref_dir: Vector3::new(real(1), real(0), real(0)),
+            })
+        };
+        let line = |x: i64| {
+            Curve::Line(Line {
+                origin: Point3::new(real(x), real(0), real(0)),
+                dir: axis(),
+            })
+        };
+        let edge = |curve: Curve, vertices: [usize; 2]| NumericalEdge {
+            key: String::new(),
+            curve,
+            vertices,
+            parameters: [Rational::zero(), Rational::one()],
+        };
+        let edges = vec![
+            edge(circle(0), [0, 1]),
+            edge(line(-1), [1, 2]),
+            edge(circle(15), [2, 3]),
+            edge(line(1), [3, 0]),
+            edge(circle(30), [4, 4]),
+        ];
+        let turn = |halves: i64, height: i64| {
+            [
+                exact(std::f64::consts::PI * halves as f64).unwrap(),
+                Rational::from_i64(height),
+            ]
+        };
+        let trim = |edge: usize, uv: [[Rational; 2]; 2]| NumericalTrim {
+            edge,
+            sense: Sense::Same,
+            uv,
+            tag: CopyTag::Independent,
+        };
+        let mut rim = vec![
+            trim(0, [turn(0, 0), turn(1, 0)]),
+            trim(1, [turn(1, 0), turn(1, 15)]),
+            trim(2, [turn(1, 15), turn(2, 15)]),
+            trim(3, [turn(2, 15), turn(2, 0)]),
+        ];
+        rim.rotate_left(start);
+        let face = NumericalFace {
+            key: String::new(),
+            surface,
+            sense: Sense::Same,
+            loops: vec![vec![trim(4, [turn(0, 30), turn(2, 30)])], rim],
+        };
+        (face, edges)
+    }
+
+    fn cylinder() -> Surface {
+        Surface::Cylinder(Cylinder {
+            origin: Point3::new(real(0), real(0), real(0)),
+            axis: Vector3::new(real(0), real(0), real(1)),
+            radius_sq: real(1),
+            ref_dir: Vector3::new(real(1), real(0), real(0)),
+        })
+    }
+
+    #[test]
+    fn a_seam_is_cut_only_where_its_own_segment_meets_the_rim() {
+        // From the ring at 30 down to a rim that starts at 0, the seam passes
+        // the upper end of the line on its meridian, at 15.
+        for start in [0, 1] {
+            let (face, edges) = band(cylinder(), start);
+            assert_eq!(seam_meets_rim(&face, &edges), Some(1), "start {start}");
+        }
+        // Started at a line's upper end, the seam stops at 15. The line's
+        // lower end is on the same meridian beyond it: the seam is clear and
+        // the band is left as it is.
+        for start in [2, 3] {
+            let (face, edges) = band(cylinder(), start);
+            assert_eq!(seam_meets_rim(&face, &edges), None, "start {start}");
+        }
+        // Only cylinders are looked at.
+        let cone = Surface::Cone(Cone {
+            apex: Point3::new(real(0), real(0), real(-1)),
+            axis: Vector3::new(real(0), real(0), real(1)),
+            slope: real(1),
+            ref_dir: Vector3::new(real(1), real(0), real(0)),
+        });
+        let (face, edges) = band(cone, 0);
+        assert_eq!(seam_meets_rim(&face, &edges), None);
+    }
+}

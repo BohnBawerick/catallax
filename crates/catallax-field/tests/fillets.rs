@@ -203,6 +203,33 @@ fn trihedral_corner_removes_the_cube_beyond_its_ball_and_names_the_sector() {
 }
 
 #[test]
+fn a_curvature_corner_refuses_before_any_route_builds_the_balls_corner() {
+    // The corner above with "corner": "curvature". Its patch is fitted
+    // geometry with no field construction, and the ball's sphere sector is
+    // another surface: the plan refuses, whatever the setback.
+    for setback in [None, Some("2"), Some("3")] {
+        let mut recipe: serde_json::Value = serde_json::from_str(include_str!(
+            "../../catallax-features/tests/fixtures/trihedral-corner.json"
+        ))
+        .unwrap();
+        recipe["format"] = "catallax-recipe/5".into();
+        recipe["steps"][1]["corner"] = "curvature".into();
+        if let Some(setback) = setback {
+            recipe["steps"][1]["setback"] = setback.into();
+        }
+        let recipe = Recipe::parse(&recipe.to_string()).unwrap();
+        let mut dec = Decider::new(BudgetPolicy {
+            max_work: 1_000_000,
+            ..Default::default()
+        });
+        let Err(refusal) = Plan::compile_checked(&recipe, &mut dec) else {
+            panic!("a curvature corner compiled with setback {setback:?}");
+        };
+        assert_eq!(refusal.code, "fillet.unsupported-corner", "{refusal:?}");
+    }
+}
+
+#[test]
 fn smooth_four_face_corner_uses_the_full_radius_sheet_without_rounding_other_edges() {
     let row: serde_json::Value = include_str!("../../../parts/fillets/cases.jsonl")
         .lines()

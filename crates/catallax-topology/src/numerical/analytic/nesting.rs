@@ -258,7 +258,7 @@ fn quad_crossing([a, b, c]: [&Box2; 3], [from, to]: [&Point; 2], depth: u32) -> 
         return None;
     }
     let half = ball(&Rational::one().mul_pow2(-1));
-    let mean = |a: &Box2, b: &Box2| std::array::from_fn(|i| (&a[i] + &b[i]) * &half);
+    let mean = |a: &Box2, b: &Box2| std::array::from_fn(|i| &(&a[i] + &b[i]) * &half);
     let left = mean(a, b);
     let right = mean(b, c);
     let mid = mean(&left, &right);

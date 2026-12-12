@@ -16,6 +16,10 @@ fn decline() -> Refusal {
     )
 }
 
+fn read(value: &Real, dec: &mut Decider) -> Result<Rational, Refusal> {
+    value.rational_budgeted(dec)?.ok_or_else(decline)
+}
+
 pub(super) fn prove(
     plane: &Plane,
     patch: &RationalPatch,
@@ -39,11 +43,10 @@ pub(super) fn prove(
                 return Err(decline());
             }
         }
-        let weight = net.weights()[0].rational_ref().ok_or_else(decline)?;
-        for other in net.weights() {
-            let other = other.rational_ref().ok_or_else(decline)?;
-            dec.charge_work(weight.limbs().saturating_add(other.limbs()))?;
-            if !dec.exact_eq(weight, other)? {
+        let weight = read(&net.weights()[0], dec)?;
+        for other in &net.weights()[1..] {
+            let other = read(other, dec)?;
+            if !dec.exact_eq(&weight, &other)? {
                 return Err(decline());
             }
         }
@@ -75,40 +78,34 @@ fn coefficients(
     axis: usize,
     dec: &mut Decider,
 ) -> Result<[Rational; 4], Refusal> {
-    let read = |i: usize, j: usize, dec: &mut Decider| -> Result<&Rational, Refusal> {
+    // Cartesian controls can be lazy quotients of homogeneous coordinates.
+    // Realize each once, under the cap, including the edges reused below.
+    let at = |i: usize, j: usize, dec: &mut Decider| {
         let p = &points[3 * i + j];
-        let q = [&p.x, &p.y, &p.z][axis]
-            .rational_ref()
-            .ok_or_else(decline)?;
-        dec.charge_work(q.limbs())?;
-        Ok(q)
+        read([&p.x, &p.y, &p.z][axis], dec)
     };
-    let corner = read(0, 0, dec)?;
+    let corner = at(0, 0, dec)?;
+    let u = [at(1, 0, dec)?, at(2, 0, dec)?];
+    let v = [at(0, 1, dec)?, at(0, 2, dec)?];
     let two = Rational::from_i64(2);
-    let end = read(2, 0, dec)?;
-    let width = dec.exact_sub(end, corner)?;
+    let width = dec.exact_sub(&u[1], &corner)?;
     let a = dec.exact_div(&width, &two)?;
-    let end = read(0, 2, dec)?;
-    let width = dec.exact_sub(end, corner)?;
+    let width = dec.exact_sub(&v[1], &corner)?;
     let b = dec.exact_div(&width, &two)?;
-    let along = dec.exact_add(corner, &a)?;
-    let mid = read(1, 0, dec)?;
-    let twice_h = dec.exact_sub(&along, mid)?;
-    let across = dec.exact_add(corner, &b)?;
-    let mid = read(0, 1, dec)?;
-    let other = dec.exact_sub(&across, mid)?;
+    let along = dec.exact_add(&corner, &a)?;
+    let twice_h = dec.exact_sub(&along, &u[0])?;
+    let across = dec.exact_add(&corner, &b)?;
+    let other = dec.exact_sub(&across, &v[0])?;
     if !dec.exact_eq(&twice_h, &other)? {
         return Err(decline());
     }
     // The two central second differences agree; exclude every mixed term.
-    for j in 1..3 {
-        let edge = read(0, j, dec)?;
-        let shift = dec.exact_sub(edge, corner)?;
-        for i in 1..3 {
-            let edge = read(i, 0, dec)?;
+    for (j, edge) in v.iter().enumerate() {
+        let shift = dec.exact_sub(edge, &corner)?;
+        for (i, edge) in u.iter().enumerate() {
             let expected = dec.exact_add(edge, &shift)?;
-            let actual = read(i, j, dec)?;
-            if !dec.exact_eq(&expected, actual)? {
+            let actual = at(i + 1, j + 1, dec)?;
+            if !dec.exact_eq(&expected, &actual)? {
                 return Err(decline());
             }
         }
@@ -122,6 +119,33 @@ fn coefficients(
     ])
 }
 
+// Keep an identical plane-frame triple instead of constructing three new
+// real leaves and binary64 enclosures. Reuse the proof's prior reads.
+fn coordinates(
+    values: [Rational; 3],
+    frame: [&Real; 3],
+    known: Option<&[Rational; 3]>,
+    dec: &mut Decider,
+) -> Result<[Real; 3], Refusal> {
+    for i in 0..3 {
+        let same = if let Some(q) = known {
+            dec.exact_eq(&values[i], &q[i])?
+        } else if let Some(q) = frame[i].rational_budgeted(dec)? {
+            dec.exact_eq(&values[i], &q)?
+        } else {
+            false
+        };
+        if !same {
+            for q in &values {
+                dec.charge_work(q.limbs().saturating_mul(16))?;
+            }
+            return Ok(values.map(Real::from_rational));
+        }
+    }
+    dec.charge_work(3)?;
+    Ok(frame.map(Clone::clone))
+}
+
 fn circle(
     points: &[Point3],
     plane: &Plane,
@@ -132,25 +156,27 @@ fn circle(
     let [vy, ay, by, hy] = coefficients(points, 1, dec)?;
     let [vz, az, bz, hz] = coefficients(points, 2, dec)?;
     let (v, a, b, h) = ([vx, vy, vz], [ax, ay, az], [bx, by, bz], [hx, hy, hz]);
-    let n = plane.normal.rational_components().ok_or_else(decline)?;
-    let origin = plane.origin.rational_components().ok_or_else(decline)?;
-    for q in n.into_iter().chain(origin) {
-        dec.charge_work(q.limbs())?;
-    }
-    if !dot(a.each_ref(), n, dec)?.is_zero()
-        || !dot(b.each_ref(), n, dec)?.is_zero()
+    let normal_frame = [&plane.normal.x, &plane.normal.y, &plane.normal.z];
+    let origin_frame = [&plane.origin.x, &plane.origin.y, &plane.origin.z];
+    let read_frame = |[x, y, z]: [&Real; 3], dec: &mut Decider| -> Result<_, Refusal> {
+        Ok([read(x, dec)?, read(y, dec)?, read(z, dec)?])
+    };
+    let n = read_frame(normal_frame, dec)?;
+    let origin = read_frame(origin_frame, dec)?;
+    if !dot(a.each_ref(), n.each_ref(), dec)?.is_zero()
+        || !dot(b.each_ref(), n.each_ref(), dec)?.is_zero()
         || !dot(a.each_ref(), b.each_ref(), dec)?.is_zero()
     {
         return Err(decline());
     }
     let a2 = dot(a.each_ref(), a.each_ref(), dec)?;
     let b2 = dot(b.each_ref(), b.each_ref(), dec)?;
-    let nh = dot(n, h.each_ref(), dec)?;
+    let nh = dot(n.each_ref(), h.each_ref(), dec)?;
     if a2.is_zero() || !dec.exact_eq(&a2, &b2)? || nh.is_zero() {
         return Err(decline());
     }
-    let offset = dot(origin, n, dec)?;
-    let vertex = dot(v.each_ref(), n, dec)?;
+    let offset = dot(origin.each_ref(), n.each_ref(), dec)?;
+    let vertex = dot(v.each_ref(), n.each_ref(), dec)?;
     let offset = dec.exact_sub(&offset, &vertex)?;
     let level = dec.exact_div(&offset, &nh)?;
     // The complete zero set is s²+t²=level. Strict bounds exclude a point,
@@ -176,13 +202,11 @@ fn circle(
         }
     };
     let normal = [normal(1, 2, dec)?, normal(2, 0, dec)?, normal(0, 1, dec)?];
-    // Reserve for the copies and binary64 enclosures in Real::from_rational.
-    for q in center.iter().chain(&normal).chain(&a).chain([&radius_sq]) {
-        dec.charge_work(q.limbs().saturating_mul(16))?;
-    }
-    let [cx, cy, cz] = center.map(Real::from_rational);
-    let [nx, ny, nz] = normal.map(Real::from_rational);
-    let [ax, ay, az] = a.map(Real::from_rational);
+    let [cx, cy, cz] = coordinates(center, origin_frame, Some(&origin), dec)?;
+    let [nx, ny, nz] = coordinates(normal, normal_frame, Some(&n), dec)?;
+    let reference = [&plane.ref_dir.x, &plane.ref_dir.y, &plane.ref_dir.z];
+    let [ax, ay, az] = coordinates(a, reference, None, dec)?;
+    dec.charge_work(radius_sq.limbs().saturating_mul(16))?;
     Ok(CurveForm::Circle {
         center: Point3::new(cx, cy, cz),
         normal: Vector3::new(nx, ny, nz),
@@ -197,7 +221,11 @@ mod tests {
     use crate::{Component, SurfacePair, curve_form, intersect_surfaces};
     use catallax_shapes::{BSplineSurface, GeomStore};
 
-    fn patch(height: impl Fn(i64, i64, i64) -> i64, dec: &mut Decider) -> RationalPatch {
+    fn net(
+        height: impl Fn(i64, i64, i64) -> i64,
+        weight: Real,
+        dec: &mut Decider,
+    ) -> BSplineSurface {
         let basis = [(-1, 1), (0, -1), (1, 1)];
         let points = basis
             .into_iter()
@@ -212,16 +240,19 @@ mod tests {
             })
             .collect();
         let knots = [0, 0, 0, 1, 1, 1].map(Rational::from_i64).to_vec();
-        let net = BSplineSurface::new(
+        BSplineSurface::new(
             [2, 2],
             [knots.clone(), knots],
             [3, 3],
             points,
-            vec![Real::one(); 9],
+            vec![weight; 9],
             dec,
         )
-        .unwrap();
-        RationalPatch::new(net, dec).unwrap()
+        .unwrap()
+    }
+
+    fn patch(height: impl Fn(i64, i64, i64) -> i64, dec: &mut Decider) -> RationalPatch {
+        RationalPatch::new(net(height, Real::one(), dec), dec).unwrap()
     }
 
     fn plane(height: Rational) -> Plane {
@@ -245,6 +276,32 @@ mod tests {
             "the cutting surface contains an entire finite patch span"
         );
         assert_eq!(work.refunded, 0);
+    }
+
+    #[test]
+    fn expensive_cartesian_quotient_preserves_the_cell_search_refusal() {
+        let mut dec = Decider::default();
+        let weight = &Rational::one() + &Rational::one().mul_pow2(-6400);
+        let source = net(|_, _, z| z, weight.into(), &mut dec);
+        let span = source.bezier_patch([2, 2], source.domain(), &dec).unwrap();
+        let patch = RationalPatch::new(span, &mut dec).unwrap();
+        let mut cut = plane(Rational::from_ratio(1, 1_000_000_000_000).unwrap());
+        // Don't let the rational-pair cache realize the quotients first.
+        cut.ref_dir.x = Real::from_i64(2).sqrt();
+        let mut geom = GeomStore::new();
+        let plane = geom.add_surface(Surface::Plane(cut.clone()));
+        let patch = geom.add_surface(Surface::BSpline(patch.into()));
+        let (result, work) = with_operation_budget(100_000_000, || {
+            intersect_surfaces(&mut geom, plane, patch, &mut dec)
+        });
+        let reason = result.unwrap_err();
+        assert!(
+            SectionSurface::Plane(cut)
+                .plane_at_cell_search_limit(&reason)
+                .is_some()
+        );
+        assert!(!work.exhausted);
+        assert!((1..=CIRCLE_WORK).contains(&work.refunded));
     }
 
     #[test]

@@ -242,12 +242,19 @@ returns the segment between two of them.
 
 The attempt has a 250,000-unit cap, and its arithmetic is charged by the size
 of its numbers: the reads, the controls, the bounds, the exclusion and the
-proof. The steps that build the bounds are the search's own. They copy some
-bounds, and take binary64 copies for a quick first test, with no charge. The
-attempt reserves sixteen units for each limb of the control boxes before those
-steps run. A declined attempt returns every charge, and the cached-span cell
-search then runs exactly as on main. The search's own preparation and
-exclusion charge what they did.
+proof. Two blanket reservations cover what runs with no charge of its own.
+The steps that build the bounds are the search's. They copy some bounds, and
+take binary64 copies for a quick first test, so the attempt reserves sixteen
+units for each limb of the control boxes before those steps run. The returned
+segment keeps its six end coordinates as reals, and making a real from a
+fraction takes a binary64 enclosure, so the attempt reserves sixteen units for
+each limb of those coordinates before it builds the segment.
+
+The accounting stops there. Inside the bound-building helpers that the search
+also uses, and inside the curve constructor, single operations are not charged
+one by one: the two reservations stand for them. A declined attempt returns
+every charge, and the cached-span cell search then runs exactly as on main.
+The search's own preparation and exclusion charge what they did.
 
 Chart admission is unchanged, so the moved pose still pays for its charts.
 Scratch builds that bounded a failing atlas cell a second time, from the
@@ -261,7 +268,7 @@ a later item.
 ### Final replay
 
 This replay compared release builds of `ssi_case` at baseline
-`fec6609e0675` and at `65a3af5085ca`, on the same pinned corpus revision,
+`fec6609e0675` and at `7720a03eaf4b`, on the same pinned corpus revision,
 scorer mode, tolerance and work allowance as the graph-gap replay. Each build
 ran all 119 pairs in all four poses. The comparison read the raw runner
 answers, drawings and refusal codes and the unmodified scorer's verdicts from
@@ -303,16 +310,16 @@ charges all of its arithmetic.
 
 | Pose | Quilt charged work before | After | Of that, chart admission |
 | --- | ---: | ---: | ---: |
-| As given | 99,999,918 | 23,989 | 16,158 |
-| Moved | 99,999,998 | 10,736,541 | 10,728,128 |
-| Turned | 99,999,988 | 83,471 | 72,967 |
-| Scaled | 99,999,913 | 24,273 | 16,395 |
+| As given | 99,999,918 | 24,214 | 16,158 |
+| Moved | 99,999,998 | 10,736,798 | 10,728,128 |
+| Turned | 99,999,988 | 83,856 | 72,967 |
+| Scaled | 99,999,913 | 24,498 | 16,395 |
 
 The quilt refunds no work in any pose. Outside chart admission the quilt costs
-between 7,831 and 10,504 units. The moved and turned poses cost more than
+between 8,056 and 10,889 units. The moved and turned poses cost more than
 the as-given pose, and chart admission accounts for
-10,711,970 of the 10,712,552 more units when moved and
-56,809 of the 59,482 when turned.
+10,711,970 of the 10,712,584 more units when moved and
+56,809 of the 59,642 when turned.
 
 ### Checks outside the corpus
 
@@ -338,6 +345,12 @@ A unit test of the attempt tells its two ways of declining apart. With the
 face lifted three units, root exclusion ends the attempt. Lifted one unit, the
 faces still meet along half of the old border, so the roots survive exclusion
 and the border proof declines.
+
+Another unit test shifts the pair in x by a fraction close to 1/3 whose
+numerator and denominator have three limbs each. The border is still certified
+and the segment keeps that exact coordinate. The test also checks the segment
+reservation alone: it counts all six end coordinates, and with one unit less
+than it in the allowance nothing is built.
 
 ## The tracer's candidates on the corpus
 

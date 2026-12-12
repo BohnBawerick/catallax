@@ -233,14 +233,9 @@ impl<'a> Arcs<'a> {
 
     fn inside(&self, boundary: usize, p: &Point, sampled: &[NumericalTrim]) -> Option<bool> {
         let trims = &self.face.loops[boundary];
-        if self
-            .by_trim
+        self.by_trim
             .range((boundary, 0)..=(boundary, usize::MAX))
-            .next()
-            .is_none()
-        {
-            return None;
-        }
+            .next()?;
         let mut inside = false;
         for (i, trim) in trims.iter().enumerate() {
             if let Some(arc) = self.by_trim.get(&(boundary, i)) {

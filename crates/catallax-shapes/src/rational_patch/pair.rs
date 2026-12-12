@@ -559,16 +559,6 @@ struct Context {
 }
 
 impl Context {
-    fn new(sides: [Side; 2], rotation: [[Rational; 3]; 3]) -> Self {
-        let pairs = sides[0].spans.len() * sides[1].spans.len();
-        Self {
-            sides,
-            rotation,
-            equations: (0..pairs).map(|_| std::sync::OnceLock::new()).collect(),
-            correlated_fields: (0..pairs).map(|_| std::sync::OnceLock::new()).collect(),
-        }
-    }
-
     fn index(&self, spans: [usize; 2]) -> usize {
         spans[0] * self.sides[1].spans.len() + spans[1]
     }
@@ -664,8 +654,8 @@ impl Context {
 /// amount, only chooses the quaternion; the rotation is exact, and any
 /// rotation keeps the meeting. The identity stays unless another quaternion
 /// is clearly better.
-fn upright<'a>(
-    domains: impl Iterator<Item = &'a Domain>,
+fn upright(
+    source: Source<'_>,
     spans: &[[MPoly; 4]],
     dec: &mut Decider,
 ) -> Result<[[Rational; 3]; 3], Refusal> {
@@ -677,11 +667,11 @@ fn upright<'a>(
     dec.charge_work(terms.saturating_mul(16).saturating_add(4096))?;
     // Mean directions, each span's sum over its corners scaled to unit size.
     let mut means = [[0.0f64; 3]; 2];
-    for (domain, homogeneous) in domains.zip(spans) {
+    for ((_, _, span), homogeneous) in source.spans().zip(spans) {
         let partials = [0, 1].map(|axis| homogeneous.each_ref().map(|p| p.partial(axis)));
         let mut totals = [[0.0f64; 3]; 2];
-        for u in &domain[0] {
-            for v in &domain[1] {
+        for u in &span.domain[0] {
+            for v in &span.domain[1] {
                 let at = [u.to_f64_nearest(), v.to_f64_nearest()];
                 let h = homogeneous.each_ref().map(|p| approximate(p, at));
                 let [tu, tv] = partials.each_ref().map(|d| {
@@ -881,32 +871,30 @@ fn meeting(
     // the axes follow tilted surfaces once they are turned upright. An
     // offset of the turned patch is the turned offset.
     let spans = [rational_spans(this)?, rational_spans(other)?];
-    let rotation = upright(
-        this.spans().map(|(_, _, span)| &span.domain),
-        &spans[0],
-        dec,
-    )?;
+    let rotation = upright(this, &spans[0], dec)?;
     let [first, second] = spans;
     let sides = [
         Side::new(this, first, &rotation, distances[0].as_ref(), dec)?,
         Side::new(other, second, &rotation, distances[1].as_ref(), dec)?,
     ];
-    finish(
-        patches,
-        distances,
-        Context::new(sides, rotation),
-        (budget, start),
-        dec,
-    )
+    finish(patches, distances, sides, rotation, (budget, start), dec)
 }
 
 fn finish(
     patches: [Source<'_>; 2],
     distances: [Option<Rational>; 2],
-    context: Context,
+    sides: [Side; 2],
+    rotation: [[Rational; 3]; 3],
     (budget, start): (bool, u64),
     dec: &mut Decider,
 ) -> Result<PatchPairIntersection, Refusal> {
+    let pairs = sides[0].spans.len() * sides[1].spans.len();
+    let context = Context {
+        sides,
+        rotation,
+        equations: (0..pairs).map(|_| std::sync::OnceLock::new()).collect(),
+        correlated_fields: (0..pairs).map(|_| std::sync::OnceLock::new()).collect(),
+    };
     let reuse = patches
         .iter()
         .any(|source| matches!(source, Source::Original(_)));

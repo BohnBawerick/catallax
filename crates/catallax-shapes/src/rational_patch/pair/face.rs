@@ -157,6 +157,18 @@ pub(super) fn excluded(
     b: &Cell,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
+    excluded_passing(a, b, |cell, first| passed(ctx, cell, first), dec)
+}
+
+/// [`excluded`], with the borders a cell leaves to its neighbour given by
+/// `passed`. Its second argument is 0 for a first-patch cell and 2 for a
+/// second-patch one.
+pub(super) fn excluded_passing(
+    a: &Cell,
+    b: &Cell,
+    passed: impl Fn(&Cell, usize) -> Vec<usize>,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
     if disjoint(&a.bbox, &b.bbox, dec)? {
         return Ok(true);
     }
@@ -190,8 +202,8 @@ pub(super) fn excluded(
             let other = b.exact_box(dec)?[axis][usize::from(!high)].clone();
             dec.reserve_uncounted_arithmetic(&touch, &other, true)?;
             if touch == other
-                && (a.extreme_on_border(axis, high, &passed(ctx, a, 0), dec)?
-                    || b.extreme_on_border(axis, !high, &passed(ctx, b, 2), dec)?)
+                && (a.extreme_on_border(axis, high, &passed(a, 0), dec)?
+                    || b.extreme_on_border(axis, !high, &passed(b, 2), dec)?)
             {
                 return Ok(true);
             }

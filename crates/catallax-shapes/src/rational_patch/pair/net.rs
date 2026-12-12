@@ -759,6 +759,61 @@ impl Cell {
         SpanNets::new(domain, homogeneous, dec)?.into_cell(index, dec)
     }
 
+    /// The whole knot span with its position nets only, which is all that
+    /// exclusion reads. It has no tangent or normal nets, so it is never
+    /// proved against anything.
+    pub(super) fn position_span(
+        index: usize,
+        domain: Domain,
+        homogeneous: &[MPoly; 4],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let mut local = Vec::with_capacity(4);
+        for poly in homogeneous {
+            local.push(Dense::local(poly, &domain, dec)?);
+        }
+        let deg = local
+            .iter()
+            .fold([0, 0], |d, p| [d[0].max(p.deg[0]), d[1].max(p.deg[1])]);
+        let mut h = Vec::with_capacity(4);
+        for poly in &local {
+            h.push(poly.padded(deg).bernstein(dec)?);
+        }
+        let h: [Grid; 4] = h.try_into().expect("four");
+        if !h[3].all_positive() {
+            return Err(Refusal::new(
+                "intersect.spline-pair-weights",
+                "a knot span has a homogeneous weight control that is not positive",
+            ));
+        }
+        let one = Rational::one();
+        let mut unit_weight = true;
+        for weight in &h[3].v {
+            if !dec.exact_eq(weight, &one)? {
+                unit_weight = false;
+                break;
+            }
+        }
+        // `finish` copies the outward boxes, the direction and the slab to
+        // binary64 with no charge of their own. No copy is wider than the
+        // controls it comes from, so eight units for each limb of the nets
+        // pay for all of them before they are made.
+        let net_limbs = h.iter().flat_map(|grid| &grid.v).map(limbs).sum::<u64>();
+        dec.charge_work(net_limbs.saturating_mul(8))?;
+        let unit = [Rational::zero(), one];
+        Self::finish(
+            index,
+            domain,
+            [unit.clone(), unit],
+            0,
+            unit_weight,
+            h,
+            None,
+            None,
+            dec,
+        )
+    }
+
     /// The whole knot span of an offset: the support's control net, the
     /// nets of `N` and `N . N`, and the offset's tangent nets, all from the
     /// span's exact global polynomials.

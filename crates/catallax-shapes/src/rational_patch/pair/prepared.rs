@@ -182,23 +182,13 @@ pub(super) fn meeting_cached(
         dec.stats().work
     };
     let spans = [rational_spans(this)?, rational_spans(other)?];
-    let rotation = upright(
-        this.spans().map(|(_, _, span)| &span.domain),
-        &spans[0],
-        dec,
-    )?;
+    let rotation = upright(this, &spans[0], dec)?;
     let [first, second] = spans;
     let sides = [
         Side::cached(this, first, &rotation, dec)?,
         Side::cached(other, second, &rotation, dec)?,
     ];
-    finish(
-        patches,
-        [None, None],
-        Context::new(sides, rotation),
-        (budget, start),
-        dec,
-    )
+    finish(patches, [None, None], sides, rotation, (budget, start), dec)
 }
 
 /// The straight border proof first, on the faces' original tensor spans.

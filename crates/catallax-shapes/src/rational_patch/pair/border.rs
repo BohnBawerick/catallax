@@ -12,7 +12,7 @@ fn declined() -> Refusal {
     )
 }
 
-/// Most work one attempt may charge: the two source spans' preparation, their
+/// Most work one attempt may charge: the two source spans' root cells, their
 /// root exclusion and the border proof.
 const BORDER_WORK: u64 = 250_000;
 
@@ -20,10 +20,12 @@ const BORDER_WORK: u64 = 250_000;
 /// it is their whole meeting and they cross along it.
 ///
 /// The attempt reads the faces as their original tensor spans, one cell
-/// each, so it does not depend on how many charts admission cut them into.
-/// It asks the existing root exclusion about that one pair first and proves
-/// the border only if the pair survives. Every charge of a declined attempt
-/// goes back, and the caller's search starts with the allowance it had.
+/// each, and reads no chart, so it does not depend on how many charts
+/// admission cut them into. It asks the existing root exclusion about that
+/// one pair first and proves the border only if the pair survives. Its
+/// arithmetic is charged inside the cap, by the size of its numbers. Every
+/// charge of a declined attempt goes back, and the caller's search starts
+/// with the allowance it had.
 pub(super) fn prove(atlases: [&RationalAtlas; 2], dec: &mut Decider) -> Option<BSplineCurve> {
     let sources = atlases.map(RationalAtlas::source);
     if !catallax_numbers::operation_budget_active()
@@ -38,9 +40,10 @@ pub(super) fn prove(atlases: [&RationalAtlas; 2], dec: &mut Decider) -> Option<B
     }
     catallax_numbers::capped_attempt(|| {
         catallax_numbers::cap_attempt(BORDER_WORK);
-        let context = span_context(sources, dec)?;
-        let [first, second] = context.sides.each_ref().map(|side| &side.spans[0].root);
-        if face::excluded(&context, first, second, dec)? {
+        let first = root(sources[0], dec)?;
+        let second = root(sources[1], dec)?;
+        // A whole physical span leaves no border to a neighbour.
+        if face::excluded_passing(&first, &second, |_, _| Vec::new(), dec)? {
             return Err(declined());
         }
         certify(sources, dec)
@@ -48,50 +51,23 @@ pub(super) fn prove(atlases: [&RationalAtlas; 2], dec: &mut Decider) -> Option<B
     .ok()
 }
 
-fn whole_span(source: &BSplineSurface, dec: &mut Decider) -> Result<(Domain, [MPoly; 4]), Refusal> {
+/// One face as the root cell of its single tensor span, in the face's own
+/// frame, with the position nets that root exclusion reads and nothing else.
+///
+/// No chart is read and no cover is checked again. Atlas admission cuts a
+/// tensor span into a grid of charts and joins neighbours cut from the same
+/// span without a further test. The one atlas of a nonperiodic source with a
+/// single span is therefore that whole grid: the face is its whole tensor
+/// rectangle, and all four borders are physical.
+fn root(source: &BSplineSurface, dec: &mut Decider) -> Result<Cell, Refusal> {
+    // One clamped span per direction, so its knot index is the degree.
     let homogeneous = source.rational_span_polynomials(source.degrees(), dec)?;
     let [u, v] = source.domain();
     let domain = [
         [dec.exact_clone(u[0])?, dec.exact_clone(u[1])?],
         [dec.exact_clone(v[0])?, dec.exact_clone(v[1])?],
     ];
-    Ok((domain, homogeneous))
-}
-
-fn physical_side(
-    (domain, homogeneous): &(Domain, [MPoly; 4]),
-    rotation: &[[Rational; 3]; 3],
-    dec: &mut Decider,
-) -> Result<Side, Refusal> {
-    let polynomials = SpanPolynomials::new(homogeneous, rotation, dec)?;
-    let root = Cell::span(0, domain, &polynomials.homogeneous, None, dec)?;
-    Ok(Side {
-        periodic: [None, None],
-        distance: None,
-        spans: vec![SideSpan {
-            chart: 0,
-            local_span: 0,
-            physical: [true; 4],
-            polynomials: PolynomialStorage::Owned(polynomials),
-            offset: None,
-            root: Arc::new(root),
-        }],
-    })
-}
-
-fn span_context(sources: [&BSplineSurface; 2], dec: &mut Decider) -> Result<Context, Refusal> {
-    let first = whole_span(sources[0], dec)?;
-    let second = whole_span(sources[1], dec)?;
-    let rotation = upright(
-        std::iter::once(&first.0),
-        std::slice::from_ref(&first.1),
-        dec,
-    )?;
-    let sides = [
-        physical_side(&first, &rotation, dec)?,
-        physical_side(&second, &rotation, dec)?,
-    ];
-    Ok(Context::new(sides, rotation))
+    Cell::position_span(0, domain, &homogeneous, dec)
 }
 
 fn delta(a: &Point3, b: &Point3, dec: &mut Decider) -> Result<V3, Refusal> {
@@ -137,6 +113,8 @@ fn extrusion(source: &BSplineSurface, dec: &mut Decider) -> Result<V3, Refusal> 
 }
 
 fn certify(sources: [&BSplineSurface; 2], dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
+    // One clamped span per direction, and each face is its whole tensor
+    // rectangle, whatever charts admission cut (see `root`).
     let [a, b] = sources.map(BSplineSurface::controls);
     for (i, j) in [(0, 4), (4, 0)] {
         if !same(&a[i], &b[j], dec)? || !same(&a[i + 1], &b[j + 1], dec)? {

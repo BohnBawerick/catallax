@@ -83,14 +83,20 @@ pub struct SpanPolynomialEvaluator<'a> {
 
 impl SpanPolynomialEvaluator<'_> {
     /// Evaluates the same global homogeneous polynomials as
-    /// [`BSplineSurface::span_polynomials`]. Any span order is valid; u-major
-    /// order reuses overlapping columns with only one knot window retained.
+    /// [`BSplineSurface::span_polynomials`]. Spans must advance in u-major
+    /// order. Spans can be skipped; only one knot window is retained.
     pub fn evaluate(&mut self, span: [usize; 2], dec: &Decider) -> Result<[RealPoly; 4], Refusal> {
         dec.check_deadline()?;
         self.surface.span_domain(span)?;
         let [u, v] = span;
         let first_v = v - self.surface.data.degrees[1];
-        if u != self.first[0] || first_v < self.first[1] {
+        if [u, first_v] <= self.first {
+            return Err(Refusal::new(
+                "shapes.bspline-span-order",
+                "span polynomial queries must advance in u-major order",
+            ));
+        }
+        if u != self.first[0] {
             self.columns.clear();
         } else {
             let discard = (first_v - self.first[1]).min(self.columns.len());
@@ -114,7 +120,7 @@ impl BSplineSurface {
             .flat_map(move |u| net.spans(1).map(move |v| [u, v]))
     }
 
-    /// Creates a local evaluator for a series of span polynomial queries.
+    /// Creates a local evaluator for a forward traversal of the knot spans.
     pub fn span_polynomial_evaluator(&self) -> SpanPolynomialEvaluator<'_> {
         SpanPolynomialEvaluator {
             surface: self,
@@ -921,40 +927,47 @@ mod budget_tests {
     }
 
     #[test]
-    fn cached_columns_preserve_algebraic_definitions_when_spans_are_revisited() {
+    fn sparse_span_scan_preserves_exact_algebraic_coefficients() {
         let root = Real::from_i64(2).sqrt();
-        let controls = (0..12)
-            .map(|i| {
-                Point3::new(
-                    &root * &Real::from_i64(i % 3),
-                    Real::from_i64(i / 3),
-                    Real::from_i64(i % 5),
-                )
+        let controls = (0..=1)
+            .flat_map(|u| {
+                let x = if u == 0 { Real::zero() } else { root.clone() };
+                (0..=4)
+                    .map(move |v| Point3::new(x.clone(), Real::from_i64(v), Real::from_i64(u * v)))
             })
             .collect();
-        let knots = [[0, 0, 1, 2, 2].as_slice(), [0, 0, 0, 1, 2, 2, 2].as_slice()]
+        let knots = [[0, 0, 1, 1].as_slice(), [0, 0, 1, 2, 3, 4, 4].as_slice()]
             .map(|axis| axis.iter().copied().map(Rational::from_i64).collect());
         let mut dec = Decider::default();
         let surface = BSplineSurface::new(
-            [1, 2],
+            [1, 1],
             knots,
-            [3, 4],
+            [2, 5],
             controls,
-            vec![Real::one(); 12],
+            vec![Real::one(); 10],
             &mut dec,
         )
         .unwrap();
+        // Each patch is the bilinear interpolation of (sqrt(2)u, v, uv).
+        let u = RealPoly::var(2, 0);
+        let v = RealPoly::var(2, 1);
+        let expected = [
+            u.scale(&root),
+            v.clone(),
+            &u * &v,
+            RealPoly::constant(2, Real::one()),
+        ];
         let mut evaluator = surface.span_polynomial_evaluator();
-        for span in [[1, 2], [1, 3], [1, 2], [2, 3], [2, 3], [2, 2]] {
-            let expected = surface.span_polynomials(span, &dec).unwrap();
+        for span in [[1, 1], [1, 2], [1, 4]] {
             let actual = evaluator.evaluate(span, &dec).unwrap();
-            assert!(
-                actual
-                    .iter()
-                    .zip(&expected)
-                    .all(|(a, b)| a.same_definition(b))
-            );
+            for (actual, expected) in actual.iter().zip(&expected) {
+                assert!(actual.equals(expected, &mut dec).unwrap(), "span {span:?}");
+            }
         }
+        assert_eq!(
+            evaluator.evaluate([1, 3], &dec).unwrap_err().code,
+            "shapes.bspline-span-order"
+        );
     }
 
     #[test]

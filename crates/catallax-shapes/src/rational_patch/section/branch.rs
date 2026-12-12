@@ -80,6 +80,17 @@ impl PatchSectionBranch {
         &self.charts
     }
 
+    /// Whether a knot span visited by the branch has rational homogeneous
+    /// coefficients. Only such a span can supply a rational chart probe.
+    pub fn has_rational_span(&self) -> bool {
+        self.cells.iter().any(|cell| {
+            self.span(cell)
+                .coordinates
+                .iter()
+                .all(|p| p.rational().is_some())
+        })
+    }
+
     /// Ordered graph cells, as `(chart index, solved axis, UV bounds, ends)`.
     /// All parameters are in the retained chart's knot coordinates.
     #[allow(clippy::type_complexity)]

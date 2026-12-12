@@ -232,20 +232,20 @@ fn wall_parity(
                 )
         })
     };
+    let ray = |model: &mut Model, direction, dec: &mut Decider| {
+        match ray_parity_owned(model, &others, point, direction, dec) {
+            Err(refusal) if !refusal.code.starts_with("numbers.") => Ok(None),
+            result => result,
+        }
+    };
     for direction in clear_directions() {
         let direction = direction.to_real();
         if !clears(model, None, &direction) {
             continue;
         }
         dec.charge_work(1)?;
-        // A face that cannot place this ray's hit leaves this ray undecided.
-        // Another ray may miss that face, so only the allowance and the
-        // deadline end the search.
-        match ray_parity_owned(model, &others, point, direction, dec) {
-            Ok(Some(inside)) => return Ok(Some(answer(inside))),
-            Ok(None) => {}
-            Err(refusal) if refusal.code.starts_with("numbers.") => return Err(refusal),
-            Err(_) => {}
+        if let Some(inside) = ray(model, direction, dec)? {
+            return Ok(Some(answer(inside)));
         }
     }
     let here = [&point.x, &point.y, &point.z].map(|x| x.approx().mid());
@@ -292,12 +292,9 @@ fn wall_parity(
             {
                 continue;
             }
-            match ray_parity_owned(model, &others, point, direction, dec) {
+            if let Some(inside) = ray(model, direction, dec)? {
                 // The aimed patch adds one crossing.
-                Ok(Some(inside)) => return Ok(Some(answer(!inside))),
-                Ok(None) => {}
-                Err(refusal) if refusal.code.starts_with("numbers.") => return Err(refusal),
-                Err(_) => {}
+                return Ok(Some(answer(!inside)));
             }
         }
     }

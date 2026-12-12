@@ -14,6 +14,40 @@ fn linear_knots() -> Vec<Rational> {
 }
 
 #[test]
+fn a_shared_knot_keeps_the_selected_rational_span() {
+    let mut dec = Decider::default();
+    let xs = [
+        -&Real::from_rational(r("2")).sqrt(),
+        Real::zero(),
+        Real::one(),
+    ];
+    let controls = xs
+        .into_iter()
+        .flat_map(|x| [Real::zero(), Real::one()].map(|y| Point3::new(x.clone(), y, Real::zero())))
+        .collect();
+    let carrier = BSplineSurface::new(
+        [1, 1],
+        [["0", "0", "1/2", "1", "1"].map(r).to_vec(), linear_knots()],
+        [3, 2],
+        controls,
+        vec![Real::one(); 6],
+        &mut dec,
+    )
+    .unwrap();
+    let patch = RationalPatch::new(carrier, &mut dec).unwrap();
+    let knot = [r("1/2"), r("1/4")];
+    let right = [2, 1];
+    let point = patch.point_kept(right, &knot, &mut dec).unwrap();
+    let exact = point.as_rational().unwrap();
+    assert_eq!([exact.x, exact.y, exact.z], [r("0"), r("1/4"), r("0")]);
+    assert!(
+        patch
+            .point_kept(right, &[r("1/4"), r("1/4")], &mut dec)
+            .is_err()
+    );
+}
+
+#[test]
 fn display_stations_keep_exact_order_and_deduplicate_algebraic_values() {
     let mut dec = Decider::default();
     let patch = RationalPatch::new(

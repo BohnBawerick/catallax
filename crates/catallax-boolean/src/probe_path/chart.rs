@@ -222,5 +222,5 @@ pub(crate) fn probe(
     }
     // The patch keeps the end with its parameters, so that placing it on the
     // face afterwards solves nothing.
-    Ok(ChartProbe::Found(patch.point_kept(&to, dec)?))
+    Ok(ChartProbe::Found(patch.point_kept(span, &to, dec)?))
 }

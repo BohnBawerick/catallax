@@ -291,13 +291,10 @@ struct ProjectedCircle {
     center: [Ball; 2],
     enclosing_radius: Rational,
     interior_radius: Option<Rational>,
-    // The sign of the circle's normal along the plane's, read with the
-    // interior radius. It is not zero where that radius is positive.
-    facing: Sign,
-    // How far the circle leans out of the plane, read with the interior
-    // radius: (1 - c) / (1 + c) for the least cosine c between the normals,
-    // and zero for a circle in the plane.
-    lean: Rational,
+    // With the interior radius: the circle's normal along the plane's, as
+    // their dot product and as the cosine of the angle between them. The dot
+    // product is not zero where that radius is positive.
+    along: Option<[Ball; 2]>,
 }
 
 fn projected_circle(
@@ -320,8 +317,7 @@ fn projected_circle(
         .enclose_budgeted_at(&circle.radius_sq, BITS)?
         .sqrt()
         .ok_or_else(|| bad("trim", "circular boundary radius is unresolved"))?;
-    let mut facing = Sign::Zero;
-    let mut lean = Rational::zero();
+    let mut along = None;
     let interior_radius = if outer {
         let Surface::Plane(plane) = &face.surface else {
             return Err(bad("trim", "circular boundary needs a planar support"));
@@ -339,11 +335,6 @@ fn projected_circle(
         let dot = &normal[0] * &plane_normal[0]
             + &normal[1] * &plane_normal[1]
             + &normal[2] * &plane_normal[2];
-        if dot.lo().sign() == Sign::Positive {
-            facing = Sign::Positive;
-        } else if dot.hi().sign() == Sign::Negative {
-            facing = Sign::Negative;
-        }
         let normal_sq = normal[0].square() + normal[1].square() + normal[2].square();
         let plane_sq =
             plane_normal[0].square() + plane_normal[1].square() + plane_normal[2].square();
@@ -352,23 +343,11 @@ fn projected_circle(
             .checked_div(&(normal_sq * plane_sq))
             .and_then(|value| value.sqrt())
             .ok_or_else(|| bad("trim", "circular outer projection is unresolved"))?;
-        // A circle in the plane does not lean, and the enclosure cannot say
-        // so: its lower end stays under one. Rational normals are compared
-        // exactly. Others are along the plane's when the enclosure reaches
-        // one.
-        let level = match (rationals(&circle.normal), rationals(&plane.normal)) {
-            (Some(own), Some(support)) => (0..3).all(|axis| {
-                let (next, last) = ((axis + 1) % 3, (axis + 2) % 3);
-                own[next] * support[last] == own[last] * support[next]
-            }),
-            _ => cosine.hi() >= Rational::one(),
-        };
-        if !level {
-            lean = (Rational::one() - cosine.lo()) / (Rational::one() + cosine.lo());
-        }
         // A tilted circle projects to an ellipse. Its inscribed disk uses
         // r*|cos(angle)|, not the enclosing radius used for holes.
-        Some(&(&radius.lo() * &cosine.lo()) - tolerance)
+        let interior = &(&radius.lo() * &cosine.lo()) - tolerance;
+        along = Some([dot, cosine]);
+        Some(interior)
     } else {
         None
     };
@@ -376,9 +355,33 @@ fn projected_circle(
         center,
         enclosing_radius: &radius.hi() + tolerance,
         interior_radius,
-        facing,
-        lean,
+        along,
     })
+}
+
+// How far a circle leans out of its face's plane: (1 - c) / (1 + c) for the
+// least cosine c of the angle between the two normals, and zero for a circle
+// in the plane.
+//
+// The cosine's enclosure cannot say that a circle is in the plane: its lower
+// end stays under one. Rational normals are compared exactly. Others are
+// along the plane's when the enclosure reaches one.
+fn lean(face: &NumericalFace, circle: &catallax_shapes::Circle, cosine: &Ball) -> Rational {
+    let level = match &face.surface {
+        Surface::Plane(plane) => match (rationals(&circle.normal), rationals(&plane.normal)) {
+            (Some(own), Some(support)) => (0..3).all(|axis| {
+                let (next, last) = ((axis + 1) % 3, (axis + 2) % 3);
+                own[next] * support[last] == own[last] * support[next]
+            }),
+            _ => cosine.hi() >= Rational::one(),
+        },
+        _ => false,
+    };
+    if level {
+        Rational::zero()
+    } else {
+        (Rational::one() - cosine.lo()) / (Rational::one() + cosine.lo())
+    }
 }
 
 // A vector's components where all three are rational.
@@ -457,10 +460,7 @@ impl HoldingArc {
         // The wedge from `a` round to `b` the way the arc turns, as the two
         // ends sit: under a half turn when `b` is on the turning side of
         // `a`, over when it is on the other.
-        let across = super::orient(center, a, b);
-        let along = (0..2)
-            .map(|axis| (&a[axis] - &center[axis]) * (&b[axis] - &center[axis]))
-            .fold(Rational::zero(), |sum, product| sum + product);
+        let [across, along] = self.about(a, b);
         let wide = self.span > Ball::pi(BITS).mid();
         let meets_arc = match (across.sign(), along.sign()) {
             // Both ends on one ray from the centre: no turn or a whole one.
@@ -483,17 +483,83 @@ impl HoldingArc {
         meets_arc != meets_chord
     }
 
+    // The cross and dot products of the two ends' offsets from the centre.
+    fn about(&self, a: &[Rational; 2], b: &[Rational; 2]) -> [Rational; 2] {
+        let center = &self.center;
+        let along = (0..2)
+            .map(|axis| (&a[axis] - &center[axis]) * (&b[axis] - &center[axis]))
+            .fold(Rational::zero(), |sum, product| sum + product);
+        [super::orient(center, a, b), along]
+    }
+
+    /// Whether the declared ends `a` and `b` settle how far the arc turns.
+    ///
+    /// `offset` bounds the sine of the angle at the centre between a
+    /// declared end and the arc's own end. `lean` bounds the sine of the
+    /// angle by which a leaning circle's image runs ahead of the circle or
+    /// behind it. So the arc's turn is within twice both angles of its span,
+    /// and it ends at the second declared end. The turns that end there are
+    /// whole turns apart. `passes_start` takes the one nearest the span,
+    /// and that is the arc's turn unless the next nearest is within those
+    /// bounds too. Then two turns fit, and the ends do not place the arc.
+    ///
+    /// A circle in the plane does not lean, and clearance kept both its
+    /// offsets under a quarter turn, so its ends always settle the turn.
+    fn placed(&self, [a, b]: &[[Rational; 2]; 2], lean: &Rational, offset: &Rational) -> bool {
+        let one = Rational::one();
+        if *offset >= one {
+            return false;
+        }
+        let (lean_sq, offset_sq) = (lean * lean, offset * offset);
+        // Both angles together under a quarter turn: the next nearest turn
+        // is over a half turn from the span, beyond the bounds.
+        if lean.sign() == Sign::Zero || &lean_sq + &offset_sq < one {
+            return true;
+        }
+        let ball = |value: &Rational| Ball::from_rational(value, BITS);
+        // The cosine of twice both angles together.
+        let Some(root) = ball(&((&one - &lean_sq) * (&one - &offset_sq))).sqrt() else {
+            return false;
+        };
+        let two = Rational::from_i64(2);
+        let bound = &ball(&((&one - &(&two * &lean_sq)) * (&one - &(&two * &offset_sq))))
+            - &(&ball(&(&(lean * offset) * &Rational::from_i64(4))) * &root);
+        // The cosine of the short way from the first end, turned by the
+        // span, to the second end, times both ends' distances from the
+        // centre.
+        let [across, along] = self.about(a, b);
+        let span = ball(&self.span);
+        let sine = if self.turn == Sign::Positive {
+            span.sin()
+        } else {
+            -span.sin()
+        };
+        let short_way = &(&span.cos() * &ball(&along)) + &(&sine * &ball(&across));
+        let center = &self.center;
+        let far = [a, b]
+            .map(|end| {
+                let (x, y) = (&end[0] - &center[0], &end[1] - &center[1]);
+                &x * &x + &y * &y
+            })
+            .into_iter()
+            .fold(one, |product, length| product * length);
+        let Some(far) = ball(&far).sqrt() else {
+            return false;
+        };
+        // The next nearest turn is out of bounds when the short way is under
+        // a whole turn less twice both angles.
+        certain(&(&short_way - &(&bound * &far))) == Sign::Positive
+    }
+
     /// Whether the arc's angle is a whole turn away from the wedge its ends
     /// show. `across` and `along` are the cross and dot products of the
     /// ends' offsets from the centre.
     ///
     /// The arc turns from the first end by its parameter span and then the
     /// short way to the second end. A declared end can sit off the arc's own
-    /// end, and that short way makes up for both offsets. Their sum stays
-    /// under a half turn while each declared end is nearer to the arc's end
-    /// than that end is to the centre, which clearance gives for ends
-    /// within twice the tolerance that bounds them. The wedge is a whole
-    /// turn out when the short way passes the first end's direction.
+    /// end, and that short way makes up for both offsets. `placed` has
+    /// shown that no other turn fits them. The wedge is a whole turn out
+    /// when the short way passes the first end's direction.
     fn passes_start(&self, across: &Rational, along: &Rational, wide: bool) -> bool {
         let against = opposite(self.turn);
         let span = Ball::from_rational(&self.span, BITS);
@@ -585,17 +651,18 @@ impl<'a> ClearedCircles<'a> {
                 .edges
                 .get(trim.edge)
                 .is_some_and(|edge| matches!(edge.curve, Curve::Line(_)));
-            let chords = sampled.chunks(SUBDIVISIONS as usize).nth(index);
-            if let Some(chords) = chords.filter(|_| line) {
-                for chord in chords {
+            if line {
+                // The sampler gives each trim its chords, in order.
+                let first = index * SUBDIVISIONS as usize;
+                for chord in &sampled[first..first + SUBDIVISIONS as usize] {
                     inside ^= crosses(&chord.uv[0], &chord.uv[1]);
                 }
-            } else {
-                let [a, b] = &trim.uv;
-                inside ^= crosses(a, b);
-                if let Some(arc) = rim.arcs.get(&index) {
-                    inside ^= arc.segment_holds(a, b, point);
-                }
+                continue;
+            }
+            let [a, b] = &trim.uv;
+            inside ^= crosses(a, b);
+            if let Some(arc) = rim.arcs.get(&index) {
+                inside ^= arc.segment_holds(a, b, point);
             }
         }
         Some(inside)
@@ -728,40 +795,30 @@ fn circle_clearance(
                     if !clear {
                         return Err(bad("trim", "circular arc lacks continuous rim clearance"));
                     }
-                    if let (true, Some(radius)) = (holds_rim, &other.interior_radius) {
+                    if let (true, Some(radius), Some([dot, cosine])) =
+                        (holds_rim, &other.interior_radius, &other.along)
+                    {
+                        let span = &edge.parameters[1] - &edge.parameters[0];
+                        let forward =
+                            (span.sign() == Sign::Positive) == (trim.sense == Sense::Same);
+                        let facing = certain(dot);
+                        let holding = HoldingArc {
+                            center: other.center.each_ref().map(Ball::mid),
+                            turn: if forward { facing } else { opposite(facing) },
+                            span: span.abs(),
+                        };
                         // The rim's side of this arc is read from the trim's
-                        // declared ends, which may sit up to twice `ends`
-                        // from the arc's own. The angle those two offsets
-                        // can turn at the centre, with the angle a leaning
-                        // circle's image adds, must stay under a half turn.
-                        // Otherwise the ends do not place the arc. A circle
-                        // in the plane always passes: clearance kept twice
-                        // `tolerance`, which is no less, under its radius.
-                        let reach = radius + tolerance;
-                        let offset = ends.mul_pow2(1);
-                        if &offset * &offset + &(&other.lean * &other.lean) * &(&reach * &reach)
-                            >= &reach * &reach
-                        {
+                        // declared ends. Each may sit up to twice `ends`
+                        // from the arc's own end, which is no nearer to the
+                        // centre than the inscribed radius.
+                        let offset = ends.mul_pow2(1) / (radius + tolerance);
+                        if !holding.placed(&trim.uv, &lean(face, arc, cosine), &offset) {
                             return Err(bad(
                                 "trim",
                                 "a leaning circular arc cannot place a complete rim at this tolerance",
                             ));
                         }
-                        let span = &edge.parameters[1] - &edge.parameters[0];
-                        let forward =
-                            (span.sign() == Sign::Positive) == (trim.sense == Sense::Same);
-                        arcs.insert(
-                            index,
-                            HoldingArc {
-                                center: other.center.each_ref().map(Ball::mid),
-                                turn: if forward {
-                                    other.facing
-                                } else {
-                                    opposite(other.facing)
-                                },
-                                span: span.abs(),
-                            },
-                        );
+                        arcs.insert(index, holding);
                     }
                     continue;
                 }

@@ -119,6 +119,7 @@ const HALF_ANNULUS_SURFACE_MAIN_WORK: [u64; 2] = [22_074, 22_074];
 const SHORT_ARC_RECORDED_MAIN_WORK: [u64; 2] = [16_828, 16_828];
 const FAR_ENDS_RECORDED_MAIN_WORK: [u64; 2] = [7_836, 7_836];
 const LEANING_ARC_RECORDED_MAIN_WORK: [u64; 2] = [7_836, 7_836];
+const LEANING_ARC_WIDE_RECORDED_MAIN_WORK: [u64; 2] = [7_836, 7_836];
 // Without and with whole turns added to the arcs' parameters.
 const HALF_ANNULUS_RECORDED_MAIN_WORK: [[u64; 2]; 2] = [[13_730, 13_730], [13_730, 13_730]];
 
@@ -745,6 +746,15 @@ fn a_short_arc_with_declared_ends_off_its_own_keeps_its_rim_outside() {
             "0.001",
             LEANING_ARC_RECORDED_MAIN_WORK,
         ),
+        // The recorded tolerance is as large. Twice it could carry an end
+        // far round the centre, yet the ends are declared beside each other
+        // and the arc is short, so one turn fits.
+        (
+            rim_at_centre_of_short_leaning_arc(),
+            "0.399",
+            "0.399",
+            LEANING_ARC_WIDE_RECORDED_MAIN_WORK,
+        ),
     ] {
         let options = NumericalOptions {
             tolerance_mm: q(limit),
@@ -767,7 +777,7 @@ fn a_short_arc_with_declared_ends_off_its_own_keeps_its_rim_outside() {
 }
 
 #[test]
-fn a_leaning_arc_that_cannot_place_a_rim_at_its_centre_refuses() {
+fn a_leaning_arc_refuses_only_where_two_turns_fit_its_declared_ends() {
     let (mut face, mut edges) = split_annulus("0", false);
     let Curve::Circle(rim) = &mut edges[1].curve else {
         unreachable!()
@@ -781,9 +791,9 @@ fn a_leaning_arc_that_cannot_place_a_rim_at_its_centre_refuses() {
         uv: [at.clone(), at],
     }]);
     // A complete rim sits at the carrier's centre of the split hole's two
-    // arcs. Gives the arcs a normal, then runs clearance and reads how far
-    // their circle leans.
-    let mut probe = |normal: [&str; 3], tolerance: &str, ends: &str| {
+    // arcs. Gives the arcs a normal and the first arc's trim a second
+    // declared end, then runs clearance and reads how far the arcs lean.
+    let mut probe = |normal: [&str; 3], second: [&str; 2], tolerance: &str, ends: &str| {
         for edge in &mut edges[2..4] {
             let Curve::Circle(circle) = &mut edge.curve else {
                 unreachable!()
@@ -791,38 +801,55 @@ fn a_leaning_arc_that_cannot_place_a_rim_at_its_centre_refuses() {
             let [x, y, z] = normal.map(q);
             circle.normal = RVector3::new(x, y, z).to_real();
         }
+        face.loops[1][0].uv[1] = second.map(q);
         let dec = &mut Decider::default();
         let Curve::Circle(arc) = &edges[2].curve else {
             unreachable!()
         };
-        let lean = projected_circle(&face, arc, true, &q(tolerance), dec)
+        let [_, cosine] = projected_circle(&face, arc, true, &q(tolerance), dec)
             .unwrap()
-            .lean;
+            .along
+            .unwrap();
         let cleared = circle_clearance(&face, &edges, &q(tolerance), &q(ends), dec);
-        (cleared.map(|_| ()), lean)
+        (cleared.map(|_| ()), lean(&face, arc, &cosine))
     };
+    // The first arc is a half turn from (0, 1) to (0, -1). `beside` declares
+    // its second end two degrees from its first instead.
+    let (across, beside) = (["0", "-1"], ["0.035", "0.999"]);
 
     // Arcs that lean 37 degrees out of the plane. Their carrier's image
-    // holds the rim at a clearance of 0.399. Ends within twice 0.001 or
-    // twice 0.39 of the arcs' own still say which way round the centre each
-    // arc goes. Ends within twice 0.399 do not.
+    // holds the rim at a clearance of 0.399. Declared a half turn apart, the
+    // ends of a half turn fit one turn only, whatever bounds them.
     let leaning = ["0", "3/5", "4/5"];
-    probe(leaning, "0.399", "0.001").0.unwrap();
-    probe(leaning, "0.399", "0.39").0.unwrap();
-    let error = probe(leaning, "0.399", "0.399").0.unwrap_err();
+    for ends in ["0.001", "0.39", "0.399"] {
+        probe(leaning, across, "0.399", ends).0.unwrap();
+    }
+    // Declared beside the first end, the second end is a half turn from
+    // where the span ends, either way round. Both ways fit ends within
+    // twice 0.399 of the arc's own, and the arc refuses. Bounds of twice
+    // 0.39 are under a quarter turn, where at most one way fits.
+    probe(leaning, beside, "0.399", "0.39").0.unwrap();
+    let error = probe(leaning, beside, "0.399", "0.399").0.unwrap_err();
     assert_eq!(error.code, "numerical.invalid-trim");
     assert!(error.to_string().contains("leaning circular arc"));
 
     // A circle in the plane does not lean, whichever way its normal points
     // and however long it is, also where the normal has no exact enclosure.
-    // Its arcs never refuse this way.
+    // Its arcs never refuse this way, wherever their ends are declared.
     for level in [["0", "0", "1"], ["0", "0", "-1/3"], ["0", "0", "7"]] {
-        let (cleared, lean) = probe(level, "0.499", "0.499");
-        cleared.unwrap();
-        assert_eq!(lean, Rational::zero(), "{level:?}");
+        for second in [across, beside] {
+            let (cleared, lean) = probe(level, second, "0.499", "0.499");
+            cleared.unwrap();
+            assert_eq!(lean, Rational::zero(), "{level:?}");
+        }
     }
     // The slightest lean still counts.
-    let (_, lean) = probe(["0", "1/1180591620717411303424", "1"], "0.001", "0.001");
+    let (_, lean) = probe(
+        ["0", "1/1180591620717411303424", "1"],
+        across,
+        "0.001",
+        "0.001",
+    );
     assert_eq!(lean.sign(), Sign::Positive);
 }
 

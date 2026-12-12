@@ -409,7 +409,6 @@ impl Context {
         kind: catallax_recipe::BooleanKind,
         operation: &Step,
         recipe: &Recipe,
-        prove_separation: bool,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let source = Arc::clone(&self.bodies[target]);
@@ -422,7 +421,6 @@ impl Context {
             kind,
             step.as_str(),
             &|face| source.origins.get(face).cloned().unwrap_or_default(),
-            prove_separation,
             dec,
         )?;
         self.bodies.insert(

@@ -1902,22 +1902,20 @@ fn curvature_box_bore_uses_the_existing_boolean() {
         json!({"id":"drilled","op":"boolean","kind":"subtract","target":target,"tool":"bore"}),
     ]);
     doc["result"] = json!("drilled");
-    let recipe = parse(&doc).unwrap();
-    let ((outcome, work), log) = catallax_numbers::with_operation_log(|| {
-        with_operation_budget(52_000_000, || {
-            evaluate_incremental_outcome(
-                &recipe,
-                None,
-                &Default::default(),
-                &mut Decider::default(),
-            )
-        })
-    });
-    let bore = log.iter().find(|entry| entry.id == "drilled");
+    let (result, log) =
+        catallax_numbers::with_operation_log(|| exported_case(doc, "rolling-box-cut", 1));
+    let bore = log.iter().find(|entry| entry.id == "drilled").unwrap();
+    assert_eq!(bore.path, Some("boolean.tolerant"));
+    let walls = result
+        .body()
+        .definition()
+        .faces
+        .iter()
+        .filter(|face| matches!(face.surface, Surface::Cylinder(_)))
+        .count();
     assert_eq!(
-        bore.and_then(|entry| entry.path),
-        Some("boolean.tolerant"),
-        "{outcome:?}, {work:?}"
+        walls, 2,
+        "the tolerant Boolean splits the tool in two charts"
     );
 }
 

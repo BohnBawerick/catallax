@@ -351,6 +351,9 @@ fn planar_tangent_cut_keeps_the_transverse_seed_branch() {
     for (heights, seed, wall_z, angle, sign) in [
         (vec![-4, 4], "0.72", 0, "1.047", 1),
         (vec![0, 3, 8], "0", 0, "1.047", 1),
+        // The lower crossing selected by the angle is off the strip.
+        // The ordinary solver can still follow the positive crossing.
+        (vec![0, 8], "0", 0, "-1.047", 1),
         (vec![0, 8], "0", 3, "-1.047", -1),
         (vec![0, 8], "0", 3, "1.047", 1),
     ] {

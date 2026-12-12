@@ -221,6 +221,7 @@ impl NumericalSplineFillet {
                 }
             }
         };
+        let [lo, hi] = strip.domain()[0];
         let node = |v: &Rational, dec: &mut Decider| -> Result<NumericalSpineNode, Refusal> {
             let (_, _, middle, half, _) = if v.is_zero() {
                 rails[0]
@@ -231,6 +232,9 @@ impl NumericalSplineFillet {
             };
             let root = middle + toward * half;
             let u = &seed[0] + &rational(root)?;
+            if &u < lo || &u > hi {
+                return Err(bad("the seeded crossing is outside the translated strip"));
+            }
             if self.spine().problem.morph(&u) != 0.0 {
                 return Err(bad("the tangent cut reaches the corner transition"));
             }

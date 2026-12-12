@@ -17,6 +17,7 @@
 
 use super::{Expr, MappingError, Node, Triple};
 use catallax_numbers::{Ball, Decider, Rational, Real, SmallBall, SmallBalls};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -25,8 +26,14 @@ use std::sync::{Arc, Mutex};
 pub(in crate::geometry_source) const TURN: u64 = 64;
 
 /// Chart constants enclosed once per working precision and charged to no request.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(in crate::geometry_source) struct Kept<T>(Mutex<BTreeMap<u32, Arc<T>>>);
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
 
 impl<T> Kept<T> {
     /// The constants at `bits`, or `None` when the caller must enclose them.
@@ -36,9 +43,6 @@ impl<T> Kept<T> {
         dec: &Decider,
         enclose: impl FnOnce(&mut Decider) -> Result<T, MappingError>,
     ) -> Option<Arc<T>> {
-        if !catallax_numbers::enclosure_price_is_fixed() {
-            return None;
-        }
         if let Some(found) = self.0.lock().unwrap().get(&bits).cloned() {
             return Some(found);
         }
@@ -72,6 +76,24 @@ enum Step {
     Exp(usize),
 }
 
+impl Step {
+    fn unary(self, value: &Ball) -> Option<Ball> {
+        match self {
+            Self::Reciprocal(_) => value.recip(),
+            Self::Sqrt(_) => {
+                if value.lo() < Rational::zero() {
+                    return None;
+                }
+                value.sqrt()
+            }
+            Self::Sin(_) => Some(value.sin()),
+            Self::Cos(_) => Some(value.cos()),
+            Self::Exp(_) => Some(value.exp()),
+            _ => unreachable!(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Pi,
@@ -103,7 +125,7 @@ pub(in crate::geometry_source) struct Compiled {
     kept: Kept<Constants>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Constants {
     balls: Vec<Ball>,
     small: Option<Vec<SmallBall>>,
@@ -237,6 +259,10 @@ impl Compiled {
         bits: u32,
         dec: &mut Decider,
     ) -> Result<Option<[Ball; 3]>, MappingError> {
+        if !catallax_numbers::enclosure_price_is_fixed() {
+            return Ok(None);
+        }
+        dec.check_work(self.tally)?;
         let constants = self.kept.at(bits, dec, |own| {
             let balls = self
                 .constants
@@ -257,52 +283,53 @@ impl Compiled {
         let Some(constants) = constants else {
             return Ok(None);
         };
-        // In machine words where every step fits them, and else in big
-        // integers: the same balls either way.
-        let small = constants
-            .small
-            .as_deref()
-            .and_then(|small| self.run_small(parameters, small, bits));
-        let Some(point) = small.or_else(|| self.run(parameters, &constants.balls)) else {
+        let point = match &constants.small {
+            Some(small) => self.run_small(parameters, &constants.balls, small, bits),
+            None => self.run(parameters, &constants.balls, Vec::new()),
+        };
+        let Some(point) = point else {
             return Ok(None);
         };
         dec.charge_work(self.tally)?;
         Ok(Some(point))
     }
 
-    /// [`Self::run`] with its sums and products in machine words. `None`
-    /// where one does not fit them, and where [`Self::run`] returns `None`.
     fn run_small(
         &self,
         parameters: &[Ball],
-        constants: &[SmallBall],
+        constants: &[Ball],
+        small: &[SmallBall],
         bits: u32,
     ) -> Option<[Ball; 3]> {
         let mut balls = SmallBalls::new(bits);
         let mut values: Vec<SmallBall> = Vec::with_capacity(self.steps.len());
-        for step in &self.steps {
-            let value = match *step {
-                Step::Constant(index) => *constants.get(index)?,
+        for &step in &self.steps {
+            let mut completed = None;
+            let value = match step {
+                Step::Constant(index) => Some(small[index]),
                 Step::Parameter(axis) => {
-                    let parameter = parameters
-                        .get(axis)
-                        .filter(|ball| ball.precision() == bits)?;
-                    SmallBall::of(parameter)?
+                    let parameter = parameters.get(axis)?;
+                    SmallBall::of(parameter).filter(|_| parameter.precision() == bits)
                 }
-                Step::Add(a, b) => balls.add(&values[a], &values[b])?,
-                Step::Mul(a, b) => balls.mul(&values[a], &values[b])?,
-                // The rest are few in a chart, and [`Ball`] works them out.
-                Step::Reciprocal(a) => SmallBall::of(&values[a].ball(bits).recip()?)?,
-                Step::Sqrt(a) => {
-                    let value = values[a].ball(bits);
-                    if value.lo() < Rational::zero() {
-                        return None;
-                    }
-                    SmallBall::of(&value.sqrt()?)?
+                Step::Add(a, b) => balls.add(&values[a], &values[b]),
+                Step::Mul(a, b) => balls.mul(&values[a], &values[b]),
+                Step::Reciprocal(a)
+                | Step::Sqrt(a)
+                | Step::Sin(a)
+                | Step::Cos(a)
+                | Step::Exp(a) => {
+                    let ball = step.unary(&values[a].ball(bits))?;
+                    let value = SmallBall::of(&ball);
+                    completed = Some(ball);
+                    value
                 }
-                Step::Sin(a) => SmallBall::of(&values[a].ball(bits).sin())?,
-                Step::Cos(a) => SmallBall::of(&values[a].ball(bits).cos())?,
-                Step::Exp(a) => SmallBall::of(&values[a].ball(bits).exp())?,
+            };
+            let Some(value) = value else {
+                balls.counted();
+                let mut wide = Vec::with_capacity(self.steps.len());
+                wide.extend(values.iter().map(|value| Cow::Owned(value.ball(bits))));
+                wide.extend(completed.map(Cow::Owned));
+                return self.run(parameters, constants, wide);
             };
             values.push(value);
         }
@@ -310,42 +337,28 @@ impl Compiled {
         Some(self.outputs.map(|output| values[output].ball(bits)))
     }
 
-    /// The three values, or `None` at a singularity or a missing parameter.
-    fn run(&self, parameters: &[Ball], constants: &[Ball]) -> Option<[Ball; 3]> {
-        enum Value<'a> {
-            Held(&'a Ball),
-            Made(Ball),
-        }
-        impl Value<'_> {
-            fn ball(&self) -> &Ball {
-                match self {
-                    Self::Held(ball) => ball,
-                    Self::Made(ball) => ball,
-                }
-            }
-        }
-        let mut values: Vec<Value> = Vec::with_capacity(self.steps.len());
-        for step in &self.steps {
-            let value = match *step {
-                Step::Constant(index) => Value::Held(constants.get(index)?),
-                Step::Parameter(axis) => Value::Held(parameters.get(axis)?),
-                Step::Add(a, b) => Value::Made(values[a].ball() + values[b].ball()),
-                Step::Mul(a, b) => Value::Made(values[a].ball() * values[b].ball()),
-                Step::Reciprocal(a) => Value::Made(values[a].ball().recip()?),
-                Step::Sqrt(a) => {
-                    let value = values[a].ball();
-                    if value.lo() < Rational::zero() {
-                        return None;
-                    }
-                    Value::Made(value.sqrt()?)
-                }
-                Step::Sin(a) => Value::Made(values[a].ball().sin()),
-                Step::Cos(a) => Value::Made(values[a].ball().cos()),
-                Step::Exp(a) => Value::Made(values[a].ball().exp()),
+    fn run<'a>(
+        &self,
+        parameters: &'a [Ball],
+        constants: &'a [Ball],
+        mut values: Vec<Cow<'a, Ball>>,
+    ) -> Option<[Ball; 3]> {
+        values.reserve(self.steps.len() - values.len());
+        for &step in &self.steps[values.len()..] {
+            let value = match step {
+                Step::Constant(index) => Cow::Borrowed(&constants[index]),
+                Step::Parameter(axis) => Cow::Borrowed(parameters.get(axis)?),
+                Step::Add(a, b) => Cow::Owned(values[a].as_ref() + values[b].as_ref()),
+                Step::Mul(a, b) => Cow::Owned(values[a].as_ref() * values[b].as_ref()),
+                Step::Reciprocal(a)
+                | Step::Sqrt(a)
+                | Step::Sin(a)
+                | Step::Cos(a)
+                | Step::Exp(a) => Cow::Owned(step.unary(&values[a])?),
             };
             values.push(value);
         }
-        Some(self.outputs.map(|output| values[output].ball().clone()))
+        Some(self.outputs.map(|output| values[output].as_ref().clone()))
     }
 }
 
@@ -431,8 +444,12 @@ mod tests {
                 // this chart fits the words.
                 let constants = Arc::clone(&compiled.kept.0.lock().unwrap()[&96]);
                 let small = constants.small.as_deref().unwrap();
-                let words = compiled.run_small(&balls(place), small, 96).unwrap();
-                let big = compiled.run(&balls(place), &constants.balls).unwrap();
+                let words = compiled
+                    .run_small(&balls(place), &constants.balls, small, 96)
+                    .unwrap();
+                let big = compiled
+                    .run(&balls(place), &constants.balls, Vec::new())
+                    .unwrap();
                 assert_eq!(bits(&words), bits(&big), "{turned} {place:?}");
             }
         }
@@ -463,8 +480,29 @@ mod tests {
         }
         assert_eq!(cold_work.uncharged, warm_work.uncharged);
         assert_eq!(cold_work.refunded, warm_work.refunded);
-        let (short, work, _) = sample(tally - 1);
+        let (short, work) = with_operation_budget(tally - 1, || {
+            Compiled::new(&chart).evaluate(&parameters, 96, &mut Decider::default())
+        });
         assert!(short.is_err() && work.exhausted);
+        assert_eq!(work.uncharged, 0);
+    }
+
+    #[test]
+    fn switching_to_wide_balls_does_not_repeat_a_completed_turn() {
+        let inputs = balls([0.25, 0.0]);
+        let turn = Expr::parameter(0).sin();
+        let large = Expr::rational(Rational::one().mul_pow2(900));
+        let compiled = Compiled::new(&[turn.add(&large), turn.clone(), large]);
+        let large = Ball::from_rational(&Rational::one().mul_pow2(900), 96);
+        let (expected, expected_work) = with_operation_budget(u64::MAX, || {
+            let turn = inputs[0].sin();
+            [&turn + &large, turn, large]
+        });
+        let (actual, work) = with_operation_budget(u64::MAX, || {
+            compiled.evaluate(&inputs, 96, &mut Decider::default())
+        });
+        assert_eq!(bits(&actual.unwrap().unwrap()), bits(&expected));
+        assert_eq!(work.uncharged, expected_work.uncharged);
     }
 
     #[test]

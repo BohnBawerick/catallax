@@ -1503,6 +1503,18 @@ impl Decider {
         self.check_deadline()
     }
 
+    /// Checks a prospective charge and its deadline checkpoint.
+    pub fn check_work(&mut self, units: u64) -> Result<(), Refusal> {
+        if self
+            .exact_work_remaining
+            .is_some_and(|remaining| units > remaining)
+            || !crate::operation::work_fits(units.saturating_add(1))
+        {
+            return self.charge_work(units);
+        }
+        self.check_deadline_if_set()
+    }
+
     /// Charges visited index cells or candidates. The allowance charge checks
     /// cancellation itself. Read the clock only when a deadline was set.
     pub fn charge_traversal(&mut self, visits: u64) -> Result<(), Refusal> {

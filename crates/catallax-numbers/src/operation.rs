@@ -1141,12 +1141,7 @@ pub(crate) fn record_pi_proof(precision: u32, ball: &Ball) {
     }
 }
 
-pub(crate) fn charge(units: u64) -> bool {
-    RESERVATIONS.with(|slot| {
-        if let Some(reservations) = &mut *slot.borrow_mut() {
-            reservations.push(units);
-        }
-    });
+fn resolve_pending_cap(units: u64) {
     // A charge that would pass the first cap of an attempt whose cap was put
     // off asks for the cap, once, and is then made under it.
     let asks = ACTIVE.with(|slot| {
@@ -1160,6 +1155,26 @@ pub(crate) fn charge(units: u64) -> bool {
     if asks {
         ask_pending_cap();
     }
+}
+
+pub(crate) fn work_fits(units: u64) -> bool {
+    resolve_pending_cap(units);
+    ACTIVE.with(|slot| {
+        slot.borrow().as_ref().is_none_or(|state| {
+            !state.exhausted
+                && !state.aborted.load(AtomicOrdering::Acquire)
+                && units <= state.limit.saturating_sub(state.used)
+        })
+    })
+}
+
+pub(crate) fn charge(units: u64) -> bool {
+    RESERVATIONS.with(|slot| {
+        if let Some(reservations) = &mut *slot.borrow_mut() {
+            reservations.push(units);
+        }
+    });
+    resolve_pending_cap(units);
     #[cfg(feature = "work-span")]
     let mut advanced = false;
     let exhausted = ACTIVE.with(|slot| {

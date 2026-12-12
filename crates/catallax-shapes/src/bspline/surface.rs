@@ -805,6 +805,55 @@ mod budget_tests {
     use catallax_numbers::with_operation_budget;
 
     #[test]
+    fn span_coefficients_match_exact_tensor_de_boor() {
+        let knots: [Vec<Rational>; 2] = [
+            [-2, -2, -2, -1, -1, 1, 3, 3, 3].as_slice(),
+            [-3, -3, -3, -3, 0, 1, 1, 4, 4, 4, 4].as_slice(),
+        ]
+        .map(|axis| axis.iter().copied().map(Rational::from_i64).collect());
+        let count = [6, 7];
+        let controls: Vec<_> = (0..42)
+            .map(|i| {
+                Point3::new(
+                    Real::from_i64(i % 6 - 2),
+                    Real::from_i64(i * i % 17 - 8),
+                    Real::from_i64(i % 3 - 1),
+                )
+            })
+            .collect();
+        let mut dec = Decider::default();
+        for rational in [false, true] {
+            let weights = (0..42)
+                .map(|i| {
+                    if rational {
+                        Real::from(&Rational::from_i64(2 + i % 5) / &Rational::from_i64(3))
+                    } else {
+                        Real::one()
+                    }
+                })
+                .collect();
+            let surface = BSplineSurface::new(
+                [2, 3],
+                knots.clone(),
+                count,
+                controls.clone(),
+                weights,
+                &mut dec,
+            )
+            .unwrap();
+            for span in surface.span_indices() {
+                let expected = surface.rational_span_polynomials(span, &mut dec).unwrap();
+                let actual = surface.span_polynomials(span, &dec).unwrap();
+                assert_eq!(
+                    actual.each_ref().map(|poly| poly.rational().unwrap()),
+                    expected.each_ref(),
+                    "rational weights: {rational}; span: {span:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn endpoint_blossom_reserves_the_traversal_before_moving_controls() {
         let degree = 8;
         let steps = degree * (degree + 1) / 2;

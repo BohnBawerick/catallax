@@ -174,7 +174,11 @@ pub(crate) fn build(
                         let id = d.vertices.len();
                         d.vertices.push(NumericalVertex {
                             key: if corner.plane_edge.is_some() && index >= 2 {
-                                format!("{key}/vertex/{:?}/contact/{face:?}/{}", corner.source,index-2)
+                                format!(
+                                    "{key}/vertex/{:?}/contact/{face:?}/{}",
+                                    corner.source,
+                                    index - 2
+                                )
                             } else {
                                 format!("{key}/vertex/{:?}/contact/{face:?}", corner.source)
                             },
@@ -182,13 +186,19 @@ pub(crate) fn build(
                         });
                         let support = face_index(face)?;
                         let mut uv = corner.contact(index).1.clone();
-                        if matches!(original.faces[support].surface,Surface::Cylinder(_)) {
-                            let start = original.faces[support].loops.iter().flatten()
+                        if matches!(original.faces[support].surface, Surface::Cylinder(_)) {
+                            let start = original.faces[support]
+                                .loops
+                                .iter()
+                                .flatten()
                                 .find_map(|trim| {
-                                    let ends = walked(&original.edges[trim.edge],trim.sense);
-                                    ends.iter().position(|vertex| *vertex == at).map(|slot| &trim.uv[slot][0])
-                                }).ok_or_else(||bad("missing cylinder corner on its source rim"))?;
-                            uv[0] = &uv[0] + &nearest_turn(&uv[0],start);
+                                    let ends = walked(&original.edges[trim.edge], trim.sense);
+                                    ends.iter()
+                                        .position(|vertex| *vertex == at)
+                                        .map(|slot| &trim.uv[slot][0])
+                                })
+                                .ok_or_else(|| bad("missing cylinder corner on its source rim"))?;
+                            uv[0] = &uv[0] + &nearest_turn(&uv[0], start);
                         }
                         parameters.insert((support, id), uv);
                         parameters.insert((corner_face, id), contact.sphere_uv.clone());
@@ -291,7 +301,6 @@ pub(crate) fn build(
         ));
     }
     for (flat, (chain_index, strip_index, strip)) in strips.iter().enumerate() {
-        eprintln!("rail {flat} work={}",catallax_numbers::current_operation_work().used);
         let edge_key = format!("{:?}", strip.source.edge);
         let selected = keyed(original.edges.iter().map(|edge| &edge.key), &edge_key)
             .ok_or_else(|| bad("a rolling network edge has no retained source occurrence"))?;
@@ -389,26 +398,34 @@ pub(crate) fn build(
                 // section exposes a sliver of the planar cap, extending
                 // its top line by one radius, never past its other end.
                 if let Curve::Line(line) = &edge.curve
-                    && matches!(cap_face.surface,Surface::Plane(_))
-                    && let Some(mixed) = corners.iter().find(|corner|
-                        corner.plane_edge.is_some() && corner.faces[2] == strip.source.faces[side]
-                        && corner.sections.iter().any(|s| (s.strip.chain,s.strip.strip) == (*chain_index,*strip_index))) {
+                    && matches!(cap_face.surface, Surface::Plane(_))
+                    && let Some(mixed) = corners.iter().find(|corner| {
+                        corner.plane_edge.is_some()
+                            && corner.faces[2] == strip.source.faces[side]
+                            && corner.sections.iter().any(|s| {
+                                (s.strip.chain, s.strip.strip) == (*chain_index, *strip_index)
+                            })
+                    })
+                {
                     let speed = scalar(&line.dir.norm_squared().sqrt(), dec)?;
-                    if speed.is_zero() {return Err(bad("the pocket lip has no direction"));}
-                    let extra = (mixed.ball.radius()+tolerance)/speed;
-                    bounds[slot] = if bounds[slot] < bounds[1-slot] {
+                    if speed.is_zero() {
+                        return Err(bad("the pocket lip has no direction"));
+                    }
+                    let extra = (mixed.ball.radius() + tolerance) / speed;
+                    bounds[slot] = if bounds[slot] < bounds[1 - slot] {
                         &bounds[slot] - &extra
                     } else {
                         &bounds[slot] + &extra
                     };
                 }
-                let t = project_with_bounds(edge, &d.vertices[vertex].position, bounds, tolerance, dec)
-                .map_err(|error| {
-                    at_stage(
-                        &format!("border {} contact", original.edges[border].key),
-                        error,
-                    )
-                })?;
+                let t =
+                    project_with_bounds(edge, &d.vertices[vertex].position, bounds, tolerance, dec)
+                        .map_err(|error| {
+                            at_stage(
+                                &format!("border {} contact", original.edges[border].key),
+                                error,
+                            )
+                        })?;
                 d.edges[border].vertices[slot] = vertex;
                 d.edges[border].parameters[slot] = t.clone();
                 for (face_at, face) in d.faces.iter_mut().enumerate() {
@@ -457,21 +474,29 @@ pub(crate) fn build(
             }
             let endpoints =
                 rail_vertices[side].map(|vertex| parameters[&(sides[side], vertex)].clone());
-            let mut rail = strip.fillet.parameter_rail(side)
-                .ok_or_else(||bad("a rolling contact pcurve is missing"))?;
+            let mut rail = strip
+                .fillet
+                .parameter_rail(side)
+                .ok_or_else(|| bad("a rolling contact pcurve is missing"))?;
             let lifted;
-            if matches!(original.faces[sides[side]].surface,Surface::Cylinder(_)) {
-                let start = uv_at(rail,&interval[0],dec)?;
+            if matches!(original.faces[sides[side]].surface, Surface::Cylinder(_)) {
+                let start = uv_at(rail, &interval[0], dec)?;
                 let shift = nearest_turn(&start[0], &endpoints[0][0]);
                 if !shift.is_zero() {
                     let delta = Real::from_rational(shift);
-                    lifted = BSplineCurve::new(rail.degree(),rail.knots().to_vec(),
-                        rail.controls().map(|p| Point3::new(&p.x+&delta,p.y.clone(),p.z.clone())).collect(),
-                        rail.weights().cloned().collect(),dec)?;
+                    lifted = BSplineCurve::new(
+                        rail.degree(),
+                        rail.knots().to_vec(),
+                        rail.controls()
+                            .map(|p| Point3::new(&p.x + &delta, p.y.clone(), p.z.clone()))
+                            .collect(),
+                        rail.weights().cloned().collect(),
+                        dec,
+                    )?;
                     rail = &lifted;
                 }
             }
-            let (pcurve, _) = constrained_rail(rail,&interval,&endpoints,None,dec)?;
+            let (pcurve, _) = constrained_rail(rail, &interval, &endpoints, None, dec)?;
             let (boundary, use_index) = occurrences[side];
             native[sides[side]][boundary][use_index] = Some(pcurve);
             rails[side] = d.edges.len();

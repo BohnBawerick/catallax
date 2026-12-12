@@ -165,8 +165,8 @@ CORNERS = {
     'g2-bar-corner.step': (11, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1)),
     'rolling-corner-curvature.step': (10, 5.0, 48000 - 120 * BALL * 25),
     'rolling-corner-tight.step': (10, 3.0, 24000 - 90 * BALL * 9),
-    'rolling-reduce.step': (10, 2.0, 48000 - 120 * BALL * 4),
-    'rolling-taper.step': (10, 2.0, 48000 - 120 * BALL * 4),
+    'rolling-reduce.step': (10, 2.0, 12000 - 105 * BALL * 4),
+    'rolling-taper.step': (10, 2.0, 12000 - 105 * BALL * 4),
     'g2-residue.step': (11, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1)),
     'g2-residue-cut.step': (15, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1) - 40 * math.pi),
     'rolling-bar.step': (11, 2.0, BAR_AND_PEG - 66 * BALL * 4),
@@ -276,6 +276,7 @@ def check_corner(case, path, faces, radius, whole):
         print(f'{path.name}: seam normals {angle:.3e} rad apart, second form step {step:.3e} / mm')
         case.assertLess(angle, 1e-4)
         case.assertLess(step, 0.005 / radius)
+    return found
 
 
 CASES = {
@@ -424,6 +425,8 @@ class G2FilletOracles(unittest.TestCase):
                 self.assertGreater(found, volume * 0.9)
                 seams = patch_seams(shape, 2 if edges == 6 else 1)
                 self.assertEqual(len(seams), edges)
+                print(f'{name}: max normal angle {max(a for a, _ in seams):.3e} rad, '
+                      f'max second form step {max(s for _, s in seams):.3e} / mm')
                 for angle, step in seams:
                     self.assertLess(angle, 1e-4)
                     self.assertLess(step, 0.005 / radius)
@@ -432,9 +435,16 @@ class G2FilletOracles(unittest.TestCase):
         for name, (faces, volume) in ENDS.items():
             with self.subTest(file=name):
                 check_end(self, self.proof / name, faces, volume)
+        volumes = {}
         for name, (faces, radius, whole) in CORNERS.items():
             with self.subTest(file=name):
-                check_corner(self, self.proof / name, faces, radius, whole)
+                volumes[name] = check_corner(self, self.proof / name, faces, radius, whole)
+        # Only taper preserves the longer transitions, removing less stock.
+        self.assertGreater(volumes['rolling-taper.step'], volumes['rolling-reduce.step'])
+        for case in ('rolling-bar', 'g2-residue'):
+            with self.subTest(bore=case):
+                removed = volumes[f'{case}.step'] - volumes[f'{case}-cut.step']
+                self.assertAlmostEqual(removed, 40 * math.pi, delta=1e-5)
 
 
 class CircularFilletControl(unittest.TestCase):

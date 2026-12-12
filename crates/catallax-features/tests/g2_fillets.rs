@@ -1355,7 +1355,7 @@ fn a_strip_between_two_patches_has_two_shared_sections() {
 
 #[test]
 fn disjoint_corner_patches_in_one_operation() {
-    let mut doc = corner_rounds(["60","40","20"],json!({"op":"fillet_g2","radius":"2"}));
+    let mut doc = corner_rounds(["60", "40", "20"], json!({"op":"fillet_g2","radius":"2"}));
     let base = json!({"step":"b","role":"start"});
     doc["steps"][1]["edges"].as_array_mut().unwrap().extend([
         json!({"between":[base,side("x_min")]}),
@@ -1817,12 +1817,17 @@ fn residue_bar_cut_outside_the_setback() {
 
 #[test]
 fn corner_fit_modes_keep_the_requested_radius() {
+    // The 8 mm transition fits the two long edges, but not the 5 mm one.
+    let mut doc = corner_rounds(
+        ["60", "40", "5"],
+        json!({"op":"fillet","radius":"2","corner":"curvature","setback":"8"}),
+    );
+    let (outcome, _) = build(&parse(&doc).unwrap());
+    assert!(
+        matches!(outcome,Err(BuildError::Geometry{refusal,..}) if refusal.code=="fillet.setback-too-long")
+    );
     for fit in ["reduce", "taper"] {
-        let doc = corner_rounds(
-            ["60", "40", "20"],
-            json!({"op":"fillet","radius":"2",
-            "corner":"curvature","fit":fit}),
-        );
-        exported_case(doc, &format!("rolling-{fit}"), 1);
+        doc["steps"][1]["fit"] = json!(fit);
+        exported_case(doc.clone(), &format!("rolling-{fit}"), 1);
     }
 }

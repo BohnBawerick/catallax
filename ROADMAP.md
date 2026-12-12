@@ -240,3 +240,4 @@ An assembly interference command is out of scope unless the kernel clash work ma
 ### Phase 6.2 addition: circular patch sections
 
 - Prove the four tiny closed plane cuts of biquadratic paraboloids in the public SSI corpus. Keep the remaining patch-section refusals separate; see the [four-pose replay](docs/evidence/p7-tracer-fixes.md#tiny-circular-section-follow-up).
+- **P20 kernel, fourth batch.** [Corner and setback evidence](docs/evidence/p20-variable-g2-fillets.md) covers the remaining fitted corners, rim and outside-setback bores. Application acceptance stays separate.

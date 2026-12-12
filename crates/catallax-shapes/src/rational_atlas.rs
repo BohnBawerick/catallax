@@ -256,11 +256,11 @@ impl RationalAtlas {
     /// Recheck that projection on the actual controls, including on STEP replay.
     pub(crate) fn partition_graph(
         source: BSplineSurface,
-        frame: &[crate::Vector3;2],
+        frame: &[crate::Vector3; 2],
         dec: &mut Decider,
     ) -> Result<Vec<Self>, Refusal> {
         let cover = cover(&source, CoverProof::Graph(frame), dec)?;
-        Self::joined(source, [false;2], Bounds::Graph, false, cover, dec)
+        Self::joined(source, [false; 2], Bounds::Graph, false, cover, dec)
     }
 
     /// Re-admit a rewritten source with this atlas's finite-cover method and
@@ -273,8 +273,12 @@ impl RationalAtlas {
     ) -> Result<Vec<Self>, Refusal> {
         match self.data.bounds {
             Bounds::General => Self::partition(source, self.data.periodic, dec),
-            Bounds::Polynomial => Self::partition_with_polynomial_bounds(source, self.data.periodic, dec),
-            Bounds::Graph => Self::partition_graph(source, &self.data.charts[0].patch.graph_frame(), dec),
+            Bounds::Polynomial => {
+                Self::partition_with_polynomial_bounds(source, self.data.periodic, dec)
+            }
+            Bounds::Graph => {
+                Self::partition_graph(source, &self.data.charts[0].patch.graph_frame(), dec)
+            }
         }
     }
 

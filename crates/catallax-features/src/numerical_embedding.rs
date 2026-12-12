@@ -1753,60 +1753,84 @@ pub(crate) fn corner_arc_guide(
     edge_id: EdgeId,
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<FilletGuide,Refusal> {
+) -> Result<FilletGuide, Refusal> {
     let edge = model.edge(edge_id);
     let native = model.geom().curve(edge.curve);
-    let Curve::Circle(circle) = native else {unreachable!("arc guide")};
-    let frame = Circle64::new(circle,dec)?;
-    let ends = [edge.start,edge.end].map(|id| model.geom().position(model.vertex(id.expect("finite arc")).point));
-    let [a,b] = ends.each_ref().map(|p| f64_point(p,dec));
-    let (a,b) = (a?,b?);
+    let Curve::Circle(circle) = native else {
+        unreachable!("arc guide")
+    };
+    let frame = Circle64::new(circle, dec)?;
+    let ends = [edge.start, edge.end].map(|id| {
+        model
+            .geom()
+            .position(model.vertex(id.expect("finite arc")).point)
+    });
+    let [a, b] = ends.each_ref().map(|p| f64_point(p, dec));
+    let (a, b) = (a?, b?);
     let start = frame.phase(a);
-    let direction = if edge.sense == Sense::Same {1.0} else {-1.0};
-    let sweep = direction*((frame.phase(b)-start)*direction).rem_euclid(std::f64::consts::TAU);
-    let (sin,w) = libm::sincos(sweep*0.5);
+    let direction = if edge.sense == Sense::Same { 1.0 } else { -1.0 };
+    let sweep =
+        direction * ((frame.phase(b) - start) * direction).rem_euclid(std::f64::consts::TAU);
+    let (sin, w) = libm::sincos(sweep * 0.5);
     if w <= 0.0 {
-        return Err(fit_failure("a continued corner arc needs less than half a turn"));
+        return Err(fit_failure(
+            "a continued corner arc needs less than half a turn",
+        ));
     }
     // Polar form of the homogeneous arc, with middle control
     // (w * centre + ((a+b)/2 - centre)/w, w).
-    let margin = if w > 0.6 { 0.5 } else { 0.25*w };
-    let (lo,hi) = (-margin,1.0+margin);
+    let margin = if w > 0.6 { 0.5 } else { 0.25 * w };
+    let (lo, hi) = (-margin, 1.0 + margin);
     let mut controls = Vec::with_capacity(3);
     let mut weights = Vec::with_capacity(3);
-    for (s,t) in [(lo,lo),(lo,hi),(hi,hi)] {
-        let basis = [(1.0-s)*(1.0-t), s+t-2.0*s*t, s*t];
-        let weight = basis[0]+basis[1]*w+basis[2];
-        let [x,y,z] = std::array::from_fn(|i| {
-            let mid = w*frame.center[i]+(0.5*(a[i]+b[i])-frame.center[i])/w;
-            exact((basis[0]*a[i]+basis[1]*mid+basis[2]*b[i])/weight)
+    for (s, t) in [(lo, lo), (lo, hi), (hi, hi)] {
+        let basis = [(1.0 - s) * (1.0 - t), s + t - 2.0 * s * t, s * t];
+        let weight = basis[0] + basis[1] * w + basis[2];
+        let [x, y, z] = std::array::from_fn(|i| {
+            let mid = w * frame.center[i] + (0.5 * (a[i] + b[i]) - frame.center[i]) / w;
+            exact((basis[0] * a[i] + basis[1] * mid + basis[2] * b[i]) / weight)
         });
-        controls.push(Point3::new(x?.into(),y?.into(),z?.into()));
+        controls.push(Point3::new(x?.into(), y?.into(), z?.into()));
         weights.push(Real::from_rational(exact(weight)?));
     }
-    let knots = [lo,lo,lo,hi,hi,hi].into_iter().map(exact).collect::<Result<Vec<_>,_>>()?;
-    let curve = BSplineCurve::new(2,knots,controls,weights,dec)?;
+    let knots = [lo, lo, lo, hi, hi, hi]
+        .into_iter()
+        .map(exact)
+        .collect::<Result<Vec<_>, _>>()?;
+    let curve = BSplineCurve::new(2, knots, controls, weights, dec)?;
     let mut samples = Vec::with_capacity(65);
     for k in 0..=64 {
         dec.charge_work(1)?;
-        let t = f64::from(k)/64.0;
-        let angle = start + 2.0*libm::atan2(t*sin,1.0-t+t*w);
-        let expected = native.evaluate(&Ball::from_rational(&exact(angle)?,BITS),dec)?
-            .ok_or_else(||fit_failure("the arc guide has no retained circle chart"))?;
+        let t = f64::from(k) / 64.0;
+        let angle = start + 2.0 * libm::atan2(t * sin, 1.0 - t + t * w);
+        let expected = native
+            .evaluate(&Ball::from_rational(&exact(angle)?, BITS), dec)?
+            .ok_or_else(|| fit_failure("the arc guide has no retained circle chart"))?;
         let at = exact(t)?;
-        let actual = curve.evaluate_box([&at,&at],BITS,dec)?;
-        let error = (0..3).fold(Rational::zero(),|sum,i| {
-            let delta = &actual[i]-&expected[i];
-            sum+delta.lo().abs().max(delta.hi().abs())
+        let actual = curve.evaluate_box([&at, &at], BITS, dec)?;
+        let error = (0..3).fold(Rational::zero(), |sum, i| {
+            let delta = &actual[i] - &expected[i];
+            sum + delta.lo().abs().max(delta.hi().abs())
         });
         if error > tolerance.mul_pow2(-2) {
-            return Err(fit_failure("the continued guide misses the selected circle"));
+            return Err(fit_failure(
+                "the continued guide misses the selected circle",
+            ));
         }
-        samples.push(catallax_numbers::NumericalSample {parameters:vec![at],distance_upper_mm:error});
+        samples.push(catallax_numbers::NumericalSample {
+            parameters: vec![at],
+            distance_upper_mm: error,
+        });
     }
-    Ok(FilletGuide{curve,ends,check: catallax_numbers::NumericalCheck::Samples{
-        name:"fillet.source-guide-sampled-deviation".into(),scope:format!("{edge_id:?}"),samples,
-    }})
+    Ok(FilletGuide {
+        curve,
+        ends,
+        check: catallax_numbers::NumericalCheck::Samples {
+            name: "fillet.source-guide-sampled-deviation".into(),
+            scope: format!("{edge_id:?}"),
+            samples,
+        },
+    })
 }
 
 /// Fits a section-plane guide from the retained curve trace, not its carrier
@@ -2069,7 +2093,7 @@ fn one_tangent_at_closure(curve: BSplineCurve, dec: &mut Decider) -> Result<BSpl
 }
 
 pub(crate) struct RingStarts {
-    pub positions: BTreeMap<EdgeId,[Rational;3]>,
+    pub positions: BTreeMap<EdgeId, [Rational; 3]>,
     pub inside_quadrant: bool,
 }
 
@@ -2082,8 +2106,14 @@ pub(crate) fn ring_vertex_positions(
 ) -> Result<RingStarts, Refusal> {
     let mut vertices = Vec::new();
     let (rings, inside_quadrant) = rings::vertices(model, body, &mut vertices, dec)?;
-    let positions = rings.into_iter().map(|(edge, index)| (edge, vertices[index].position.clone())).collect();
-    Ok(RingStarts {positions, inside_quadrant})
+    let positions = rings
+        .into_iter()
+        .map(|(edge, index)| (edge, vertices[index].position.clone()))
+        .collect();
+    Ok(RingStarts {
+        positions,
+        inside_quadrant,
+    })
 }
 
 /// Where an embedded body has the one vertex of each circular ring among
@@ -2129,16 +2159,11 @@ pub(crate) fn guide_started_at(
             jet.first.map(|v| v.mid().to_f64_nearest()),
         ))
     };
-    let mut best = (f64::INFINITY, a);
-    let mut native = f64::INFINITY;
-    for k in 0..64 {
+    let native = distance(jet(a, dec)?.0, target);
+    let mut best = (native, a);
+    for k in 1..64 {
         let t = a + (b - a) * f64::from(k) / 64.0;
-        let point = jet(t, dec)?.0;
-        let gap = distance(point, target);
-        if k == 0 {
-            native = gap;
-            eprintln!("ring native={point:?} target={target:?} gap={gap:e}");
-        }
+        let gap = distance(jet(t, dec)?.0, target);
         if gap < best.0 {
             best = (gap, t);
         }
@@ -2170,6 +2195,8 @@ pub(crate) fn guide_started_at(
     }
     // A start within rounding of the guide's own needs no cut.
     let width = b - a;
+    // A coincident guide start needs no split. Leave the embedded seam
+    // and the ring's vertex alone rather than creating a sliver span.
     if native <= tolerance.to_f64_nearest() || t - a <= 1e-12 * width || b - t <= 1e-12 * width {
         return Ok(guide);
     }

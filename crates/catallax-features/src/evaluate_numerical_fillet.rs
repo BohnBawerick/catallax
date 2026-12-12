@@ -637,10 +637,8 @@ impl Context {
                 )
             };
             let early = ring_starts.as_ref().is_some_and(|r| r.inside_quadrant);
-            if rings { eprintln!("ring early={early}"); }
             let mut chains = if early { None } else { Some(walk(&profile, dec)?) };
             let embedded = embed(dec)?;
-            if rings { eprintln!("embedded moved={}",embedded.moved_seam); }
             let starts;
             if embedded.moved_seam && let Some(original) = &ring_starts {
                 starts = crate::numerical_embedding::ring_vertices_in(&embedded.definition, &selected);
@@ -703,7 +701,6 @@ impl Context {
                 let blends = crate::fillet::numerical::vertex::construct_patches(
                     model, &chains, &corners, radius, fullness, &tolerance, dec,
                 )?;
-                eprintln!("patch ready work={}",catallax_numbers::current_operation_work().used);
                 for &corner in corners.keys() {
                 let vertex = model.vertex_name(target.body, corner).ok_or_else(|| {
                     Refusal::new(

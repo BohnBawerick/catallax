@@ -196,8 +196,8 @@ impl NumericalCornerPatch {
         let mut reference = a;
         if sections.len() == 3 && plane_edge.is_none() {
             let mut score = f64::INFINITY;
-            for [p, q, r] in [[a,b,c],[b,c,a],[c,a,b]] {
-                let difference = (dot3(p,q)-dot3(p,r)).abs();
+            for [p, q, r] in [[a, b, c], [b, c, a], [c, a, b]] {
+                let difference = (dot3(p, q) - dot3(p, r)).abs();
                 if difference < score {
                     reference = p;
                     score = difference;
@@ -303,12 +303,19 @@ impl NumericalCornerPatch {
                     worst[order] = worst[order].max(gap);
                 }
             }
-            eprintln!("fan {} spans={spans} worst={worst:?} work={}", sections.len(), catallax_numbers::current_operation_work().used);
             if worst[0] * radius + GRID_STEP <= corner.tolerance_mm().to_f64_nearest() / 2.0
                 && worst[1] <= 5e-5
                 && worst[2] <= 0.0025
             {
-                return Self::admitted(centre, radius, frame, ranges, super::PatchGrid::Contacts(knots), &heights, dec);
+                return Self::admitted(
+                    centre,
+                    radius,
+                    frame,
+                    ranges,
+                    super::PatchGrid::Contacts(knots),
+                    &heights,
+                    dec,
+                );
             }
         }
         Err(bad(format!(

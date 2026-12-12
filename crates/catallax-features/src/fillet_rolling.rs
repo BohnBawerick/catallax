@@ -126,8 +126,7 @@ pub(crate) struct Profile<'a> {
     pub laws: Option<&'a Laws>,
     /// The corner the strips of one radius run into, where laws are absent.
     pub runs: Option<&'a Runs>,
-    /// Align both guide joins with coarse stations when an oblique
-    /// end plane needs a continuation of the corner's circular edge.
+    /// Continue circular corner guides through their oblique end planes.
     pub bounded_arcs: bool,
     /// The strips' cross-section. A strip with a run passes from it to the
     /// corner's section instead.
@@ -222,8 +221,12 @@ pub(crate) fn construct_profile(
         for source in chain.edges {
             dec.charge_work(1)?;
             let is_ring = model.edge(source.edge).start == model.edge(source.edge).end;
-            let arc = profile.bounded_arcs && !is_ring
-                && matches!(model.geom().curve(model.edge(source.edge).curve),catallax_shapes::Curve::Circle(_));
+            let arc = profile.bounded_arcs
+                && !is_ring
+                && matches!(
+                    model.geom().curve(model.edge(source.edge).curve),
+                    catallax_shapes::Curve::Circle(_)
+                );
             let guide = if arc {
                 numerical_embedding::corner_arc_guide(model, source.edge, tolerance, dec)?
             } else {
@@ -300,7 +303,10 @@ pub(crate) fn construct_profile(
             // so the law stays near its end value beyond the edge.
             let margins = match &law {
                 None if is_ring => [Rational::zero(), Rational::zero()],
-                None if arc => [-guide.curve.domain()[0],guide.curve.domain()[1]-&Rational::one()],
+                None if arc => [
+                    -guide.curve.domain()[0],
+                    guide.curve.domain()[1] - &Rational::one(),
+                ],
                 None => {
                     let margin = radius.mul_pow2(1) / speed;
                     [margin.clone(), margin]
@@ -340,10 +346,10 @@ pub(crate) fn construct_profile(
                         dec,
                     )?,
                 ];
-                if arc && matches!(surfaces[side],Surface::Cylinder(_)) {
+                if arc && matches!(surfaces[side], Surface::Cylinder(_)) {
                     // Extrapolating wrapped angles can put the first
                     // section solve on the antipodal offset branch.
-                    let shift = super::nearest_turn(&endpoints[1][0],&endpoints[0][0]);
+                    let shift = super::nearest_turn(&endpoints[1][0], &endpoints[0][0]);
                     endpoints[1][0] = &endpoints[1][0] + &shift;
                 }
                 let normal = surfaces[side].normal_at(&guide.ends[0], dec)?;

@@ -130,8 +130,13 @@ fn coordinates(
     for i in 0..3 {
         let same = if let Some(q) = known {
             dec.exact_eq(&values[i], &q[i])?
-        } else if let Some(q) = frame[i].rational_budgeted(dec)? {
-            dec.exact_eq(&values[i], &q)?
+        } else if let Some(q) = frame[i].rational_leaf_ref()
+            && q.limbs() == values[i].limbs()
+        {
+            // The reference is optional. Never evaluate a new expression to
+            // reuse it, or read a wide literal that cannot equal this value.
+            dec.charge_work(q.limbs())?;
+            dec.exact_eq(&values[i], q)?
         } else {
             false
         };
@@ -302,6 +307,39 @@ mod tests {
         );
         assert!(!work.exhausted);
         assert!((1..=CIRCLE_WORK).contains(&work.refunded));
+    }
+
+    #[test]
+    fn lazy_plane_reference_cannot_spend_the_circle_allowance() {
+        let mut dec = Decider::default();
+        let patch = patch(|_, _, z| z, &mut dec);
+        let level = Rational::from_ratio(1, 1_000_000_000_000).unwrap();
+        let mut cut = plane(level.clone());
+        let wide = Rational::one().mul_pow2(12_800);
+        let numerator = Real::from_rational(&wide + &Rational::one());
+        let denominator = Real::from_rational(&wide - &Rational::one());
+        cut.ref_dir.y = &numerator / &denominator;
+        let (result, work) = with_operation_budget(CIRCLE_WORK, || {
+            super::super::section(&SectionSurface::Plane(cut), &patch, false, &mut dec)
+        });
+        assert!(!work.exhausted);
+        let plan = result.unwrap();
+        let [
+            Spec {
+                form:
+                    CurveForm::Circle {
+                        radius_sq, ref_dir, ..
+                    },
+                ..
+            },
+        ] = plan.curves.as_slice()
+        else {
+            panic!("expected one circle")
+        };
+        assert_eq!(radius_sq.rational_ref(), Some(&level));
+        assert_eq!(ref_dir.x.rational_ref(), Some(&Rational::one()));
+        assert_eq!(ref_dir.y.rational_ref(), Some(&Rational::zero()));
+        assert_eq!(ref_dir.z.rational_ref(), Some(&Rational::zero()));
     }
 
     #[test]

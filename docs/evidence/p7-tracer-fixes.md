@@ -111,10 +111,10 @@ tracer fault, and the corpus has none of the other two.
 The refusals that the fixes speak to are the contact ones: the 11
 `intersect.rational-patch-section` pairs and the 2
 `intersect.spline-pair-tangent` pairs include the touch points, tiny loops and
-tangent curves that WR-74, WR-79 and WR-75 now find as candidates. Turning
-those candidates into answers needs an exact contact proof in the cell
-search, which is the later roadmap item on exact contact proof. A candidate
-cannot replace it.
+tangent curves that WR-74, WR-79 and WR-75 find as candidates. The kernel
+still needs an exact proof to answer these cases. See the
+[circular section follow-up](#tiny-circular-section-follow-up) for the tiny
+loops settled by a separate proof after cell search.
 
 ## Exact contact proof follow-up
 
@@ -426,8 +426,8 @@ frame reuses the existing coordinates. The optional plane reference must
 match $A$ in literal rational coordinates. Otherwise the proof uses $A$
 without evaluating the reference. For each new real coordinate and the
 squared radius it reserves 16 units per limb.
-A decline refunds its charges and returns the **original** refusal. Neither
-the generic search limits nor the scorer changed.
+A decline returns the **original** refusal and refunds the proof's charges
+to any caller budget. The generic search limits and scorer stay the same.
 The lazy-reference regression calls the internal section routine directly.
 On a cold public `intersect_surfaces` call, the existing shared cache-eligibility
 check can realize a lazy plane reference before dispatch, outside the proof's
@@ -439,9 +439,9 @@ $(2^{6400}+1)/2^{6400}$ and cuts it with a plane whose reference direction
 is $\sqrt{2}X$. The nonrational reference keeps the pair cache from realizing
 the Cartesian controls first. The circle attempt stops within its local
 limit, preserving the cell-search refusal and the outer request budget.
-Conversely, a lazy quotient in the reference alone cannot block a circle:
-the cut at $10^{-12}$ with reference $(1,(2^{12800}+1)/(2^{12800}-1),0)$
-returns the exact circle with reference $(1,0,0)$ within the same limit.
+In the internal section regression, the cut at $10^{-12}$ with reference
+$(1,(2^{12800}+1)/(2^{12800}-1),0)$ returns the exact circle with reference
+$(1,0,0)$ within the same limit.
 
 ### Four-pose replay
 

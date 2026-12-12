@@ -210,3 +210,37 @@ topology, a risk to the work allowance for existing admissions, and a
 conical-plus-elliptic body that could admit but not export. This batch adds no
 ellipse admission or export path. The pre-existing circular nested-hole
 issue is separate.
+
+## Batch 3: periodic trims and axial ellipse extrusions
+
+The circular-trim check distinguishes winding from distance. Each lifted rim traverses one chart period; its positive-weight Bézier controls progress in one direction, with the other chart coordinate fixed. The two rims traverse opposite ways. The patch's end rows represent the same seam, which the export uses twice in opposite directions. When writing rounded STEP knots, the writer compares internal chart cuts as subdivisions of the written knot spans and checks all four neighbour identities. Those cuts are not independently rounded STEP tokens.
+
+On `00004060`, face `#61` admitted with both source rims and both uses of the derived seam. The face exported as a 21,201-byte surface STEP. On `00008292`, faces `#63`, `#67`, `#93` and `#109` exported with 2, 8, 8 and 2 retained cylinder pcurves respectively. On `#93` and `#109` the elementary and spline edges originally met one turn apart on the written chart. Starting the loop on the elementary cylinder's sheet closed both wires without changing the 3D geometry. OpenCASCADE's raw surface builder and `BRepCheck_Analyzer` accepted all five face exports. None is a checked whole-file solid.
+
+### Axial ellipse and a neighbouring cone
+
+A synthetic square stock with an axial elliptic bore exercises the positive path: the importer keeps the major and minor radii, repairs the missing seam and writes the bore and its two rims. A second stock adds a conical hole to the same solid. The curved writer cannot export cones. The extended pass leaves this stock at its previous `tolerant_solid` tier with `native_sampled` proof rather than promoting it to a numerical body that cannot be written.
+
+### Census procedure
+
+The input set is P1's 35 first sweep/offset refusals and 822 checked-export controls, matched by source SHA-256. Nine P8 inputs contain surface models; the other 26 are the solid-only subset in P22's done-when. The observer opens and exports each unmodified input in release mode with one solver thread. The 600-second deadline includes open, export and the independent raw builder. An individual face export, an exported subset, and a document that contains an invalid solid all fail the whole-file test.
+
+At kernel revision `d69d70f0ab6c3691445ff25469ba68d87480de76`, no P8 file gained a checked whole-file export against P1 (`7a86b7ccac26b0c7a116451ec05747c9a5dd89cd`), including the 26 solid-only files. On uncapped `00003119`, body 4 moved from native sampled to numerical admission, but its exported solid was invalid on both revisions of the batch comparison. The file still exported six bodies, two valid and four invalid.
+
+| Cohort | Work allowance | Files | P1 checked | Integrated main checked | Batch 3 checked |
+| --- | --- | ---: | ---: | ---: | ---: |
+| P8 | 20M | 35 | 0 | 0 | 0 |
+| P8 | Uncapped | 35 | 0 | 0 | 0 |
+| Controls | 20M | 822 | 772 | 772 | 772 |
+| Controls | Uncapped | 822 | 822 | 822 | 822 |
+
+The [per-file results](p22-batch3-census.csv) compare integrated main `c23055a4190453d1d5f1f3cd9c94d16469f4a536`, the kernel revision above and P1. Pre-batch main `39b4378047dd5da0f7ffbd3492ce8d0e0512ceb8` was also measured at both allowances. No input newly hit the deadline against either main. Uncapped `00000449` and `00002449` timed out during open on both mains and batch 3; both had finished on P1. Every other input finished at both allowances.
+
+No control lost a body or a checked export. No completed untouched input increased charged open or export work by more than 10%. Single-run elapsed time did exceed integrated main by 10% on 11 default and 46 uncapped control observations, and on two default and three uncapped unchanged P8 observations. The CSV records both charged work and elapsed seconds; the latter include scheduling four single-threaded observers concurrently.
+
+**Done-when:** all 26 solid-only P8 files were remeasured against P1, all 822 controls kept their results, and batch 3 introduced no deadline relative to main. It did not recover the two uncapped deadlines already present on main relative to P1.
+
+### Two faces for the next batch
+
+- `00004060`, face `#49`: edge `#3089` failed the distance check, not the winding check. On the first span of its full turn, at edge parameter 0.00153398, the proposed lift was at `(3.99923300946, 0.04249510773)` on the fitted offset. The 3D gap was 0.000785241 mm; the signed normal component was −0.000785241 mm. Dropping that edge point again gave a closest-point gap of 0.000785241 mm. Refining the angular interpolation did not remove the normal discrepancy. The lift limit remains 0.000625 mm.
+- `00008292`, face `#69`: the spline's three smooth components cover `u` from −0.017234274 to 0, 0 to 1, and 1 to 1.01. Its fitted trim controls span 0 to 1.000000000000438. The middle component does not contain the full control hull. That does not prove the trim crosses the join, but selecting that component or rounding the last control to 1 would not prove containment either. This face needs a tighter parameter-image bound or new checked trims.

@@ -1112,6 +1112,18 @@ mod tests {
         assert_eq!(fast.uncharged, slow.uncharged);
     }
 
+    /// A sine or a cosine summed by the big-integer loop alone.
+    fn wide(ball: &Ball, cosine: bool) -> Ball {
+        let precision = ball.precision();
+        match ball.series_start(cosine) {
+            Some((term, square, g)) => {
+                let (sum, error) = Ball::series_wide(term, &square, cosine, g);
+                sum.inflate(&error).with_precision(precision)
+            }
+            None => Ball::bounds(Rational::from_i64(-1), Rational::one(), precision),
+        }
+    }
+
     #[test]
     fn reciprocal_cache_heat_does_not_change_trig_balls_or_work() {
         for (trig, cosine) in [(Ball::sin as fn(&Ball) -> Ball, false), (Ball::cos, true)] {
@@ -1122,7 +1134,7 @@ mod tests {
                     let (cold, cold_work) = with_operation_budget(u64::MAX, || trig(&angle));
                     let (warm, warm_work) = with_operation_budget(u64::MAX, || trig(&angle));
                     let (walked, walked_work) =
-                        with_operation_budget(u64::MAX, || angle.trig_by(cosine, false));
+                        with_operation_budget(u64::MAX, || wide(&angle, cosine));
                     assert!(same(&cold, &walked) && same(&warm, &walked));
                     for work in [cold_work, warm_work] {
                         assert_eq!(work.uncharged, walked_work.uncharged);
@@ -1151,8 +1163,7 @@ mod tests {
             let ball = Ball::bounds(&angle - &spread, &angle + &spread, precision);
             for cosine in [false, true] {
                 let (fast, counted) = with_operation_budget(u64::MAX, || ball.trig(cosine));
-                let (slow, expected) =
-                    with_operation_budget(u64::MAX, || ball.trig_by(cosine, false));
+                let (slow, expected) = with_operation_budget(u64::MAX, || wide(&ball, cosine));
                 assert!(same(&fast, &slow), "{ball:?} {cosine}");
                 assert_eq!(counted.uncharged, expected.uncharged, "{ball:?} {cosine}");
             }

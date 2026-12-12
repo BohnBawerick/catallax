@@ -69,6 +69,9 @@ and not nested. Complete planar circular outer rims and holes receive continuous
 projected-disk clearance checks under the stated tolerance. For a cleared
 complete circular hole next to a boundary with circular arcs, see the
 [arc nesting check and refusal limits](../evidence/numerical-circular-hole-nesting.md#the-decision).
+Admission also checks projected arcs for nesting between two planar bounds
+made of lines and finite circular arcs, with neither bound a complete circle.
+See the [finite-arc nesting decision and refusal limits](../evidence/numerical-finite-arc-nesting.md#what-decides-nesting).
 General curved parameter walks retain their sampled checks.
 The [N02 interface note](../archive/interface-changes/2026-11-14-numerical-trim-sewing.md)
 records the original clearance rules and evidence names.

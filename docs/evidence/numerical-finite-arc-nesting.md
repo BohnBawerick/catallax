@@ -10,11 +10,15 @@ A projected circle has equation `C + X cos(t) + Y sin(t)` in the face chart. A t
 
 Outside the ellipse, the arc and the chord between its own ends contribute the same winding. Inside, a counterclockwise arc adds the circular segment to the right of that chord; a clockwise arc adds the segment on its left. This also holds for spans greater than half a turn. Where the ends straddle the ray's line, changing the side of the chord flips both tests, leaving the arc's contribution unchanged. The short segments joining the declared ends to the arc's own ends are included. An endpoint enclosure may be replaced by its midpoint only when its possible motion cannot change the resulting winding. The test does not reject a carrier merely for leaning.
 
+A declared UV end can differ from its geometric end by two admitted gaps. A contradiction at the declared witness adds a refusal only if the boundary also misses the disk of those possible displacements. Lines keep their sampled chords; the finite-arc distance check uses the true ellipse, not an enclosing disk. If the ellipse reaches the witness's bounding square, a quartic tests the trimmed squared distance against the disk radius. Its Bernstein coefficients must prove strict separation. In the displaced-end fixture the declared near end is at radius 0.9999 and the actual end is at 1.0001. The declared point is in the bay, but the disjoint half-disk must still build.
+
+At a split arc, two joins to the same declared end cancel when they return to the same geometric endpoint. Coincident enclosure midpoints alone do not establish that identity. At declared radius 0.9998 the split unit semicircle puts the point in the bay even though the two joins pass through it. That point winding does not establish clearance of its entire displacement disk.
+
 ## Precision floor
 
 The guarantee stops where comparisons tie at the 128-bit precision of clearance. An unresolved winding keeps main's polygon verdict, not a new refusal. `main_admission_of_a_strict_gap_that_ties_at_clearance_precision` exercises recorded admission on both sides of the inner arc of a half-annulus. The inner radius is the fourth root of 1.0002. A half-disk's nearest point lies on the unit direction `(9999,200)/10001`, just outside or just inside that radius. A 512-bit enclosure **in the test only** separates both points from the arc by at least `2^-160`, more than the recorded tolerance of `2^-180`. Both distances lie strictly inside the same 128-bit radius enclosure. Main admitted both. Refusing the tie would lose the disjoint face; retaining main also retains the unresolved overlap.
 
-The [focused fixtures](../../crates/catallax-topology/src/numerical/analytic/tests.rs) also compare a half-disk nested in a half-annular hole with one disjoint from it, in both hole orders. Both holes are tilted so their projections are ellipses. A comparison with the unprojected carrier disks answers a different question.
+The [focused fixtures](../../crates/catallax-topology/src/numerical/analytic/tests.rs) also compare a half-disk nested in a half-annular hole with one disjoint from it, in both hole orders. Both holes are tilted so their projections are ellipses. This is a **loop-check fixture**, not a public build: its unit arc rises 0.6 mm out of the plane, beyond its 0.0005 mm tolerance.
 
 ## Fixture work
 
@@ -22,7 +26,7 @@ The new checks keep the projected carrier coefficients from the frames already e
 
 | Fixture | Charged, main and head | Total, main | Total, head | Increase |
 | --- | ---: | ---: | ---: | ---: |
-| Disjoint tilted holes, either order | 14,784 | 397,990 | 468,945 | **17.83%** |
+| Disjoint tilted holes, private loop check, either order | 14,784 | 397,990 | 468,945 | **17.83%** |
 | Precision tie, witness inside the inner radius | 23,094 | 345,818 | 397,821 | **15.04%** |
 | Precision tie, witness outside the inner radius | 22,604 | 344,705 | 396,704 | **15.09%** |
 

@@ -3,6 +3,8 @@
 use super::*;
 use catallax_shapes::Plane;
 
+mod clearance;
+
 type Box2 = [Ball; 2];
 type Point = [Rational; 2];
 
@@ -86,21 +88,35 @@ impl Arc {
         }
     }
 
-    fn crossing(&self, declared: &[Point; 2], p: &Point) -> Option<bool> {
+    fn outside_box(&self, v: &Box2) -> bool {
+        // The exact extent along chart axis i is hypot(X_i,Y_i), even
+        // when the ellipse collapses to a segment and det is zero.
+        (0..2).any(|i| v[i].square().lo() > (self.x[i].square() + self.y[i].square()).hi())
+    }
+
+    fn disk_equation(&self, v: &Box2) -> Ball {
+        cross(v, &self.y).square() + cross(&self.x, v).square() - self.det.square()
+    }
+
+    fn crossing(
+        &self,
+        declared: &[Point; 2],
+        p: &Point,
+        cancels: impl Fn(usize) -> bool,
+    ) -> Option<bool> {
         let pb = p.each_ref().map(ball);
         let v = difference(&pb, &self.center);
         // Cramer's rule without division: the preimage is in the unit disk
         // iff its two squared numerators sum to less than det squared.
-        let disk = certain(
-            &(cross(&v, &self.y).square() + cross(&self.x, &v).square() - self.det.square()),
-        );
+        let disk = certain(&self.disk_equation(&v));
         let [a, b] = &self.ends;
         let mids = self.ends.each_ref().map(|e| e.each_ref().map(Ball::mid));
-        for (own, end) in self.ends.iter().zip(declared) {
+        for (index, (own, end)) in self.ends.iter().zip(declared).enumerate() {
             let fixed = end.each_ref().map(ball);
             if !misses(&fixed, own, p, || {
                 certain(&cross(&difference(own, &fixed), &difference(&pb, &fixed)))
-            }) {
+            }) && !cancels(index)
+            {
                 return None;
             }
         }
@@ -112,6 +128,7 @@ impl Arc {
         let use_chord = match disk {
             Sign::Positive => true,
             Sign::Negative => false,
+            Sign::Zero if self.outside_box(&v) => true,
             Sign::Zero
                 if certain(&self.det) != Sign::Zero
                     && orientation() == if ccw { Sign::Positive } else { Sign::Negative } =>
@@ -231,7 +248,108 @@ impl<'a> Arcs<'a> {
         Ok(Some(uv.each_ref().map(Ball::mid)))
     }
 
-    fn inside(&self, boundary: usize, p: &Point, sampled: &[NumericalTrim]) -> Option<bool> {
+    // The two joins at a split arc are the same segment traversed in
+    // opposite directions. Overlapping endpoint boxes alone are not proof:
+    // require an exact common point or the same circle at the same parameter.
+    fn cancels(&self, boundary: usize, index: usize, end: usize) -> bool {
+        let trims = &self.face.loops[boundary];
+        let next = if end == 0 {
+            (index + trims.len() - 1) % trims.len()
+        } else {
+            (index + 1) % trims.len()
+        };
+        let Some(neighbour) = self.by_trim.get(&(boundary, next)) else {
+            return false;
+        };
+        let a = &self.by_trim[&(boundary, index)].ends[end];
+        let b = &neighbour.ends[1 - end];
+        if !(0..2).all(|i| a[i].mid() == b[i].mid()) {
+            return false;
+        }
+        if (0..2).all(|i| a[i].rad().is_zero() && b[i].rad().is_zero()) {
+            return true;
+        }
+        let trim_a = &trims[index];
+        let trim_b = &trims[next];
+        let (a, b) = (&self.edges[trim_a.edge], &self.edges[trim_b.edge]);
+        let endpoint = |end: usize, sense| if sense == Sense::Same { end } else { 1 - end };
+        if a.parameters[endpoint(end, trim_a.sense)]
+            != b.parameters[endpoint(1 - end, trim_b.sense)]
+        {
+            return false;
+        }
+        let (Curve::Circle(a), Curve::Circle(b)) = (&a.curve, &b.curve) else {
+            return false;
+        };
+        a.radius_sq.same_definition(&b.radius_sq)
+            && [
+                (&a.center.x, &b.center.x),
+                (&a.center.y, &b.center.y),
+                (&a.center.z, &b.center.z),
+                (&a.normal.x, &b.normal.x),
+                (&a.normal.y, &b.normal.y),
+                (&a.normal.z, &b.normal.z),
+                (&a.ref_dir.x, &b.ref_dir.x),
+                (&a.ref_dir.y, &b.ref_dir.y),
+                (&a.ref_dir.z, &b.ref_dir.z),
+            ]
+            .iter()
+            .all(|(a, b)| a.same_definition(b))
+    }
+
+    fn clears_witness(&self, boundary: usize, p: &Point, sampled: &[NumericalTrim]) -> bool {
+        self.face.loops[boundary]
+            .iter()
+            .enumerate()
+            .all(|(i, trim)| {
+                if let Some(arc) = self.by_trim.get(&(boundary, i)) {
+                    arc.clears_disk(
+                        p,
+                        &self.gap,
+                        &self.edges[trim.edge].parameters,
+                        trim.sense == Sense::Reversed,
+                    ) && arc
+                        .ends
+                        .iter()
+                        .zip(&trim.uv)
+                        .enumerate()
+                        .all(|(end, (own, declared))| {
+                            // Every possible segment lies within this endpoint
+                            // error of the midpoint segment (linear interpolation).
+                            let error = own[0].rad() + own[1].rad();
+                            clearance::segment_clear(
+                                declared,
+                                &own.each_ref().map(Ball::mid),
+                                p,
+                                &(&self.gap + &error),
+                            ) || self.cancels(boundary, i, end)
+                        })
+                } else {
+                    let first = i * SUBDIVISIONS as usize;
+                    sampled[first..first + SUBDIVISIONS as usize]
+                        .iter()
+                        .all(|s| clearance::segment_clear(&s.uv[0], &s.uv[1], p, &self.gap))
+                }
+            })
+    }
+
+    fn contradicts(
+        &self,
+        boundary: usize,
+        p: &Point,
+        sampled: &[NumericalTrim],
+        expected: bool,
+    ) -> bool {
+        self.inside(boundary, p, sampled) == Some(!expected)
+            && self.clears_witness(boundary, p, sampled)
+    }
+
+    pub(super) fn inside(
+        &self,
+        boundary: usize,
+        p: &Point,
+        sampled: &[NumericalTrim],
+    ) -> Option<bool> {
         let trims = &self.face.loops[boundary];
         self.by_trim
             .range((boundary, 0)..=(boundary, usize::MAX))
@@ -240,7 +358,7 @@ impl<'a> Arcs<'a> {
         for (i, trim) in trims.iter().enumerate() {
             if let Some(arc) = self.by_trim.get(&(boundary, i)) {
                 count_uncharged_work(1);
-                inside ^= arc.crossing(&trim.uv, p)?;
+                inside ^= arc.crossing(&trim.uv, p, |end| self.cancels(boundary, i, end))?;
             } else {
                 let first = i * SUBDIVISIONS as usize;
                 for chord in &sampled[first..first + SUBDIVISIONS as usize] {
@@ -266,14 +384,12 @@ impl<'a> Arcs<'a> {
                 .enumerate()
                 .filter(|(j, _)| self.eligible[*j])
             {
-                let inside = self.inside(j, &hole[0].uv[0], &sampled.loops[j]);
+                let wrong = self.contradicts(j, &hole[0].uv[0], &sampled.loops[j], j == 0);
                 if j == 0 {
-                    if inside == Some(false) {
+                    if wrong {
                         return Err(bad("trim", "hole is not strictly inside the outer loop"));
                     }
-                } else if inside == Some(true)
-                    || self.inside(i, &other[0].uv[0], &sampled.loops[i]) == Some(true)
-                {
+                } else if wrong || self.contradicts(i, &other[0].uv[0], &sampled.loops[i], false) {
                     return Err(bad("trim", "interior holes overlap or nest"));
                 }
             }

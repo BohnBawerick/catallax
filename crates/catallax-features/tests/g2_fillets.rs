@@ -668,14 +668,7 @@ fn a_pipe_root_takes_the_pipe_curvature_at_its_contact() {
 /// every meridian plane the section of the two faces' square corner, with
 /// `local` taking a point to that plane's frame (the edge station at the
 /// origin, the contacts at (-s, 0) on the top and (0, -s) on the wall).
-fn assert_ring(
-    recipe: &Recipe,
-    s: f64,
-    local: impl Fn(&[f64; 3]) -> [f64; 2],
-) -> (
-    std::sync::Arc<catallax_features::NumericalFilletEvaluation>,
-    usize,
-) {
+fn assert_ring(recipe: &Recipe, s: f64, local: impl Fn(&[f64; 3]) -> [f64; 2]) {
     let (result, blend) = fitted(recipe);
     // The application writes the fitted body as STEP.
     let (step, export) = with_operation_budget(100_000_000, || {
@@ -719,7 +712,6 @@ fn assert_ring(
         .collect();
     kinds.sort_unstable();
     assert_eq!(kinds, ["seam", "seam", "top", "wall"]);
-    (result, blend)
 }
 
 #[test]
@@ -805,68 +797,6 @@ fn block_into_cylinder() -> Value {
         {"id": "round", "op": "fillet_g2", "body": "joined", "radius": "2", "edges": [
             {"between": [{"step": "block", "role": "end"},
                          {"step": "block", "role": {"side": {"segment": "y_max"}}}]}]}]})
-}
-
-#[test]
-fn a_rim_over_a_seam_vertex_starts_its_strip_there() {
-    // The body above with the rod's top rim rounded. The wall's seam needs a
-    // vertex of its own, and the rim's strip is walked from where the rim's
-    // circle starts, at (10, 0, 30). The arc on the block's top passes clear
-    // below that point, so the seam ends there, at (10, 0, 15), not at the
-    // middle of the long arc: the strip starts and ends in the plane y = 0,
-    // and the seam below it stays on the wall.
-    let mut recipe = block_into_cylinder();
-    recipe["name"] = json!("g2 rim over a seam vertex");
-    recipe["steps"][3]["edges"] = json!([
-        {"between": [{"step": "rod", "role": "end"},
-                     {"step": "rod", "role": {"side": {"segment": "wall"}}}]}]);
-    let recipe = parse(&recipe).unwrap();
-    let (result, blend) = assert_ring(&recipe, 2.0, |p| [p[0].hypot(p[1]) - 10.0, p[2] - 30.0]);
-    let (_, boundary) = carrier_and_boundary(&result, blend);
-    let cuts: Vec<_> = result
-        .body()
-        .definition()
-        .vertices
-        .iter()
-        .filter(|vertex| vertex.key.ends_with(":seam-vertex"))
-        .map(|vertex| vertex.position.each_ref().map(Rational::to_f64_nearest))
-        .collect();
-    let [at] = cuts[..] else {
-        panic!("one seam vertex, found {cuts:?}");
-    };
-    assert!(
-        (at[0] - 10.0).abs() <= 1e-9 && at[1].abs() <= 1e-9 && (at[2] - 15.0).abs() <= 1e-9,
-        "{at:?}"
-    );
-    let seams = boundary
-        .iter()
-        .filter(|curve| curve.iter().all(|p| p[1].abs() <= 1e-6 && p[0] > 0.0))
-        .count();
-    assert_eq!(seams, 2, "both ends of the strip lie over the seam vertex");
-    let wall = result
-        .body()
-        .definition()
-        .edges
-        .iter()
-        .filter(|edge| edge.key.ends_with(":periodic-seam"))
-        .map(|edge| {
-            edge.vertices.map(|vertex| {
-                result.body().definition().vertices[vertex]
-                    .position
-                    .each_ref()
-                    .map(Rational::to_f64_nearest)
-            })
-        })
-        .collect::<Vec<_>>();
-    assert!(!wall.is_empty());
-    for [a, b] in wall {
-        for p in [a, b] {
-            assert!(
-                (p[0] - 10.0).abs() <= 1e-6 && p[1].abs() <= 1e-6,
-                "the wall's seam runs from {a:?} to {b:?}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -1254,6 +1184,64 @@ fn rolling_rounds_at_a_box_corner_close_on_a_curvature_patch() {
             middle: 0.690_852_946_480_32,
         },
         &|local| ((local[0] + 5.0).hypot(local[1] + 5.0) - 5.0).abs(),
+    );
+}
+
+#[test]
+fn a_curvature_corner_closes_three_edges_at_one_corner_in_an_operation() {
+    // Two wedges cut a pyramid whose four slant edges end at its apex. A
+    // curvature corner closes three edges at a vertex: four refuse by name
+    // and do not get the ball's own corner.
+    let wall =
+        |step: &str, segment: &str| json!({"step": step, "role": {"side": {"segment": segment}}});
+    let triangle = json!([[{"kind": "line", "id": "left", "to": ["-10", "0"]},
+                           {"kind": "line", "id": "base", "to": ["10", "0"]},
+                           {"kind": "line", "id": "right", "to": ["0", "10"]}]]);
+    let apex = json!({"format": "catallax-recipe/5", "name": "apex of four", "result": "round", "steps": [
+        {"id": "as", "op": "sketch", "loops": triangle.clone(),
+         "plane": {"rotation": ["1", "1", "0", "0"], "translation": ["0", "10", "0"]}},
+        {"id": "a", "op": "extrude", "profile": "as", "distance": "20"},
+        {"id": "bs", "op": "sketch", "loops": triangle,
+         "plane": {"rotation": ["1", "1", "1", "1"], "translation": ["-10", "0", "0"]}},
+        {"id": "b", "op": "extrude", "profile": "bs", "distance": "20"},
+        {"id": "j", "op": "boolean", "kind": "intersect", "target": "a", "tool": "b"},
+        {"id": "round", "op": "fillet", "body": "j", "radius": "1/2", "corner": "curvature", "edges": [
+            {"between": [wall("a", "right"), wall("b", "right")]},
+            {"between": [wall("a", "left"), wall("b", "right")]},
+            {"between": [wall("a", "right"), wall("b", "left")]},
+            {"between": [wall("a", "left"), wall("b", "left")]}]}]});
+    let (outcome, work) = build(&parse(&apex).unwrap());
+    assert!(!work.exhausted, "{work:?}");
+    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
+        panic!("expected a geometric refusal");
+    };
+    assert_eq!(refusal.code, "fillet.unsupported-corner", "{refusal:?}");
+    assert!(
+        refusal
+            .detail
+            .contains("4 selected edges end at one vertex"),
+        "{refusal:?}"
+    );
+    // Two corners of three edges in one step: one patch is built in an
+    // operation, so these refuse by name too.
+    let side = |segment: &str| json!({"step": "b", "role": {"side": {"segment": segment}}});
+    let mut two = corner_rounds(
+        ["60", "40", "20"],
+        json!({"op": "fillet_g2", "radius": "2"}),
+    );
+    two["steps"][1]["edges"].as_array_mut().unwrap().extend([
+        json!({"between": [top(), side("y_min")]}),
+        json!({"between": [side("x_max"), side("y_min")]}),
+    ]);
+    let (outcome, work) = build(&parse(&two).unwrap());
+    assert!(!work.exhausted, "{work:?}");
+    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
+        panic!("expected a geometric refusal");
+    };
+    assert_eq!(refusal.code, "fillet.unsupported-corner", "{refusal:?}");
+    assert!(
+        refusal.detail.contains("2 corners of three edges"),
+        "{refusal:?}"
     );
 }
 

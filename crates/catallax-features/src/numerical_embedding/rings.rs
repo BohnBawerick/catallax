@@ -463,4 +463,52 @@ mod tests {
         let (face, edges) = band(cone, 0);
         assert_eq!(seam_meets_rim(&face, &edges), None);
     }
+
+    #[test]
+    fn the_seam_cut_spares_an_edge_the_caller_keeps_whole() {
+        let (face, edges) = band(cylinder(), 0);
+        // Handles for the band's edges and its face, from a model that
+        // holds nothing else.
+        let mut model = Model::new();
+        let ids: Vec<EdgeId> = edges
+            .iter()
+            .map(|edge| {
+                let curve = model.geom_mut().add_curve(edge.curve.clone());
+                model.add_edge(catallax_topology::Edge {
+                    curve,
+                    sense: Sense::Same,
+                    start: None,
+                    end: None,
+                    tolerance: None,
+                })
+            })
+            .collect();
+        let surface = model.geom_mut().add_surface(cylinder());
+        let id = model.add_face(catallax_topology::Face {
+            surface,
+            sense: Sense::Same,
+            loops: Vec::new(),
+            tolerance: None,
+        });
+        let mut dec = Decider::default();
+        let mut cut = |keep: &[EdgeId]| {
+            super::super::seams::plan(
+                id,
+                &face,
+                1,
+                &edges,
+                &ids,
+                &keep.iter().copied().collect(),
+                &mut dec,
+            )
+            .unwrap()
+            .map(|cut| cut.edge())
+        };
+        // The rim's two arcs turn equally far, so the cut goes on the first.
+        assert_eq!(cut(&[]), Some(ids[0]));
+        // Kept whole, that arc is passed over for the other.
+        assert_eq!(cut(&[ids[0]]), Some(ids[2]));
+        // With both kept there is no arc to cut.
+        assert_eq!(cut(&[ids[0], ids[2]]), None);
+    }
 }

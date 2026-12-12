@@ -22,6 +22,14 @@ pub(super) struct Cut {
     point: [f64; 3],
 }
 
+#[cfg(test)]
+impl Cut {
+    /// The edge that is cut.
+    pub(super) fn edge(&self) -> EdgeId {
+        self.edge
+    }
+}
+
 /// Whether some band of `body` has the shape [`rings::seam_meets_rim`] looks
 /// at: a cylinder between one closed circle and a rim of several edges. No
 /// other body is ever cut, and this asks nothing of the decider.

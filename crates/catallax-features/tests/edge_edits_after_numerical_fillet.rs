@@ -47,6 +47,10 @@ fn rounded_pocket(steps: Vec<Value>) -> Recipe {
     .into_iter()
     .map(|(blank, tool)| between(side("blank", blank), side("pocket-tool", tool)))
     .collect();
+    // A curvature corner is an option of format 5.
+    if steps.iter().any(|step| step["corner"] == "curvature") {
+        recipe["format"] = json!("catallax-recipe/5");
+    }
     let all = recipe["steps"].as_array_mut().unwrap();
     all.push(json!({"id": "round", "op": "fillet", "body": "pocket", "radius": "1", "edges": rim}));
     let result = steps
@@ -423,6 +427,15 @@ fn a_second_fillet_builds() {
     assert!(matches!(role, Role::Blend { .. }), "{role:?}");
     // Two planes: the ball's face is a cylinder, its own definition. Its
     // rails are 2 mm from the edge, on the floor and up the wall.
+    assert!(matches!(surface, catallax_shapes::Surface::Cylinder(_)));
+    assert!(has_corner(&corners, -47.335, 25.0), "{corners:?}");
+    assert!(has_corner(&corners, -49.335, 27.0), "{corners:?}");
+    // A curvature corner closes three edges that end at one vertex. On one
+    // edge the option changes nothing: the same round.
+    let mut asked = fillet("second", "round", "2", vec![floor_edge()]);
+    asked["corner"] = json!("curvature");
+    let curved = edited("second-fillet-curvature-corner", vec![asked], 1);
+    let (_, surface, corners) = one_made(&curved, "second");
     assert!(matches!(surface, catallax_shapes::Surface::Cylinder(_)));
     assert!(has_corner(&corners, -47.335, 25.0), "{corners:?}");
     assert!(has_corner(&corners, -49.335, 27.0), "{corners:?}");

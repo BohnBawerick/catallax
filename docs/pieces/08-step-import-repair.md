@@ -269,6 +269,14 @@ The replay and reconstruction share one active allowance.
 The normal 0.001 mm gap fixture saves/reloads its controls and reproduces an approximate six-face, twelve-edge, eight-vertex body with identical repair history.
 All entity keys remain scoped to the original source SHA-256 and body; changing or renumbering a file still requires the separate verified correspondence/replacement path.
 
+#### Certified spline offsets in opened STEP
+
+Both `open_step` and `open_checked_step` finish the established admission passes for all bodies before retrying spline offset fits. The extended pass considers unresolved bodies with an eligible offset fit refusal and work left. A declined attempt refunds its work. Work caps and geometry refusals can leave later bodies eligible for a retry. A wall-clock deadline ends the pass.
+
+The retry can fit eligible polynomial and rational spline bases, including ruled bases, with bounded local refinement. A revolution can replay a matching legacy certificate. Otherwise its nonzero offset must certify on a meridian strip. The same exact rotations act on the original and fitted meridians, preserving the proved position bound over the sweep. The bound is recorded as the face deviation in `face_tolerances`. Trim and topology admission still require their own checks.
+
+Within a body, direct bases and meridian strips with exactly matching fit inputs share a certificate. The inputs are the reconstructed basis, signed distance and target tolerance. A matching legacy certificate restores its refunded fit charge once. A known failed global fit is skipped on retry, and a direct fit that found an exact zero normal rules out adaptive retry for that input. See the [P22 evidence](../evidence/p22-numerical-spline-family.md#batch-2-bounded-spline-and-meridian-offsets) for measured results and open cases.
+
 The census observer separates supported source retention, admitted solid tiers and independently checked exports.
 Its source inventory coverage flag is the frozen source-inspection result at the identical source hash; incomplete representation coverage is never promoted to a complete-source solid file.
 Retained source surfaces without an admitted B-rep receive no checked STEP or valid-solid credit.

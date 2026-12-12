@@ -47,6 +47,12 @@ The general path interpolates signed normal-offset samples using the [prepared b
 
 The proof can subdivide a rectangle to tighten the bound without refitting the spline. If the fit and proof cannot meet the tolerance within their refinement caps, the method returns `surface-body.offset-not-certified`. A zero distance returns `surface-body.construction`. Arithmetic and work limits can also refuse the fit.
 
+#### Fitting a spline without a sheet
+
+The free `numerical::surface::certified_offset` takes the source spline and target tolerance directly. Its bound covers the net with its controls rounded to 15 significant digits. With an active work allowance and an eligible spline layout, it can refund a failed global fit and try bounded local refinement. `certified_global_offset` runs the global fit alone and reports adaptive eligibility. After an eligible refusal, call `certified_adaptive_offset` with the same inputs to run only local refinement. The sheet method continues to use the global fit and exact net controls.
+
+When the fitter finds an exact zero normal, it can return `surface-body.offset-zero-normal`. The global-only entry point clears adaptive eligibility for that refusal.
+
 ## Algorithm choices
 
 The donor pin remains SMLib `c9c5979f04cea8c38213004d4f04df0dcfb40d05`; existing port attribution stays in [THIRD-PARTY.md](THIRD-PARTY.md).

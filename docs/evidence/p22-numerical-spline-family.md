@@ -1,16 +1,12 @@
 # P22 evidence: the numerical spline face family
 
-P22 admits spline faces, and `OFFSET_SURFACE` faces of spline surfaces, through numerical admission. It exports them through the numerical STEP writer with pcurves. This note measures the change against the [phase 6 census baseline](../research/step-census-phase-6/README.md) (P1) on the files [P8](p8-swept-offset-census.md) studied.
+These measurements cover the files [P8](p8-swept-offset-census.md) studied. See the [opened STEP offset contract](../pieces/08-step-import-repair.md#certified-spline-offsets-in-opened-step) for current admission behavior.
 
-This is P22 batch 1. The P22 done-when stays open. What is done: 295 of the 421 probed offset faces admit with a proved deviation. What is not done:
+## Batch 1 results against P1
 
-- 109 offset faces stop at the 100M fit cap.
-- Offsets of revolutions do not admit.
-- In the probe, 3 files were not reached and 1 did not finish.
-- 0 of the 35 files gain a checked solid export.
-- Axial `ELLIPSE` extrusions are not built as elliptic cylinders.
+Batch 1 compared spline face and offset admission with the [phase 6 census baseline](../research/step-census-phase-6/README.md). The results below describe batch 1.
 
-## What the family does
+### Batch 1 admission
 
 - A `B_SPLINE_SURFACE` face keeps its exact source carrier as one rational atlas. So does a swept face the exact reader reads as a spline: an extrusion or revolution of a B-spline curve.
 - An `OFFSET_SURFACE` whose basis is one of those is read as the certified bicubic offset net of the exactly read basis (`certified_offset`, from PR 798). The fit targets a quarter of the 0.01 mm import tolerance. The net's proved whole-face error bound is recorded as the face's deviation in `face_tolerances`, as a fitted cone's is. Net controls are rounded to 15 significant digits and split points are short decimals, so the writer's 17-digit output keeps the net's charts.
@@ -20,7 +16,7 @@ This is P22 batch 1. The P22 done-when stays open. What is done: 295 of the 421 
 
 [The fixture](../../crates/catallax-import/tests/numerical_spline_family.rs) is a block whose top face offsets a rational ridge by 1 mm. It admits with a proved deviation of 0.00249 mm (the test limit is 0.0025 mm) and writes the face with pcurves.
 
-## Offset faces, one at a time
+### Offset faces, one at a time
 
 A scratch probe admitted and exported each offset face of the 23 offset files as a one-face body, with no work cap. It reached 421 faces in 20 files. In 00002449, 00008543 and 00009991 a body's source did not read into a definition. 00001868 did not finish within the probe's 25 minutes.
 
@@ -35,7 +31,7 @@ A scratch probe admitted and exported each offset face of the 23 offset files as
 
 The proved deviations of the 295 run from 0.00017 mm to 0.0025 mm, median 0.0020 mm. 239 are extrusion offsets and 56 offset B-spline surfaces. No offset of a revolution admits: 18 of their 20 fits reach the work cap. The probe ran before the chart-cover cap existed; its slowest admitted cover took 0.37 s.
 
-## Whole files against P1
+### Whole files against P1
 
 The census observer ran at main `f9b61a1a9` and at the P22 head on the 35 P8 files: 23 with first blocker `unsupported:OFFSET_SURFACE` and 12 with `unsupported:SURFACE_OF_LINEAR_EXTRUSION`. It used the P1 settings: no work cap, 600 s per file, one thread, then the OpenCASCADE 8.0.1.1 raw builder check. The offset files also ran at the default 20M allowance. Both revisions ran side by side on the same shared build station.
 
@@ -57,39 +53,34 @@ The census observer ran at main `f9b61a1a9` and at the P22 head on the 35 P8 fil
 
 An earlier revision ran the family before the native admission. That admitted 00005510 at the default allowance too, and opened 00001881 in 217 s where main reaches the deadline. It also took bodies that an exact source repair builds as certified solids, so it does not ship.
 
-## Work increase over 10%
+### Work increase over 10%
 
 Two untouched files take more than 10% longer. 00009391 goes from 17 s to 22 s and 00009712 from 22 s to 36 s. No body changes in either file. Their offset fits run to the 100M cap and refuse. The refused attempt runs inside `refund_on_refusal`, so the charged work does not change. Only the machine time rises. Bounding the cost of a failed fit is a follow-up.
 
-## The builder check
+### The builder check
 
 P8 found that native sampled bodies fail the census builder check. This family clears it only for some bodies. 00005510 body 0 passes as a valid solid. 00003341 body 1 and 00003636 body 9 fail.
 
 On 00003341 every edge of the 28 fitted faces is written with a pcurve on its face. OpenCASCADE's raw read keeps the pcurve on only a few of those edges, and the wires no longer close in u/v. Its edge-loop translator runs a pcurve check (`XSAlgo_ShapeProcessor::CheckPCurve`) at the reader's precision, which the census fixes at 1e-7 mm. The fitted faces sit up to 0.0025 mm from their source surfaces, so a pcurve drawn on the fitted face can be that far from the source edge. A fit that clears the check would need a deviation under 1e-7 mm or edges rewritten on the fitted faces.
 
-## Census controls
+### Census controls
 
 The 822 P1 passes were checked at both revisions with the same settings. 816 of them contain no `B_SPLINE_SURFACE`, `B_SPLINE_CURVE`, `OFFSET_SURFACE` or swept surface, so they never reach the changed code. The 6 that do, and 34 untouched passes taken at even steps through the list, were rerun:
 
 - 39 keep every body, tier, proof, raw outcome and work figure.
 - 00009779 moves from native sampled to numerical and stays valid. Its work rises from 20.4M to 22.4M, the cost of the new admission.
 
-## Still open
+### Open after batch 1
 
 - `ELLIPSE` extrusions as elliptic cylinders, the other half of the P22 roadmap line. The ellipse frames are rounded decimal unit vectors, so an exact rational conic needs an explicit frame deviation and must stay out of the exact reader.
 - Offsets of revolutions and the most curved offsets, which reach the fit's work cap.
 - Edges that cross a closed carrier's seam, which miss their u/v fit by up to a full period.
 
-## Rerunning
+### Rerunning batch 1
 
 The whole-file runs use `crates/catallax-import/examples/opened_import.rs` and `tools/research/opened_import_census.py` as the [P1 protocol](../research/step-census-phase-6/README.md#rerun-procedure) describes, at main and at the P22 head. The face table came from a scratch probe that does not ship: for each offset face it built a one-face definition through the family, admitted it with `build_surface_with_native_trims`, and wrote it with the numerical STEP writer.
 
 ## Batch 2: bounded spline and meridian offsets
-
-The existing admission pass runs first for every body. The extended pass
-tries unresolved bodies with an offset fit refusal. It does not redo a
-failed global solve for the same face. Legacy fit work is kept as before;
-a declined extended attempt refunds its work.
 
 On `00009391` face `#149`, the global fitter paid 661,394 work units to
 interpolate its initial grid, then exhausted the 100M allowance proving
@@ -118,16 +109,12 @@ These six witnesses are not a complete face census.
 | `00009509` | `#1008` | 8,884,332 | 0.002172393 | Revolution offset exported |
 | `00004060` | `#49` | 62,754,165 | 0.002308287 | Revolution offset fit; trim refused |
 
-For revolution offsets the same exact rotations act on the original and
-fitted meridians, preserving the strip's proved position bound. The extended
-pass rejects a zero signed distance. Reusing the same strip certificate on
-a second face of `00009509` charged 1,948 work units and kept the same bound;
-the face still got its exact sweep. An authored strip and a meridian with
-identical fit inputs share one certificate. A separate regression covers
-replaying a legacy revolution certificate when the profile has no meridian
-strip, and restoring its refunded fit charge only once. A direct spline
-with an exactly zero normal does not enter the adaptive solver. Full circular
-trims in `00004060` still need a rational-chart winding proof. Edge `#3088`
+A second face of `00009509` reused the strip certificate, kept the same
+position bound and built its own exact sweep for 1,948 work units.
+The regression `p22_offset_carrier_replays_legacy_revolution_once` checks
+replay and billing when the profile has no meridian strip.
+
+Full circular trims in `00004060` still need a rational-chart winding proof. Edge `#3088`
 has one 3D vertex at both ends and needs distinct chart parameters there.
 Moving the seam did not solve the winding problem. `00008292`
 still needs B-spline pcurves on cylindrical neighbors for checked whole-body

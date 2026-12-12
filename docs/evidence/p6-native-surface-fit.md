@@ -20,86 +20,73 @@ On the census controls, an earlier build of this change with every part except t
 
 ## Measurements
 
-Main is `a8b442777`. Head is `cc39aca57`, the last commit of this change that touches code. It also holds main up to `fec6609e0`. The survey is the 413 P1 partial and surface files, and the controls are the 822 P1 passes. "Fix only" is main with the edge-sample fix and nothing else.
-
-One 64-core machine ran every row, 12 observers at a time unless a table says otherwise. Other jobs shared the machine. Its load average ran from 14 to 47 during the no-cap survey, and the same observer ran a file about 12% slower there than in a quieter hour. So main's no-cap survey was run again in the same job as head's, and every no-cap figure for main below is from that job. The main and fix-only rows under the default allowance are from a job of the day before. What a file builds under a work allowance does not depend on the machine's load.
-
-Memory figures are peak resident memory.
+Main is `39b437804`; head is `ee3b68d6e`, the integrated kernel revision. Each ran the 413 P1 partial and surface files and the 822 P1 pass controls on the same shared machine, 12 observers at a time unless noted. “Fix only” is the earlier `a8b442777` baseline with just the edge-sample fix. At the default allowance both integrated revisions wrote exactly the same survey and control export bytes as their respective pre-integration measurements. Times vary with load.
 
 ### No work cap
 
-The observer ran with `u64::MAX` for its allowance, opening only, 300 s per file. The job capped each observer's address space at 4,500,000 KiB, about 4.3 GiB.
+The observer used `u64::MAX`, stopped after opening, and allowed 300 s per file. Its address-space limit was 4,500,000 KiB (about 4.3 GiB). Memory figures below are peak resident MiB, not address space.
 
 | 413 files | Main | Head |
 | --- | ---: | ---: |
-| Files recorded | 391 | 404 |
-| Bodies that build | 2,062 | 2,700 |
-| Seconds, all files | 21,484 | 11,046 |
+| Files recorded | 393 | 407 |
+| Bodies that build in recorded files | 2,080 | 2,729 |
+| Seconds, all files | 20,551 | 9,802 |
 
-- In the 385 files recorded at both, no body that built at main is refused, 279 bodies are gained in 217 files, and no tier or proof changes. Bodies with a curve-fit first blocker fall from 283 to 0. These files took 14,853 s at main and 7,751 s at head, and 213 of them are faster.
-- 19 files that ran past 300 s at main are recorded at head.
-- Of the 74 files that the fix alone moved past the deadline in the fair sharing measurement, main records 70 here. Head records all of those but 00002175, 00007512 and 00009206. 00006985, which took 0.65 s at main in that measurement, takes 10.1 s and builds both bodies.
-- The slowest files recorded at both are 00004483 with 264 s against 1.0 s at main, 00004611 with 250 s against 228 s, and 00001678 with 222 s against 73 s, where both bodies now build.
-- Six files that main records are not recorded at head. They are the exception below.
+- In the 389 files recorded at both revisions, no previously built body was refused or changed tier or proof. Head gained 282 bodies in 220 files. Broken-geometry first blockers at the curve fit fell from 286 to zero. The common files took 14,819 s on main and 7,099 s on head; 228 were faster.
+- Head recorded 18 files main did not. Four files went the other way, leaving no head observation for seven bodies that built on main. They are listed below; a missing observation is not a body-level refusal.
+- Of the 74 files the fix alone moved past the deadline, main recorded 71 in this run. Head recorded all of those except 00007512 and 00009206.
+- **00006985:** in the initial profile it went from 0.5 s on main to over 300 s with the fix alone; 97% of samples were in the all-charts scan. Integrated head built both bodies in 7.22 s; main built one in 0.75 s.
+- **Work flag:** 00002912 built the same numerical repaired solid with the same topology, but its opening work rose 40%, from 355,916,396 to 499,636,895 units. At 20M, both spent 11,807,727 opening units. No control had a work increase over main.
 
 ### Files not recorded with no work cap
 
-This is the one exception to "no file newly past the census deadline", and it holds with no work cap only. Under the default allowance all six files read as at main.
+These four are the exception to “no file newly past the census deadline.” Under the default allowance all four had the same opening outcome as main.
 
-| File | Main | Head | Head under the default allowance |
+| File | Main, no cap | Head, no cap | Default 20M allowance |
 | --- | --- | --- | --- |
-| 00007512 | 0.22 s, 116 MiB, one body refused at the curve fit | stopped at 300 s, 81 MiB | opens in 4.3 s with the same one surface body. Main takes 0.17 s |
-| 00009206 | 112 s, 538 MiB, 3 of 13 bodies build | stopped at 300 s, 3,929 MiB | refused at reading with `resource_limit` in 0.03 s, as at main |
-| 00000623 | 47 s, 803 MiB, 2 of 898 bodies build | address-space limit after 76 s, 4,379 MiB | refused at reading with `resource_limit` in 0.03 s, as at main |
-| 00004332 | 47 s, 803 MiB, 2 of 898 bodies build | address-space limit after 93 s, 4,379 MiB | refused at reading with `resource_limit` in 0.03 s, as at main |
-| 00002175 | 2.6 s, 291 MiB, its one body refused at the curve fit | stopped at 300 s, 1,747 MiB | opens in 0.22 s with the same one surface body, as at main |
-| 00001125 | 294 s, 250 MiB, 2 of 933 bodies build | stopped at 300 s, 228 MiB | opens in 0.39 s with the same bodies, as at main |
+| 00007512 | 0.17 s, 115 MiB; one body refused at curve fit | stopped at 300 s, 82 MiB | same one surface body; 0.18 s on main, 4.41 s on head |
+| 00009206 | 109 s, 540 MiB; 3 of 13 bodies build | stopped at 300 s, 3,752 MiB | both refused at reading with `resource_limit`, 0.03 s |
+| 00000623 | 48 s, 808 MiB; 2 of 898 build | address-space limit at 76 s, 4,379 MiB | both refused at reading with `resource_limit`, 0.04 s |
+| 00004332 | 47 s, 808 MiB; 2 of 898 build | address-space limit at 76 s, 4,379 MiB | both refused at reading with `resource_limit`, 0.04 s |
 
-The six files fall into three groups. Each was run again with more room.
+**Off-surface projection.** In 00007512 and 00009206, hundreds of thousands of edge samples lie farther from their surface than the projection tolerance. A Newton run starts at the seed and a second at the scan result. Together they take 56 to 70 enclosing samples and can differ in their last digits. In earlier runs alone on another machine, main took 0.19 s at 21 MiB on 00007512 and 78 s at 544 MiB on 00009206. With the fix, 00007512 took 1,509 s at 83 MiB; 00009206 ran past 3,600 s.
 
-| File | Run | Main | Head |
-| --- | --- | --- | --- |
-| 00007512 | alone on another machine, no deadline | 0.19 s, 21 MiB | 1,509 s, 83 MiB, one body refused at the surface fit |
-| 00009206 | alone on another machine, no deadline | 78 s, 544 MiB | not run again. An earlier revision ran past 3,600 s |
-| 00000623 | four at a time, address space capped at 12,000,000 KiB | 47 s, 801 MiB, 2 of 898 bodies build | 198 s, 5,677 MiB, 9 of 898 bodies build |
-| 00004332 | four at a time, address space capped at 12,000,000 KiB | 48 s, 801 MiB, 2 of 898 bodies build | 198 s, 5,677 MiB, 9 of 898 bodies build |
-| 00002175 | three at a time | 2.6 s, 291 MiB, its one body refused | 291 s, 1,777 MiB, the body builds |
-| 00001125 | three at a time | stopped at 300 s | stopped at 300 s |
+**Late admission memory.** The job's address-space limit is tighter than the P1 protocol's guard of 6,144 MiB resident. At 12,000,000 KiB address space, four observers at a time, head built 9 bodies each on 00000623 (209 s, 5,654 MiB) and 00004332 (212 s, 5,653 MiB). Main built 2 each in 47 s at 808 MiB. The fix alone also hits the tighter limit. 00003986 and 00004485 hit that limit on both main and head; with more room both finish, and head builds all their bodies where main builds one of each.
 
-- **00007512 and 00009206 run far past the deadline.** They hold hundreds of thousands of edge samples that lie off their surface by more than the projection's tolerance. Each costs a Newton run from its seed and a second one from the scan, 56 to 70 enclosing samples, and both runs are needed to return the same bits. The files would need 7 to 12 times more speed.
-- **00000623 and 00004332 are stopped by this job's address-space limit, not by the deadline.** The limit is tighter than the P1 protocol's own guard of 6,144 MiB resident. With room they finish in 198 s under that guard and build 9 bodies where main builds 2. The edge-sample fix alone stops at the same limit. This change's caches hold a few hundred MiB of the 5,677 MiB peak. 00003986 and 00004485 stop at the limit at main and at head. With the same room both finish at both revisions, and head builds all their bodies where main builds one of each.
-- **00002175 sits at the deadline.** Its body builds in 291 s with three observers at a time, and the census run stopped it at 300 s. Old and new observers of this change run it in the same time. A stack profile of the run puts 72% of the time in the exact span polynomials of one surface with 2,470 spans, which this change does not touch, and 19% in the exact reads of the spans that binary64 loses. Main never reaches that work, because the body stops at the curve fit after 2.6 s.
-- **00001125 sits at the deadline at main and at head.** Main took 294 s in this job and ran past 300 s in two other runs. This change does not cause it.
+**Two load-sensitive files.** These were among six missing observations in the pre-integration measurement at `99e252b20`. Neither was newly missing in this paired run:
 
-With no work cap these six records are lost in this run, and with them the 9 bodies that built at main in four of the files. Three ROADMAP follow-ups take up the causes.
+| File | Main, no cap | Head, no cap | Three observers at a time, main / head | Default 20M allowance |
+| --- | --- | --- | --- | --- |
+| 00002175 | 2.64 s, 290 MiB; one body refused | 255 s, 1,704 MiB; body builds | 2.61 s, 291 MiB / 282 s, 1,697 MiB | both retain one surface body in 0.22 s |
+| 00001125 | stopped at 300 s, 250 MiB | 299.61 s, 259 MiB; 2 of 933 build | 299 s, 249 MiB / stopped at 300 s, 243 MiB | same bodies, one builds; about 0.4 s each |
+
+On 00002175, 72% of 75 stack samples were in the exact span polynomials for a surface with 2,470 spans; 19% were in exact reads of spans that binary64 loses. Main stops at curve fit and never reaches that work. The roadmap tracks the span cost, off-surface projection and late admission memory separately.
 
 ### Default 20M allowance
 
-The observer ran unchanged, 600 s per file.
+The observer ran unchanged with 600 s per file. Neither main nor head reached the deadline.
 
 | 413 files | Main | Fix only | Head |
 | --- | ---: | ---: | ---: |
-| Bodies that build | 265 | 267 | 532 |
-| Bodies that built at main and are refused | | 1 | 0 |
-| Files with a body that builds | 113 | | 225 |
-| Seconds, all files | 433 | 473 | 715 |
+| Bodies that build | 265 | 267 | 531 |
+| Main-built bodies refused | | 1 | 0 |
+| Files with a body that builds | 113 | 114 | 225 |
+| Seconds, all files | 468 | 473 | 758 |
 
-The fix alone refuses 00006407 body 1. Other bodies of that file get past the curve fit and spend the allowance first. At head all six bodies of the file build. 267 bodies are gained in 167 files. In 00001085 two bodies that were certified surface bodies at main are tolerant solids at head, as they are at main with no cap. The slowest file takes 11.8 s. At main the slowest takes 6.9 s.
+The fix alone refuses 00006407 body 1: other bodies get past the curve fit and spend the allowance first. At head all six build. Against main, 266 bodies are gained in 167 files. In 00001085 two certified surface bodies become tolerant solids, as they do at main with no cap. The slowest file took 12.2 s on head against 6.8 s on main.
+
+00007505 body 6 built under the previous flat analytic charge at `cc39aca57`. The per-kind charge uses up its allowance at surface fit. It was already refused at curve fit on main and with the fix alone. This accounts for the change from 532 bodies to 531 since the flat-charge measurement.
 
 ### Census controls
 
-With no work cap all 822 controls open with the same bodies, tiers and proofs as at main. Work is lower in 16 and higher in none.
+Without a work cap all 822 controls kept their body outcomes, tiers, proofs, topology counts and first blockers; 2,156 bodies built on each revision. Under the default allowance **no control loses; nine gain** against the fix alone:
 
-Under the default allowance no control loses anything and 9 gain. Against the fix alone:
-
-- 00000826, 00001233, 00001799, 00007099 and 00007433 each gain a body, 1,618 to 1,623 in all. Each was a surface body that ran out of work at the surface fit and is now a tolerant solid.
+- 00000826, 00001233, 00001799, 00007099 and 00007433 each gain a body, from 1,618 to 1,623 in all. Each was a surface body that ran out of work at surface fit and is now a tolerant solid.
 - 00009779 has work left for the exact upgrade and becomes a repaired solid.
-- 00004858 and 00007518 complete their export, which was refused for want of work.
-- 00005387 no longer exhausts the allowance and reads the same otherwise.
+- 00004858 and 00007518 complete their export instead of exhausting work.
+- 00005387 no longer exhausts its allowance and otherwise reads the same.
 
-The other 813 read the same, with the same export bytes. Work is higher in none.
-
-Against main, 13 exports change: the 6 where the fix moves a pcurve knot in its last digits, as the fair sharing evidence lists, and the 7 that gain above. All 13 pass the census OpenCASCADE builder check at head with every observation complete.
+The other 813 read the same and write the same export bytes as the fix alone. Compared with main, 13 exports change: six where the clamp moves a pcurve knot in its last digits, and seven from the gains above. The census OpenCASCADE builder check independently validated all 13 integrated head exports, with complete raw-root and occurrence observations.
 
 | Control | Valid solids at main | Valid solids at head |
 | --- | ---: | ---: |

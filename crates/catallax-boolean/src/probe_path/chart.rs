@@ -41,8 +41,11 @@ pub(crate) fn order_starts(
     let Surface::BSpline(SplineSupport::RationalPatch(patch)) = surface else {
         return false;
     };
-    let same_chart = |curve| matches!(model.geom().curve(curve), Curve::PatchSection(branch) if on_patch(branch, patch));
-    let source = |coedge: &CoedgeId| same_chart(model.edge(model.coedge(*coedge).edge).curve);
+    let source = |coedge: &CoedgeId| {
+        let curve = model.edge(model.coedge(*coedge).edge).curve;
+        matches!(model.geom().curve(curve), Curve::PatchSection(branch)
+            if on_patch(branch, patch) && branch.has_rational_span())
+    };
     if dec.policy().max_precision_bits == 0 || !coedges.iter().any(source) {
         return false;
     }
@@ -289,6 +292,34 @@ mod tests {
             &mut dec,
         )
         .unwrap();
+        // (u, sqrt(2) v, (u + u²)(v + v²)). Its z section exists, but
+        // the algebraic y coefficient rules out the span's rational evaluator.
+        let knots = [0, 0, 0, 1, 1, 1].map(Rational::from_i64).to_vec();
+        let linear = [Real::zero(), half.clone(), Real::one()];
+        let quadratic = [Real::zero(), half.clone(), Real::from_i64(2)];
+        let stretch = Real::from_i64(2).sqrt();
+        let mut controls = Vec::new();
+        for u in 0..3 {
+            for v in 0..3 {
+                controls.push(Point3::new(
+                    linear[u].clone(),
+                    &stretch * &linear[v],
+                    &quadratic[u] * &quadratic[v],
+                ));
+            }
+        }
+        let algebraic = BSplineSurface::new(
+            [2, 2],
+            [knots.clone(), knots],
+            [3, 3],
+            controls,
+            vec![Real::one(); 9],
+            &mut dec,
+        )
+        .unwrap();
+        let atlases = RationalAtlas::partition(algebraic, [false, false], &mut dec).unwrap();
+        let algebraic_cut = atlases[0].sections(&clip, &mut dec).unwrap();
+        let algebraic_arc = &algebraic_cut.branches()[0];
         let mut model = Model::new();
         let edge = |model: &mut Model, curve: Curve, ends: [Point3; 2]| {
             let curve = model.geom_mut().add_curve(curve);
@@ -311,11 +342,6 @@ mod tests {
                 sense: Sense::Same,
             })
         };
-        let section = edge(
-            &mut model,
-            Curve::PatchSection(arc.clone()),
-            arc.endpoints(),
-        );
         let ends = [
             Point3::new(half.clone(), Real::zero(), Real::zero()),
             Point3::new(half.clone(), Real::one(), half),
@@ -325,7 +351,21 @@ mod tests {
             dir: ends[1].minus(&ends[0]),
         };
         let interior_trim = edge(&mut model, Curve::Line(line), ends);
-        for (support, row_z, same_chart) in [(patch, Real::zero(), true), (&flat, quarter, false)] {
+        for (support, branch, row_z, preferred) in [
+            (patch, arc, Real::zero(), true),
+            (&flat, arc, quarter, false),
+            (
+                &algebraic_arc.charts()[0],
+                algebraic_arc,
+                Real::zero(),
+                false,
+            ),
+        ] {
+            let section = edge(
+                &mut model,
+                Curve::PatchSection(branch.clone()),
+                branch.endpoints(),
+            );
             let surface = Surface::BSpline(SplineSupport::RationalPatch(support.clone()));
             let id = model.geom_mut().add_surface(surface.clone());
             let row = edge(
@@ -338,10 +378,10 @@ mod tests {
             let mut starts = original;
             assert_eq!(
                 order_starts(&model, (id, &surface), &mut starts, &boundary, &dec),
-                same_chart
+                preferred
             );
-            assert_eq!(starts, if same_chart { [section, row] } else { original });
-            if same_chart {
+            assert_eq!(starts, if preferred { [section, row] } else { original });
+            if preferred {
                 let mut starts = original;
                 let barriers = [boundary[0], boundary[1], model.coedge(interior_trim).edge];
                 assert!(!order_starts(

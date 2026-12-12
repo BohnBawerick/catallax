@@ -76,9 +76,11 @@ line against one.
   point, with the same box proof in two dimensions. Where the chart
   rejects its own step, or the caller declines its witness, the exact probe
   takes that same step before any shorter step from that arc. This keeps
-  main's depth order within each arc. On a rational patch, the search
-  still tries section arcs before the patch's own rows. On P8 this costs
-  7,176 work units on the part and 6,088 on its edit, under 0.01%.
+  main's depth order within each arc. A section arc goes first only if it
+  belongs to this chart, has a rational span, and every barrier is a patch
+  boundary row, a recorded wall row or a section on the same chart.
+  Exact-only searches keep their boundary order. On P8 the same-step retry
+  costs 7,176 work units on the part and 6,088 on its edit, under 0.01%.
 - [containment.rs](../../crates/catallax-boolean/src/containment.rs): a ray
   whose hit a face cannot place leaves that ray undecided, and another
   direction is tried. The boss wall, bounded by about 150 thread rows,
@@ -106,7 +108,7 @@ that built before:
   fall by 512 to 6,788. The answers, face signatures and STEP bytes are
   main's.
 - The top cut of the box loft
-  ([m10_box_loft.rs](../../crates/catallax-features/tests/m10_box_loft.rs))
+  ([worker-count test](../../crates/catallax-features/tests/m10_box_loft_workers.rs))
   fits its 20M allowance: 16.5M to 17.6M work, where main refuses at 20M
   and needs 24.4M to 25.7M. The side cut takes 1.8M against 4.0M. The
   face, edge and vertex counts of all six Booleans are those main builds

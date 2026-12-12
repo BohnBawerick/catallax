@@ -4,19 +4,12 @@
 use catallax_numbers::{Decider, Rational, Real, with_operation_budget};
 use catallax_recipe::Recipe;
 use catallax_shapes::{
-    Plane, Point3, RPoint3, RationalAtlas, SectionHits, SectionSurface, SplineSupport, Surface,
-    Vector3,
+    Plane, Point3, RationalAtlas, SectionHits, SectionSurface, SplineSupport, Surface, Vector3,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
-
-/// A quadratic roof over the floor from (4,0) to (0,0), peaking at y = 2,
-/// 3 and 2 at heights 0, 1 and 2.
-fn loft_steps() -> Vec<Value> {
-    let fixture: Value =
-        serde_json::from_str(include_str!("fixtures/m10-smooth-loft.json")).unwrap();
-    fixture["steps"].as_array().unwrap().clone()
-}
+#[path = "m10_box_loft/support.rs"]
+mod support;
+use support::{loft_steps, recipe};
 
 fn scaled(value: &mut Value, scale: &Rational, offset: &Rational) {
     let original = Rational::parse(value.as_str().unwrap()).unwrap();
@@ -139,12 +132,6 @@ fn two_spline_lofts_keep_the_subtracted_material_and_finite_branch_ends() {
             work.used
         );
     }
-}
-
-fn recipe(steps: Vec<Value>, result: &str) -> Recipe {
-    let value =
-        json!({"format":"catallax-recipe/5","name":"m10 box loft","steps":steps,"result":result});
-    Recipe::parse(&value.to_string()).unwrap()
 }
 
 fn roof(dec: &mut Decider) -> RationalAtlas {
@@ -272,116 +259,6 @@ fn roof_branches_join_chart_seams_and_meet_the_other_box_planes() {
             for (axis, at) in [value(cut), value(third)] {
                 assert!((p[axis] - at).abs() < 1e-15, "{p:?} off {axis}={at}");
             }
-        }
-    }
-}
-
-/// The Boolean of the loft with a box and its charged work.
-fn boolean(kind: &str, case: &str) -> ((usize, usize, usize), u64) {
-    let (size, at) = match case {
-        // Crosses the roof's sides and ridge between the end caps.
-        "side" => (["2", "10", "1"], ["1", "1", "1/2"]),
-        // Takes the top off the ridge in one closed loop.
-        _ => (["10", "10", "1"], ["-3", "5/2", "1/2"]),
-    };
-    let mut steps = loft_steps();
-    steps.push(json!({"id":"box","op":"block","size":size,
-        "pose":{"rotation":["1","0","0","0"],"translation":at}}));
-    steps.push(json!({"id":"cut","op":"boolean","kind":kind,"target":"loft","tool":"box"}));
-    let recipe = recipe(steps, "cut");
-    let (result, work) = with_operation_budget(20_000_000, || {
-        catallax_features::evaluate(&recipe, &mut Decider::default())
-    });
-    let mut built = result.unwrap_or_else(|error| panic!("{kind} {case} {work:?}: {error:?}"));
-    assert!(!work.exhausted, "{kind} {case}: {work:?}");
-    let body = built.model.body(built.result);
-    assert_eq!(
-        body.kind,
-        catallax_topology::BodyKind::Solid,
-        "{kind} {case}"
-    );
-    assert_eq!(body.lumps.len(), 1, "{kind} {case}: connected material");
-    assert!(body.wires.is_empty(), "{kind} {case}: stray wires");
-    let faults = built.model.check(built.result);
-    assert!(faults.is_empty(), "{kind} {case}: {faults:?}");
-    let faces = built.model.faces_of_body(built.result);
-    let edges = built.model.edges_of_body(built.result);
-    let vertices: BTreeSet<_> = edges
-        .iter()
-        .flat_map(|&id| {
-            let edge = built.model.edge(id);
-            [edge.start, edge.end].into_iter().flatten()
-        })
-        .collect();
-    if case == "side" {
-        let above_roof_in_box = RPoint3::new(2.into(), 5.into(), 1.into());
-        let expected = if kind == "union" {
-            catallax_boolean::Containment::Inside
-        } else {
-            catallax_boolean::Containment::Outside
-        };
-        let actual = catallax_boolean::classify_point(
-            &mut built.model,
-            built.result,
-            &above_roof_in_box,
-            &mut Decider::default(),
-        );
-        assert!(
-            matches!(actual, catallax_numbers::Outcome::Proven(found) if found == expected),
-            "{kind} {case} at {above_roof_in_box:?}: expected {expected:?}, got {actual:?}"
-        );
-    }
-    ((faces.len(), edges.len(), vertices.len()), work.used)
-}
-
-// The top cut fits the 20M proof allowance since the P15 third batch: its
-// sections are read through certified boxes. Main refused it there.
-#[test]
-fn box_loft_booleans_build_with_same_answers_on_every_worker_count() {
-    let jobs = [
-        ("subtract", "side", (9, 18, 12)),
-        ("subtract", "top", (7, 12, 8)),
-        ("union", "side", (9, 18, 12)),
-        ("union", "top", (11, 24, 16)),
-        ("intersect", "side", (6, 12, 8)),
-        ("intersect", "top", (4, 6, 4)),
-    ];
-    let mut runs = Vec::new();
-    for workers in [1, 2, 4] {
-        let mut rows = std::thread::scope(|scope| {
-            let handles = (0..workers)
-                .map(|worker| {
-                    let jobs = &jobs;
-                    scope.spawn(move || {
-                        jobs.iter()
-                            .enumerate()
-                            .skip(worker)
-                            .step_by(workers)
-                            .map(|(i, &(kind, case, _))| (i, boolean(kind, case)))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect::<Vec<_>>();
-            handles
-                .into_iter()
-                .flat_map(|h| h.join().unwrap())
-                .collect::<Vec<_>>()
-        });
-        rows.sort_by_key(|row| row.0);
-        for (i, (answer, work)) in &rows {
-            let (kind, case, _) = jobs[*i];
-            println!("WORK boolean workers={workers} {kind} {case}: {work} units; {answer:?}");
-        }
-        let answers = rows.into_iter().map(|row| row.1).collect::<Vec<_>>();
-        if let Some(baseline) = runs.first() {
-            assert_eq!(&answers, baseline);
-        }
-        runs.push(answers);
-    }
-    // Check every worker count before a changed frozen cost can stop the run.
-    for answers in &runs {
-        for ((kind, case, expected), (answer, _)) in jobs.iter().zip(answers) {
-            assert_eq!(answer, expected, "{kind} {case}");
         }
     }
 }

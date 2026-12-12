@@ -20,9 +20,24 @@ On the census controls, an earlier build of this change without the new charge w
 
 ## Measurements
 
-The current integration compares main `e7cfc6d58` with head `c3dcb9ecc`. Both ran the 413-file 20M survey, all 822 controls at 20M and the six no-cap cases below. Compared with `e1f5de20a`, the non-debiting analytic preflight changed no recorded charge, body, refusal or export at 20M. At 20M the partial-budget fix changed no body, proof, refusal or export against `a230d7bea`. Twenty survey files used more work; the largest increase was 202 units on 00008043 (19,999,800 to 20,000,002 across opening and export, +0.00101%). No control charge changed. The independent builder accepted all 13 control exports that differ from main: 17 valid solids.
+**Wall-deadline fix.** At `65b36a4680c3422bc71a2ed2a3894db7165ed706`, 325 tests passed, including a cold plane whose frame enclosure expired without charging the fallback. All 2,067 comparisons against `c3dcb9ecc` kept their recorded outcomes and charges: 413 survey files at 20M, 822 controls at each allowance, six uncapped exceptions, two raised-memory replays and the two singular-prefix charge cases. The independent builder accepted the 13 control exports that differ from main (17 valid solids).
 
-The **full no-cap survey and controls** use the recorded main baseline `39b437804` and a complete head run at `a230d7bea`. The final head did not repeat the full uncapped survey. It repeated the 822 uncapped controls, the two files with changed singular-prefix debits, and the six exception cases. Times across revisions were not measured simultaneously. The earlier paired head `cf3f42d20` had the same 406 survey records, body outcomes and 822 control records. `39b437804..c23055a41` changed `catallax-numbers` and `catallax-shapes`; `2a0b0d87..e7cfc6d58` changed rational-patch borders in `catallax-shapes`. We repeated the 20M survey, controls, builder checks and six uncapped cases after each of those changes. Each survey used the same shared machine with 12 observers unless noted.
+| Uncapped file at `65b36a468` | Outcome | Elapsed | Peak resident |
+| --- | --- | ---: | ---: |
+| 00000623 | address-space limit | 80.5 s | 4,379 MiB |
+| 00001125 | deadline | 300.0 s | 250 MiB |
+| 00002175 | one body built | 268.6 s | 1,702 MiB |
+| 00004332 | address-space limit | 81.7 s | 4,378 MiB |
+| 00007512 | deadline | 300.0 s | 52 MiB |
+| 00009206 | deadline | 300.3 s | 3,751 MiB |
+
+With the address-space limit raised to 12,000,000 KiB, 00000623 and 00004332 each built nine bodies (205.1 s at 5,653 MiB and 204.3 s at 5,652 MiB).
+
+**Current integration.** Main `7e8be9d97` and head `615068df7` both ran the 413-file 20M survey, all 822 controls at 20M and the six uncapped cases below. The new main [reuses exact spline span work](p6-span-polynomial-construction.md). Against `65b36a468`, the integrated head changed no 20M body, tier, proof, refusal or export. Of the 77 survey files with different total charges, 71 used less work and six used more. The largest increase was 704 units on 00008292 (+0.00352%). Only control 00005387 changed work: 12 fewer units at both main and head. The independent builder accepted all 13 integrated control exports that differ from main: 17 valid solids.
+
+At the preceding integration, the non-debiting analytic preflight (`c3dcb9ecc`) changed no recorded charge, body, refusal or export at 20M compared with `e1f5de20a`. The partial-budget fix against `a230d7bea` changed no body, proof, refusal or export. Twenty survey files used more work; the largest increase was 202 units on 00008043 (19,999,800 to 20,000,002 across opening and export, +0.00101%). No control charge changed.
+
+The **full no-cap survey and controls** use the recorded main baseline `39b437804` and a complete head run at `a230d7bea`. Neither the wall-deadline fix nor the current integration repeated the full uncapped survey. Each repeated the 822 uncapped controls, the two files with changed singular-prefix debits and the six exception cases. Times across revisions were not measured simultaneously. The earlier paired head `cf3f42d20` had the same 406 survey records, body outcomes and 822 control records. `39b437804..c23055a41` changed `catallax-numbers` and `catallax-shapes`; `2a0b0d87..e7cfc6d58` changed rational-patch borders in `catallax-shapes`. We repeated the 20M survey, controls, builder checks and six uncapped cases after each of those changes. Each survey used the same shared machine with 12 observers unless noted.
 
 The measurements on `c23055a41` / `a15057f7c` are accepted for the subsequent run-ahead change `2a0b0d87`. That change affects only the wait loop when the thread count drops to one. At 20M, `ad14d6f46` matched `a15057f7c` on the first 40 P1 checked passes by model ID and on 00006985 and 00007512. All 42 observations completed. Their 153 body records, tiers, proofs, refusal details, topology counts, charged opening and export work, and 37 exported file digests were identical.
 
@@ -44,7 +59,7 @@ The observer used `u64::MAX`, stopped after opening, and allowed 300 s per file.
 - **00006985:** in the initial profile it went from 0.5 s on main to over 300 s with sharing plus the clamp; 97% of samples were in the all-charts scan. Head built both bodies in 7.22 s; main built one in 0.75 s.
 - **Work flag:** 00002912 built the same numerical repaired solid with the same topology, but its opening work rose 40%, from 355,916,396 to 499,636,895 units. At 20M, both spent 11,807,727 opening units. No control had a work increase over main.
 
-The singular-prefix debit changed two uncapped survey charges. The two files were also run on the direct parent (`b70bf0e4b`) to isolate the change. Neither changed its body outcomes, tiers or proofs. All other recorded survey charges and all 822 uncapped control charges matched the preceding full run. The partial-budget and final analytic builds reproduced both rows below and all 822 uncapped control observations, including their charges.
+The singular-prefix debit changed two uncapped survey charges. The two files were also run on the direct parent (`b70bf0e4b`) to isolate the change. Neither changed its body outcomes, tiers or proofs. All other recorded survey charges and all 822 uncapped control charges matched the preceding full run. The partial-budget, analytic-preflight and wall-deadline builds reproduced both rows below and all 822 uncapped control observations, including their charges. These numbers isolate the prefix debit before the later spline span change. On `615068df7` the uncapped charges were 743,493,967 and 74,013,815 respectively, with the same body outcomes.
 
 | File | Before | After | Increase |
 | --- | ---: | ---: | ---: |
@@ -53,25 +68,25 @@ The singular-prefix debit changed two uncapped survey charges. The two files wer
 
 ### Files not recorded with no work cap
 
-The four files missing only at head in the full no-cap comparison were rerun on `e7cfc6d58` / `c3dcb9ecc`, six observers at a time. All four still missed the guard at head. At 20M their opening outcomes matched main.
+The four files missing only at head in the full no-cap comparison were rerun on `7e8be9d97` / `615068df7`, six observers at a time. All four still missed the guard at head. At 20M their opening outcomes matched main.
 
 | File | Main, no cap | Head, no cap | Default 20M allowance |
 | --- | --- | --- | --- |
-| 00007512 | 0.26 s, 21 MiB; one body refused at curve fit | stopped at 300 s, 51 MiB | same one surface body; 0.17 s on main, 4.44 s on head |
-| 00009206 | 111 s, 539 MiB; 3 of 13 bodies build | stopped at 300 s, 3,752 MiB | both refused at reading with `resource_limit`; 0.03 s / 0.69 s |
-| 00000623 | 49 s, 807 MiB; 2 of 898 build | address-space limit at 79 s, 4,378 MiB | both refused at reading with `resource_limit`; 0.04 s / 1.22 s |
-| 00004332 | 49 s, 808 MiB; 2 of 898 build | address-space limit at 80 s, 4,375 MiB | both refused at reading with `resource_limit`; 0.04 s / 1.40 s |
+| 00007512 | 0.18 s, 21 MiB; one body refused at curve fit | stopped at 300 s, 52 MiB | same one surface body; 0.18 s on main, 4.61 s on head |
+| 00009206 | 113 s, 537 MiB; 3 of 13 bodies build | stopped at 300 s, 3,754 MiB | both refused at reading with `resource_limit`; 0.03 s each |
+| 00000623 | 52 s, 805 MiB; 2 of 898 build | address-space limit at 79 s, 4,379 MiB | both refused at reading with `resource_limit`; 0.05 s / 0.04 s |
+| 00004332 | 51 s, 806 MiB; 2 of 898 build | address-space limit at 78 s, 4,377 MiB | both refused at reading with `resource_limit`; 0.03 s each |
 
 **Off-surface projection.** In 00007512 and 00009206, hundreds of thousands of edge samples lie farther from their surface than the projection tolerance. A Newton run starts at the seed and a second at the scan result. Together they take 56 to 70 enclosing samples and can differ in their last digits. In earlier runs alone on another machine, main took 0.19 s at 21 MiB on 00007512 and 78 s at 544 MiB on 00009206. With the fix, 00007512 took 1,509 s at 83 MiB; 00009206 ran past 3,600 s.
 
-**Late admission memory.** The job's address-space limit is tighter than the P1 protocol's guard of 6,144 MiB resident. With 12,000,000 KiB address space and two observers, head built 9 bodies each on 00000623 (208 s, 5,653 MiB) and 00004332 (207 s, 5,653 MiB); main built 2 each in 48 s at 807 and 808 MiB. Sharing plus the clamp also hits the tighter limit. In the full comparison, 00003986 and 00004485 hit that limit at both revisions; with more room both finished, and head built all their bodies where main built one of each.
+**Late admission memory.** The job's address-space limit is tighter than the P1 protocol's guard of 6,144 MiB resident. With 12,000,000 KiB address space and two observers, head built 9 bodies each on 00000623 (207 s, 5,653 MiB) and 00004332 (205 s, 5,654 MiB); main built 2 each in 53 s at 808 and 807 MiB. Sharing plus the clamp also hits the tighter limit. In the full comparison, 00003986 and 00004485 hit that limit at both revisions; with more room both finished, and head built all their bodies where main built one of each.
 
 **Two load-sensitive files.** In the six-file rerun 00002175 built at head. 00001125 missed 300 s on both sides. It finished in 299 s on `9be458028` and in 297 s on main `c23055a41`. Neither was newly missing in the full no-cap survey.
 
 | File | Current main, no cap | Current head, no cap | Default 20M allowance |
 | --- | --- | --- | --- |
-| 00002175 | 2.90 s, 291 MiB; one body refused | 262 s, 1,702 MiB; body builds | both retain one surface body; 0.23 s on main, 1.32 s on head |
-| 00001125 | stopped at 300 s, 249 MiB | stopped at 300 s, 257 MiB | same bodies, one builds; 0.40 s on main, 0.95 s on head |
+| 00002175 | 3.46 s, 291 MiB; one body refused | 235 s, 1,708 MiB; body builds | both retain one surface body; 0.23 s on main, 0.22 s on head |
+| 00001125 | stopped at 300 s, 250 MiB | stopped at 300 s, 258 MiB | same bodies, one builds; 0.41 s on main, 0.39 s on head |
 
 00001125 has missed 300 s even on main. An earlier integrated head (`ee3b68d6e`) recorded it in 299.61 s with two exportable bodies. This file accounts for the change from 407 to 406 records and from 2,729 to 2,727 bodies in the subsequent full comparison.
 
@@ -86,15 +101,15 @@ The observer ran unchanged with 600 s per file. Neither main nor head reached th
 | Bodies that build | 265 | 267 | 531 |
 | Main-built bodies refused | | 1 | 0 |
 | Files with a body that builds | 113 | 114 | 225 |
-| Seconds, all files | 438 | 470 | 922 |
+| Seconds, all files | 460 | 470 | 732 |
 
-With sharing and the clamp but no surface-fit speedup, 00006407 body 1 is refused: other bodies get past the curve fit and spend the allowance first. At head all six build. Against main, 266 bodies are gained in 167 files. In 00001085 two certified surface bodies become tolerant solids, as they do at main with no cap. The slowest file took 13.2 s on head against 6.8 s on main.
+With sharing and the clamp but no surface-fit speedup, 00006407 body 1 is refused: other bodies get past the curve fit and spend the allowance first. At head all six build. Against main, 266 bodies are gained in 167 files. In 00001085 two certified surface bodies become tolerant solids, as they do at main with no cap. The slowest file took 12.0 s on head against 6.9 s on main.
 
 00007505 body 6 built under the previous flat analytic charge at `cc39aca57`. The per-kind charge uses up its allowance at surface fit. It was already refused at curve fit on main and with sharing plus the clamp. This accounts for the change from 532 bodies to 531 since the flat-charge measurement.
 
 ### Census controls
 
-Without a work cap all 822 controls kept their body outcomes, tiers, proofs, topology counts and first blockers; 2,156 bodies built on each revision. Under the default allowance **no control loses; nine gain** against sharing plus the clamp:
+Without a work cap all 822 controls kept their body outcomes, tiers, proofs, topology counts and first blockers; 2,156 bodies built on each revision. Integrating the spline change reduced 00005387's uncapped opening charge by 12 units (2,528,706 to 2,528,694); the other 821 control charges matched `65b36a468`. Under the default allowance **no control loses; nine gain** against sharing plus the clamp:
 
 - 00000826, 00001233, 00001799, 00007099 and 00007433 each gain a body, from 1,618 to 1,623 in all. Each was a surface body that ran out of work at surface fit and is now a tolerant solid.
 - 00009779 has work left for the exact upgrade and becomes a repaired solid.
@@ -112,6 +127,8 @@ The other 813 read the same and write the same export bytes as sharing plus the 
 | 00007518 | no export | 2 |
 
 ## Open review items
+
+Analytic sampling checks the wall deadline after the local point and after placing it in the frame, not between every trigonometric operation or frame product. Finer analytic checkpoints remain open. The compiled evaluator checks between steps, and a deadline during a cache fill no longer starts the fallback.
 
 The scan still checks the whole-patch distance bound after its caller has checked it. The repeated binary64 comparison makes no allowance debit; subdivision is charged separately. The `at_most` and `above` helpers remain aliases for the corresponding comparisons. Neither refactor changes a projection result.
 

@@ -143,10 +143,14 @@ impl ParameterChart {
         precision: u32,
         dec: &mut Decider,
     ) -> Result<[Ball; 3], MappingError> {
-        let compiled = self
-            .compiled
-            .get_or_init(|| Arc::new(ex::Compiled::new(&self.coordinates)));
         self.validate_box(bounds, precision, dec)?;
+        let compiled = if let Some(compiled) = self.compiled.get() {
+            compiled
+        } else {
+            dec.check_work(1)?;
+            self.compiled
+                .get_or_init(|| Arc::new(ex::Compiled::new(&self.coordinates)))
+        };
         let parameters = bounds
             .iter()
             .map(|range| parameter_ball(range, precision))

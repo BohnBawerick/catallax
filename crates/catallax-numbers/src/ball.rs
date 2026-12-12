@@ -12,9 +12,15 @@ mod small;
 use binary::Binary;
 pub use small::{SmallBall, SmallBalls};
 
+struct SeriesReciprocals {
+    wide: Option<HashMap<(u32, u64), Ball>>,
+    small: Vec<(u32, Vec<Option<SmallBall>>)>,
+}
+
 thread_local! {
-    static SERIES_RECIPROCALS: RefCell<Option<HashMap<(u32, u64), Ball>>> =
-        const { RefCell::new(None) };
+    static SERIES_RECIPROCALS: RefCell<SeriesReciprocals> = const {
+        RefCell::new(SeriesReciprocals { wide: None, small: Vec::new() })
+    };
 }
 
 /// Binary midpoint-radius enclosure with a working precision in bits.
@@ -250,11 +256,11 @@ impl Ball {
     /// repeated trig evaluations on this thread. Each term still counts its
     /// reciprocal and its multiplication.
     pub fn with_series_reciprocals<T>(run: impl FnOnce() -> T) -> T {
-        let outermost = SERIES_RECIPROCALS.with_borrow_mut(|slot| {
-            if slot.is_some() {
+        let outermost = SERIES_RECIPROCALS.with_borrow_mut(|tables| {
+            if tables.wide.is_some() {
                 false
             } else {
-                *slot = Some(HashMap::new());
+                tables.wide = Some(HashMap::new());
                 true
             }
         });
@@ -262,7 +268,7 @@ impl Ball {
         impl Drop for Scope {
             fn drop(&mut self) {
                 if self.0 {
-                    SERIES_RECIPROCALS.with_borrow_mut(|slot| *slot = None);
+                    SERIES_RECIPROCALS.with_borrow_mut(|tables| tables.wide = None);
                 }
             }
         }
@@ -301,7 +307,7 @@ impl Ball {
             self * reciprocal
         };
         if reuse {
-            SERIES_RECIPROCALS.with_borrow_mut(|slot| multiply(slot.as_mut()))
+            SERIES_RECIPROCALS.with_borrow_mut(|tables| multiply(tables.wide.as_mut()))
         } else {
             multiply(None)
         }
@@ -604,7 +610,7 @@ impl Ball {
         let mut sum = term.clone();
         let mut k = 1u64;
         let eps = epsilon(g);
-        let reuse = SERIES_RECIPROCALS.with_borrow(Option::is_some);
+        let reuse = SERIES_RECIPROCALS.with_borrow(|tables| tables.wide.is_some());
         loop {
             let a = if cosine { 2 * k - 1 } else { 2 * k };
             term = (&term * &square).divide_series_term(a * (a + 1), reuse);
@@ -733,7 +739,7 @@ fn atan_series(x: &Rational, p: u32, dec: Option<&Decider>) -> Result<Ball, Refu
     let mut sum = b;
     let mut k = 1u64;
     let threshold = epsilon(p);
-    let reuse = SERIES_RECIPROCALS.with_borrow(Option::is_some);
+    let reuse = SERIES_RECIPROCALS.with_borrow(|tables| tables.wide.is_some());
     loop {
         if let Some(dec) = dec {
             dec.check_deadline()?;

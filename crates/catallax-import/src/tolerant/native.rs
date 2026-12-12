@@ -78,7 +78,7 @@ struct Filters {
     /// Each chart's binary64 enclosure, compiled when a scan first samples
     /// the chart.
     charts: Vec<OnceLock<EnclosingChart>>,
-    /// Scan every chart and sample, as a carrier for display does.
+    #[cfg(test)]
     exhaustive: bool,
 }
 
@@ -180,12 +180,6 @@ impl Carrier {
             period,
             display: None,
         })
-    }
-
-    /// Whether a scan may leave out what cannot be nearest. A display
-    /// carrier's samples are rounded, and their bounds prove nothing.
-    fn filtered(&self) -> bool {
-        self.display.is_none() && !self.filters.exhaustive
     }
 
     fn patches(&self, dec: &Decider) -> Result<&[Patch], Error> {
@@ -695,8 +689,11 @@ impl Carrier {
         best: Option<NativeProjection>,
         dec: &mut Decider,
     ) -> Result<Option<NativeProjection>, Error> {
-        let filtered = self.filtered();
+        let filtered = self.display.is_none();
+        #[cfg(test)]
+        let filtered = filtered && !self.filters.exhaustive;
         let patches = if filtered && self.charts.len() > 1 {
+            dec.charge_work((self.charts.len() as u64).div_ceil(64))?;
             Some(self.patches(dec)?)
         } else {
             None
@@ -710,7 +707,6 @@ impl Carrier {
             })
             .collect();
         if patches.is_some() {
-            dec.charge_work((order.len() as u64).div_ceil(64))?;
             order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         }
         // What was held before the scan comes before every chart.
@@ -726,6 +722,8 @@ impl Carrier {
                 }
             }
             let enclosing = if filtered {
+                let [first, second] = self.station_grid();
+                dec.check_work((first * second) as u64)?;
                 Some(self.enclosing(chart, dec)?)
             } else {
                 None
@@ -746,6 +744,10 @@ impl Carrier {
             }
         }
         Ok(best.map(|(projection, _)| projection))
+    }
+
+    fn station_grid(&self) -> [usize; 2] {
+        [5, if self.dimension == 1 { 1 } else { 5 }]
     }
 
     /// What one chart's scan offers: its grid sample nearest the target,
@@ -794,9 +796,10 @@ impl Carrier {
                 }
             };
         }
-        let mut stations = Vec::with_capacity(25);
-        for first in 0..5 {
-            for second in 0..if self.dimension == 1 { 1 } else { 5 } {
+        let [first_count, second_count] = self.station_grid();
+        let mut stations = Vec::with_capacity(first_count * second_count);
+        for first in 0..first_count {
+            for second in 0..second_count {
                 let mut parameters = center;
                 for (axis, station) in [first, second].into_iter().enumerate().take(self.dimension)
                 {
@@ -1753,6 +1756,35 @@ mod tests {
         assert_eq!(bits(&actual.unwrap()), bits(&expected.unwrap()));
         assert_eq!(cold_work.used, warm_work.used);
         assert!(!cold_work.exhausted);
+    }
+
+    #[test]
+    fn a_projection_without_grid_work_left_leaves_its_filters_cold() {
+        use catallax_numbers::with_operation_budget;
+
+        let curve = NativeCurve::from_source(
+            &spans(),
+            3,
+            &Rational::one(),
+            AngleUnit::Radians,
+            &mut Decider::default(),
+        )
+        .unwrap();
+        for (budget, patches_expected) in [(0, false), (2, true)] {
+            let (result, work) = with_operation_budget(budget, || {
+                curve.project([5.0, 17.0, 12.0], None, &mut Decider::default())
+            });
+            assert!(result.is_err() && work.exhausted);
+            assert_eq!(curve.0.filters.patches.get().is_some(), patches_expected);
+            assert!(
+                curve
+                    .0
+                    .filters
+                    .charts
+                    .iter()
+                    .all(|chart| chart.get().is_none())
+            );
+        }
     }
 
     fn every_chart(carrier: &Carrier) -> Carrier {

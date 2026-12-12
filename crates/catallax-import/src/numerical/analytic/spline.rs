@@ -128,45 +128,342 @@ fn curve64(source: &RationalSplineCurve) -> Result<Curve64, ImportError> {
     .map_err(|_| unsupported("a spline edge has no binary64 form"))
 }
 
-/// The family's carrier for `face`, or `None` when the face is not a spline
-/// face. An offset face's deviation joins `tolerances`.
+type OffsetCertificate = n::surface::CertifiedSplineOffset;
+
+struct CachedFit {
+    input: OffsetInput,
+    fit: OffsetCertificate,
+    // Some also marks a legacy certificate after replay has restored its work.
+    legacy_work: Option<u64>,
+}
+
+#[derive(Default)]
+pub(crate) struct OffsetFits {
+    fits: Vec<CachedFit>,
+    refused: Option<LegacyRefusal>,
+    prepared: Option<(crate::geometry_source::RetainedGeometry, PreparedMeridian)>,
+}
+
+struct LegacyRefusal {
+    source: crate::geometry_source::RetainedGeometry,
+    input: OffsetInput,
+    error: Refusal,
+    adaptive_eligible: bool,
+}
+
+struct PreparedMeridian {
+    revolution: Box<crate::recognize::Revolution>,
+    strip: RationalSplineSurface,
+    distance: Rational,
+}
+
+impl PreparedMeridian {
+    fn new(
+        revolution: Box<crate::recognize::Revolution>,
+        distance: Rational,
+        dec: &mut Decider,
+    ) -> Result<Option<Self>, ImportError> {
+        if distance.is_zero() {
+            return Ok(None);
+        }
+        Ok(revolution.meridian_strip(dec)?.map(|strip| Self {
+            revolution,
+            strip,
+            distance,
+        }))
+    }
+
+    fn fit(
+        self,
+        face: &crate::Face,
+        target: Rational,
+        offsets: &mut OffsetFits,
+        dec: &mut Decider,
+    ) -> Result<(RationalSplineSurface, Option<Rational>), ImportError> {
+        let input = OffsetInput {
+            basis: decimal_parameters(self.strip, dec)?,
+            distance: self.distance,
+            target,
+        };
+        let fit = offsets.extended_fit(input, face, dec)?;
+        Ok((
+            self.revolution.sweep_fit(fit.net(), dec)?,
+            Some(fit.error_upper_mm().clone()),
+        ))
+    }
+}
+
+fn offset_fit_error(face: &crate::Face, error: &Refusal) -> ImportError {
+    refused(
+        face,
+        format!("the offset fit did not certify: {}", error.detail),
+    )
+}
+
+fn offset_net(fit: &OffsetCertificate) -> (RationalSplineSurface, Option<Rational>) {
+    (fit.net().clone(), Some(fit.error_upper_mm().clone()))
+}
+
+#[derive(PartialEq, Eq)]
+struct OffsetInput {
+    basis: RationalSplineSurface,
+    distance: Rational,
+    target: Rational,
+}
+
+impl OffsetFits {
+    pub(crate) fn has_refusal(&self) -> bool {
+        self.refused.is_some()
+    }
+
+    pub(super) fn prepare_retry(&mut self, dec: &mut Decider) -> Result<bool, ImportError> {
+        if catallax_numbers::operation_work_left() == Some(0) {
+            return Ok(false);
+        }
+        let Some(refusal) = &self.refused else {
+            return Ok(false);
+        };
+        if self.fits.iter().any(|cached| cached.input == refusal.input) {
+            return Ok(true);
+        }
+        if let Some((revolution, distance)) = refusal.source.offset_revolution(dec)? {
+            self.prepared = PreparedMeridian::new(Box::new(revolution), distance, dec)?
+                .map(|prepared| (refusal.source.clone(), prepared));
+            return Ok(self.prepared.is_some());
+        }
+        Ok(refusal.adaptive_eligible)
+    }
+
+    fn replay<'a>(
+        cached: &'a mut CachedFit,
+        dec: &mut Decider,
+    ) -> Result<&'a OffsetCertificate, Refusal> {
+        if let Some(work) = &mut cached.legacy_work
+            && *work != 0
+        {
+            dec.charge_work(*work)?;
+            *work = 0;
+        }
+        Ok(&cached.fit)
+    }
+
+    fn replay_revolution(
+        &mut self,
+        revolution: &crate::recognize::Revolution,
+        distance: &Rational,
+        target: &Rational,
+        dec: &mut Decider,
+    ) -> Result<Option<&OffsetCertificate>, ImportError> {
+        let (degrees, counts) = revolution.sweep_shape();
+        let plausible = |cached: &CachedFit| {
+            let input = &cached.input;
+            cached.legacy_work.is_some()
+                && &input.distance == distance
+                && &input.target == target
+                && input.basis.degrees() == degrees
+                && input.basis.control_count() == counts
+        };
+        if !self.fits.iter().any(plausible) {
+            return Ok(None);
+        }
+        let input = OffsetInput {
+            basis: decimal_parameters(revolution.clone().surface(dec)?.geometry, dec)?,
+            distance: distance.clone(),
+            target: target.clone(),
+        };
+        let Some(cached) = self
+            .fits
+            .iter_mut()
+            .find(|cached| plausible(cached) && cached.input == input)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self::replay(cached, dec)?))
+    }
+
+    fn spline_fit(
+        &mut self,
+        face: &crate::Face,
+        source: &crate::geometry_source::RetainedGeometry,
+        basis_entity: crate::geometry_source::EntityId,
+        input: OffsetInput,
+        extended: bool,
+        dec: &mut Decider,
+    ) -> Result<(RationalSplineSurface, Option<Rational>), ImportError> {
+        if extended {
+            return self.extended_fit(input, face, dec).map(offset_net);
+        }
+
+        // Legacy admission always performs and charges the original fit in
+        // face order, regardless of any proof retained for an extended pass.
+        let before = catallax_numbers::current_operation_work().used;
+        let mut adaptive_eligible = false;
+        let fit = fit_offset(
+            &input.basis,
+            &input.distance,
+            &input.target,
+            |basis, distance, target, dec| {
+                n::surface::certified_global_offset(
+                    basis,
+                    distance,
+                    target,
+                    &mut adaptive_eligible,
+                    dec,
+                )
+            },
+            dec,
+        );
+        match fit {
+            Ok(fit) => {
+                let result = offset_net(&fit);
+                if !self.fits.iter().any(|cached| cached.input == input) {
+                    let work = catallax_numbers::current_operation_work()
+                        .used
+                        .saturating_sub(before);
+                    self.fits.push(CachedFit {
+                        input,
+                        fit,
+                        legacy_work: Some(work),
+                    });
+                }
+                Ok(result)
+            }
+            Err(error) => {
+                let message = offset_fit_error(face, &error);
+                let may_retry = adaptive_eligible
+                    || (!input.distance.is_zero()
+                        && matches!(source.is_revolution_basis(basis_entity), Ok(true)))
+                    || self.fits.iter().any(|cached| cached.input == input);
+                // The admission pass drops this body's cache if no retry remains.
+                self.refused = may_retry.then(|| LegacyRefusal {
+                    source: source.clone(),
+                    input,
+                    error,
+                    adaptive_eligible,
+                });
+                Err(message)
+            }
+        }
+    }
+
+    fn take_meridian(
+        &mut self,
+        source: &crate::geometry_source::RetainedGeometry,
+    ) -> Option<PreparedMeridian> {
+        if self
+            .prepared
+            .as_ref()
+            .is_some_and(|(retained, _)| retained == source)
+        {
+            self.prepared.take().map(|(_, prepared)| prepared)
+        } else {
+            None
+        }
+    }
+
+    fn extended_fit(
+        &mut self,
+        input: OffsetInput,
+        face: &crate::Face,
+        dec: &mut Decider,
+    ) -> Result<&OffsetCertificate, ImportError> {
+        if let Some(index) = self.fits.iter().position(|cached| cached.input == input) {
+            return Ok(Self::replay(&mut self.fits[index], dec)?);
+        }
+        let fitter = match self.refused.as_ref().filter(|prior| prior.input == input) {
+            Some(prior) if !prior.adaptive_eligible => {
+                return Err(offset_fit_error(face, &prior.error));
+            }
+            Some(_) => n::surface::certified_adaptive_offset,
+            None => n::surface::certified_offset,
+        };
+        let fit = fit_offset(&input.basis, &input.distance, &input.target, fitter, dec)
+            .map_err(|error| offset_fit_error(face, &error))?;
+        let index = self.fits.len();
+        self.fits.push(CachedFit {
+            input,
+            fit,
+            legacy_work: None,
+        });
+        Ok(&self.fits[index].fit)
+    }
+}
+
+fn fit_offset(
+    basis: &RationalSplineSurface,
+    distance: &Rational,
+    target: &Rational,
+    fitter: impl FnOnce(
+        &RationalSplineSurface,
+        Rational,
+        &Rational,
+        &mut Decider,
+    ) -> Result<n::surface::CertifiedSplineOffset, Refusal>,
+    dec: &mut Decider,
+) -> Result<n::surface::CertifiedSplineOffset, Refusal> {
+    catallax_numbers::capped_attempt(|| {
+        catallax_numbers::cap_attempt(OFFSET_WORK);
+        fitter(basis, distance.clone(), target, dec)
+    })
+}
+
 pub(super) fn carrier(
     solid: &Solid,
     face: &crate::Face,
     options: &n::NumericalOptions,
     tolerances: &mut Vec<FaceTolerance>,
+    extended: bool,
+    offsets: &mut OffsetFits,
     dec: &mut Decider,
 ) -> Result<Option<Carrier>, ImportError> {
     let (source, deviation) = match &face.surface {
         crate::Surface::BSpline(spline) => (spline.geometry.clone(), None),
         crate::Surface::Retained(retained) => {
-            let Some((basis, distance)) = retained.offset_basis(&face.loops, dec)? else {
-                return match retained.recognized_surface(&face.loops, dec) {
-                    Ok(crate::Surface::BSpline(spline)) => {
-                        Ok(Some(binary64_carrier(spline.geometry, dec)?))
-                    }
-                    _ => Ok(None),
-                };
-            };
-            let crate::Surface::BSpline(basis) = basis else {
-                return Err(refused(
-                    face,
-                    "an offset of an analytic surface is outside this family",
-                ));
-            };
             let target = &options.tolerance_mm / &Rational::from_i64(OFFSET_SHARE);
-            let basis = decimal_parameters(basis.geometry, dec)?;
-            let fit = catallax_numbers::capped_attempt(|| {
-                catallax_numbers::cap_attempt(OFFSET_WORK);
-                n::surface::certified_offset(&basis, distance, &target, dec)
-            })
-            .map_err(|refusal| {
-                refused(
-                    face,
-                    format!("the offset fit did not certify: {}", refusal.detail),
-                )
-            })?;
-            (fit.net().clone(), Some(fit.error_upper_mm().clone()))
+            if let Some(prepared) = offsets.take_meridian(retained) {
+                prepared.fit(face, target, offsets, dec)?
+            } else {
+                let Some((basis, distance)) = retained.offset_basis(&face.loops, extended, dec)?
+                else {
+                    return match retained.recognized_surface(&face.loops, dec) {
+                        Ok(crate::Surface::BSpline(spline)) => {
+                            Ok(Some(binary64_carrier(spline.geometry, dec)?))
+                        }
+                        _ => Ok(None),
+                    };
+                };
+                use crate::geometry_source::OffsetBasis;
+                match basis {
+                    OffsetBasis::Spline { geometry, entity } => {
+                        let input = OffsetInput {
+                            basis: decimal_parameters(geometry, dec)?,
+                            distance,
+                            target,
+                        };
+                        offsets.spline_fit(face, retained, entity, input, extended, dec)?
+                    }
+                    OffsetBasis::Revolution(revolution) => {
+                        if let Some(fit) =
+                            offsets.replay_revolution(&revolution, &distance, &target, dec)?
+                        {
+                            offset_net(fit)
+                        } else {
+                            let prepared = PreparedMeridian::new(revolution, distance, dec)?
+                                .ok_or_else(|| refused(
+                                    face,
+                                    "the revolution offset needs a certified meridian strip and nonzero distance",
+                                ))?;
+                            prepared.fit(face, target, offsets, dec)?
+                        }
+                    }
+                    OffsetBasis::Other => {
+                        return Err(refused(
+                            face,
+                            "an offset of an analytic surface is outside this family",
+                        ));
+                    }
+                }
+            }
         }
         _ => return Ok(None),
     };
@@ -620,6 +917,7 @@ impl Carrier {
         vertex_uv: [[f64; 2]; 2],
         sense: Sense,
         options: &n::NumericalOptions,
+        extended: bool,
         native: &mut Vec<NumericalNativeTrim>,
         dec: &mut Decider,
     ) -> Result<[[Rational; 2]; 2], ImportError> {
@@ -642,6 +940,7 @@ impl Carrier {
         ];
         let scale = width[0].max(width[1]);
         let mut failure = "no u/v curve was fitted".to_owned();
+        let mut end_gap = None;
         for density in DENSITIES {
             let ts = samples(&edge.curve, range, density);
             dec.charge_work(ts.len() as u64)?;
@@ -668,13 +967,22 @@ impl Carrier {
             }
             // Each use ends at its vertices' shared u/v points, where the edge's
             // own ends may drop elsewhere; the fit may differ by that much there.
-            let mut end_gap = 0.0f64;
-            for (slot, &t) in [ts[0], ts[ts.len() - 1]].iter().enumerate() {
-                let p = edge_point(&edge.curve, binary64.as_ref(), t, dec)?;
-                if let Some((dropped, _)) = self.drop(p, Some(ends[slot])) {
-                    end_gap = end_gap.max(distance(self.point(dropped)?, self.point(ends[slot])?));
+            let end_gap = match end_gap {
+                Some(gap) => gap,
+                None => {
+                    let mut gap = 0.0f64;
+                    for (slot, t) in [ts[0], ts[ts.len() - 1]].into_iter().enumerate() {
+                        let p = edge_point(&edge.curve, binary64.as_ref(), t, dec)?;
+                        if let Some((dropped, _)) = self.drop(p, Some(ends[slot])) {
+                            gap = gap.max(distance(self.point(dropped)?, self.point(ends[slot])?));
+                        }
+                    }
+                    if extended {
+                        end_gap = Some(gap);
+                    }
+                    gap
                 }
-            }
+            };
             let data: Vec<Vector3> = uvs
                 .iter()
                 .map(|uv| Vector3::new(uv[0], uv[1], 0.0))
@@ -682,12 +990,20 @@ impl Carrier {
             // The loosest u/v tolerance whose curve follows the edge: fewer
             // spans cost the admission less.
             let mut chosen = None;
+            let mut midpoint_drops = Vec::new();
             for share in UV_SHARES {
                 let Ok(fit) = approximate_within_at(&data, &ts, 3, share * scale, ts.len()) else {
                     continue;
                 };
-                let worst =
-                    self.fit_error(face, edge, binary64.as_ref(), &fit.curve, &ts, &uvs, dec)?;
+                let worst = if extended {
+                    if midpoint_drops.is_empty() {
+                        midpoint_drops =
+                            self.midpoint_drops(face, edge, binary64.as_ref(), &ts, &uvs, dec)?;
+                    }
+                    self.cached_fit_error(&fit.curve, &midpoint_drops)?
+                } else {
+                    self.fit_error(face, edge, binary64.as_ref(), &fit.curve, &ts, &uvs, dec)?
+                };
                 if worst <= fit_limit + end_gap {
                     chosen = Some(fit);
                     break;
@@ -760,6 +1076,47 @@ impl Carrier {
         Ok(worst)
     }
 
+    /// The carrier points used to compare candidate u/v fits at one density.
+    /// Point projection is independent of the candidate curve.
+    fn midpoint_drops(
+        &self,
+        face: &crate::Face,
+        edge: &n::NumericalEdge,
+        binary64: Option<&Curve64>,
+        ts: &[f64],
+        uvs: &[[f64; 2]],
+        dec: &mut Decider,
+    ) -> Result<Vec<(f64, [f64; 3])>, ImportError> {
+        let mut result = Vec::with_capacity(ts.len().saturating_sub(1));
+        for (i, pair) in ts.windows(2).enumerate() {
+            let t = 0.5 * (pair[0] + pair[1]);
+            let on_edge = edge_point(&edge.curve, binary64, t, dec)?;
+            let Some((dropped, _)) = self.drop(on_edge, Some(uvs[i])) else {
+                return Err(refused(
+                    face,
+                    format!("edge {} has no point drop", edge.key),
+                ));
+            };
+            result.push((t, self.point(dropped)?));
+        }
+        Ok(result)
+    }
+
+    fn cached_fit_error(
+        &self,
+        fit: &Curve64,
+        reference: &[(f64, [f64; 3])],
+    ) -> Result<f64, ImportError> {
+        let mut worst = 0.0f64;
+        for (t, point) in reference {
+            let uv = fit
+                .evaluate_point(*t)
+                .map_err(|_| unsupported("a u/v fit does not evaluate"))?;
+            worst = worst.max(distance(self.point(self.inside([uv.x, uv.y]))?, *point));
+        }
+        Ok(worst)
+    }
+
     /// The exact u/v curve of a binary64 fit over `interval`: its end knots
     /// are the edge's exact end parameters, its controls are clamped into the
     /// carrier's domain, and its weights are one.
@@ -808,4 +1165,435 @@ impl Carrier {
             dec,
         )?)
     }
+}
+
+#[cfg(test)]
+fn p22_offset_basis(
+    face: &crate::Face,
+    extended: bool,
+    dec: &mut Decider,
+) -> (RationalSplineSurface, Rational) {
+    use crate::geometry_source::OffsetBasis;
+
+    let crate::Surface::Retained(source) = &face.surface else {
+        panic!("the fixture must retain its offset surface");
+    };
+    let (basis, distance) = source
+        .offset_basis(&face.loops, extended, dec)
+        .unwrap()
+        .unwrap();
+    let basis = match basis {
+        OffsetBasis::Spline { geometry, .. } => geometry,
+        OffsetBasis::Revolution(revolution) => revolution.surface(dec).unwrap().geometry,
+        OffsetBasis::Other => panic!("the fixture must have a spline offset basis"),
+    };
+    (decimal_parameters(basis, dec).unwrap(), distance)
+}
+
+#[cfg(test)]
+fn p22_refunded_carrier(build: impl FnOnce() -> Carrier) -> Carrier {
+    let mut carrier = None;
+    let _: Result<(), ()> = catallax_numbers::refund_on_refusal(|| {
+        carrier = Some(build());
+        Err(())
+    });
+    carrier.unwrap()
+}
+
+#[cfg(test)]
+fn p22_global_fit_work(face: &crate::Face, tolerance: &Rational, budget: u64) -> u64 {
+    let (basis, distance) = p22_offset_basis(face, false, &mut Decider::default());
+    let target = tolerance / &Rational::from_i64(OFFSET_SHARE);
+    let (fit, work) = catallax_numbers::with_operation_budget(budget, || {
+        n::surface::certified_global_offset(
+            &basis,
+            distance,
+            &target,
+            &mut false,
+            &mut Decider::default(),
+        )
+    });
+    fit.unwrap();
+    assert!(work.used > 0);
+    work.used
+}
+
+#[cfg(test)]
+fn p22_carrier_work_without_fit(
+    face: &crate::Face,
+    net: &RationalSplineSurface,
+    budget: u64,
+) -> u64 {
+    catallax_numbers::with_operation_budget(budget, || {
+        let mut dec = Decider::default();
+        p22_offset_basis(face, true, &mut dec);
+        binary64_carrier(net.clone(), &mut dec).unwrap();
+    })
+    .1
+    .used
+}
+
+#[cfg(test)]
+#[test]
+fn p22_offset_carrier_reuses_fit_across_distinct_face_trims() {
+    use catallax_numbers::with_operation_budget;
+
+    let ridge = include_str!("../../../tests/fixtures/offset-spline-ridge.step");
+    let mut spline = String::new();
+    let rows = [0, 2, 4, 8, 10, 12]
+        .into_iter()
+        .zip([0, 0, 0, 0, 1, 3])
+        .enumerate()
+        .map(|(i, (u, crease))| {
+            let ids = [0, 4, 8, 12].map(|v| {
+                let id = 200 + 4 * i + v / 4;
+                let z = u * (v / 4) + 3 * crease;
+                let (u, v) = (3 * u, 3 * v);
+                spline.push_str(&format!("#{id}=CARTESIAN_POINT('',({u}.,{v}.,{z}.));\n"));
+                format!("#{id}")
+            });
+            format!("({})", ids.join(","))
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    spline.push_str(&format!(
+        "#83=B_SPLINE_SURFACE_WITH_KNOTS('',3,3,({rows}),.UNSPECIFIED.,.F.,.F.,.F.,(4,2,4),(4,4),(0.,0.5,1.),(0.,1.),.UNSPECIFIED.);"
+    ));
+    let ridge = ridge
+        .lines()
+        .find(|line| line.starts_with("#83="))
+        .map(|line| {
+            ridge
+                .replace(line, &spline)
+                .replace("#83,1.,.F.", "#83,4.5,.F.")
+                .replace(
+                    "#144=ADVANCED_FACE('right',(#138),#143",
+                    "#144=ADVANCED_FACE('right',(#138),#84",
+                )
+        })
+        .unwrap();
+    let mut dec = Decider::default();
+    let bytes = ridge.as_bytes();
+    let source = crate::tolerant::read_step(
+        bytes,
+        &crate::sha256_hex(bytes),
+        Default::default(),
+        &mut dec,
+    )
+    .unwrap();
+    let file = source.definition(&mut dec).unwrap();
+    let solid = &file.solids[0];
+    let first = solid.faces.iter().find(|face| face.name == "#151").unwrap();
+    let second = solid.faces.iter().find(|face| face.name == "#144").unwrap();
+    assert_ne!(first.loops, second.loops);
+
+    let options = n::NumericalOptions {
+        tolerance_mm: Rational::from_ratio(9, 25).unwrap(),
+        vertex_tolerance_mm: None,
+    };
+    let mut offsets = OffsetFits::default();
+    let mut fit = |face, extended, budget| {
+        with_operation_budget(budget, || {
+            carrier(
+                solid,
+                face,
+                &options,
+                &mut Vec::new(),
+                extended,
+                &mut offsets,
+                &mut Decider::default(),
+            )
+        })
+    };
+    assert!(fit(first, false, 10_000_000).0.is_err());
+    let (first, fresh_work) = fit(first, true, 100_000_000);
+    let first = first.unwrap().unwrap();
+    let (reused, work) = fit(second, true, fresh_work.used / 2);
+    assert_eq!(reused.unwrap().unwrap().source, first.source);
+    assert_eq!(work.refunded, 0);
+    assert_eq!(
+        work.used,
+        p22_carrier_work_without_fit(second, &first.source, fresh_work.used / 2)
+    );
+}
+
+#[cfg(test)]
+fn p22_revolution_offset_step(profile_y: u8) -> String {
+    let ridge = include_str!("../../../tests/fixtures/offset-spline-ridge.step");
+    let basis = ridge.lines().find(|line| line.starts_with("#83=")).unwrap();
+    ridge
+        .replace(
+            basis,
+            &format!(
+                "#200=CARTESIAN_POINT('',(0.,0.,0.));\n\
+                 #201=CARTESIAN_POINT('',(1.,0.,0.));\n\
+                 #202=CARTESIAN_POINT('',(1.,{profile_y}.,1.));\n\
+                 #203=B_SPLINE_CURVE_WITH_KNOTS('',1,(#201,#202),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);\n\
+                 #204=AXIS1_PLACEMENT('',#200,$);\n\
+                 #83=SURFACE_OF_REVOLUTION('',#203,#204);",
+            ),
+        )
+        .replace("#83,1.,.F.", "#83,0.01,.F.")
+        .replace(
+            "#144=ADVANCED_FACE('right',(#138),#143,.T.);",
+            "#205=OFFSET_SURFACE('',#83,0.01,.F.);\n\
+             #144=ADVANCED_FACE('right',(#138),#205,.T.);",
+        )
+}
+
+#[cfg(test)]
+fn p22_direct_and_revolution_offset_step() -> String {
+    p22_revolution_offset_step(0).replace(
+        "#84=OFFSET_SURFACE('',#83,0.01,.F.);",
+        "#206=CARTESIAN_POINT('',(1.,1.,0.));\n\
+         #207=CARTESIAN_POINT('',(1.,1.,1.));\n\
+         #208=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#201,#202),(#206,#207)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);\n\
+         #84=OFFSET_SURFACE('',#208,0.01,.F.);",
+    )
+}
+
+#[cfg(test)]
+fn p22_offset_file(step: &str) -> crate::StepFile {
+    let mut dec = Decider::default();
+    let bytes = step.as_bytes();
+    crate::tolerant::read_step(
+        bytes,
+        &crate::sha256_hex(bytes),
+        Default::default(),
+        &mut dec,
+    )
+    .unwrap()
+    .definition(&mut dec)
+    .unwrap()
+}
+
+#[cfg(test)]
+#[test]
+fn p22_declined_meridian_retry_surfaces_deadline_after_refund() {
+    use catallax_numbers::{TestDeadline, TestDeadlinePoint, with_operation_budget};
+
+    let step = p22_revolution_offset_step(1);
+    let file = p22_offset_file(&step);
+    let parsed =
+        crate::geometry_source::ParsedStep::read(step.as_bytes(), &mut Decider::default()).unwrap();
+    let solid = &file.solids[0];
+    let face = solid.faces.iter().find(|face| face.name == "#151").unwrap();
+    let options = n::NumericalOptions {
+        tolerance_mm: Rational::from_ratio(1, 10).unwrap(),
+        vertex_tolerance_mm: None,
+    };
+    let mut offsets = OffsetFits::default();
+    let (legacy, _) = with_operation_budget(50_000, || {
+        carrier(
+            solid,
+            face,
+            &options,
+            &mut Vec::new(),
+            false,
+            &mut offsets,
+            &mut Decider::default(),
+        )
+    });
+    assert!(legacy.is_err());
+    assert!(offsets.has_refusal());
+
+    let mut retry = |dec: &mut Decider| {
+        with_operation_budget(50_000, || {
+            super::admit_definition(
+                &mut super::super::EdgeCap::of_the_checker(),
+                &file,
+                Some((&parsed, SplineFamily::Extended, &mut offsets)),
+                parsed.source_sha256(),
+                ImportRefusal::NotSolid {
+                    detail: "the skew profile needs a meridian certificate".into(),
+                },
+                &options,
+                true,
+                None,
+                dec,
+            )
+        })
+    };
+    let (ordinary, work) = retry(&mut Decider::default());
+    assert!(matches!(
+        ordinary,
+        Err(ImportError::Source(ImportRefusal::NotSolid { .. }))
+    ));
+    assert_eq!(work.used, 0);
+    assert!(work.refunded > 0 && !work.exhausted);
+
+    let clock = TestDeadline::after(TestDeadlinePoint::Enclosure, 2);
+    let mut dec = Decider::default();
+    dec.set_deadline(Some(clock.instant()));
+    let (expired, work) = retry(&mut dec);
+    clock.assert_expired();
+    assert!(
+        matches!(expired, Err(ImportError::Numerical(error)) if error.code == "numbers.deadline")
+    );
+    assert_eq!(work.used, 0);
+    assert!(work.refunded > 0 && !work.exhausted);
+}
+
+#[cfg(test)]
+#[test]
+fn p22_collapsed_legacy_offset_is_ineligible_for_retry() {
+    use catallax_numbers::with_operation_budget;
+
+    let step = p22_direct_and_revolution_offset_step().replace(
+        "#205=OFFSET_SURFACE('',#83,0.01,.F.);",
+        "#209=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#201,#201),(#206,#207)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);\n\
+         #205=OFFSET_SURFACE('',#209,0.01,.F.);",
+    );
+    let file = p22_offset_file(&step);
+    let solid = &file.solids[0];
+    let plane = solid.faces.iter().find(|face| face.name == "#151").unwrap();
+    let collapsed = solid.faces.iter().find(|face| face.name == "#144").unwrap();
+    let options = n::NumericalOptions {
+        tolerance_mm: Rational::from_ratio(1, 10).unwrap(),
+        vertex_tolerance_mm: None,
+    };
+    let mut offsets = OffsetFits::default();
+    with_operation_budget(100_000, || {
+        let mut build = |face| {
+            carrier(
+                solid,
+                face,
+                &options,
+                &mut Vec::new(),
+                false,
+                &mut offsets,
+                &mut Decider::default(),
+            )
+        };
+        assert!(build(plane).unwrap().is_some());
+        let Err(ImportError::Numerical(error)) = build(collapsed) else {
+            panic!("the collapsed offset must refuse");
+        };
+        assert!(error.detail.contains("normal"), "{error:?}");
+        assert!(!offsets.has_refusal());
+        assert!(!offsets.prepare_retry(&mut Decider::default()).unwrap());
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn p22_offset_carrier_replays_legacy_revolution_once() {
+    use catallax_numbers::{current_operation_work, with_operation_budget};
+
+    let file = p22_offset_file(&p22_revolution_offset_step(1));
+    let solid = &file.solids[0];
+    let first = solid.faces.iter().find(|face| face.name == "#151").unwrap();
+    let second = solid.faces.iter().find(|face| face.name == "#144").unwrap();
+    assert_ne!(first.loops, second.loops);
+    let options = n::NumericalOptions {
+        tolerance_mm: Rational::one(),
+        vertex_tolerance_mm: None,
+    };
+    let build = |face, extended, offsets: &mut OffsetFits| {
+        carrier(
+            solid,
+            face,
+            &options,
+            &mut Vec::new(),
+            extended,
+            offsets,
+            &mut Decider::default(),
+        )
+    };
+    let budget = 100_000_000;
+    let (uncached, _) =
+        with_operation_budget(budget, || build(first, true, &mut OffsetFits::default()));
+    assert!(uncached.is_err(), "the skew profile has no meridian strip");
+
+    let fit_work = p22_global_fit_work(first, &options.tolerance_mm, budget);
+    let mut offsets = OffsetFits::default();
+    let mut refunded_legacy = |face| {
+        let (legacy, refunded) = with_operation_budget(budget, || {
+            p22_refunded_carrier(|| build(face, false, &mut offsets).unwrap().unwrap())
+        });
+        assert_eq!(refunded.used, 0);
+        assert!(refunded.refunded >= fit_work);
+        legacy
+    };
+    let legacy = refunded_legacy(first);
+    assert_eq!(refunded_legacy(second).source, legacy.source);
+    assert_eq!(offsets.fits.len(), 1);
+
+    let ((first_work, other_trim_work), _) = with_operation_budget(budget, || {
+        let replay = build(first, true, &mut offsets).unwrap().unwrap();
+        let first_work = current_operation_work().used;
+        let other_trim = build(second, true, &mut offsets).unwrap().unwrap();
+        let other_trim_work = current_operation_work().used - first_work;
+
+        assert_eq!(replay.source, legacy.source);
+        assert_eq!(other_trim.source, legacy.source);
+        (first_work, other_trim_work)
+    });
+    assert_eq!(
+        first_work,
+        fit_work + 1 + p22_carrier_work_without_fit(first, &legacy.source, budget),
+        "first replay pays for the fit and one deadline checkpoint"
+    );
+    assert_eq!(
+        other_trim_work,
+        p22_carrier_work_without_fit(second, &legacy.source, budget)
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn p22_revolution_reuses_matching_direct_certificate() {
+    use catallax_numbers::{current_operation_work, with_operation_budget};
+
+    // The authored plane is exactly the cylinder's unit tangent strip.
+    // Its angular degree and control count cannot match the cylinder's sweep.
+    let step = p22_direct_and_revolution_offset_step();
+    let file = p22_offset_file(&step);
+    let solid = &file.solids[0];
+    let direct = solid.faces.iter().find(|face| face.name == "#151").unwrap();
+    let revolved = solid.faces.iter().find(|face| face.name == "#144").unwrap();
+    let options = n::NumericalOptions {
+        tolerance_mm: Rational::one(),
+        vertex_tolerance_mm: None,
+    };
+    let build = |face, extended, offsets: &mut OffsetFits| {
+        carrier(
+            solid,
+            face,
+            &options,
+            &mut Vec::new(),
+            extended,
+            offsets,
+            &mut Decider::default(),
+        )
+    };
+    let budget = 100_000_000;
+    let (cold, cold_work) =
+        with_operation_budget(budget, || build(revolved, true, &mut OffsetFits::default()));
+    let cold = cold.unwrap().unwrap();
+    let fit_work = p22_global_fit_work(direct, &options.tolerance_mm, budget);
+    assert_eq!(cold_work.refunded, 0);
+    let ((legacy, direct_work), _) = with_operation_budget(budget, || {
+        let mut offsets = OffsetFits::default();
+        let legacy = p22_refunded_carrier(|| build(direct, false, &mut offsets).unwrap().unwrap());
+        let refunded = current_operation_work();
+        assert_eq!(refunded.used, 0);
+        assert!(refunded.refunded >= fit_work);
+
+        let replay = build(direct, true, &mut offsets).unwrap().unwrap();
+        let direct_work = current_operation_work().used;
+        assert_eq!(replay.source, legacy.source);
+        let carrier = build(revolved, true, &mut offsets).unwrap().unwrap();
+        assert_eq!(carrier.source, cold.source);
+        assert_eq!(
+            current_operation_work().used - direct_work,
+            cold_work.used - fit_work
+        );
+        (legacy, direct_work)
+    });
+    assert_eq!(
+        direct_work,
+        fit_work + 1 + p22_carrier_work_without_fit(direct, &legacy.source, budget),
+        "first replay pays for the fit and one deadline checkpoint"
+    );
 }

@@ -13,7 +13,7 @@ use catallax_topology::{BodyId, Model, Sense, numerical as n};
 use crate::{ImportRefusal, RepairRecord, Solid, Vec3, geometry_source::ParsedStep};
 
 mod analytic;
-pub(crate) use analytic::spline_parts;
+pub(crate) use analytic::{OffsetFits, SplineFamily, spline_parts};
 mod cones;
 
 pub(crate) use analytic::constructed::sew_with_reconstruction;
@@ -439,7 +439,11 @@ fn admit(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn admit_retained_definition(
     file: &crate::StepFile,
-    family: Option<&crate::geometry_source::ParsedStep>,
+    family: Option<(
+        &crate::geometry_source::ParsedStep,
+        SplineFamily,
+        &mut OffsetFits,
+    )>,
     verified_sha256: &str,
     strict_refusal: ImportRefusal,
     options: &n::NumericalOptions,

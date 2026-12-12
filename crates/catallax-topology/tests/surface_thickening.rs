@@ -318,6 +318,83 @@ fn certified_offsets_bound_both_sides_of_rational_saddles() {
 }
 
 #[test]
+fn p22_imported_nonplanar_offset_bounds_signed_position_after_refinement() {
+    let target = q("1/400");
+    let ((fit, source), work) = with_operation_budget(100_000_000, || {
+        let mut dec = Decider::default();
+        // S_z = uv + max(u - 1/2, 0)^2. Across u = 1/2, the
+        // source is C1 but its offset's cross derivative jumps.
+        let u_nodes = ["0", "1/6", "1/3", "2/3", "5/6", "1"].map(q);
+        let increments = ["0", "0", "0", "0", "1/12", "1/4"].map(q);
+        let v_nodes = ["0", "1/3", "2/3", "1"].map(q);
+        let points = u_nodes
+            .iter()
+            .zip(&increments)
+            .flat_map(|(u, increment)| {
+                v_nodes
+                    .iter()
+                    .map(move |v| [u.clone(), v.clone(), &(u * v) + increment])
+            })
+            .collect();
+        let knots_u = ["0", "0", "0", "0", "1/2", "1/2", "1", "1", "1", "1"]
+            .map(q)
+            .to_vec();
+        let knots_v = ["0", "0", "0", "0", "1", "1", "1", "1"].map(q).to_vec();
+        let source = RationalSplineSurface::new(
+            [3; 2],
+            [knots_u, knots_v],
+            [6, 4],
+            points,
+            vec![q("1"); 24],
+            &dec,
+        )
+        .unwrap();
+        let fit = catallax_topology::numerical::surface::certified_offset(
+            &source,
+            q("1/8"),
+            &target,
+            &mut dec,
+        );
+        (fit, source)
+    });
+    let fit = fit.unwrap();
+    assert!(!work.exhausted && fit.error_upper_mm() <= &target);
+    let mut dec = Decider::default();
+    // The unit normal at (0, 3/4) is (-3/5, 0, 4/5).
+    assert_offset_point(
+        &fit,
+        [&q("0"), &q("3/4")],
+        ["-3/40", "3/4", "1/10"].map(q),
+        &dec,
+    );
+    let atlas = catallax_shapes::RationalAtlas::partition_with_polynomial_bounds(
+        fit.net().to_surface(&mut dec).unwrap(),
+        [false; 2],
+        &mut dec,
+    )
+    .unwrap();
+    assert_eq!(atlas.len(), 1);
+
+    // A retry must produce a certificate below the default 20M import allowance.
+    let (retry, limited) = with_operation_budget(10_000_000, || {
+        catallax_topology::numerical::surface::certified_adaptive_offset(
+            &source,
+            q("1/8"),
+            &target,
+            &mut Decider::default(),
+        )
+    });
+    let retry = retry.unwrap();
+    assert!(!limited.exhausted && retry.error_upper_mm() <= &target);
+    assert_offset_point(
+        &retry,
+        [&q("1/2"), &q("1/8")],
+        ["35/72", "5/72", "25/144"].map(q),
+        &dec,
+    );
+}
+
+#[test]
 fn certified_offset_preserves_tiny_signed_steps_on_a_translated_saddle() {
     let mut dec = Decider::default();
     let knots = ["0", "0", "1", "1"].map(q).to_vec();
@@ -876,4 +953,97 @@ fn certified_offset_preserves_the_coupled_planar_direction() {
             &dec,
         );
     }
+}
+
+#[test]
+fn p22_one_span_offset_preserves_global_work_exhaustion() {
+    use catallax_topology::numerical::surface::{certified_global_offset, certified_offset};
+
+    let knots = ["0", "0", "1", "1"].map(q).to_vec();
+    let source = RationalSplineSurface::new(
+        [1, 1],
+        [knots.clone(), knots],
+        [2, 2],
+        [
+            ["0", "0", "0"],
+            ["0", "1", "0"],
+            ["1", "0", "0"],
+            ["1", "1", "1"],
+        ]
+        .map(|point| point.map(q))
+        .to_vec(),
+        vec![q("1"); 4],
+        &Decider::default(),
+    )
+    .unwrap();
+
+    let mut eligible = true;
+    let (global, global_work) = with_operation_budget(10_000, || {
+        certified_global_offset(
+            &source,
+            q("1/8"),
+            &q("1/1000000"),
+            &mut eligible,
+            &mut Decider::default(),
+        )
+    });
+    let (combined, combined_work) = with_operation_budget(10_000, || {
+        certified_offset(&source, q("1/8"), &q("1/1000000"), &mut Decider::default())
+    });
+
+    let global_refusal = global.err().unwrap();
+    assert_eq!(global_refusal.code, "numbers.operation-budget");
+    assert!(global_work.exhausted);
+    assert!(!eligible);
+    assert_eq!(combined.err().unwrap(), global_refusal);
+    assert!(combined_work.exhausted);
+    assert_eq!(combined_work.used, global_work.used);
+    assert_eq!(combined_work.refunded, 0);
+}
+
+#[test]
+fn p22_collapsed_ruled_offset_skips_adaptive_fit() {
+    use catallax_topology::numerical::surface::{certified_global_offset, certified_offset};
+
+    let mut dec = Decider::default();
+    let controls = ["0"; 4]
+        .into_iter()
+        .map(|_| ["0"; 3].map(q))
+        .chain(
+            [
+                ["1", "0", "0"],
+                ["1", "1/4", "0"],
+                ["1", "3/4", "1/2"],
+                ["1", "1", "1"],
+            ]
+            .map(|point| point.map(q)),
+        )
+        .collect();
+    let source = RationalSplineSurface::new(
+        [1, 2],
+        [
+            ["0", "0", "1", "1"].map(q).to_vec(),
+            ["0", "0", "0", "1/2", "1", "1", "1"].map(q).to_vec(),
+        ],
+        [2, 4],
+        controls,
+        vec![q("1"); 8],
+        &dec,
+    )
+    .unwrap();
+
+    let mut eligible = true;
+    let (global, global_work) = with_operation_budget(20_000_000, || {
+        certified_global_offset(&source, q("1/8"), &q("1/400"), &mut eligible, &mut dec)
+    });
+    let (combined, combined_work) = with_operation_budget(20_000_000, || {
+        certified_offset(&source, q("1/8"), &q("1/400"), &mut Decider::default())
+    });
+
+    assert_eq!(global.err().unwrap(), combined.err().unwrap());
+    assert!(!eligible, "S_v is identically zero along u = 0");
+    assert_eq!(
+        combined_work.used + combined_work.refunded,
+        global_work.used + global_work.refunded,
+    );
 }

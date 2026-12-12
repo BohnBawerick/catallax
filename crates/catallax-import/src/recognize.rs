@@ -17,6 +17,7 @@ mod spline;
 pub(crate) use spline::source_error;
 #[path = "swept.rs"]
 mod swept;
+pub(crate) use swept::Revolution;
 
 /// Source spline curve. STEP logical flags are declarations, not proof.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -265,6 +266,22 @@ pub(crate) fn source_placement(
     }
     .placement(id)
 }
+
+pub(crate) fn source_revolution(
+    graph: &Graph,
+    id: u64,
+    scale: &Rational,
+    dec: &Decider,
+) -> Result<Revolution, ImportRefusal> {
+    Reader {
+        g: graph,
+        scale: scale.clone(),
+        dec,
+        body: None,
+    }
+    .revolution_source(id)
+}
+
 /// Reads one surface of `body`, the model whose representation context sets the
 /// plane-angle unit; `None` reads it as a body no representation holds.
 pub(crate) fn source_surface(

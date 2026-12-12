@@ -5,6 +5,7 @@ use catallax_numbers::Ball;
 use catallax_shapes::{Circle, Cylinder};
 pub(super) mod constructed;
 mod spline;
+pub(crate) use spline::OffsetFits;
 mod toroids;
 
 const BITS: u32 = 128;
@@ -245,12 +246,18 @@ struct SplineParts {
     tolerances: Vec<crate::FaceTolerance>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SplineFamily {
+    Legacy,
+    Extended,
+}
+
 fn definition(
     solid: &Solid,
     repairs: &mut Vec<NumericalTopologyRepair>,
     parts: &mut SplineParts,
     options: &n::NumericalOptions,
-    spline: bool,
+    mut spline: Option<(SplineFamily, &mut OffsetFits)>,
     dec: &mut Decider,
 ) -> Result<n::NumericalDefinition, ImportError> {
     let mut result = n::NumericalDefinition {
@@ -263,15 +270,25 @@ fn definition(
     let mut edges = BTreeMap::<String, usize>::new();
     let mut source_curves = BTreeMap::new();
     let mut built = Vec::with_capacity(solid.faces.len());
+    let extended = spline
+        .as_ref()
+        .is_some_and(|(family, _)| *family == SplineFamily::Extended);
     for face in &solid.faces {
         dec.charge_work(1)?;
         if let crate::Surface::Retained(source) = &face.surface {
             toroids::retained_refusal(source, dec)?;
         }
-        let spline_carrier = if spline {
-            spline::carrier(solid, face, options, &mut parts.tolerances, dec)?
-        } else {
-            None
+        let spline_carrier = match spline.as_mut() {
+            Some((_, offsets)) => spline::carrier(
+                solid,
+                face,
+                options,
+                &mut parts.tolerances,
+                extended,
+                offsets,
+                dec,
+            )?,
+            None => None,
         };
         let analytic = match &spline_carrier {
             Some(_) => None,
@@ -298,7 +315,7 @@ fn definition(
                         add_vertex(&mut result, &mut vertices, &source.start, dec)?,
                         add_vertex(&mut result, &mut vertices, &source.end, dec)?,
                     ];
-                    let (curve, ts) = curve(source, spline, dec)?;
+                    let (curve, ts) = curve(source, spline.is_some(), dec)?;
                     let index = if let Some(index) = edges.get(&source.edge) {
                         let prior = &result.edges[*index];
                         if prior.vertices != ends
@@ -343,6 +360,7 @@ fn definition(
                             vertex_uv,
                             sense,
                             options,
+                            extended,
                             &mut parts.native,
                             dec,
                         )?;
@@ -971,7 +989,11 @@ fn outside_family(
 pub(super) fn admit_definition(
     cap: &mut super::EdgeCap,
     file: &crate::StepFile,
-    family: Option<&crate::geometry_source::ParsedStep>,
+    family: Option<(
+        &crate::geometry_source::ParsedStep,
+        SplineFamily,
+        &mut OffsetFits,
+    )>,
     verified_sha256: &str,
     refusal: ImportRefusal,
     options: &n::NumericalOptions,
@@ -979,8 +1001,11 @@ pub(super) fn admit_definition(
     recorded: Option<&Rational>,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
-    if let Some(parsed) = family.filter(|_| spline_parts(file)) {
-        return catallax_numbers::refund_on_refusal(|| {
+    if let Some((parsed, family, offsets)) = family.filter(|_| spline_parts(file)) {
+        let attempt = catallax_numbers::refund_on_refusal(|| {
+            if family == SplineFamily::Extended && !offsets.prepare_retry(dec)? {
+                return Err(refusal.into());
+            }
             outside_family(file, parsed, dec)?;
             admit_definition_inner(
                 cap,
@@ -990,10 +1015,14 @@ pub(super) fn admit_definition(
                 options,
                 permit_planar,
                 recorded,
-                true,
+                Some((family, offsets)),
                 dec,
             )
         });
+        if family == SplineFamily::Extended && attempt.is_err() {
+            dec.check_deadline_if_set()?;
+        }
+        return attempt;
     }
     admit_definition_inner(
         cap,
@@ -1003,7 +1032,7 @@ pub(super) fn admit_definition(
         options,
         permit_planar,
         recorded,
-        false,
+        None,
         dec,
     )
 }
@@ -1017,7 +1046,7 @@ fn admit_definition_inner(
     options: &n::NumericalOptions,
     permit_planar: bool,
     recorded: Option<&Rational>,
-    spline: bool,
+    mut spline: Option<(SplineFamily, &mut OffsetFits)>,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
     if !file.surface_models.is_empty() {
@@ -1078,7 +1107,9 @@ fn admit_definition_inner(
             &mut topology_repairs,
             &mut parts,
             &continuation_options,
-            spline,
+            spline
+                .as_mut()
+                .map(|(family, offsets)| (*family, &mut **offsets)),
             dec,
         )?;
         // The recorded tolerance is that of the file's own entities. A cone
@@ -1139,4 +1170,86 @@ fn admit_definition_inner(
             optional_exact_work_used: intersection_checks.optional_work_used,
         }),
     })))
+}
+
+#[cfg(test)]
+#[test]
+fn p22_legacy_trim_work_leaves_allowance_for_the_second_solid() {
+    use catallax_numbers::{refund_on_refusal, with_operation_budget};
+
+    let first = fixtures::BoxFixture::new(["1", "1", "1"]);
+    let mut second = fixtures::BoxFixture::new(["1", "1", "1"]);
+    second.origin[0] = Rational::from_i64(2);
+    let source = fixtures::boxes_step(&[first, second]);
+    let mut planes = source.lines().filter(|line| line.contains("=PLANE("));
+    let caps = [planes.nth(5).unwrap(), planes.nth(5).unwrap()];
+    let mut charted = source.clone();
+    for ((top, base), x) in caps
+        .into_iter()
+        .zip([900, 906])
+        .zip([["0.", "0.125", "1."], ["2.", "2.5", "3."]])
+    {
+        let (id, _) = top.split_once('=').unwrap();
+        let [a, b, c, d, e, f] = std::array::from_fn(|i| base + i);
+        let mut chart = format!(
+            "{id}=B_SPLINE_SURFACE_WITH_KNOTS('',2,1,((#{a},#{b}),(#{c},#{d}),(#{e},#{f})),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);"
+        );
+        for (index, x) in x.into_iter().enumerate() {
+            chart.push_str(&format!(
+                "\n#{}=CARTESIAN_POINT('',({x},0.,1.));\n#{}=CARTESIAN_POINT('',({x},1.,1.));",
+                base + 2 * index,
+                base + 2 * index + 1,
+            ));
+        }
+        charted = charted.replace(top, &chart);
+    }
+    let document =
+        crate::geometry_source::ParsedStep::read(charted.as_bytes(), &mut Decider::default())
+            .unwrap();
+    let file = document.certified_view(&Decider::default()).unwrap();
+    let files: Vec<_> = file
+        .solids
+        .into_iter()
+        .map(|solid| crate::StepFile {
+            mm_per_unit: file.mm_per_unit.clone(),
+            solids: vec![solid],
+            surface_models: Vec::new(),
+        })
+        .collect();
+    let options = n::NumericalOptions {
+        tolerance_mm: Rational::parse("0.00016").unwrap(),
+        vertex_tolerance_mm: None,
+    };
+    let attempt = |index: usize, family| {
+        let file = &files[index];
+        let mut dec = Decider::default();
+        refund_on_refusal(|| {
+            outside_family(file, &document, &mut dec)?;
+            admit_definition_inner(
+                &mut EdgeCap::of_the_checker(),
+                file,
+                document.source_sha256(),
+                ImportRefusal::NotSolid {
+                    detail: "spline cap requires numerical admission".into(),
+                },
+                &options,
+                true,
+                None,
+                Some((family, &mut OffsetFits::default())),
+                &mut dec,
+            )
+        })
+    };
+
+    let (first, cached) = with_operation_budget(100_000_000, || attempt(0, SplineFamily::Extended));
+    first.unwrap();
+    let (first, uncached) = with_operation_budget(100_000_000, || attempt(0, SplineFamily::Legacy));
+    first.unwrap();
+    assert!(uncached.used > cached.used);
+    crate::tolerant::opened::assert_two_body_spline_pass(
+        charted.as_bytes(),
+        files,
+        options.tolerance_mm,
+        cached.used,
+    );
 }

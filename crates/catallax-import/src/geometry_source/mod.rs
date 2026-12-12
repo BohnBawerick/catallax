@@ -317,6 +317,15 @@ fn context_field(count: usize, id: EntityId) -> Result<usize, ImportRefusal> {
     }
 }
 
+pub(crate) enum OffsetBasis {
+    Spline {
+        geometry: catallax_shapes::spline_tools::RationalSplineSurface,
+        entity: EntityId,
+    },
+    Revolution(Box<crate::recognize::Revolution>),
+    Other,
+}
+
 /// An unmapped or unresolved source reference, retaining its graph and length units.
 /// It supplies no native incidence or material certificate.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -366,19 +375,61 @@ impl RetainedGeometry {
             dec,
         )
     }
-    /// An `OFFSET_SURFACE`'s basis, read exactly as `recognized_surface`
-    /// reads a surface of a face bounded by `loops`, and its signed distance
-    /// in millimetres. `None` for any other surface.
-    pub(crate) fn offset_basis(
+
+    pub(crate) fn offset_revolution(
         &self,
-        loops: &[crate::FaceLoop],
         dec: &mut Decider,
-    ) -> Result<Option<(crate::Surface, catallax_numbers::Rational)>, ImportRefusal> {
+    ) -> Result<Option<(crate::recognize::Revolution, catallax_numbers::Rational)>, ImportRefusal>
+    {
         let Geometry::Surface(Surface::Offset(basis, distance, _)) =
             self.source.geometry(self.entity, dec)?
         else {
             return Ok(None);
         };
+        Ok(self
+            .revolution_basis(basis, dec)?
+            .map(|source| (source, &distance * &self.length_mm)))
+    }
+
+    pub(crate) fn is_revolution_basis(&self, basis: EntityId) -> Result<bool, ImportRefusal> {
+        Ok(self
+            .source
+            .entity(basis)?
+            .part("SURFACE_OF_REVOLUTION")
+            .is_some())
+    }
+
+    fn revolution_basis(
+        &self,
+        basis: EntityId,
+        dec: &mut Decider,
+    ) -> Result<Option<crate::recognize::Revolution>, ImportRefusal> {
+        if !self.is_revolution_basis(basis)? {
+            return Ok(None);
+        }
+        crate::recognize::source_revolution(&self.source.graph, basis, &self.length_mm, dec)
+            .map(Some)
+    }
+
+    /// An `OFFSET_SURFACE`'s exact basis and signed distance in millimetres.
+    /// A revolution keeps its profile and axis for a meridian certificate.
+    pub(crate) fn offset_basis(
+        &self,
+        loops: &[crate::FaceLoop],
+        meridian: bool,
+        dec: &mut Decider,
+    ) -> Result<Option<(OffsetBasis, catallax_numbers::Rational)>, ImportRefusal> {
+        let Geometry::Surface(Surface::Offset(basis, distance, _)) =
+            self.source.geometry(self.entity, dec)?
+        else {
+            return Ok(None);
+        };
+        if meridian && let Some(source) = self.revolution_basis(basis, dec)? {
+            return Ok(Some((
+                OffsetBasis::Revolution(Box::new(source)),
+                &distance * &self.length_mm,
+            )));
+        }
         let surface = crate::recognize::source_surface(
             &self.source.graph,
             basis,
@@ -387,7 +438,16 @@ impl RetainedGeometry {
             self.body,
             dec,
         )?;
-        Ok(Some((surface, &distance * &self.length_mm)))
+        Ok(Some((
+            match surface {
+                crate::Surface::BSpline(spline) => OffsetBasis::Spline {
+                    geometry: spline.geometry,
+                    entity: basis,
+                },
+                _ => OffsetBasis::Other,
+            },
+            &distance * &self.length_mm,
+        )))
     }
     pub(crate) fn recognized_line(
         &self,

@@ -3,6 +3,10 @@ use catallax_numbers::{MPoly, UPoly};
 use catallax_shapes::{SplineSupport, spline_tools::BicubicGrid};
 use std::borrow::Cow;
 
+mod adaptive;
+
+const ADAPTIVE_WORK: u64 = 60_000_000;
+
 /// A fitted spline and its proved whole-face position error bound.
 /// This certificate makes no claim about offset regularity or solid topology.
 #[derive(Debug)]
@@ -465,6 +469,12 @@ fn certified_squared_length(point: &RationalPoint, dec: &mut Decider) -> Result<
     Ok(squared)
 }
 
+const ZERO_NORMAL: &str = "surface-body.offset-zero-normal";
+
+fn zero_normal() -> Refusal {
+    Refusal::new(ZERO_NORMAL, "surface normal may vanish")
+}
+
 fn certified_displacement(
     mut normal: RationalPoint,
     distance: &Rational,
@@ -473,7 +483,7 @@ fn certified_displacement(
 ) -> Result<(RationalPoint, bool), Refusal> {
     let squared = certified_squared_length(&normal, dec)?;
     if squared.is_zero() {
-        return Err(failure("surface normal may vanish"));
+        return Err(zero_normal());
     }
     let exact = dec.exact_rational_sqrt(&squared)?;
     let approximate = exact.is_none();
@@ -662,6 +672,63 @@ pub fn certified_offset(
     tolerance_mm: &Rational,
     dec: &mut Decider,
 ) -> Result<CertifiedSplineOffset, Refusal> {
+    certified_offset_using(
+        source,
+        distance_mm,
+        tolerance_mm,
+        OffsetStrategy::GlobalThenAdaptive,
+        dec,
+    )
+}
+
+/// Fits an offset with the global strategy only and reports whether the
+/// prepared carrier supports an adaptive attempt.
+pub fn certified_global_offset(
+    source: &RationalSplineSurface,
+    distance_mm: Rational,
+    tolerance_mm: &Rational,
+    adaptive_eligible: &mut bool,
+    dec: &mut Decider,
+) -> Result<CertifiedSplineOffset, Refusal> {
+    *adaptive_eligible = false;
+    certified_offset_using(
+        source,
+        distance_mm,
+        tolerance_mm,
+        OffsetStrategy::Global(Some(adaptive_eligible)),
+        dec,
+    )
+}
+
+/// Tries adaptation after the global fit has already refused the same input.
+pub fn certified_adaptive_offset(
+    source: &RationalSplineSurface,
+    distance_mm: Rational,
+    tolerance_mm: &Rational,
+    dec: &mut Decider,
+) -> Result<CertifiedSplineOffset, Refusal> {
+    certified_offset_using(
+        source,
+        distance_mm,
+        tolerance_mm,
+        OffsetStrategy::Adaptive,
+        dec,
+    )
+}
+
+enum OffsetStrategy<'a> {
+    Global(Option<&'a mut bool>),
+    GlobalThenAdaptive,
+    Adaptive,
+}
+
+fn certified_offset_using(
+    source: &RationalSplineSurface,
+    distance_mm: Rational,
+    tolerance_mm: &Rational,
+    strategy: OffsetStrategy<'_>,
+    dec: &mut Decider,
+) -> Result<CertifiedSplineOffset, Refusal> {
     guarded(|| {
         if tolerance_mm.sign() != Sign::Positive {
             return Err(failure("offset tolerance must be positive"));
@@ -673,6 +740,7 @@ pub fn certified_offset(
             tolerance_mm,
             |dec| Ok(Cow::Owned(source.to_surface(dec)?)),
             Some(NET_DIGITS),
+            strategy,
             dec,
         )
     })
@@ -701,6 +769,7 @@ impl SplineSurfaceBody {
                     Ok(Cow::Borrowed(patch.carrier()))
                 },
                 None,
+                OffsetStrategy::Global(None),
                 dec,
             )
         })
@@ -715,18 +784,20 @@ fn offset_within<'a>(
     tolerance: &Rational,
     carrier: impl FnOnce(&mut Decider) -> Result<Cow<'a, BSplineSurface>, Refusal>,
     digits: Option<u32>,
+    mut strategy: OffsetStrategy<'_>,
     dec: &mut Decider,
 ) -> Result<CertifiedSplineOffset, Refusal> {
     if distance_mm.is_zero() {
         return Err(failure("offset distance must be nonzero"));
     }
-    if let Some(directions) = affine_directions(source, dec)? {
+    let adaptive_only = matches!(strategy, OffsetStrategy::Adaptive);
+    if !adaptive_only && let Some(directions) = affine_directions(source, dec)? {
         return affine_offset(source, directions, &distance_mm, tolerance, dec);
     }
     let carrier = carrier(dec)?;
     let carrier = carrier.as_ref();
     let divisions = source.degrees().map(|d| d.div_ceil(3).max(1));
-    let mut intervals = [
+    let intervals = [
         offset_intervals_with(
             source,
             0,
@@ -751,6 +822,90 @@ fn offset_within<'a>(
         ));
     }
     let normal = planar_normal(source, dec)?;
+    let adaptive_digits = digits.filter(|_| {
+        let degrees = source.degrees();
+        normal.is_none()
+            && degrees.iter().all(|degree| (1..=3).contains(degree))
+            && adaptive::fit_kind(degrees, &intervals) != (false, false)
+    });
+    if let OffsetStrategy::Global(Some(eligible)) = &mut strategy {
+        **eligible = adaptive_digits.is_some();
+    }
+    if !matches!(strategy, OffsetStrategy::Global(_))
+        && let Some(decimal_digits) = adaptive_digits
+        && catallax_numbers::operation_work_left().is_some_and(|left| left > 0)
+    {
+        let refusal = if adaptive_only {
+            failure("adaptive offset did not certify")
+        } else {
+            match catallax_numbers::refund_on_refusal(|| {
+                global_fit(
+                    carrier,
+                    intervals.clone(),
+                    &distance_mm,
+                    tolerance,
+                    normal,
+                    digits,
+                    dec,
+                )
+            }) {
+                Ok(fit) => return Ok(fit),
+                Err(refusal) if refusal.code == ZERO_NORMAL => return Err(refusal),
+                Err(refusal) => refusal,
+            }
+        };
+        dec.check_deadline()?;
+        let fit = catallax_numbers::capped_attempt(|| {
+            catallax_numbers::cap_attempt(ADAPTIVE_WORK);
+            adaptive::fit(
+                source,
+                carrier,
+                &intervals,
+                &distance_mm,
+                tolerance,
+                decimal_digits,
+                dec,
+            )
+            .and_then(|fit| fit.ok_or_else(|| refusal.clone()))
+        });
+        if fit.is_err() {
+            dec.check_deadline()?;
+        }
+        return fit.map_err(|_| refusal);
+    }
+    if adaptive_only {
+        return Err(failure(
+            "adaptive offset is outside the supported fit conditions",
+        ));
+    }
+    let fit = global_fit(
+        carrier,
+        intervals,
+        &distance_mm,
+        tolerance,
+        normal,
+        digits,
+        dec,
+    );
+    if let OffsetStrategy::Global(Some(eligible)) = strategy
+        && fit
+            .as_ref()
+            .is_err_and(|refusal| refusal.code == ZERO_NORMAL)
+    {
+        *eligible = false;
+    }
+    fit
+}
+
+fn global_fit(
+    carrier: &BSplineSurface,
+    mut intervals: [Vec<OffsetInterval>; 2],
+    distance_mm: &Rational,
+    tolerance: &Rational,
+    normal: Option<RationalPoint>,
+    digits: Option<u32>,
+    dec: &mut Decider,
+) -> Result<CertifiedSplineOffset, Refusal> {
     let classify = if normal.is_some() {
         cubic_planar_direction
     } else {
@@ -766,13 +921,13 @@ fn offset_within<'a>(
             let axis = normal.iter().position(|x| !x.is_zero()).unwrap();
             let mut step = [(); 3].map(|_| Rational::zero());
             step[axis] = match corner_normal[axis].sign() {
-                Sign::Positive => dec.exact_clone(&distance_mm)?,
-                Sign::Negative => dec.exact_sub(&Rational::zero(), &distance_mm)?,
-                Sign::Zero => return Err(failure("surface normal may vanish")),
+                Sign::Positive => dec.exact_clone(distance_mm)?,
+                Sign::Negative => dec.exact_sub(&Rational::zero(), distance_mm)?,
+                Sign::Zero => return Err(zero_normal()),
             };
             Some(step)
         } else {
-            Some(certified_displacement(corner_normal, &distance_mm, tolerance, dec)?.0)
+            Some(certified_displacement(corner_normal, distance_mm, tolerance, dec)?.0)
         }
     } else {
         None
@@ -806,7 +961,7 @@ fn offset_within<'a>(
                     let (mut point, first) = carrier.rational_first_on_span(span, uv, dec)?;
                     let normal = certified_normal(first.each_ref(), dec)?;
                     let (step, approximate) =
-                        certified_displacement(normal, &distance_mm, tolerance, dec)?;
+                        certified_displacement(normal, distance_mm, tolerance, dec)?;
                     for (coordinate, displacement) in point.iter_mut().zip(&step) {
                         *coordinate = if approximate && !displacement.is_zero() {
                             let precision = sampling_precision(displacement, tolerance, dec);
@@ -849,7 +1004,7 @@ fn offset_within<'a>(
                     carrier,
                     [u.source_span, v.source_span],
                     [3 + i, 3 + j],
-                    &distance_mm,
+                    distance_mm,
                     tolerance,
                     dec,
                 )? {

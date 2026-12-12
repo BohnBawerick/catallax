@@ -109,7 +109,7 @@ pub(crate) fn sew_with_reconstruction(
             &mut topology_repairs,
             &mut SplineParts::default(),
             &options,
-            false,
+            None,
             dec,
         )?,
         Vec::new(),

@@ -53,6 +53,9 @@ fn curve_range(
     })
 }
 
+const REVOLUTION_DEGREE: usize = 2;
+const REVOLUTION_ROWS: usize = 9;
+
 // Four rational quadratic arcs sweep each profile control through one turn.
 // Axis ratios keep the resulting controls and weights rational. With s = a·a,
 // the first span turns through 2 atan(sqrt(s)); the second completes a half turn.
@@ -77,8 +80,8 @@ fn revolved(
     let two = Rational::from_i64(2);
     let next = &one + &s;
     let rotation_weights = [&one, &one, &next, &s, &s, &s, &next, &one, &one];
-    let mut controls: [Vec<Vec3>; 9] = std::array::from_fn(|_| Vec::new());
-    let mut weights: [Vec<Rational>; 9] = std::array::from_fn(|_| Vec::new());
+    let mut controls: [Vec<Vec3>; REVOLUTION_ROWS] = std::array::from_fn(|_| Vec::new());
+    let mut weights: [Vec<Rational>; REVOLUTION_ROWS] = std::array::from_fn(|_| Vec::new());
     for (point, weight) in profile
         .geometry
         .controls()
@@ -89,7 +92,7 @@ fn revolved(
         let k = cross(&direction, &sub(point, origin));
         let l = cross(&direction, &k);
         let negative_k = k.each_ref().map(|value| -value.clone());
-        for row in 0..9 {
+        for row in 0..REVOLUTION_ROWS {
             meter.charge_work(1).map_err(spline::source_error)?;
             controls[row].push(std::array::from_fn(|i| {
                 let offset = match row {
@@ -119,9 +122,9 @@ fn revolved(
         v_knots.push(knot.clone());
     }
     let geometry = RationalSplineSurface::new(
-        [2, profile.geometry.degree()],
+        [REVOLUTION_DEGREE, profile.geometry.degree()],
         [u_knots, v_knots],
-        [9, profile.geometry.controls().len()],
+        [REVOLUTION_ROWS, profile.geometry.controls().len()],
         controls.into_iter().flatten().collect(),
         weights.into_iter().flatten().collect(),
         dec,
@@ -135,8 +138,117 @@ fn revolved(
     })
 }
 
+#[derive(Clone)]
+pub(crate) struct Revolution {
+    profile: StepSplineCurve,
+    origin: Vec3,
+    axis: Vec3,
+}
+
+impl Revolution {
+    pub(crate) fn surface(self, dec: &Decider) -> Result<StepSplineSurface, ImportRefusal> {
+        revolved(self.profile, &self.origin, &self.axis, dec)
+    }
+
+    pub(crate) fn sweep_shape(&self) -> ([usize; 2], [usize; 2]) {
+        (
+            [REVOLUTION_DEGREE, self.profile.geometry.degree()],
+            [REVOLUTION_ROWS, self.profile.geometry.controls().len()],
+        )
+    }
+
+    /// A strip whose normal at its first row is the revolution's starting
+    /// normal. A pole at a profile end uses the continuous limit of that
+    /// normal from the same meridian half-plane.
+    pub(crate) fn meridian_strip(
+        &self,
+        dec: &mut Decider,
+    ) -> Result<Option<RationalSplineSurface>, ImportRefusal> {
+        use crate::planar_arithmetic as a;
+
+        let profile = &self.profile.geometry;
+        let points = profile.controls();
+        let radial = a::sub(&points[0], &self.origin, dec)?;
+        let mut tangent = a::cross(&self.axis, &radial, dec)?;
+        if tangent.iter().all(Rational::is_zero) {
+            let radial = a::sub(&points[1], &self.origin, dec)?;
+            tangent = a::cross(&self.axis, &radial, dec)?;
+        }
+        let scale = tangent.iter().map(Rational::abs).max().unwrap();
+        if scale.is_zero() {
+            return Ok(None);
+        }
+        for (index, p) in points.iter().enumerate() {
+            let radial = a::sub(p, &self.origin, dec)?;
+            let plane = a::dot(&radial, &tangent, dec)?;
+            if !plane.is_zero() {
+                return Ok(None);
+            }
+            let azimuth = a::cross(&self.axis, &radial, dec)?;
+            let side = a::dot(&azimuth, &tangent, dec)?.sign();
+            if side == catallax_numbers::Sign::Negative
+                || (side == catallax_numbers::Sign::Zero && index != 0 && index + 1 != points.len())
+            {
+                return Ok(None);
+            }
+        }
+        let mut direction = tangent;
+        for value in &mut direction {
+            *value = a::arithmetic(value, &scale, '/', dec)?;
+        }
+        dec.charge_work(profile.controls().len() as u64)
+            .map_err(spline::source_error)?;
+        let mut controls = Vec::with_capacity(2 * profile.controls().len());
+        controls.extend(profile.controls().iter().cloned());
+        for p in profile.controls() {
+            controls.push([
+                a::arithmetic(&p[0], &direction[0], '+', dec)?,
+                a::arithmetic(&p[1], &direction[1], '+', dec)?,
+                a::arithmetic(&p[2], &direction[2], '+', dec)?,
+            ]);
+        }
+        let weights = [profile.weights(), profile.weights()].concat();
+        let knots = [0, 0, 1, 1].map(Rational::from_i64).to_vec();
+        RationalSplineSurface::new(
+            [1, profile.degree()],
+            [knots, profile.knots().to_vec()],
+            [2, profile.controls().len()],
+            controls,
+            weights,
+            dec,
+        )
+        .map(Some)
+        .map_err(spline::source_error)
+    }
+
+    /// The same rotations preserve the distance from the certified offset of
+    /// the strip's first row. The order of the surface parameters is unchanged.
+    pub(crate) fn sweep_fit(
+        mut self,
+        strip: &RationalSplineSurface,
+        dec: &Decider,
+    ) -> Result<RationalSplineSurface, ImportRefusal> {
+        let length = strip.control_count()[1];
+        self.profile.geometry = RationalSplineCurve::new(
+            strip.degrees()[1],
+            strip.knots()[1].to_vec(),
+            strip.controls()[..length].to_vec(),
+            strip.weights()[..length].to_vec(),
+            dec,
+        )
+        .map_err(spline::source_error)?;
+        Ok(self.surface(dec)?.geometry)
+    }
+}
+
 impl Reader<'_> {
     pub(super) fn revolution(&self, id: u64) -> Result<Surface, ImportRefusal> {
+        Ok(Surface::BSpline(
+            self.revolution_source(id)?.surface(self.dec)?,
+        ))
+    }
+
+    pub(super) fn revolution_source(&self, id: u64) -> Result<Revolution, ImportRefusal> {
         let args = self.args(id, "SURFACE_OF_REVOLUTION")?;
         if args.len() != 3 {
             return Err(malformed("SURFACE_OF_REVOLUTION requires three fields"));
@@ -153,9 +265,11 @@ impl Reader<'_> {
             Some(id) => self.direction(id)?,
             None => [Rational::zero(), Rational::zero(), Rational::one()],
         };
-        Ok(Surface::BSpline(revolved(
-            profile, &origin, &axis, self.dec,
-        )?))
+        Ok(Revolution {
+            profile,
+            origin,
+            axis,
+        })
     }
 
     pub(super) fn linear_extrusion(
@@ -292,6 +406,69 @@ mod tests {
             closed: Some(false),
             self_intersect: Some(false),
         }
+    }
+
+    #[test]
+    fn signed_meridian_offset_follows_the_oriented_revolution() {
+        let mut dec = Decider::default();
+        let one = Rational::one();
+        let zero = Rational::zero();
+        let quarter = Rational::from_ratio(1, 4).unwrap();
+        for distance in [&quarter, &-&quarter] {
+            let source = Revolution {
+                profile: meridian(),
+                origin: [(); 3].map(|_| zero.clone()),
+                axis: [zero.clone(), zero.clone(), one.clone()],
+            };
+            let strip = source.meridian_strip(&mut dec).unwrap().unwrap();
+            let fitted = catallax_topology::numerical::surface::certified_offset(
+                &strip,
+                distance.clone(),
+                &quarter,
+                &mut dec,
+            )
+            .unwrap();
+            let bound = fitted.error_upper_mm();
+            assert!(bound < &Rational::from_ratio(1, 1000).unwrap());
+            let surface = source
+                .sweep_fit(fitted.net(), &dec)
+                .unwrap()
+                .to_surface(&mut dec)
+                .unwrap();
+            let radius = &one + distance;
+            for (span, u, x) in [(2, zero.clone(), radius.clone()), (6, 2.into(), -radius)] {
+                let actual = surface
+                    .rational_point_on_span([span, surface.degrees()[1]], [&u, &quarter], &mut dec)
+                    .unwrap();
+                let error = sub(&actual, &[x, zero.clone(), quarter.clone()]);
+                assert!(dot(&error, &error) <= bound * bound);
+            }
+        }
+    }
+
+    #[test]
+    fn a_skew_profile_does_not_have_a_meridian_certificate() {
+        let mut dec = Decider::default();
+        let zero = Rational::zero();
+        let one = Rational::one();
+        let mut profile = meridian();
+        profile.geometry = RationalSplineCurve::new(
+            1,
+            profile.geometry.knots().to_vec(),
+            vec![
+                [one.clone(), zero.clone(), zero.clone()],
+                [one.clone(), one.clone(), one.clone()],
+            ],
+            profile.geometry.weights().to_vec(),
+            &dec,
+        )
+        .unwrap();
+        let source = Revolution {
+            profile,
+            origin: [zero.clone(), zero.clone(), zero.clone()],
+            axis: [zero.clone(), zero, one],
+        };
+        assert!(source.meridian_strip(&mut dec).unwrap().is_none());
     }
 
     #[test]

@@ -1,5 +1,7 @@
-//! Position error of a fitted normal offset. All ranges are convex hulls of
-//! exact tensor Bernstein coefficients on the same closed parameter rectangle.
+//! Position error of a fitted normal offset. All ranges use convex hulls
+//! of tensor Bernstein coefficients on the same closed rectangle.
+
+mod interval;
 
 use super::super::{Dense, Grid};
 use super::unit;
@@ -520,6 +522,24 @@ impl OffsetFit {
             tolerance,
             dec,
         )
+    }
+
+    /// Tries only the outward-rounded Bernstein proof. `None` means the
+    /// candidate is not certified and may be refined without redoing the
+    /// proof in exact polynomial arithmetic.
+    pub fn normal_offset_span_within(
+        &self,
+        source: &BSplineSurface,
+        source_span: [usize; 2],
+        fit_span: [usize; 2],
+        distance: &Rational,
+        tolerance: &Rational,
+        dec: &mut Decider,
+    ) -> Result<Option<Rational>, Refusal> {
+        let bounds = self.0.span_domain_budgeted(fit_span, dec)?;
+        let source = offset_nets(source.value_net(), source_span, bounds, dec)?;
+        let fit = offset_nets(&self.0, fit_span, bounds, dec)?;
+        interval::prove(&source, &fit, distance, tolerance, dec)
     }
 }
 

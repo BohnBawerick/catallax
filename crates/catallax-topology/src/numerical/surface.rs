@@ -7,7 +7,9 @@ use catallax_shapes::{BSplineJet, BSplineSurface, RationalPatch};
 use catallax_trace::{spline as trace, surface_extend, vector::Vector2};
 
 mod offset;
-pub use offset::{CertifiedSplineOffset, certified_offset};
+pub use offset::{
+    CertifiedSplineOffset, certified_adaptive_offset, certified_global_offset, certified_offset,
+};
 
 /// An editable finite spline sheet, admitted as a surface body without material.
 #[derive(Clone, Debug)]
@@ -598,6 +600,7 @@ fn sampled_candidate(
     candidate.extracted(requested.each_ref().map(|a| a.each_ref()), dec)
 }
 
+#[derive(Clone)]
 struct OffsetInterval {
     source_span: usize,
     bounds: [Rational; 2],

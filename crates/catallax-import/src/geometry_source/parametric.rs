@@ -1033,3 +1033,29 @@ fn polynomials(
         Expr::polynomial(&p[2], vars, dec)?.div(&denominator),
     ])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catallax_numbers::with_operation_budget;
+
+    #[test]
+    fn partial_sample_allowance_still_reaches_the_tree_domain_refusal() {
+        let u = Expr::parameter(0);
+        let chart = chart(1, 1, [u.div(&u), u.sin(), u.cos()]);
+        let at = [[Rational::zero(), Rational::zero()]];
+        let (walk, walk_work) =
+            with_operation_budget(64, || chart.evaluate_box(&at, 96, &mut Decider::default()));
+        let (sample, sample_work) =
+            with_operation_budget(64, || chart.sample_box(&at, 96, &mut Decider::default()));
+        for result in [walk, sample] {
+            assert!(
+                matches!(result, Err(MappingError::Geometry(e)) if e.code == "import.geometry-parameter-domain")
+            );
+        }
+        // The compiled prefix attempted u and its reciprocal, then spent
+        // one checkpoint. Neither unattempted turn displaced the tree walk.
+        assert_eq!(sample_work.used, walk_work.used + 3);
+        assert!(!sample_work.exhausted);
+    }
+}

@@ -1503,13 +1503,17 @@ impl Decider {
         self.check_deadline()
     }
 
+    /// Whether `charge_work(units)` fits, including its one operation
+    /// checkpoint. Does not debit the request or mark its budget exhausted.
+    pub fn can_charge_work(&self, units: u64) -> bool {
+        self.exact_work_remaining
+            .is_none_or(|remaining| units <= remaining)
+            && crate::operation::work_fits(units.saturating_add(1))
+    }
+
     /// Checks a prospective charge and its deadline checkpoint.
     pub fn check_work(&mut self, units: u64) -> Result<(), Refusal> {
-        if self
-            .exact_work_remaining
-            .is_some_and(|remaining| units > remaining)
-            || !crate::operation::work_fits(units.saturating_add(1))
-        {
+        if !self.can_charge_work(units) {
             return self.charge_work(units);
         }
         self.check_deadline_if_set()

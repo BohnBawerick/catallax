@@ -261,7 +261,27 @@ impl Compiled {
         if !catallax_numbers::enclosure_price_is_fixed() {
             return Ok(None);
         }
-        dec.check_work(self.tally)?;
+        dec.check_deadline_if_set()?;
+        // Most samples can run every step. Near the limit, leave room for
+        // the one checkpoint on the actual debit and never execute a step
+        // whose price would exceed the allowance.
+        let steps = if dec.can_charge_work(self.tally) {
+            &self.steps[..]
+        } else {
+            let mut price = 0;
+            let count = self
+                .steps
+                .iter()
+                .take_while(|step| {
+                    price += step.price();
+                    dec.can_charge_work(price)
+                })
+                .count();
+            if count == 0 {
+                return Ok(None);
+            }
+            &self.steps[..count]
+        };
         let constants = self.kept.at(bits, dec, |own| {
             let balls = self
                 .constants
@@ -283,8 +303,8 @@ impl Compiled {
             return Ok(None);
         };
         let point = match &constants.small {
-            Some(small) => self.run_small(parameters, &constants.balls, small, bits),
-            None => self.run(parameters, &constants.balls, Vec::new()),
+            Some(small) => self.run_small(parameters, &constants.balls, small, bits, steps),
+            None => self.run(parameters, &constants.balls, Vec::new(), steps),
         };
         let charge = match &point {
             Ok(_) => self.tally,
@@ -300,10 +320,11 @@ impl Compiled {
         constants: &[Ball],
         small: &[SmallBall],
         bits: u32,
+        steps: &[Step],
     ) -> Result<[Ball; 3], usize> {
         let mut balls = SmallBalls::new(bits);
-        let mut values: Vec<SmallBall> = Vec::with_capacity(self.steps.len());
-        for &step in &self.steps {
+        let mut values: Vec<SmallBall> = Vec::with_capacity(steps.len());
+        for &step in steps {
             let mut completed = None;
             let value = match step {
                 Step::Constant(index) => Some(small[index]),
@@ -332,14 +353,17 @@ impl Compiled {
             };
             let Some(value) = value else {
                 balls.counted();
-                let mut wide = Vec::with_capacity(self.steps.len());
+                let mut wide = Vec::with_capacity(steps.len());
                 wide.extend(values.iter().map(|value| Cow::Owned(value.ball(bits))));
                 wide.extend(completed.map(Cow::Owned));
-                return self.run(parameters, constants, wide);
+                return self.run(parameters, constants, wide, steps);
             };
             values.push(value);
         }
         balls.counted();
+        if values.len() != self.steps.len() {
+            return Err(values.len());
+        }
         Ok(self.outputs.map(|output| values[output].ball(bits)))
     }
 
@@ -348,9 +372,10 @@ impl Compiled {
         parameters: &'a [Ball],
         constants: &'a [Ball],
         mut values: Vec<Cow<'a, Ball>>,
+        steps: &[Step],
     ) -> Result<[Ball; 3], usize> {
-        values.reserve(self.steps.len() - values.len());
-        for &step in &self.steps[values.len()..] {
+        values.reserve(steps.len() - values.len());
+        for &step in &steps[values.len()..] {
             let value = match step {
                 Step::Constant(index) => Cow::Borrowed(&constants[index]),
                 Step::Parameter(axis) => {
@@ -365,6 +390,9 @@ impl Compiled {
                 | Step::Exp(a) => Cow::Owned(step.unary(&values[a]).ok_or(values.len() + 1)?),
             };
             values.push(value);
+        }
+        if values.len() != self.steps.len() {
+            return Err(values.len());
         }
         Ok(self.outputs.map(|output| values[output].as_ref().clone()))
     }
@@ -453,10 +481,10 @@ mod tests {
                 let constants = Arc::clone(&compiled.kept.0.lock().unwrap()[&96]);
                 let small = constants.small.as_deref().unwrap();
                 let words = compiled
-                    .run_small(&balls(place), &constants.balls, small, 96)
+                    .run_small(&balls(place), &constants.balls, small, 96, &compiled.steps)
                     .unwrap();
                 let big = compiled
-                    .run(&balls(place), &constants.balls, Vec::new())
+                    .run(&balls(place), &constants.balls, Vec::new(), &compiled.steps)
                     .unwrap();
                 assert_eq!(bits(&words), bits(&big), "{turned} {place:?}");
             }
@@ -491,8 +519,11 @@ mod tests {
         let (short, work) = with_operation_budget(tally - 1, || {
             Compiled::new(&chart).evaluate(&parameters, 96, &mut Decider::default())
         });
-        assert!(short.is_err() && work.exhausted);
-        assert_eq!(work.uncharged, 0);
+        // The sine fits; the following cosine does not. Its 64 units are
+        // neither executed nor debited, and the caller can still walk.
+        assert!(short.unwrap().is_none());
+        assert_eq!(work.used, 3 + TURN + 1);
+        assert!(!work.exhausted);
     }
 
     #[test]
@@ -536,23 +567,25 @@ mod tests {
         let compiled = Compiled::new(&chart);
         // u, u², v, 2u, (2u)², sqrt, failed reciprocal; no final multiply.
         let prefix = 7;
-        let sample = |v_precision| {
+        let sample = |v_precision, limit| {
             let mut dec = Decider::default();
             let input = [
                 Ball::from_rational(&Rational::zero(), 96),
                 Ball::from_rational(&Rational::one(), v_precision),
             ];
             let (point, work) =
-                with_operation_budget(u64::MAX, || compiled.evaluate(&input, 96, &mut dec));
+                with_operation_budget(limit, || compiled.evaluate(&input, 96, &mut dec));
             assert!(point.unwrap().is_none());
             assert_eq!(dec.stats().work, prefix);
             assert_eq!(work.used, prefix + 1); // includes the deadline checkpoint
             work.uncharged
         };
-        let compact = sample(96);
-        let wide = sample(128); // a parameter at another precision uses wide balls
-        assert!(compact > 0);
-        assert_eq!(compact, wide);
+        for limit in [prefix + 1, u64::MAX] {
+            let compact = sample(96, limit);
+            let wide = sample(128, limit); // unequal parameter precision uses wide balls
+            assert!(compact > 0);
+            assert_eq!(compact, wide);
+        }
         assert!(walk(&chart, [0.0, 1.0], &mut Decider::default()).is_none());
     }
 }

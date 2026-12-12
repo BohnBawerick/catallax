@@ -770,12 +770,15 @@ fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
         trim.edge -= 1;
     }
     polygon_check(face, &def.edges).unwrap();
-    let err = build_surface(
+    let err = admit_recorded(
+        BodyKind::Surface,
         def,
+        Vec::new(),
         NumericalOptions {
             tolerance_mm: tolerance,
             ..NumericalOptions::default()
         },
+        &q("0.000001"),
         &mut Decider::default(),
     )
     .unwrap_err();
@@ -951,20 +954,22 @@ fn radial_half_disk(
 #[test]
 fn an_allowed_witness_displacement_cannot_refuse_a_disjoint_half_disk() {
     let tol = q("0.0005");
-    // The diameter must also clear the independent vertex-tolerance rule.
-    let mut def = radial_half_disk(q("1.0001"), q("1").into(), q("1"), q("0.0005"));
+    let mut def = radial_half_disk(q("1.0001"), q("1").into(), q("1"), q("0.0002"));
     let declared = [q("9999/10001"), q("200/10001")].map(|v| v * q("0.9999"));
     let hole = &mut def.faces[0].loops[1];
     hole[0].uv[0] = declared.clone();
     hole[1].uv[1] = declared;
     // The curve and vertex stay at radius 1.0001; only the UV end moves.
     // The whole physical half-disk remains outside the unit-radius bay.
-    build_surface(
+    admit_recorded(
+        BodyKind::Surface,
         def,
+        Vec::new(),
         NumericalOptions {
-            tolerance_mm: tol,
+            tolerance_mm: tol.clone(),
             ..NumericalOptions::default()
         },
+        &tol,
         &mut Decider::default(),
     )
     .unwrap();

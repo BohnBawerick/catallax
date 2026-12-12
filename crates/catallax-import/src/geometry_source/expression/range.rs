@@ -872,7 +872,7 @@ mod tests {
         assert!(plain[0].slack() > 0.25 * plain_width);
         let two = Rational::from_i64(2);
         let frames = [Some((&(&low + &high) / &two, &(&high - &low) / &two)), None];
-        let [(terms, divisor), ..] = super::super::spans(&chart, &frames).unwrap();
+        let [(terms, divisor), ..] = super::super::spans(&chart, &frames, &dec).unwrap().unwrap();
         let model = Model::of_terms(&terms).divided(&Model::of_terms(&divisor.unwrap()));
         // Over the span w runs from 0 to 1: the value from 40 to 45.
         let range = model.range();
@@ -895,7 +895,20 @@ mod tests {
         assert!(exact.contains(&Rational::parse("41.5625").unwrap()));
         // A sine is no polynomial.
         let turned = [0, 1, 2].map(|_| u.sin());
-        assert!(super::super::spans(&turned, &frames).is_none());
+        assert!(
+            super::super::spans(&turned, &frames, &dec)
+                .unwrap()
+                .is_none()
+        );
+
+        let clock = catallax_numbers::TestDeadline::after(
+            catallax_numbers::TestDeadlinePoint::Enclosure,
+            8,
+        );
+        dec.set_deadline(Some(clock.instant()));
+        let refusal = super::super::spans(&chart, &frames, &dec).unwrap_err();
+        assert_eq!(refusal.code, "numbers.deadline");
+        clock.assert_expired();
     }
 
     #[test]

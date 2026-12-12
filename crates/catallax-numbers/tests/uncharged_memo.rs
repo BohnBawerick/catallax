@@ -57,6 +57,31 @@ fn a_fill_is_charged_to_no_request_and_leaves_its_caches_cold() {
     assert_eq!(filled.uncharged, alone.uncharged);
 }
 
+#[cfg(feature = "work-span")]
+#[test]
+fn memo_fill_charges_and_private_proof_events_stay_out_of_the_span() {
+    use catallax_numbers::work_span::with_work_span_on_this_thread;
+
+    let sample = |cold| {
+        let (((), work), span) = with_work_span_on_this_thread(|| {
+            with_operation_budget(100, || {
+                let dec = Decider::default();
+                if cold {
+                    uncharged_memo(|| {
+                        uncharged_memo(|| dec.enclose_at(&root(), 96).unwrap());
+                        Ball::pi_checked(96, &dec).unwrap();
+                    });
+                }
+                dec.charge_work(7).unwrap();
+            })
+        });
+        assert_eq!(span.work, work.used);
+        assert!(span.work > 0);
+        span
+    };
+    assert_eq!(sample(true), sample(false));
+}
+
 #[test]
 fn a_fill_outside_a_request_only_runs() {
     assert_eq!(uncharged_memo(|| 7), 7);

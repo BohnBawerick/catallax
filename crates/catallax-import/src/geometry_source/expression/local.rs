@@ -7,7 +7,7 @@
 //! same span has coefficients its own size, and binary64 holds those.
 
 use super::{Expr, Node, Triple};
-use catallax_numbers::Rational;
+use catallax_numbers::{Decider, Rational, Refusal};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -45,11 +45,12 @@ impl Polynomial {
         }
     }
 
-    fn add(&self, other: &Self) -> Self {
+    fn add(&self, other: &Self, dec: &Decider) -> Result<Self, Refusal> {
         let mut sum = Self::sized([0, 1].map(|axis| self.powers[axis].max(other.powers[axis])));
         let width = sum.powers[1] + 1;
         for i in 0..=sum.powers[0] {
             for j in 0..=sum.powers[1] {
+                dec.check_deadline_if_set()?;
                 for part in [self, other] {
                     if let Some(term) = part.term(i, j) {
                         sum.terms[i * width + j] = &sum.terms[i * width + j] + term;
@@ -57,13 +58,13 @@ impl Polynomial {
                 }
             }
         }
-        sum
+        Ok(sum)
     }
 
-    fn mul(&self, other: &Self) -> Option<Self> {
+    fn mul(&self, other: &Self, dec: &Decider) -> Result<Option<Self>, Refusal> {
         let powers = [0, 1].map(|axis| self.powers[axis] + other.powers[axis]);
         if powers.iter().any(|power| *power > MOST) {
-            return None;
+            return Ok(None);
         }
         let mut product = Self::sized(powers);
         let width = powers[1] + 1;
@@ -75,6 +76,7 @@ impl Polynomial {
                 }
                 for k in 0..=other.powers[0] {
                     for l in 0..=other.powers[1] {
+                        dec.check_deadline_if_set()?;
                         let right = &other.terms[k * (other.powers[1] + 1) + l];
                         let at = (i + k) * width + j + l;
                         product.terms[at] = &product.terms[at] + &(left * right);
@@ -82,7 +84,7 @@ impl Polynomial {
                 }
             }
         }
-        Some(product)
+        Ok(Some(product))
     }
 
     fn listed(&self) -> Vec<([usize; 2], Rational)> {
@@ -112,10 +114,12 @@ fn read(
     expression: &Expr,
     frames: &[Option<(Rational, Rational)>; 2],
     seen: &mut BTreeMap<usize, Option<Read>>,
-) -> Option<Read> {
+    dec: &Decider,
+) -> Result<Option<Read>, Refusal> {
+    dec.check_deadline_if_set()?;
     let node = Arc::as_ptr(&expression.0) as usize;
     if let Some(found) = seen.get(&node) {
-        return found.clone();
+        return Ok(found.clone());
     }
     let found = match expression.0.as_ref() {
         Node::Constant(value) => value
@@ -127,9 +131,9 @@ fn read(
             line.terms[1] = frame.1.clone();
             Read::Polynomial(line)
         }),
-        Node::Add(a, b) => match (read(a, frames, seen), read(b, frames, seen)) {
+        Node::Add(a, b) => match (read(a, frames, seen, dec)?, read(b, frames, seen, dec)?) {
             (Some(Read::Polynomial(a)), Some(Read::Polynomial(b))) => {
-                Some(Read::Polynomial(a.add(&b)))
+                Some(Read::Polynomial(a.add(&b, dec)?))
             }
             (Some(Read::Polynomial(zero)), Some(quotient @ Read::Quotient(..)))
             | (Some(quotient @ Read::Quotient(..)), Some(Read::Polynomial(zero)))
@@ -139,7 +143,7 @@ fn read(
             }
             _ => None,
         },
-        Node::Mul(a, b) => match (read(a, frames, seen), read(b, frames, seen)) {
+        Node::Mul(a, b) => match (read(a, frames, seen, dec)?, read(b, frames, seen, dec)?) {
             // Nothing times zero is zero, whatever the other factor is: a
             // ruled chart's sweep where its parameter is held at zero.
             (Some(Read::Polynomial(zero)), _) | (_, Some(Read::Polynomial(zero)))
@@ -148,18 +152,18 @@ fn read(
                 Some(Read::Polynomial(zero))
             }
             (Some(Read::Polynomial(a)), Some(Read::Polynomial(b))) => {
-                a.mul(&b).map(Read::Polynomial)
+                a.mul(&b, dec)?.map(Read::Polynomial)
             }
             _ => None,
         },
-        Node::Div(a, b) => match (read(a, frames, seen), read(b, frames, seen)) {
+        Node::Div(a, b) => match (read(a, frames, seen, dec)?, read(b, frames, seen, dec)?) {
             (Some(Read::Polynomial(a)), Some(Read::Polynomial(b))) => Some(Read::Quotient(a, b)),
             _ => None,
         },
         Node::Pi | Node::Sqrt(_) | Node::Sin(_) | Node::Cos(_) | Node::Exp(_) => None,
     };
     seen.insert(node, found.clone());
-    found
+    Ok(found)
 }
 
 /// One coordinate's numerator and, where it has one, its divisor: each a
@@ -175,14 +179,18 @@ pub(in crate::geometry_source) type Span = (
 pub(in crate::geometry_source) fn spans(
     coordinates: &Triple,
     frames: &[Option<(Rational, Rational)>; 2],
-) -> Option<[Span; 3]> {
+    dec: &Decider,
+) -> Result<Option<[Span; 3]>, Refusal> {
     let mut seen = BTreeMap::new();
     let mut found = Vec::with_capacity(3);
     for coordinate in coordinates {
-        found.push(match read(coordinate, frames, &mut seen)? {
+        let Some(value) = read(coordinate, frames, &mut seen, dec)? else {
+            return Ok(None);
+        };
+        found.push(match value {
             Read::Polynomial(value) => (value.listed(), None),
             Read::Quotient(value, divisor) => (value.listed(), Some(divisor.listed())),
         });
     }
-    found.try_into().ok()
+    Ok(found.try_into().ok())
 }

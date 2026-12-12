@@ -308,7 +308,10 @@ impl Compiled {
             let value = match step {
                 Step::Constant(index) => Some(small[index]),
                 Step::Parameter(axis) => {
-                    let parameter = parameters.get(axis)?;
+                    let Some(parameter) = parameters.get(axis) else {
+                        balls.counted();
+                        return None;
+                    };
                     SmallBall::of(parameter).filter(|_| parameter.precision() == bits)
                 }
                 Step::Add(a, b) => balls.add(&values[a], &values[b]),
@@ -318,7 +321,10 @@ impl Compiled {
                 | Step::Sin(a)
                 | Step::Cos(a)
                 | Step::Exp(a) => {
-                    let ball = step.unary(&values[a].ball(bits))?;
+                    let Some(ball) = step.unary(&values[a].ball(bits)) else {
+                        balls.counted();
+                        return None;
+                    };
                     let value = SmallBall::of(&ball);
                     completed = Some(ball);
                     value
@@ -518,10 +524,17 @@ mod tests {
         });
         assert!(reusing.is_none());
         // The weight is zero at u = -8, v = 0: the walk refuses, at its charge.
+        let input = balls([-8.0, 0.0]);
         let (singular, work) = with_operation_budget(u64::MAX, || {
-            compiled.evaluate(&balls([-8.0, 0.0]), 96, &mut Decider::default())
+            compiled.evaluate(&input, 96, &mut Decider::default())
         });
         assert!(singular.unwrap().is_none() && work.used == 0);
+        let constants = Arc::clone(&compiled.kept.0.lock().unwrap()[&96]);
+        let (wide, reference) = with_operation_budget(u64::MAX, || {
+            compiled.run(&input, &constants.balls, Vec::new())
+        });
+        assert!(wide.is_none() && reference.uncharged > 0);
+        assert_eq!(work.uncharged, reference.uncharged);
         assert!(walk(&chart, [-8.0, 0.0], &mut Decider::default()).is_none());
     }
 }

@@ -240,11 +240,14 @@ mod tests {
         let a = extrusion_face(FIRST, &still, 0, &mut dec);
         // Three up, the second face is clear of the first. One up, the two
         // still meet along half of the old border, but share no whole border.
-        for (lift, reason) in [(3, excluded()), (1, declined())] {
+        for (lift, reason) in [
+            (3, "root exclusion separates the two faces"),
+            (1, "no complete straight border was proved"),
+        ] {
             let b = extrusion_face(SECOND, &still, lift, &mut dec);
             let (answer, work) =
                 with_operation_budget(1_000_000, || capped_attempt(|| attempt([&a, &b], &mut dec)));
-            assert_eq!(answer.unwrap_err().detail, reason.detail, "lift {lift}");
+            assert_eq!(answer.unwrap_err().detail, reason, "lift {lift}");
             assert!(!work.exhausted);
         }
         let b = extrusion_face(SECOND, &still, 0, &mut dec);
@@ -272,15 +275,15 @@ mod tests {
         for point in curve.controls() {
             assert_eq!(point.x.rational_ref(), Some(&shift));
         }
-        // The reservation counts all six coordinates and comes before the
-        // curve is built: one unit short of it, nothing is built.
+        // The six end coordinates have twenty limbs, at sixteen units each.
+        // The charge comes before the curve is built: one unit short of it,
+        // nothing is spent and nothing is built.
         let ends = [0, 2].map(|z| [shift.clone(), Rational::one(), Rational::from_i64(z)]);
-        let reserve = END_REALS * ends.iter().flatten().map(limbs).sum::<u64>();
-        assert_eq!(reserve, END_REALS * (2 * 6 + 4 * 2));
-        let (short, _) = with_operation_budget(reserve - 1, || segment(ends.clone(), &mut dec));
+        let (short, spent) = with_operation_budget(319, || segment(ends.clone(), &mut dec));
         assert!(short.is_err());
-        let (built, spent) = with_operation_budget(reserve + 1_000, || segment(ends, &mut dec));
+        assert_eq!(spent.used, 0);
+        let (built, spent) = with_operation_budget(1_320, || segment(ends, &mut dec));
         assert!(built.is_ok());
-        assert!(spent.used > reserve);
+        assert!(spent.used > 320);
     }
 }

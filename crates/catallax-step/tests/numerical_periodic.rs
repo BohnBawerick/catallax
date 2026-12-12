@@ -471,9 +471,13 @@ fn p22_proved_winding_exports_after_handover() {
             &mut dec,
         )
         .unwrap();
-        let export = |body, dec: &mut Decider| {
-            output::build(body, &NumericalStepOptions::default(), dec).unwrap()
+        // At sixteen digits 2π rounds inward. A winding pcurve's selector
+        // must follow the outward end knot used to retain the whole rim.
+        let options = NumericalStepOptions {
+            significant_digits: 16,
+            ..NumericalStepOptions::default()
         };
+        let export = |body, dec: &mut Decider| output::build(body, &options, dec).unwrap();
         let before = export(&body, &mut dec);
         let encoded = transfer::encode(&body, &mut dec).unwrap();
         let restored: n::NumericalBody = transfer::decode(&encoded, &mut dec).unwrap();
@@ -481,5 +485,12 @@ fn p22_proved_winding_exports_after_handover() {
         assert_eq!(after.bytes(), before.bytes());
         assert_eq!(after.report().counts, [7, 15, 10]);
         after.check_written(after.bytes(), &mut dec).unwrap();
+        if let Some(dir) = std::env::var_os("CATALLAX_ANALYTIC_EVIDENCE") {
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("winding-bore-16-axis-{axis}.step")),
+                after.bytes(),
+            )
+            .unwrap();
+        }
     }
 }

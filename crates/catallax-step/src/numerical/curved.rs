@@ -2,7 +2,9 @@
 
 use super::*;
 use catallax_shapes::{BSplineCurve, SplineSupport};
-use catallax_topology::numerical::{NumericalFace, NumericalNativeTrim, NumericalTrim};
+use catallax_topology::numerical::{
+    NumericalEdge, NumericalFace, NumericalNativeTrim, NumericalTrim,
+};
 use std::collections::BTreeMap;
 
 mod native;
@@ -153,7 +155,7 @@ pub(super) fn build(
                     &mut w,
                     surfaces[*face_index],
                     context,
-                    &edge.parameters,
+                    edge,
                     curve,
                 )?);
                 continue;
@@ -316,6 +318,10 @@ pub(super) fn build(
     )?;
     artifact.report.emitted_native_trims = emitted_native_trims;
     Ok(artifact)
+}
+
+fn is_full_circle(edge: &NumericalEdge) -> bool {
+    matches!(edge.curve, Curve::Circle(_)) && edge.vertices[0] == edge.vertices[1]
 }
 
 #[cfg(test)]

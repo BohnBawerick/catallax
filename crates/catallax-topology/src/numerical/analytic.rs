@@ -202,7 +202,8 @@ pub(super) fn check_loops(
     } else {
         BTreeMap::new()
     };
-    let sampled = sample_planar_loops(face, edges, dec)?;
+    let mut winding = nesting::Arcs::for_face(face, edges, ends);
+    let sampled = sample_planar_loops(face, edges, winding.as_mut(), dec)?;
     super::check_loops(
         &sampled,
         Some(ClearedCircles {
@@ -212,19 +213,20 @@ pub(super) fn check_loops(
         }),
         dec,
     )?;
-    nesting::check(face, edges, &sampled, ends, dec)
+    winding.map_or(Ok(()), |arcs| arcs.check(&sampled))
 }
 
 fn sample_planar_loops(
     face: &NumericalFace,
     edges: &[NumericalEdge],
+    mut winding: Option<&mut nesting::Arcs<'_>>,
     dec: &mut Decider,
 ) -> Result<NumericalFace, Refusal> {
     let mut sampled = face.clone();
     sampled.loops.clear();
-    for boundary in &face.loops {
+    for (loop_index, boundary) in face.loops.iter().enumerate() {
         let mut polygon = Vec::new();
-        for trim in boundary {
+        for (index, trim) in boundary.iter().enumerate() {
             let edge = edges
                 .get(trim.edge)
                 .ok_or_else(|| bad("trim", "trim names an unknown edge"))?;
@@ -241,9 +243,16 @@ fn sample_planar_loops(
                 } else {
                     let s = Rational::from_ratio(i, SUBDIVISIONS).unwrap();
                     let t = a + &(&s * &(b - a));
-                    let point = crate::numerical::curve_at(&edge.curve, &t, dec)?
-                        .ok_or_else(|| bad("unsupported", "edge has no parameter evaluator"))?;
-                    curved::parameters(&face.surface, &point, dec)?
+                    if i == 1
+                        && let Some(arcs) = winding.as_deref_mut()
+                        && let Some(uv) = arcs.sample(loop_index, index, &t, dec)?
+                    {
+                        uv
+                    } else {
+                        let point = crate::numerical::curve_at(&edge.curve, &t, dec)?
+                            .ok_or_else(|| bad("unsupported", "edge has no parameter evaluator"))?;
+                        curved::parameters(&face.surface, &point, dec)?
+                    }
                 };
                 polygon.push(NumericalTrim {
                     tag: crate::numerical::CopyTag::Independent,

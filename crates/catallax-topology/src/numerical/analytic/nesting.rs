@@ -1,7 +1,7 @@
 //! True-arc winding for planar boundaries without a complete rim.
 
 use super::*;
-use catallax_shapes::{Circle, Plane};
+use catallax_shapes::Plane;
 
 type Box2 = [Ball; 2];
 type Point = [Rational; 2];
@@ -46,30 +46,11 @@ struct Arc {
 
 impl Arc {
     fn new(
-        plane: &Plane,
-        circle: &Circle,
+        [center, x, y]: [Box2; 3],
         edge: &NumericalEdge,
         trim: &NumericalTrim,
         gap: &Rational,
-        dec: &Decider,
-    ) -> Result<Self, Refusal> {
-        let v = plane.normal.cross(&plane.ref_dir);
-        let axes = [&plane.ref_dir, &v];
-        let offset = circle.center.minus(&plane.origin);
-        let project = |axis: &catallax_shapes::Vector3| {
-            dec.enclose_at(&(offset.dot(axis) / axis.norm_squared().sqrt()), BITS)
-        };
-        let center = [project(axes[0])?, project(axes[1])?];
-        let radius_vector = |direction: &catallax_shapes::Vector3| -> Result<Box2, Refusal> {
-            let sq = direction.norm_squared();
-            let component = |axis: &catallax_shapes::Vector3| {
-                let scale = (&circle.radius_sq / &(&sq * &axis.norm_squared())).sqrt();
-                dec.enclose_at(&(direction.dot(axis) * scale), BITS)
-            };
-            Ok([component(axes[0])?, component(axes[1])?])
-        };
-        let x = radius_vector(&circle.ref_dir)?;
-        let y = radius_vector(&circle.normal.cross(&circle.ref_dir))?;
+    ) -> Self {
         let det = cross(&x, &y);
         let mut t = edge.parameters.each_ref();
         if trim.sense == Sense::Reversed {
@@ -95,14 +76,14 @@ impl Arc {
                 }
             })
         });
-        Ok(Self {
+        Self {
             center,
             x,
             y,
             det,
             ends,
             forward: t[1] > t[0],
-        })
+        }
     }
 
     fn crossing(&self, declared: &[Point; 2], p: &Point) -> Option<bool> {
@@ -175,125 +156,133 @@ impl Arc {
     }
 }
 
-struct Arcs<'a> {
+pub(super) struct Arcs<'a> {
     face: &'a NumericalFace,
     plane: &'a Plane,
     edges: &'a [NumericalEdge],
+    eligible: Vec<bool>,
+    holes: usize,
     gap: Rational,
-    // A boundary may be tested against many holes. Enclose each trim once.
-    by_trim: BTreeMap<(usize, usize), Option<Arc>>,
+    by_trim: BTreeMap<(usize, usize), Arc>,
 }
 
-impl Arcs<'_> {
-    fn inside(
+impl<'a> Arcs<'a> {
+    pub(super) fn for_face(
+        face: &'a NumericalFace,
+        edges: &'a [NumericalEdge],
+        ends: &Rational,
+    ) -> Option<Self> {
+        let Surface::Plane(plane) = &face.surface else {
+            return None;
+        };
+        if face.loops.len() < 2 {
+            return None;
+        }
+        let eligible: Vec<_> = face
+            .loops
+            .iter()
+            .map(|trims| {
+                complete_circle(trims, edges).is_none()
+                    && trims.iter().all(|t| {
+                        edges
+                            .get(t.edge)
+                            .is_some_and(|e| matches!(e.curve, Curve::Line(_) | Curve::Circle(_)))
+                    })
+            })
+            .collect();
+        let holes = eligible[1..].iter().filter(|&&yes| yes).count();
+        if holes == 0 || !eligible[0] && holes == 1 {
+            return None;
+        }
+        Some(Self {
+            face,
+            plane,
+            edges,
+            eligible,
+            holes,
+            gap: ends.mul_pow2(1),
+            by_trim: BTreeMap::new(),
+        })
+    }
+
+    // Capture coefficients from the first ordinary polygon sample. Computing
+    // a second enclosure of the same real-valued frame would charge the
+    // request again and could lose an admission at its original allowance.
+    pub(super) fn sample(
         &mut self,
         boundary: usize,
-        p: &Point,
-        sampled: &[NumericalTrim],
+        index: usize,
+        t: &Rational,
         dec: &Decider,
-    ) -> Result<Option<bool>, Refusal> {
-        let trims = &self.face.loops[boundary];
-        if !trims
-            .iter()
-            .any(|t| matches!(self.edges[t.edge].curve, Curve::Circle(_)))
-        {
+    ) -> Result<Option<Point>, Refusal> {
+        if !self.eligible[boundary] || boundary != 0 && self.holes < 2 {
             return Ok(None);
+        }
+        let trim = &self.face.loops[boundary][index];
+        let edge = &self.edges[trim.edge];
+        let Curve::Circle(circle) = &edge.curve else {
+            return Ok(None);
+        };
+        let [uv, center, x, y] = circle.sample_with_planar_carrier(&ball(t), self.plane, dec)?;
+        self.by_trim.insert(
+            (boundary, index),
+            Arc::new([center, x, y], edge, trim, &self.gap),
+        );
+        Ok(Some(uv.each_ref().map(Ball::mid)))
+    }
+
+    fn inside(&self, boundary: usize, p: &Point, sampled: &[NumericalTrim]) -> Option<bool> {
+        let trims = &self.face.loops[boundary];
+        if self
+            .by_trim
+            .range((boundary, 0)..=(boundary, usize::MAX))
+            .next()
+            .is_none()
+        {
+            return None;
         }
         let mut inside = false;
         for (i, trim) in trims.iter().enumerate() {
-            let edge = &self.edges[trim.edge];
-            match &edge.curve {
-                Curve::Line(_) => {
-                    let first = i * SUBDIVISIONS as usize;
-                    for chord in &sampled[first..first + SUBDIVISIONS as usize] {
-                        count_uncharged_work(1);
-                        inside ^= super::super::crosses_ray(&chord.uv, p);
-                    }
-                }
-                Curve::Circle(circle) => {
+            if let Some(arc) = self.by_trim.get(&(boundary, i)) {
+                count_uncharged_work(1);
+                inside ^= arc.crossing(&trim.uv, p)?;
+            } else {
+                let first = i * SUBDIVISIONS as usize;
+                for chord in &sampled[first..first + SUBDIVISIONS as usize] {
                     count_uncharged_work(1);
-                    let arc = match self.by_trim.entry((boundary, i)) {
-                        std::collections::btree_map::Entry::Occupied(hit) => hit.into_mut(),
-                        std::collections::btree_map::Entry::Vacant(slot) => {
-                            let enclosure =
-                                Arc::new(self.plane, circle, edge, trim, &self.gap, dec);
-                            // A carrier that cannot be enclosed at this precision
-                            // supplies no winding certificate. Preserve the deadline.
-                            if enclosure.is_err() {
-                                dec.check_deadline_if_set()?;
-                            }
-                            slot.insert(enclosure.ok())
-                        }
-                    };
-                    let Some(crossing) = arc.as_ref().and_then(|arc| arc.crossing(&trim.uv, p))
-                    else {
-                        return Ok(None);
-                    };
-                    inside ^= crossing;
+                    inside ^= super::super::crosses_ray(&chord.uv, p);
                 }
-                _ => return Ok(None),
             }
         }
-        Ok(Some(inside))
+        Some(inside)
     }
-}
 
-pub(super) fn check(
-    face: &NumericalFace,
-    edges: &[NumericalEdge],
-    sampled: &NumericalFace,
-    ends: &Rational,
-    dec: &Decider,
-) -> Result<(), Refusal> {
-    let Surface::Plane(plane) = &face.surface else {
-        return Ok(());
-    };
-    let eligible = |trims: &[NumericalTrim]| {
-        complete_circle(trims, edges).is_none()
-            && trims
-                .iter()
-                .all(|t| matches!(edges[t.edge].curve, Curve::Line(_) | Curve::Circle(_)))
-    };
-    if face
-        .loops
-        .iter()
-        .filter(|trims| eligible(trims))
-        .take(2)
-        .count()
-        < 2
-    {
-        return Ok(());
-    }
-    let mut arcs = Arcs {
-        face,
-        plane,
-        edges,
-        gap: ends.mul_pow2(1),
-        by_trim: BTreeMap::new(),
-    };
-    for (i, hole) in face
-        .loops
-        .iter()
-        .enumerate()
-        .skip(1)
-        .filter(|(_, h)| eligible(h))
-    {
-        for (j, other) in face.loops[..i]
+    pub(super) fn check(&self, sampled: &NumericalFace) -> Result<(), Refusal> {
+        for (i, hole) in self
+            .face
+            .loops
             .iter()
             .enumerate()
-            .filter(|(_, h)| eligible(h))
+            .skip(1)
+            .filter(|(i, _)| self.eligible[*i])
         {
-            let inside = arcs.inside(j, &hole[0].uv[0], &sampled.loops[j], dec)?;
-            if j == 0 {
-                if inside == Some(false) {
-                    return Err(bad("trim", "hole is not strictly inside the outer loop"));
-                }
-            } else if inside == Some(true)
-                || arcs.inside(i, &other[0].uv[0], &sampled.loops[i], dec)? == Some(true)
+            for (j, other) in self.face.loops[..i]
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| self.eligible[*j])
             {
-                return Err(bad("trim", "interior holes overlap or nest"));
+                let inside = self.inside(j, &hole[0].uv[0], &sampled.loops[j]);
+                if j == 0 {
+                    if inside == Some(false) {
+                        return Err(bad("trim", "hole is not strictly inside the outer loop"));
+                    }
+                } else if inside == Some(true)
+                    || self.inside(i, &other[0].uv[0], &sampled.loops[i]) == Some(true)
+                {
+                    return Err(bad("trim", "interior holes overlap or nest"));
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
 }

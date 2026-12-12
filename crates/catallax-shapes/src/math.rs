@@ -220,19 +220,20 @@ pub(crate) fn scale(a: &[Ball; 3], c: &Ball) -> [Ball; 3] {
 // Exact affine bounds preserve tiny local coordinates at large rational offsets.
 fn rational_project(
     p: &[Ball; 3],
-    origin: &[&Rational; 3],
+    origin: Option<&[&Rational; 3]>,
     dir: &[&Rational; 3],
     precision: u32,
 ) -> Ball {
     let mut lo = Rational::zero();
     let mut hi = Rational::zero();
-    for ((b, o), c) in p
-        .iter()
-        .zip(origin.iter().copied())
-        .zip(dir.iter().copied())
-    {
-        let a = &(&b.lo() - o) * c;
-        let z = &(&b.hi() - o) * c;
+    for (i, (b, c)) in p.iter().zip(dir.iter().copied()).enumerate() {
+        let (low, high) = (b.lo(), b.hi());
+        let (low, high) = match origin {
+            Some(o) => (&low - o[i], &high - o[i]),
+            None => (low, high),
+        };
+        let a = &low * c;
+        let z = &high * c;
         let (lower, upper) = if a <= z { (a, z) } else { (z, a) };
         lo = lo + lower;
         hi = hi + upper;
@@ -253,13 +254,34 @@ pub(crate) fn project(
     precision: u32,
     dec: &Decider,
 ) -> Result<Ball, Refusal> {
+    let [projected] = project_many([(p, true)], origin, dir, precision, dec)?;
+    Ok(projected)
+}
+
+// Enclose the axis and its origin once. Points are translated; displacement
+// vectors are not. The first point is the ordinary chart-inverse sample.
+pub(crate) fn project_many<const N: usize>(
+    inputs: [(&[Ball; 3], bool); N],
+    origin: &Point3,
+    dir: &Vector3,
+    precision: u32,
+    dec: &Decider,
+) -> Result<[Ball; N], Refusal> {
     if let (Some(origin), Some(dir)) = (origin.rational_components(), dir.rational_components()) {
-        return Ok(rational_project(p, &origin, &dir, precision));
+        return Ok(inputs.map(|(p, translate)| {
+            rational_project(p, translate.then_some(&origin), &dir, precision)
+        }));
     }
     let origin = point(origin, precision, dec)?;
     let dir = unit(dir, precision, dec)?;
-    Ok((0..3).fold(ball(&Rational::zero(), precision), |sum, i| {
-        &sum + &(&(&p[i] - &origin[i]) * &dir[i])
+    Ok(inputs.map(|(p, translate)| {
+        (0..3).fold(ball(&Rational::zero(), precision), |sum, i| {
+            if translate {
+                &sum + &(&(&p[i] - &origin[i]) * &dir[i])
+            } else {
+                &sum + &(&p[i] * &dir[i])
+            }
+        })
     }))
 }
 

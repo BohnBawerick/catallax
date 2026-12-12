@@ -598,7 +598,7 @@ fn rim_astride_a_line_end_chord() -> NumericalDefinition {
 // The sampled polygon check alone, which decided nesting before the arcs did.
 fn polygon_check(face: &NumericalFace, edges: &[NumericalEdge]) -> Result<(), Refusal> {
     let dec = &mut Decider::default();
-    let sampled = sample_planar_loops(face, edges, dec)?;
+    let sampled = sample_planar_loops(face, edges, None, dec)?;
     super::super::check_loops(
         &sampled,
         Some(ClearedCircles::for_native_polygon(face, edges)),
@@ -803,19 +803,21 @@ fn two_line_and_arc_holes_use_the_projected_arcs_in_either_order() {
         }
         for _ in 0..2 {
             polygon_check(face, &edges).unwrap();
-            let answer = check_loops(
-                face,
-                &edges,
-                &tolerance,
-                &tolerance,
-                &mut Decider::default(),
-            );
+            let admit = || {
+                check_loops(
+                    face,
+                    &edges,
+                    &tolerance,
+                    &tolerance,
+                    &mut Decider::default(),
+                )
+            };
             if nested {
-                let error = answer.unwrap_err();
+                let error = admit().unwrap_err();
                 assert_eq!(error.code, "numerical.invalid-trim");
                 assert!(error.to_string().contains("interior holes overlap or nest"));
             } else {
-                answer.unwrap();
+                admits_within(14_784, admit);
             }
             face.loops.swap(1, 2);
         }
@@ -922,15 +924,16 @@ fn main_admission_of_a_strict_gap_that_ties_at_clearance_precision() {
         for trim in face.loops.iter_mut().flatten() {
             trim.edge -= 1;
         }
-        admit_recorded(
-            BodyKind::Surface,
-            def,
-            Vec::new(),
-            options.clone(),
-            &recorded,
-            dec,
-        )
-        .unwrap();
+        admits_within(if outside { 22_604 } else { 23_094 }, || {
+            admit_recorded(
+                BodyKind::Surface,
+                def,
+                Vec::new(),
+                options.clone(),
+                &recorded,
+                dec,
+            )
+        });
     }
 }
 

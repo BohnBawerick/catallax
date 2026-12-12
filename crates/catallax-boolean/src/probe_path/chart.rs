@@ -54,6 +54,17 @@ pub(crate) fn order_starts(
     if count == 0 {
         return 0;
     }
+    // The endpoint must lie strictly inside the patch on one of the grids
+    // used by `probe`. Every coarser grid is a subset of the finest one.
+    let digits = i64::from(dec.policy().max_precision_bits.clamp(8, 128) / 4 * 4);
+    let spacing = Rational::one().mul_pow2(-digits);
+    if patch
+        .domain()
+        .iter()
+        .any(|[lo, hi]| &(&dyadic(lo, digits) + &spacing) >= hi)
+    {
+        return 0;
+    }
     let carrier = patch.carrier();
     if !barriers.iter().all(|&edge| {
         let curve = model.edge(edge).curve;
@@ -264,8 +275,8 @@ mod tests {
         let mut dec = Decider::default();
         let half = Real::from_rational(Rational::one().mul_pow2(-1));
         let quarter = Real::from_rational(Rational::one().mul_pow2(-2));
-        let carrier = |heights: [Real; 4], dec: &mut Decider| {
-            let knots = [0, 0, 1, 1].map(Rational::from_i64).to_vec();
+        let carrier = |heights: [Real; 4], hi: Rational, dec: &mut Decider| {
+            let knots = vec![Rational::zero(), Rational::zero(), hi.clone(), hi];
             let controls = [(0, 0), (0, 1), (1, 0), (1, 1)]
                 .into_iter()
                 .zip(heights)
@@ -281,21 +292,34 @@ mod tests {
             )
             .unwrap()
         };
-        let saddle = carrier(
-            [Real::zero(), Real::zero(), Real::zero(), Real::one()],
-            &mut dec,
-        );
+        let saddle = |hi, dec: &mut Decider| {
+            carrier(
+                [Real::zero(), Real::zero(), Real::zero(), Real::one()],
+                hi,
+                dec,
+            )
+        };
         let clip = SectionSurface::Plane(Plane {
             origin: Point3::new(Real::zero(), Real::zero(), quarter.clone()),
             normal: Vector3::new(Real::zero(), Real::zero(), Real::one()),
             ref_dir: Vector3::new(Real::one(), Real::zero(), Real::zero()),
         });
-        let atlases = RationalAtlas::partition(saddle, [false, false], &mut dec).unwrap();
+        let atlases =
+            RationalAtlas::partition(saddle(Rational::one(), &mut dec), [false, false], &mut dec)
+                .unwrap();
         let cut = atlases[0].sections(&clip, &mut dec).unwrap();
         let arc = &cut.branches()[0];
         let patch = &arc.charts()[0];
+        let tiny = RationalAtlas::partition(
+            saddle(Rational::one().mul_pow2(-150), &mut dec),
+            [false, false],
+            &mut dec,
+        )
+        .unwrap();
+        let tiny_cut = tiny[0].sections(&clip, &mut dec).unwrap();
+        let tiny_arc = &tiny_cut.branches()[0];
         let flat = RationalPatch::new(
-            carrier([(); 4].map(|_| quarter.clone()), &mut dec),
+            carrier([(); 4].map(|_| quarter.clone()), Rational::one(), &mut dec),
             &mut dec,
         )
         .unwrap();
@@ -401,6 +425,7 @@ mod tests {
         for (support, branch, ends, preferred) in [
             (patch, arc, arc.endpoints(), true),
             (&flat, arc, arc.endpoints(), false),
+            (&tiny_arc.charts()[0], tiny_arc, tiny_arc.endpoints(), false),
             (&mixed, mixed_arc, clipped, false),
             (
                 &algebraic_arc.charts()[0],

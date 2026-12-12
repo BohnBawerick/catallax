@@ -539,6 +539,7 @@ impl Marginals {
         if !self.2.is_empty() {
             let mut spans = Vec::with_capacity(self.2.len());
             let mut copies = Vec::with_capacity(self.2.len());
+            let mut standalone = Vec::new();
             for ([square, weight], (count, native_supported)) in self.2 {
                 let poly = |terms: Terms| {
                     RealPoly::from_terms(
@@ -549,18 +550,27 @@ impl Marginals {
                             .collect(),
                     )
                 };
-                spans.push(area_program(&poly(square), &poly(weight), native_supported));
-                copies.push(count);
+                let program = area_program(&poly(square), &poly(weight), native_supported);
+                if count == 1 && matches!(program, PatchProgram::Tensor(_, None)) {
+                    standalone.push(program);
+                } else {
+                    spans.push(program);
+                    copies.push(count);
+                }
             }
-            bands.push(Band {
-                spans,
-                copies: Some(copies),
-                kept: None,
-                marginal: false,
-                fitted: true,
-                best: None,
-                cache: None,
-            });
+            for (spans, copies) in [(spans, Some(copies)), (standalone, None)] {
+                if !spans.is_empty() {
+                    bands.push(Band {
+                        spans,
+                        copies,
+                        kept: None,
+                        marginal: false,
+                        fitted: true,
+                        best: None,
+                        cache: None,
+                    });
+                }
+            }
         }
         let mut spans: Vec<_> = self
             .0
@@ -1214,6 +1224,29 @@ mod tests {
             );
             assert!(work.native_quadrature_dominates, "{order:?}");
         }
+    }
+
+    #[test]
+    fn a_cached_wall_cannot_pay_for_a_finer_standalone_area() {
+        let weight = poly(&[([0, 0], 2), ([0, 1], 1)]);
+        let mut marginals = Marginals::default();
+        assert!(marginals.add_area(&weight, &poly(&[([0, 0], 1)]), true));
+        assert!(marginals.add_area(&weight, &poly(&[([0, 0], 4)]), false));
+        let mut bands = marginals.finish();
+        let dec = Decider::default();
+        let mut cold = Work::new(dec.policy(), 64, dec.policy().max_work, &dec).unwrap();
+        cold.native_area = true;
+        for band in &mut bands {
+            band.integrate(&[], 0, false, &mut cold, None).unwrap();
+        }
+        // The native grid has not changed, but the ordinary grid now needs
+        // 32 × 32 fresh panels. Replaying the wall must not skip those.
+        let mut tight = Work::new(dec.policy(), 64, 10, &dec).unwrap();
+        tight.native_area = true;
+        let finer = bands
+            .iter_mut()
+            .try_for_each(|band| band.integrate(&[], 5, false, &mut tight, None).map(|_| ()));
+        assert!(matches!(finer, Err(Stop::Budget)));
     }
 
     #[test]

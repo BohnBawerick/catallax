@@ -2698,6 +2698,22 @@ pub(crate) fn build(
     )
 }
 
+/// The most selected edges that end at one vertex. A closed edge ends at
+/// none.
+pub(crate) fn most_at_a_vertex(model: &Model, selected: &[EdgeId]) -> usize {
+    let mut ends = BTreeMap::<VertexId, usize>::new();
+    for edge in selected {
+        let edge = model.edge(*edge);
+        if edge.start == edge.end {
+            continue;
+        }
+        for vertex in [edge.start, edge.end].into_iter().flatten() {
+            *ends.entry(vertex).or_default() += 1;
+        }
+    }
+    ends.into_values().max().unwrap_or(0)
+}
+
 /// The input edges a selection rounds: every sharp edge for `"all"`, less
 /// the mitres an earlier roll-over already swallowed, or the named edges.
 pub(crate) fn select(

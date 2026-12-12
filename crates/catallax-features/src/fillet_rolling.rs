@@ -91,9 +91,9 @@ fn support(
 /// and at the other end (RECIPE.md section 4.5.2).
 pub(crate) type Laws = BTreeMap<EdgeId, (VertexId, [Rational; 2])>;
 
-/// Where each end of an edge runs into a corner, by the edge's start and end
-/// (RECIPE.md section 4.5.3).
-pub(crate) type Runs = BTreeMap<EdgeId, [Option<NumericalCornerRun>; 2]>;
+/// The end of an edge that runs into the operation's corner, its start (0)
+/// or its end (1), and the run (RECIPE.md section 4.5.3).
+pub(crate) type Runs = BTreeMap<EdgeId, (usize, NumericalCornerRun)>;
 
 /// What every strip carries.
 pub(crate) struct Profile<'a> {
@@ -101,9 +101,10 @@ pub(crate) struct Profile<'a> {
     pub radius: Rational,
     /// A radius law for each selected edge, or one radius for all.
     pub laws: Option<&'a Laws>,
-    /// The corners the strips of one radius run into, where laws are absent.
+    /// The corner the strips of one radius run into, where laws are absent.
     pub runs: Option<&'a Runs>,
-    /// The strips' cross-section.
+    /// The strips' cross-section. A strip with a run passes from it to the
+    /// corner's section instead.
     pub section: NumericalFilletSection,
     /// Where each closed ring's strip starts: the ring's vertex in the
     /// numerical body, where the periodic faces beside it have their seams.
@@ -232,9 +233,10 @@ pub(crate) fn construct_profile(
                     Some(guide_radii(model, &guide, law, dec)?)
                 }
             };
-            // The runs into corners at this edge's ends, in the guide's order.
+            // The run into a corner at one of this edge's ends, by the
+            // guide's end: the guide may run the other way from the edge.
             let run = match profile.runs.and_then(|runs| runs.get(&source.edge)) {
-                Some(ends) if law.is_none() && !is_ring => {
+                Some((end, run)) if law.is_none() && !is_ring => {
                     let start = model
                         .edge(source.edge)
                         .start
@@ -245,11 +247,7 @@ pub(crate) fn construct_profile(
                         let d = from.minus(end);
                         *gap = dec.enclose_budgeted_at(&d.dot(&d), 128)?.mid();
                     }
-                    Some(if gaps[0] <= gaps[1] {
-                        [ends[0].as_ref(), ends[1].as_ref()]
-                    } else {
-                        [ends[1].as_ref(), ends[0].as_ref()]
-                    })
+                    Some((if gaps[0] <= gaps[1] { *end } else { 1 - *end }, run))
                 }
                 _ => None,
             };
@@ -359,10 +357,11 @@ pub(crate) fn construct_profile(
                 })
             });
             let law = match (&run, law) {
-                (Some(ends), _) => Some(NumericalRadiusLaw::into_corners(
+                (Some((end, run)), _) => Some(NumericalRadiusLaw::into_corner(
                     &guide.curve,
                     radius,
-                    *ends,
+                    *end,
+                    run,
                     dec,
                 )?),
                 (None, law) => law
@@ -425,11 +424,17 @@ pub(crate) fn construct_profile(
                     shortest.2.to_f64_nearest(),
                 );
             }
+            // A strip that runs into a corner passes from its own section to
+            // the corner's. Every other strip keeps the profile's section.
+            let section = match run {
+                Some(_) => NumericalFilletSection::IntoCorner,
+                None => profile.section.clone(),
+            };
             // A ring's strip closes exactly where it started.
             let fitted = if is_ring && profile.ring_starts.is_some() {
-                NumericalSplineFillet::fit_closed_section(spine, &profile.section, dec)
+                NumericalSplineFillet::fit_closed_section(spine, &section, dec)
             } else {
-                NumericalSplineFillet::fit_section(spine, &profile.section, dec)
+                NumericalSplineFillet::fit_section(spine, &section, dec)
             };
             let fillet = fitted.map_err(|error| {
                 super::at_stage(

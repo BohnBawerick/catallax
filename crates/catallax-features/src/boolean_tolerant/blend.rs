@@ -908,11 +908,14 @@ fn clearance(
 
 /// Rounds or bevels the selected edges of `source`. `step` names the new
 /// entities, and `origins` gives the origins of a face of the source by its
-/// key.
+/// key. With `curvature_corner` the round was asked to close three edges
+/// that end at one vertex on a curvature-continuous patch: where no three
+/// selected edges do, that changes nothing, and where they do it refuses.
 pub(crate) fn blend(
     source: &NumericalBody,
     edit: &Edit<'_>,
     selection: &EdgeSelection,
+    curvature_corner: bool,
     step: &StepId,
     origins: &dyn Fn(&str) -> Vec<Origin>,
     dec: &mut Decider,
@@ -962,6 +965,12 @@ pub(crate) fn blend(
     })?;
     let read = Source::read(source, origins, dec)?;
     let (selected, setbacks) = select(&read, &operand, selection, edit, dec)?;
+    if curvature_corner && crate::fillet_build::most_at_a_vertex(&read.model, &selected) >= 3 {
+        return Err(refuse(
+            crate::fillet::UNSUPPORTED_CORNER,
+            "a curvature-continuous corner patch has no construction on a body with tolerant entities",
+        ));
+    }
     let seam_vertices: BTreeSet<_> = operand
         .edges
         .iter()
@@ -1298,6 +1307,7 @@ mod tests {
                 &body,
                 &edit,
                 &selection,
+                false,
                 &StepId::new("edit").unwrap(),
                 &|face| origins[face].clone(),
                 &mut dec,

@@ -445,13 +445,12 @@ fn build(
         } = &step.op
             && context.continues_fillet(body, recipe)
         {
-            if !numerical_fillet::rolls(overflow.as_ref(), *corner)
-                || *corner == Some(catallax_recipe::FilletCorner::Curvature)
-            {
+            if !numerical_fillet::rolls(overflow.as_ref(), *corner) {
                 return Err(numerical_fillet::closure_refusal());
             }
             let edit = crate::boolean_tolerant::blend::Edit::Fillet(radius.value());
-            context.blend(body, edges, &edit, &step.id, recipe, dec)?;
+            let curvature = *corner == Some(catallax_recipe::FilletCorner::Curvature);
+            context.blend(body, edges, &edit, curvature, &step.id, recipe, dec)?;
             return Ok(Value::Numerical);
         }
         if let Operation::Chamfer {
@@ -469,7 +468,7 @@ fn build(
                 ],
                 ordered: other_distance.is_some(),
             };
-            context.blend(body, edges, &edit, &step.id, recipe, dec)?;
+            context.blend(body, edges, &edit, false, &step.id, recipe, dec)?;
             return Ok(Value::Numerical);
         }
         // And so do a bend and a twist: the body's own definition is refitted.
@@ -1097,9 +1096,10 @@ fn build(
             let target = &bodies[body];
             let exact = |model: &mut Model, dec: &mut Decider| {
                 // A curvature corner's patch is fitted geometry. Where no
-                // three selected edges meet, the option changes nothing.
+                // three selected edges end at one vertex, the option changes
+                // nothing, and more than three there refuse by name.
                 if *corner == Some(catallax_recipe::FilletCorner::Curvature)
-                    && numerical_fillet::meets_three(
+                    && numerical_fillet::closes_on_a_patch(
                         model,
                         target.body,
                         edges,

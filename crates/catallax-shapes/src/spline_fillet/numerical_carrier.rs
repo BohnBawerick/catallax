@@ -27,12 +27,9 @@ pub enum NumericalFilletSection {
         fullness: Rational,
     },
     /// The rolling ball's arc, passing to the curvature-continuous section
-    /// of this fullness where the strip's law runs into a corner (RECIPE.md
+    /// of fullness one where the strip's law runs into a corner (RECIPE.md
     /// section 4.5.3).
-    IntoCorner {
-        /// The thumbweight `w` of the corner's section, `0 < w <= 5/4`.
-        fullness: Rational,
-    },
+    IntoCorner,
 }
 
 #[cfg(test)]
@@ -239,12 +236,11 @@ fn smooth_packed(
 fn into_corner_packed(
     problem: &Problem,
     node: &NumericalSpineNode,
-    fullness: f64,
     dec: &mut Decider,
 ) -> Result<[Rational; SMOOTH_ROWS], Refusal> {
     let share = problem.morph(&node.tau);
     if share >= 1.0 {
-        return smooth_packed(problem, node, fullness, dec);
+        return smooth_packed(problem, node, 1.0, dec);
     }
     let arc = packed(problem, node, dec)?;
     let row = |j: usize, i: usize| arc[j * 4 + i].to_f64_nearest();
@@ -259,7 +255,7 @@ fn into_corner_packed(
     ];
     let mut result: [Rational; SMOOTH_ROWS] = std::array::from_fn(|_| Rational::zero());
     let smooth = if share > 0.0 {
-        Some(smooth_packed(problem, node, fullness, dec)?)
+        Some(smooth_packed(problem, node, 1.0, dec)?)
     } else {
         None
     };
@@ -587,28 +583,20 @@ impl NumericalSplineFillet {
     ) -> Result<Self, Refusal> {
         match section {
             NumericalFilletSection::Circular => Self::fit_rows(spine, packed, closed, dec),
-            NumericalFilletSection::Curvature { fullness }
-            | NumericalFilletSection::IntoCorner { fullness } => {
-                let into_corner = matches!(section, NumericalFilletSection::IntoCorner { .. });
+            NumericalFilletSection::IntoCorner => {
+                Self::fit_rows(spine, into_corner_packed, closed, dec)
+            }
+            NumericalFilletSection::Curvature { fullness } => {
                 let fullness = fullness.to_f64_nearest();
                 if !(fullness > 0.0 && fullness <= 1.25) {
                     return Err(bad("curvature-continuous fullness must be in (0, 5/4]"));
                 }
-                if into_corner {
-                    Self::fit_rows(
-                        spine,
-                        |problem, node, dec| into_corner_packed(problem, node, fullness, dec),
-                        closed,
-                        dec,
-                    )
-                } else {
-                    Self::fit_rows(
-                        spine,
-                        |problem, node, dec| smooth_packed(problem, node, fullness, dec),
-                        closed,
-                        dec,
-                    )
-                }
+                Self::fit_rows(
+                    spine,
+                    |problem, node, dec| smooth_packed(problem, node, fullness, dec),
+                    closed,
+                    dec,
+                )
             }
         }
     }

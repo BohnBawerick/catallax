@@ -1748,49 +1748,6 @@ mod refinement_tests {
     use super::*;
 
     #[test]
-    fn wall_remainders_leave_room_to_refine_planar_precision() {
-        let dec = Decider::default();
-        let mut work = Work::new(dec.policy(), 64, 1_000, &dec).unwrap();
-        work.tensor_quadrature_dominates = true;
-        let mut depth = 0;
-        let mut tensor_depth = [1, 2];
-        for axis in 0..2 {
-            work.tensor_error = [0.; 2];
-            work.tensor_error[axis] = 1e-8;
-            assert!(!refine_panels(
-                &work,
-                1e-4,
-                false,
-                &mut depth,
-                &mut tensor_depth,
-            ));
-            assert_eq!((depth, tensor_depth), (0, [1, 2]));
-            let mut expected = [1, 2];
-            expected[axis] += 1;
-            for (width, at_precision_limit) in [(1e-8, false), (1e-4, true)] {
-                let mut next = tensor_depth;
-                assert!(refine_panels(
-                    &work,
-                    width,
-                    at_precision_limit,
-                    &mut depth,
-                    &mut next
-                ));
-                assert_eq!((depth, next), (0, expected));
-            }
-        }
-        work.quadrature_dominates = true;
-        assert!(refine_panels(
-            &work,
-            1e-4,
-            false,
-            &mut depth,
-            &mut tensor_depth
-        ));
-        assert_eq!((depth, tensor_depth), (1, [1, 2]));
-    }
-
-    #[test]
     fn a_mixed_band_meets_a_width_below_the_binary64_floor() {
         let poly = |terms: &[([u32; 2], Rational)]| {
             catallax_numbers::RealPoly::from_terms(

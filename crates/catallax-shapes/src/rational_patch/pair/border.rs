@@ -1,7 +1,7 @@
 //! Complete border meetings of a narrow class of rational extrusions.
 
 use super::*;
-use net::{Root, add, cross, mul, sub};
+use net::{Root, add, cross, limbs, mul, sub};
 
 type V3 = [Rational; 3];
 
@@ -16,8 +16,12 @@ fn excluded() -> Refusal {
 }
 
 /// Most work one attempt may charge: the two faces' controls and bounds,
-/// their root exclusion and the border proof.
+/// their root exclusion, the border proof and the segment.
 const BORDER_WORK: u64 = 250_000;
+
+/// Units charged for each limb of the segment's end coordinates, before they
+/// become reals.
+const END_REALS: u64 = 16;
 
 /// The shared straight border of two single-span rational extrusions, when
 /// it is their whole meeting and they cross along it.
@@ -57,6 +61,18 @@ fn attempt(sources: [&BSplineSurface; 2], dec: &mut Decider) -> Result<BSplineCu
         return Err(excluded());
     }
     let ends = certify([&first, &second], dec)?;
+    segment(ends, dec)
+}
+
+/// The proved segment as a curve.
+///
+/// The curve keeps its six end coordinates as reals. Making a real from a
+/// fraction takes the fraction's binary64 enclosure, and the curve's
+/// validation reads the reals again, with no charge where they run. So the
+/// limbs of all six coordinates are charged first.
+fn segment(ends: [V3; 2], dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
+    let width = ends.iter().flatten().map(limbs).sum::<u64>();
+    dec.charge_work(width.saturating_mul(END_REALS))?;
     let [lo, hi] = [Rational::zero(), Rational::one()];
     BSplineCurve::new(
         1,
@@ -181,14 +197,28 @@ mod tests {
     use super::*;
     use catallax_numbers::{capped_attempt, with_operation_budget};
 
-    /// A quarter-turn rational extrusion of one span, from `z` to `z + 2`.
-    fn extrusion_face(rows: [[(i64, i64); 2]; 3], z: i64, dec: &mut Decider) -> BSplineSurface {
+    const FIRST: [[(i64, i64); 2]; 3] = [[(1, 1), (0, 1)], [(1, 1), (99, 100)], [(0, 1), (1, 1)]];
+    const SECOND: [[(i64, i64); 2]; 3] = [[(0, 1), (1, 1)], [(-1, 1), (1, 1)], [(-1, 1), (0, 1)]];
+
+    /// A quarter-turn rational extrusion of one span, from `z` to `z + 2`,
+    /// moved by `shift` in x.
+    fn extrusion_face(
+        rows: [[(i64, i64); 2]; 3],
+        shift: &Rational,
+        z: i64,
+        dec: &mut Decider,
+    ) -> BSplineSurface {
         let q = |(n, d): (i64, i64)| Rational::from_ratio(n, d).unwrap();
         let points = rows
             .iter()
             .flat_map(|&[x, y]| {
-                [z, z + 2]
-                    .map(|z| Point3::new(q(x).into(), q(y).into(), Rational::from_i64(z).into()))
+                [z, z + 2].map(|z| {
+                    Point3::new(
+                        (&q(x) + shift).into(),
+                        q(y).into(),
+                        Rational::from_i64(z).into(),
+                    )
+                })
             })
             .collect();
         let knots = |degree: usize| {
@@ -206,21 +236,51 @@ mod tests {
     #[test]
     fn a_lifted_face_declines_at_root_exclusion_and_a_slid_face_at_the_border() {
         let mut dec = Decider::default();
-        let first = [[(1, 1), (0, 1)], [(1, 1), (99, 100)], [(0, 1), (1, 1)]];
-        let second = [[(0, 1), (1, 1)], [(-1, 1), (1, 1)], [(-1, 1), (0, 1)]];
-        let a = extrusion_face(first, 0, &mut dec);
+        let still = Rational::zero();
+        let a = extrusion_face(FIRST, &still, 0, &mut dec);
         // Three up, the second face is clear of the first. One up, the two
         // still meet along half of the old border, but share no whole border.
         for (lift, reason) in [(3, excluded()), (1, declined())] {
-            let b = extrusion_face(second, lift, &mut dec);
+            let b = extrusion_face(SECOND, &still, lift, &mut dec);
             let (answer, work) =
                 with_operation_budget(1_000_000, || capped_attempt(|| attempt([&a, &b], &mut dec)));
             assert_eq!(answer.unwrap_err().detail, reason.detail, "lift {lift}");
             assert!(!work.exhausted);
         }
-        let b = extrusion_face(second, 0, &mut dec);
+        let b = extrusion_face(SECOND, &still, 0, &mut dec);
         let (answer, _) =
             with_operation_budget(1_000_000, || capped_attempt(|| attempt([&a, &b], &mut dec)));
         assert!(answer.is_ok());
+    }
+
+    #[test]
+    fn a_wide_shift_is_certified_and_its_segment_ends_are_charged_first() {
+        let mut dec = Decider::default();
+        // A shift close to 1/3 whose numerator and denominator have three
+        // limbs each.
+        let ten = Rational::from_i64(10_000_000_000);
+        let big = (0..4).fold(Rational::one(), |power, _| &power * &ten);
+        let shift = &(&big + &Rational::one())
+            / &(&(&big * &Rational::from_i64(3)) + &Rational::from_i64(7));
+        assert_eq!(limbs(&shift), 6);
+        let a = extrusion_face(FIRST, &shift, 0, &mut dec);
+        let b = extrusion_face(SECOND, &shift, 0, &mut dec);
+        let (answer, work) =
+            with_operation_budget(1_000_000, || capped_attempt(|| attempt([&a, &b], &mut dec)));
+        let curve = answer.unwrap();
+        assert!(!work.exhausted);
+        for point in curve.controls() {
+            assert_eq!(point.x.rational_ref(), Some(&shift));
+        }
+        // The reservation counts all six coordinates and comes before the
+        // curve is built: one unit short of it, nothing is built.
+        let ends = [0, 2].map(|z| [shift.clone(), Rational::one(), Rational::from_i64(z)]);
+        let reserve = END_REALS * ends.iter().flatten().map(limbs).sum::<u64>();
+        assert_eq!(reserve, END_REALS * (2 * 6 + 4 * 2));
+        let (short, _) = with_operation_budget(reserve - 1, || segment(ends.clone(), &mut dec));
+        assert!(short.is_err());
+        let (built, spent) = with_operation_budget(reserve + 1_000, || segment(ends, &mut dec));
+        assert!(built.is_ok());
+        assert!(spent.used > reserve);
     }
 }

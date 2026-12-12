@@ -696,6 +696,7 @@ pub fn convert(json: &str) -> Result<Converted> {
                     radius,
                     overflow: None,
                     corner: None,
+                    setback: None,
                 }
             }
             Command::Chamfer {

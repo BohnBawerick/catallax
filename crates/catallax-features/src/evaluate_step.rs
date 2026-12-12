@@ -441,6 +441,7 @@ fn build(
             radius,
             overflow,
             corner,
+            ..
         } = &step.op
             && context.continues_fillet(body, recipe)
         {
@@ -448,7 +449,8 @@ fn build(
                 return Err(numerical_fillet::closure_refusal());
             }
             let edit = crate::boolean_tolerant::blend::Edit::Fillet(radius.value());
-            context.blend(body, edges, &edit, &step.id, recipe, dec)?;
+            let curvature = *corner == Some(catallax_recipe::FilletCorner::Curvature);
+            context.blend(body, edges, &edit, curvature, &step.id, recipe, dec)?;
             return Ok(Value::Numerical);
         }
         if let Operation::Chamfer {
@@ -466,7 +468,7 @@ fn build(
                 ],
                 ordered: other_distance.is_some(),
             };
-            context.blend(body, edges, &edit, &step.id, recipe, dec)?;
+            context.blend(body, edges, &edit, false, &step.id, recipe, dec)?;
             return Ok(Value::Numerical);
         }
         // And so do a bend and a twist: the body's own definition is refitted.
@@ -1089,9 +1091,11 @@ fn build(
             radius,
             overflow,
             corner,
+            setback,
         } => {
             let target = &bodies[body];
             let exact = |model: &mut Model, dec: &mut Decider| {
+                let closure = corner.unwrap_or(catallax_recipe::FilletCorner::Cliff);
                 if let Some(catallax_recipe::FilletOverflow::KeepNeighbours(limits)) = overflow {
                     crate::fillet_build::fillet_setback::build(
                         model,
@@ -1099,6 +1103,7 @@ fn build(
                         edges,
                         &radius.value().clone().into(),
                         limits,
+                        closure,
                         &step.id,
                         dec,
                     )
@@ -1109,7 +1114,7 @@ fn build(
                         edges,
                         &radius.value().clone().into(),
                         recipe.format != catallax_recipe::FORMAT,
-                        corner.unwrap_or(catallax_recipe::FilletCorner::Cliff),
+                        closure,
                         &step.id,
                         records.fillets(),
                         &mut changes.consumed,
@@ -1119,6 +1124,8 @@ fn build(
             };
             let rounding = numerical_fillet::Rounding::Ball {
                 radius: radius.value(),
+                corner: *corner,
+                setback: setback.as_ref().map(|setback| setback.value()),
             };
             let fitted = |context: &mut numerical_fillet::Context,
                           model: &Model,

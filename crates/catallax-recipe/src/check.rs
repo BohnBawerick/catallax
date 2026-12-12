@@ -93,6 +93,26 @@ pub(crate) fn check(recipe: &Recipe) -> Result<(), RecipeError> {
                 message: "curvature-continuous fillets require catallax-recipe/5".into(),
             });
         }
+        if let Operation::Fillet {
+            corner, setback, ..
+        } = &step.op
+        {
+            let curvature = matches!(corner, Some(crate::FilletCorner::Curvature));
+            if before_v5 && curvature {
+                return Err(RecipeError::Parse {
+                    message: "curvature-continuous fillet corners require catallax-recipe/5".into(),
+                });
+            }
+            if let Some(setback) = setback
+                && (!curvature || setback.value().sign() != catallax_numbers::Sign::Positive)
+            {
+                return Err(RecipeError::Parse {
+                    message:
+                        "a fillet's corner setback must be positive and needs a curvature corner"
+                            .into(),
+                });
+            }
+        }
         if before_v5
             && matches!(
                 &step.op,
@@ -439,6 +459,7 @@ impl Ctx<'_> {
                         "a curvature-continuous fillet radius must be positive",
                     ));
                 }
+
                 // Past 5/4 the section's middle controls can pass the edge
                 // when the faces are nearly flat (RECIPE.md section 4.5.3).
                 if let Some(fullness) = fullness

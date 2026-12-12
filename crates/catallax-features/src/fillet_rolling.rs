@@ -1,12 +1,12 @@
 //! One guide-normal rolling-ball construction over regular support adapters.
 //! Surface recipes do not select the algorithm or qualify its numerical result.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Ball, Decider, NumericalCheck, Rational, Refusal, Sign};
 use catallax_shapes::{
-    NumericalFilletSection, NumericalFilletSpine, NumericalFilletSupport, NumericalRadiusLaw,
-    NumericalSplineFillet, SplineSupport, Surface,
+    NumericalCornerRun, NumericalFilletSection, NumericalFilletSpine, NumericalFilletSupport,
+    NumericalRadiusLaw, NumericalSplineFillet, SplineSupport, Surface,
 };
 use catallax_topology::{BodyId, EdgeId, Model, Sense, VertexId};
 
@@ -19,6 +19,30 @@ pub(crate) struct RolledStrip {
     pub source: ChainEdge,
     pub fillet: NumericalSplineFillet,
     pub convex: bool,
+}
+
+/// Ends where the cylinder wall is tangent but the selected edge does not
+/// continue into the rim. The index follows the source edge's vertex order.
+pub(crate) type TouchingEnds = BTreeSet<(EdgeId, usize)>;
+
+impl RolledStrip {
+    pub(super) fn cut_end(
+        &self,
+        touching: &TouchingEnds,
+        end: usize,
+        neighbour: &Surface,
+        seed: [Rational; 3],
+        dec: &mut Decider,
+    ) -> Result<catallax_shapes::NumericalSurfaceCut, Refusal> {
+        if let Surface::Cylinder(cylinder) = neighbour
+            && touching.contains(&(self.source.edge, end))
+        {
+            self.fillet
+                .tangent_cylinder_cut(cylinder.clone(), seed, dec)
+        } else {
+            self.fillet.surface_cut(neighbour.clone(), seed, dec)
+        }
+    }
 }
 
 pub(crate) struct RolledChain {
@@ -91,13 +115,20 @@ fn support(
 /// and at the other end (RECIPE.md section 4.5.2).
 pub(crate) type Laws = BTreeMap<EdgeId, (VertexId, [Rational; 2])>;
 
+/// The end of an edge that runs into the operation's corner, its start (0)
+/// or its end (1), and the run (RECIPE.md section 4.5.3).
+pub(crate) type Runs = BTreeMap<EdgeId, (usize, NumericalCornerRun)>;
+
 /// What every strip carries.
 pub(crate) struct Profile<'a> {
     /// The ball's radius, or with laws the largest radius of any of them.
     pub radius: Rational,
     /// A radius law for each selected edge, or one radius for all.
     pub laws: Option<&'a Laws>,
-    /// The strips' cross-section.
+    /// The corner the strips of one radius run into, where laws are absent.
+    pub runs: Option<&'a Runs>,
+    /// The strips' cross-section. A strip with a run passes from it to the
+    /// corner's section instead.
     pub section: NumericalFilletSection,
     /// Where each closed ring's strip starts: the ring's vertex in the
     /// numerical body, where the periodic faces beside it have their seams.
@@ -119,6 +150,7 @@ pub(crate) fn construct(
     let profile = Profile {
         radius: radius.clone(),
         laws: None,
+        runs: None,
         section: NumericalFilletSection::Circular,
         ring_starts: None,
     };
@@ -161,7 +193,15 @@ pub(crate) fn construct_profile(
         ));
     }
     let mut output = Vec::new();
-    let grouped = chains::group(model, body, selected, radius, tolerance, dec)?;
+    let (grouped, ()) = chains::group(
+        model,
+        body,
+        selected,
+        radius,
+        tolerance,
+        |_, _, _| Ok(()),
+        dec,
+    )?;
     crate::fillet_build::fillet_limit::check_rolling_contacts(
         model,
         body,
@@ -224,6 +264,24 @@ pub(crate) fn construct_profile(
                     }
                     Some(guide_radii(model, &guide, law, dec)?)
                 }
+            };
+            // The run into a corner at one of this edge's ends, by the
+            // guide's end: the guide may run the other way from the edge.
+            let run = match profile.runs.and_then(|runs| runs.get(&source.edge)) {
+                Some((end, run)) if law.is_none() && !is_ring => {
+                    let start = model
+                        .edge(source.edge)
+                        .start
+                        .ok_or_else(|| bad("a strip into a corner needs an open edge"))?;
+                    let from = model.geom().position(model.vertex(start).point);
+                    let mut gaps = [Rational::zero(), Rational::zero()];
+                    for (gap, end) in gaps.iter_mut().zip(&guide.ends) {
+                        let d = from.minus(end);
+                        *gap = dec.enclose_budgeted_at(&d.dot(&d), 128)?.mid();
+                    }
+                    Some((if gaps[0] <= gaps[1] { *end } else { 1 - *end }, run))
+                }
+                _ => None,
             };
             // A law's strip extends past each end by twice its radius there,
             // so the law stays near its end value beyond the edge.
@@ -330,9 +388,20 @@ pub(crate) fn construct_profile(
                         - &(&margins[0] * &(&seed.endpoints[1][axis] - &seed.endpoints[0][axis]))
                 })
             });
-            let law = law
-                .map(|radii| NumericalRadiusLaw::linear(&guide.curve, [&radii[0], &radii[1]], dec))
-                .transpose()?;
+            let law = match (&run, law) {
+                (Some((end, run)), _) => Some(NumericalRadiusLaw::into_corner(
+                    &guide.curve,
+                    radius,
+                    *end,
+                    run,
+                    dec,
+                )?),
+                (None, law) => law
+                    .map(|radii| {
+                        NumericalRadiusLaw::linear(&guide.curve, [&radii[0], &radii[1]], dec)
+                    })
+                    .transpose()?,
+            };
             #[cfg(test)]
             let walk_before = catallax_numbers::current_operation_work().used;
             let range = [-&margins[0], &Rational::one() + &margins[1]];
@@ -387,11 +456,17 @@ pub(crate) fn construct_profile(
                     shortest.2.to_f64_nearest(),
                 );
             }
+            // A strip that runs into a corner passes from its own section to
+            // the corner's. Every other strip keeps the profile's section.
+            let section = match run {
+                Some(_) => NumericalFilletSection::IntoCorner,
+                None => profile.section.clone(),
+            };
             // A ring's strip closes exactly where it started.
             let fitted = if is_ring && profile.ring_starts.is_some() {
-                NumericalSplineFillet::fit_closed_section(spine, &profile.section, dec)
+                NumericalSplineFillet::fit_closed_section(spine, &section, dec)
             } else {
-                NumericalSplineFillet::fit_section(spine, &profile.section, dec)
+                NumericalSplineFillet::fit_section(spine, &section, dec)
             };
             let fillet = fitted.map_err(|error| {
                 super::at_stage(

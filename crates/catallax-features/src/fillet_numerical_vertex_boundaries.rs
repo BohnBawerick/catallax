@@ -4,7 +4,9 @@
 use catallax_numbers::{
     Ball, Decider, NumericalCheck, NumericalSample, Rational, Real, Refusal, Sign,
 };
-use catallax_shapes::{BSplineCurve, BSplineSurface, Point3, Surface, Vector3};
+use catallax_shapes::{
+    BSplineCurve, BSplineSurface, NumericalCornerPatch, Point3, Surface, Vector3,
+};
 
 use super::super::rolling::RolledChain;
 use super::{BITS, VertexBlend, VertexSection, dot, unit};
@@ -27,11 +29,9 @@ pub(crate) struct VertexBoundary {
     pub contacts: [BoundaryContact; 2],
     /// The cap loop walks all three curves backwards when this is true.
     pub reversed: bool,
-    // Both are read by the boundary controls in this module's tests.
+    // Read by the sphere boundary controls in this module's tests.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub sampled_error_mm: Rational,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub check: NumericalCheck,
+    sphere_check: Option<(Rational, NumericalCheck)>,
 }
 
 fn bad(detail: impl Into<String>) -> Refusal {
@@ -66,7 +66,7 @@ fn vector(v: &Vector3, dec: &mut Decider) -> Result<[Ball; 3], Refusal> {
 }
 
 /// Contract the homogeneous U control rows with exact de Boor coefficients.
-fn isocurve(
+pub(crate) fn isocurve(
     surface: &BSplineSurface,
     tau: &Rational,
     dec: &mut Decider,
@@ -332,6 +332,104 @@ impl Fit<'_> {
     }
 }
 
+/// A section of a corner that closes by a fitted patch. The patch's
+/// parameters keep straight lines, so the section's curve in them has the
+/// world curve's own knots and weights, and its controls are the world
+/// controls' parameters.
+fn on_patch(
+    curve: BSplineCurve,
+    fillet: &BSplineSurface,
+    vertex: &VertexBlend,
+    section: &VertexSection,
+    patch: &NumericalCornerPatch,
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Result<VertexBoundary, Refusal> {
+    let carrier = patch.surface().source();
+    let on_carrier = |uv: &[Rational; 2], dec: &mut Decider| {
+        carrier.evaluate_box([&uv[0], &uv[0]], [&uv[1], &uv[1]], BITS, dec)
+    };
+    let contact = |index: usize, dec: &mut Decider| -> Result<BoundaryContact, Refusal> {
+        let xyz = vertex
+            .ball
+            .contacts()
+            .get(index)
+            .ok_or_else(|| bad("fixed section has no common-ball contact"))?
+            .clone();
+        let uv = patch.parameters(&xyz);
+        if gap(&enclosed(&xyz), &on_carrier(&uv, dec)?) > *tolerance {
+            return Err(bad(
+                "canonical contact does not meet its patch composition tolerance",
+            ));
+        }
+        Ok(BoundaryContact {
+            contact: index,
+            xyz,
+            sphere_uv: uv,
+        })
+    };
+    let contacts = [
+        contact(section.contacts[0], dec)?,
+        contact(section.contacts[1], dec)?,
+    ];
+    let mut controls = Vec::with_capacity(curve.controls().len());
+    for control in curve.controls() {
+        let xyz = [
+            dec.enclose_budgeted_at(&control.x, BITS)?.mid(),
+            dec.enclose_budgeted_at(&control.y, BITS)?.mid(),
+            dec.enclose_budgeted_at(&control.z, BITS)?.mid(),
+        ];
+        controls.push(point(&patch.parameters(&xyz)));
+    }
+    // Canonical endpoints keep the three patch boundaries joined. Their
+    // agreement with the unmodified strip endpoints remains numerical.
+    let last = controls.len() - 1;
+    controls[0] = point(&contacts[0].sphere_uv);
+    controls[last] = point(&contacts[1].sphere_uv);
+    let patch_uv = BSplineCurve::new(
+        curve.degree(),
+        curve.knots().to_vec(),
+        controls,
+        curve.weights().cloned().collect(),
+        dec,
+    )?;
+    for index in 0..=16 {
+        dec.charge_work(1)?;
+        let t = Rational::from_ratio(index, 16).expect("constant denominator");
+        let world = curve.evaluate_box([&t, &t], BITS, dec)?;
+        let uv = patch_uv.evaluate_box([&t, &t], BITS, dec)?;
+        let mut error = gap(&world, &on_carrier(&[uv[0].mid(), uv[1].mid()], dec)?);
+        if index == 0 || index == 16 {
+            let end = &contacts[usize::from(index != 0)];
+            error = error.max(gap(&world, &enclosed(&end.xyz)));
+        }
+        if error > *tolerance {
+            return Err(bad(format!(
+                "a strip's end section is {:.3e} mm from the corner's patch at {:.4} of its width",
+                error.to_f64_nearest(),
+                t.to_f64_nearest()
+            )));
+        }
+    }
+    let domain = fillet.domain()[1];
+    let strip_uv = BSplineCurve::new(
+        1,
+        [0, 0, 1, 1].map(Rational::from_i64).to_vec(),
+        domain
+            .map(|v| point(&[section.tau.clone(), v.clone()]))
+            .to_vec(),
+        vec![Real::one(); 2],
+        dec,
+    )?;
+    Ok(VertexBoundary {
+        curve,
+        parameters: [strip_uv, patch_uv],
+        contacts,
+        reversed: section.reversed,
+        sphere_check: None,
+    })
+}
+
 /// Build one section from its containing chain. All sections of the same ball
 /// choose the same chart and canonical contacts, independent of call order.
 pub(crate) fn construct(
@@ -350,6 +448,9 @@ pub(crate) fn construct(
         .ok_or_else(|| bad("fixed section does not identify a strip in this chain"))?;
     let fillet = strip.fillet.surface().source();
     let curve = isocurve(fillet, &section.tau, dec)?;
+    if let Some(patch) = &vertex.patch {
+        return on_patch(curve, fillet, vertex, section, patch, tolerance, dec);
+    }
     let chart = Chart::new(vertex, dec)?;
     let contact = |index: usize| -> Result<BoundaryContact, Refusal> {
         let xyz = vertex
@@ -438,12 +539,14 @@ pub(crate) fn construct(
         parameters: [strip_uv, sphere_uv],
         contacts,
         reversed: section.reversed,
-        sampled_error_mm: upper,
-        check: NumericalCheck::Samples {
-            name: "fillet.vertex.world-and-paired-native-curves".into(),
-            scope: "fixed-tau section; finite sample locations only".into(),
-            samples,
-        },
+        sphere_check: Some((
+            upper,
+            NumericalCheck::Samples {
+                name: "fillet.vertex.world-and-paired-native-curves".into(),
+                scope: "fixed-tau section; finite sample locations only".into(),
+                samples,
+            },
+        )),
     })
 }
 
@@ -520,8 +623,9 @@ mod tests {
                                 construct(chain, vertex, section, &tolerance, &mut dec).unwrap();
                             boundary_work += current_operation_work().used - start;
                             assert_eq!(boundary.reversed, section.reversed);
-                            assert!(boundary.sampled_error_mm <= tolerance);
-                            let NumericalCheck::Samples { samples, .. } = &boundary.check else {
+                            let (upper, check) = boundary.sphere_check.as_ref().unwrap();
+                            assert!(upper <= &tolerance);
+                            let NumericalCheck::Samples { samples, .. } = check else {
                                 panic!("boundary composition needs numerical evidence")
                             };
                             assert!(

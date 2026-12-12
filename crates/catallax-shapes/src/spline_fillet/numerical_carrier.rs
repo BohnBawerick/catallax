@@ -26,6 +26,10 @@ pub enum NumericalFilletSection {
         /// The thumbweight `w`, `0 < w <= 5/4`.
         fullness: Rational,
     },
+    /// The rolling ball's arc, passing to the curvature-continuous section
+    /// of fullness one where the strip's law runs into a corner (RECIPE.md
+    /// section 4.5.3).
+    IntoCorner,
 }
 
 #[cfg(test)]
@@ -225,18 +229,90 @@ fn smooth_packed(
     Ok(result)
 }
 
+/// The arc of [`packed`] raised to degree five, and where the strip's law
+/// runs into a corner the blend of its homogeneous rows with
+/// [`smooth_packed`]'s, by the law's share there. Both sections join the
+/// same contacts along the same end tangents, so every blend of them does.
+fn into_corner_packed(
+    problem: &Problem,
+    node: &NumericalSpineNode,
+    dec: &mut Decider,
+) -> Result<[Rational; SMOOTH_ROWS], Refusal> {
+    let share = problem.morph(&node.tau);
+    if share >= 1.0 {
+        return smooth_packed(problem, node, 1.0, dec);
+    }
+    let arc = packed(problem, node, dec)?;
+    let row = |j: usize, i: usize| arc[j * 4 + i].to_f64_nearest();
+    // Degree elevation of a quadratic's homogeneous controls to a quintic's.
+    let raise: [[f64; 3]; 6] = [
+        [1.0, 0.0, 0.0],
+        [0.6, 0.4, 0.0],
+        [0.3, 0.6, 0.1],
+        [0.1, 0.6, 0.3],
+        [0.0, 0.4, 0.6],
+        [0.0, 0.0, 1.0],
+    ];
+    let mut result: [Rational; SMOOTH_ROWS] = std::array::from_fn(|_| Rational::zero());
+    let smooth = if share > 0.0 {
+        Some(smooth_packed(problem, node, 1.0, dec)?)
+    } else {
+        None
+    };
+    for (index, weights) in raise.iter().enumerate() {
+        for i in 0..4 {
+            let raised = (0..3).map(|j| weights[j] * row(j, i)).sum::<f64>();
+            let value = match &smooth {
+                Some(smooth) => {
+                    (1.0 - share) * raised + share * smooth[index * 4 + i].to_f64_nearest()
+                }
+                None => raised,
+            };
+            result[index * 4 + i] = rational(value)?;
+        }
+    }
+    // The contacts are the arc's own, whatever the share.
+    result[..4].clone_from_slice(&arc[..4]);
+    result[20..24].clone_from_slice(&arc[8..12]);
+    for side in 0..2 {
+        for axis in 0..2 {
+            result[24 + side * 2 + axis] = node.parameters[side][axis].clone();
+        }
+    }
+    Ok(result)
+}
+
 /// Derivatives of the local interpolant through up to five stations. Quartic
 /// endpoint jets avoid the third-order position error of quadratic slopes.
+///
+/// `breaks` are the stations, in order, where the values pass from one
+/// polynomial piece to the next: no interpolant reaches across one, and a
+/// break's own takes the side with more stations. Without breaks every
+/// station's five are those about it.
 pub(super) fn station_slopes<'a, const N: usize>(
     count: usize,
     parameter: impl Fn(usize) -> &'a Rational,
     values: impl Fn(usize) -> &'a [Rational; N],
+    breaks: &[usize],
 ) -> Vec<[Rational; N]> {
     assert!(count >= 3);
-    let width = count.min(5);
     let mut slopes = Vec::with_capacity(count);
     for i in 0..count {
-        let first = i.saturating_sub(width / 2).min(count - width);
+        // The piece that holds the station: from the last break at or
+        // before it to the first at or after it.
+        let before = breaks.iter().rev().find(|b| **b < i).copied().unwrap_or(0);
+        let after = breaks
+            .iter()
+            .find(|b| **b > i)
+            .copied()
+            .unwrap_or(count - 1);
+        let (low, high) = match breaks.binary_search(&i) {
+            Ok(_) if i - before >= after - i => (before, i),
+            Ok(_) => (i, after),
+            Err(_) => (before, after),
+        };
+        let width = (high - low + 1).min(5);
+        let first = i.saturating_sub(width / 2).clamp(low, high + 1 - width);
         let at = parameter(i);
         let base = values(i);
         let mut derivative = std::array::from_fn(|_| Rational::zero());
@@ -270,8 +346,9 @@ pub(super) fn station_slopes<'a, const N: usize>(
 pub(super) fn hermite<'a, const N: usize>(
     nodes: &'a [NumericalSpineNode],
     values: impl Fn(usize) -> &'a [Rational; N],
+    breaks: &[usize],
 ) -> (Vec<Rational>, Vec<[Rational; N]>) {
-    let slopes = station_slopes(nodes.len(), |i| &nodes[i].tau, &values);
+    let slopes = station_slopes(nodes.len(), |i| &nodes[i].tau, &values, breaks);
     let mut knots = vec![nodes[0].tau.clone(); 4];
     let mut controls = Vec::with_capacity(3 * (nodes.len() - 1) + 1);
     controls.push((*values(0)).clone());
@@ -308,11 +385,12 @@ const fn rows(n: usize) -> usize {
 fn candidate<const N: usize>(
     nodes: &[NumericalSpineNode],
     values: &[[Rational; N]],
+    breaks: &[usize],
     dec: &mut Decider,
 ) -> Result<Candidate<N>, Refusal> {
     let rows = rows(N);
     dec.charge_work((nodes.len() as u64) * 128)?;
-    let (mut knots, data) = hermite(nodes, |i| &values[i]);
+    let (mut knots, data) = hermite(nodes, |i| &values[i], breaks);
     // The two handles at an interior station share the exact homogeneous jet.
     // Inserting a third knot recovers P = (h_right * left + h_left * right)
     // / (h_left + h_right). Remove that redundant endpoint and knot instead:
@@ -505,6 +583,21 @@ impl NumericalSplineFillet {
     ) -> Result<Self, Refusal> {
         match section {
             NumericalFilletSection::Circular => Self::fit_rows(spine, packed, closed, dec),
+            NumericalFilletSection::IntoCorner => {
+                if closed
+                    || !spine.problem.law.as_ref().is_some_and(|law| {
+                        law.corner_run_in(
+                            &spine.nodes[0].tau,
+                            &spine.nodes.last().expect("spine stations").tau,
+                        )
+                    })
+                {
+                    return Err(bad(
+                        "an into-corner section requires an open strip with a corner run",
+                    ));
+                }
+                Self::fit_rows(spine, into_corner_packed, false, dec)
+            }
             NumericalFilletSection::Curvature { fullness } => {
                 let fullness = fullness.to_f64_nearest();
                 if !(fullness > 0.0 && fullness <= 1.25) {
@@ -543,7 +636,16 @@ impl NumericalSplineFillet {
             if closed {
                 close_ring(&mut values, &spine.tolerance_mm)?;
             }
-            let fitted = candidate(&spine.nodes, &values, dec)?;
+            // The stations where a law's sections pass from one cubic
+            // piece to the next.
+            let mut breaks: Vec<usize> = spine
+                .problem
+                .breaks()
+                .iter()
+                .filter_map(|tau| spine.nodes.iter().position(|node| node.tau == *tau))
+                .collect();
+            breaks.sort_unstable();
+            let fitted = candidate(&spine.nodes, &values, &breaks, dec)?;
             let mut inserted = Vec::new();
             let mut upper = Rational::zero();
             let mut centre_upper = Rational::zero();

@@ -318,11 +318,11 @@ impl Plan {
         root: usize,
         source_faces: &[usize],
         selection: &EdgeSelection,
-        radius: &Real,
-        roll_over: bool,
+        settings: &super::Settings<'_>,
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<Option<usize>, Refusal> {
+        let (radius, roll_over) = (settings.radius, settings.roll_over);
         // An `"all"` selection takes every sharp run of every support pair
         // (4.2a step 5); RECIPE 4.5.1 leaves smooth edges out, and the
         // material probe finds no run where two faces are tangent.
@@ -439,6 +439,7 @@ impl Plan {
         let mut corners: Vec<TrihedralCorner> = Vec::new();
         let mut cornered: Vec<[bool; 2]> = vec![[false, false]; spans.len()];
         if crowded {
+            settings.check_corner()?;
             let crowd = || unsupported("three or more selected runs meet at one point");
             let mut meetings: Vec<Vec<(usize, usize)>> = Vec::new();
             for i in 0..spans.len() {

@@ -64,6 +64,7 @@ pub(super) fn material_sense(
 pub(crate) fn cap_strip(
     source: &NumericalBody,
     strip: &RolledStrip,
+    touching: &super::rolling::TouchingEnds,
     key: &str,
     tolerance: &Rational,
     dec: &mut Decider,
@@ -110,9 +111,10 @@ pub(crate) fn cap_strip(
         let seed =
             crate::numerical_embedding::surface_parameters(&face.surface, &point, tolerance, dec)?;
         strip
-            .fillet
-            .surface_cut(
-                face.surface.clone(),
+            .cut_end(
+                touching,
+                end,
+                &face.surface,
                 [q(end as i64), seed[0].clone(), seed[1].clone()],
                 dec,
             )
@@ -476,7 +478,15 @@ mod tests {
                 &mut dec,
             )
             .unwrap();
-            cap_strip(&source, &chains[0].strips[0], "round", &tolerance, &mut dec).unwrap()
+            cap_strip(
+                &source,
+                &chains[0].strips[0],
+                &Default::default(),
+                "round",
+                &tolerance,
+                &mut dec,
+            )
+            .unwrap()
         });
         assert!(!work.exhausted, "{work:?}");
         let dec = Decider::new(BudgetPolicy {
@@ -565,7 +575,15 @@ mod tests {
                 &mut dec,
             )
             .unwrap();
-            cap_strip(&source, &chains[0].strips[0], "round", &tolerance, &mut dec).unwrap()
+            cap_strip(
+                &source,
+                &chains[0].strips[0],
+                &Default::default(),
+                "round",
+                &tolerance,
+                &mut dec,
+            )
+            .unwrap()
         })
     }
 

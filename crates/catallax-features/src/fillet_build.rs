@@ -2669,6 +2669,7 @@ pub(crate) fn build(
     catallax_numbers::reuse_operation_enclosures();
     catallax_numbers::prefer_reduced_angle_series();
     let selected = select(model, body, selection, roll_over, earlier, dec)?;
+    let closure = exact_corner(model, &selected, closure)?;
     crate::predictor::cap_fillet_attempt(model, &selected, radius, step);
     if fillet_spline::applies(model, body, &selected) {
         return fillet_spline::build(model, body, selected[0], radius, step, dec);
@@ -2696,6 +2697,54 @@ pub(crate) fn build(
         consumed,
         dec,
     )
+}
+
+/// Three selected edges at a vertex need a fitted patch; more than three
+/// have no construction.
+pub(crate) fn curvature_corner(most: usize) -> Result<bool, Refusal> {
+    if most > 3 {
+        return Err(Refusal::new(
+            crate::fillet::UNSUPPORTED_CORNER,
+            format!(
+                "{most} selected edges end at one vertex: a curvature-continuous corner closes three"
+            ),
+        ));
+    }
+    Ok(most == 3)
+}
+
+fn exact_corner(
+    model: &Model,
+    selected: &[EdgeId],
+    closure: catallax_recipe::FilletCorner,
+) -> Result<catallax_recipe::FilletCorner, Refusal> {
+    use catallax_recipe::FilletCorner;
+    if closure != FilletCorner::Curvature {
+        return Ok(closure);
+    }
+    if selected.len() >= 3 && curvature_corner(most_at_a_vertex(model, selected))? {
+        return Err(Refusal::new(
+            crate::fillet::UNSUPPORTED_CORNER,
+            "a curvature-continuous corner patch is fitted geometry",
+        ));
+    }
+    Ok(FilletCorner::Cliff)
+}
+
+/// The most selected edges that end at one vertex. A closed edge ends at
+/// none.
+pub(crate) fn most_at_a_vertex(model: &Model, selected: &[EdgeId]) -> usize {
+    let mut ends = BTreeMap::<VertexId, usize>::new();
+    for edge in selected {
+        let edge = model.edge(*edge);
+        if edge.start == edge.end {
+            continue;
+        }
+        for vertex in [edge.start, edge.end].into_iter().flatten() {
+            *ends.entry(vertex).or_default() += 1;
+        }
+    }
+    ends.into_values().max().unwrap_or(0)
 }
 
 /// The input edges a selection rounds: every sharp edge for `"all"`, less

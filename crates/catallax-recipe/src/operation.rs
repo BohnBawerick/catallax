@@ -51,6 +51,10 @@ pub enum FilletCorner {
     Cliff,
     /// Continue a radius-preserving contact sheet across the exposed side.
     Smooth,
+    /// Where three selected edges meet between plane faces square to each
+    /// other, close the rounds on a curvature-continuous patch in place of
+    /// the ball's sphere. RECIPE.md section 4.5.3.
+    Curvature,
 }
 
 /// A station measured along a selected input edge from one of its endpoints.
@@ -281,6 +285,11 @@ pub enum Operation {
         /// Version-4 junction closure; absence keeps the cliff rule.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         corner: Option<FilletCorner>,
+        /// With a curvature corner, how far along each edge from the corner's
+        /// vertex the rounds' runs into its patch reach; one and a half
+        /// radii when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        setback: Option<Number>,
     },
     /// Edges rounded by explicitly oriented radius laws.
     FilletVariable {

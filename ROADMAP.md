@@ -227,3 +227,8 @@ An assembly interference command is out of scope unless the kernel clash work ma
 - **D5 Non-manifold bodies (S7).** No general non-manifold modelling in phase 6. P4's leave-out fix covers the 27 non-manifold census files. Import keeps the manifold part as a checked solid and publishes the rest as named surface bodies.
 - **D6 Deferred feature ideas A to K (6.14).** E, G, I and J stay inside 6.3, 6.5 and 6.8 as their app halves. A (far-side hole stages and callouts), B (two-direction grid pattern) and C (slot and profile-cut presets) join 6.14. D and F wait for later, H (sheet metal) gets its own decision for a later phase, and K is skipped.
 - **D7 Taking code from solidcore.** Lanes may adapt solidcore and SolidCraft code under Apache-2.0 with attribution (licence text, NOTICE and THIRD-PARTY rows). Never take OpenCASCADE code.
+
+## Kernel maintenance
+
+- **Run-ahead at one thread.** A request can finish when the thread count drops to one during a loop. The [run-ahead regression](crates/catallax-numbers/src/ahead.rs) keeps the only worker busy while the writer takes back unclaimed work. The [region cache regression](crates/catallax-boolean/src/region.rs) compares exact answers and work at different thread counts in its own process.
+- To stress the original hang, prebuild with `cargo test --release -p catallax-boolean --lib --no-run`, then run `CATALLAX_THREADS=1 timeout 40s cargo test --release -p catallax-boolean --lib` 120 times. Use plain Cargo so the Boolean tests share a process.

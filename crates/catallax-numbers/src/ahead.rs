@@ -123,9 +123,25 @@ pub fn threads() -> usize {
 }
 
 /// Forces the kernel's thread count for this process, or restores the default
-/// with `None`. One thread runs every proof on the request's own thread.
+/// with `None`. At one thread, pool workers stop taking new items. Workers
+/// that already claimed an item may finish it.
 pub fn set_threads(count: Option<NonZeroUsize>) {
+    let state = lock(&POOL.state);
     FORCED_THREADS.store(count.map_or(0, NonZeroUsize::get), Ordering::Relaxed);
+    if state.jobs.is_empty() {
+        return;
+    }
+    if threads() == 1 {
+        for job in &state.jobs {
+            // Pair with the writer's eligibility check under this lock so
+            // the notification cannot be lost before it goes to sleep.
+            let _finished = lock(&job.finished);
+            job.all_finished.notify_all();
+        }
+    } else {
+        drop(state);
+        POOL.wake.notify_all();
+    }
 }
 
 /// Hands the loops marked with [`run_ahead!`](crate::run_ahead) to worker
@@ -140,11 +156,11 @@ pub fn set_run_ahead_loops(on: bool) {
     LOOPS_TO_WORKERS.store(on, Ordering::Relaxed);
 }
 
-/// Hands loops to workers as [`set_run_ahead_loops`] does, and makes every
-/// loop wait until its workers have finished before the writer goes on, so
-/// that each recorded decision is adopted. Tests use this to compare complete
-/// replays against one thread without depending on timing. The
-/// `CATALLAX_RUN_AHEAD=wait` environment variable does the same.
+/// Hands loops to workers as [`set_run_ahead_loops`] does. At handoff the
+/// writer waits for the workers to finish, or for the thread count to drop to
+/// one. In that case the writer handles unclaimed items. Tests use this mode
+/// with a fixed worker count to compare complete replays against one thread
+/// without depending on timing. `CATALLAX_RUN_AHEAD=wait` also enables it.
 #[doc(hidden)]
 pub fn set_run_ahead_wait(wait: bool) {
     WAIT_FOR_WORKERS.store(wait, Ordering::Relaxed);
@@ -1564,6 +1580,18 @@ impl Job {
         *lock(&self.finished) += 1;
         self.all_finished.notify_all();
     }
+
+    fn wait_for_workers(&self) {
+        let mut finished = lock(&self.finished);
+        while *finished < self.len && threads() > 1 {
+            #[cfg(all(test, not(feature = "work-profile")))]
+            tests::notify_waiting_writer();
+            finished = self
+                .all_finished
+                .wait(finished)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
 }
 
 struct Pool {
@@ -1593,10 +1621,13 @@ const WORKER_STACK: usize = 256 << 20;
 #[cfg(not(target_pointer_width = "64"))]
 const WORKER_STACK: usize = 8 << 20;
 
-// Returns whether any worker exists to take the job.
+// Returns whether any worker can take the job.
 fn submit(job: &Arc<Job>, items: usize) -> bool {
-    let wanted = threads().saturating_sub(1);
     let mut state = lock(&POOL.state);
+    let wanted = threads().saturating_sub(1);
+    if wanted == 0 {
+        return false;
+    }
     state.jobs.push(job.clone());
     while state.workers < wanted {
         let id = state.workers;
@@ -1847,13 +1878,7 @@ impl RunAhead {
         WRITER.with(|tables| tables.borrow_mut().push(table));
         ENGAGED.set(true);
         if submit(&job, self.len - index - 1) && wait {
-            let mut finished = lock(&job.finished);
-            while *finished < self.len {
-                finished = job
-                    .all_finished
-                    .wait(finished)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
+            job.wait_for_workers();
         }
         self.job = Some(job);
     }
@@ -2195,13 +2220,7 @@ impl<T: Send + Sync + 'static> ValuesAhead<T> {
             all_finished: Condvar::new(),
         });
         if submit(&job, self.len - index - 1) && wait {
-            let mut finished = lock(&job.finished);
-            while *finished < self.len {
-                finished = job
-                    .all_finished
-                    .wait(finished)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
+            job.wait_for_workers();
         }
         self.job = Some((job, values));
     }
@@ -2255,4 +2274,84 @@ macro_rules! values_ahead {
         static SITE: $crate::AheadSite = $crate::AheadSite::new();
         $crate::ValuesAhead::new(&SITE, $dec, $len)
     }};
+}
+
+#[cfg(all(test, not(feature = "work-profile")))]
+mod tests {
+    use super::*;
+    use std::{process::Command, sync::mpsc, thread};
+
+    thread_local! {
+        static WAITING_WRITER: Cell<Option<mpsc::Sender<()>>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn notify_waiting_writer() {
+        if let Some(ready) = WAITING_WRITER.take() {
+            ready.send(()).unwrap();
+        }
+    }
+
+    #[test]
+    fn waiting_loops_leave_unclaimed_items_to_the_writer_at_one_thread() {
+        const CHILD: &str = "CATALLAX_WAITING_LOOPS_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "ahead::tests::waiting_loops_leave_unclaimed_items_to_the_writer_at_one_thread",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+
+        const TIMEOUT: Duration = Duration::from_secs(10);
+        set_run_ahead_wait(true);
+        for whole_items in [false, true] {
+            set_threads(NonZeroUsize::new(2));
+            let (entered, started) = mpsc::channel();
+            let (ready, waiting) = mpsc::channel();
+            let (release, hold) = mpsc::channel::<()>();
+            let (done, finished) = mpsc::channel();
+            let writer = thread::spawn(move || {
+                static SITE: AheadSite = AheadSite::new();
+                WAITING_WRITER.set(Some(ready));
+                let mut dec = Decider::default();
+                let hold = Mutex::new(hold);
+                let item = move |index, _: &mut Decider| {
+                    if index == 1 {
+                        entered.send(()).unwrap();
+                        let _ = hold.lock().unwrap().recv();
+                    }
+                };
+                if whole_items {
+                    let mut ahead = ValuesAhead::new(&SITE, &dec, 3);
+                    assert_eq!(ahead.take(0, &mut dec, || item), None);
+                    assert_eq!(
+                        ahead.take(2, &mut dec, || |_, _| unreachable!("already handed over")),
+                        None
+                    );
+                } else {
+                    RunAhead::new(&SITE, &dec, 3).at(0, || item);
+                }
+                done.send(()).unwrap();
+            });
+            started.recv_timeout(TIMEOUT).unwrap();
+            waiting.recv_timeout(TIMEOUT).unwrap();
+            set_threads(NonZeroUsize::new(1));
+            finished
+                .recv_timeout(TIMEOUT)
+                .unwrap_or_else(|err| panic!("whole_items={whole_items}: {err}"));
+            drop(release);
+            writer.join().unwrap();
+        }
+    }
 }

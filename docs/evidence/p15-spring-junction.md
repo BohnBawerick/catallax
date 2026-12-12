@@ -15,8 +15,8 @@ recipe up to that step, built from nothing.
 | --- | --- | --- |
 | thread sweep | 6.8M work, 2 s | 6.8M work, 2 s |
 | threaded = base and thread | 35.4M work, 10 s | 19.6M work, 8 s, 170 faces |
-| part = threaded and spring | refuses `boolean.sampling-budget` at 155M work | 82.1M work, 22 s, 341 faces |
-| part after the edit, spring rise 17.5 | not reached | 87.2M work, 23 s, 343 faces |
+| part = threaded and spring | refuses `boolean.sampling-budget` at 155M work | 80,052,506 work, 341 faces |
+| part after the edit, spring rise 17.5 | not reached | 85,545,272 work, 343 faces |
 
 Numerical STEP of the part takes 31.9M work as its own request. Preview of
 the part works.

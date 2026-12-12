@@ -921,44 +921,35 @@ impl Context {
 /// that tangent makes a cusp with `edge` and does not continue it: the
 /// rim of a peg at the point where a bar's side runs tangent into its wall.
 /// A tangent that cannot be read counts as a continuation.
-fn runs_on(
-    model: &Model,
-    edge: catallax_topology::EdgeId,
-    vertex: catallax_topology::VertexId,
-    face: catallax_topology::FaceId,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    // The direction from the vertex into an edge that ends there.
-    let into = |id: catallax_topology::EdgeId,
-                dec: &mut Decider|
-     -> Result<Option<[catallax_numbers::Ball; 3]>, Refusal> {
+fn runs_on(model: &Model, edge: EdgeId, vertex: catallax_topology::VertexId, face: FaceId) -> bool {
+    let geom = model.geom();
+    let point = geom.position(model.vertex(vertex).point);
+    let into = |id: EdgeId| {
         let ends = model.edge(id);
         if ends.start == ends.end {
-            return Ok(None);
+            return None;
         }
+        let tangent = match geom.curve(ends.curve) {
+            catallax_shapes::Curve::Line(line) => line.dir.clone(),
+            catallax_shapes::Curve::Circle(circle) => {
+                circle.normal.cross(&point.minus(&circle.center))
+            }
+            _ => return None,
+        };
         let positive =
             (ends.start == Some(vertex)) == (ends.sense == catallax_topology::Sense::Same);
-        let Ok(tangents) = catallax_intersect::tangent_at(
-            model.geom(),
-            ends.curve,
-            model.vertex(vertex).point,
-            dec,
-        ) else {
-            return Ok(None);
-        };
-        let tangent = &tangents[usize::from(positive)];
-        let mut values = [
-            dec.enclose_budgeted_at(&tangent.x, 128)?,
-            dec.enclose_budgeted_at(&tangent.y, 128)?,
-            dec.enclose_budgeted_at(&tangent.z, 128)?,
-        ];
-        if !positive {
-            values = values.map(|value| -value);
+        let tangent = tangent.as_rational()?;
+        if tangent.norm_squared().is_zero() {
+            return None;
         }
-        Ok(Some(values))
+        Some(if positive {
+            tangent
+        } else {
+            tangent.scaled(&Rational::from_i64(-1))
+        })
     };
-    let Some(own) = into(edge, dec)? else {
-        return Ok(true);
+    let Some(own) = into(edge) else {
+        return true;
     };
     for boundary in &model.face(face).loops {
         let catallax_topology::Loop::Coedges(uses) = model.loop_(*boundary) else {
@@ -970,28 +961,17 @@ fn runs_on(
             if other == edge || (ends.start != Some(vertex) && ends.end != Some(vertex)) {
                 continue;
             }
-            dec.charge_work(1)?;
-            let Some(theirs) = into(other, dec)? else {
-                return Ok(true);
+            let Some(theirs) = into(other) else {
+                return true;
             };
-            let separated = |value: &catallax_numbers::Ball| {
-                value.lo().sign() == catallax_numbers::Sign::Positive
-                    || value.hi().sign() == catallax_numbers::Sign::Negative
-            };
-            let parallel = (0..3).all(|i| {
-                let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-                !separated(&(&(&own[j] * &theirs[k]) - &(&own[k] * &theirs[j])))
-            });
-            let along =
-                &(&(&own[0] * &theirs[0]) + &(&own[1] * &theirs[1])) + &(&own[2] * &theirs[2]);
-            // Both directions lead away from the vertex: opposite ones are
-            // one curve through it.
-            if parallel && along.lo().sign() != catallax_numbers::Sign::Positive {
-                return Ok(true);
+            if own.cross(&theirs).norm_squared().is_zero()
+                && own.dot(&theirs).sign() != catallax_numbers::Sign::Positive
+            {
+                return true;
             }
         }
     }
-    Ok(false)
+    false
 }
 
 /// Refuses a strip whose edge runs on tangentially at an end into an edge it
@@ -1050,7 +1030,7 @@ fn check_ends(
                 if parallel {
                     if allow_touching_cylinder
                         && matches!(surface(face), catallax_shapes::Surface::Cylinder(_))
-                        && !runs_on(model, source.edge, vertex, face, dec)?
+                        && !runs_on(model, source.edge, vertex, face)
                     {
                         touching.insert((source.edge, end));
                         continue;

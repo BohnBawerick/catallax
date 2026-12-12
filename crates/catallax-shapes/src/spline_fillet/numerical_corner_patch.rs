@@ -565,13 +565,24 @@ impl NumericalCornerPatch {
             dec,
         )?)
         .map_err(|_| bad("corner patch carrier does not form one regular logical face"))?;
-        // The frame's directions are unit and square to each other, so a
-        // point's plane coordinates are its products with them.
+        let vector = |[x, y, z]: [f64; 3]| -> Result<crate::RVector3, Refusal> {
+            Ok(crate::RVector3::new(
+                rational(x)?,
+                rational(y)?,
+                rational(z)?,
+            ))
+        };
+        let [u, v, height] = directions.map(vector);
+        let (u, v, height) = (u?, v?, height?);
+        let dual_u = v.cross(&height);
+        let dual_v = height.cross(&u);
+        let determinant = u.dot(&dual_u);
         let mut rows = Vec::with_capacity(2);
-        for (direction, range) in directions.iter().zip(ranges) {
+        for (dual, range) in [dual_u, dual_v].into_iter().zip(ranges) {
             let per = spans as f64 / ((range[1] - range[0]) * shape.radius);
-            let [x, y, z] = direction.map(|v| rational(v * per));
-            let row = [x?, y?, z?];
+            let scale = &rational(per)? / &determinant;
+            let crate::RVector3 { x, y, z } = dual.scaled(&scale);
+            let row = [x, y, z];
             let origin = row.iter().zip(centre).fold(
                 rational(range[0] * shape.radius * per)?,
                 |sum, (coefficient, coordinate)| sum + coefficient * coordinate,
@@ -686,8 +697,8 @@ mod tests {
                 },
                 Plane {
                     origin: Point3::new(q(-2), q(0), q(-2)),
-                    normal: Vector3::new(q(0), q(1), tilt.into()),
-                    ref_dir: Vector3::new(q(1), q(0), q(0)),
+                    normal: Vector3::new(tilt.into(), q(1), q(0)),
+                    ref_dir: Vector3::new(q(0), q(0), q(1)),
                 },
                 Plane {
                     origin: Point3::new(q(-2), q(-2), q(0)),
@@ -730,6 +741,22 @@ mod tests {
         for (coordinate, expected) in fitted.iter().zip(&point) {
             let error = (&coordinate.mid() - expected).abs();
             assert!(error <= Rational::parse("5e-7").unwrap(), "{error}");
+        }
+        let tilt = Rational::parse("5e-10").unwrap();
+        let near_square = solve(tilt.clone(), Rational::zero(), &mut dec);
+        let patch = NumericalCornerPatch::fit(&near_square, &Rational::one(), &mut dec).unwrap();
+        let one = Rational::one();
+        let along_height = [
+            &point[0] + &(&one + &tilt),
+            &point[1] + &one,
+            &point[2] + &one,
+        ];
+        for (before, after) in patch
+            .parameters(&point)
+            .iter()
+            .zip(patch.parameters(&along_height))
+        {
+            assert!((before - &after).abs() < Rational::parse("1e-12").unwrap());
         }
     }
 

@@ -1355,6 +1355,30 @@ fn mixed_selections_only_promote_the_named_corner_verdicts() {
     check(&doc, "fillet.unsupported-corner", "corners of three edges");
 }
 
+fn stadium_front() -> Value {
+    let mut stadium = peg();
+    stadium["steps"][0]["loops"][0][3] =
+        json!({"kind":"arc","id":"tail","centre":["0","8"],"to":["0","0"],"turn":"ccw"});
+    stadium["steps"][4]["body"] = json!("bar");
+    stadium["steps"].as_array_mut().unwrap().drain(2..4);
+    stadium
+}
+
+#[test]
+fn a_stadiums_tangent_continuation_keeps_its_refusal_work() {
+    let (result, work) = build(&parse(&stadium_front()).unwrap());
+    let BuildError::Geometry { refusal, .. } = result.unwrap_err() else {
+        panic!("expected tangent continuation refusal");
+    };
+    assert_eq!(refusal.code, "fillet.unsupported-g2-contact");
+    assert!(
+        refusal.detail.contains("fillet.unsupported-end"),
+        "{refusal:?}"
+    );
+    assert!(!work.exhausted, "{work:?}");
+    assert_eq!(work.used, 4_222, "{work:?}");
+}
+
 #[test]
 fn nonplanar_corner_verdict_precedes_chain_and_contact_refusals() {
     let side = |step: &str, segment: &str| json!({"step":step,"role":{"side":{"segment":segment}}});
@@ -1374,17 +1398,13 @@ fn nonplanar_corner_verdict_precedes_chain_and_contact_refusals() {
     };
     // Four top edges form a closed tangent chain, but each edge has two
     // distinct vertices. A selected upright shares one of their junctions.
-    let mut stadium = peg();
-    stadium["steps"][0]["loops"][0][3] =
-        json!({"kind":"arc","id":"tail","centre":["0","8"],"to":["0","0"],"turn":"ccw"});
-    let steps = stadium["steps"].as_array_mut().unwrap();
-    steps.truncate(2);
+    let mut stadium = stadium_front();
     let mut edges: Vec<_> = ["front", "nose", "back", "tail"]
         .iter()
         .map(|s| between(end("bar"), side("bar", s)))
         .collect();
     edges.push(between(side("bar", "front"), side("bar", "nose")));
-    steps.push(json!({"id":"round","op":"fillet_g2","body":"bar","radius":"2","edges":edges}));
+    stadium["steps"][2]["edges"] = json!(edges);
     check(stadium);
 
     // At (sqrt(75),5,15) the cylinder and side plane also fail the ball's

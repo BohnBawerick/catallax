@@ -128,9 +128,8 @@ impl NumericalRadiusLaw {
     /// The step runs in the guide's parameter between short binary
     /// fractions: the setback is taken to the nearest such fraction towards
     /// the corner and the flat length to one a whole number of sixteenths
-    /// from it. Along a straight edge the strip's sections are then cubic
-    /// in the parameter on each piece, which the fitted strip reproduces
-    /// from the stations named here.
+    /// from it. The 13 stations sample the cubic morph. The carrier fit
+    /// checks between stations and refines where needed.
     pub fn into_corner(
         guide: &BSplineCurve,
         radius: &Rational,
@@ -244,7 +243,8 @@ impl NumericalRadiusLaw {
         if !reference64.is_finite() {
             return Err(bad("radius law is outside binary64 range"));
         }
-        let domain = guide.domain().map(Rational::to_f64_nearest);
+        let [start, end] = guide.domain();
+        let domain = [start, end].map(Rational::to_f64_nearest);
         let mut knots: Vec<f64> = guide
             .knots()
             .iter()
@@ -277,7 +277,7 @@ impl NumericalRadiusLaw {
             law.lengths
                 .push(law.lengths.last().expect("a start") + piece);
         }
-        law.speeds = [law.speed(domain[0], dec)?, law.speed(domain[1], dec)?];
+        law.speeds = [law.speed(start, dec)?, law.speed(end, dec)?];
         law.breaks = breaks;
         let total = *law.lengths.last().expect("an end");
         if !total.is_finite() || total <= 0.0 || law.speeds.iter().any(|s| *s <= 0.0) {
@@ -291,12 +291,11 @@ impl NumericalRadiusLaw {
         &self.reference
     }
 
-    fn speed(&self, t: f64, dec: &mut Decider) -> Result<f64, Refusal> {
+    fn speed(&self, at: &Rational, dec: &mut Decider) -> Result<f64, Refusal> {
         dec.charge_work(16)?;
-        let at = rational(t)?;
         let [_, tangent] = self
             .guide
-            .first_box_reusing([&at, &at], 128, dec, &mut Vec::new())?;
+            .first_box_reusing([at, at], 128, dec, &mut Vec::new())?;
         let speed = norm(tangent.each_ref().map(|v| v.mid().to_f64_nearest()));
         if speed.is_finite() {
             Ok(speed)
@@ -309,7 +308,7 @@ impl NumericalRadiusLaw {
         let (middle, half) = (0.5 * (from + to), 0.5 * (to - from));
         let mut sum = 0.0;
         for (node, weight) in GAUSS {
-            sum += weight * self.speed(middle + half * node, dec)?;
+            sum += weight * self.speed(&rational(middle + half * node)?, dec)?;
         }
         Ok(sum * half)
     }
@@ -434,6 +433,38 @@ mod tests {
             assert_eq!(setback, Some(&ends[1 - end]));
             assert_eq!(law.morph(&ends[end]), 1.0, "end {end}");
             assert_eq!(law.morph(&ends[1 - end]), 0.0, "end {end}");
+        }
+    }
+
+    #[test]
+    fn radius_laws_measure_guides_at_rational_knots() {
+        let mut dec = Decider::default();
+        let a = Rational::from_ratio(1, 3).unwrap();
+        let b = Rational::from_ratio(4, 3).unwrap();
+        let guide = BSplineCurve::new(
+            1,
+            vec![a.clone(), a.clone(), b.clone(), b.clone()],
+            vec![
+                Point3::origin(),
+                Point3::new(Real::from_i64(6), Real::zero(), Real::zero()),
+            ],
+            vec![Real::one(); 2],
+            &mut dec,
+        )
+        .unwrap();
+        let one = Rational::one();
+        let two = Rational::from_i64(2);
+        let linear = NumericalRadiusLaw::linear(&guide, [&one, &two], &mut dec).unwrap();
+        assert_eq!(linear.scale(&a, &mut dec).unwrap().1, one.mul_pow2(-1));
+        assert_eq!(linear.scale(&b, &mut dec).unwrap().1, one);
+        let run = NumericalCornerRun {
+            corner: Rational::zero(),
+            flat: two,
+            setback: Rational::from_i64(6),
+        };
+        for end in [0, 1] {
+            let law = NumericalRadiusLaw::into_corner(&guide, &one, end, &run, &mut dec).unwrap();
+            assert!(law.corner_run_in(&a, &b));
         }
     }
 }

@@ -240,10 +240,9 @@ answer of `fillet`, `fillet_variable` and `fillet_g2`.
   the setback (`NumericalRadiusLaw::into_corner`,
   `NumericalFilletSection::IntoCorner`). Only a round that ends at the
   corner does: any other round in the selection keeps the ball's arc. The
-  step between them is made of
-  three cubics on stations at binary fractions of the edge's parameter, so
-  along a straight edge the fitted strip's cubic spans reproduce it from 13
-  stations. `station_slopes` takes the stations where the pieces meet and
+  step between them is made of three cubics. The fit starts with 13
+  stations at binary fractions of the edge's parameter, checks the carrier
+  between those stations and refines it where needed. `station_slopes` takes the stations where the pieces meet and
   keeps each slope's interpolant on one side of them.
 
 ### Agreed cases
@@ -355,3 +354,7 @@ work to the unit: the box edge 8,371, two edges 14,578, the pipe root
 - The fitted rolling-ball path still counts selected edge ends before it
   checks the same incidence for patch eligibility. Combining those scans
   remains open.
+- The patch builder still checks the full strip endpoint network after the
+  eligibility check. Collecting only the three approved ends remains open.
+- The STEP oracle still inverts each patch seam point twice. Sharing the
+  derivative evaluation used for the normal and the second form remains open.

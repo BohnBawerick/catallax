@@ -588,6 +588,7 @@ mod tests {
             (3.0, 0),
         ];
         let (face, edges) = band(cylinder(), &legs);
+        assert_eq!(seam_meets_rim(&face, &edges), Some(1));
         assert_eq!(cut(&face, &edges, &[]), Some(6));
     }
 

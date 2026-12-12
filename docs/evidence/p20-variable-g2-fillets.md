@@ -210,8 +210,9 @@ answer of `fillet`, `fillet_variable` and `fillet_g2`.
   A clear seam keeps the original walk, refusal order and work.
 - **A tangent face that cuts the strip.** The peg's wall is tangent to the
   bar's front face along the line where the rolled edge ends, and no edge
-  runs on from there. For a G2 strip at a tangent cylinder wall, the end
-  check looks for an edge that runs on (`runs_on` in
+  runs on from there. The tangent-cylinder cut requires a G2 strip and a
+  cylinder with a closed circular rim. The end check looks for an edge
+  that runs on (`runs_on` in
   `evaluate_numerical_fillet.rs`). Other tangent ends keep the earlier
   refusal. The partial-chain case still uses 9,245 work units. The strip's
   rail on the front face touches the wall at one point. If the ordinary cut

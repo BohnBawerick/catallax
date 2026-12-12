@@ -775,6 +775,9 @@ impl NumericalFilletSpine {
                 "a radius law scales offsets of its reference radius only",
             ));
         }
+        if !law.accepts_guide(&guide) {
+            return Err(bad("a corner run must use the guide it was measured on"));
+        }
         Self::trace_problem(
             Problem {
                 supports,

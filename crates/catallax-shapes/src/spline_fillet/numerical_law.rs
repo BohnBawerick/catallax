@@ -286,6 +286,10 @@ impl NumericalRadiusLaw {
         &self.reference
     }
 
+    pub(super) fn accepts_guide(&self, guide: &BSplineCurve) -> bool {
+        !matches!(&self.shape, Shape::Constant(Some(_))) || self.guide.same_definition(guide)
+    }
+
     fn speed(&self, at: &Rational, dec: &mut Decider) -> Result<f64, Refusal> {
         dec.charge_work(16)?;
         let [_, tangent] = self
@@ -481,9 +485,18 @@ mod tests {
             assert!(law.corner_run_in(&a, &b));
             let marks = law.marks();
             assert!(marks.windows(2).all(|pair| pair[0] < pair[1]));
-            let transition_middle = (&marks[0] + marks.last().unwrap()).mul_pow2(-1);
-            assert!((law.morph(&transition_middle) - 0.5).abs() < 1e-12);
             let ends = [&a, &b];
+            let from_corner = |numerator, denominator| {
+                let share = Rational::from_ratio(numerator, denominator).unwrap();
+                ends[end] + &(&(ends[1 - end] - ends[end]) * &share)
+            };
+            let flat = if end == 0 {
+                &marks[0]
+            } else {
+                marks.last().unwrap()
+            };
+            assert_eq!(flat, &from_corner(1, 4), "end {end}");
+            assert!((law.morph(&from_corner(5, 8)) - 0.5).abs() < 1e-12, "end {end}");
             assert_eq!(law.morph(ends[end]), 1.0);
             assert_eq!(law.morph(ends[1 - end]), 0.0);
         }

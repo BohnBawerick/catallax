@@ -123,6 +123,27 @@ fn morphing_sections_require_an_open_strip_with_a_corner_run() {
     let corner = |dec: &mut Decider| {
         Some(NumericalRadiusLaw::into_corner(&guide, &one, 0, &run, dec).unwrap())
     };
+    let walk = |curve: &BSplineCurve, law, [lo, hi]: [&str; 2], dec: &mut Decider| {
+        let supports = [
+            (axis(1, 0, 0), axis(0, 1, 0)),
+            (axis(0, 1, 0), axis(1, 0, 0)),
+        ]
+        .map(|(n, r)| {
+            let plane = Plane::new(point(0, 0, 0), n, r, dec).unwrap();
+            NumericalFilletSupport::new(Surface::Plane(plane), Rational::from_i64(-1), dec)
+                .unwrap()
+        });
+        let range = [lo, hi].map(|s| Rational::parse(s).unwrap());
+        let z = &range[0] * &Rational::from_i64(6);
+        let seed = [[-&one, z.clone()], [-&one, -&z]];
+        let tol = Rational::parse("1e-6").unwrap();
+        match law {
+            None => NumericalFilletSpine::walk(supports, curve.clone(), range, seed, tol, dec),
+            Some(law) => {
+                NumericalFilletSpine::walk_with_law(supports, curve.clone(), range, seed, tol, law, dec)
+            }
+        }
+    };
     for (law, closed, lo, hi) in [
         (None, false, "0", "1"),
         (Some(linear), false, "0", "1"),
@@ -131,32 +152,7 @@ fn morphing_sections_require_an_open_strip_with_a_corner_run() {
         (corner(&mut dec), false, "1/4", "1"), // misses the patch start
         (corner(&mut dec), false, "0", "3/8"), // misses the end of the run
     ] {
-        let supports = [
-            (axis(1, 0, 0), axis(0, 1, 0)),
-            (axis(0, 1, 0), axis(1, 0, 0)),
-        ]
-        .map(|(n, r)| {
-            let plane = Plane::new(point(0, 0, 0), n, r, &mut dec).unwrap();
-            NumericalFilletSupport::new(Surface::Plane(plane), Rational::from_i64(-1), &mut dec)
-                .unwrap()
-        });
-        let range = [lo, hi].map(|s| Rational::parse(s).unwrap());
-        let z = &range[0] * &Rational::from_i64(6);
-        let seed = [[-&one, z.clone()], [-&one, -&z]];
-        let tol = Rational::parse("1e-6").unwrap();
-        let spine = match law {
-            None => NumericalFilletSpine::walk(supports, guide.clone(), range, seed, tol, &mut dec),
-            Some(law) => NumericalFilletSpine::walk_with_law(
-                supports,
-                guide.clone(),
-                range,
-                seed,
-                tol,
-                law,
-                &mut dec,
-            ),
-        }
-        .unwrap();
+        let spine = walk(&guide, law, [lo, hi], &mut dec).unwrap();
         let result = if closed {
             NumericalSplineFillet::fit_closed_section(
                 spine,
@@ -172,6 +168,29 @@ fn morphing_sections_require_an_open_strip_with_a_corner_run() {
             "{refusal:?}"
         );
     }
+
+    let longer = BSplineCurve::new(
+        1,
+        guide.knots().to_vec(),
+        vec![point(0, 0, 0), point(0, 0, 12)],
+        vec![Real::one(); 2],
+        &mut dec,
+    )
+    .unwrap();
+    let law = corner(&mut dec);
+    let Err(refusal) = walk(&longer, law, ["0", "1"], &mut dec) else {
+        panic!("a corner run measured on the shorter guide must refuse");
+    };
+    assert_eq!(refusal.code, "fillet.numerical-spine");
+    assert_eq!(
+        refusal.detail,
+        "a corner run must use the guide it was measured on"
+    );
+
+    let law = corner(&mut dec);
+    let spine = walk(&guide, law, ["0", "1"], &mut dec).unwrap();
+    NumericalSplineFillet::fit_section(spine, &NumericalFilletSection::IntoCorner, &mut dec)
+        .unwrap();
 }
 
 #[test]

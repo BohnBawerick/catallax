@@ -400,11 +400,15 @@ impl Fit<'_> {
     }
 }
 
+fn needs_kink_strip(degree: usize, left: &OffsetInterval, right: &OffsetInterval) -> bool {
+    right.source_span - left.source_span + 1 >= degree
+}
+
 pub(super) fn fit_kind(degrees: [usize; 2], initial: &[Vec<OffsetInterval>; 2]) -> (bool, bool) {
     let ruled = degrees.contains(&1) && initial.iter().any(|axis| axis.len() > 1);
     let kinked = initial.iter().zip(degrees).any(|(axis, degree)| {
         axis.windows(2)
-            .any(|pair| pair[1].source_span - pair[0].source_span + 1 >= degree)
+            .any(|pair| needs_kink_strip(degree, &pair[0], &pair[1]))
     });
     (ruled, kinked)
 }

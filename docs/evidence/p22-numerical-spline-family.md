@@ -103,8 +103,8 @@ rounding bound is added to the largest rectangle bound.
 ### Single faces on the final measured revision
 
 The face, whole-file and timing runs used batch 2 `crates/` tree
-`196b6cde9dff1736c4e403078385780e2016a7df` (build snapshot
-`9f51542215f77164aae4a059860f156996e43698`, before adding these measurements).
+`dec4a46edf34f1ed3a55d082c827a26baf11b1b8` (build snapshot
+`41c72d37910176b50b70d8f8fd55c890f61c3206`, before adding these measurements).
 Each legacy fit below stopped at its 100M cap. Extended work covers the
 face definition, trim admission and export attempt, not just the fit.
 These six witnesses are not a complete face census.
@@ -178,19 +178,24 @@ elapsed-time samples per revision at the uncapped allowance.
 
 | File | Main (s) | Batch 2 (s) | Charged open work, both revisions |
 | --- | ---: | ---: | ---: |
-| `00009391` | 16.945 | 16.620 | 1,037,453,218 |
-| `00009712` | 32.385 | 36.820 | 183,673,050 |
+| `00009391` | 17.310 | 16.310 | 1,037,453,218 |
+| `00009712` | 40.595 | 47.745 | 183,673,050 |
 
-`00009391` stayed within the 10% band. **`00009712` measured 13.7% slower**
-at unchanged charged work, outside the band. Its main samples varied from
-28.34 to 36.43 s; the two batch 2 samples were 35.97 and 37.67 s. The
+`00009391` stayed within the 10% band. **`00009712` measured 17.6% slower**
+at unchanged charged work, outside the band. Its main samples were 48.27
+and 32.92 s; the two batch 2 samples were 59.42 and 36.07 s. The
 earlier speedups did not hold after removing the crease shortcut and
 restoring main's legacy trim work.
 Connectivity is decided by the usual atlas check in both passes. The two
 timing cases kept their body tiers: `00009391` emitted identical STEP bytes
 and `00009712` emitted no body on either revision.
 
-Historical checkpoints, both compared against the same main revision:
+Historical checkpoints, all compared against the same main revision:
+
+- `9f51542215f77164aae4a059860f156996e43698` matched 147 completed
+  pairs, three deadline stops and the six face rows above. Its elapsed-time
+  means were 16.945 to 16.620 s on `00009391` and 32.385 to 36.820 s on
+  `00009712`.
 
 - `028317fd6954fbdd1ecc7705b8d84433e644fae3` matched 147 census pairs,
   including a serial replay of uncapped `00000773`, with the same three

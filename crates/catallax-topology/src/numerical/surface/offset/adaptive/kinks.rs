@@ -103,8 +103,7 @@ pub(super) fn plan(
         let mut widths = reserve(spans.len() + 1, dec)?;
         widths.push(f64::INFINITY);
         for pair in spans.windows(2) {
-            let multiplicity = pair[1].source_span - pair[0].source_span;
-            if multiplicity + 1 < source.degrees()[axis] {
+            if !needs_kink_strip(source.degrees()[axis], &pair[0], &pair[1]) {
                 widths.push(f64::INFINITY);
                 continue;
             }

@@ -562,6 +562,14 @@ impl Plan {
         dec: &mut Decider,
     ) -> Result<usize, ComparisonBuildRefusal> {
         let (radius, roll_over) = (settings.radius, settings.roll_over);
+        // A curvature corner's patch is fitted geometry with no field
+        // construction, and the rolling ball's corner is not that patch.
+        if settings.closure == catallax_recipe::FilletCorner::Curvature {
+            return Err(ComparisonBuildRefusal::Ordinary(Refusal::new(
+                "fillet.unsupported-corner",
+                "a curvature-continuous corner has no field construction",
+            )));
+        }
         if matches!(
             settings.overflow,
             Some(catallax_recipe::FilletOverflow::KeepNeighbours(_))

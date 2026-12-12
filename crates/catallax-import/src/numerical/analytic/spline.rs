@@ -334,15 +334,13 @@ impl OffsetFits {
                     || (!input.distance.is_zero()
                         && matches!(source.is_revolution_basis(basis_entity), Ok(true)))
                     || self.fits.iter().any(|cached| cached.input == input);
+                // The admission pass drops this body's cache if no retry remains.
                 self.refused = may_retry.then(|| LegacyRefusal {
                     source: source.clone(),
                     input,
                     error,
                     adaptive_eligible,
                 });
-                if !may_retry {
-                    self.fits.clear();
-                }
                 Err(message)
             }
         }
@@ -1193,6 +1191,16 @@ fn p22_offset_basis(
 }
 
 #[cfg(test)]
+fn p22_refunded_carrier(build: impl FnOnce() -> Carrier) -> Carrier {
+    let mut carrier = None;
+    let _: Result<(), ()> = catallax_numbers::refund_on_refusal(|| {
+        carrier = Some(build());
+        Err(())
+    });
+    carrier.unwrap()
+}
+
+#[cfg(test)]
 fn p22_global_fit_work(face: &crate::Face, tolerance: &Rational, budget: u64) -> u64 {
     let (basis, distance) = p22_offset_basis(face, false, &mut Decider::default());
     let target = tolerance / &Rational::from_i64(OFFSET_SHARE);
@@ -1211,7 +1219,11 @@ fn p22_global_fit_work(face: &crate::Face, tolerance: &Rational, budget: u64) ->
 }
 
 #[cfg(test)]
-fn p22_carrier_work_without_fit(face: &crate::Face, net: &RationalSplineSurface, budget: u64) -> u64 {
+fn p22_carrier_work_without_fit(
+    face: &crate::Face,
+    net: &RationalSplineSurface,
+    budget: u64,
+) -> u64 {
     catallax_numbers::with_operation_budget(budget, || {
         let mut dec = Decider::default();
         p22_offset_basis(face, true, &mut dec);
@@ -1424,7 +1436,7 @@ fn p22_declined_meridian_retry_surfaces_deadline_after_refund() {
 
 #[cfg(test)]
 #[test]
-fn p22_ineligible_legacy_offset_releases_prior_proof() {
+fn p22_collapsed_legacy_offset_is_ineligible_for_retry() {
     use catallax_numbers::with_operation_budget;
 
     let step = p22_direct_and_revolution_offset_step().replace(
@@ -1459,14 +1471,14 @@ fn p22_ineligible_legacy_offset_releases_prior_proof() {
         };
         assert!(error.detail.contains("normal"), "{error:?}");
         assert!(!offsets.has_refusal());
-        assert!(offsets.fits.is_empty());
+        assert!(!offsets.prepare_retry(&mut Decider::default()).unwrap());
     });
 }
 
 #[cfg(test)]
 #[test]
 fn p22_offset_carrier_replays_legacy_revolution_once() {
-    use catallax_numbers::{current_operation_work, refund_on_refusal, with_operation_budget};
+    use catallax_numbers::{current_operation_work, with_operation_budget};
 
     let file = p22_offset_file(&p22_revolution_offset_step(1));
     let solid = &file.solids[0];
@@ -1497,13 +1509,11 @@ fn p22_offset_carrier_replays_legacy_revolution_once() {
     let mut offsets = OffsetFits::default();
     let mut refunded_legacy = |face| {
         let (legacy, refunded) = with_operation_budget(budget, || {
-            refund_on_refusal(|| {
-                Err::<(), _>(build(face, false, &mut offsets).unwrap().unwrap())
-            })
+            p22_refunded_carrier(|| build(face, false, &mut offsets).unwrap().unwrap())
         });
         assert_eq!(refunded.used, 0);
         assert!(refunded.refunded >= fit_work);
-        legacy.unwrap_err()
+        legacy
     };
     let legacy = refunded_legacy(first);
     assert_eq!(refunded_legacy(second).source, legacy.source);
@@ -1533,7 +1543,7 @@ fn p22_offset_carrier_replays_legacy_revolution_once() {
 #[cfg(test)]
 #[test]
 fn p22_revolution_reuses_matching_direct_certificate() {
-    use catallax_numbers::{current_operation_work, refund_on_refusal, with_operation_budget};
+    use catallax_numbers::{current_operation_work, with_operation_budget};
 
     // The authored plane is exactly the cylinder's unit tangent strip.
     // Its angular degree and control count cannot match the cylinder's sweep.
@@ -1565,10 +1575,7 @@ fn p22_revolution_reuses_matching_direct_certificate() {
     assert_eq!(cold_work.refunded, 0);
     let ((legacy, direct_work), _) = with_operation_budget(budget, || {
         let mut offsets = OffsetFits::default();
-        let legacy = refund_on_refusal(|| {
-            Err::<(), _>(build(direct, false, &mut offsets).unwrap().unwrap())
-        })
-        .unwrap_err();
+        let legacy = p22_refunded_carrier(|| build(direct, false, &mut offsets).unwrap().unwrap());
         let refunded = current_operation_work();
         assert_eq!(refunded.used, 0);
         assert!(refunded.refunded >= fit_work);

@@ -103,8 +103,8 @@ rounding bound is added to the largest rectangle bound.
 ### Single faces on the final measured revision
 
 The face, whole-file and timing runs used batch 2 `crates/` tree
-`dec4a46edf34f1ed3a55d082c827a26baf11b1b8` (build snapshot
-`41c72d37910176b50b70d8f8fd55c890f61c3206`, before adding these measurements).
+`ad377b7fd98373143997311fb1692ca8f7586f3e` (build snapshot
+`7c017045d23b5ffa2fdab765ae3d970edc825e5a`, before adding these measurements).
 Each legacy fit below stopped at its 100M cap. Extended work covers the
 face definition, trim admission and export attempt, not just the fit.
 These six witnesses are not a complete face census.
@@ -156,6 +156,9 @@ The same three uncapped inputs stopped at the deadline on both revisions:
 open outcomes, body tiers and refusals, charged work, STEP digests and raw
 builder outcomes. No completed case gained or lost a checked whole-file
 export. There was no charged-work increase on a completed untouched case.
+The parallel batch 2 run also stopped on uncapped `00000773`. Running that
+input alone with the same deadline matched main on all 109 body outcomes,
+106 raw captures and 19,465,478,163 charged work units.
 
 At the earlier checkpoint described below, an interval control run kept
 the two old non-certificate outcomes and changed nothing else. The 147
@@ -179,12 +182,12 @@ elapsed-time samples per revision at the uncapped allowance.
 
 | File | Main (s) | Batch 2 (s) | Charged open work, both revisions |
 | --- | ---: | ---: | ---: |
-| `00009391` | 17.310 | 16.310 | 1,037,453,218 |
-| `00009712` | 40.595 | 47.745 | 183,673,050 |
+| `00009391` | 18.255 | 19.220 | 1,037,453,218 |
+| `00009712` | 30.975 | 41.190 | 183,673,050 |
 
-`00009391` stayed within the 10% band. **`00009712` measured 17.6% slower**
-at unchanged charged work, outside the band. Its main samples were 48.27
-and 32.92 s; the two batch 2 samples were 59.42 and 36.07 s. The
+`00009391` stayed within the 10% band. **`00009712` measured 33.0% slower**
+at unchanged charged work, outside the band. Its main samples were 32.35
+and 29.60 s; the two batch 2 samples were 41.11 and 41.27 s. The
 earlier speedups did not hold after removing the crease shortcut and
 restoring main's legacy trim work.
 Connectivity is decided by the usual atlas check in both passes. The two
@@ -192,6 +195,11 @@ timing cases kept their body tiers: `00009391` emitted identical STEP bytes
 and `00009712` emitted no body on either revision.
 
 Historical checkpoints, all compared against the same main revision:
+
+- `41c72d37910176b50b70d8f8fd55c890f61c3206` matched 147 completed
+  pairs, three deadline stops and the six face rows above. Its elapsed-time
+  means were 17.310 to 16.310 s on `00009391` and 40.595 to 47.745 s on
+  `00009712`.
 
 - `9f51542215f77164aae4a059860f156996e43698` matched 147 completed
   pairs, three deadline stops and the six face rows above. Its elapsed-time

@@ -184,12 +184,11 @@ fn angular_direction(
 /// from the ring down the meridian of the rim's first vertex, and ends it
 /// there. A rim edge along the axis, such as the line where a block's side
 /// meets a cylinder's wall, can put a second rim vertex on that segment, and
-/// then the seam would run through that vertex and along that edge. Admission
-/// refuses such a seam. A rim vertex on the same meridian beyond the seam's
-/// end does not count: the seam does not reach it, and the body is left as
-/// it is. Two u values count as one meridian within 2^-40 of a turn's angle:
-/// rule T1's floor is 1e-11 of the body's size at least, so admission refuses
-/// a seam that passes a vertex that closely.
+/// then the seam would run through that vertex and along that edge. A rim
+/// that turns back over itself can pass over the segment between two of its
+/// vertices. Admission refuses such a seam. A rim vertex on the same
+/// meridian beyond the seam's end does not count: the seam does not reach
+/// it, and the body is left as it is.
 pub(super) fn seam_meets_rim(face: &NumericalFace, edges: &[NumericalEdge]) -> Option<usize> {
     if !matches!(face.surface, Surface::Cylinder(_)) {
         return None;
@@ -210,14 +209,53 @@ pub(super) fn seam_meets_rim(face: &NumericalFace, edges: &[NumericalEdge]) -> O
     // The seam's segment: from the ring's height to the rim's first vertex.
     let [seam, end] = &row.first()?.uv[0];
     let ring = &face.loops[1 - rim].first()?.uv[0][1];
-    let (low, high) = if ring < end { (ring, end) } else { (end, ring) };
-    row.iter()
-        .any(|trim| {
-            trim.uv.iter().any(|[u, v]| {
-                v > low && v < high && turn_gap((u - seam).to_f64_nearest()) <= SAME_MERIDIAN
-            })
-        })
-        .then_some(rim)
+    seam_meets(row, seam.to_f64_nearest(), [ring, end]).then_some(rim)
+}
+
+/// Whether a seam on the meridian `seam`, between the two heights `ends`,
+/// meets the rim `row` anywhere but at those heights: at a rim vertex,
+/// along a rim edge on its meridian, or across a rim edge that passes over
+/// it. A rim edge is taken as straight in u and v, which a cylinder's
+/// circles, its level lines, and its lines along the axis, its meridians,
+/// are. Two u values count as one meridian within 2^-40 of a turn's angle:
+/// rule T1's floor is 1e-11 of the body's size at least, so admission refuses
+/// a seam that passes a vertex that closely.
+pub(super) fn seam_meets(row: &[NumericalTrim], seam: f64, ends: [&Rational; 2]) -> bool {
+    let [low, high] = if ends[0] < ends[1] {
+        ends
+    } else {
+        [ends[1], ends[0]]
+    };
+    let inside = |v: &Rational| v > low && v < high;
+    let (low64, high64) = (low.to_f64_nearest(), high.to_f64_nearest());
+    let turn = std::f64::consts::TAU;
+    row.iter().any(|trim| {
+        let [[u0, v0], [u1, v1]] = &trim.uv;
+        let (a, b) = (u0.to_f64_nearest() - seam, u1.to_f64_nearest() - seam);
+        let on = [a, b].map(|gap| turn_gap(gap) <= SAME_MERIDIAN);
+        if on[0] && inside(v0) || on[1] && inside(v1) {
+            return true;
+        }
+        if on[0] && on[1] && (b - a).abs() <= SAME_MERIDIAN {
+            // An edge along the meridian, where its heights and the seam's
+            // overlap.
+            let (bottom, top) = if v0 < v1 { (v0, v1) } else { (v1, v0) };
+            return bottom.max(low) < top.min(high);
+        }
+        // Where the edge passes over the meridian between its own ends.
+        let (from, to) = (a.min(b), a.max(b));
+        let mut pass = ((from + SAME_MERIDIAN) / turn).ceil() * turn;
+        while pass < to - SAME_MERIDIAN {
+            let share = (pass - a) / (b - a);
+            let (v0, v1) = (v0.to_f64_nearest(), v1.to_f64_nearest());
+            let height = v0 + share * (v1 - v0);
+            if height > low64 && height < high64 {
+                return true;
+            }
+            pass += turn;
+        }
+        false
+    })
 }
 
 /// The angle between two meridians whose u values differ by `delta`.
@@ -225,7 +263,7 @@ pub(super) fn turn_gap(delta: f64) -> f64 {
     (delta - (delta / std::f64::consts::TAU).round() * std::f64::consts::TAU).abs()
 }
 
-/// See [`seam_meets_rim`].
+/// See [`seam_meets`].
 const SAME_MERIDIAN: f64 = 1.0 / (1u64 << 40) as f64;
 
 pub(super) fn close_band(

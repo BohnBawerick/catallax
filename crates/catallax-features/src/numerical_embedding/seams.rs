@@ -2,8 +2,9 @@
 //! no room.
 //!
 //! [`rings::close_band`] ends a cylinder band's seam at the rim's first
-//! vertex. Where another rim vertex lies on the seam before its end
-//! ([`rings::seam_meets_rim`]), admission refuses the body. Such a body is
+//! vertex. Where the seam meets the rim before its end, at another vertex
+//! or where the rim passes over it ([`rings::seam_meets_rim`]), admission
+//! refuses the body. Such a body is
 //! embedded from a scratch copy in which one rim arc is cut in two at a new
 //! vertex and the rim starts there. The cut changes no surface and no curve.
 //! A body whose seam is clear is embedded as it is.
@@ -57,10 +58,12 @@ pub(super) fn possible(model: &Model, body: BodyId) -> bool {
 }
 
 /// The cut for the band `face`, whose rim is its loop `rim`: the middle of
-/// the rim arc that turns furthest round the axis, among the arcs whose
-/// middle meridian meets no rim vertex. Arcs that turn equally far are taken
-/// in the rim's order. No edge of `keep` is cut: an operation that builds on
-/// an edge of the body finds it whole in the embedding.
+/// the rim arc that turns furthest round the axis, among the arcs a seam
+/// can reach: the arc's middle meridian passes no rim vertex, and the seam
+/// from the ring down to the arc meets no other part of the rim
+/// ([`rings::seam_meets`]). Arcs that turn equally far are taken in the
+/// rim's order. No edge of `keep` is cut: an operation that builds on an
+/// edge of the body finds it whole in the embedding.
 pub(super) fn plan(
     id: FaceId,
     face: &NumericalFace,
@@ -71,6 +74,9 @@ pub(super) fn plan(
     dec: &mut Decider,
 ) -> Result<Option<Cut>, Refusal> {
     let row = &face.loops[rim];
+    let Some(ring) = face.loops[1 - rim].first() else {
+        return Ok(None);
+    };
     let u = |trim: &NumericalTrim, end: usize| trim.uv[end][0].to_f64_nearest();
     let mut arcs: Vec<_> = row
         .iter()
@@ -92,7 +98,8 @@ pub(super) fn plan(
         let clear = row
             .iter()
             .all(|other| (0..2).all(|end| rings::turn_gap(u(other, end) - middle) >= CLEAR));
-        if !clear {
+        // An arc of a cylinder's rim is a level line: one height.
+        if !clear || rings::seam_meets(row, middle, [&ring.uv[0][1], &trim.uv[0][1]]) {
             continue;
         }
         let edge = &edges[trim.edge];

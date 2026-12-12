@@ -125,7 +125,22 @@ pub fn threads() -> usize {
 /// Forces the kernel's thread count for this process, or restores the default
 /// with `None`. One thread runs every proof on the request's own thread.
 pub fn set_threads(count: Option<NonZeroUsize>) {
+    let state = lock(&POOL.state);
     FORCED_THREADS.store(count.map_or(0, NonZeroUsize::get), Ordering::Relaxed);
+    if state.jobs.is_empty() {
+        return;
+    }
+    if threads() == 1 {
+        for job in &state.jobs {
+            // Pair with the writer's eligibility check under this lock so
+            // the notification cannot be lost before it goes to sleep.
+            let _finished = lock(&job.finished);
+            job.all_finished.notify_all();
+        }
+    } else {
+        drop(state);
+        POOL.wake.notify_all();
+    }
 }
 
 /// Hands the loops marked with [`run_ahead!`](crate::run_ahead) to worker
@@ -142,7 +157,8 @@ pub fn set_run_ahead_loops(on: bool) {
 
 /// Hands loops to workers as [`set_run_ahead_loops`] does, and makes every
 /// loop wait until its workers have finished before the writer goes on, so
-/// that each recorded decision is adopted. Tests use this to compare complete
+/// that each recorded decision is adopted. If the thread count drops to one,
+/// unclaimed items are left to the writer. Tests use this to compare complete
 /// replays against one thread without depending on timing. The
 /// `CATALLAX_RUN_AHEAD=wait` environment variable does the same.
 #[doc(hidden)]
@@ -1564,6 +1580,16 @@ impl Job {
         *lock(&self.finished) += 1;
         self.all_finished.notify_all();
     }
+
+    fn wait_for_workers(&self) {
+        let mut finished = lock(&self.finished);
+        while *finished < self.len && threads() > 1 {
+            finished = self
+                .all_finished
+                .wait(finished)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
 }
 
 struct Pool {
@@ -1593,10 +1619,13 @@ const WORKER_STACK: usize = 256 << 20;
 #[cfg(not(target_pointer_width = "64"))]
 const WORKER_STACK: usize = 8 << 20;
 
-// Returns whether any worker exists to take the job.
+// Returns whether any worker can take the job.
 fn submit(job: &Arc<Job>, items: usize) -> bool {
-    let wanted = threads().saturating_sub(1);
     let mut state = lock(&POOL.state);
+    let wanted = threads().saturating_sub(1);
+    if wanted == 0 {
+        return false;
+    }
     state.jobs.push(job.clone());
     while state.workers < wanted {
         let id = state.workers;
@@ -1847,13 +1876,7 @@ impl RunAhead {
         WRITER.with(|tables| tables.borrow_mut().push(table));
         ENGAGED.set(true);
         if submit(&job, self.len - index - 1) && wait {
-            let mut finished = lock(&job.finished);
-            while *finished < self.len {
-                finished = job
-                    .all_finished
-                    .wait(finished)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
+            job.wait_for_workers();
         }
         self.job = Some(job);
     }
@@ -2195,13 +2218,7 @@ impl<T: Send + Sync + 'static> ValuesAhead<T> {
             all_finished: Condvar::new(),
         });
         if submit(&job, self.len - index - 1) && wait {
-            let mut finished = lock(&job.finished);
-            while *finished < self.len {
-                finished = job
-                    .all_finished
-                    .wait(finished)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
+            job.wait_for_workers();
         }
         self.job = Some((job, values));
     }

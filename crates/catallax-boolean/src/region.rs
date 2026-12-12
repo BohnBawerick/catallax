@@ -1405,6 +1405,28 @@ mod tests {
     // then would have charged the writer for work it never does.
     #[test]
     fn an_item_that_missed_the_loops_cache_is_the_writers_to_run() {
+        const CHILD: &str = "CATALLAX_REGION_CACHE_TEST_CHILD";
+        // `ask` changes process-wide worker settings. Only this test runs
+        // in the child, so those changes cannot affect another Boolean.
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "region::tests::an_item_that_missed_the_loops_cache_is_the_writers_to_run",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+
         let (one, _) = ask(1, u64::MAX);
         let first = [vec![1], vec![0], vec![0], vec![1], vec![1]];
         assert_eq!(one.0[..5], first.clone().map(Ok::<_, Refusal>));

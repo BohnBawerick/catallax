@@ -383,9 +383,9 @@ pub(crate) fn build(
                     if speed.is_zero() {return Err(bad("the pocket lip has no direction"));}
                     let extra = (mixed.ball.radius()+tolerance)/speed;
                     bounds[slot] = if bounds[slot] < bounds[1-slot] {
-                        &bounds[slot] - extra
+                        &bounds[slot] - &extra
                     } else {
-                        &bounds[slot] + extra
+                        &bounds[slot] + &extra
                     };
                 }
                 let t = project_with_bounds(edge, &d.vertices[vertex].position, bounds, tolerance, dec)

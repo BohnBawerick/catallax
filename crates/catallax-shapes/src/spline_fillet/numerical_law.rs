@@ -373,3 +373,39 @@ impl NumericalRadiusLaw {
         Ok((scale, rational(scale)?))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setback_as_long_as_its_guide_is_placed_within_the_measured_length() {
+        // A straight guide of speed 6: its measured length is a binary64 sum
+        // that can fall a rounding short of 6, and the setback is 6.
+        let mut dec = Decider::default();
+        let q = |n: i64| Real::from_rational(Rational::from_i64(n));
+        let guide = BSplineCurve::new(
+            1,
+            [0, 0, 1, 1].map(Rational::from_i64).to_vec(),
+            vec![Point3::new(q(0), q(0), q(0)), Point3::new(q(6), q(0), q(0))],
+            vec![Real::one(); 2],
+            &mut dec,
+        )
+        .unwrap();
+        let run = NumericalCornerRun {
+            corner: Rational::from_i64(1),
+            flat: Rational::from_i64(2),
+            setback: Rational::from_i64(6),
+        };
+        for end in 0..2 {
+            let law =
+                NumericalRadiusLaw::into_corner(&guide, &Rational::one(), end, &run, &mut dec)
+                    .unwrap();
+            // The corner's section at the corner's end of the guide, the
+            // ball's arc at the other.
+            let ends = [Rational::zero(), Rational::one()];
+            assert_eq!(law.morph(&ends[end]), 1.0, "end {end}");
+            assert_eq!(law.morph(&ends[1 - end]), 0.0, "end {end}");
+        }
+    }
+}

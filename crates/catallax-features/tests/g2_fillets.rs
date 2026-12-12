@@ -1482,6 +1482,7 @@ fn a_corner_of_faces_not_square_to_each_other_refuses_by_name() {
     let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
         panic!("expected a geometric refusal");
     };
+    assert_eq!(refusal.code, "fillet.unsupported-corner", "{refusal:?}");
     assert!(
         refusal
             .detail

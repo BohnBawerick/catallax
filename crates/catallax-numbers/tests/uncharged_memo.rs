@@ -65,7 +65,7 @@ fn memo_fill_charges_and_private_proof_events_stay_out_of_the_span() {
     let sample = |cold| {
         let (((), work), span) = with_work_span_on_this_thread(|| {
             with_operation_budget(100, || {
-                let dec = Decider::default();
+                let mut dec = Decider::default();
                 if cold {
                     uncharged_memo(|| {
                         uncharged_memo(|| dec.enclose_at(&root(), 96).unwrap());

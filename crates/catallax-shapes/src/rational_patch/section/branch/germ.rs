@@ -103,7 +103,10 @@ impl PatchSectionBranch {
             }
             let at = match known {
                 Some(at) => Some(at),
-                None => patch.parameters_at(point, dec)?,
+                None => match self.placed.get(point, dec)? {
+                    Some((cell, _, Some(at))) if self.cells[cell].chart == chart => Some(at),
+                    _ => patch.parameters_at(point, dec)?,
+                },
             };
             let Some(at) = at else { continue };
             for (index, cell) in self

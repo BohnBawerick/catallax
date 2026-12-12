@@ -38,6 +38,12 @@ const CRATES: [&str; 7] = [
 const MACHINERY: [&str; 2] = ["catallax-numbers/src/ahead.rs", "catallax-step/src/uv.rs"];
 
 const KNOWN: &[(&str, &str, Kind)] = &[
+    // The weak token identifies a budgeted writer and stores no proof.
+    (
+        "catallax-numbers/src/decider.rs",
+        "request",
+        Kind::Uncharged,
+    ),
     // The thread-local scope drops its reciprocals on exit. Each logical
     // reciprocal counts the same work whether it fills the cache or not.
     (
@@ -223,6 +229,13 @@ const KNOWN: &[(&str, &str, Kind)] = &[
     (
         "catallax-shapes/src/rational_patch.rs",
         "ahead_beziers",
+        Kind::Guarded,
+    ),
+    // Points a patch or a section branch has placed in its parameters.
+    // Placing one is charged: only the writer keeps and reads the list.
+    (
+        "catallax-shapes/src/rational_patch.rs",
+        "writer",
         Kind::Guarded,
     ),
     // A fitted strip's chart supports. Building one is charged: the writer

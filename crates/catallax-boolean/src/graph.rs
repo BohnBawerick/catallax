@@ -185,10 +185,20 @@ fn add_curve(
     let _append = catallax_numbers::work_span::append();
     #[cfg(feature = "work-span")]
     let span_tasks = catallax_numbers::work_span::search("carrier merge");
+    let bounds = crate::carrier_bounds::enclosure(model.geom(), curve);
     let mut ahead = catallax_numbers::run_ahead!(dec, pool.len());
     for (index, &other) in pool.iter().enumerate() {
         #[cfg(feature = "work-span")]
         let _span_task = span_tasks.task();
+        // Carriers whose boxes are apart are different curves. The boxes
+        // are hardware intervals and cost no work.
+        if let (Some(a), Some(b)) = (
+            &bounds,
+            crate::carrier_bounds::enclosure(model.geom(), other),
+        ) && (0..3).any(|axis| a[axis].hi() < b[axis].lo() || b[axis].hi() < a[axis].lo())
+        {
+            continue;
+        }
         if ends.differ(model, curve, other, dec) {
             continue;
         }
@@ -694,6 +704,37 @@ pub(crate) fn containing_faces(
     Ok(result)
 }
 
+/// Whether a box proves `position` off the face: the control nets of a
+/// rational patch, or the boundary of a plane face, which holds the face in
+/// its hull. `false` proves nothing.
+fn box_excludes(model: &Model, face: FaceId, position: &catallax_shapes::Point3) -> bool {
+    let f = model.face(face);
+    let surface = model.geom().surface(f.surface);
+    if crate::carrier_bounds::point_misses_patch(surface, position) {
+        return true;
+    }
+    if !matches!(surface, catallax_shapes::Surface::Plane(_)) || f.loops.is_empty() {
+        return false;
+    }
+    let mut bounds: Option<[catallax_numbers::Interval; 3]> = None;
+    for &lp in &f.loops {
+        let Loop::Coedges(coedges) = model.loop_(lp) else {
+            return false;
+        };
+        for &coedge in coedges {
+            let edge = model.coedge(coedge).edge;
+            let Some(next) = crate::carrier_bounds::edge_enclosure(model, edge) else {
+                return false;
+            };
+            bounds = Some(match bounds {
+                None => next,
+                Some(old) => std::array::from_fn(|axis| old[axis].hull(&next[axis])),
+            });
+        }
+    }
+    bounds.is_some_and(|bounds| crate::carrier_bounds::excludes_point(&bounds, position))
+}
+
 type SharedFaces = (Vec<FaceId>, Vec<FaceId>);
 
 // Every graph consumer requires membership on both operands. Exact exclusion
@@ -718,6 +759,18 @@ fn shared_faces(
     } else {
         (first, second)
     };
+    // A face set whose boxes all leave the point out holds it nowhere, and
+    // that settles the conjunction before either set is searched. The boxes
+    // are hardware intervals and cost no work.
+    let position = model.geom().position(point);
+    for faces in [smaller, larger] {
+        if faces
+            .iter()
+            .all(|&face| box_excludes(model, face, &position))
+        {
+            return Ok(None);
+        }
+    }
     let small_faces = containing_faces(model, smaller, point, regions, dec)?;
     if small_faces.is_empty() {
         return Ok(None);
@@ -1759,7 +1812,7 @@ fn face_pair(
     let mut relevance = outside.then_some(false);
     let mut relevant = |dec: &mut Decider| {
         *relevance.get_or_insert_with(|| match pruning_model {
-            Some(probe) => !finite_bounds.excludes(probe, fa, fb, dec),
+            Some(probe) => !finite_bounds.excludes_by_hull(probe, fa, fb, dec),
             None => true,
         })
     };

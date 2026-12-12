@@ -28,6 +28,46 @@ struct Segment {
     end: Box2,
 }
 
+fn certified(
+    projection: &Projection,
+    piece: &TracePiece,
+    parameter: &Ball,
+    tight: bool,
+    dec: &mut Decider,
+) -> Result<Option<Box2>, Refusal> {
+    let at = if tight {
+        piece.enclose(parameter, dec)?
+    } else {
+        piece.evaluate(parameter, dec)?
+    };
+    projection.project_certified(&at, dec)
+}
+
+fn clears(
+    entire: &mut Box2,
+    ends: [&Box2; 2],
+    queries: &[Box2],
+    periodic: bool,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    for i in 0..2 {
+        entire[i] = entire[i].hull(&ends[0][i]).hull(&ends[1][i]);
+    }
+    for query in queries {
+        let disjoint = if periodic {
+            let mut q = query.clone();
+            align(&mut q, entire);
+            separated(entire, &q, dec)?
+        } else {
+            separated(entire, query, dec)?
+        };
+        if !disjoint {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct ProjectionKey {
     surface: catallax_shapes::SurfaceId,
@@ -37,6 +77,8 @@ struct ProjectionKey {
     bits: u32,
     from: Rational,
     to: Rational,
+    /// Whether the box is the tighter of a piece's two enclosures.
+    tight: bool,
 }
 type TraceEnclosures = std::collections::BTreeMap<ProjectionKey, Option<Box2>>;
 const MAX_TRACE_BOXES: usize = 4096;
@@ -138,10 +180,20 @@ impl<const CACHE: bool> Sampling<'_, CACHE> {
         from: &Rational,
         to: &Rational,
     ) -> Result<Option<Box2>, Refusal> {
+        // A piece with a dearer, tighter box gives its plain one first.
+        let tight = !self.piece.encloses_tighter();
+        self.project_as(parameter, from, to, tight)
+    }
+
+    fn project_as(
+        &mut self,
+        parameter: Ball,
+        from: &Rational,
+        to: &Rational,
+        tight: bool,
+    ) -> Result<Option<Box2>, Refusal> {
         if !CACHE {
-            return self
-                .projection
-                .project_certified(&self.piece.enclose(&parameter, self.dec)?, self.dec);
+            return certified(self.projection, self.piece, &parameter, tight, self.dec);
         }
         self.dec.check_deadline()?;
         let room = self.enclosures.len() < MAX_TRACE_BOXES;
@@ -156,6 +208,7 @@ impl<const CACHE: bool> Sampling<'_, CACHE> {
             bits: self.bits,
             from: from.clone(),
             to: to.clone(),
+            tight,
         };
         #[cfg(feature = "work-span")]
         let span_key = {
@@ -168,9 +221,7 @@ impl<const CACHE: bool> Sampling<'_, CACHE> {
             std::collections::btree_map::Entry::Occupied(entry) => Ok(entry.get().clone()),
             std::collections::btree_map::Entry::Vacant(entry) => {
                 count(self.missed);
-                let value = self
-                    .projection
-                    .project_certified(&self.piece.enclose(&parameter, self.dec)?, self.dec)?;
+                let value = certified(self.projection, self.piece, &parameter, tight, self.dec)?;
                 if room {
                     #[cfg(feature = "work-span")]
                     catallax_numbers::work_span::write_at(
@@ -227,25 +278,28 @@ impl<const CACHE: bool> Sampling<'_, CACHE> {
             let start = self.project(Ball::from_rational(from, bits), from, from)?;
             let end = self.project(Ball::from_rational(to, bits), to, to)?;
             if let (Some(mut start), Some(mut end)) = (start, end) {
-                if projection.periodic() {
+                let periodic = projection.periodic();
+                if periodic {
                     align(&mut start, &entire);
                     align(&mut end, &entire);
                 }
-                for i in 0..2 {
-                    entire[i] = entire[i].hull(&start[i]).hull(&end[i]);
-                }
-                let mut clear = true;
-                for query in queries {
-                    let disjoint = if projection.periodic() {
-                        let mut q = query.clone();
-                        align(&mut q, &entire);
-                        separated(&entire, &q, self.dec)?
-                    } else {
-                        separated(&entire, query, self.dec)?
-                    };
-                    if !disjoint {
-                        clear = false;
-                        break;
+                let ends = [&start, &end];
+                let mut clear = clears(&mut entire, ends, queries, periodic, self.dec)?;
+                // The tighter box of a piece that has one, where the plain
+                // one reaches a query.
+                if !clear
+                    && self.piece.encloses_tighter()
+                    && (depth >= 2 || matches!(projection, Projection::Plane { .. }))
+                    && from < to
+                    && let Some(mut tighter) =
+                        self.project_as(ball(from, to, bits), from, to, true)?
+                {
+                    if periodic {
+                        align(&mut tighter, &entire);
+                    }
+                    if clears(&mut tighter, ends, queries, periodic, self.dec)? {
+                        entire = tighter;
+                        clear = true;
                     }
                 }
                 // In a plane the enclosure is convex. Moving this arc to

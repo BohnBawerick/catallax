@@ -209,6 +209,19 @@ fn uninstall() -> Option<State> {
     Some(state)
 }
 
+pub(crate) fn proof_owner() -> Option<std::sync::Weak<AtomicBool>> {
+    // A captured task shares the request's abort signal, even on the
+    // caller's thread. Its recorded reservations may never be admitted.
+    if !crate::shared_caches() || RESERVATIONS.with(|slot| slot.borrow().is_some()) {
+        return None;
+    }
+    ACTIVE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|state| Arc::downgrade(&state.aborted))
+    })
+}
+
 /// Whether the caller already owns a request-scoped work allowance.
 /// Consumers must not replace it with a fresh allowance for a nested build.
 pub fn operation_budget_active() -> bool {

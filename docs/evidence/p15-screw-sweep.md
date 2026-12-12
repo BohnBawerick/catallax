@@ -1,9 +1,10 @@
 # P15: a screw sweep, and the P8 thread on its boss
 
-Phase 6 item P15, kernel half, step 6.5, second batch. P15 is not complete:
-the P8 thread now builds on its boss, and the last union of P8, where the
-spring passes through the plate, still refuses. The SolidDraft half is a
-later task. RECIPE sections 4.11 and 4.11.2 state the rules.
+Phase 6 item P15, kernel half, step 6.5, second batch. The sections below
+record the second batch as it merged. The completed kernel build and later
+measurements are in the [spring junction evidence](p15-spring-junction.md).
+The [recipe reference](../RECIPE.md#4112-numerical-guides-twist-and-helices)
+states the sweep rules.
 
 ## Where the result lives
 

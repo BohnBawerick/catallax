@@ -14,6 +14,40 @@ fn linear_knots() -> Vec<Rational> {
 }
 
 #[test]
+fn a_shared_knot_keeps_the_selected_rational_span() {
+    let mut dec = Decider::default();
+    let xs = [
+        -&Real::from_rational(r("2")).sqrt(),
+        Real::zero(),
+        Real::one(),
+    ];
+    let controls = xs
+        .into_iter()
+        .flat_map(|x| [Real::zero(), Real::one()].map(|y| Point3::new(x.clone(), y, Real::zero())))
+        .collect();
+    let carrier = BSplineSurface::new(
+        [1, 1],
+        [["0", "0", "1/2", "1", "1"].map(r).to_vec(), linear_knots()],
+        [3, 2],
+        controls,
+        vec![Real::one(); 6],
+        &mut dec,
+    )
+    .unwrap();
+    let patch = RationalPatch::new(carrier, &mut dec).unwrap();
+    let knot = [r("1/2"), r("1/4")];
+    let right = [2, 1];
+    let point = patch.point_kept(right, &knot, &mut dec).unwrap();
+    let exact = point.as_rational().unwrap();
+    assert_eq!([exact.x, exact.y, exact.z], [r("0"), r("1/4"), r("0")]);
+    assert!(
+        patch
+            .point_kept(right, &[r("1/4"), r("1/4")], &mut dec)
+            .is_err()
+    );
+}
+
+#[test]
 fn display_stations_keep_exact_order_and_deduplicate_algebraic_values() {
     let mut dec = Decider::default();
     let patch = RationalPatch::new(
@@ -122,6 +156,150 @@ fn saddle(weighted: bool, dec: &mut Decider) -> RationalPatch {
         dec,
     )
     .unwrap()
+}
+
+fn assert_parameters(at: [Real; 2], expected: &[Rational; 2]) {
+    for (value, coordinate) in at.into_iter().zip(expected) {
+        assert!(matches!(
+            Decider::default().sign(&(&value - &Real::from_rational(coordinate.clone()))),
+            catallax_numbers::Outcome::ProvenCoincident(_)
+        ));
+    }
+}
+
+#[test]
+fn another_requests_placement_cannot_override_its_limits() {
+    use catallax_numbers::with_operation_budget;
+    use std::time::Instant;
+
+    let cold = saddle(false, &mut Decider::default());
+    let warm = saddle(false, &mut Decider::default());
+    let uv = [r("1/2"), r("1/2")];
+    let (point, _) = with_operation_budget(1_000_000, || {
+        warm.point_kept([1, 1], &uv, &mut Decider::default())
+            .unwrap()
+    });
+    let solve_work = [&cold, &warm].map(|patch| {
+        let (at, work) = with_operation_budget(1_000_000, || {
+            patch
+                .parameters_at(&point, &mut Decider::default())
+                .unwrap()
+                .unwrap()
+        });
+        assert_parameters(at, &uv);
+        work.used
+    });
+    assert!(solve_work[0] > 0);
+    assert_eq!(solve_work[0], solve_work[1]);
+
+    for patch in [&cold, &warm] {
+        for (limit, expired, expected) in [
+            (0, false, "numbers.operation-budget"),
+            (1_000_000, true, "numbers.deadline"),
+        ] {
+            let (refusal, _) = with_operation_budget(limit, || {
+                let mut dec = Decider::default();
+                if expired {
+                    dec.set_deadline(Some(Instant::now()));
+                }
+                patch.parameters_at(&point, &mut dec).unwrap_err()
+            });
+            assert_eq!(refusal.code, expected);
+        }
+    }
+}
+
+#[test]
+fn reusing_a_standalone_decider_does_not_reuse_a_placement() {
+    let mut dec = Decider::default();
+    let patch = saddle(false, &mut dec);
+    let uv = [r("1/2"), r("1/2")];
+    let point = patch.point_kept([1, 1], &uv, &mut dec).unwrap();
+    let before = dec.stats().work;
+    let at = patch.parameters_at(&point, &mut dec).unwrap().unwrap();
+    assert!(dec.stats().work > before);
+    assert_parameters(at, &uv);
+}
+
+#[test]
+fn a_discarded_task_cannot_place_a_point_for_its_writer() {
+    use catallax_numbers::{OperationTask, operation_work_left, with_operation_budget};
+
+    let patch = saddle(false, &mut Decider::default());
+    let uv = [r("1/2"), r("1/2")];
+    let midpoint = p("1/2", "1/2", "1/4");
+    let (refusal, work) = with_operation_budget(1_000_000, || {
+        drop(OperationTask::capture().run(|| {
+            patch
+                .point_kept([1, 1], &uv, &mut Decider::default())
+                .unwrap()
+        }));
+        let mut writer = Decider::default();
+        writer
+            .charge_traversal(operation_work_left().unwrap() - 1)
+            .unwrap();
+        patch.parameters_at(&midpoint, &mut writer).unwrap_err()
+    });
+    assert_eq!(refusal.code, "numbers.operation-budget");
+    assert!(work.exhausted);
+}
+
+#[test]
+fn a_kept_corner_does_not_exhaust_an_otherwise_complete_request() {
+    use catallax_numbers::{operation_work_left, with_operation_budget};
+
+    let uv = [r("0"), r("0")];
+    for keep in [false, true] {
+        let patch = saddle(false, &mut Decider::default());
+        let (at, work) = with_operation_budget(1_000_000, || {
+            let mut dec = Decider::default();
+            if keep {
+                patch.point_kept([1, 1], &uv, &mut dec).unwrap();
+            }
+            dec.charge_traversal(operation_work_left().unwrap())
+                .unwrap();
+            patch
+                .parameters_at(&Point3::origin(), &mut dec)
+                .unwrap()
+                .unwrap()
+        });
+        assert_parameters(at, &uv);
+        assert!(!work.exhausted);
+    }
+}
+
+#[test]
+fn a_request_reuses_its_placement_only_while_it_can_continue() {
+    use catallax_numbers::{current_operation_work, operation_work_left, with_operation_budget};
+    use std::time::Instant;
+
+    let patch = saddle(false, &mut Decider::default());
+    let uv = [r("1/2"), r("1/2")];
+    with_operation_budget(1_000_000, || {
+        let point = patch
+            .point_kept([1, 1], &uv, &mut Decider::default())
+            .unwrap();
+        let mut dec = Decider::default();
+        let before = current_operation_work().used;
+        let at = patch.parameters_at(&point, &mut dec).unwrap().unwrap();
+        assert_eq!(
+            at.each_ref().map(Real::rational_ref),
+            uv.each_ref().map(Some)
+        );
+        assert_eq!(current_operation_work().used, before);
+        dec.set_deadline(Some(Instant::now()));
+        assert_eq!(
+            patch.parameters_at(&point, &mut dec).unwrap_err().code,
+            "numbers.deadline"
+        );
+        dec.set_deadline(None);
+        dec.charge_traversal(operation_work_left().unwrap())
+            .unwrap();
+        assert_eq!(
+            patch.parameters_at(&point, &mut dec).unwrap_err().code,
+            "numbers.operation-budget"
+        );
+    });
 }
 
 fn plane(z: &str) -> Plane {

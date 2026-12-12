@@ -673,6 +673,26 @@ impl RationalPatch {
         Ok(found)
     }
 
+    /// The exact point at rational parameters in the selected closed knot span.
+    /// The request's writer can reuse the placement in [`Self::parameters_at`]
+    /// while it is cached.
+    pub fn point_kept(
+        &self,
+        span: [usize; 2],
+        at: &[Rational; 2],
+        dec: &mut Decider,
+    ) -> Result<Point3, Refusal> {
+        // Rational coordinates: the point is known again by their values.
+        let [x, y, z] = self
+            .carrier()
+            .rational_point_on_span(span, [&at[0], &at[1]], dec)?;
+        let point = Point3::new(x.into(), y.into(), z.into());
+        self.data
+            .placed
+            .keep(&point, &at.clone().map(Real::from_rational), dec);
+        Ok(point)
+    }
+
     /// The unique exact finite preimage, or proven absence. Projection roots are
     /// checked against all three world coordinates, never accepted by distance.
     #[cfg_attr(feature = "work-span", track_caller)]
@@ -704,6 +724,9 @@ impl RationalPatch {
                     ]));
                 }
             }
+        }
+        if let Some(at) = self.data.placed.get(point, dec)? {
+            return Ok(Some(at));
         }
         match affine::parameters(self, point, dec)? {
             affine::Preimage::Point(at) => return Ok(Some(at)),

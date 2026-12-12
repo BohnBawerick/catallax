@@ -115,6 +115,106 @@ struct BezierSpan {
     controls: Vec<[Real; 4]>,
 }
 
+/// Points already placed in a patch's parameters or on a section branch,
+/// each with what placing it found. A point is known again by its very
+/// coordinate nodes, or by equal rational coordinates.
+///
+/// Placing a point is charged and a kept place skips the charge, so only
+/// the writer keeps and reads its request's list. A run-ahead worker
+/// places its points anew, as does a different request.
+#[derive(Debug)]
+pub(crate) struct Placed<T> {
+    writer: std::sync::Mutex<RequestPlaces<T>>,
+}
+
+/// Placed points with what placing each found.
+type Places<T> = Vec<([Real; 3], catallax_numbers::BudgetPolicy, T)>;
+
+type RequestPlaces<T> = Vec<(catallax_numbers::ProofOwner, Places<T>)>;
+
+/// The most places one list keeps, oldest dropped first. The probes of one
+/// face ask again for the few points they have just placed, so a patch that
+/// many operations reuse pays a bounded scan.
+const PLACED_LIMIT: usize = 64;
+
+impl<T> Default for Placed<T> {
+    fn default() -> Self {
+        Self {
+            writer: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl<T: Clone> Placed<T> {
+    fn list(
+        &self,
+    ) -> Option<(
+        catallax_numbers::ProofOwner,
+        std::sync::MutexGuard<'_, RequestPlaces<T>>,
+    )> {
+        let owner = catallax_numbers::ProofOwner::current()?;
+        let lists = self
+            .writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some((owner, lists))
+    }
+    fn same(kept: &[Real; 3], point: &Point3) -> bool {
+        kept.iter()
+            .zip([&point.x, &point.y, &point.z])
+            .all(|(kept, asked)| {
+                kept.same_node(asked)
+                    || matches!(
+                        (kept.rational_ref(), asked.rational_ref()),
+                        (Some(kept), Some(asked)) if kept == asked
+                    )
+            })
+    }
+    pub(crate) fn get(&self, point: &Point3, dec: &mut Decider) -> Result<Option<T>, Refusal> {
+        let Some((owner, lists)) = self.list() else {
+            return Ok(None);
+        };
+        let found = lists
+            .iter()
+            .find(|(key, _)| *key == owner)
+            .and_then(|(_, list)| {
+                list.iter()
+                    .find(|(kept, policy, _)| policy == dec.policy() && Self::same(kept, point))
+            });
+        if let Some((_, _, place)) = found {
+            dec.check_proof_reuse()?;
+            Ok(Some(place.clone()))
+        } else {
+            Ok(None)
+        }
+    }
+    pub(crate) fn keep(&self, point: &Point3, place: &T, dec: &Decider) {
+        let Some((owner, mut lists)) = self.list() else {
+            return;
+        };
+        let list = if let Some(index) = lists.iter().position(|(key, _)| *key == owner) {
+            &mut lists[index].1
+        } else {
+            lists.retain(|(key, _)| key.is_live());
+            lists.push((owner, Vec::new()));
+            &mut lists.last_mut().unwrap().1
+        };
+        if !list
+            .iter()
+            .any(|(kept, policy, _)| policy == dec.policy() && Self::same(kept, point))
+        {
+            if list.len() >= PLACED_LIMIT {
+                list.remove(0);
+            }
+            list.push((
+                [point.x.clone(), point.y.clone(), point.z.clone()],
+                *dec.policy(),
+                place.clone(),
+            ));
+        }
+    }
+}
+
 #[derive(Debug, catallax_numbers::Transfer)]
 struct Data {
     carrier: BSplineSurface,
@@ -128,6 +228,9 @@ struct Data {
     // The same spans for run-ahead workers. Filling `beziers` is charged, so a
     // worker must not fill it for the writer; it fills this cell instead.
     ahead_beziers: OnceLock<Vec<BezierSpan>>,
+    /// Points whose parameters are already known.
+    #[transfer(skip)]
+    placed: Placed<[Real; 2]>,
 }
 
 /// An exact finite rational patch whose projected chart is strongly monotone.
@@ -448,6 +551,7 @@ impl RationalPatch {
                 lower: lower.expect("nonempty certified parameter cover"),
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
+                placed: Placed::default(),
             }),
         })
     }
@@ -498,6 +602,7 @@ impl RationalPatch {
                 lower: self.data.lower.clone(),
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
+                placed: Placed::default(),
             }),
         })
     }
@@ -930,6 +1035,7 @@ impl RationalPatch {
                 lower: self.data.lower.clone(),
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
+                placed: Placed::default(),
             }),
         }
     }

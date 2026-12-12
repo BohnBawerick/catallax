@@ -189,17 +189,19 @@ fn assembly_export_keeps_the_partial_oblique_rim_bound_warning() {
     assert!(!work.exhausted, "{work:?}");
 }
 
+// The build takes 5.6M work and the export 14.2M more since the P15 third
+// batch, so a 20M request succeeds. On main the export took 19.8M.
 #[test]
-fn a_twenty_million_request_refuses_without_publishing_a_partial_file() {
+fn a_fifteen_million_request_refuses_without_publishing_a_partial_file() {
     let recipe = Recipe::parse(include_str!(
         "../../../evidence/phase1/P03/inputs/partial-oblique.json"
     ))
     .unwrap();
     let mut dec = Decider::new(BudgetPolicy {
-        max_work: 20_000_000,
+        max_work: 15_000_000,
         ..Default::default()
     });
-    let ((), work) = with_operation_budget(20_000_000, || {
+    let ((), work) = with_operation_budget(15_000_000, || {
         let built = catallax_features::evaluate(&recipe, &mut dec).unwrap();
         let mut bytes = Vec::new();
         let refusal = catallax_step::write_step(

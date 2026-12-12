@@ -539,6 +539,51 @@ impl FaceBounds {
         };
         (0..3).any(|i| a[i].hi() < b[i].lo() || b[i].hi() < a[i].lo())
     }
+    /// [`Self::excludes`], reading a rational patch face by the hull of
+    /// its controls. Positive weights keep the whole patch, and so any face
+    /// trimmed from it, in that hull. The hull is plain rational arithmetic:
+    /// it is formed only from rational controls and charges nothing. It
+    /// answers whether a pair's carriers matter, never whether the pair is
+    /// read at all, so the order of the carriers stays as it was.
+    pub(crate) fn excludes_by_hull(
+        &mut self,
+        model: &mut Model,
+        a: FaceId,
+        b: FaceId,
+        dec: &mut Decider,
+    ) -> bool {
+        if self.excludes(model, a, b, dec) {
+            return true;
+        }
+        let hull = |face: FaceId, boxes: &BTreeMap<FaceId, Option<[Ball; 3]>>| {
+            if let Some(Some(bounds)) = boxes.get(&face) {
+                return Some(bounds.clone());
+            }
+            let Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(patch)) =
+                model.geom().surface(model.face(face).surface)
+            else {
+                return None;
+            };
+            let mut bounds: Option<[Ball; 3]> = None;
+            for control in patch.carrier().controls() {
+                let next = [&control.x, &control.y, &control.z]
+                    .map(|x| x.rational_ref().map(|q| Ball::from_rational(q, 64)));
+                let [Some(x), Some(y), Some(z)] = next else {
+                    return None;
+                };
+                let next = [x, y, z];
+                bounds = Some(match bounds {
+                    None => next,
+                    Some(old) => std::array::from_fn(|axis| old[axis].hull(&next[axis])),
+                });
+            }
+            bounds
+        };
+        let (Some(a), Some(b)) = (hull(a, &self.boxes), hull(b, &self.boxes)) else {
+            return false;
+        };
+        (0..3).any(|i| a[i].hi() < b[i].lo() || b[i].hi() < a[i].lo())
+    }
     pub(crate) fn excludes_clipped(
         &mut self,
         model: &mut Model,

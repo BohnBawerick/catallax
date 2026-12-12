@@ -232,13 +232,19 @@ fn wall_parity(
                 )
         })
     };
+    let ray = |model: &mut Model, direction, dec: &mut Decider| match ray_parity_owned(
+        model, &others, point, direction, dec,
+    ) {
+        Err(refusal) if !refusal.code.starts_with("numbers.") => Ok(None),
+        result => result,
+    };
     for direction in clear_directions() {
         let direction = direction.to_real();
         if !clears(model, None, &direction) {
             continue;
         }
         dec.charge_work(1)?;
-        if let Some(inside) = ray_parity_owned(model, &others, point, direction, dec)? {
+        if let Some(inside) = ray(model, direction, dec)? {
             return Ok(Some(answer(inside)));
         }
     }
@@ -286,7 +292,7 @@ fn wall_parity(
             {
                 continue;
             }
-            if let Some(inside) = ray_parity_owned(model, &others, point, direction, dec)? {
+            if let Some(inside) = ray(model, direction, dec)? {
                 // The aimed patch adds one crossing.
                 return Ok(Some(answer(!inside)));
             }

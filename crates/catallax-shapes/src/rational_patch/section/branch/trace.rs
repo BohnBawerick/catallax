@@ -15,6 +15,8 @@ pub struct SectionTracePiece {
     ends: [[Real; 2]; 2],
     equation: RealPoly,
     transverse: RealPoly,
+    /// The cut's derivative in the free coordinate.
+    along: RealPoly,
     slope: Sign,
 }
 
@@ -109,6 +111,7 @@ impl PatchSectionBranch {
                 };
                 let equation = self.surface.equation(self.span(cell));
                 let transverse = equation.partial(cell.solved);
+                let along = equation.partial(1 - cell.solved);
                 let middle = midpoint(&cell.domain).map(Real::from_rational);
                 let slope = exact_sign(&transverse.eval_real(&middle), dec)?;
                 if slope == Sign::Zero {
@@ -122,6 +125,7 @@ impl PatchSectionBranch {
                     ends: [first, last],
                     equation,
                     transverse,
+                    along,
                     slope,
                 });
             }
@@ -182,21 +186,140 @@ impl SectionTracePiece {
         }
         parameters[free] =
             Ball::from_rational(&free_low, bits).hull(&Ball::from_rational(&free_high, bits));
+        let solved = match self.solved_from_middle(&parameters, [&free_low, &free_high], bits, dec)
+        {
+            // Rounding can widen the free range past a clipped end, where
+            // the middle has no root in the cell. The contraction over the
+            // whole range asks for none there.
+            Err(refusal) if refusal.code == SECTION_REFUSAL => {
+                let width = coordinate.hi() - coordinate.lo();
+                self.solved_over_range(&parameters, width, bits, dec)?
+            }
+            found => found?,
+        };
+        parameters[cell.solved] = solved;
+        Ok(parameters)
+    }
+
+    fn solved_from_middle(
+        &self,
+        parameters: &[Ball; 2],
+        [free_low, free_high]: [&Rational; 2],
+        bits: u32,
+        dec: &Decider,
+    ) -> Result<Ball, Refusal> {
+        let cell = self.cell();
+        let free = 1 - cell.solved;
+        // The root at the middle of the free range first. There the cut is a
+        // polynomial in the solved coordinate alone, so a sign at a point
+        // always narrows it, and Newton's step does once the derivative has
+        // a strict enclosure.
+        let middle_free = (free_low + free_high).mul_pow2(-1);
+        let radius = (free_high - free_low).mul_pow2(-1);
+        let mut at = parameters.clone();
+        at[free] = Ball::from_rational(&middle_free, bits);
+        let minimum = Rational::one().mul_pow2(-i64::from(bits));
+        let target = radius.mul_pow2(-2).max(minimum.clone());
+        let rising = self.slope == Sign::Positive;
+        let [mut lo, mut hi] =
+            self.contract(at, &target, bits.saturating_mul(2), true, bits, dec)?;
+        // Then the whole free range. The cut keeps one strict sign along a
+        // line of constant solved coordinate that the graph does not reach,
+        // and its value there is its value at the middle plus the free
+        // derivative over the range times the distance.
+        if radius.sign() == Sign::Positive {
+            let clear = |cut: &Rational, above: bool, dec: &Decider| -> Result<bool, Refusal> {
+                let mut test = parameters.clone();
+                test[cell.solved] = Ball::from_rational(cut, bits);
+                let drift = self.along.eval_ball(&test, dec)?;
+                test[free] = Ball::from_rational(&middle_free, bits);
+                let centre = self.equation.eval_ball(&test, dec)?;
+                let value = Self::about_middle(&centre, &drift, &radius, bits);
+                Ok(value.sign().is_some_and(|sign| {
+                    ((sign == catallax_numbers::StrictSign::Positive) == rising) == above
+                }))
+            };
+            let mut reach = {
+                let mut test = parameters.clone();
+                test[cell.solved] =
+                    Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits));
+                let drift = self.along.eval_ball(&test, dec)?;
+                let derivative = self.transverse.eval_ball(&test, dec)?;
+                match drift.checked_div(&derivative) {
+                    Some(ratio) => {
+                        let slope = ratio.lo().abs().max(ratio.hi().abs());
+                        (&(&slope * &radius) * &Rational::from_ratio(9, 8).expect("nonzero"))
+                            .max(minimum.clone())
+                    }
+                    None => radius.clone().max(minimum.clone()),
+                }
+            };
+            let [floor, ceiling] = cell.domain[cell.solved].clone();
+            let (mut below, mut above) = (None, None);
+            for _ in 0..bits.saturating_mul(2) {
+                dec.check_deadline()?;
+                if below.is_none() {
+                    let cut = &lo - &reach;
+                    if cut <= floor {
+                        below = Some(floor.clone());
+                    } else if clear(&cut, false, dec)? {
+                        below = Some(cut);
+                    }
+                }
+                if above.is_none() {
+                    let cut = &hi + &reach;
+                    if cut >= ceiling {
+                        above = Some(ceiling.clone());
+                    } else if clear(&cut, true, dec)? {
+                        above = Some(cut);
+                    }
+                }
+                if below.is_some() && above.is_some() {
+                    break;
+                }
+                reach = reach.mul_pow2(1);
+            }
+            lo = below.unwrap_or(floor);
+            hi = above.unwrap_or(ceiling);
+        }
+        Ok(Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits)))
+    }
+
+    fn solved_over_range(
+        &self,
+        parameters: &[Ball; 2],
+        width: Rational,
+        bits: u32,
+        dec: &Decider,
+    ) -> Result<Ball, Refusal> {
+        let target = width.max(Rational::one().mul_pow2(-i64::from(bits)));
+        let [lo, hi] = self.contract(parameters.clone(), &target, bits, false, bits, dec)?;
+        Ok(Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits)))
+    }
+
+    fn contract(
+        &self,
+        mut at: [Ball; 2],
+        target: &Rational,
+        steps: u32,
+        sign_at_middle: bool,
+        bits: u32,
+        dec: &Decider,
+    ) -> Result<[Rational; 2], Refusal> {
+        let cell = self.cell();
         let mut lo = cell.domain[cell.solved][0].clone();
         let mut hi = cell.domain[cell.solved][1].clone();
-        let minimum = Rational::one().mul_pow2(-i64::from(bits));
-        let target = (coordinate.hi() - coordinate.lo()).max(minimum);
-        for _ in 0..bits {
+        let rising = self.slope == Sign::Positive;
+        for _ in 0..steps {
             dec.check_deadline()?;
-            if &hi - &lo <= target {
+            if &hi - &lo <= *target {
                 break;
             }
             let old = [lo.clone(), hi.clone()];
-            parameters[cell.solved] =
-                Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits));
+            at[cell.solved] = Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits));
             let middle = (&lo + &hi).mul_pow2(-1);
-            let derivative = self.transverse.eval_ball(&parameters, dec)?;
-            let mut at_middle = parameters.clone();
+            let derivative = self.transverse.eval_ball(&at, dec)?;
+            let mut at_middle = at.clone();
             at_middle[cell.solved] = Ball::from_rational(&middle, bits);
             let residual = self.equation.eval_ball(&at_middle, dec)?;
             if let Some(delta) = residual.checked_div(&derivative) {
@@ -208,16 +331,21 @@ impl SectionTracePiece {
                         "section trace root contraction lost its certified graph",
                     ));
                 }
+            } else if sign_at_middle && let Some(sign) = residual.sign() {
+                if (sign == catallax_numbers::StrictSign::Positive) == rising {
+                    hi = middle;
+                } else {
+                    lo = middle;
+                }
             }
             if old == [lo.clone(), hi.clone()] {
                 let width = &hi - &lo;
                 for cut in [&lo + &width.mul_pow2(-2), &hi - &width.mul_pow2(-2)] {
-                    let mut test = parameters.clone();
+                    let mut test = at.clone();
                     test[cell.solved] = Ball::from_rational(&cut, bits);
                     let value = self.equation.eval_ball(&test, dec)?;
                     if let Some(sign) = value.sign() {
-                        let positive = sign == catallax_numbers::StrictSign::Positive;
-                        if positive == (self.slope == Sign::Positive) {
+                        if (sign == catallax_numbers::StrictSign::Positive) == rising {
                             hi = hi.min(cut);
                         } else {
                             lo = lo.max(cut);
@@ -229,9 +357,103 @@ impl SectionTracePiece {
                 }
             }
         }
-        parameters[cell.solved] =
-            Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits));
-        Ok(parameters)
+        Ok([lo, hi])
+    }
+
+    /// The piece's own parameter at a point of its branch that lies in the
+    /// piece's cell, including shared cell ends. It is outside `[0, 1]`
+    /// when the point is beyond a clipped end.
+    pub fn parameter_of(&self, point: &Point3, dec: &mut Decider) -> Result<Option<Real>, Refusal> {
+        let Some((index, fraction, at)) = self.branch.locate(point, dec)? else {
+            return Ok(None);
+        };
+        let cell = self.cell();
+        let free = 1 - cell.solved;
+        let value = if index == self.cell {
+            match at {
+                Some(at) => at[free].clone(),
+                None => {
+                    cell.ends[usize::from(exact_sign(&fraction, dec)? != Sign::Zero)][free].clone()
+                }
+            }
+        } else {
+            if at.is_some() {
+                return Ok(None);
+            }
+            let count = self.branch.cells.len();
+            let previous = index + 1 == self.cell
+                || (self.branch.closed && self.cell == 0 && index + 1 == count);
+            let next = self.cell + 1 == index
+                || (self.branch.closed && index == 0 && self.cell + 1 == count);
+            let end = if previous && fraction.rational_ref() == Some(&Rational::one()) {
+                0
+            } else if next && fraction.rational_ref().is_some_and(Rational::is_zero) {
+                1
+            } else {
+                return Ok(None);
+            };
+            cell.ends[end][free].clone()
+        };
+        // At the piece's own ends the parameter is the end itself, not a
+        // quotient that an enclosure can only place near it.
+        for (end, exact) in [(0, Real::zero()), (1, Real::one())] {
+            let at = &self.ends[end][free];
+            if value.same_node(at)
+                || matches!((value.rational_ref(), at.rational_ref()), (Some(a), Some(b)) if a == b)
+            {
+                return Ok(Some(exact));
+            }
+        }
+        Ok(Some(
+            (&value - &self.ends[0][free]) / (&self.ends[1][free] - &self.ends[0][free]),
+        ))
+    }
+
+    /// Encloses values within `radius` of a midpoint using the midpoint value
+    /// and a derivative enclosure over the full range.
+    pub fn about_middle(centre: &Ball, slope: &Ball, radius: &Rational, bits: u32) -> Ball {
+        let spread =
+            Ball::from_rational(&-radius.clone(), bits).hull(&Ball::from_rational(radius, bits));
+        centre + &(slope * &spread)
+    }
+
+    /// A box round the piece over all of `t`. Evaluating the patch over a box
+    /// of parameters overstates a wide range, so the box is cut down to the
+    /// point at the middle of `t` plus the derivative over `t` times the
+    /// distance from the middle, wherever that is the tighter.
+    pub fn enclose(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 3], Refusal> {
+        let plain = |dec: &Decider| self.taylor(t, 0, dec).map(|mut jets| jets.remove(0));
+        let radius = (t.hi() - t.lo()).mul_pow2(-1);
+        if radius.sign() != Sign::Positive {
+            return plain(dec);
+        }
+        let bits = t.precision();
+        // The box over all of `t` stands whatever the tighter one meets: a
+        // derivative too wide to use, or a middle that rounding at this
+        // precision moved off the piece.
+        let mut jets = match self.taylor(t, 1, dec) {
+            Ok(jets) => jets,
+            Err(refusal) if refusal.code == SECTION_REFUSAL => return plain(dec),
+            Err(refusal) => return Err(refusal),
+        };
+        let slopes = jets.remove(1);
+        let whole = jets.remove(0);
+        let middle = (t.lo() + t.hi()).mul_pow2(-1);
+        let centre = match self.taylor(&Ball::from_rational(&middle, bits), 0, dec) {
+            Ok(mut jets) => jets.remove(0),
+            Err(refusal) if refusal.code == SECTION_REFUSAL => return Ok(whole),
+            Err(refusal) => return Err(refusal),
+        };
+        Ok(std::array::from_fn(|axis| {
+            let slanted = Self::about_middle(&centre[axis], &slopes[axis], &radius, bits);
+            let lo = whole[axis].lo().max(slanted.lo());
+            let hi = whole[axis].hi().min(slanted.hi());
+            if lo <= hi {
+                Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits))
+            } else {
+                whole[axis].clone()
+            }
+        }))
     }
 
     /// Exact point on the selected finite implicit graph, including clipped ends.
@@ -264,7 +486,8 @@ impl SectionTracePiece {
                 }
                 let mut at = [value.clone(), value.clone()];
                 at[cell.solved] = root;
-                found = Some(span.point(&at));
+                let point = span.point(&at);
+                found = Some(point);
             }
         }
         if dec.stats().coincident_separation != before_separation {

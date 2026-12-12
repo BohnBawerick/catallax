@@ -1,12 +1,16 @@
-//! The P8 thread on its boss: a round thread swept as a screw and united
-//! with the boss it winds round.
+//! P8: a round thread swept as a screw and united with the boss it winds
+//! round, then a spring swept the same way and united through the plate.
 
 use catallax_app::{NumericalOptions, numerical_sweeps};
+use catallax_measure::{Accuracy, Enclosure, VolumeAreaCentroid};
 use catallax_numbers::{Decider, OperationWork, Rational, with_operation_budget};
 use catallax_recipe::Recipe;
+use catallax_shapes::Surface;
 use serde_json::{Value, json};
 
 const P8: &str = include_str!("../../../tools/checkpoint/phase2/P8-spring-threaded-boss.json");
+const CASE: &str =
+    include_str!("../../../tools/checkpoint/phase2/cases/P8-spring-threaded-boss.json");
 
 /// The checkpoint recipe up to and including one step.
 fn prefix(result: &str) -> Value {
@@ -81,6 +85,236 @@ fn the_thread_unites_with_its_boss() {
     });
     file.unwrap_or_else(|error| panic!("{step_work:?}: {error:?}"));
     assert!(!step_work.exhausted, "{step_work:?}");
+}
+
+fn assert_spring_junction(body: &numerical_sweeps::SweepBody, cap_z: f64) {
+    let definition = body.body().definition();
+    let vertices = |edge: usize| {
+        definition.edges[edge].vertices.map(|vertex| {
+            definition.vertices[vertex]
+                .position
+                .each_ref()
+                .map(Rational::to_f64_nearest)
+        })
+    };
+    let plate = definition
+        .faces
+        .iter()
+        .find(|face| {
+            matches!(&face.surface, Surface::Plane(plane)
+            if plane.origin.z.rational_ref() == Some(&Rational::from_i64(4))
+                && plane.normal.x.rational_ref().is_some_and(Rational::is_zero)
+                && plane.normal.y.rational_ref().is_some_and(Rational::is_zero))
+        })
+        .expect("the plate has a top face at z = 4");
+    let mut junctions = plate.loops.iter().skip(1).filter(|loop_| {
+        !loop_.is_empty()
+            && loop_
+                .iter()
+                .flat_map(|trim| vertices(trim.edge))
+                .all(|[x, y, z]| (z - 4.0).abs() <= 0.01 && (15.99..=18.01).contains(&x.hypot(y)))
+    });
+    let junction = junctions.next().expect("the spring meets the plate top");
+    assert!(
+        junctions.next().is_none(),
+        "the spring crosses the plate top once"
+    );
+    for trim in junction {
+        assert!(
+            definition.faces.iter().any(|face| {
+                matches!(face.surface, Surface::BSpline(_))
+                    && face
+                        .loops
+                        .iter()
+                        .flatten()
+                        .any(|wall| wall.edge == trim.edge && wall.sense != trim.sense)
+            }),
+            "plate edge {} must be sewn to a spring wall",
+            trim.edge
+        );
+    }
+
+    let cap = definition
+        .faces
+        .iter()
+        .find_map(|face| {
+            if !matches!(&face.surface, Surface::Plane(_)) {
+                return None;
+            }
+            let points: Vec<_> = face
+                .loops
+                .iter()
+                .flatten()
+                .flat_map(|trim| vertices(trim.edge))
+                .collect();
+            (!points.is_empty()
+                && points.iter().all(|&[x, y, z]| {
+                    (x - 17.0).abs() <= 1.01 && y.abs() <= 0.01 && (z - cap_z).abs() <= 1.01
+                }))
+            .then_some(points)
+        })
+        .expect("five complete turns put the end cap back in the starting plane");
+    for (axis, centre) in [(0, 17.0), (2, cap_z)] {
+        for end in [centre - 1.0, centre + 1.0] {
+            assert!(
+                cap.iter().any(|p| (p[axis] - end).abs() <= 0.01),
+                "spring cap is missing its radius-one extremum at {end} on axis {axis}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_spring_unites_through_the_plate() {
+    // On main this union refused with boolean.sampling-budget: the plate's
+    // top face cuts 16 wall patches of the spring along curves that are not
+    // rows, and the imprint could not sample the face they bound.
+    let (built, work) = build(prefix("part"), 100_000_000);
+    let body = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    assert!(!work.exhausted, "{work:?}");
+    let counts = body.body().counts();
+    // The spring leaves the plate through one hole in its top face. Six of
+    // its wall patches stay inside the plate and sixteen are cut in two.
+    assert_eq!(counts.faces, 341, "{counts:?}");
+    assert_eq!(counts.ring_edges, 0, "{counts:?}");
+    assert_spring_junction(&body, 2.5 + 15.0);
+    let (file, step_work) = with_operation_budget(100_000_000, || {
+        catallax_step::numerical::build(body.body(), &Default::default(), &mut Decider::default())
+    });
+    file.unwrap_or_else(|error| panic!("{step_work:?}: {error:?}"));
+    assert!(!step_work.exhausted, "{step_work:?}");
+}
+
+#[test]
+fn the_checkpoint_edit_builds() {
+    // The head-to-head case's edit: spring rise 15 to 17.5.
+    let case: Value = serde_json::from_str(CASE).unwrap();
+    let edit = &case["edit"];
+    let mut recipe = prefix("part");
+    let step = recipe["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|step| step["id"] == edit["step"])
+        .unwrap();
+    let mut target = &mut recipe["steps"][step];
+    for key in edit["path"].as_array().unwrap() {
+        target = match key.as_u64() {
+            Some(index) => &mut target[index as usize],
+            None => &mut target[key.as_str().unwrap()],
+        };
+    }
+    assert_eq!(*target, json!("15"));
+    *target = edit["value"].clone();
+    let (built, work) = build(recipe, 100_000_000);
+    let body = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    assert!(!work.exhausted, "{work:?}");
+    assert_eq!(body.body().counts().faces, 343);
+    assert_spring_junction(&body, 2.5 + 17.5);
+}
+
+fn assert_properties(
+    found: &VolumeAreaCentroid,
+    accuracy: &Accuracy,
+    volume: f64,
+    area: f64,
+    centroid: [f64; 3],
+) {
+    let check = |label, enclosure: &Enclosure, expected, tolerance| {
+        let width = (&accuracy.relative * &enclosure.lo.abs().max(enclosure.hi.abs()))
+            .max(accuracy.absolute.clone());
+        assert!(enclosure.width() <= width, "{label}: {enclosure:?}");
+        assert!(
+            enclosure.lo.to_f64_nearest() <= expected + tolerance
+                && enclosure.hi.to_f64_nearest() >= expected - tolerance,
+            "{label}: expected {expected} within {tolerance}, got {enclosure:?}"
+        );
+    };
+    check("volume", &found.volume, volume, 1e-9);
+    check("area", &found.area, area, 0.01);
+    for ((value, expected), axis) in found
+        .centroid
+        .as_ref()
+        .unwrap()
+        .iter()
+        .zip(centroid)
+        .zip(["x", "y", "z"])
+    {
+        check(axis, value, expected, 1e-6);
+    }
+}
+
+fn screw_area(from: f64, to: f64) -> f64 {
+    let angle = 16.0 * std::f64::consts::PI;
+    let pitch = 12.0 / angle;
+    let ds = (to - from) / 4096.0;
+    let sum: f64 = (0..4096)
+        .map(|i| {
+            let s = from + (f64::from(i) + 0.5) * ds;
+            let radius = 8.0 + 0.6 * s.cos();
+            0.6 * radius.hypot(pitch * s.sin())
+        })
+        .sum();
+    angle * ds * sum
+}
+
+#[test]
+fn thread_properties_at_default_accuracy_fit_100m() {
+    let pi = std::f64::consts::PI;
+    let (built, work) = build(prefix("thread"), 20_000_000);
+    let thread = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    let accuracy = Accuracy::default();
+    let (found, work) = with_operation_budget(100_000_000, || {
+        thread.properties(&accuracy, &mut Decider::default())
+    });
+    let found = found.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    assert!(!work.exhausted, "{work:?}");
+    assert!(found.marks.is_empty(), "{:?}", found.marks);
+    assert_properties(
+        &found.fitted,
+        &accuracy,
+        46.08 * pi * pi,
+        screw_area(0.0, 2.0 * pi) + 0.72 * pi,
+        [0.0, 0.0, 7.0 + 12.0 / 2.0],
+    );
+}
+
+// The plate and the boss are planar and cylindrical faces beside the grouped
+// screw walls, so this request goes through every refinement choice of the
+// area: the walls' panels, the other faces' depth and the precision. An
+// engine that kept refining the wrong one would run out of the allowance or
+// return too wide an enclosure. At the default accuracy this body still
+// exhausts 100M on its centroid.
+#[test]
+fn threaded_boss_properties_at_1e_9_fit_100m() {
+    let pi = std::f64::consts::PI;
+    let (built, work) = build(prefix("threaded"), 100_000_000);
+    let threaded = built.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    let accuracy = Accuracy {
+        relative: Rational::parse("1e-9").unwrap(),
+        absolute: Rational::parse("1e-9").unwrap(),
+    };
+    let (found, work) = with_operation_budget(100_000_000, || {
+        threaded.properties(&accuracy, &mut Decider::default())
+    });
+    let found = found.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+    assert!(!work.exhausted, "{work:?}");
+    assert!(found.marks.is_empty(), "{:?}", found.marks);
+    let [plate, boss, thread] = [10_000.0, 1280.0 * pi, (2.304 + 23.04 * pi) * pi];
+    let volume = plate + boss + thread;
+    let exposed_boss = 2.0 * pi * 8.0 * (20.0 - 8.0 * 1.2);
+    let area = 5800.0 + exposed_boss + screw_area(-pi / 2.0, pi / 2.0) + 0.36 * pi;
+    assert_properties(
+        &found.fitted,
+        &accuracy,
+        volume,
+        area,
+        [
+            0.0,
+            0.0,
+            (2.0 * plate + 14.0 * boss + 13.0 * thread) / volume,
+        ],
+    );
 }
 
 #[test]

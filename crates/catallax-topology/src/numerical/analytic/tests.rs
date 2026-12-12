@@ -1259,15 +1259,16 @@ fn projected_singleton_ends_at_different_heights_keep_main_admission() {
         c.center.x = (-delta).into();
         c.center.z = Rational::one().mul_pow2(-23).into();
     });
-    admit_recorded(
-        BodyKind::Surface,
-        def,
-        Vec::new(),
-        NumericalOptions::default(),
-        &q("0.0005"),
-        &mut Decider::default(),
-    )
-    .unwrap();
+    admits_within(16_522, || {
+        admit_recorded(
+            BodyKind::Surface,
+            def,
+            Vec::new(),
+            NumericalOptions::default(),
+            &q("0.0005"),
+            &mut Decider::default(),
+        )
+    });
 }
 
 #[test]
@@ -1345,15 +1346,16 @@ fn two_separated_bays_keep_main_admission() {
     }
     boundary.extend(outer);
     first.faces[0].loops.push(hole);
-    admit_recorded(
-        BodyKind::Surface,
-        first,
-        Vec::new(),
-        NumericalOptions::default(),
-        &q("0.0005"),
-        &mut Decider::default(),
-    )
-    .unwrap();
+    admits_within(104_669, || {
+        admit_recorded(
+            BodyKind::Surface,
+            first,
+            Vec::new(),
+            NumericalOptions::default(),
+            &q("0.0005"),
+            &mut Decider::default(),
+        )
+    });
 }
 
 #[test]

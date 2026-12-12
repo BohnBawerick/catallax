@@ -21,7 +21,7 @@
 //! refused attempt gives its work back.
 
 use catallax_numbers::Ball;
-use catallax_shapes::spline_tools::{RationalSplineCurve, RationalSplineSurface};
+use catallax_shapes::spline_tools::{RationalSplineCurve, RationalSplineSurface, full_turn_axis};
 use catallax_shapes::{BSplineCurve, Point3, RationalAtlas, SplineSupport};
 use catallax_topology::numerical::{CopyTag, NumericalNativeTrim};
 use catallax_trace::curve_fit::approximate_within_at;
@@ -133,8 +133,9 @@ type OffsetCertificate = n::surface::CertifiedSplineOffset;
 struct CachedFit {
     input: OffsetInput,
     fit: OffsetCertificate,
-    // Some also marks a legacy certificate after replay has restored its work.
-    legacy_work: Option<u64>,
+    work: u64,
+    paid: bool,
+    legacy: bool,
 }
 
 #[derive(Default)]
@@ -216,6 +217,12 @@ struct OffsetInput {
 }
 
 impl OffsetFits {
+    pub(super) fn refund_work(&mut self) {
+        for cached in &mut self.fits {
+            cached.paid = false;
+        }
+    }
+
     pub(crate) fn has_refusal(&self) -> bool {
         self.refused.is_some()
     }
@@ -275,11 +282,9 @@ impl OffsetFits {
         cached: &'a mut CachedFit,
         dec: &mut Decider,
     ) -> Result<&'a OffsetCertificate, Refusal> {
-        if let Some(work) = &mut cached.legacy_work
-            && *work != 0
-        {
-            dec.charge_work(*work)?;
-            *work = 0;
+        if !cached.paid && cached.work != 0 {
+            dec.charge_work(cached.work)?;
+            cached.paid = true;
         }
         Ok(&cached.fit)
     }
@@ -294,7 +299,7 @@ impl OffsetFits {
         let (degrees, counts) = revolution.sweep_shape();
         let plausible = |cached: &CachedFit| {
             let input = &cached.input;
-            cached.legacy_work.is_some()
+            cached.legacy
                 && &input.distance == distance
                 && &input.target == target
                 && input.basis.degrees() == degrees
@@ -360,7 +365,9 @@ impl OffsetFits {
                     self.fits.push(CachedFit {
                         input,
                         fit,
-                        legacy_work: Some(work),
+                        work,
+                        paid: false,
+                        legacy: true,
                     });
                 }
                 Ok(result)
@@ -419,6 +426,7 @@ impl OffsetFits {
             Some(_) => n::surface::certified_adaptive_offset,
             None => n::surface::certified_offset,
         };
+        let before = catallax_numbers::current_operation_work().used;
         let fit = match fit_offset(&input.basis, &input.distance, &input.target, fitter, dec) {
             Ok(fit) => fit,
             Err(error) => {
@@ -427,11 +435,16 @@ impl OffsetFits {
                 return Err(refusal);
             }
         };
+        let work = catallax_numbers::current_operation_work()
+            .used
+            .saturating_sub(before);
         let index = self.fits.len();
         self.fits.push(CachedFit {
             input,
             fit,
-            legacy_work: None,
+            work,
+            paid: true,
+            legacy: false,
         });
         Ok(&self.fits[index].fit)
     }
@@ -1299,6 +1312,16 @@ impl Carrier {
             let t = &interval[0] + &((&interval[1] - &interval[0]) * fraction);
             knots.extend(std::iter::repeat_n(t, if j == CELLS { 4 } else { 3 }));
         }
+        if full_turn_axis(
+            &controls,
+            self.exact_domain.each_ref().map(|row| row.each_ref()),
+            dec,
+        )? != Some(axis)
+        {
+            return Err(unsupported(
+                "the circular lift does not span exactly one chart turn",
+            ));
+        }
         let weights = vec![Real::one(); controls.len()];
         Ok(BSplineCurve::new(3, knots, controls, weights, dec)?)
     }
@@ -1864,15 +1887,85 @@ fn p22_staggered_complete_ellipses_refuse_the_derived_generator() {
             &mut Decider::default(),
         )
     };
-    assert_eq!(read_wall(&paired).unwrap().edges.len(), 3);
+    let admit = |step| {
+        n::build_surface(
+            read_wall(step).unwrap(),
+            n::NumericalOptions::default(),
+            &mut Decider::default(),
+        )
+    };
+    assert_eq!(admit(&paired).unwrap().counts().edges, 3);
     let staggered = paired.replace(
         "#4=CARTESIAN_POINT('',(-2.,0.,3.));",
         "#4=CARTESIAN_POINT('',(0.,1.,3.));",
     );
-    let Err(ImportError::Numerical(error)) = read_wall(&staggered) else {
-        panic!("a straight seam cannot connect the two authored vertices");
+    let error = admit(&staggered).expect_err("staggered rim anchors");
+    assert_eq!(error.code, "numerical.invalid-trim");
+    assert!(error.detail.contains("share one generatrix"), "{error:?}");
+}
+
+#[test]
+fn p22_staggered_complete_ellipses_refuse_the_authored_generator() {
+    let aligned = fixtures::elliptical_extrusion::SOURCE
+        .replace(",2.,1.);", ",1.,0.5);")
+        .replace("(-2.,0.,", "(-1.,0.,");
+    let mut file = p22_offset_file(&aligned);
+    let solid = &mut file.solids[0];
+    solid.faces.retain(|f| f.name == "#39");
+    let options = n::NumericalOptions {
+        tolerance_mm: Rational::parse("0.001").unwrap(),
+        ..n::NumericalOptions::default()
     };
-    assert_eq!(error.code, "import.numerical-unsupported-family");
+    let mut dec = Decider::default();
+    let mut wall = definition(
+        solid,
+        &mut Vec::new(),
+        &mut SplineParts::default(),
+        &options,
+        Some((SplineFamily::Extended, &mut OffsetFits::default())),
+        &mut dec,
+    )
+    .unwrap();
+    n::build_surface(wall.clone(), options.clone(), &mut dec).unwrap();
+
+    let q = |s| Rational::parse(s).unwrap();
+    let height = q("3");
+    let upper = wall
+        .vertices
+        .iter()
+        .position(|v| v.position[2] == height)
+        .unwrap();
+    wall.vertices[upper].position = ["-0.999998", "0.001", "3"].map(q);
+    let stagger = q("0.002");
+    for edge in &mut wall.edges {
+        match &mut edge.curve {
+            Curve::Line(line) => {
+                let [a, b] = edge.vertices.map(|i| &wall.vertices[i].position);
+                // Connect the two anchors, not three times their displacement.
+                line.origin = point(a);
+                line.dir = vector(&std::array::from_fn(|i| &b[i] - &a[i]));
+                edge.parameters = [Rational::zero(), Rational::one()];
+            }
+            Curve::Ellipse(_) if edge.vertices == [upper; 2] => {
+                for parameter in &mut edge.parameters {
+                    *parameter = &*parameter - &stagger;
+                }
+            }
+            _ => {}
+        }
+    }
+    for uv in wall.faces[0]
+        .loops
+        .iter_mut()
+        .flatten()
+        .flat_map(|trim| &mut trim.uv)
+    {
+        if uv[1] == height {
+            uv[0] = &uv[0] - &stagger;
+        }
+    }
+    let error = n::build_surface(wall, options, &mut dec).expect_err("staggered rim anchors");
+    assert_eq!(error.code, "numerical.invalid-trim");
     assert!(error.detail.contains("share one generatrix"), "{error:?}");
 }
 
@@ -2160,6 +2253,175 @@ fn p22_offset_file(step: &str) -> crate::StepFile {
     .unwrap()
     .definition(&mut dec)
     .unwrap()
+}
+
+#[cfg(test)]
+use crate::numerical::{periodic_fixture, unit_circle};
+
+#[cfg(test)]
+fn offset_and_winding_step() -> (String, String) {
+    let mut dec = Decider::default();
+    let body = n::build(
+        periodic_fixture::bore(),
+        n::NumericalOptions::default(),
+        &mut dec,
+    )
+    .unwrap();
+    let written = catallax_step::numerical::build(&body, &Default::default(), &mut dec).unwrap();
+    let mut step = std::str::from_utf8(written.bytes()).unwrap().to_owned();
+    let by_name = |name: &str| step.lines().find(|row| row.contains(name)).unwrap();
+    let by_id = |key: &str| {
+        step.lines()
+            .find(|row| row.split_once('=').unwrap_or_default().0 == key)
+            .unwrap()
+    };
+    let refs = |line: &str| {
+        line.split('#')
+            .skip(2)
+            .map(|tail| {
+                format!(
+                    "#{}",
+                    tail.split(|c: char| !c.is_ascii_digit()).next().unwrap()
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let plane = by_name("=ADVANCED_FACE('f2',").to_owned();
+    let wall = by_name("=ADVANCED_FACE('bore-wall',").to_owned();
+    let offset_face = plane.split_once('=').unwrap().0.to_owned();
+    let [bound, cylinder] = <[_; 2]>::try_from(refs(&wall)).unwrap();
+    let bound_row = by_id(&bound);
+    let loop_row = by_id(&refs(bound_row)[0]);
+    let coedges = refs(loop_row);
+    let rim = format!(
+        "{}=EDGE_LOOP('',({}));",
+        loop_row.split_once('=').unwrap().0,
+        coedges[0]
+    );
+    let far_bound = format!(
+        "#1000=EDGE_LOOP('',({}));\n#1001=FACE_OUTER_BOUND('',#1000,.T.);\n",
+        coedges[2]
+    );
+    step = step
+        .replace(loop_row, &rim)
+        .replace(
+            &wall,
+            &wall
+                .replace(&format!("({bound})"), &format!("({bound},#1001)"))
+                .replace(&cylinder, "#1002"),
+        )
+        .replace(
+            &plane,
+            &plane.replace(refs(&plane).last().unwrap(), "#1034"),
+        );
+    let mut geometry = far_bound;
+    let mut ring = Vec::new();
+    for (i, [x, y]) in unit_circle::RING.into_iter().enumerate() {
+        let a = 1003 + 2 * i;
+        let b = a + 1;
+        ring.push(format!("(#{a},#{b})"));
+        geometry.push_str(&format!(
+            "#{a}=CARTESIAN_POINT('',({x},{y},0.));\n#{b}=CARTESIAN_POINT('',({x},{y},1.));\n"
+        ));
+    }
+    geometry.push_str(&format!(
+        "#1002=B_SPLINE_SURFACE_WITH_KNOTS('',3,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,(4,3,3,3,4),(2,2),(0.,1.,2.,3.,4.),(0.,1.),.UNSPECIFIED.);\n",
+        ring.join(",")
+    ));
+    geometry.push_str(
+        "#1029=CARTESIAN_POINT('',(-2.,-1.9,0.));\n\
+         #1030=CARTESIAN_POINT('',(-2.,-1.9,1.));\n\
+         #1031=CARTESIAN_POINT('',(2.,-1.9,0.));\n\
+         #1032=CARTESIAN_POINT('',(2.,-1.9,1.));\n\
+         #1033=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#1029,#1030),(#1031,#1032)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);\n\
+         #1034=OFFSET_SURFACE('',#1033,0.1,.F.);\n",
+    );
+    step.insert_str(step.rfind("ENDSEC;").unwrap(), &geometry);
+    (step, offset_face)
+}
+
+#[test]
+fn p22_review_refunded_offset_fits_are_charged_on_the_next_admission() {
+    use catallax_numbers::with_operation_budget;
+
+    let (step, offset_face) = offset_and_winding_step();
+    let valid = p22_offset_file(&step);
+    let parsed =
+        crate::geometry_source::ParsedStep::read(step.as_bytes(), &mut Decider::default()).unwrap();
+    let options = n::NumericalOptions::default();
+    let admit = |file, family, offsets: &mut OffsetFits, limit| {
+        with_operation_budget(limit, || {
+            super::admit_definition(
+                &mut super::super::EdgeCap::of_the_checker(),
+                file,
+                Some((&parsed, family, offsets)),
+                parsed.source_sha256(),
+                ImportRefusal::NotSolid {
+                    detail: "the offset requires numerical admission".into(),
+                },
+                &options,
+                true,
+                None,
+                &mut Decider::default(),
+            )
+        })
+    };
+    let ample = 100_000_000;
+    let mut legacy = OffsetFits::default();
+    let (result, work) = admit(&valid, SplineFamily::Legacy, &mut legacy, ample);
+    assert!(result.is_err());
+    assert!(legacy.has_closed_rim(), "{result:?}");
+    assert!(work.refunded > 0 && work.used == 0);
+    let face = valid.solids[0]
+        .faces
+        .iter()
+        .find(|face| face.name == offset_face)
+        .unwrap();
+    let fit_work = p22_global_fit_work(face, &options.tolerance_mm, ample);
+
+    let mut reference = OffsetFits::default();
+    assert!(
+        admit(&valid, SplineFamily::Legacy, &mut reference, ample)
+            .0
+            .is_err()
+    );
+    let [fit] = &mut reference.fits[..] else {
+        panic!("the offset must certify before the ordinary winding attempt refuses");
+    };
+    fit.paid = true;
+    let (valid_body, without_fit) = admit(&valid, SplineFamily::Extended, &mut reference, ample);
+    assert!(valid_body.is_ok(), "{valid_body:?}");
+    let short = without_fit.used + fit_work - 1;
+    for _ in 0..2 {
+        let (result, work) = admit(&valid, SplineFamily::Extended, &mut legacy, short);
+        assert!(result.is_err(), "the body admitted with a refunded fit");
+        assert_eq!(work.used, 0);
+    }
+    let (body, committed) = admit(&valid, SplineFamily::Extended, &mut legacy, ample);
+    assert!(body.is_ok(), "{body:?}");
+    assert!(committed.used >= without_fit.used + fit_work);
+
+    let mut open_shell = valid.clone();
+    open_shell.solids[0].faces.remove(0);
+    let mut extended = OffsetFits::default();
+    assert!(
+        admit(&open_shell, SplineFamily::Legacy, &mut extended, ample)
+            .0
+            .is_err()
+    );
+    extended.fits.clear();
+    let (_, refunded) = admit(&open_shell, SplineFamily::Extended, &mut extended, ample);
+    assert!(refunded.refunded > 0 && refunded.used == 0);
+    assert_eq!(extended.fits.len(), 1);
+    let (result, work) = admit(&valid, SplineFamily::Extended, &mut extended, short);
+    assert!(
+        result.is_err(),
+        "the body admitted with a refunded extended fit"
+    );
+    assert_eq!(work.used, 0);
+    let (body, work) = admit(&valid, SplineFamily::Extended, &mut extended, ample);
+    assert!(body.is_ok(), "{body:?}");
+    assert!(work.used >= without_fit.used + fit_work);
 }
 
 #[cfg(test)]

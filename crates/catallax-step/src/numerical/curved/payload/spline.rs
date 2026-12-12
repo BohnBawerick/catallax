@@ -14,7 +14,10 @@ fn knots(
         .collect::<Result<Vec<_>, _>>()?;
     for (old, new) in source.windows(2).zip(values.windows(2)) {
         if old[0] < old[1] && new[0] >= new[1] {
-            return Err(bad("rounding-topology", "distinct spline knots collapsed"));
+            return Err(unrepresentable(
+                "rounding-topology",
+                "distinct spline knots collapsed",
+            ));
         }
     }
     Ok(values)
@@ -34,7 +37,10 @@ fn weight(
         dec,
     )?;
     if result.sign() != Sign::Positive {
-        return Err(bad("rounding-topology", "positive spline weight vanished"));
+        return Err(unrepresentable(
+            "rounding-topology",
+            "positive spline weight vanished",
+        ));
     }
     Ok(result.into())
 }
@@ -56,19 +62,29 @@ pub(super) fn curve(
         .weights()
         .map(|w| weight(w, errors, options, dec))
         .collect::<Result<Vec<_>, _>>()?;
-    BSplineCurve::new(source.degree(), knots, controls, weights, dec)
+    BSplineCurve::new(source.degree(), knots, controls, weights, dec).map_err(written_spline_data)
 }
 
-fn finite_curve(
-    source: &BSplineCurve,
+// The source supplied degree, dimensions and positive weights. Only the
+// decimal knots/weights can now invalidate the same constructor's data.
+fn written_spline_data(error: Refusal) -> Refusal {
+    if matches!(error.code, "shapes.bspline-data" | "shapes.bspline-weight") {
+        error.at_representation_limit()
+    } else {
+        error
+    }
+}
+
+fn finite_curve<'a>(
+    source: &'a BSplineCurve,
     parameters: &[Rational; 2],
     uv: bool,
     dec: &mut Decider,
-) -> Result<BSplineCurve, Refusal> {
-    let mut interval = parameters.clone();
+) -> Result<std::borrow::Cow<'a, BSplineCurve>, Refusal> {
+    let mut interval = parameters.each_ref();
     interval.sort();
-    if source.domain() == interval.each_ref() {
-        return Ok(source.clone());
+    if source.domain() == interval {
+        return Ok(std::borrow::Cow::Borrowed(source));
     }
     let degree = source.degree();
     let mut knots = Vec::new();
@@ -104,7 +120,121 @@ fn finite_curve(
         ));
     }
     knots.extend(std::iter::repeat_n(interval[1].clone(), degree + 1));
-    BSplineCurve::new(degree, knots, controls, weights, dec)
+    BSplineCurve::new(degree, knots, controls, weights, dec).map(std::borrow::Cow::Owned)
+}
+
+fn closed_seam(surface: &BSplineSurface, axis: usize, dec: &mut Decider) -> Result<bool, Refusal> {
+    let [nu, nv] = surface.control_count();
+    let (count, step, across) = if axis == 0 {
+        (nv, 1, (nu - 1) * nv)
+    } else {
+        (nu, nv, nv - 1)
+    };
+    let controls = surface.controls();
+    let weights = surface.weights();
+    let exact_weights =
+        |a: usize, b: usize| weights[a].rational_ref().zip(weights[b].rational_ref());
+    let Some((first, last)) = exact_weights(0, across) else {
+        return Ok(false);
+    };
+    for i in (0..count).map(|i| i * step) {
+        dec.charge_work(1)?;
+        let Some((low, high)) = controls[i]
+            .rational_components()
+            .zip(controls[i + across].rational_components())
+        else {
+            return Ok(false);
+        };
+        let Some((a, b)) = exact_weights(i, i + across) else {
+            return Ok(false);
+        };
+        if low != high || a * last != b * first {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+const WINDING_WORK: u64 = 100_000;
+
+pub(super) struct SourceWinding<'a> {
+    finite: std::borrow::Cow<'a, BSplineCurve>,
+    written_work: u64,
+}
+
+/// Use the admitted face and its own finite coedge, never the rounded chart.
+/// Keep the clipped curve and the unspent share of this rim's proof allowance.
+pub(super) fn source_winding<'a>(
+    curve: &'a BSplineCurve,
+    parameters: &[Rational; 2],
+    surface: &BSplineSurface,
+    dec: &mut Decider,
+) -> Result<Option<SourceWinding<'a>>, Refusal> {
+    let finite = finite_curve(curve, parameters, true, dec)?;
+    let before = catallax_numbers::current_operation_work().used;
+    let proved = catallax_numbers::capped_attempt(|| {
+        catallax_numbers::cap_attempt(WINDING_WORK);
+        if native::full_turn_selectors(finite.knots()) != finite.domain() {
+            return Ok(Ok(false));
+        }
+        // Keep an inherited exhaustion charged; only the local cap is refundable.
+        Ok(
+            catallax_shapes::spline_tools::curve_full_turn_axis(&finite, surface.domain(), dec)
+                .and_then(|axis| match axis {
+                    Some(axis) => closed_seam(surface, axis, dec),
+                    None => Ok(false),
+                }),
+        )
+    })??;
+    Ok(proved.then(|| SourceWinding {
+        finite,
+        written_work: WINDING_WORK - (catallax_numbers::current_operation_work().used - before),
+    }))
+}
+
+fn winding_on(
+    controls: &[Point3],
+    surface: &BSplineSurface,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    match catallax_shapes::spline_tools::full_turn_axis(controls, surface.domain(), dec)? {
+        Some(axis) => closed_seam(surface, axis, dec),
+        None => Ok(false),
+    }
+}
+
+fn prove_winding(
+    controls: &[Point3],
+    knots: &[Rational],
+    degree: usize,
+    chart: (&BSplineSurface, &SourceWinding<'_>),
+    options: &NumericalStepOptions,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    #[cfg(feature = "test-winding-work")]
+    crate::numerical::winding_work_test::at_proof(dec)?;
+    catallax_numbers::capped_attempt(|| {
+        catallax_numbers::cap_attempt(chart.1.written_work);
+        let proof = (|| {
+            // The control proof covers exactly the clamped active span. Check the
+            // decimal values of the selectors used by native_pcurve against it.
+            let [lo, hi] = native::full_turn_selectors(knots);
+            if written(lo, options)? == knots[degree]
+                && written(hi, options)? == knots[controls.len()]
+                && winding_on(controls, chart.0, dec)?
+            {
+                return Ok(());
+            }
+            Err(unproved_winding().at_representation_limit())
+        })();
+        // A genuine proof refusal is refundable. Leave exhaustion to the
+        // owner of the tighter allowance: capped_attempt handles its local
+        // cap; an inherited writer or caller must see its own exhausted flag.
+        match proof {
+            Err(error) if !catallax_numbers::current_operation_work().exhausted => Err(error),
+            result => Ok(result),
+        }
+    })?
 }
 
 /// The written u/v curve of an edge use over the edge's written parameters.
@@ -115,19 +245,25 @@ pub(super) fn uv_curve(
     source: &BSplineCurve,
     parameters: &[Rational; 2],
     target_parameters: &[Rational; 2],
-    cover: bool,
+    winding_surface: Option<(&BSplineSurface, &SourceWinding<'_>)>,
     errors: &mut Errors,
     options: &NumericalStepOptions,
     dec: &mut Decider,
 ) -> Result<BSplineCurve, Refusal> {
-    let source = finite_curve(source, parameters, true, dec)?;
+    let clipped;
+    let source = if let Some((_, proof)) = winding_surface {
+        proof.finite.as_ref()
+    } else {
+        clipped = finite_curve(source, parameters, true, dec)?;
+        clipped.as_ref()
+    };
     let mut knots = if parameters == target_parameters {
         knots(source.knots(), errors, options, dec)?
     } else {
         let scale =
             (&target_parameters[1] - &target_parameters[0]) / (&parameters[1] - &parameters[0]);
         if scale.sign() != Sign::Positive {
-            return Err(bad(
+            return Err(unrepresentable(
                 "rounding-topology",
                 "a fitted pcurve cannot reverse or collapse its native parameter domain",
             ));
@@ -145,32 +281,6 @@ pub(super) fn uv_curve(
         }
         knots
     };
-    if cover {
-        for (side, end) in target_parameters.iter().enumerate() {
-            let last = knots.len() - 1;
-            let old = &knots[if side == 0 { 0 } else { last }];
-            if (side == 0 && old <= end) || (side == 1 && old >= end) {
-                continue;
-            }
-            // A step at least one unit of the last written digit, outward.
-            let mut step = end.abs();
-            for _ in 1..options.significant_digits {
-                step = &step / &Rational::from_i64(10);
-            }
-            let outward = written(&if side == 0 { end - &step } else { end + &step }, options)?;
-            let error = (&outward - end).abs();
-            errors.spline.max_parameter_error =
-                errors.spline.max_parameter_error.clone().max(error);
-            let old = old.clone();
-            for offset in 0..knots.len() {
-                let knot = &mut knots[if side == 0 { offset } else { last - offset }];
-                if *knot != old {
-                    break;
-                }
-                *knot = outward.clone();
-            }
-        }
-    }
     let controls = source
         .controls()
         .map(|p| {
@@ -195,7 +305,34 @@ pub(super) fn uv_curve(
         .weights()
         .map(|w| weight(w, errors, options, dec))
         .collect::<Result<Vec<_>, _>>()?;
-    BSplineCurve::new(source.degree(), knots, controls, weights, dec)
+    if let Some(surface) = winding_surface {
+        for (side, end) in target_parameters.iter().enumerate() {
+            let last = knots.len() - 1;
+            let old = &knots[if side == 0 { 0 } else { last }];
+            if (side == 0 && old <= end) || (side == 1 && old >= end) {
+                continue;
+            }
+            // A step at least one unit of the last written digit, outward.
+            let mut step = end.abs();
+            for _ in 1..options.significant_digits {
+                step = &step / &Rational::from_i64(10);
+            }
+            let outward = written(&if side == 0 { end - &step } else { end + &step }, options)?;
+            let error = (&outward - end).abs();
+            errors.spline.max_parameter_error =
+                errors.spline.max_parameter_error.clone().max(error);
+            let old = old.clone();
+            for offset in 0..knots.len() {
+                let knot = &mut knots[if side == 0 { offset } else { last - offset }];
+                if *knot != old {
+                    break;
+                }
+                *knot = outward.clone();
+            }
+        }
+        prove_winding(&controls, &knots, source.degree(), surface, options, dec)?;
+    }
+    BSplineCurve::new(source.degree(), knots, controls, weights, dec).map_err(written_spline_data)
 }
 
 pub(super) fn surface(
@@ -229,6 +366,7 @@ pub(super) fn surface(
         weights,
         dec,
     )
+    .map_err(written_spline_data)
 }
 
 fn rational_homogeneous(source: &BSplineSurface, index: usize) -> Option<[Rational; 4]> {
@@ -350,6 +488,8 @@ fn continuity_basis<'a>(
 /// Keep only the component whose chart domains survive decimal rounding.
 pub(super) fn atlas(
     source: &RationalAtlas,
+    has_winding_rim: impl FnOnce(&mut Decider) -> Result<bool, Refusal>,
+    mode: WriteMode,
     errors: &mut Errors,
     options: &NumericalStepOptions,
     dec: &mut Decider,
@@ -365,7 +505,29 @@ pub(super) fn atlas(
         }
         wanted.push(domain);
     }
-    let mut candidates = source.repartition(carrier, dec)?;
+    let source_layout = |dec: &mut Decider| -> Result<bool, Refusal> {
+        let candidates = source.repartition(basis.as_ref().clone(), dec)?;
+        Ok(candidates.iter().any(|c| {
+            c.charts()
+                .iter()
+                .map(|v| v.patch().domain())
+                .eq(source.charts().iter().map(|v| v.patch().domain()))
+        }))
+    };
+    let mut candidates = mode.checked_form(
+        source.repartition(carrier, dec),
+        |e| {
+            matches!(
+                e.code,
+                "shapes.rational-atlas-unproven"
+                    | "shapes.rational-atlas-open"
+                    | "shapes.rational-atlas-folded"
+                    | "shapes.rational-patch-unproven"
+                    | "shapes.graph-unproven"
+            )
+        },
+        || source_layout(dec),
+    )?;
     for (index, candidate) in candidates.iter().enumerate() {
         dec.charge_work(1)?;
         if candidate
@@ -381,7 +543,9 @@ pub(super) fn atlas(
     // STEP writes the knots, not the atlas's internal cuts. Repartition bisects
     // the written spans exactly. Rounding a midpoint as if it were a STEP token
     // need not give the midpoint of the rounded knots.
-    if let Some(candidate) = candidates.first() {
+    if let Some(candidate) = candidates.first()
+        && has_winding_rim(dec)?
+    {
         let written_knots = candidate.source().knots();
         for (domain, chart) in wanted.iter_mut().zip(source.charts()) {
             for axis in 0..2 {
@@ -421,10 +585,14 @@ pub(super) fn atlas(
             }
         }
     }
-    Err(bad(
-        "rounding-topology",
-        "the written atlas source no longer has the original charts",
-    ))
+    mode.checked_form(
+        Err(bad(
+            "rounding-topology",
+            "the written atlas source no longer has the original charts",
+        )),
+        |_| true,
+        || source_layout(dec),
+    )
 }
 
 #[cfg(test)]
@@ -465,6 +633,8 @@ mod tests {
                 .unwrap();
             let written = atlas(
                 &source,
+                |_| Ok(false),
+                WriteMode::Standalone,
                 &mut Errors::default(),
                 &NumericalStepOptions::default(),
                 &mut dec,
@@ -528,6 +698,8 @@ mod tests {
             let mut errors = Errors::default();
             let written = atlas(
                 &source,
+                |_| Ok(false),
+                WriteMode::Standalone,
                 &mut errors,
                 &NumericalStepOptions::default(),
                 &mut dec,

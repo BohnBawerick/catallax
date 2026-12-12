@@ -15,6 +15,94 @@ const OPTIONAL_EXACT_WORK: u64 = 1_000_000;
 #[cfg(test)]
 use crate::incidence_features::common as fixtures;
 
+#[cfg(test)]
+#[test]
+#[ignore = "requires the 00004060 STEP census file"]
+fn export_census_winding_face_on_its_written_atlas() {
+    let path = std::env::var_os("CATALLAX_P22_00004060").expect("00004060 STEP source");
+    let bytes = std::fs::read(path).unwrap();
+    let digest = crate::sha256_hex(&bytes);
+    assert_eq!(
+        digest,
+        "449dc4e77f1c726e7e5acfe42af20b60831bb51f78a13bdbf169fb304025a8e0"
+    );
+    let mut dec = Decider::default();
+    let parsed = crate::tolerant::read_step(&bytes, &digest, Default::default(), &mut dec).unwrap();
+    let file = parsed.definition(&mut dec).unwrap();
+    let mut solid = file
+        .solids
+        .into_iter()
+        .find(|s| s.faces.iter().any(|f| f.name == "#61"))
+        .unwrap();
+    solid.faces.retain(|f| f.name == "#61");
+    let [face] = solid.faces.as_mut_slice() else {
+        panic!("expected one winding face")
+    };
+    for e in face.loops.iter_mut().flat_map(|b| &mut b.edges) {
+        if let crate::Curve::Retained(c) = &e.curve {
+            e.curve = c.recognized_curve(&dec).unwrap();
+        }
+    }
+    if let crate::Surface::Retained(s) = &face.surface {
+        face.surface = s.recognized_surface(&face.loops, &dec).unwrap();
+    }
+    let options = n::NumericalOptions::default();
+    let precision = catallax_step::numerical::NumericalStepOptions {
+        significant_digits: 16,
+        ..Default::default()
+    };
+    for descending in [false, true] {
+        if descending {
+            for e in solid.faces[0].loops.iter_mut().flat_map(|b| &mut b.edges) {
+                if matches!(e.curve, crate::Curve::Circle(..)) && e.curve_same_sense {
+                    e.curve_same_sense = false;
+                    e.forward = !e.forward;
+                }
+            }
+        }
+        let mut parts = SplineParts::default();
+        let d = definition(
+            &solid,
+            &mut Vec::new(),
+            &mut parts,
+            &options,
+            Some((SplineFamily::Extended, &mut OffsetFits::default())),
+            &mut dec,
+        )
+        .unwrap();
+        let rims: Vec<_> = d
+            .edges
+            .iter()
+            .filter(|e| matches!(e.curve, Curve::Circle(_)))
+            .collect();
+        assert_eq!(rims.len(), 2);
+        assert_eq!(
+            rims.iter()
+                .filter(|e| e.parameters[1] < e.parameters[0])
+                .count(),
+            if descending { 2 } else { 1 }
+        );
+        let body =
+            n::build_surface_with_native_trims(d, parts.native, options.clone(), &mut dec).unwrap();
+        let written = catallax_step::numerical::build(&body, &precision, &mut dec).unwrap();
+        written.check_written(written.bytes(), &mut dec).unwrap();
+        assert_eq!(written.report().emitted_native_trims.len(), 4);
+        let encoded = catallax_numbers::transfer::encode(&body, &mut dec).unwrap();
+        let restored: n::NumericalBody =
+            catallax_numbers::transfer::decode(&encoded, &mut dec).unwrap();
+        let replay = catallax_step::numerical::build(&restored, &precision, &mut dec).unwrap();
+        assert_eq!(replay.bytes(), written.bytes());
+        if let Some(dir) = std::env::var_os("CATALLAX_ANALYTIC_EVIDENCE") {
+            let name = if descending {
+                "descending.step"
+            } else {
+                "original.step"
+            };
+            std::fs::write(std::path::Path::new(&dir).join(name), written.bytes()).unwrap();
+        }
+    }
+}
+
 pub(super) fn eligible(error: &ImportRefusal) -> bool {
     let ImportRefusal::PlanarRepairNotVerified { detail } = error else {
         return false;
@@ -653,9 +741,7 @@ fn join_rims(
     let end = &definition.vertices[vertices[1]].position;
     let delta = a::sub(end, start, dec)?;
     let same_generator = match (elliptic, &face.surface) {
-        (Some(elliptic), _) => a::cross(&delta, &elliptic.frame().axis, dec)?
-            .iter()
-            .all(Rational::is_zero),
+        (Some(_), _) => true,
         (_, crate::Surface::Cylinder(frame, _)) => a::cross(&delta, &frame.axis, dec)?
             .iter()
             .all(Rational::is_zero),
@@ -1055,9 +1141,8 @@ pub(crate) fn spline_parts(file: &crate::StepFile) -> bool {
         })
 }
 
-/// Whether `file` has a part only the extended family admits: a spline
-/// edge on a cylindrical face. Such a body goes to the extended pass even
-/// where the first pass kept no refused offset fit.
+/// Candidates that can reach the extended pass without a refused offset fit.
+/// An ellipse extrusion declaration still needs axial and trim checks.
 pub(crate) fn extended_parts(file: &crate::StepFile) -> bool {
     file.solids
         .iter()
@@ -1201,12 +1286,15 @@ pub(super) fn admit_definition(
                 options,
                 permit_planar,
                 recorded,
-                Some((family, offsets)),
+                Some((family, &mut *offsets)),
                 dec,
             )
         });
-        if family != SplineFamily::Legacy && attempt.is_err() {
-            dec.check_deadline_if_set()?;
+        if attempt.is_err() {
+            offsets.refund_work();
+            if family != SplineFamily::Legacy {
+                dec.check_deadline_if_set()?;
+            }
         }
         return attempt;
     }

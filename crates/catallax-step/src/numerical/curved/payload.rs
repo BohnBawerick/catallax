@@ -6,8 +6,98 @@ use catallax_numbers::{Ball, NumericalCheck};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Line, Plane, RationalAtlas, RationalPatch, SplineSupport,
 };
+use catallax_topology::numerical::CopyTag;
 
 mod spline;
+
+#[derive(Default)]
+pub(super) struct SourceTrims<'a> {
+    pub(super) resolved: Vec<ResolvedTrim>,
+    windings: BTreeMap<usize, spline::SourceWinding<'a>>,
+}
+
+pub(super) struct ResolvedTrim {
+    pub(super) face: usize,
+    edge: usize,
+}
+
+/// Check every bound full-circle use before creating any decimal carrier.
+/// An ineligible atlas returns no prototype, not a decimal-format refusal.
+pub(super) fn source_trims<'a>(
+    body: &'a NumericalBody,
+    dec: &mut Decider,
+) -> Result<Option<SourceTrims<'a>>, Refusal> {
+    let mut sources = SourceTrims::default();
+    if !body.native_trims().is_empty() {
+        let d = body.definition();
+        let mut edges = BTreeMap::new();
+        let mut has_circle = false;
+        for (i, edge) in d.edges.iter().enumerate() {
+            dec.charge_work(1)?;
+            edges.insert(edge.key.as_str(), i);
+            has_circle |= is_full_circle(edge);
+        }
+        let faces = d
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(i, face)| (face.key.as_str(), i))
+            .collect::<BTreeMap<_, _>>();
+        for binding in body.native_trims() {
+            dec.charge_work(1)?;
+            let &edge = edges
+                .get(binding.edge.as_str())
+                .ok_or_else(|| bad("rounding-topology", "native trim lost its stable edge"))?;
+            let &face = faces
+                .get(binding.face.as_str())
+                .ok_or_else(|| bad("rounding-topology", "native trim lost its stable face"))?;
+            let trim = d.faces[face]
+                .loops
+                .get(binding.boundary)
+                .and_then(|boundary| boundary.get(binding.use_index))
+                .ok_or_else(|| {
+                    bad(
+                        "rounding-topology",
+                        "native trim has a stale loop/use address",
+                    )
+                })?;
+            if trim.edge != edge {
+                return Err(bad(
+                    "rounding-topology",
+                    "native trim address names a different edge",
+                ));
+            }
+            sources.resolved.push(ResolvedTrim { face, edge });
+        }
+        if !has_circle {
+            return Ok(Some(sources));
+        }
+        for (i, (binding, address)) in body
+            .native_trims()
+            .iter()
+            .zip(&sources.resolved)
+            .enumerate()
+        {
+            dec.charge_work(1)?;
+            let edge = &d.edges[address.edge];
+            if !is_full_circle(edge) {
+                continue;
+            }
+            let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) =
+                &d.faces[address.face].surface
+            else {
+                return Err(unproved_winding());
+            };
+            let Some(proof) =
+                spline::source_winding(&binding.curve, &edge.parameters, atlas.source(), dec)?
+            else {
+                return Ok(None);
+            };
+            sources.windings.insert(i, proof);
+        }
+    }
+    Ok(Some(sources))
+}
 
 pub(super) struct LineValues {
     pub origin: [Rational; 3],
@@ -78,7 +168,7 @@ fn rounded(
         .abs()
         .max((&bound.hi() - &token).abs());
     if length && actual > options.max_scalar_rounding_error_mm {
-        return Err(bad(
+        return Err(unrepresentable(
             "rounding-limit",
             "written length exceeds its separate rounding limit",
         ));
@@ -119,7 +209,10 @@ fn direction(
         .try_into()
         .expect("fixed coordinate count");
     if values.iter().all(Rational::is_zero) {
-        return Err(bad("rounding-topology", "written direction vanished"));
+        return Err(unrepresentable(
+            "rounding-topology",
+            "written direction vanished",
+        ));
     }
     let actual = Vector3::new(
         values[0].clone().into(),
@@ -144,7 +237,11 @@ fn parameter(
     )
 }
 
-pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload, Refusal> {
+pub(super) fn build(
+    body: &NumericalBody,
+    sources: &SourceTrims<'_>,
+    w: &mut Writer<'_>,
+) -> Result<Payload, Refusal> {
     let options = w.options;
     let mut definition = body.definition().clone();
     // STEP carries no copy tag and both copies are rounded below, so the
@@ -161,8 +258,13 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
     let mut ellipse_phase_error = Rational::zero();
     for edge in &mut definition.edges {
         if let Curve::Circle(source) = &edge.curve {
-            let written =
-                super::super::analytic::rounded_circle(w, source, edge, &definition.vertices)?;
+            let written = super::super::analytic::rounded_circle(
+                w,
+                source,
+                edge,
+                &definition.vertices,
+                &body.definition().vertices,
+            )?;
             edge.parameters = written.parameters;
             if edge.vertices[0] != edge.vertices[1] {
                 for value in &mut edge.parameters {
@@ -175,8 +277,13 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
             continue;
         }
         if let Curve::Ellipse(source) = &edge.curve {
-            let (entity, written, parameters, shift) =
-                super::super::analytic::rounded_ellipse(w, source, edge, &definition.vertices)?;
+            let (entity, written, parameters, shift) = super::super::analytic::rounded_ellipse(
+                w,
+                source,
+                edge,
+                &definition.vertices,
+                &body.definition().vertices,
+            )?;
             edge.parameters = parameters;
             ellipse_phase_error = ellipse_phase_error.max(shift);
             edge.curve = Curve::Ellipse(written);
@@ -188,7 +295,10 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
             *value = parameter(value, &mut errors, options, w.dec)?;
         }
         if edge.parameters[0] == edge.parameters[1] {
-            return Err(bad("rounding-topology", "finite edge parameters collapsed"));
+            return Err(unrepresentable(
+                "rounding-topology",
+                "finite edge parameters collapsed",
+            ));
         }
         match &edge.curve {
             Curve::Line(source) => {
@@ -206,7 +316,10 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                 errors.scalar = errors.scalar.clone().max(magnitude_error.clone());
                 errors.magnitude = errors.magnitude.clone().max(magnitude_error);
                 if magnitude.sign() != Sign::Positive {
-                    return Err(bad("rounding-topology", "line magnitude vanished"));
+                    return Err(unrepresentable(
+                        "rounding-topology",
+                        "line magnitude vanished",
+                    ));
                 }
                 edge.curve = Curve::Line(Line {
                     origin: point_from(&origin),
@@ -236,10 +349,15 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
             }
         }
     }
-    super::super::analytic::closed_circle_parameters(&mut definition, w.dec)?;
+    super::super::analytic::closed_circle_parameters(&mut definition, body.definition(), w.dec)?;
     let bits = 128.min(w.dec.policy().max_precision_bits);
     let mut surfaces = Vec::with_capacity(definition.faces.len());
-    for face in &mut definition.faces {
+    for (index, (face, original)) in definition
+        .faces
+        .iter_mut()
+        .zip(&body.definition().faces)
+        .enumerate()
+    {
         match &face.surface {
             Surface::Plane(source) => {
                 let origin = point(&source.origin, &mut errors, options, w.dec)?;
@@ -253,7 +371,7 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                 });
                 // A file carries no u/v ends on a plane, so only an audit's
                 // admission reads these.
-                let audit = w.audit;
+                let audit = w.mode == WriteMode::Audit;
                 for trim in face.loops.iter_mut().flatten().filter(|_| audit) {
                     let edge = &definition.edges[trim.edge];
                     let vertices = if trim.sense == Sense::Same {
@@ -267,7 +385,10 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                             .each_ref()
                             .map(|q| Ball::from_rational(q, bits));
                         let uv = face.surface.parameters_of(&world, w.dec)?.ok_or_else(|| {
-                            bad("rounding-topology", "written plane inverse is unresolved")
+                            unrepresentable(
+                                "rounding-topology",
+                                "written plane inverse is unresolved",
+                            )
                         })?;
                         trim.uv[slot] = uv.each_ref().map(Ball::mid);
                     }
@@ -284,6 +405,27 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
             | Surface::Torus(_) => {
                 let (entity, surface) =
                     super::super::analytic::rounded_native_surface(w, &face.key, &face.surface)?;
+                if let (Surface::EllipticCylinder(source), Surface::EllipticCylinder(written)) =
+                    (&face.surface, &surface)
+                {
+                    let mut rims = face.loops[0].iter().filter_map(|trim| {
+                        let edge = &definition.edges[trim.edge];
+                        matches!(edge.curve, Curve::Ellipse(_)).then_some(edge.vertices[0])
+                    });
+                    let [a, b] = [(); 2].map(|()| rims.next().expect("two admitted ellipse rims"));
+                    let anchors = [a, b].map(|i| &definition.vertices[i].position);
+                    // Unchanged anchors and axis already carry the admission proof.
+                    if anchors != [a, b].map(|i| &body.definition().vertices[i].position)
+                        || source.axis.rational_components() != written.axis.rational_components()
+                    {
+                        catallax_topology::numerical::check_written_elliptic_generator(
+                            anchors[0],
+                            anchors[1],
+                            &written.axis,
+                            w.dec,
+                        )?;
+                    }
+                }
                 face.surface = surface;
                 for trim in face.loops.iter_mut().flatten() {
                     let edge = &definition.edges[trim.edge];
@@ -293,11 +435,15 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                         [edge.vertices[1], edge.vertices[0]]
                     };
                     for (slot, vertex) in vertices.into_iter().enumerate() {
-                        let written = super::super::analytic::uv(
+                        let written = super::super::analytic::written_uv(
                             &face.surface,
                             &definition.vertices[vertex].position,
                             &trim.uv[slot],
-                            w.dec,
+                            (
+                                &original.surface,
+                                &body.definition().vertices[vertex].position,
+                            ),
+                            w,
                         )?;
                         if matches!(face.surface, Surface::EllipticCylinder(_)) {
                             for (after, before) in written.iter().zip(&trim.uv[slot]) {
@@ -308,12 +454,17 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                         trim.uv[slot] = written;
                     }
                 }
-                super::super::analytic::normalize_cylinder_cell(face, w.dec)?;
+                super::super::analytic::normalize_cylinder_cell(face, original, w.mode, w.dec)?;
                 surfaces.push(SurfaceValues::Native(entity));
             }
             Surface::BSpline(SplineSupport::RationalPatch(source)) => {
                 let carrier = spline::surface(source.carrier(), &mut errors, options, w.dec)?;
-                face.surface = Surface::BSpline(RationalPatch::new(carrier, w.dec)?.into());
+                let patch = w.mode.checked_form(
+                    RationalPatch::new(carrier, w.dec),
+                    |e| e.code == "shapes.rational-patch-unproven",
+                    || RationalPatch::new(source.carrier().clone(), w.dec).map(|_| true),
+                )?;
+                face.surface = Surface::BSpline(patch.into());
                 for trim in face.loops.iter_mut().flatten() {
                     for uv in &mut trim.uv {
                         for value in uv {
@@ -324,10 +475,21 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                 surfaces.push(SurfaceValues::Spline);
             }
             Surface::BSpline(SplineSupport::RationalAtlas(source)) => {
+                let has_winding_rim = |dec: &mut Decider| {
+                    for &binding in sources.windings.keys() {
+                        dec.charge_work(1)?;
+                        if sources.resolved[binding].face == index {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                };
                 let written =
-                    spline::atlas(source, &mut errors, options, w.dec).map_err(|error| {
-                        Refusal::new(error.code, format!("face {:?}: {}", face.key, error.detail))
-                    })?;
+                    spline::atlas(source, has_winding_rim, w.mode, &mut errors, options, w.dec)
+                        .map_err(|mut error| {
+                            error.detail = format!("face {:?}: {}", face.key, error.detail);
+                            error
+                        })?;
                 face.surface = Surface::BSpline(written.into());
                 for trim in face.loops.iter_mut().flatten() {
                     for uv in &mut trim.uv {
@@ -348,56 +510,31 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
     }
     let mut native_trims = body.native_trims().to_vec();
     for trim in &mut native_trims {
-        use catallax_topology::numerical::CopyTag;
         if matches!(trim.tag, CopyTag::Derived { .. }) {
             trim.tag = CopyTag::Independent;
         }
     }
     if !native_trims.is_empty() {
-        let mut intervals = std::collections::BTreeMap::new();
-        for (source, edge) in body.definition().edges.iter().zip(&definition.edges) {
-            w.dec.charge_work(1)?;
-            intervals.insert(source.key.as_str(), (&source.parameters, edge));
-        }
-        let mut rational_faces = None;
-        for trim in &mut native_trims {
-            let &(parameters, edge) = intervals
-                .get(trim.edge.as_str())
-                .ok_or_else(|| bad("rounding-topology", "native trim lost its stable edge"))?;
-            // A closed circle is written from zero up one whole turn, in
-            // whichever direction the body ran it.
-            let whole_turn =
-                matches!(edge.curve, Curve::Circle(_)) && edge.vertices[0] == edge.vertices[1];
+        for (i, (trim, address)) in native_trims.iter_mut().zip(&sources.resolved).enumerate() {
+            let edge = &definition.edges[address.edge];
+            let parameters = &body.definition().edges[address.edge].parameters;
             let (mut source, mut target);
-            let (from, to) = if whole_turn {
-                let faces = rational_faces.get_or_insert_with(|| {
-                    definition
-                        .faces
-                        .iter()
-                        .filter_map(|face| {
-                            matches!(
-                                face.surface,
-                                Surface::BSpline(SplineSupport::RationalAtlas(_))
-                            )
-                            .then_some(face.key.as_str())
-                        })
-                        .collect::<std::collections::BTreeSet<_>>()
-                });
-                if !faces.contains(trim.face.as_str()) {
-                    return Err(bad(
-                        "unsupported",
-                        "a fitted full-circle pcurve requires a rational atlas",
-                    ));
-                }
+            let (from, to, winding) = if let Some(proof) = sources.windings.get(&i) {
+                let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) =
+                    &definition.faces[address.face].surface
+                else {
+                    return Err(unproved_winding());
+                };
+                let winding = (atlas.source(), proof);
                 // Increasing curve parameter describes the same oriented circle
                 // on both carriers. closed_circle_parameters handles coedge sense.
                 source = parameters.clone();
                 target = edge.parameters.clone();
                 source.sort();
                 target.sort();
-                (&source, &target)
+                (&source, &target, Some(winding))
             } else {
-                (parameters, &edge.parameters)
+                (parameters, &edge.parameters, None)
             };
             if matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1] {
                 return Err(bad(
@@ -405,15 +542,8 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
                     "a closed ellipse with a fitted pcurve needs a jointly representable full-period knot domain",
                 ));
             }
-            trim.curve = spline::uv_curve(
-                &trim.curve,
-                from,
-                to,
-                whole_turn,
-                &mut errors,
-                options,
-                w.dec,
-            )?;
+            trim.curve =
+                spline::uv_curve(&trim.curve, from, to, winding, &mut errors, options, w.dec)?;
         }
     }
     errors.spline.max_parameter_error = &errors.spline.max_parameter_error + &ellipse_phase_error;

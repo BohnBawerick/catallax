@@ -48,6 +48,9 @@ enum Storage {
         repaired_faces: Option<Arc<[crate::Face]>>,
     },
     Numerical(Box<StepImport>),
+    /// Extended admission replaced this native geometry. Its slot determines
+    /// which STEP instance numbers belong to subsequent, unchanged prototypes.
+    PromotedNative(Box<StepImport>, usize),
     Tolerant(usize),
 }
 
@@ -217,7 +220,7 @@ impl OpenedStep {
     pub fn admission(&self, index: usize) -> Option<&StepImport> {
         match &self.bodies.get(index)?.storage {
             Storage::File(_) => self.admission.as_ref(),
-            Storage::Numerical(admitted) => Some(admitted),
+            Storage::Numerical(admitted) | Storage::PromotedNative(admitted, _) => Some(admitted),
             _ => None,
         }
     }
@@ -232,7 +235,9 @@ impl OpenedStep {
         Some(match &outcome.storage {
             Storage::File(body) => admission_view(self.admission.as_ref()?, *body),
             Storage::Certified { model, body, .. } => BodyView::Certified { model, body: *body },
-            Storage::Numerical(admitted) => admission_view(admitted, 0),
+            Storage::Numerical(admitted) | Storage::PromotedNative(admitted, _) => {
+                admission_view(admitted, 0)
+            }
             Storage::Tolerant(body) => BodyView::Tolerant {
                 import: self.native_admission.as_deref()?,
                 body: *body,
@@ -736,6 +741,21 @@ fn admit_spline_family<'a>(
             }
             _ => {}
         }
+        // The ellipse retry reads the original STEP trims, not the native
+        // body’s replacement for an inconsistent authored pcurve.
+        if family == SplineFamily::Extended
+            && let Storage::Tolerant(slot) = &outcome.storage
+            && numerical::has_ellipse_extrusion_declaration(definition)
+        {
+            let native = result.native_admission.as_ref().expect("native outcomes");
+            if native.evidence().repairs.iter().any(|repair| {
+                matches!(repair, healing::HealingChange::TraceRebuilt {
+                    body, source_pcurve: Some(_), ..
+                } if body == native.bodies()[*slot].name())
+            }) {
+                continue;
+            }
+        }
         match numerical::admit_retained_definition(
             definition,
             Some((parsed, family, offsets)),
@@ -756,7 +776,13 @@ fn admit_spline_family<'a>(
                 outcome.first_blocker = None;
                 outcome.tier = Tier::RepairedSolid;
                 outcome.approximate = true;
-                outcome.storage = Storage::Numerical(Box::new(admitted));
+                let admitted = Box::new(admitted);
+                outcome.storage = match (&outcome.storage, family) {
+                    (Storage::Tolerant(slot), SplineFamily::Extended) => {
+                        Storage::PromotedNative(admitted, *slot)
+                    }
+                    _ => Storage::Numerical(admitted),
+                };
             }
             Err(error) => {
                 let keep = match family {

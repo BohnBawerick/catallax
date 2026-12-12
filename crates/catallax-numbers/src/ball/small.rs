@@ -13,9 +13,9 @@
 //! has to be made here as well, and the tests below compare the two on
 //! random balls.
 
-use super::{Ball, binary::Binary};
+use super::{Ball, SERIES_RECIPROCALS, binary::Binary};
 use crate::Integer;
-use std::{cell::RefCell, cmp::Ordering};
+use std::cmp::Ordering;
 
 /// Words an intermediate may take: the exact centre of a product of two
 /// balls is about four times the working precision wide.
@@ -900,19 +900,12 @@ impl SmallBalls {
     }
 }
 
-thread_local! {
-    /// The reciprocals of the divisors of a sine's and a cosine's series, by
-    /// working precision and then by divisor. A reciprocal is the same ball
-    /// whoever works it out, so this saves the working out and nothing else.
-    static SMALL_RECIPROCALS: RefCell<Vec<(u32, Vec<Option<SmallBall>>)>> =
-        const { RefCell::new(Vec::new()) };
-}
-
 /// `1 / (a (a + 1))` as `Ball::divide_series_term` works it out at
 /// `precision`.
 fn reciprocal(precision: u32, a: u64) -> Option<SmallBall> {
     let index = usize::try_from(a).ok().filter(|index| *index < 256)?;
-    SMALL_RECIPROCALS.with_borrow_mut(|tables| {
+    SERIES_RECIPROCALS.with_borrow_mut(|tables| {
+        let tables = &mut tables.small;
         let table = match tables.iter().position(|(kept, _)| *kept == precision) {
             Some(table) => table,
             None => {

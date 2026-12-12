@@ -38,8 +38,8 @@ const CRATES: [&str; 7] = [
 const MACHINERY: [&str; 2] = ["catallax-numbers/src/ahead.rs", "catallax-step/src/uv.rs"];
 
 const KNOWN: &[(&str, &str, Kind)] = &[
-    // The thread-local scope drops its reciprocals on exit. Each logical
-    // reciprocal counts the same work whether it fills the cache or not.
+    // Wide reciprocals are scoped. Small reciprocals belong to the thread.
+    // Each logical reciprocal counts the same work on a hit and a fill.
     (
         "catallax-numbers/src/ball.rs",
         "SERIES_RECIPROCALS",
@@ -426,13 +426,7 @@ fn every_shared_cell_a_worker_can_reach_is_accounted_for() {
         .iter()
         .map(|(file, name, _)| (file.to_string(), name.to_string()))
         .collect();
-    let unlisted: Vec<_> = found
-        .difference(&known)
-        .filter(|(file, name)| {
-            (file.as_str(), name.as_str())
-                != ("catallax-numbers/src/ball/small.rs", "SMALL_RECIPROCALS")
-        })
-        .collect();
+    let unlisted: Vec<_> = found.difference(&known).collect();
     assert!(
         unlisted.is_empty(),
         "state a run-ahead worker can reach, with no reason listed here: {unlisted:?}. \

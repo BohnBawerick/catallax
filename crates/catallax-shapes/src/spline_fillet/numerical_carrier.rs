@@ -584,7 +584,18 @@ impl NumericalSplineFillet {
         match section {
             NumericalFilletSection::Circular => Self::fit_rows(spine, packed, closed, dec),
             NumericalFilletSection::IntoCorner => {
-                Self::fit_rows(spine, into_corner_packed, closed, dec)
+                if closed
+                    || !spine
+                        .problem
+                        .law
+                        .as_ref()
+                        .is_some_and(NumericalRadiusLaw::has_corner_run)
+                {
+                    return Err(bad(
+                        "an into-corner section requires an open strip with a corner run",
+                    ));
+                }
+                Self::fit_rows(spine, into_corner_packed, false, dec)
             }
             NumericalFilletSection::Curvature { fullness } => {
                 let fullness = fullness.to_f64_nearest();

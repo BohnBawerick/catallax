@@ -783,6 +783,47 @@ fn a_rods_two_rims_round_in_one_step() {
     assert_eq!(blends, 2);
 }
 
+#[test]
+fn a_ring_on_a_clear_stepped_band_keeps_its_walk_and_work() {
+    // A complete cylinder sits on a half cylinder. With rod as the union's
+    // target, the stepped rim starts at its upper end (z=15), clear of
+    // the axial edge below it. The upper ring is at z=30.
+    let pose = |z: &str| json!({"rotation":["1","0","0","0"],"translation":["0","0",z]});
+    for (a, b, expected_work, builds) in [
+        (["10", "0"], ["-10", "0"], 34_001_804, true),
+        (["0", "-10"], ["0", "10"], 71_030_289, false),
+    ] {
+        let doc = json!({"format":"catallax-recipe/5","name":"stepped rim","result":"round","steps":[
+            {"id":"rod","op":"cylinder","radius":"10","height":"15","pose":pose("15")},
+            {"id":"sk","op":"sketch","plane":pose("0"),"loops":[[
+                {"kind":"arc","id":"rim","centre":["0","0"],"to":a,"turn":"ccw"},
+                {"kind":"line","id":"flat","to":b}]]},
+            {"id":"half","op":"extrude","profile":"sk","distance":"15"},
+            {"id":"step","op":"boolean","kind":"union","target":"rod","tool":"half"},
+            {"id":"round","op":"fillet_g2","body":"step","radius":"1","edges":[
+                {"between":[{"step":"rod","role":"end"},{"step":"rod","role":{"side":{"segment":"wall"}}}]}]}]});
+        let (outcome, work) = build(&parse(&doc).unwrap());
+        assert_eq!(work.used, expected_work, "{a:?}");
+        match (builds, outcome) {
+            (true, Ok(EvaluationOutcome::Numerical(result))) => assert!(
+                result
+                    .body()
+                    .definition()
+                    .vertices
+                    .iter()
+                    .all(|v| !v.key.ends_with(":seam-vertex"))
+            ),
+            (false, Err(BuildError::Geometry { refusal, .. })) => {
+                assert!(
+                    refusal.detail.contains("shapes.rational-atlas-unproven"),
+                    "{refusal:?}"
+                );
+            }
+            _ => panic!("unexpected clear-seam outcome for {a:?}"),
+        }
+    }
+}
+
 /// The agreed case every-block-cylinder-crease-block-top-edge-r2-curvature:
 /// a 40 x 10 x 15 block joined to a cylinder of radius 10 and height 30 on
 /// the z axis, the block's end on the cylinder's diameter, so its sides

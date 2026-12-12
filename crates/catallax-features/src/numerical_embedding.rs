@@ -954,7 +954,14 @@ pub fn definition_from_exact_model(
     tolerance_mm: &Rational,
     dec: &mut Decider,
 ) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
-    definition_keeping_edges(model, body, name, tolerance_mm, &BTreeSet::new(), dec)
+    let result = definition_keeping_edges(model, body, name, tolerance_mm, &BTreeSet::new(), dec)?;
+    Ok((result.definition, result.trims))
+}
+
+pub(crate) struct KeptEmbedding {
+    pub definition: NumericalDefinition,
+    pub trims: Vec<NumericalNativeTrim>,
+    pub moved_seam: bool,
 }
 
 /// [`definition_from_exact_model`] for an operation that builds on the edges
@@ -967,7 +974,7 @@ pub(crate) fn definition_keeping_edges(
     tolerance_mm: &Rational,
     keep: &BTreeSet<EdgeId>,
     dec: &mut Decider,
-) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
+) -> Result<KeptEmbedding, Refusal> {
     // A band whose usual seam would meet its rim again is embedded from a
     // scratch copy of the body, with one rim arc cut where the seam ends
     // ([`seams`]). Each pass cuts one band.
@@ -990,7 +997,11 @@ pub(crate) fn definition_keeping_edges(
         )? {
             Embedded::Whole(mut definition, mut trims) => {
                 names.restore(model, body, &mut definition, &mut trims);
-                return Ok((definition, trims));
+                return Ok(KeptEmbedding {
+                    definition,
+                    trims,
+                    moved_seam: scratch.is_some(),
+                });
             }
             Embedded::Blocked(cut) => scratch = Some(seams::cut(model, body, &cut, &mut names)?),
         }
@@ -2006,13 +2017,6 @@ pub(crate) fn ring_vertex_positions(
         .into_iter()
         .map(|(edge, index)| (edge, vertices[index].position.clone()))
         .collect())
-}
-
-/// Whether the embedding of `body` could give a band a seam vertex of its
-/// own ([`seams`]). Where it could not, the body's rings have their vertices
-/// where [`ring_vertex_positions`] says.
-pub(crate) fn seam_cut_possible(model: &Model, body: BodyId) -> bool {
-    seams::possible(model, body)
 }
 
 /// Where an embedded body has the one vertex of each circular ring among

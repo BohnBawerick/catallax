@@ -351,7 +351,7 @@ impl Context {
                 Rounding::Ball {
                     corner: Some(FilletCorner::Curvature),
                     ..
-                } => curvature_corner(crate::fillet_build::most_at_a_vertex(model, &selected))
+                } => crate::fillet_build::curvature_corner(crate::fillet_build::most_at_a_vertex(model, &selected))
                     .map_err(at_corner_gate)?,
                 _ => false,
             };
@@ -386,7 +386,7 @@ impl Context {
                         format!("selected edge {edge:?} has no canonical recipe name"),
                     )
                 })?;
-                let (definition, trims) = crate::numerical_embedding::definition_keeping_edges(
+                let embedded = crate::numerical_embedding::definition_keeping_edges(
                     model,
                     target.body,
                     recipe.name.clone(),
@@ -395,8 +395,8 @@ impl Context {
                     dec,
                 )?;
                 let source = catallax_topology::numerical::build_with_native_trims(
-                    definition,
-                    trims,
+                    embedded.definition,
+                    embedded.trims,
                     cap.clone(),
                     dec,
                 )?;
@@ -550,39 +550,10 @@ impl Context {
                     dec,
                 )
             };
-            // Each ring's strip starts at the ring's vertex in the embedded
-            // body, where the periodic faces beside it have their seams.
-            // Where a band could get a seam vertex of its own, that moves
-            // the ring's vertex, so the body is embedded first and the
-            // starts are read from the embedding the strips are published
-            // on. If it does not embed, the walk still speaks first, from
-            // the starts the body's own rims give.
-            let mut embedded = None;
+            // Walk first. A clear band keeps the same charged read of the
+            // source ring vertices, including when the walk refuses.
             let ring_starts = if !ball && rings {
-                Some(
-                    if crate::numerical_embedding::seam_cut_possible(model, target.body) {
-                        match embed(dec) {
-                            Ok((definition, trims)) => {
-                                let starts = crate::numerical_embedding::ring_vertices_in(
-                                    &definition,
-                                    &selected,
-                                );
-                                embedded = Some(Ok((definition, trims)));
-                                starts
-                            }
-                            Err(refusal) => {
-                                embedded = Some(Err(refusal));
-                                crate::numerical_embedding::ring_vertex_positions(
-                                    model,
-                                    target.body,
-                                    dec,
-                                )?
-                            }
-                        }
-                    } else {
-                        crate::numerical_embedding::ring_vertex_positions(model, target.body, dec)?
-                    },
-                )
+                Some(crate::numerical_embedding::ring_vertex_positions(model, target.body, dec)?)
             } else {
                 None
             };
@@ -607,20 +578,25 @@ impl Context {
                 section: rounding.section(),
                 ring_starts: ring_starts.as_ref(),
             };
-            let chains = crate::fillet::numerical::rolling::construct_profile(
-                model,
-                target.body,
-                &selected,
-                &profile,
-                &tolerance,
-                dec,
-            )?;
-            let (definition, trims) = match embedded {
-                Some(embedded) => embedded?,
-                None => embed(dec)?,
+            let walk = |profile: &_, dec: &mut Decider| {
+                crate::fillet::numerical::rolling::construct_profile(
+                    model, target.body, &selected, profile, &tolerance, dec,
+                )
             };
-            let source =
-                catallax_topology::numerical::build_with_native_trims(definition, trims, cap, dec)?;
+            let mut chains = walk(&profile, dec)?;
+            let embedded = embed(dec)?;
+            if embedded.moved_seam && let Some(original) = &ring_starts {
+                let starts = crate::numerical_embedding::ring_vertices_in(&embedded.definition, &selected);
+                if starts.iter().any(|(edge, at)| original.get(edge) != Some(at)) {
+                    chains = walk(&crate::fillet::numerical::rolling::Profile {
+                        ring_starts: Some(&starts),
+                        ..profile
+                    }, dec)?;
+                }
+            }
+            let source = catallax_topology::numerical::build_with_native_trims(
+                embedded.definition, embedded.trims, cap, dec,
+            )?;
 
             let mut source_origins: BTreeMap<_, _> = model
                 .faces_of_body(target.body)
@@ -1095,36 +1071,6 @@ fn check_ends(
     Ok(())
 }
 
-/// Whether a curvature corner closes a selection on a fitted patch, from
-/// the most selected edges that end at one vertex
-/// ([`crate::fillet_build::most_at_a_vertex`]): fewer than three, and the
-/// option changes nothing; three, and the patch closes them; more, and
-/// there is no construction.
-pub(super) fn curvature_corner(most: usize) -> Result<bool, Refusal> {
-    if most > 3 {
-        return Err(Refusal::new(
-            crate::fillet::UNSUPPORTED_CORNER,
-            format!(
-                "{most} selected edges end at one vertex: a curvature-continuous corner closes three"
-            ),
-        ));
-    }
-    Ok(most == 3)
-}
-
-/// [`curvature_corner`] of a fillet's selection.
-pub(super) fn closes_on_a_patch(
-    model: &Model,
-    body: BodyId,
-    selection: &EdgeSelection,
-    legacy: bool,
-    earlier: &[crate::fillet::FilletDefinition],
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    let selected = crate::fillet_build::select(model, body, selection, legacy, earlier, dec)?;
-    curvature_corner(crate::fillet_build::most_at_a_vertex(model, &selected))
-}
-
 /// The corner a patch closes (RECIPE.md section 4.5.3): the vertex where
 /// three selected edges, each a strip of its own, meet between three plane
 /// faces square to each other. `None` when no three selected edges share a
@@ -1154,7 +1100,7 @@ fn corner_vertex(
     if most < 3 {
         return Ok(None);
     }
-    curvature_corner(most).map_err(&at_gate)?;
+    crate::fillet_build::curvature_corner(most).map_err(&at_gate)?;
     let corners = at.values().filter(|edges| edges.len() == 3).count();
     if corners > 1 {
         return Err(at_gate(unsupported(&format!(

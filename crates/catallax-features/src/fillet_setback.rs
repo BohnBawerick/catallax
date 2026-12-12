@@ -47,12 +47,14 @@ fn reversed(path: Vec<(EdgeId, Sense)>) -> Vec<(EdgeId, Sense)> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
     model: &mut Model,
     body: BodyId,
     selection: &EdgeSelection,
     radius: &Real,
     limits: &[FilletSetback],
+    closure: catallax_recipe::FilletCorner,
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<(BodyId, Vec<FilletDefinition>), Refusal> {
@@ -64,6 +66,7 @@ pub(crate) fn build(
     }
     let input_uses = uses(model, body);
     let selected = resolve(model, selection, &input_uses, dec)?;
+    super::exact_corner(model, &selected, closure)?;
     crate::predictor::cap_fillet_attempt(model, &selected, radius, step);
     let [edge] = selected.as_slice() else {
         return Err(unsupported(

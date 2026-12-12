@@ -333,6 +333,10 @@ impl NumericalRadiusLaw {
         &self.joints
     }
 
+    pub(super) fn has_corner_run(&self) -> bool {
+        matches!(self.shape, Shape::Constant(Some(_)))
+    }
+
     /// How far a station's section has passed from the ball's arc to the
     /// corner's: one up to a run's flat length, none from its setback on,
     /// and the step between.

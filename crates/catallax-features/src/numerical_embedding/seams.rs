@@ -31,32 +31,6 @@ impl Cut {
     }
 }
 
-/// Whether some band of `body` has the shape [`rings::seam_meets_rim`] looks
-/// at: a cylinder between one closed circle and a rim of several edges. No
-/// other body is ever cut, and this asks nothing of the decider.
-pub(super) fn possible(model: &Model, body: BodyId) -> bool {
-    let closed = |uses: &[catallax_topology::CoedgeId]| {
-        let [only] = uses else {
-            return false;
-        };
-        let edge = model.edge(model.coedge(*only).edge);
-        edge.start == edge.end && matches!(model.geom().curve(edge.curve), Curve::Circle(_))
-    };
-    model.faces_of_body(body).into_iter().any(|id| {
-        let face = model.face(id);
-        let [first, second] = face.loops[..] else {
-            return false;
-        };
-        let (Loop::Coedges(first), Loop::Coedges(second)) =
-            (model.loop_(first), model.loop_(second))
-        else {
-            return false;
-        };
-        matches!(model.geom().surface(face.surface), Surface::Cylinder(_))
-            && (closed(first) && second.len() > 1 || closed(second) && first.len() > 1)
-    })
-}
-
 /// The cut for the band `face`, whose rim is its loop `rim`: the middle of
 /// the rim arc that turns furthest round the axis, among the arcs a seam
 /// can reach: the arc's middle meridian passes no rim vertex, and the seam

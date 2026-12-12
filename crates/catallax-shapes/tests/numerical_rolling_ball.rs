@@ -99,6 +99,79 @@ fn check_walk(
 }
 
 #[test]
+fn morphing_sections_require_an_open_strip_with_a_corner_run() {
+    use catallax_shapes::{
+        NumericalCornerRun, NumericalFilletSection, NumericalRadiusLaw, NumericalSplineFillet,
+    };
+    let mut dec = Decider::default();
+    let one = Rational::one();
+    let zero = Rational::zero();
+    let guide = BSplineCurve::new(
+        1,
+        vec![zero.clone(), zero.clone(), one.clone(), one.clone()],
+        vec![point(0, 0, 0), point(0, 0, 6)],
+        vec![Real::one(); 2],
+        &mut dec,
+    )
+    .unwrap();
+    let supports = [
+        (axis(1, 0, 0), axis(0, 1, 0)),
+        (axis(0, 1, 0), axis(1, 0, 0)),
+    ]
+    .map(|(n, r)| {
+        let plane = Plane::new(point(0, 0, 0), n, r, &mut dec).unwrap();
+        NumericalFilletSupport::new(Surface::Plane(plane), Rational::from_i64(-1), &mut dec)
+            .unwrap()
+    });
+    let run = NumericalCornerRun {
+        corner: one.clone(),
+        flat: Rational::from_i64(2),
+        setback: Rational::from_i64(3),
+    };
+    let linear = NumericalRadiusLaw::linear(&guide, [&one, &one], &mut dec).unwrap();
+    let corner = NumericalRadiusLaw::into_corner(&guide, &one, 0, &run, &mut dec).unwrap();
+    for (law, closed) in [(None, false), (Some(linear), false), (Some(corner), true)] {
+        let range = [zero.clone(), one.clone()];
+        let seed = std::array::from_fn(|_| [-&one, zero.clone()]);
+        let tol = Rational::parse("1e-6").unwrap();
+        let spine = match law {
+            None => NumericalFilletSpine::walk(
+                supports.clone(),
+                guide.clone(),
+                range,
+                seed,
+                tol,
+                &mut dec,
+            ),
+            Some(law) => NumericalFilletSpine::walk_with_law(
+                supports.clone(),
+                guide.clone(),
+                range,
+                seed,
+                tol,
+                law,
+                &mut dec,
+            ),
+        }
+        .unwrap();
+        let result = if closed {
+            NumericalSplineFillet::fit_closed_section(
+                spine,
+                &NumericalFilletSection::IntoCorner,
+                &mut dec,
+            )
+        } else {
+            NumericalSplineFillet::fit_section(spine, &NumericalFilletSection::IntoCorner, &mut dec)
+        };
+        let refusal = result.unwrap_err();
+        assert!(
+            refusal.detail.contains("an open strip with a corner run"),
+            "{refusal:?}"
+        );
+    }
+}
+
+#[test]
 fn circular_cylinder_rim_keeps_the_selected_quarter_and_unit_ball_contacts() {
     check_walk(
         |dec| {

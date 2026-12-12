@@ -204,11 +204,10 @@ answer of `fillet`, `fillet_variable` and `fillet_g2`.
   the rim at the cut must also keep every vertex inside the one-turn chart;
   a clear segment alone does not prove this for an overhanging rim. No edge the
   fillet was asked to round is the arc that is cut. Unit tests pin each of
-  these. A ring's strip starts
-  at the vertex the embedding gives its ring, read from the embedding the
-  strips are published on, and the body is embedded before the walk only
-  where some band could need a seam vertex. A body whose seam is clear
-  takes the old path, in the old order.
+  these. Ring strips are walked from their source vertices before the body
+  is embedded. Only if recovery moves a seam are the final ring vertices
+  read. A strip whose selected ring moved must be fitted from its new start.
+  A clear seam keeps the original walk, refusal order and work.
 - **A tangent face that cuts the strip.** The peg's wall is tangent to the
   bar's front face along the line where the rolled edge ends, and no edge
   runs on from there. For a G2 strip at a tangent cylinder wall, the end
@@ -348,4 +347,6 @@ work to the unit: the box edge 8,371, two edges 14,578, the pipe root
   of it in the three rounds' strips, whose sections are rational and whose
   stations are many. Two such corners in one step would pass the 100M
   allowance.
+- P20 batch 4: choose a point inside the clear interval when the arc midpoint
+  fails. This batch tries arc midpoints only.
 

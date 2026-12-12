@@ -1095,25 +1095,7 @@ fn build(
         } => {
             let target = &bodies[body];
             let exact = |model: &mut Model, dec: &mut Decider| {
-                // A curvature corner's patch is fitted geometry. Where no
-                // three selected edges end at one vertex, the option changes
-                // nothing, and more than three there refuse by name.
-                if *corner == Some(catallax_recipe::FilletCorner::Curvature)
-                    && radius.value().sign() == catallax_numbers::Sign::Positive
-                    && numerical_fillet::closes_on_a_patch(
-                        model,
-                        target.body,
-                        edges,
-                        recipe.format != catallax_recipe::FORMAT,
-                        records.fillets(),
-                        dec,
-                    )?
-                {
-                    return Err(Refusal::new(
-                        crate::fillet::UNSUPPORTED_CORNER,
-                        "a curvature-continuous corner patch is fitted geometry",
-                    ));
-                }
+                let closure = corner.unwrap_or(catallax_recipe::FilletCorner::Cliff);
                 if let Some(catallax_recipe::FilletOverflow::KeepNeighbours(limits)) = overflow {
                     crate::fillet_build::fillet_setback::build(
                         model,
@@ -1121,6 +1103,7 @@ fn build(
                         edges,
                         &radius.value().clone().into(),
                         limits,
+                        closure,
                         &step.id,
                         dec,
                     )
@@ -1131,12 +1114,7 @@ fn build(
                         edges,
                         &radius.value().clone().into(),
                         recipe.format != catallax_recipe::FORMAT,
-                        match corner {
-                            Some(catallax_recipe::FilletCorner::Smooth) => {
-                                catallax_recipe::FilletCorner::Smooth
-                            }
-                            _ => catallax_recipe::FilletCorner::Cliff,
-                        },
+                        closure,
                         &step.id,
                         records.fillets(),
                         &mut changes.consumed,

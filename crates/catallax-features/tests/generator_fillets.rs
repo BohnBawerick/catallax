@@ -626,6 +626,29 @@ fn a_near_point_rounds_one_edge_of_a_flat() {
 }
 
 #[test]
+fn a_curvature_option_resolves_the_near_point_only_once() {
+    let mut steps = d_shaft();
+    let mut edge = flat();
+    edge["near"] = json!(["4", "3", "6"]);
+    steps.push(json!({"id":"round","op":"fillet","body":"joined","radius":"7/4","edges":[edge]}));
+    let mut doc =
+        json!({"format":"catallax-recipe/5","name":"D shaft","steps":steps,"result":"round"});
+    let build_work = |doc: &Value| {
+        let recipe = Recipe::parse(&doc.to_string()).unwrap();
+        let (result, work) = catallax_numbers::with_operation_budget(100_000_000, || {
+            evaluate(&recipe, &mut decider())
+        });
+        let mut built = result.unwrap();
+        classify(&mut built, &[["39/10", "29/10", "6"]], Containment::Outside);
+        assert!(!work.exhausted);
+        work.used
+    };
+    let ordinary = build_work(&doc);
+    doc["steps"].as_array_mut().unwrap().last_mut().unwrap()["corner"] = json!("curvature");
+    assert_eq!(build_work(&doc), ordinary);
+}
+
+#[test]
 fn contacts_follow_the_support_order() {
     let wall = Surface::Cylinder(Cylinder {
         origin: Point3::new(Real::zero(), Real::zero(), Real::zero()),

@@ -213,7 +213,7 @@ pub(super) fn check_loops(
         }),
         dec,
     )?;
-    winding.map_or(Ok(()), |arcs| arcs.check(&sampled))
+    winding.map_or(Ok(()), |arcs| arcs.check(&sampled, dec))
 }
 
 fn sample_planar_loops(

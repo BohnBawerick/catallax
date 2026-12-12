@@ -140,6 +140,7 @@ mod tests {
             det: ball(&q("1")),
             ends: [enclose("1", "0"), enclose("0", "1")],
             forward: true,
+            shared_end: Cell::new(None),
         };
         let quarter = [q("0"), Ball::pi(BITS).mid().mul_pow2(-1)];
         let gap = q("0.001");
@@ -160,8 +161,9 @@ mod tests {
                 &[point("6", "0"), point("5", "0")],
                 &point("0", "0"),
                 &quarter,
-                |_| None
-            ),
+                |_| Ok(None)
+            )
+            .unwrap(),
             Some(false)
         );
         assert!(arc.clears_disk(&point("0", "0"), &gap, &quarter, false));

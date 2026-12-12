@@ -910,7 +910,10 @@ fn opposite_joins_at_a_split_end_do_not_obscure_the_point_winding() {
     let sampled =
         sample_planar_loops(&face, &edges, Some(&mut wind), &mut Decider::default()).unwrap();
     let p = &face.loops[1][0].uv[0];
-    assert_eq!(wind.inside(0, p, &sampled.loops[0]), Some(false));
+    assert_eq!(
+        wind.inside(0, p, &sampled.loops[0], &mut None).unwrap(),
+        Some(false)
+    );
 }
 
 #[test]
@@ -1050,8 +1053,7 @@ fn radial_half_disk(
     def
 }
 
-#[test]
-fn a_reversed_circle_frame_cancels_the_shared_join_over_the_disk() {
+fn half_disk_at_algebraic_split() -> NumericalDefinition {
     let h = q("1.00001");
     let mut def = radial_half_disk(
         &h - &q("0.001015"),
@@ -1061,36 +1063,70 @@ fn a_reversed_circle_frame_cancels_the_shared_join_over_the_disk() {
         [q("99999991/100000009"), q("60000/100000009")],
     );
     let trims = &mut def.faces[0].loops[0];
-    // Split both sides at zero: the coarser convex polygon would otherwise
-    // cross the inner polygon. Only the concave side moves its declared join.
+    // Split both sides at the same nonzero angle so the coarser convex
+    // polygon cannot cross the inner polygon. Only the concave UV join moves.
+    let split = q("0.000001");
+    let angle = Ball::from_rational(&split, BITS);
     for (i, r, offset) in [(2, h, q("0.00098")), (0, q("1.005"), q("0"))] {
         let index = trims[i].edge;
         let mut right = def.edges[index].clone();
         let vertex = def.vertices.len();
+        let x = &r * &angle.cos().mid();
+        let y = &r * &angle.sin().mid();
         def.vertices.push(NumericalVertex {
             key: format!("split-{i}"),
-            position: [r.clone(), q("0"), q("0")],
+            position: [x.clone(), y.clone(), q("0")],
         });
-        def.edges[index].parameters[1] = q("0");
+        def.edges[index].parameters[1] = split.clone();
         def.edges[index].vertices[1] = vertex;
-        right.parameters[0] = q("0");
+        right.parameters[0] = split.clone();
         right.vertices[0] = vertex;
         right.key = format!("quarter-{i}");
         if i == 2 {
             let Curve::Circle(c) = &mut right.curve else {
                 unreachable!()
             };
-            c.normal = RVector3::new(q("0"), q("0"), q("-1")).to_real();
-            right.parameters[1] = -&right.parameters[1];
+            let root = catallax_numbers::Real::from_i64(2).sqrt();
+            let three = catallax_numbers::Real::from_i64(3);
+            // sqrt(3+2 sqrt(2)) = 1+sqrt(2), without matching definitions.
+            let one = catallax_numbers::Real::one();
+            let zero = (&three + &(&root + &root)).sqrt() - (&one + &root);
+            c.center.x = zero.clone();
+            c.radius_sq = &c.radius_sq + &zero;
+            c.ref_dir.x = root;
+            c.normal.z = -three.sqrt();
+            right.parameters = right.parameters.map(|t| -t);
         }
         let mut second = trims[i].clone();
         second.edge = def.edges.len();
         def.edges.push(right);
-        let uv = [r - offset, q("0")];
+        let uv = [x - offset, y];
         trims[i].uv[1] = uv.clone();
         second.uv[0] = uv;
         trims.insert(i + 1, second);
     }
+    def
+}
+
+#[test]
+fn a_required_join_identity_cannot_be_admitted_on_an_exhausted_proof() {
+    let def = half_disk_at_algebraic_split();
+    let face = &def.faces[0];
+    let mut wind = nesting::Arcs::for_face(face, &def.edges, &q("0.0005")).unwrap();
+    let sampled =
+        sample_planar_loops(face, &def.edges, Some(&mut wind), &mut Decider::default()).unwrap();
+    let dec = Decider::new(catallax_numbers::BudgetPolicy {
+        max_work: 0,
+        ..Default::default()
+    });
+    let error = wind.check(&sampled, &dec).unwrap_err();
+    assert_eq!(error.code, "numerical.invalid-trim");
+    assert!(error.detail.contains("identity budget"));
+}
+
+#[test]
+fn a_reversed_circle_frame_cancels_the_shared_join_over_the_disk() {
+    let def = half_disk_at_algebraic_split();
     polygon_check(&def.faces[0], &def.edges).unwrap();
     let err = admit_recorded(
         BodyKind::Surface,

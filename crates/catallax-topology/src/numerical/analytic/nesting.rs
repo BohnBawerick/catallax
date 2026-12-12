@@ -1,7 +1,9 @@
 //! True-arc winding for planar boundaries without a complete rim.
 
 use super::*;
+use catallax_numbers::{Outcome, Real, StrictSign, refund_on_refusal};
 use catallax_shapes::Plane;
+use std::cell::Cell;
 
 mod clearance;
 
@@ -44,6 +46,8 @@ struct Arc {
     det: Ball,
     ends: [Box2; 2],
     forward: bool,
+    // Identity of this arc's final point with the following arc's start.
+    shared_end: Cell<Option<bool>>,
 }
 
 impl Arc {
@@ -85,6 +89,7 @@ impl Arc {
             det,
             ends,
             forward: t[1] > t[0],
+            shared_end: Cell::new(None),
         }
     }
 
@@ -103,8 +108,8 @@ impl Arc {
         declared: &[Point; 2],
         p: &Point,
         parameters: &[Rational; 2],
-        common_end: impl Fn(usize) -> Option<&'a Box2>,
-    ) -> Option<bool> {
+        mut common_end: impl FnMut(usize) -> Result<Option<&'a Box2>, UndecidedJoin>,
+    ) -> Result<Option<bool>, UndecidedJoin> {
         let pb = p.each_ref().map(ball);
         let v = difference(&pb, &self.center);
         // Cramer's rule without division: the preimage is in the unit disk
@@ -113,25 +118,24 @@ impl Arc {
         let [a, b] = &self.ends;
         let mut mids = self.ends.each_ref().map(|e| e.each_ref().map(Ball::mid));
         for (index, (own, end)) in self.ends.iter().zip(declared).enumerate() {
-            if let Some(other) = common_end(index) {
-                // Opposite joins must use one representative even when
-                // equivalent parameterizations rounded to different boxes.
-                for i in 0..2 {
-                    if mids[index][i] != other[i].mid() {
-                        let lo = own[i].lo().max(other[i].lo());
-                        let hi = own[i].hi().min(other[i].hi());
-                        if lo > hi {
-                            return None;
-                        }
-                        mids[index][i] = (lo + hi).mul_pow2(-1);
+            let fixed = end.each_ref().map(ball);
+            if misses(&fixed, own, p, || {
+                certain(&cross(&difference(own, &fixed), &difference(&pb, &fixed)))
+            }) {
+                continue;
+            }
+            let Some(other) = common_end(index)? else {
+                return Ok(None);
+            };
+            // Opposite joins use one representative in both enclosures.
+            for i in 0..2 {
+                if mids[index][i] != other[i].mid() {
+                    let lo = own[i].lo().max(other[i].lo());
+                    let hi = own[i].hi().min(other[i].hi());
+                    if lo > hi {
+                        return Err(UndecidedJoin);
                     }
-                }
-            } else {
-                let fixed = end.each_ref().map(ball);
-                if !misses(&fixed, own, p, || {
-                    certain(&cross(&difference(own, &fixed), &difference(&pb, &fixed)))
-                }) {
-                    return None;
+                    mids[index][i] = (lo + hi).mul_pow2(-1);
                 }
             }
         }
@@ -150,7 +154,7 @@ impl Arc {
             {
                 true
             }
-            Sign::Zero => return self.finite_crossing(parameters, &mids, declared, p),
+            Sign::Zero => return Ok(self.finite_crossing(parameters, &mids, declared, p)),
         };
         for axis in [1, 0] {
             // Outside the carrier, the arc is equivalent to its own chord.
@@ -159,7 +163,7 @@ impl Arc {
             // This works for a major arc as well as a minor one.
             let arc = if use_chord {
                 if !misses(a, b, p, orientation) {
-                    return self.finite_crossing(parameters, &mids, declared, p);
+                    return Ok(self.finite_crossing(parameters, &mids, declared, p));
                 }
                 crosses(&mids[0], &mids[1], p, axis)
             } else if a[axis].hi() < p[axis] && b[axis].lo() > p[axis] {
@@ -178,13 +182,13 @@ impl Arc {
             };
             let joins =
                 crosses(&declared[0], &mids[0], p, axis) ^ crosses(&mids[1], &declared[1], p, axis);
-            return Some(
+            return Ok(Some(
                 arc ^ joins
                     ^ crosses(&declared[0], &declared[1], p, axis)
                     ^ crosses(&declared[0], &declared[1], p, 1),
-            );
+            ));
         }
-        self.finite_crossing(parameters, &mids, declared, p)
+        Ok(self.finite_crossing(parameters, &mids, declared, p))
     }
 
     // A finite arc in an open half-plane missing the witness can be
@@ -269,22 +273,48 @@ fn quad_crossing([a, b, c]: [&Box2; 3], [from, to]: [&Point; 2], depth: u32) -> 
     )
 }
 
+#[derive(Debug)]
+pub(super) struct UndecidedJoin;
+
+fn sign(value: &Real, dec: &mut Option<&mut Decider>) -> Result<Sign, UndecidedJoin> {
+    if let Some(q) = value.rational_ref() {
+        return Ok(q.sign());
+    }
+    match dec.as_deref_mut().ok_or(UndecidedJoin)?.sign(value) {
+        Outcome::Proven(StrictSign::Positive) => Ok(Sign::Positive),
+        Outcome::Proven(StrictSign::Negative) => Ok(Sign::Negative),
+        Outcome::ProvenCoincident(_) => Ok(Sign::Zero),
+        Outcome::NotExact(_) | Outcome::Refused(_) => Err(UndecidedJoin),
+    }
+}
+
+fn equal(a: &Real, b: &Real, dec: &mut Option<&mut Decider>) -> Result<bool, UndecidedJoin> {
+    if a.same_definition(b) {
+        return Ok(true);
+    }
+    if let (Some(a), Some(b)) = (a.rational_ref(), b.rational_ref()) {
+        return Ok(a == b);
+    }
+    Ok(sign(&(a - b), dec)? == Sign::Zero)
+}
+
 // Circle frames normalize their directions. Positive rescaling has no
 // geometric effect; the normal may also reverse if the parameter reverses.
 fn same_direction(
     a: &catallax_shapes::Vector3,
     b: &catallax_shapes::Vector3,
     reverse: bool,
-) -> bool {
+    dec: &mut Option<&mut Decider>,
+) -> Result<bool, UndecidedJoin> {
     if let (Some(a), Some(b)) = (a.rational_components(), b.rational_components()) {
         let Some(i) = a.iter().position(|v| !v.is_zero()) else {
-            return false;
+            return Ok(false);
         };
-        return !b[i].is_zero()
+        return Ok(!b[i].is_zero()
             && ((a[i].sign() != b[i].sign()) == reverse)
-            && (0..3).all(|j| a[i] * b[j] == b[i] * a[j]);
+            && (0..3).all(|j| a[i] * b[j] == b[i] * a[j]));
     }
-    [(&a.x, &b.x), (&a.y, &b.y), (&a.z, &b.z)]
+    if [(&a.x, &b.x), (&a.y, &b.y), (&a.z, &b.z)]
         .into_iter()
         .all(|(a, b)| {
             if reverse {
@@ -292,6 +322,21 @@ fn same_direction(
             } else {
                 a.same_definition(b)
             }
+        })
+    {
+        return Ok(true);
+    }
+    let cross = a.cross(b);
+    for c in [&cross.x, &cross.y, &cross.z] {
+        if sign(c, dec)? != Sign::Zero {
+            return Ok(false);
+        }
+    }
+    Ok(sign(&a.dot(b), dec)?
+        == if reverse {
+            Sign::Negative
+        } else {
+            Sign::Positive
         })
 }
 
@@ -373,7 +418,13 @@ impl<'a> Arcs<'a> {
     // The two joins at a split arc are the same segment traversed in
     // opposite directions. Overlapping endpoint boxes alone are not proof:
     // require an exact common point or equal evaluated circle endpoints.
-    fn common_end(&self, boundary: usize, index: usize, end: usize) -> Option<&Box2> {
+    fn common_end(
+        &self,
+        boundary: usize,
+        index: usize,
+        end: usize,
+        dec: &mut Option<&mut Decider>,
+    ) -> Result<Option<&Box2>, UndecidedJoin> {
         let trims = &self.face.loops[boundary];
         let next = if end == 0 {
             (index + trims.len() - 1) % trims.len()
@@ -383,78 +434,98 @@ impl<'a> Arcs<'a> {
         let trim_a = &trims[index];
         let trim_b = &trims[next];
         if trim_a.uv[end] != trim_b.uv[1 - end] {
-            return None;
+            return Ok(None);
         }
-        let neighbour = &self.by_trim.get(&(boundary, next))?.ends[1 - end];
-        let own = &self.by_trim[&(boundary, index)].ends[end];
+        let Some(other) = self.by_trim.get(&(boundary, next)) else {
+            return Ok(None);
+        };
+        let arc = &self.by_trim[&(boundary, index)];
+        let cache = if end == 0 {
+            &other.shared_end
+        } else {
+            &arc.shared_end
+        };
+        let neighbour = &other.ends[1 - end];
+        if let Some(shared) = cache.get() {
+            return Ok(shared.then_some(neighbour));
+        }
+        let own = &arc.ends[end];
+        if (0..2).any(|i| own[i].hi() < neighbour[i].lo() || neighbour[i].hi() < own[i].lo()) {
+            cache.set(Some(false));
+            return Ok(None);
+        }
         if (0..2).all(|i| {
             own[i].rad().is_zero()
                 && neighbour[i].rad().is_zero()
                 && own[i].mid() == neighbour[i].mid()
         }) {
-            return Some(neighbour);
+            cache.set(Some(true));
+            return Ok(Some(neighbour));
         }
         let (a, b) = (&self.edges[trim_a.edge], &self.edges[trim_b.edge]);
         let endpoint = |end: usize, sense| if sense == Sense::Same { end } else { 1 - end };
         let ta = &a.parameters[endpoint(end, trim_a.sense)];
         let tb = &b.parameters[endpoint(1 - end, trim_b.sense)];
         let (Curve::Circle(a), Curve::Circle(b)) = (&a.curve, &b.curve) else {
-            return None;
+            return Ok(None);
         };
-        if !a.radius_sq.same_definition(&b.radius_sq)
-            || ![
-                (&a.center.x, &b.center.x),
-                (&a.center.y, &b.center.y),
-                (&a.center.z, &b.center.z),
-            ]
-            .iter()
-            .all(|(a, b)| a.same_definition(b))
-            || !same_direction(&a.ref_dir, &b.ref_dir, false)
-        {
-            return None;
-        }
-        // X = unit(reference); Y = unit(normal × reference). At zero,
-        // Y drops out. Otherwise reversing both normal and t preserves
-        // X cos(t) + Y sin(t), including at a nonzero split parameter.
-        ((ta == tb && (ta.is_zero() || same_direction(&a.normal, &b.normal, false)))
-            || (ta == &-tb && same_direction(&a.normal, &b.normal, true)))
-        .then_some(neighbour)
+        // X = unit(reference); Y = unit(normal × reference). At t=0
+        // the normal does not affect the common endpoint. At nonzero t,
+        // reversing the normal must reverse the parameter as well.
+        let same_t = ta == tb;
+        let shared = (same_t || ta == &-tb)
+            && equal(&a.radius_sq, &b.radius_sq, dec)?
+            && equal(&a.center.x, &b.center.x, dec)?
+            && equal(&a.center.y, &b.center.y, dec)?
+            && equal(&a.center.z, &b.center.z, dec)?
+            && same_direction(&a.ref_dir, &b.ref_dir, false, dec)?
+            && (ta.is_zero() || same_direction(&a.normal, &b.normal, !same_t, dec)?);
+        cache.set(Some(shared));
+        Ok(shared.then_some(neighbour))
     }
 
-    fn clears_witness(&self, boundary: usize, p: &Point, sampled: &[NumericalTrim]) -> bool {
-        self.face.loops[boundary]
-            .iter()
-            .enumerate()
-            .all(|(i, trim)| {
-                if let Some(arc) = self.by_trim.get(&(boundary, i)) {
-                    arc.clears_disk(
-                        p,
-                        &self.gap,
-                        &self.edges[trim.edge].parameters,
-                        trim.sense == Sense::Reversed,
-                    ) && arc
-                        .ends
-                        .iter()
-                        .zip(&trim.uv)
-                        .enumerate()
-                        .all(|(end, (own, declared))| {
-                            // Every possible segment lies within this endpoint
-                            // error of the midpoint segment (linear interpolation).
-                            let error = own[0].rad() + own[1].rad();
-                            clearance::segment_clear(
-                                declared,
-                                &own.each_ref().map(Ball::mid),
-                                p,
-                                &(&self.gap + &error),
-                            ) || self.common_end(boundary, i, end).is_some()
-                        })
-                } else {
-                    let first = i * SUBDIVISIONS as usize;
-                    sampled[first..first + SUBDIVISIONS as usize]
-                        .iter()
-                        .all(|s| clearance::segment_clear(&s.uv[0], &s.uv[1], p, &self.gap))
+    fn clears_witness(
+        &self,
+        boundary: usize,
+        p: &Point,
+        sampled: &[NumericalTrim],
+        dec: &mut Option<&mut Decider>,
+    ) -> Result<bool, UndecidedJoin> {
+        for (i, trim) in self.face.loops[boundary].iter().enumerate() {
+            if let Some(arc) = self.by_trim.get(&(boundary, i)) {
+                if !arc.clears_disk(
+                    p,
+                    &self.gap,
+                    &self.edges[trim.edge].parameters,
+                    trim.sense == Sense::Reversed,
+                ) {
+                    return Ok(false);
                 }
-            })
+                for (end, (own, declared)) in arc.ends.iter().zip(&trim.uv).enumerate() {
+                    // Every possible segment lies within this endpoint
+                    // error of the midpoint segment (linear interpolation).
+                    let error = own[0].rad() + own[1].rad();
+                    if !clearance::segment_clear(
+                        declared,
+                        &own.each_ref().map(Ball::mid),
+                        p,
+                        &(&self.gap + &error),
+                    ) && self.common_end(boundary, i, end, dec)?.is_none()
+                    {
+                        return Ok(false);
+                    }
+                }
+            } else {
+                let first = i * SUBDIVISIONS as usize;
+                if !sampled[first..first + SUBDIVISIONS as usize]
+                    .iter()
+                    .all(|s| clearance::segment_clear(&s.uv[0], &s.uv[1], p, &self.gap))
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     fn contradicts(
@@ -463,9 +534,10 @@ impl<'a> Arcs<'a> {
         p: &Point,
         sampled: &[NumericalTrim],
         expected: bool,
-    ) -> bool {
-        self.inside(boundary, p, sampled) == Some(!expected)
-            && self.clears_witness(boundary, p, sampled)
+        dec: &mut Option<&mut Decider>,
+    ) -> Result<bool, UndecidedJoin> {
+        Ok(self.inside(boundary, p, sampled, dec)? == Some(!expected)
+            && self.clears_witness(boundary, p, sampled, dec)?)
     }
 
     pub(super) fn inside(
@@ -473,18 +545,29 @@ impl<'a> Arcs<'a> {
         boundary: usize,
         p: &Point,
         sampled: &[NumericalTrim],
-    ) -> Option<bool> {
+        dec: &mut Option<&mut Decider>,
+    ) -> Result<Option<bool>, UndecidedJoin> {
         let trims = &self.face.loops[boundary];
-        self.by_trim
+        if self
+            .by_trim
             .range((boundary, 0)..=(boundary, usize::MAX))
-            .next()?;
+            .next()
+            .is_none()
+        {
+            return Ok(None);
+        }
         let mut inside = false;
         for (i, trim) in trims.iter().enumerate() {
             if let Some(arc) = self.by_trim.get(&(boundary, i)) {
                 count_uncharged_work(1);
-                inside ^= arc.crossing(&trim.uv, p, &self.edges[trim.edge].parameters, |end| {
-                    self.common_end(boundary, i, end)
-                })?;
+                let Some(bit) =
+                    arc.crossing(&trim.uv, p, &self.edges[trim.edge].parameters, |end| {
+                        self.common_end(boundary, i, end, dec)
+                    })?
+                else {
+                    return Ok(None);
+                };
+                inside ^= bit;
             } else {
                 let first = i * SUBDIVISIONS as usize;
                 for chord in &sampled[first..first + SUBDIVISIONS as usize] {
@@ -493,10 +576,41 @@ impl<'a> Arcs<'a> {
                 }
             }
         }
-        Some(inside)
+        Ok(Some(inside))
     }
 
-    pub(super) fn check(&self, sampled: &NumericalFace) -> Result<(), Refusal> {
+    pub(super) fn check(&self, sampled: &NumericalFace, caller: &Decider) -> Result<(), Refusal> {
+        match self.contradiction(sampled, &mut None) {
+            Ok(None) => return Ok(()),
+            Ok(Some(reason)) => return Err(reason),
+            Err(UndecidedJoin) => {}
+        }
+        // Only an actual join in the way of the witness needs exact work.
+        // Fund the search from the request; if no contradiction is found,
+        // return its charges to the original admission and report them as
+        // refunded work. A required but undecidable identity is a refusal.
+        let mut policy = *caller.policy();
+        policy.max_precision_bits = policy.max_precision_bits.min(BITS);
+        let mut dec = Decider::new(policy);
+        dec.set_deadline(caller.deadline());
+        match refund_on_refusal(|| match self.contradiction(sampled, &mut Some(&mut dec)) {
+            Ok(Some(reason)) => Ok(reason),
+            Ok(None) => Err(None),
+            Err(UndecidedJoin) => Err(Some(bad(
+                "trim",
+                "could not certify a common arc endpoint within the identity budget",
+            ))),
+        }) {
+            Ok(reason) | Err(Some(reason)) => Err(reason),
+            Err(None) => Ok(()),
+        }
+    }
+
+    fn contradiction(
+        &self,
+        sampled: &NumericalFace,
+        dec: &mut Option<&mut Decider>,
+    ) -> Result<Option<Refusal>, UndecidedJoin> {
         for (i, hole) in self
             .face
             .loops
@@ -510,16 +624,21 @@ impl<'a> Arcs<'a> {
                 .enumerate()
                 .filter(|(j, _)| self.eligible[*j])
             {
-                let wrong = self.contradicts(j, &hole[0].uv[0], &sampled.loops[j], j == 0);
+                let wrong = self.contradicts(j, &hole[0].uv[0], &sampled.loops[j], j == 0, dec)?;
                 if j == 0 {
                     if wrong {
-                        return Err(bad("trim", "hole is not strictly inside the outer loop"));
+                        return Ok(Some(bad(
+                            "trim",
+                            "hole is not strictly inside the outer loop",
+                        )));
                     }
-                } else if wrong || self.contradicts(i, &other[0].uv[0], &sampled.loops[i], false) {
-                    return Err(bad("trim", "interior holes overlap or nest"));
+                } else if wrong
+                    || self.contradicts(i, &other[0].uv[0], &sampled.loops[i], false, dec)?
+                {
+                    return Ok(Some(bad("trim", "interior holes overlap or nest")));
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 }

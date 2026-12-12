@@ -1,0 +1,62 @@
+[
+  {
+    "cap": "20000000",
+    "base": "809c5e4b36c06e24fcdcbfdf486eb9f8946d1564",
+    "target": "171008f31ff7c30c4a0c4a7937ac8e540009198f",
+    "identical": 822,
+    "differences": [],
+    "main": [
+      2601051183,
+      13662550599,
+      445324426,
+      4393984656
+    ],
+    "head": [
+      2601051183,
+      13764067909,
+      445324426,
+      4393984656
+    ],
+    "changed": 96,
+    "over_ten_percent": [],
+    "largest_rise": [
+      "00004862",
+      11892961,
+      12296392
+    ],
+    "report_sha256": [
+      "5e49bc0783ccbb4c51c7bd85b0e917daece15ee690b49b49e7addedc850f60de",
+      "fbd950fff083e4919f6208fb52fbd451909d03c0de27785caaae72a5ee01e25f"
+    ]
+  },
+  {
+    "cap": "18446744073709551615",
+    "base": "809c5e4b36c06e24fcdcbfdf486eb9f8946d1564",
+    "target": "171008f31ff7c30c4a0c4a7937ac8e540009198f",
+    "identical": 822,
+    "differences": [],
+    "main": [
+      2926612703470,
+      4566454454747,
+      891755478,
+      6936688310
+    ],
+    "head": [
+      2926612703470,
+      4566562122195,
+      891755478,
+      6936688310
+    ],
+    "changed": 101,
+    "over_ten_percent": [],
+    "largest_rise": [
+      "00004862",
+      11892961,
+      12296392
+    ],
+    "report_sha256": [
+      "0ce95de08cf3b822ded0eba7a2055b41d313ffba0eb3c3d16f9e1a300faf1b66",
+      "e2cc8484f19180fe6c2e8fc9b06e4165f18aa1252a6f644b1d3894418027012f"
+    ]
+  }
+]

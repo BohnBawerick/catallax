@@ -70,16 +70,16 @@ All twelve synthetic comparisons exceed the 10% total-work threshold. Every unch
 
 ### Measurement receipts
 
-Each observer is built from a separate `git archive` of a full commit SHA, with that SHA compiled into the observer. Each of its 822 responses emits `measured_commit`. The collector rejects a row from any other revision. These receipts are from the main and implementation runs:
+Each observer is built from a separate `git archive` of a full commit SHA, with that SHA compiled into the observer. Each of its 822 responses emits `measured_commit`. The collector rejects a row from any other revision. The [machine-readable comparison](numerical-finite-arc-nesting-receipts.json) records the receipts for the rebased implementation and its exact main base. `report_sha256` lists the base first and the target second. `main` and `head` each list open charged, open total, export charged, and export total work.
 
 | Commit emitted by the observer | Allowance | Report SHA-256 |
 | --- | --- | --- |
-| `7e8be9d97d0a9c5c88054b12266153a62a0f7763` | 20 million | `4860bf29cdf71d7105c15ac4df98479fba3a8ce946300acb431a10f2bfc0310f` |
-| `7e8be9d97d0a9c5c88054b12266153a62a0f7763` | Uncapped | `ca70d6ceb7c57052d7a45d34d88e0df297cc3903a575b0af323b840c63c78e9b` |
-| `b36a5086f75f2bd2e1a73534bcd36ab49ff0749d` | 20 million | `bdef14199126b6ec57f81ba502dfd76c797ef476af9b1b6cdc8368e7c92219d7` |
-| `b36a5086f75f2bd2e1a73534bcd36ab49ff0749d` | Uncapped | `9706da7e1304d9e5388d4c222db31f34105fc5fc5805e8bfa63b46abdf1e69fd` |
+| `809c5e4b36c06e24fcdcbfdf486eb9f8946d1564` | 20 million | `5e49bc0783ccbb4c51c7bd85b0e917daece15ee690b49b49e7addedc850f60de` |
+| `809c5e4b36c06e24fcdcbfdf486eb9f8946d1564` | Uncapped | `0ce95de08cf3b822ded0eba7a2055b41d313ffba0eb3c3d16f9e1a300faf1b66` |
+| `171008f31ff7c30c4a0c4a7937ac8e540009198f` | 20 million | `fbd950fff083e4919f6208fb52fbd451909d03c0de27785caaae72a5ee01e25f` |
+| `171008f31ff7c30c4a0c4a7937ac8e540009198f` | Uncapped | `e2cc8484f19180fe6c2e8fc9b06e4165f18aa1252a6f644b1d3894418027012f` |
 
-The final reviewed commit has its own observer build and two fresh receipts. The verification record and PR body carry its literal commit SHA and both report hashes outside the commit they identify. They must differ from the implementation receipts: the commit SHA is part of every hashed row, not a label added to a digest from an earlier run.
+These hashes identify only the commits in the table. To verify a shipping revision, use the literal target SHA and both hashes in the verification record and PR body. A rebase changes every row’s commit stamp and invalidates earlier receipts, even when the totals stay the same.
 
 Hash 822 LF-terminated, compact JSON rows in model-ID order: `[id,measured_commit,response_sha256,[[open_charged,open_total],[export_charged,export_total]]]`. For `response_sha256`, serialize with sorted keys and ASCII escaping after removing the observer fields `measured_commit`, `work_refunded` and `work_uncharged`; retain the charged work and all other original fields. An absent export stage contributes `[0,0]`.
 

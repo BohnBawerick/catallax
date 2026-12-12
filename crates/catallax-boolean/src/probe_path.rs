@@ -14,7 +14,7 @@ use catallax_topology::{EdgeId, Model};
 mod bezier;
 pub(crate) use bezier::ends_search;
 mod chart;
-pub(crate) use chart::{ChartProbe, probe as chart_probe};
+pub(crate) use chart::{ChartProbe, order_starts, probe as chart_probe};
 mod spline;
 pub(crate) use spline::probe as spline_probe;
 

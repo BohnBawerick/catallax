@@ -774,7 +774,7 @@ fn search<T>(
         }
     }
     let mut order = barriers.to_vec();
-    let coedges: Vec<_> = f
+    let mut coedges: Vec<_> = f
         .loops
         .iter()
         .filter_map(|&loop_id| match model.loop_(loop_id) {
@@ -783,24 +783,16 @@ fn search<T>(
         })
         .flatten()
         .collect();
-    // On a rational patch a section arc gives a rational witness by a step
-    // in the patch's parameters, so its probes go first.
-    let coedges = if matches!(
-        surface,
-        Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(_))
+    let primary = if crate::probe_path::order_starts(
+        model,
+        (f.surface, &surface),
+        &mut coedges,
+        barriers,
+        dec,
     ) {
-        let section = |coedge: &catallax_topology::CoedgeId| {
-            matches!(
-                model
-                    .geom()
-                    .curve(model.edge(model.coedge(*coedge).edge).curve),
-                catallax_shapes::Curve::PatchSection(_)
-            )
-        };
-        let (first, rest): (Vec<_>, Vec<_>) = coedges.into_iter().partition(section);
-        first.into_iter().chain(rest).collect()
+        Step::Chart
     } else {
-        coedges
+        Step::Exact
     };
     // The first certified probe that settles the query ends the search.
     // Workers certify probes from later boundary arcs and at later depths
@@ -826,7 +818,7 @@ fn search<T>(
                     return;
                 };
                 for depth in 0..crate::geometry::PROBE_DEPTHS {
-                    let step = (depth, Step::Chart);
+                    let step = (depth, primary);
                     if probe_at(&mut model, &f, &surface, &start, step, &mut order, dec).is_err() {
                         return;
                     }
@@ -857,13 +849,13 @@ fn search<T>(
                         &f,
                         &surface,
                         &start,
-                        (index as u32, Step::Chart),
+                        (index as u32, primary),
                         &mut order.clone(),
                         dec,
                     );
                 }
             });
-            let step = (depth, Step::Chart);
+            let step = (depth, primary);
             let exact = match probe_at(model, &f, &surface, &start, step, &mut order, dec)? {
                 Probed::Witness(query, candidate, charted) => {
                     if let Some(result) = accept(model, query, &candidate, dec)? {
@@ -1047,7 +1039,7 @@ fn probe_at(
         let stepped = match taken {
             Step::Chart => crate::probe_path::chart_probe(
                 model,
-                (f.surface, surface),
+                surface,
                 (p, *curve),
                 inward,
                 &step,

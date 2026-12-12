@@ -759,61 +759,6 @@ impl Cell {
         SpanNets::new(domain, homogeneous, dec)?.into_cell(index, dec)
     }
 
-    /// The whole knot span with its position nets only, which is all that
-    /// exclusion reads. It has no tangent or normal nets, so it is never
-    /// proved against anything.
-    pub(super) fn position_span(
-        index: usize,
-        domain: Domain,
-        homogeneous: &[MPoly; 4],
-        dec: &mut Decider,
-    ) -> Result<Self, Refusal> {
-        let mut local = Vec::with_capacity(4);
-        for poly in homogeneous {
-            local.push(Dense::local(poly, &domain, dec)?);
-        }
-        let deg = local
-            .iter()
-            .fold([0, 0], |d, p| [d[0].max(p.deg[0]), d[1].max(p.deg[1])]);
-        let mut h = Vec::with_capacity(4);
-        for poly in &local {
-            h.push(poly.padded(deg).bernstein(dec)?);
-        }
-        let h: [Grid; 4] = h.try_into().expect("four");
-        if !h[3].all_positive() {
-            return Err(Refusal::new(
-                "intersect.spline-pair-weights",
-                "a knot span has a homogeneous weight control that is not positive",
-            ));
-        }
-        let one = Rational::one();
-        let mut unit_weight = true;
-        for weight in &h[3].v {
-            if !dec.exact_eq(weight, &one)? {
-                unit_weight = false;
-                break;
-            }
-        }
-        // `finish` copies the outward boxes, the direction and the slab to
-        // binary64 with no charge of their own. No copy is wider than the
-        // controls it comes from, so eight units for each limb of the nets
-        // pay for all of them before they are made.
-        let net_limbs = h.iter().flat_map(|grid| &grid.v).map(limbs).sum::<u64>();
-        dec.charge_work(net_limbs.saturating_mul(8))?;
-        let unit = [Rational::zero(), one];
-        Self::finish(
-            index,
-            domain,
-            [unit.clone(), unit],
-            0,
-            unit_weight,
-            h,
-            None,
-            None,
-            dec,
-        )
-    }
-
     /// The whole knot span of an offset: the support's control net, the
     /// nets of `N` and `N . N`, and the offset's tangent nets, all from the
     /// span's exact global polynomials.
@@ -912,14 +857,7 @@ impl Cell {
         }
         // Exclusion reads outward dyadic boxes round the controls, whose size
         // does not grow with depth; exact controls stay for the touch proof.
-        let mut coarse: Vec<[[Rational; 2]; 3]> = Vec::with_capacity(points.len());
-        for point in &points {
-            let mut boxed: Vec<[Rational; 2]> = Vec::with_capacity(3);
-            for value in point {
-                boxed.push(round_out(value, dec)?);
-            }
-            coarse.push(boxed.try_into().expect("three axes"));
-        }
+        let mut coarse = coarse_of(&points, dec)?;
         // An offset lies within `d N/|N|` of its support: each control box
         // grows by the box round that over the cell.
         let offset = match offset {
@@ -940,24 +878,7 @@ impl Cell {
         };
         let box_of = |indices: &mut dyn Iterator<Item = usize>,
                       dec: &mut Decider|
-         -> Result<Bounds3, Refusal> {
-            let chosen: Vec<usize> = indices.collect();
-            let mut out: Vec<[Rational; 2]> = Vec::with_capacity(3);
-            for (axis, first) in coarse[chosen[0]].iter().enumerate() {
-                let mut range = first.clone();
-                for &k in &chosen[1..] {
-                    let [lo, hi] = &coarse[k][axis];
-                    if less(lo, &range[0], dec)? {
-                        range[0] = lo.clone();
-                    }
-                    if less(&range[1], hi, dec)? {
-                        range[1] = hi.clone();
-                    }
-                }
-                out.push(range);
-            }
-            Ok(out.try_into().expect("three axes"))
-        };
+         -> Result<Bounds3, Refusal> { box_over(&coarse, indices, dec) };
         let stride = nv + 1;
         let bbox = box_of(&mut (0..points.len()), dec)?;
         let edges = [
@@ -966,42 +887,9 @@ impl Cell {
             box_of(&mut (0..=nu).map(|i| i * stride), dec)?,
             box_of(&mut (0..=nu).map(|i| i * stride + nv), dec)?,
         ];
-        // The frame comes from the corner controls' lower bounds: any
-        // directions are sound, so approximate corners do.
-        let corner =
-            |k: usize| -> [Rational; 3] { std::array::from_fn(|a| coarse[k][a][0].clone()) };
-        let [p00, p10, p01, p11] = [
-            corner(0),
-            corner(nu * stride),
-            corner(nv),
-            corner(nu * stride + nv),
-        ];
-        let mut du: [Rational; 3] = std::array::from_fn(|_| Rational::zero());
-        let mut dv: [Rational; 3] = std::array::from_fn(|_| Rational::zero());
-        for a in 0..3 {
-            let x = sub(&p10[a], &p00[a], dec)?;
-            let y = sub(&p11[a], &p01[a], dec)?;
-            du[a] = add(&x, &y, dec)?;
-            let x = sub(&p01[a], &p00[a], dec)?;
-            let y = sub(&p11[a], &p10[a], dec)?;
-            dv[a] = add(&x, &y, dec)?;
-        }
-        let du = small_direction(&du, dec)?;
-        let dv = small_direction(&dv, dec)?;
-        let n = small_direction(&cross(&du, &dv, dec)?, dec)?;
-        let frame = [n];
+        let frame = [frame_of(&coarse, [nu, nv], dec)?];
         let own = [slab_of(&coarse, &frame[0], None, [nu, nv], dec)?];
-        let rough = Rough {
-            boxes: coarse
-                .iter()
-                .map(|b| {
-                    b.each_ref()
-                        .map(|r| r.each_ref().map(Rational::to_f64_nearest))
-                })
-                .collect(),
-            frame: frame[0].each_ref().map(Rational::to_f64_nearest),
-            own: own[0].each_ref().map(Rational::to_f64_nearest),
-        };
+        let rough = Rough::of(&coarse, &frame[0], &own[0]);
         let mut extent = Rational::zero();
         for [lo, hi] in &bbox {
             let side = sub(hi, lo, dec)?;
@@ -1091,28 +979,19 @@ impl Cell {
             Some(edge) => self.edge_indices(edge),
             None => (0..self.rough.boxes.len()).collect(),
         };
-        dec.charge_work(indices.len() as u64 * 3)?;
-        let d = other.rough.frame;
-        let mut range = [f64::INFINITY, f64::NEG_INFINITY];
-        let mut size = other.rough.own[0].abs().max(other.rough.own[1].abs());
-        for k in indices {
-            let mut total = [0.0f64; 2];
-            let mut magnitude = 0.0f64;
-            for (axis, [lo, hi]) in self.rough.boxes[k].iter().enumerate() {
-                let (low, high) = if d[axis] >= 0.0 {
-                    (*lo, *hi)
-                } else {
-                    (*hi, *lo)
-                };
-                total[0] += low * d[axis];
-                total[1] += high * d[axis];
-                magnitude += d[axis].abs() * lo.abs().max(hi.abs());
-            }
-            range = [range[0].min(total[0]), range[1].max(total[1])];
-            size = size.max(magnitude);
+        self.rough.clearly_meets(indices, &other.rough, dec)
+    }
+
+    /// The bounds that exclusion by boxes and slabs reads.
+    pub(super) fn hull(&self) -> Hull<'_> {
+        Hull {
+            bbox: &self.bbox,
+            coarse: &self.coarse,
+            degree: self.degree,
+            frame: &self.frame[0],
+            own: &self.own[0],
+            rough: &self.rough,
         }
-        let overlap = range[1].min(other.rough.own[1]) - range[0].max(other.rough.own[0]);
-        Ok(overlap.is_finite() && overlap > size * (1.0 / (1u64 << 44) as f64))
     }
 
     /// The range of `direction . P` over the patch on the cell, or on one of
@@ -1355,6 +1234,242 @@ struct Rough {
     boxes: Vec<[[f64; 2]; 3]>,
     frame: [f64; 3],
     own: [f64; 2],
+}
+
+impl Rough {
+    fn of(coarse: &[[[Rational; 2]; 3]], frame: &[Rational; 3], own: &[Rational; 2]) -> Self {
+        Self {
+            boxes: coarse
+                .iter()
+                .map(|b| {
+                    b.each_ref()
+                        .map(|r| r.each_ref().map(Rational::to_f64_nearest))
+                })
+                .collect(),
+            frame: frame.each_ref().map(Rational::to_f64_nearest),
+            own: own.each_ref().map(Rational::to_f64_nearest),
+        }
+    }
+
+    /// Whether the slab of the chosen boxes along `other`'s direction
+    /// clearly overlaps `other`'s own slab. See [`Cell::clearly_meets`].
+    fn clearly_meets(
+        &self,
+        indices: Vec<usize>,
+        other: &Rough,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        dec.charge_work(indices.len() as u64 * 3)?;
+        let d = other.frame;
+        let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+        let mut size = other.own[0].abs().max(other.own[1].abs());
+        for k in indices {
+            let mut total = [0.0f64; 2];
+            let mut magnitude = 0.0f64;
+            for (axis, [lo, hi]) in self.boxes[k].iter().enumerate() {
+                let (low, high) = if d[axis] >= 0.0 {
+                    (*lo, *hi)
+                } else {
+                    (*hi, *lo)
+                };
+                total[0] += low * d[axis];
+                total[1] += high * d[axis];
+                magnitude += d[axis].abs() * lo.abs().max(hi.abs());
+            }
+            range = [range[0].min(total[0]), range[1].max(total[1])];
+            size = size.max(magnitude);
+        }
+        let overlap = range[1].min(other.own[1]) - range[0].max(other.own[0]);
+        Ok(overlap.is_finite() && overlap > size * (1.0 / (1u64 << 44) as f64))
+    }
+}
+
+/// Outward dyadic boxes round exact controls.
+fn coarse_of(
+    points: &[[Rational; 3]],
+    dec: &mut Decider,
+) -> Result<Vec<[[Rational; 2]; 3]>, Refusal> {
+    let mut coarse: Vec<[[Rational; 2]; 3]> = Vec::with_capacity(points.len());
+    for point in points {
+        let mut boxed: Vec<[Rational; 2]> = Vec::with_capacity(3);
+        for value in point {
+            boxed.push(round_out(value, dec)?);
+        }
+        coarse.push(boxed.try_into().expect("three axes"));
+    }
+    Ok(coarse)
+}
+
+/// The box round the chosen control boxes.
+fn box_over(
+    coarse: &[[[Rational; 2]; 3]],
+    indices: &mut dyn Iterator<Item = usize>,
+    dec: &mut Decider,
+) -> Result<Bounds3, Refusal> {
+    let chosen: Vec<usize> = indices.collect();
+    let mut out: Vec<[Rational; 2]> = Vec::with_capacity(3);
+    for (axis, first) in coarse[chosen[0]].iter().enumerate() {
+        let mut range = first.clone();
+        for &k in &chosen[1..] {
+            let [lo, hi] = &coarse[k][axis];
+            if less(lo, &range[0], dec)? {
+                range[0] = lo.clone();
+            }
+            if less(&range[1], hi, dec)? {
+                range[1] = hi.clone();
+            }
+        }
+        out.push(range);
+    }
+    Ok(out.try_into().expect("three axes"))
+}
+
+/// A small integer direction near a net's normal, from the lower bounds of
+/// its corner controls: any direction is sound, so approximate corners do.
+fn frame_of(
+    coarse: &[[[Rational; 2]; 3]],
+    [nu, nv]: [usize; 2],
+    dec: &mut Decider,
+) -> Result<[Rational; 3], Refusal> {
+    let stride = nv + 1;
+    let corner = |k: usize| -> [Rational; 3] { std::array::from_fn(|a| coarse[k][a][0].clone()) };
+    let [p00, p10, p01, p11] = [
+        corner(0),
+        corner(nu * stride),
+        corner(nv),
+        corner(nu * stride + nv),
+    ];
+    let mut du: [Rational; 3] = std::array::from_fn(|_| Rational::zero());
+    let mut dv: [Rational; 3] = std::array::from_fn(|_| Rational::zero());
+    for a in 0..3 {
+        let x = sub(&p10[a], &p00[a], dec)?;
+        let y = sub(&p11[a], &p01[a], dec)?;
+        du[a] = add(&x, &y, dec)?;
+        let x = sub(&p01[a], &p00[a], dec)?;
+        let y = sub(&p11[a], &p10[a], dec)?;
+        dv[a] = add(&x, &y, dec)?;
+    }
+    let du = small_direction(&du, dec)?;
+    let dv = small_direction(&dv, dec)?;
+    small_direction(&cross(&du, &dv, dec)?, dec)
+}
+
+/// The bounds that exclusion by boxes and slabs reads of a patch over a
+/// cell: its box, its control boxes, a direction near its normal and its own
+/// slab along it.
+#[derive(Clone, Copy)]
+pub(super) struct Hull<'a> {
+    pub(super) bbox: &'a Bounds3,
+    coarse: &'a [[[Rational; 2]; 3]],
+    degree: [usize; 2],
+    pub(super) frame: &'a [Rational; 3],
+    pub(super) own: &'a [Rational; 2],
+    rough: &'a Rough,
+}
+
+impl Hull<'_> {
+    /// [`Cell::clearly_meets`] over the whole cell.
+    pub(super) fn clearly_meets(
+        &self,
+        other: &Hull<'_>,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let indices = (0..self.rough.boxes.len()).collect();
+        self.rough.clearly_meets(indices, other.rough, dec)
+    }
+
+    /// The range of `direction . P` over the patch on the cell.
+    pub(super) fn slab(
+        &self,
+        direction: &[Rational; 3],
+        dec: &mut Decider,
+    ) -> Result<[Rational; 2], Refusal> {
+        slab_of(self.coarse, direction, None, self.degree, dec)
+    }
+}
+
+/// Units charged for each limb of a root's control boxes, before the steps
+/// that copy them without a charge of their own.
+const ROOT_COPIES: u64 = 16;
+
+/// One whole Bezier span as exclusion by boxes and slabs reads it, with its
+/// exact controls. It has no border boxes, no extent and no tangent or normal
+/// nets, so it is not a cell of the search.
+pub(super) struct Root {
+    /// Exact Cartesian controls, u-major.
+    pub(super) points: Vec<[Rational; 3]>,
+    /// Their weights, in the same order.
+    pub(super) weights: Vec<Rational>,
+    degree: [usize; 2],
+    coarse: Vec<[[Rational; 2]; 3]>,
+    bbox: Bounds3,
+    frame: [Rational; 3],
+    own: [Rational; 2],
+    rough: Rough,
+}
+
+impl Root {
+    /// From the span's homogeneous Bezier net `[x w, y w, z w, w]`, u-major,
+    /// by the steps that build a cell's bounds.
+    pub(super) fn new(
+        net: Vec<[Rational; 4]>,
+        degree: [usize; 2],
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let one = Rational::one();
+        let mut points = Vec::with_capacity(net.len());
+        let mut weights = Vec::with_capacity(net.len());
+        for [x, y, z, weight] in net {
+            if weight.sign() != Sign::Positive {
+                return Err(Refusal::new(
+                    "intersect.spline-pair-weights",
+                    "a knot span has a homogeneous weight control that is not positive",
+                ));
+            }
+            let mut point = [x, y, z];
+            if !dec.exact_eq(&weight, &one)? {
+                for value in &mut point {
+                    let quotient = dec.exact_div(value, &weight)?;
+                    *value = quotient;
+                }
+            }
+            points.push(point);
+            weights.push(weight);
+        }
+        let coarse = coarse_of(&points, dec)?;
+        // The steps below are the search's. They charge their arithmetic,
+        // but copy some bounds and take the binary64 copies with no charge.
+        // Each such copy is of a control box bound, or of a sum of a few of
+        // them, and fewer than sixteen touch any bound.
+        let width = coarse.iter().flatten().flatten().map(limbs).sum::<u64>();
+        dec.charge_work(width.saturating_mul(ROOT_COPIES))?;
+        let bbox = box_over(&coarse, &mut (0..coarse.len()), dec)?;
+        let frame = frame_of(&coarse, degree, dec)?;
+        let own = slab_of(&coarse, &frame, None, degree, dec)?;
+        let rough = Rough::of(&coarse, &frame, &own);
+        Ok(Self {
+            points,
+            weights,
+            degree,
+            coarse,
+            bbox,
+            frame,
+            own,
+            rough,
+        })
+    }
+
+    /// The bounds that exclusion by boxes and slabs reads.
+    pub(super) fn hull(&self) -> Hull<'_> {
+        Hull {
+            bbox: &self.bbox,
+            coarse: &self.coarse,
+            degree: self.degree,
+            frame: &self.frame,
+            own: &self.own,
+            rough: &self.rough,
+        }
+    }
 }
 
 /// An integer direction near `n`, with components below `2^30`. Slabs are

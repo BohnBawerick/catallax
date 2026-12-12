@@ -3,7 +3,7 @@
 
 use super::*;
 use catallax_numbers::{Outcome, StrictSign};
-use net::{disjoint, less};
+use net::{Hull, disjoint, less};
 use std::collections::BTreeMap;
 
 /// One end of an arc on the border of its unit.
@@ -157,27 +157,7 @@ pub(super) fn excluded(
     b: &Cell,
     dec: &mut Decider,
 ) -> Result<bool, Refusal> {
-    excluded_passing(a, b, |cell, first| passed(ctx, cell, first), dec)
-}
-
-/// [`excluded`], with the borders a cell leaves to its neighbour given by
-/// `passed`. Its second argument is 0 for a first-patch cell and 2 for a
-/// second-patch one.
-pub(super) fn excluded_passing(
-    a: &Cell,
-    b: &Cell,
-    passed: impl Fn(&Cell, usize) -> Vec<usize>,
-    dec: &mut Decider,
-) -> Result<bool, Refusal> {
-    if disjoint(&a.bbox, &b.bbox, dec)? {
-        return Ok(true);
-    }
-    // A binary64 estimate skips a slab test that clearly fails; only exact
-    // arithmetic excludes.
-    if (!a.clearly_meets(b, None, dec)? && apart(&a.slab(&b.frame[0], None, dec)?, &b.own[0], dec)?)
-        || (!b.clearly_meets(a, None, dec)?
-            && apart(&a.own[0], &b.slab(&a.frame[0], None, dec)?, dec)?)
-    {
+    if separated(a.hull(), b.hull(), dec)? {
         return Ok(true);
     }
     // Boxes that touch exactly: only cells on knot lines, where the two
@@ -202,14 +182,29 @@ pub(super) fn excluded_passing(
             let other = b.exact_box(dec)?[axis][usize::from(!high)].clone();
             dec.reserve_uncounted_arithmetic(&touch, &other, true)?;
             if touch == other
-                && (a.extreme_on_border(axis, high, &passed(a, 0), dec)?
-                    || b.extreme_on_border(axis, !high, &passed(b, 2), dec)?)
+                && (a.extreme_on_border(axis, high, &passed(ctx, a, 0), dec)?
+                    || b.extreme_on_border(axis, !high, &passed(ctx, b, 2), dec)?)
             {
                 return Ok(true);
             }
         }
     }
     Ok(false)
+}
+
+/// Whether boxes or slabs prove that two patches meet nowhere over their
+/// cells: disjoint boxes, or disjoint slabs along either cell's normal
+/// direction. This is the part of [`excluded`] that reads no border.
+pub(super) fn separated(a: Hull<'_>, b: Hull<'_>, dec: &mut Decider) -> Result<bool, Refusal> {
+    if disjoint(a.bbox, b.bbox, dec)? {
+        return Ok(true);
+    }
+    // A binary64 estimate skips a slab test that clearly fails; only exact
+    // arithmetic excludes.
+    Ok(
+        (!a.clearly_meets(&b, dec)? && apart(&a.slab(b.frame, dec)?, b.own, dec)?)
+            || (!b.clearly_meets(&a, dec)? && apart(a.own, &b.slab(a.frame, dec)?, dec)?),
+    )
 }
 
 /// The borders whose points a cell leaves to its neighbour: its high `u` and

@@ -280,13 +280,19 @@ pub struct NumericalCornerPatch {
 
 impl NumericalCornerPatch {
     /// Fits the patch that closes three strips of `corner`'s radius and the
-    /// given section fullness. The corner's three contact directions must be
-    /// square to each other.
+    /// given section fullness. The three supports must be planes with
+    /// mutually perpendicular contact directions.
     pub fn fit(
         corner: &NumericalFilletCorner,
         fullness: &Rational,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        if !corner.plane_supported {
+            return Err(Refusal::new(
+                "fillet.unsupported-corner",
+                "a curvature-continuous corner patch needs three plane supports",
+            ));
+        }
         let tolerance = corner.tolerance_mm().to_f64_nearest();
         let radius = corner.radius().to_f64_nearest();
         let fullness = fullness.to_f64_nearest();
@@ -629,6 +635,45 @@ mod tests {
             dec,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn orthogonal_contacts_do_not_make_a_cylinder_a_plane_support() {
+        let mut dec = Decider::default();
+        let xyz = |x, y, z| Point3::new(q(x), q(y), q(z));
+        let v = |x, y, z| Vector3::new(q(x), q(y), q(z));
+        // Each offset passes through (-2,-2,-2). The contact directions
+        // are square, but the first contact has cylinder curvature 1/10.
+        let surfaces = [
+            Surface::Cylinder(crate::Cylinder {
+                origin: xyz(-10, -2, -2),
+                axis: v(0, 0, 1),
+                radius_sq: q(100),
+                ref_dir: v(1, 0, 0),
+            }),
+            Surface::Plane(Plane {
+                origin: xyz(-2, 0, -2),
+                normal: v(0, 1, 0),
+                ref_dir: v(1, 0, 0),
+            }),
+            Surface::Plane(Plane {
+                origin: xyz(-2, -2, 0),
+                normal: v(0, 0, 1),
+                ref_dir: v(1, 0, 0),
+            }),
+        ];
+        let supports = surfaces
+            .map(|s| NumericalFilletSupport::new(s, Rational::from_i64(-2), &mut dec).unwrap());
+        let corner = NumericalFilletCorner::solve(
+            &supports,
+            std::array::from_fn(|_| [Rational::zero(), Rational::zero()]),
+            Rational::parse("1e-6").unwrap(),
+            &mut dec,
+        )
+        .unwrap();
+        let refusal = NumericalCornerPatch::fit(&corner, &Rational::one(), &mut dec).unwrap_err();
+        assert_eq!(refusal.code, "fillet.unsupported-corner");
+        assert!(refusal.detail.contains("three plane supports"));
     }
 
     #[test]

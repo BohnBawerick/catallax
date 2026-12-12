@@ -349,4 +349,7 @@ work to the unit: the box edge 8,371, two edges 14,578, the pipe root
   allowance.
 - P20 batch 4: choose a point inside the clear interval when the arc midpoint
   fails. This batch tries arc midpoints only.
+- Two refactors remain open: discard guide-length measurements after placing
+  a corner run, and share the guide-end comparison used by both radius-law
+  paths. Neither changes a result, refusal code or recorded work.
 

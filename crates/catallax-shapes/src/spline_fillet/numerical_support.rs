@@ -88,6 +88,16 @@ impl NumericalFilletSupport {
         })
     }
 
+    pub(super) fn is_plane(&self) -> bool {
+        matches!(
+            self.geometry,
+            Geometry::Native {
+                surface: Surface::Plane(_),
+                ..
+            }
+        )
+    }
+
     pub(super) fn from_atlas(atlas: &RationalAtlas, distance: Rational) -> Self {
         let side = if distance.sign() == Sign::Negative {
             Sign::Negative

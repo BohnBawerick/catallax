@@ -1356,6 +1356,51 @@ fn mixed_selections_only_promote_the_named_corner_verdicts() {
 }
 
 #[test]
+fn nonplanar_corner_verdict_precedes_chain_and_contact_refusals() {
+    let side = |step: &str, segment: &str| json!({"step":step,"role":{"side":{"segment":segment}}});
+    let end = |step: &str| json!({"step":step,"role":"end"});
+    let between = |a: Value, b: Value| json!({"between":[a,b]});
+    let check = |doc: Value| {
+        let (result, work) = build(&parse(&doc).unwrap());
+        assert!(!work.exhausted);
+        let BuildError::Geometry { refusal, .. } = result.unwrap_err() else {
+            panic!("expected corner refusal")
+        };
+        assert_eq!(refusal.code, "fillet.unsupported-corner", "{refusal:?}");
+        assert!(
+            refusal.detail.contains("three plane faces square"),
+            "{refusal:?}"
+        );
+    };
+    // Four top edges form a closed tangent chain, but each edge has two
+    // distinct vertices. A selected upright shares one of their junctions.
+    let mut stadium = peg();
+    stadium["steps"][0]["loops"][0][3] =
+        json!({"kind":"arc","id":"tail","centre":["0","8"],"to":["0","0"],"turn":"ccw"});
+    let steps = stadium["steps"].as_array_mut().unwrap();
+    steps.truncate(2);
+    let mut edges: Vec<_> = ["front", "nose", "back", "tail"]
+        .iter()
+        .map(|s| between(end("bar"), side("bar", s)))
+        .collect();
+    edges.push(between(side("bar", "front"), side("bar", "nose")));
+    steps.push(json!({"id":"round","op":"fillet_g2","body":"bar","radius":"2","edges":edges}));
+    check(stadium);
+
+    // At (sqrt(75),5,15) the cylinder and side plane also fail the ball's
+    // contact proof for radius 8. That does not describe this corner.
+    let mut clipped = block_into_cylinder();
+    clipped["steps"][2]["kind"] = json!("intersect");
+    clipped["steps"][3]["radius"] = json!("8");
+    clipped["steps"][3]["edges"] = json!([
+        between(end("block"), side("block", "y_max")),
+        between(end("block"), side("rod", "wall")),
+        between(side("rod", "wall"), side("block", "y_max")),
+    ]);
+    check(clipped);
+}
+
+#[test]
 fn a_curvature_corner_still_needs_a_positive_ball_radius() {
     let doc = corner_rounds(
         ["10", "10", "10"],

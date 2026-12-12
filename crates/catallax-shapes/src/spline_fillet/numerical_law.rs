@@ -43,6 +43,7 @@ pub struct NumericalCornerRun {
 /// being the corner's and where it has become the arc.
 #[derive(Debug)]
 struct Zone {
+    corner: Rational,
     flat: f64,
     setback: f64,
 }
@@ -200,6 +201,7 @@ impl NumericalRadiusLaw {
             .collect::<Result<_, _>>()?;
         law.joints.sort();
         law.shape = Shape::Constant(Some(Zone {
+            corner: rational(at_corner)?,
             flat: inner,
             setback: outer,
         }));
@@ -333,8 +335,14 @@ impl NumericalRadiusLaw {
         &self.joints
     }
 
-    pub(super) fn has_corner_run(&self) -> bool {
-        matches!(self.shape, Shape::Constant(Some(_)))
+    pub(super) fn corner_run_in(&self, lo: &Rational, hi: &Rational) -> bool {
+        let Shape::Constant(Some(zone)) = &self.shape else {
+            return false;
+        };
+        lo <= &zone.corner
+            && &zone.corner <= hi
+            && lo <= &self.marks[0]
+            && self.marks.last().expect("corner stations") <= hi
     }
 
     /// How far a station's section has passed from the ball's arc to the

@@ -13,6 +13,7 @@ pub struct NumericalFilletCorner {
     contacts: [[Rational; 3]; 3],
     tolerance_mm: Rational,
     sampled_error_mm: Rational,
+    pub(super) plane_supported: bool,
 }
 
 impl NumericalFilletCorner {
@@ -99,6 +100,7 @@ impl NumericalFilletCorner {
             contacts: std::array::from_fn(|i| contacts[i].point.each_ref().map(Ball::mid)),
             tolerance_mm,
             sampled_error_mm: error,
+            plane_supported: supports.iter().all(NumericalFilletSupport::is_plane),
         })
     }
 

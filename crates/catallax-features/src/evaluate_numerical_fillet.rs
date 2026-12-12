@@ -456,6 +456,18 @@ impl Context {
                 &tolerance,
                 dec,
             )?;
+            // A corner verdict belongs to the selected edges, not to the
+            // rolling ball's later contact proof or a chain's closure.
+            let patch_fullness = match rounding {
+                Rounding::Curvature { fullness, .. } => Some(fullness.clone()),
+                Rounding::Ball { .. } if curved => Some(Rational::one()),
+                _ => None,
+            };
+            let patch = if patch_fullness.is_some() && selected.len() >= 3 {
+                corner_vertex(model, &grouped, at_corner_gate, dec)?
+            } else {
+                None
+            };
             crate::fillet_build::fillet_limit::check_rolling_contacts(
                 model,
                 target.body,
@@ -498,21 +510,7 @@ impl Context {
                 && grouped
                     .iter()
                     .all(|chain| chain.closed && chain.edges.len() == 1);
-            // A patch closes sections of the strips' own fullness, or of
-            // fullness one where the rounds are the ball's. Strips under a
-            // radius law have no corner construction.
-            let patch_fullness = match rounding {
-                Rounding::Curvature { fullness, .. } => Some(fullness.clone()),
-                Rounding::Ball { .. } if curved => Some(Rational::one()),
-                _ => None,
-            };
-            // Such strips may meet three at a corner of plane faces square
-            // to each other, where the patch closes them.
-            let corner = if patch_fullness.is_some() && !one_open_strip && !rings {
-                corner_vertex(model, &grouped, at_corner_gate, dec)?
-            } else {
-                None
-            };
+            let corner = patch.map(|patch| patch.for_strips(&grouped)).transpose()?;
             if !ball && !one_open_strip && !rings
                 && (corner.is_none() || grouped.iter().any(|chain| chain.closed))
             {
@@ -1071,6 +1069,37 @@ fn check_ends(
     Ok(())
 }
 
+struct PatchCorner {
+    vertex: catallax_topology::VertexId,
+    has_pair: bool,
+}
+
+impl PatchCorner {
+    /// Layout errors use the ordinary fitted-refusal merge rule, after
+    /// the contact proof. Only a corner gate overrides the exact verdict.
+    fn for_strips(
+        self,
+        grouped: &[crate::fillet_build::chains::Chain],
+    ) -> Result<catallax_topology::VertexId, Refusal> {
+        if grouped
+            .iter()
+            .any(|chain| !chain.closed && chain.edges.len() != 1)
+        {
+            return Err(Refusal::new(
+                crate::fillet::UNSUPPORTED_CORNER,
+                "strips that run on into each other beside a curvature-continuous corner need a junction construction",
+            ));
+        }
+        if self.has_pair {
+            return Err(Refusal::new(
+                crate::fillet::UNSUPPORTED_CORNER,
+                "strips meet two at a vertex beside a curvature-continuous corner, which needs a junction construction",
+            ));
+        }
+        Ok(self.vertex)
+    }
+}
+
 /// The corner a patch closes (RECIPE.md section 4.5.3): the vertex where
 /// three selected edges, each a strip of its own, meet between three plane
 /// faces square to each other. `None` when no three selected edges share a
@@ -1081,17 +1110,16 @@ fn corner_vertex(
     grouped: &[crate::fillet_build::chains::Chain],
     at_gate: impl Fn(Refusal) -> Refusal,
     dec: &mut Decider,
-) -> Result<Option<catallax_topology::VertexId>, Refusal> {
+) -> Result<Option<PatchCorner>, Refusal> {
     let unsupported = |detail: &str| Refusal::new(crate::fillet::UNSUPPORTED_CORNER, detail);
     let mut at =
         BTreeMap::<catallax_topology::VertexId, Vec<&crate::fillet_build::chains::ChainEdge>>::new(
         );
-    for source in grouped
-        .iter()
-        .filter(|chain| !chain.closed)
-        .flat_map(|chain| &chain.edges)
-    {
+    for source in grouped.iter().flat_map(|chain| &chain.edges) {
         let edge = model.edge(source.edge);
+        if edge.start == edge.end {
+            continue;
+        }
         for vertex in [edge.start, edge.end].into_iter().flatten() {
             at.entry(vertex).or_default().push(source);
         }
@@ -1144,20 +1172,10 @@ fn corner_vertex(
         }
         corner = Some(*vertex);
     }
-    if grouped
-        .iter()
-        .any(|chain| !chain.closed && chain.edges.len() != 1)
-    {
-        return Err(unsupported(
-            "strips that run on into each other beside a curvature-continuous corner need a junction construction",
-        ));
-    }
-    if at.values().any(|edges| edges.len() == 2) {
-        return Err(unsupported(
-            "strips meet two at a vertex beside a curvature-continuous corner, which needs a junction construction",
-        ));
-    }
-    Ok(corner)
+    Ok(corner.map(|vertex| PatchCorner {
+        vertex,
+        has_pair: at.values().any(|edges| edges.len() == 2),
+    }))
 }
 
 /// Where the ball's rounds run into the corner at `corner`: the corner's

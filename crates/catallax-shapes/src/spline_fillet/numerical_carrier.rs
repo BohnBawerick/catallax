@@ -585,11 +585,12 @@ impl NumericalSplineFillet {
             NumericalFilletSection::Circular => Self::fit_rows(spine, packed, closed, dec),
             NumericalFilletSection::IntoCorner => {
                 if closed
-                    || !spine
-                        .problem
-                        .law
-                        .as_ref()
-                        .is_some_and(NumericalRadiusLaw::has_corner_run)
+                    || !spine.problem.law.as_ref().is_some_and(|law| {
+                        law.corner_run_in(
+                            &spine.nodes[0].tau,
+                            &spine.nodes.last().expect("spine stations").tau,
+                        )
+                    })
                 {
                     return Err(bad(
                         "an into-corner section requires an open strip with a corner run",

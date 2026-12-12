@@ -13,6 +13,7 @@ use catallax_shapes::{
 use catallax_topology::{Body, BodyId, BodyKind, Edge, Lump, Model, Sense, Shell, Vertex};
 
 mod assembly;
+pub(crate) use assembly::build_numerical_hole_noting;
 pub use assembly::{NumericalHole, build_numerical_hole};
 mod cap;
 pub use cap::{CapCurve, cap_curve};

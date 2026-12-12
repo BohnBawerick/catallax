@@ -19,7 +19,7 @@ mod numerical_fillet;
 #[path = "evaluate_step.rs"]
 mod step;
 pub use numerical_fillet::{
-    EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
+    EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome, fitted_verdict,
 };
 
 /// Immutable STEP, IGES and mesh source bytes, keyed by the SHA-256 saved in the recipe.
@@ -56,6 +56,34 @@ pub struct StandIn {
     pub step: StepId,
     /// The region step whose body stands in for it.
     pub region: StepId,
+}
+
+/// The steps the selected result is built from, itself included.
+pub fn result_ancestry(recipe: &Recipe) -> BTreeSet<&StepId> {
+    let mut read = BTreeSet::from([&recipe.result]);
+    for step in recipe.steps.iter().rev() {
+        if read.contains(&step.id) {
+            read.extend(step.op.inputs().into_iter().map(|(id, _)| id));
+        }
+    }
+    read
+}
+
+impl StandIn {
+    /// Whether the selected result reads a step that builds as a field
+    /// alone, which every evaluation carries as its region envelope.
+    pub fn read_by_result(recipe: &Recipe) -> bool {
+        let read = result_ancestry(recipe);
+        recipe
+            .steps
+            .iter()
+            .any(|step| read.contains(&step.id) && field_only(&step.op))
+    }
+}
+
+/// Whether the operation builds as a field alone.
+fn field_only(op: &Operation) -> bool {
+    matches!(op, Operation::Lattice { .. } | Operation::Gyroid { .. })
 }
 
 impl Built {
@@ -375,6 +403,38 @@ pub fn evaluate_numerical_hole(
 ) -> Result<Option<NumericalHoleBuilt>, BuildError> {
     numerical_hole_request(recipe, None, options, dec)
 }
+
+/// How a numerical Hole retry ended without a body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoleRetryEnd {
+    /// The construction never took the stock. The stock is not of the family
+    /// it builds, or the retry stopped before the construction could tell.
+    Declined,
+    /// The construction took the stock, and then refused or spent the
+    /// allowance.
+    Refused,
+}
+
+/// The numerical Hole continuation as a retry, after the exact builders
+/// refused the recipe's terminal Hole. The retry builds the stock again, so
+/// its allowance can run out before the construction has seen the stock. A
+/// stock of another family is logged as a refusal of the Hole operation.
+pub fn retry_numerical_hole(
+    recipe: &Recipe,
+    options: catallax_topology::numerical::NumericalOptions,
+    dec: &mut Decider,
+) -> Result<NumericalHoleBuilt, HoleRetryEnd> {
+    let mut taken = false;
+    let attempt = hole_request(recipe, || {
+        numerical_hole_impl(recipe, None, options, Some(&mut taken), dec)
+    });
+    match attempt {
+        Ok(HoleAttempt::Numerical(built)) => Ok(*built),
+        _ if taken => Err(HoleRetryEnd::Refused),
+        _ => Err(HoleRetryEnd::Declined),
+    }
+}
+
 /// A standard recipe build or a separate numerical Hole result.
 #[derive(Clone, Debug)]
 pub enum HoleEvaluation {
@@ -393,7 +453,7 @@ pub fn evaluate_with_numerical_hole(
     dec: &mut Decider,
 ) -> Result<HoleEvaluation, BuildError> {
     hole_request(recipe, || {
-        match numerical_hole_impl(recipe, None, options, dec)? {
+        match numerical_hole_impl(recipe, None, options, None, dec)? {
             HoleAttempt::Numerical(built) => Ok(HoleEvaluation::Numerical(built)),
             HoleAttempt::Standard { state, start } => evaluate_impl(
                 recipe,
@@ -440,7 +500,7 @@ fn numerical_hole_request(
     dec: &mut Decider,
 ) -> Result<Option<NumericalHoleBuilt>, BuildError> {
     hole_request(recipe, || {
-        numerical_hole_impl(recipe, previous, options, dec).map(HoleAttempt::into_numerical)
+        numerical_hole_impl(recipe, previous, options, None, dec).map(HoleAttempt::into_numerical)
     })
 }
 fn hole_request<T>(
@@ -464,14 +524,55 @@ fn hole_request<T>(
         result
     }
 }
+fn terminal_through_hole(recipe: &Recipe) -> Option<&catallax_recipe::Step> {
+    let step = recipe
+        .steps
+        .last()
+        .filter(|step| step.id == recipe.result)?;
+    let Operation::Hole {
+        at,
+        depth,
+        tip,
+        head,
+        ..
+    } = &step.op
+    else {
+        return None;
+    };
+    (at.len() == 1
+        && matches!(depth, catallax_recipe::HoleDepth::Through)
+        && matches!(tip, catallax_recipe::HoleTip::Flat)
+        && head.is_none()
+        && recipe.materials.is_empty())
+    .then_some(step)
+}
+
+/// Whether the numerical Hole construction may build the recipe's last
+/// step after the exact builders refused it with `refusal`.
+///
+/// The step must be the selected result with one flat through placement
+/// and no head. The construction refuses a diameter or a direction the
+/// exact builders refused, and a field step wherever it stands.
+pub fn numerical_hole_eligible(recipe: &Recipe, refusal: &Refusal) -> bool {
+    !matches!(
+        refusal.code,
+        "hole.non-positive-diameter" | "hole.zero-direction"
+    ) && !recipe.steps.iter().any(|step| field_only(&step.op))
+        && terminal_through_hole(recipe).is_some()
+}
+
+/// `retry` is the flag of a retry after an exact refusal. It is set once
+/// the construction has taken the stock, and a stock of another family is
+/// then a refusal of the Hole operation instead of `Standard`.
 fn numerical_hole_impl(
     recipe: &Recipe,
     previous: Option<&NumericalHoleBuilt>,
     options: catallax_topology::numerical::NumericalOptions,
+    mut retry: Option<&mut bool>,
     dec: &mut Decider,
 ) -> Result<HoleAttempt, BuildError> {
     recipe.check().map_err(BuildError::Recipe)?;
-    let Some(step) = recipe.steps.last().filter(|step| step.id == recipe.result) else {
+    let Some(step) = terminal_through_hole(recipe) else {
         return Ok(HoleAttempt::standard());
     };
     let Operation::Hole {
@@ -483,16 +584,8 @@ fn numerical_hole_impl(
         head,
     } = &step.op
     else {
-        return Ok(HoleAttempt::standard());
+        unreachable!("terminal_through_hole returns a Hole step");
     };
-    if at.len() != 1
-        || !matches!(depth, catallax_recipe::HoleDepth::Through)
-        || !matches!(tip, catallax_recipe::HoleTip::Flat)
-        || head.is_some()
-        || !recipe.materials.is_empty()
-    {
-        return Ok(HoleAttempt::standard());
-    }
     let mut prefix = recipe.clone();
     prefix.steps.pop();
     prefix.result = target.clone();
@@ -540,14 +633,34 @@ fn numerical_hole_impl(
             )
         })?;
         let key = format!("{}/{}", step.id, at[0].id);
-        let next = if let Some(previous) = previous {
-            previous
-                .hole
-                .rebuild(model, source.body, &key, &span, options, dec)
-        } else {
-            crate::hole::build_numerical_hole(model, source.body, &key, &span, options, dec)
+        let next = match (previous, retry.as_deref_mut()) {
+            (Some(previous), _) => {
+                previous
+                    .hole
+                    .rebuild(model, source.body, &key, &span, options, dec)
+            }
+            (None, Some(taken)) => crate::hole::build_numerical_hole_noting(
+                model,
+                source.body,
+                &key,
+                &span,
+                options,
+                taken,
+                dec,
+            ),
+            (None, None) => {
+                crate::hole::build_numerical_hole(model, source.body, &key, &span, options, dec)
+            }
         }?;
-        let Some(hole) = next else { return Ok(None) };
+        let Some(hole) = next else {
+            if retry.is_some() {
+                return Err(Refusal::new(
+                    "hole.numerical-stock",
+                    "the numerical Hole builds a through hole in an annular cylinder with two bevels only",
+                ));
+            }
+            return Ok(None);
+        };
         let mut origins = BTreeMap::new();
         for (key, source) in hole.source_faces() {
             origins.insert(key.clone(), model.face_origins(*source).to_vec());

@@ -165,6 +165,7 @@ These items add to the steps above. None replaces a step or its done-when line. 
   [P20 evidence](docs/evidence/p20-variable-g2-fillets.md): the kernel half. Fitted variable and G2 strips on one open curved, concave or oblique-ended edge, and fitted G2 rings round a hole's rim or a boss's root, with OpenCASCADE volumes against closed forms. Two agreed cases still refuse while the source is embedded, and the corner and setback cases need G2 corner patches.
 - **P21 General bend and twist (decision D2).** Lift the planar-face limit with a refit of every face and edge under the deformation map, with the error enclosed and tolerances grown only to proved bounds. Adapt solidcore's deform code with attribution; the outcome is numerical. Done when: the app bends or twists any body, as general input rather than a first build, meeting the COVERAGE C12 bar.
   [P21 evidence](docs/evidence/p21-bend-twist.md): the kernel half. Bend and twist take analytic, spline and already numerical bodies. Each refitted face and edge carries a proved bound on its distance from the exact warp, and each edge tolerance is a proved bound. The SolidDraft half is a separate task.
+- **P21 follow-up: numerical sweeps beside embedded sources.** See the current limit in [Numerical STEP output](docs/VERIFY-INTERFACE.md#numerical-step-output). Done when: such a recipe builds through sweep admission in the plain, seamed and explicit request forms.
 
 **6.14 Selected follow-ups**
 

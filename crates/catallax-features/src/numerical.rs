@@ -70,6 +70,10 @@ impl NumericalBuilt {
     pub fn body(&self) -> &NumericalBody {
         &self.body
     }
+    /// Consumes the replay result into its admitted body.
+    pub fn into_body(self) -> NumericalBody {
+        self.body
+    }
     /// Source, sewing pairs, edits and per-stage controls for save/replay.
     pub fn recipe(&self) -> &NumericalRecipe {
         &self.recipe

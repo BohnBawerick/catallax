@@ -123,6 +123,7 @@ pub struct Refusal {
     /// Free text for people; not part of the contract.
     pub detail: String,
     undecided: Option<Box<NotExact>>,
+    blocks_fitted_continuation: bool,
 }
 
 impl Refusal {
@@ -132,6 +133,7 @@ impl Refusal {
             code,
             detail: detail.into(),
             undecided: None,
+            blocks_fitted_continuation: false,
         }
     }
 
@@ -170,6 +172,17 @@ impl Refusal {
     /// The undecided decision this refusal stopped on, unchanged, if any.
     pub fn undecided(&self) -> Option<&NotExact> {
         self.undecided.as_deref()
+    }
+
+    /// Records that the proof also rules out the fitted construction.
+    pub fn without_fitted_continuation(mut self) -> Self {
+        self.blocks_fitted_continuation = true;
+        self
+    }
+
+    /// Whether fitting would encounter the same geometric obstruction.
+    pub fn blocks_fitted_continuation(&self) -> bool {
+        self.blocks_fitted_continuation
     }
 }
 

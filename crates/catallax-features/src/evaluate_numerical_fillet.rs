@@ -319,23 +319,9 @@ impl Context {
         exact_refusal: Refusal,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        // A radius that is not positive has no rolling ball to construct.
         let radius = &rounding.radius();
-        if radius.sign() != catallax_numbers::Sign::Positive {
-            return Err(exact_refusal);
-        }
         let ball = matches!(rounding, Rounding::Ball { .. });
         let result = (|| {
-            if let Rounding::Ball {
-                overflow, corner, ..
-            } = rounding
-                && !rolls(overflow, corner)
-            {
-                return Err(Refusal::new(
-                    "features.numerical-fillet-closure",
-                    "the rolling-ball construction cannot honour explicit neighbour limits or a non-cliff corner closure",
-                ));
-            }
             let legacy = recipe.format != catallax_recipe::FORMAT;
             let selected =
                 crate::fillet_build::select(model, target.body, selection, legacy, earlier, dec)?;
@@ -918,17 +904,121 @@ pub(super) fn rolls(overflow: Option<&FilletOverflow>, corner: Option<FilletCorn
         && !matches!(corner, Some(FilletCorner::Smooth))
 }
 
+/// The refusal of options the rolling ball does not build ([`rolls`]).
+pub(super) fn closure_refusal() -> Refusal {
+    Refusal::new(
+        "features.numerical-fillet-closure",
+        "the rolling-ball construction cannot honour explicit neighbour limits or a non-cliff corner closure",
+    )
+}
+
+/// Whether the exact builders refused where the fitted construction must
+/// refuse too.
+///
+/// Both resolve the selection and its radius laws alike. So both refuse a
+/// reference that names no edge or no single nearest one, a law that names
+/// several edges or neither end of its edge, and laws that share an edge
+/// or disagree at a shared end.
+/// The fitted strip also cannot replace a failed rolling envelope at a
+/// countersink mouth or land a proved off-face cylinder rail.
+fn shared_refusal(refusal: &Refusal) -> bool {
+    refusal.blocks_fitted_continuation()
+        || matches!(
+            refusal.code,
+            "fillet.lost-edge"
+                | "recipe.ambiguous-reference"
+                | "fillet.ambiguous-edge"
+                | "fillet.invalid-law-endpoint"
+                | "fillet.conflicting-radius-laws"
+                | "fillet.incompatible-radius-laws"
+                | "shapes.rolling-envelope"
+        )
+}
+
+/// What the fitted construction says of a fillet by its controls alone,
+/// before it reads any geometry. `Ok` means it may build the fillet. An
+/// error holds the refusal it names, or nothing where the exact refusal
+/// stands as it is.
+fn by_controls(op: &Operation) -> Result<(), Option<Refusal>> {
+    match op {
+        Operation::Fillet {
+            radius,
+            overflow,
+            corner,
+            ..
+        } => {
+            if radius.value().sign() != catallax_numbers::Sign::Positive {
+                return Err(None);
+            }
+            if !rolls(overflow.as_ref(), *corner) {
+                return Err(Some(closure_refusal()));
+            }
+            Ok(())
+        }
+        Operation::FilletVariable { edges, .. } => {
+            let positive = |radius: &Rational| radius.sign() == catallax_numbers::Sign::Positive;
+            edges.iter().try_for_each(|edge| {
+                let radii = end_radii(&edge.radius).map_err(Some)?;
+                if radii.into_iter().all(positive) {
+                    return Ok(());
+                }
+                Err(Some(Refusal::new(
+                    "fillet.unsupported-variable-contact",
+                    "a fitted variable round needs positive radii at both ends; a zero end needs its apex construction",
+                )))
+            })
+        }
+        Operation::FilletG2 { .. } => Ok(()),
+        _ => Err(None),
+    }
+}
+
+/// The verdict on a fillet the exact builders refused with `exact`, where
+/// the fitted construction cannot build it either. `None` means the fitted
+/// construction may still build it.
+///
+/// It cannot where it refuses the operation by its controls before it
+/// builds anything: a radius that is not positive, station limits on the
+/// neighbours, a smooth corner, and a radius law without two positive ends.
+/// The verdict is then the exact refusal, with the refusal the fitted
+/// construction names for the controls after it. It also cannot after a
+/// refusal both constructions share, and the verdict is that refusal.
+///
+/// This is the one eligibility decision. The evaluator asks it before it
+/// hands a refused fillet to the fitted construction, and a caller that
+/// would replay a recipe for that construction asks it first.
+pub fn fitted_verdict(op: &Operation, exact: &Refusal) -> Option<Refusal> {
+    match by_controls(op) {
+        Ok(()) => shared_refusal(exact).then(|| exact.clone()),
+        Err(None) => Some(exact.clone()),
+        Err(Some(numerical)) => Some(both_refusals(exact.clone(), numerical)),
+    }
+}
+
+/// The radii a law gives the two ends of its edge. This is the one reading
+/// of a law for sizing, eligibility and construction.
+pub(super) fn end_radii(law: &catallax_recipe::RadiusLaw) -> Result<[&Rational; 2], Refusal> {
+    let catallax_recipe::RadiusLaw::Linear { start, end } = law else {
+        return Err(Refusal::new(
+            "fillet.unsupported-variable-contact",
+            "the radius law has no construction definition",
+        ));
+    };
+    Ok([start.value(), end.value()])
+}
+
 /// What the rolling ball's strips carry.
 #[derive(Clone, Copy)]
 pub(super) enum Rounding<'a> {
-    /// The scalar fillet: one radius, with its overflow and corner options.
-    Ball {
+    /// The scalar fillet: one radius. Its overflow and corner options are
+    /// settled before the construction starts ([`fitted_verdict`]).
+    Ball { radius: &'a Rational },
+    /// A radius law along each selected edge (RECIPE.md section 4.5.2),
+    /// with the largest radius of every law.
+    Variable {
+        laws: &'a [catallax_recipe::VariableFilletEdge],
         radius: &'a Rational,
-        overflow: Option<&'a FilletOverflow>,
-        corner: Option<FilletCorner>,
     },
-    /// A radius law along each selected edge (RECIPE.md section 4.5.2).
-    Variable(&'a [catallax_recipe::VariableFilletEdge]),
     /// SMLib's curvature-continuous section (RECIPE.md section 4.5.3).
     Curvature {
         radius: &'a Rational,
@@ -940,18 +1030,9 @@ impl Rounding<'_> {
     /// The ball radius, or the largest radius of every law.
     fn radius(&self) -> Rational {
         match self {
-            Self::Ball { radius, .. } | Self::Curvature { radius, .. } => (*radius).clone(),
-            Self::Variable(laws) => laws
-                .iter()
-                .filter_map(|law| match &law.radius {
-                    catallax_recipe::RadiusLaw::Linear { start, end } => {
-                        Some(start.value().max(end.value()).clone())
-                    }
-                    #[allow(unreachable_patterns)]
-                    _ => None,
-                })
-                .max()
-                .unwrap_or_else(Rational::zero),
+            Self::Ball { radius }
+            | Self::Curvature { radius, .. }
+            | Self::Variable { radius, .. } => (*radius).clone(),
         }
     }
 
@@ -976,7 +1057,7 @@ impl Rounding<'_> {
         earlier: &[crate::fillet::FilletDefinition],
         dec: &mut Decider,
     ) -> Result<Option<crate::fillet::numerical::rolling::Laws>, Refusal> {
-        let Self::Variable(laws) = self else {
+        let Self::Variable { laws, .. } = self else {
             return Ok(None);
         };
         let unsupported =
@@ -1013,18 +1094,9 @@ impl Rounding<'_> {
                     ));
                 }
             };
-            let catallax_recipe::RadiusLaw::Linear { start, end } = &law.radius else {
-                return Err(unsupported("the radius law has no construction definition"));
-            };
-            if start.value().sign() != catallax_numbers::Sign::Positive
-                || end.value().sign() != catallax_numbers::Sign::Positive
-            {
-                return Err(unsupported(
-                    "a fitted variable round needs positive radii at both ends; a zero end needs its apex construction",
-                ));
-            }
+            let [start, end] = end_radii(&law.radius)?;
             if resolved
-                .insert(edge, (from, [start.value().clone(), end.value().clone()]))
+                .insert(edge, (from, [start.clone(), end.clone()]))
                 .is_some()
             {
                 return Err(Refusal::new(

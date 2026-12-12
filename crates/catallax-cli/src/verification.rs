@@ -175,9 +175,6 @@ pub fn answer(request: &Request) -> std::io::Result<Value> {
             .join()
             .map_err(|_| std::io::Error::other("request thread panicked"))?
     });
-    if response.is_err() && crate::numerical_step::is_problem(&request.problem) {
-        let _ = fs::remove_file(request.out.join("answer.step"));
-    }
     let mut response = response?;
     response["wall_ms"] = json!(started.elapsed().as_secs_f64() * 1000.0);
     Ok(response)
@@ -201,11 +198,12 @@ fn answer_isolated(request: &Request) -> std::io::Result<Value> {
     if work.exhausted && manifest["status"] != "internal-error" {
         let display_diagnostics = manifest.get("display_diagnostics").cloned();
         let printing = manifest.get("printing").cloned();
-        manifest = request_refused(
-            request,
-            "numbers.operation-budget",
-            "operation work allowance exhausted",
-        );
+        const DETAIL: &str = "operation work allowance exhausted";
+        manifest = if manifest["format"] == crate::numerical_step::MANIFEST {
+            crate::numerical_step::refused("numbers.operation-budget", DETAIL)
+        } else {
+            request_refused(request, "numbers.operation-budget", DETAIL)
+        };
         if let Some(diagnostics) = display_diagnostics {
             manifest["display_diagnostics"] = diagnostics;
         }
@@ -264,25 +262,32 @@ fn answer_isolated(request: &Request) -> std::io::Result<Value> {
         "refusal":manifest["refusal"],"marks":manifest["marks"],
         "work":{"used":work.used,"target":catallax_app::TARGET_BUILD_WORK,
             "over_target":work.used > catallax_app::TARGET_BUILD_WORK},"operations":operations});
-    fs::write(
-        request.out.join("operations.json"),
-        serde_json::to_vec_pretty(&log)?,
-    )?;
-    fs::write(
-        request.out.join("question.json"),
-        serde_json::to_vec_pretty(&json!({
-            "format":"catallax-question/1","source":request.source,"problem":request.problem,
-            "max_work":request.max_work
-        }))?,
-    )?;
+    let numerical_step = manifest["format"] == crate::numerical_step::MANIFEST;
     let response = json!({"format":"catallax-response/1", "manifest":manifest,
         "operation_log":log,
         "work":work_summary(work, request.max_work),
         "wall_ms":0});
-    fs::write(
-        request.out.join("manifest.json"),
-        serde_json::to_vec_pretty(&response["manifest"])?,
-    )?;
+    let publication = (|| -> std::io::Result<()> {
+        fs::write(
+            request.out.join("operations.json"),
+            serde_json::to_vec_pretty(&response["operation_log"])?,
+        )?;
+        fs::write(
+            request.out.join("question.json"),
+            serde_json::to_vec_pretty(&json!({
+                "format":"catallax-question/1","source":request.source,"problem":request.problem,
+                "max_work":request.max_work
+            }))?,
+        )?;
+        fs::write(
+            request.out.join("manifest.json"),
+            serde_json::to_vec_pretty(&response["manifest"])?,
+        )
+    })();
+    if publication.is_err() && numerical_step {
+        let _ = fs::remove_file(request.out.join("answer.step"));
+    }
+    publication?;
     Ok(response)
 }
 
@@ -357,6 +362,12 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
             } else {
                 &request.problem
             };
+            if request.source == "recipe"
+                && let Some(response) =
+                    crate::numerical_step::evaluate_definition(problem, None, &request.out)
+            {
+                return response;
+            }
             let checks = if problem["format"] == "catallax-face-check/1" {
                 if request.source != "recipe" {
                     return Ok(refused(
@@ -520,9 +531,31 @@ fn evaluate(request: &Request) -> std::io::Result<Value> {
                 && let Some(manifest) =
                     crate::numerical_loft_step::evaluate(&recipe, files, &request.out, &mut dec)?
             {
-                return Ok(manifest);
+                return crate::numerical_step::after_loft_preflight(
+                    &recipe,
+                    &manifest,
+                    &request.out,
+                    &mut dec,
+                )
+                .unwrap_or(Ok(manifest));
             }
-            let mut built = match catallax_features::evaluate_with_files(&recipe, files, &mut dec) {
+            let built = if checks.is_none() {
+                use crate::numerical_step::RecipeBuild;
+                match crate::numerical_step::build_recipe(
+                    &recipe,
+                    files,
+                    &mut dec,
+                    &request.out,
+                    None,
+                    |dec| catallax_features::evaluate_with_files(&recipe, files, dec),
+                ) {
+                    RecipeBuild::Standard(built) => built,
+                    RecipeBuild::Numerical(response) => return response,
+                }
+            } else {
+                catallax_features::evaluate_with_files(&recipe, files, &mut dec)
+            };
+            let mut built = match built {
                 Ok(built) => built,
                 Err(catallax_features::BuildError::Geometry { step, refusal }) => {
                     let mut value = refused(refusal.code, refusal.detail);

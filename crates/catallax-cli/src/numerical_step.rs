@@ -1,8 +1,13 @@
 //! Explicit numerical recipe admission and approximate STEP delivery.
 
-use std::{fs, io, path::Path};
+use std::{fs, io, path::Path, sync::Arc};
 
-use catallax_numbers::{Decider, OperationSpan, Rational, Sign, current_operation_work};
+use catallax_features::{
+    BuildError, EvaluationOutcome, HoleRetryEnd, ImportFiles, NumericalFilletEvaluation,
+    NumericalHoleBuilt, StandIn, fitted_verdict,
+};
+use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
+use catallax_recipe::{Operation, Recipe, StepId};
 use catallax_step::numerical::{self as step, NumericalStepOptions};
 use catallax_topology::numerical::{self, NumericalOptions};
 use serde::Deserialize;
@@ -10,7 +15,265 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub(crate) const FORMAT: &str = "catallax-numerical-step/1";
-const MANIFEST: &str = "catallax-numerical-manifest/1";
+pub(crate) const MANIFEST: &str = "catallax-numerical-manifest/1";
+
+pub(crate) enum RecipeBuild<T> {
+    Standard(Result<T, BuildError>),
+    Numerical(io::Result<Value>),
+}
+
+/// The numerical evaluator a refusal of the exact evaluation leaves a
+/// request to.
+#[derive(Clone, Copy)]
+enum Route {
+    /// The kernel named the evaluator the refused step needs. The request
+    /// is a numerical one, answered or refused by that evaluator. The
+    /// retained evaluator leaves one case to the exact verdict: the bend or
+    /// twist the exact evaluation stopped at, where the selected result
+    /// does not read it and the evaluator cannot build it either.
+    Sweep,
+    Retained,
+    /// The exact builders gave a verdict of their own, and a construction
+    /// on tolerant geometry may still build the step. Its answer replaces
+    /// the verdict; a refusal of its own restores it.
+    Fitted,
+    Hole,
+}
+
+const SWEEP_REFUSALS: [&str; 2] = [
+    "sweep.requires-numerical-evaluation",
+    "loft.requires-numerical-evaluation",
+];
+
+/// The one decision every request form shares. A numerical evaluator runs
+/// only after the evaluation that predates these routes has refused. The
+/// refusal must name the evaluator, or be one a fitted construction may
+/// still answer, and the evaluator must be able to publish the selected
+/// result. A request that evaluation answered, or refused for a reason of
+/// its own, never reaches a numerical evaluator.
+fn route(recipe: &Recipe, step: &StepId, refusal: &Refusal, plain: bool) -> Option<Route> {
+    if SWEEP_REFUSALS.contains(&refusal.code) {
+        return Some(Route::Sweep);
+    }
+    // A retained body publishes only as the selected result. So the result
+    // must read a step the evaluator builds numerically: a bend or twist,
+    // or the refused fillet. Otherwise an exact result would be left beside
+    // a numerical branch.
+    let read = catallax_features::result_ancestry(recipe);
+    let deformed = deformations(recipe).any(|id| read.contains(id));
+    if refusal.code == "deform.requires-numerical-evaluation" {
+        return deformed.then_some(Route::Retained);
+    }
+    // A fitted fillet over a field envelope always meets the export guard,
+    // and the retained evaluator builds no step that needs sweep admission.
+    if (deformed || read.contains(step))
+        && fitted_verdict(&recipe.step(step)?.op, refusal).is_none()
+        && !StandIn::read_by_result(recipe)
+        && !catallax_features::general_sweep::requires_numerical(recipe)
+    {
+        return Some(Route::Fitted);
+    }
+    (plain
+        && *step == recipe.result
+        && !crate::import_recipe::uses_files(recipe)
+        && catallax_features::numerical_hole_eligible(recipe, refusal))
+    .then_some(Route::Hole)
+}
+
+/// The bends and twists of a recipe.
+fn deformations(recipe: &Recipe) -> impl Iterator<Item = &StepId> {
+    recipe
+        .steps
+        .iter()
+        .filter(|entry| matches!(entry.op, Operation::Bend { .. } | Operation::Twist { .. }))
+        .map(|entry| &entry.id)
+}
+
+/// Runs the exact evaluation, charged in full, and follows the route its
+/// refusal opens.
+pub(crate) fn build_recipe<T>(
+    recipe: &Recipe,
+    files: &ImportFiles<'_>,
+    dec: &mut Decider,
+    out: &Path,
+    export_tolerance: Option<&Rational>,
+    exact: impl FnOnce(&mut Decider) -> Result<T, BuildError>,
+) -> RecipeBuild<T> {
+    let original = match exact(dec) {
+        Ok(built) => return RecipeBuild::Standard(Ok(built)),
+        Err(error) => error,
+    };
+    let response = match &original {
+        BuildError::Geometry { step, refusal } if !current_operation_work().exhausted => {
+            route(recipe, step, refusal, export_tolerance.is_none()).and_then(|route| {
+                follow(
+                    route,
+                    step,
+                    refusal,
+                    recipe,
+                    files,
+                    out,
+                    export_tolerance,
+                    dec,
+                )
+            })
+        }
+        _ => None,
+    };
+    match response {
+        Some(response) => RecipeBuild::Numerical(response),
+        None => RecipeBuild::Standard(Err(original)),
+    }
+}
+
+/// The sweep evaluator's answer to a loft cut whose exact prefix stopped
+/// for want of it. Any other answer of the preflight stands.
+pub(crate) fn after_loft_preflight(
+    recipe: &Recipe,
+    preflight: &Value,
+    out: &Path,
+    dec: &mut Decider,
+) -> Option<io::Result<Value>> {
+    let refusal = &preflight["refusal"];
+    let code = SWEEP_REFUSALS
+        .into_iter()
+        .find(|code| refusal["code"] == *code)?;
+    if refusal["stage"] != "source-build" || current_operation_work().exhausted {
+        return None;
+    }
+    let step = StepId::new(refusal["step"].as_str()?).ok()?;
+    let refusal = Refusal::new(code, refusal["detail"].as_str().unwrap_or_default());
+    let opened = route(recipe, &step, &refusal, true)?;
+    follow(
+        opened,
+        &step,
+        &refusal,
+        recipe,
+        &ImportFiles::new(),
+        out,
+        None,
+        dec,
+    )
+}
+
+/// The response of the evaluator `route` chose after the exact evaluation
+/// stopped at `stopped` with `refusal`, or `None` where the exact verdict
+/// stands.
+#[allow(clippy::too_many_arguments)]
+fn follow(
+    route: Route,
+    stopped: &StepId,
+    refusal: &Refusal,
+    recipe: &Recipe,
+    files: &ImportFiles<'_>,
+    out: &Path,
+    export_tolerance: Option<&Rational>,
+    dec: &mut Decider,
+) -> Option<io::Result<Value>> {
+    *dec = Decider::default();
+    let retained = |dec: &mut Decider| {
+        catallax_features::evaluate_incremental_outcome(recipe, None, files, dec).map(|outcome| {
+            match outcome {
+                EvaluationOutcome::Numerical(body) => body,
+                EvaluationOutcome::Exact(_) => {
+                    unreachable!("the exact evaluation refused this recipe")
+                }
+            }
+        })
+    };
+    match route {
+        // The sweep evaluator reads no embedded source. The request is
+        // still a numerical one, so its refusal moves to this manifest.
+        Route::Sweep if crate::import_recipe::uses_files(recipe) => {
+            Some(Ok(geometry_refusal(stopped, refusal)))
+        }
+        Route::Sweep => Some(publish_sweep(
+            recipe,
+            export_tolerance,
+            out,
+            dec,
+            Publication::New,
+        )),
+        Route::Retained => attempt(|| {
+            let built = retained(dec);
+            // The route may have opened at a bend or twist the selected
+            // result does not read. Where the evaluator cannot build that
+            // step either, the verdict that opened the route stands.
+            if let Err(BuildError::Geometry { step, .. }) = &built
+                && step == stopped
+                && !catallax_features::result_ancestry(recipe).contains(stopped)
+            {
+                return Ok(None);
+            }
+            Ok(Some(publish_recipe(
+                built,
+                recipe,
+                out,
+                export_tolerance,
+                dec,
+            )))
+        }),
+        Route::Fitted => attempt(|| {
+            let built = retained(dec);
+            Ok(answered(publish_recipe(
+                built,
+                recipe,
+                out,
+                export_tolerance,
+                dec,
+            )))
+        }),
+        Route::Hole => attempt(|| {
+            let options = NumericalOptions::default();
+            let tolerance = options.tolerance_mm.clone();
+            let built = match catallax_features::retry_numerical_hole(recipe, options, dec) {
+                Ok(built) => built,
+                Err(HoleRetryEnd::Declined) => return Err(Declined),
+                Err(HoleRetryEnd::Refused) => return Ok(None),
+            };
+            Ok(answered(publish(
+                Admitted::hole(built),
+                recipe.result.as_str(),
+                &tolerance,
+                out,
+                dec,
+                Publication::New,
+            )))
+        }),
+    }
+}
+
+/// The evaluator never took the request. The exact verdict stands, also
+/// where the attempt spent the allowance before the evaluator could tell.
+struct Declined;
+
+/// Runs a numerical evaluator that may leave the exact verdict standing.
+/// `None` from `run` restores that verdict and returns the charges, and so
+/// does `Declined`. A manifest is the response. A spent allowance is the
+/// budget refusal, unless the evaluator declined.
+fn attempt(
+    run: impl FnOnce() -> Result<Option<io::Result<Value>>, Declined>,
+) -> Option<io::Result<Value>> {
+    catallax_numbers::refund_on_refusal(|| match run() {
+        Err(Declined) => Err(()),
+        Ok(Some(Err(error))) => Ok(Err(error)),
+        Ok(_) if current_operation_work().exhausted => Ok(Ok(refused(
+            "numbers.operation-budget",
+            "operation work allowance exhausted",
+        ))),
+        Ok(Some(Ok(manifest))) => Ok(Ok(manifest)),
+        Ok(None) => Err(()),
+    })
+    .ok()
+}
+
+/// An optional retry answers, or leaves the exact verdict standing.
+fn answered(response: io::Result<Value>) -> Option<io::Result<Value>> {
+    match response {
+        Ok(manifest) if manifest["status"] != "answered" => None,
+        response => Some(response),
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,87 +293,219 @@ pub(crate) fn refused(code: &str, detail: impl ToString) -> Value {
         "refusal":{"code":code,"detail":detail.to_string(),"step":null,"stage":null}})
 }
 
+fn invalid_wrapper(detail: impl ToString) -> io::Result<Value> {
+    let mut manifest = refused("cli.numerical-step-wrapper", detail);
+    manifest["status"] = json!("invalid-question");
+    Ok(manifest)
+}
+
 pub(crate) fn evaluate(value: &Value, source: &str, out: &Path) -> io::Result<Value> {
-    let invalid = |detail: String| {
-        let mut manifest = refused("cli.numerical-step-wrapper", detail);
-        manifest["status"] = json!("invalid-question");
-        Ok(manifest)
-    };
     if source != "recipe" {
-        return invalid("numerical STEP requires the recipe source".into());
+        return invalid_wrapper("numerical STEP requires the recipe source");
     }
     let problem: Problem = match serde_json::from_value(value.clone()) {
         Ok(problem) => problem,
-        Err(error) => return invalid(error.to_string()),
+        Err(error) => return invalid_wrapper(error),
     };
     if problem.format != FORMAT {
-        return invalid(format!("expected {FORMAT}"));
+        return invalid_wrapper(format!("expected {FORMAT}"));
     }
     let tolerance = match Rational::parse(&problem.tolerance_mm) {
         Ok(tolerance) if tolerance.sign() == Sign::Positive => tolerance,
-        _ => return invalid("tolerance_mm must be a positive rational string".into()),
+        _ => return invalid_wrapper("tolerance_mm must be a positive rational string"),
     };
+    if let Some(response) = evaluate_definition(&problem.recipe, Some(&tolerance), out) {
+        return response;
+    }
     let mut dec = Decider::default();
-    let (admitted, result) = if problem.recipe["format"] == "catallax-general-sweep/1" {
-        let definition: catallax_features::general_sweep::SweepRecipe =
-            match serde_json::from_value(problem.recipe["definition"].clone()) {
-                Ok(definition) => definition,
-                Err(error) => return invalid(error.to_string()),
-            };
-        if definition.tolerance_mm.value() != &tolerance {
-            return invalid("sweep and export must declare the same tolerance_mm".into());
+    let imported = match crate::import_recipe::parse(&problem.recipe) {
+        Ok(imported) => imported,
+        Err(error) => return Ok(refused(error.code, error.detail)),
+    };
+    let empty_files = catallax_features::ImportFiles::new();
+    let (input, files) = imported
+        .as_ref()
+        .map_or((&problem.recipe, &empty_files), |(recipe, files)| {
+            (*recipe, files)
+        });
+    let recipe = match catallax_recipe::Recipe::parse(&input.to_string()) {
+        Ok(recipe) => recipe,
+        Err(error) => {
+            let mut manifest = refused("cli.invalid-recipe", error);
+            manifest["status"] = json!("invalid-question");
+            return Ok(manifest);
         }
-        let swept = match catallax_features::general_sweep::build(&definition, &mut dec) {
-            Ok(swept) => swept,
-            Err(error) => return Ok(refused(error.code, error.detail)),
-        };
-        let checks = serde_json::to_value(swept.checks()).expect("finite sweep checks");
-        (
-            Admitted {
-                body: swept.into_body(),
-                recipe_work: current_operation_work().used,
-                sweep_checks: checks,
-            },
-            definition.name,
-        )
+    };
+    publish_explicit_recipe(&recipe, files, &tolerance, out, &mut dec)
+}
+
+pub(crate) fn evaluate_definition(
+    value: &Value,
+    export_tolerance: Option<&Rational>,
+    out: &Path,
+) -> Option<io::Result<Value>> {
+    match value["format"].as_str()? {
+        "catallax-general-sweep/1" => Some(publish_sweep_definition(value, export_tolerance, out)),
+        "catallax-numerical-recipe/1" => Some(publish_saved_recipe(value, export_tolerance, out)),
+        _ => None,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SweepProblem {
+    #[serde(rename = "format")]
+    _format: String,
+    definition: catallax_features::general_sweep::SweepRecipe,
+}
+
+fn publish_sweep_definition(
+    value: &Value,
+    export_tolerance: Option<&Rational>,
+    out: &Path,
+) -> io::Result<Value> {
+    let parsed = if export_tolerance.is_some() {
+        serde_json::from_value(value["definition"].clone())
     } else {
-        let imported = match crate::import_recipe::parse(&problem.recipe) {
-            Ok(imported) => imported,
-            Err(error) => return Ok(refused(error.code, error.detail)),
-        };
-        let empty_files = catallax_features::ImportFiles::new();
-        let (input, files) = imported
-            .as_ref()
-            .map_or((&problem.recipe, &empty_files), |(recipe, files)| {
-                (*recipe, files)
-            });
-        let recipe = match catallax_recipe::Recipe::parse(&input.to_string()) {
-            Ok(recipe) => recipe,
-            Err(error) => {
-                let mut manifest = refused("cli.invalid-recipe", error);
-                manifest["status"] = json!("invalid-question");
-                return Ok(manifest);
-            }
-        };
-        let admitted = match admit(&recipe, files, &tolerance, &mut dec) {
-            Ok(admitted) => admitted,
-            Err(manifest) => return Ok(manifest),
-        };
-        (admitted, recipe.result.to_string())
+        serde_json::from_value(value.clone()).map(|problem: SweepProblem| problem.definition)
     };
-    let body = admitted.body;
-    let recipe_work = admitted.recipe_work;
-    let sweep_checks = admitted.sweep_checks;
+    let definition: catallax_features::general_sweep::SweepRecipe = match parsed {
+        Ok(definition) => definition,
+        Err(error) => return invalid_wrapper(error),
+    };
+    let tolerance = definition.tolerance_mm.value();
+    if export_tolerance.is_some_and(|export| export != tolerance) {
+        return invalid_wrapper("sweep and export must declare the same tolerance_mm");
+    }
+    let mut dec = Decider::default();
+    let swept = match catallax_features::general_sweep::build(&definition, &mut dec) {
+        Ok(swept) => swept,
+        Err(error) => return Ok(refused(error.code, error.detail)),
+    };
+    let checks = serde_json::to_value(swept.checks()).expect("finite sweep checks");
+    let admitted = Admitted {
+        body: swept.into_body(),
+        recipe_work: current_operation_work().used,
+        sweep_checks: checks,
+        deformation: None,
+    };
+    let publication = if export_tolerance.is_some() {
+        Publication::Legacy
+    } else {
+        Publication::New
+    };
+    publish(
+        admitted,
+        &definition.name,
+        tolerance,
+        out,
+        &mut dec,
+        publication,
+    )
+}
+
+fn publish_saved_recipe(
+    value: &Value,
+    export_tolerance: Option<&Rational>,
+    out: &Path,
+) -> io::Result<Value> {
+    let mut dec = Decider::default();
+    let built = match catallax_features::replay_numerical(&value.to_string(), &mut dec) {
+        Ok(built) => built,
+        Err(error) => return Ok(refused(error.code, error.detail)),
+    };
+    let body = built.into_body();
+    if let Some(tolerance) = export_tolerance
+        && let Err(error) = check_entity_tolerance(&body, tolerance)
+    {
+        return Ok(refused(error.code, error.detail));
+    }
+    let tolerance = capped_tolerance(&body, export_tolerance);
+    let result = body.definition().name.clone();
+    let admitted = Admitted {
+        body,
+        recipe_work: current_operation_work().used,
+        sweep_checks: Value::Null,
+        deformation: None,
+    };
+    publish(
+        admitted,
+        &result,
+        &tolerance,
+        out,
+        &mut dec,
+        Publication::New,
+    )
+}
+
+fn publish_recipe(
+    built: Result<Arc<NumericalFilletEvaluation>, BuildError>,
+    recipe: &Recipe,
+    out: &Path,
+    export_tolerance: Option<&Rational>,
+    dec: &mut Decider,
+) -> io::Result<Value> {
+    let built = match built {
+        Ok(built) => built,
+        Err(error) => return Ok(build_refusal(error)),
+    };
+    let admitted = match Admitted::retained(built, export_tolerance) {
+        Ok(admitted) => admitted,
+        Err(error) => {
+            let span =
+                OperationSpan::begin("brep", &recipe.result, "numerical-step-preflight", dec);
+            span.finish(dec, Some(&error), None);
+            return Ok(refused(error.code, error.detail));
+        }
+    };
+    let tolerance = capped_tolerance(&admitted.body, export_tolerance);
+    publish(
+        admitted,
+        recipe.result.as_str(),
+        &tolerance,
+        out,
+        dec,
+        Publication::New,
+    )
+}
+
+/// The tolerance a retained or saved body exports under. That is the
+/// tolerance the body declares. The explicit wrapper's tolerance caps it and
+/// never loosens it.
+fn capped_tolerance(body: &numerical::NumericalBody, wrapper: Option<&Rational>) -> Rational {
+    let declared = body.evidence().tolerance_mm();
+    wrapper
+        .filter(|wrapper| *wrapper < declared)
+        .unwrap_or(declared)
+        .clone()
+}
+
+/// Whether the explicit wrapper published this answer before the numerical
+/// routes existed. Such a manifest keeps its fields. One a newer route
+/// publishes also states its admission.
+enum Publication {
+    Legacy,
+    New,
+}
+
+fn publish(
+    admitted: Admitted,
+    result: &str,
+    tolerance: &Rational,
+    out: &Path,
+    dec: &mut Decider,
+    publication: Publication,
+) -> io::Result<Value> {
+    let Admitted {
+        body,
+        recipe_work,
+        sweep_checks,
+        deformation,
+    } = admitted;
     let admitted_work = current_operation_work().used;
-    let options = NumericalStepOptions {
-        max_scalar_rounding_error_mm: tolerance
-            .clone()
-            .min(NumericalStepOptions::default().max_scalar_rounding_error_mm),
-        ..Default::default()
-    };
-    let span = OperationSpan::begin("brep", &result, "numerical-step", &dec);
-    let artifact = step::build(&body, &options, &mut dec);
-    span.finish(&dec, artifact.as_ref().err(), None);
+    let span = OperationSpan::begin("brep", &result, "numerical-step", dec);
+    let artifact = step::build(&body, &embedding_step_options(tolerance.clone()), dec);
+    span.finish(dec, artifact.as_ref().err(), None);
     let artifact = match artifact {
         Ok(artifact) => artifact,
         Err(error) => return Ok(refused(error.code, error.detail)),
@@ -123,10 +518,11 @@ pub(crate) fn evaluate(value: &Value, source: &str, out: &Path) -> io::Result<Va
             return Err(error);
         }
     };
-    let span = OperationSpan::begin("brep", &result, "numerical-step-reread", &dec);
-    let checked = artifact.check_written(&reread, &mut dec);
-    span.finish(&dec, checked.as_ref().err(), None);
+    let span = OperationSpan::begin("brep", &result, "numerical-step-reread", dec);
+    let checked = artifact.check_written(&reread, dec);
+    span.finish(dec, checked.as_ref().err(), None);
     if let Err(error) = checked {
+        fs::remove_file(path)?;
         return Ok(refused(error.code, error.detail));
     }
     let report = artifact.report();
@@ -137,26 +533,34 @@ pub(crate) fn evaluate(value: &Value, source: &str, out: &Path) -> io::Result<Va
         })
     });
     let counts = body.counts();
-    Ok(
-        json!({"format":MANIFEST,"status":"answered","proof":"numerical","exact":false,
-            "category":"approximate","marks":[],"refusal":null,
-            "result":{"lumps":counts.lumps,"shells":counts.shells,"faces":counts.faces,"edges":counts.edges,"vertices":counts.vertices},
-            "numerical":{"source":crate::numerical_evidence_summary(&report.source_evidence),
-                "written":written_summary(report),
-                "sweep_fitting":sweep_checks,
-                "complete_body_bound":"unestablished"},
-            "step":{"file":"answer.step","category":"approximate","seams":"required",
-                "sha256":format!("{:x}",Sha256::digest(&reread)),"bytes":reread.len(),
-                "checks":report.checks,"tolerance_mm":tolerance.to_string(),
-                "complete_body_bound":"unestablished",
-                "scalar_rounding_limit_mm":report.scalar_rounding_limit_mm.to_string(),
-                "max_scalar_rounding_error_mm":report.max_scalar_rounding_error_mm.to_string(),
-                "max_direction_ratio_rounding_error":report.max_direction_ratio_rounding_error.to_string(),
-                "spline_rounding":spline},
-            "work_stages":{"recipe":recipe_work,"numerical_admission":admitted_work-recipe_work,
-                "step_and_reread":current_operation_work().used-admitted_work}
-        }),
-    )
+    let mut manifest = json!({"format":MANIFEST,"status":"answered","proof":"numerical","exact":false,
+        "category":"approximate","marks":[],"refusal":null,
+        "result":{"lumps":counts.lumps,"shells":counts.shells,"faces":counts.faces,"edges":counts.edges,"vertices":counts.vertices},
+        "numerical":{"source":crate::numerical_evidence_summary(&report.source_evidence),
+            "written":written_summary(report),
+            "sweep_fitting":sweep_checks,
+            "complete_body_bound":"unestablished"},
+        "step":{"file":"answer.step","category":"approximate","seams":"required",
+            "sha256":format!("{:x}",Sha256::digest(&reread)),"bytes":reread.len(),
+            "checks":report.checks,"tolerance_mm":tolerance.to_string(),
+            "complete_body_bound":"unestablished",
+            "scalar_rounding_limit_mm":report.scalar_rounding_limit_mm.to_string(),
+            "max_scalar_rounding_error_mm":report.max_scalar_rounding_error_mm.to_string(),
+            "max_direction_ratio_rounding_error":report.max_direction_ratio_rounding_error.to_string(),
+            "spline_rounding":spline},
+        "work_stages":{"recipe":recipe_work,"numerical_admission":admitted_work-recipe_work,
+            "step_and_reread":current_operation_work().used-admitted_work}
+    });
+    if matches!(publication, Publication::New) {
+        manifest["numerical"]["admission"] = json!({
+            "verdict": "admitted",
+            "largest_entity_tolerance_mm": body.tolerances().largest_mm().to_string()
+        });
+    }
+    if let Some(deformation) = deformation {
+        manifest["numerical"]["deformation"] = deformation;
+    }
+    Ok(manifest)
 }
 
 /// Whether the numerical STEP writers have a form for every surface of
@@ -329,83 +733,236 @@ struct Admitted {
     body: numerical::NumericalBody,
     recipe_work: u64,
     sweep_checks: Value,
+    deformation: Option<Value>,
 }
-fn admit(
-    recipe: &catallax_recipe::Recipe,
-    files: &catallax_features::ImportFiles<'_>,
+
+impl Admitted {
+    fn retained(
+        built: Arc<NumericalFilletEvaluation>,
+        export_tolerance: Option<&Rational>,
+    ) -> Result<Self, Refusal> {
+        if StandIn::read_by_result(built.recipe()) {
+            return Err(stand_in_refusal());
+        }
+        if let Some(tolerance) = export_tolerance {
+            check_entity_tolerance(built.body(), tolerance)?;
+        }
+        let deformation = built.deform_bounds().map(|bounds| {
+            let upper_mm = |bounds: &std::collections::BTreeMap<String, Rational>| {
+                bounds
+                    .iter()
+                    .map(|(key, value)| (key.clone(), json!(value.to_string())))
+                    .collect::<serde_json::Map<_, _>>()
+            };
+            json!({"scope":"refit-to-warped-source", "reference":"warped-input-geometry",
+                "face_upper_mm":upper_mm(&bounds.faces), "edge_upper_mm":upper_mm(&bounds.edges)})
+        });
+        let (body, _, _) = Arc::unwrap_or_clone(built).into_parts();
+        Ok(Self {
+            body,
+            recipe_work: current_operation_work().used,
+            sweep_checks: Value::Null,
+            deformation,
+        })
+    }
+
+    fn hole(built: NumericalHoleBuilt) -> Self {
+        let assembly = built.work_stages()[1];
+        Self {
+            body: built.into_hole().into_body(),
+            recipe_work: current_operation_work().used - assembly,
+            sweep_checks: Value::Null,
+            deformation: None,
+        }
+    }
+}
+
+fn stand_in_refusal() -> Refusal {
+    Refusal::new(
+        "field.stand-in-export",
+        "numerical STEP requires retained boundary geometry",
+    )
+}
+
+/// Sweep admission of a recipe at the stated tolerance, or at the numerical
+/// default where the request states none.
+fn publish_sweep(
+    recipe: &Recipe,
+    tolerance: Option<&Rational>,
+    out: &Path,
+    dec: &mut Decider,
+    publication: Publication,
+) -> io::Result<Value> {
+    let tolerance = tolerance
+        .cloned()
+        .unwrap_or_else(|| NumericalOptions::default().tolerance_mm);
+    let prepared = prepare_sweep(recipe, &tolerance, dec);
+    publish_swept(prepared, recipe, &tolerance, out, dec, publication)
+}
+
+type Swept = Result<catallax_features::general_sweep::RecipeCandidate, BuildError>;
+
+fn prepare_sweep(recipe: &Recipe, tolerance: &Rational, dec: &mut Decider) -> Swept {
+    catallax_features::general_sweep::prepare_recipe(
+        recipe,
+        NumericalOptions {
+            tolerance_mm: tolerance.clone(),
+            vertex_tolerance_mm: None,
+        },
+        dec,
+    )
+}
+
+/// Admits and publishes a prepared sweep, or reports the refusal of its
+/// preparation.
+fn publish_swept(
+    prepared: Swept,
+    recipe: &Recipe,
     tolerance: &Rational,
+    out: &Path,
+    dec: &mut Decider,
+    publication: Publication,
+) -> io::Result<Value> {
+    let admitted = prepared
+        .map_err(build_refusal)
+        .and_then(|candidate| admit_sweep(recipe, candidate, dec));
+    match admitted {
+        Ok(admitted) => publish(
+            admitted,
+            recipe.result.as_str(),
+            tolerance,
+            out,
+            dec,
+            publication,
+        ),
+        Err(manifest) => Ok(manifest),
+    }
+}
+
+fn admit_sweep(
+    recipe: &Recipe,
+    candidate: catallax_features::general_sweep::RecipeCandidate,
     dec: &mut Decider,
 ) -> Result<Admitted, Value> {
-    if catallax_features::general_sweep::requires_numerical(recipe) && files.is_empty() {
-        let candidate = catallax_features::general_sweep::prepare_recipe(
-            recipe,
-            NumericalOptions {
-                tolerance_mm: tolerance.clone(),
-                vertex_tolerance_mm: None,
+    if StandIn::read_by_result(recipe) {
+        let error = stand_in_refusal();
+        return Err(refused(error.code, error.detail));
+    }
+    let recipe_work = current_operation_work().used;
+    let built = candidate
+        .admit(
+            |model, body, options, dec| {
+                let (definition, trims) =
+                    catallax_features::numerical_embedding::definition_from_exact_model(
+                        &model,
+                        body,
+                        recipe.name.clone(),
+                        &options.tolerance_mm,
+                        dec,
+                    )?;
+                let body =
+                    numerical::build_with_native_trims(definition, trims, options.clone(), dec)?;
+                Ok((body, ()))
             },
             dec,
         )
-        .map_err(build_refusal)?;
-        let recipe_work = current_operation_work().used;
-        let built = candidate
-            .admit(
-                |model, body, options, dec| {
-                    let (definition, trims) =
-                        catallax_features::numerical_embedding::definition_from_exact_model(
-                            &model,
-                            body,
-                            recipe.name.clone(),
-                            &options.tolerance_mm,
-                            dec,
-                        )?;
-                    let body = numerical::build_with_native_trims(
-                        definition,
-                        trims,
-                        options.clone(),
-                        dec,
-                    )?;
-                    Ok((body, ()))
+        .map_err(|error| refused(error.code, error.detail))?
+        .0;
+    Ok(Admitted {
+        body: built.body,
+        recipe_work,
+        sweep_checks: serde_json::to_value(built.checks).expect("finite sweep checks"),
+        deformation: None,
+    })
+}
+
+fn publish_explicit_recipe(
+    recipe: &Recipe,
+    files: &ImportFiles<'_>,
+    tolerance: &Rational,
+    out: &Path,
+    dec: &mut Decider,
+) -> io::Result<Value> {
+    // The wrapper has always sent a sweep recipe with no attachment to
+    // sweep admission by its text, before any exact evaluation.
+    if files.is_empty() && catallax_features::general_sweep::requires_numerical(recipe) {
+        let prepared = prepare_sweep(recipe, tolerance, dec);
+        // So no exact refusal has chosen a route here. Preparation may
+        // stop at a bend or twist that the exact evaluation would have
+        // reached too. Then the retained evaluator is asked, as it is in
+        // the other request forms. Otherwise the refusal of preparation
+        // stands and no replay starts.
+        if let Err(BuildError::Geometry { step, refusal }) = &prepared
+            && !current_operation_work().exhausted
+            && let Some(Route::Retained) = route(recipe, step, refusal, false)
+            && !catallax_features::general_sweep::exact_stops_before(recipe, step)
+            && let Some(response) = follow(
+                Route::Retained,
+                step,
+                refusal,
+                recipe,
+                files,
+                out,
+                Some(tolerance),
+                dec,
+            )
+        {
+            return response;
+        }
+        return publish_swept(prepared, recipe, tolerance, out, dec, Publication::Legacy);
+    }
+    use catallax_features::HoleEvaluation;
+    let built = match build_recipe(recipe, files, dec, out, Some(tolerance), |dec| {
+        if files.is_empty() {
+            catallax_features::evaluate_with_numerical_hole(
+                recipe,
+                NumericalOptions {
+                    tolerance_mm: tolerance.clone(),
+                    vertex_tolerance_mm: None,
                 },
                 dec,
             )
-            .map_err(|error| refused(error.code, error.detail))?
-            .0;
-        return Ok(Admitted {
-            body: built.body,
-            recipe_work,
-            sweep_checks: serde_json::to_value(built.checks).expect("finite sweep checks"),
-        });
-    }
-    let built = if files.is_empty() {
-        match catallax_features::evaluate_with_numerical_hole(
-            recipe,
-            NumericalOptions {
-                tolerance_mm: tolerance.clone(),
-                vertex_tolerance_mm: None,
-            },
-            dec,
-        )
-        .map_err(build_refusal)?
-        {
-            catallax_features::HoleEvaluation::Numerical(built) => {
-                let assembly = built.work_stages()[1];
-                let recipe_work = current_operation_work().used - assembly;
-                return Ok(Admitted {
-                    body: (*built).into_hole().into_body(),
-                    recipe_work,
-                    sweep_checks: Value::Null,
-                });
-            }
-            catallax_features::HoleEvaluation::Standard(built) => *built,
+        } else {
+            catallax_features::evaluate_with_files(recipe, files, dec)
+                .map(|built| HoleEvaluation::Standard(Box::new(built)))
         }
-    } else {
-        catallax_features::evaluate_with_files(recipe, files, dec).map_err(build_refusal)?
+    }) {
+        RecipeBuild::Standard(Ok(HoleEvaluation::Standard(built))) => built,
+        RecipeBuild::Standard(Ok(HoleEvaluation::Numerical(built))) => {
+            return publish(
+                Admitted::hole(*built),
+                recipe.result.as_str(),
+                tolerance,
+                out,
+                dec,
+                Publication::Legacy,
+            );
+        }
+        RecipeBuild::Standard(Err(error)) => return Ok(build_refusal(error)),
+        RecipeBuild::Numerical(response) => return response,
     };
+    match admit_exact(recipe, *built, tolerance, dec) {
+        Ok(admitted) => publish(
+            admitted,
+            recipe.result.as_str(),
+            tolerance,
+            out,
+            dec,
+            Publication::Legacy,
+        ),
+        Err(manifest) => Ok(manifest),
+    }
+}
+
+fn admit_exact(
+    recipe: &Recipe,
+    built: catallax_features::Built,
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Result<Admitted, Value> {
     if !built.stand_ins.is_empty() {
-        return Err(refused(
-            "field.stand-in-export",
-            "numerical STEP requires retained boundary geometry",
-        ));
+        let error = stand_in_refusal();
+        return Err(refused(error.code, error.detail));
     }
     let recipe_work = current_operation_work().used;
     let span = OperationSpan::begin("brep", &recipe.result, "numerical-admission", dec);
@@ -430,18 +987,37 @@ fn admit(
         body,
         recipe_work,
         sweep_checks: Value::Null,
+        deformation: None,
     })
+}
+
+fn check_entity_tolerance(
+    body: &numerical::NumericalBody,
+    tolerance: &Rational,
+) -> Result<(), Refusal> {
+    let largest = body.tolerances().largest_mm();
+    if &largest > tolerance {
+        return Err(Refusal::new(
+            "numbers.numerical-tolerance-exceeded",
+            format!("retained entity tolerance {largest} mm exceeds {tolerance} mm"),
+        ));
+    }
+    Ok(())
 }
 
 fn build_refusal(error: catallax_features::BuildError) -> Value {
     match error {
         catallax_features::BuildError::Geometry { step, refusal } => {
-            let mut manifest = refused(refusal.code, refusal.detail);
-            manifest["refusal"]["step"] = json!(step.to_string());
-            manifest
+            geometry_refusal(&step, &refusal)
         }
         error => refused("cli.invalid-recipe", error),
     }
+}
+
+fn geometry_refusal(step: &StepId, refusal: &Refusal) -> Value {
+    let mut manifest = refused(refusal.code, &refusal.detail);
+    manifest["refusal"]["step"] = json!(step.to_string());
+    manifest
 }
 
 /// What a numerical file records of its own values (check once): the

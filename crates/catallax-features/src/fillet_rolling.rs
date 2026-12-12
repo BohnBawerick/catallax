@@ -424,7 +424,9 @@ pub(crate) fn construct_profile(
                     guide.curve,
                     range,
                     initial,
-                    tolerance.clone(),
+                    // The section must meet both the fitted centre and
+                    // the independently solved common ball.
+                    if arc { tolerance.mul_pow2(-2) } else { tolerance.clone() },
                     dec,
                 ),
                 Some(law) => NumericalFilletSpine::walk_with_law(

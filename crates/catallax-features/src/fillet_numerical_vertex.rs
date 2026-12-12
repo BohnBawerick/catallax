@@ -207,7 +207,10 @@ fn section_tau(
         }
         let next = (parameter - step).clamp(bounds[0], bounds[1]);
         if next.to_bits() == parameter.to_bits() {
-            return Err(bad("fitted incident spine misses the common vertex ball"));
+            return Err(bad(format!(
+                "fitted incident spine {:?} misses the common vertex ball by {:.6e} mm at {parameter:.9}, target {target:?}, centre {value:?}",
+                strip.source.edge,upper_distance(&jet.value,centre).to_f64_nearest()
+            )));
         }
         parameter = next;
     }

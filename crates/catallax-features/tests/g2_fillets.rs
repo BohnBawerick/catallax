@@ -1354,6 +1354,18 @@ fn a_strip_between_two_patches_has_two_shared_sections() {
 }
 
 #[test]
+fn disjoint_corner_patches_in_one_operation() {
+    let mut doc = corner_rounds(["60","40","20"],json!({"op":"fillet_g2","radius":"2"}));
+    let base = json!({"step":"b","role":"start"});
+    doc["steps"][1]["edges"].as_array_mut().unwrap().extend([
+        json!({"between":[base,side("x_min")]}),
+        json!({"between":[base,side("y_min")]}),
+        json!({"between":[side("x_min"),side("y_min")]}),
+    ]);
+    exported_case(doc, "g2-disjoint", 2);
+}
+
+#[test]
 fn mixed_selections_only_promote_the_named_corner_verdicts() {
     let mut doc = corner_rounds(["60", "40", "20"], json!({"op":"fillet_g2","radius":"2"}));
     let steps = doc["steps"].as_array_mut().unwrap();

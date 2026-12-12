@@ -408,6 +408,7 @@ class G2FilletOracles(unittest.TestCase):
         # removes material above the rim and adds it at the inside bend.
         for name, edges, radius, volume in [
                 ('g2-two-corners', 6, 2, 48000),
+                ('g2-disjoint', 6, 2, 48000),
                 ('g2-oblique', 3, 2, 16000),
                 ('g2-four', 4, 0.5, 4000 / 3),
                 ('g2-five', 5, 0.5, 4000 / 3 - 500 / 9),

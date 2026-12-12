@@ -91,11 +91,6 @@ impl EnclosingChart {
         self.program.len().div_ceil(64) as u64
     }
 
-    /// Work the chart's patch is charged.
-    pub(crate) fn patch_work(&self) -> u64 {
-        self.program.len().div_ceil(4) as u64
-    }
-
     /// At least how far the enclosing sample at `parameters` is from
     /// `target`, whatever that sample's own rounding. The sample moves a
     /// parameter outside the chart's limits onto the nearer one, so a

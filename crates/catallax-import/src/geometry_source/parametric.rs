@@ -215,9 +215,16 @@ impl ParameterChart {
         Ok(())
     }
 
-    /// Compile the chart for binary64 enclosures of its samples. The work is
-    /// charged here, by the size of the chart's expressions.
-    pub(crate) fn enclosing(&self, dec: &mut Decider) -> Result<EnclosingChart, MappingError> {
+    /// Compile the chart for binary64 enclosures of its samples.
+    pub(crate) fn enclosing(&self, dec: &Decider) -> Result<EnclosingChart, MappingError> {
+        catallax_numbers::uncharged_memo(|| {
+            let mut own = Decider::new(*dec.policy());
+            own.set_deadline(dec.deadline());
+            self.enclose_chart(&mut own)
+        })
+    }
+
+    fn enclose_chart(&self, dec: &mut Decider) -> Result<EnclosingChart, MappingError> {
         let ruling = match &self.ruling {
             Some((axis, vector)) => {
                 let vector = ex::Enclosing::compile(vector, dec)?.over(&[]);
@@ -294,9 +301,7 @@ impl ParameterChart {
                 taken[axis] = true;
             }
         }
-        // A memo's fill: the request that first scans the chart is not the
-        // only one it serves.
-        let spans = catallax_numbers::uncounted_memo(|| ex::spans(&self.coordinates, &frames))?;
+        let spans = ex::spans(&self.coordinates, &frames)?;
         let models = spans.map(|(terms, divisor)| {
             let value = ex::Model::of_terms(&terms);
             match divisor {

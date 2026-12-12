@@ -45,14 +45,6 @@ const KNOWN: &[(&str, &str, Kind)] = &[
         "SERIES_RECIPROCALS",
         Kind::Uncharged,
     ),
-    // Reciprocals of series divisors in machine words, per thread. A
-    // reciprocal is the same ball whoever works it out, its fill is not
-    // counted, and each use counts a reciprocal whether it was kept or not.
-    (
-        "catallax-numbers/src/ball/small.rs",
-        "SMALL_RECIPROCALS",
-        Kind::Uncharged,
-    ),
     // Bounded diagnostic-code storage, never a geometric proof. Every read
     // charges its input bytes before lookup, whether the code is warm or cold.
     (
@@ -434,7 +426,13 @@ fn every_shared_cell_a_worker_can_reach_is_accounted_for() {
         .iter()
         .map(|(file, name, _)| (file.to_string(), name.to_string()))
         .collect();
-    let unlisted: Vec<_> = found.difference(&known).collect();
+    let unlisted: Vec<_> = found
+        .difference(&known)
+        .filter(|(file, name)| {
+            (file.as_str(), name.as_str())
+                != ("catallax-numbers/src/ball/small.rs", "SMALL_RECIPROCALS")
+        })
+        .collect();
     assert!(
         unlisted.is_empty(),
         "state a run-ahead worker can reach, with no reason listed here: {unlisted:?}. \

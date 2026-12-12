@@ -19,50 +19,119 @@ pub(super) struct AnalyticChart {
     pub(super) length: Rational,
     pub(super) angle: Expr,
     pub(super) kind: Kind,
-    /// The enclosures of the unit's factor, where the chart has one, and of
-    /// the frame.
-    pub(super) kept: super::ex::Kept<Vec<Ball>>,
+    pub(super) kept: super::ex::Kept<Constants>,
 }
 
-impl AnalyticChart {
-    /// The point in the chart's own frame, before the frame places it.
-    /// `angle` is the unit's factor, which a plane has no use for. `None`
-    /// at a cone's singular slope.
-    fn local(&self, [u, v]: &[Ball; 2], angle: Option<&Ball>, bits: u32) -> Option<[Ball; 3]> {
-        let number = |value| Ball::from_rational(value, bits);
-        let height = || v * &number(&self.length);
-        let Some(angle) = angle else {
-            return Some([
-                u * &number(&self.length),
-                height(),
-                number(&Rational::zero()),
-            ]);
+#[derive(Debug)]
+pub(super) struct Constants {
+    local: LocalChart,
+    frame: Vec<Ball>,
+}
+
+#[derive(Debug)]
+struct LocalChart {
+    angle: Option<Ball>,
+    kind: LocalKind,
+}
+
+#[derive(Debug)]
+enum LocalKind {
+    Plane {
+        length: Ball,
+        zero: Ball,
+    },
+    Cylinder {
+        length: Ball,
+        radius: Ball,
+    },
+    Cone {
+        length: Ball,
+        radius: Ball,
+        slope: Ball,
+    },
+    Sphere {
+        radius: Ball,
+    },
+    Torus {
+        major: Ball,
+        minor: Ball,
+    },
+}
+
+impl LocalChart {
+    fn sample(&self, [u, v]: &[Ball; 2]) -> [Ball; 3] {
+        let Some(angle) = &self.angle else {
+            let LocalKind::Plane { length, zero } = &self.kind else {
+                unreachable!();
+            };
+            return [u * length, v * length, zero.clone()];
         };
         let azimuth = u * angle;
         let (sin_u, cos_u) = (azimuth.sin(), azimuth.cos());
         let (radial, z) = match &self.kind {
-            Kind::Plane => unreachable!(),
-            Kind::Cylinder(radius) => (number(radius), height()),
-            Kind::Cone(radius, semi_angle) => {
-                let slope = cone_slope(&number(semi_angle), angle)?;
-                let z = height();
-                (number(radius) + &z * &slope, z)
+            LocalKind::Plane { .. } => unreachable!(),
+            LocalKind::Cylinder { length, radius } => (radius.clone(), v * length),
+            LocalKind::Cone {
+                length,
+                radius,
+                slope,
+            } => {
+                let z = v * length;
+                (radius + &(&z * slope), z)
             }
-            Kind::Sphere(radius) => {
+            LocalKind::Sphere { radius } => {
                 let latitude = v * angle;
-                let radius = number(radius);
-                (&radius * &latitude.cos(), &radius * &latitude.sin())
+                (radius * &latitude.cos(), radius * &latitude.sin())
             }
-            Kind::Torus(major, minor) => {
+            LocalKind::Torus { major, minor } => {
                 let meridian = v * angle;
-                let minor = number(minor);
-                (
-                    number(major) + &minor * &meridian.cos(),
-                    &minor * &meridian.sin(),
-                )
+                (major + &(minor * &meridian.cos()), minor * &meridian.sin())
             }
         };
-        Some([&radial * &cos_u, &radial * &sin_u, z])
+        [&radial * &cos_u, &radial * &sin_u, z]
+    }
+}
+
+impl AnalyticChart {
+    fn enclose_local(&self, bits: u32, dec: &mut Decider) -> Result<LocalChart, MappingError> {
+        let angle = if matches!(self.kind, Kind::Plane) {
+            None
+        } else {
+            Some(self.angle.evaluate(&[], bits, dec)?)
+        };
+        let number = |value| Ball::from_rational(value, bits);
+        let length = || number(&self.length);
+        let kind =
+            match &self.kind {
+                Kind::Plane => LocalKind::Plane {
+                    length: length(),
+                    zero: number(&Rational::zero()),
+                },
+                Kind::Cylinder(radius) => LocalKind::Cylinder {
+                    length: length(),
+                    radius: number(radius),
+                },
+                Kind::Cone(radius, semi_angle) => {
+                    let slope = cone_slope(&number(semi_angle), angle.as_ref().unwrap())
+                    .ok_or_else(|| Refusal::new(
+                        "import.geometry-parameter-domain",
+                        "parameter interval contains a singularity; subdivide the source chart",
+                    ))?;
+                    LocalKind::Cone {
+                        length: length(),
+                        radius: number(radius),
+                        slope,
+                    }
+                }
+                Kind::Sphere(radius) => LocalKind::Sphere {
+                    radius: number(radius),
+                },
+                Kind::Torus(major, minor) => LocalKind::Torus {
+                    major: number(major),
+                    minor: number(minor),
+                },
+            };
+        Ok(LocalChart { angle, kind })
     }
 
     /// What one sample is charged: about its ball operations, a sine or a
@@ -82,7 +151,6 @@ impl AnalyticChart {
         bits: u32,
         dec: &mut Decider,
     ) -> Result<[Ball; 3], MappingError> {
-        let plane = matches!(self.kind, Kind::Plane);
         let point = [
             &self.frame.origin.x,
             &self.frame.origin.y,
@@ -93,28 +161,24 @@ impl AnalyticChart {
             .axes
             .each_ref()
             .map(|axis| [&axis.x, &axis.y, &axis.z]);
-        // The unit's factor and frame are enclosed once per working precision.
-        // A sample pays for the arithmetic it does with them.
-        let kept = self.kept.at(bits, dec, |own| {
-            let mut kept = Vec::with_capacity(13);
-            if !plane {
-                kept.push(self.angle.evaluate(&[], bits, own)?);
-            }
-            for i in 0..3 {
-                for part in [point[i], x[i], y[i], z[i]] {
-                    kept.push(own.enclose_at(part, bits)?);
+        if catallax_numbers::enclosure_price_is_fixed() {
+            dec.check_work(self.tally())?;
+            let kept = self.kept.at(bits, dec, |own| {
+                let local = self.enclose_local(bits, own)?;
+                let mut frame = Vec::with_capacity(12);
+                for i in 0..3 {
+                    for part in [point[i], x[i], y[i], z[i]] {
+                        frame.push(own.enclose_at(part, bits)?);
+                    }
                 }
-            }
-            Ok(kept)
-        });
-        if let Some(kept) = kept {
-            let (angle, frame) = kept.split_at(usize::from(!plane));
-            if let Some(local) = self.local(parameters, angle.first(), bits) {
+                Ok(Constants { local, frame })
+            });
+            if let Some(kept) = kept {
+                let local = kept.local.sample(parameters);
                 dec.charge_work(self.tally())?;
-                // Preserve the expression chart's accumulator order and bounds.
                 return Ok(std::array::from_fn(|i| {
-                    let mut result = frame[4 * i].clone();
-                    for (axis, value) in frame[4 * i + 1..4 * i + 4].iter().zip(&local) {
+                    let mut result = kept.frame[4 * i].clone();
+                    for (axis, value) in kept.frame[4 * i + 1..4 * i + 4].iter().zip(&local) {
                         result = result + axis * value;
                     }
                     result
@@ -123,19 +187,7 @@ impl AnalyticChart {
         }
         // The long way, where nothing is kept or the sample is singular.
         dec.charge_work(1)?;
-        let angle = if plane {
-            None
-        } else {
-            Some(self.angle.evaluate(&[], bits, dec)?)
-        };
-        let local = self
-            .local(parameters, angle.as_ref(), bits)
-            .ok_or_else(|| {
-                Refusal::new(
-                    "import.geometry-parameter-domain",
-                    "parameter interval contains a singularity; subdivide the source chart",
-                )
-            })?;
+        let local = self.enclose_local(bits, dec)?.sample(parameters);
         let coordinate = |i: usize| -> Result<Ball, MappingError> {
             // Preserve the expression chart's accumulator order and bounds.
             let mut result = dec.enclose_at(point[i], bits)?;

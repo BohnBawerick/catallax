@@ -127,13 +127,6 @@ fn projection_stopping(target: [f64; 3]) -> f64 {
 
 /// A station on a closed parameter range, in either traversal direction.
 pub(crate) fn sample_station([start, end]: [f64; 2], station: usize, stations: usize) -> f64 {
-    if station == 0 {
-        return start;
-    }
-    if station == stations {
-        return end;
-    }
-
     let width = end - start;
     let parameter = start + width * station as f64 / stations as f64;
     let parameter = if parameter.is_finite() {
@@ -195,20 +188,19 @@ impl Carrier {
         self.display.is_none() && !self.filters.exhaustive
     }
 
-    fn patches(&self, dec: &mut Decider) -> Result<&[Patch], Error> {
+    fn patches(&self, dec: &Decider) -> Result<&[Patch], Error> {
         if let Some(patches) = self.filters.patches.get() {
             return Ok(patches);
         }
         let mut patches = Vec::with_capacity(self.charts.len());
         for chart in &self.charts {
             let enclosing = chart.enclosing(dec).map_err(mapped)?;
-            dec.charge_work(enclosing.patch_work())?;
             patches.push(enclosing.patch());
         }
         Ok(self.filters.patches.get_or_init(|| patches))
     }
 
-    fn enclosing(&self, chart: usize, dec: &mut Decider) -> Result<&EnclosingChart, Error> {
+    fn enclosing(&self, chart: usize, dec: &Decider) -> Result<&EnclosingChart, Error> {
         let cell = &self.filters.charts[chart];
         if let Some(enclosing) = cell.get() {
             return Ok(enclosing);
@@ -227,7 +219,11 @@ impl Carrier {
             .collect::<Result<_, _>>()?;
         Ok(Self {
             display: Some(display),
-            ..self.clone()
+            source: self.source,
+            charts: self.charts.clone(),
+            dimension: self.dimension,
+            period: self.period,
+            filters: Filters::default(),
         })
     }
 
@@ -1588,8 +1584,10 @@ mod tests {
             let station = sample_station(range, 9, 16);
             assert!((station / expected - 1.0).abs() <= f64::EPSILON);
         }
-        assert_eq!(sample_station([-1e16, 1.0], 16, 16), 1.0);
-        assert_eq!(sample_station([1.0, -1e16], 0, 16), 1.0);
+        assert_eq!(sample_station([1.0, 0.3], 16, 16), 0.3_f64.next_up());
+        assert_eq!(sample_station([1.0, 2.5e-16], 16, 16), 2.5e-16);
+        assert_eq!(sample_station([-1e308, 1e308], 0, 16), -1e308);
+        assert_eq!(sample_station([-1e308, 1e308], 16, 16), 1e308);
     }
 
     #[test]
@@ -1677,7 +1675,7 @@ mod tests {
                  #4=DIRECTION('',(1.,1.,1.));\n#5=VECTOR('',#4,1.);\n#6=SURFACE_OF_LINEAR_EXTRUSION('',#3,#5);\n\
                  #7=CARTESIAN_POINT('',(0.,-40.,0.));\n#8=DIRECTION('',(1.,0.,0.));\n#9=AXIS1_PLACEMENT('',#7,#8);\n#10=SURFACE_OF_REVOLUTION('',#3,#9);\n\
                  #11=OFFSET_SURFACE('',#1,0.5,.F.);\n\
-                 #12=AXIS2_PLACEMENT_3D('',#7,$,$);\n#13=CYLINDRICAL_SURFACE('',#12,5.);\nENDSEC;\nEND-ISO-10303-21;\n";
+                 #12=AXIS2_PLACEMENT_3D('',#7,$,$);\n#13=CYLINDRICAL_SURFACE('',#12,5.);\n#14=CONICAL_SURFACE('',#12,5.,0.25);\nENDSEC;\nEND-ISO-10303-21;\n";
         ParsedStep::read(text.as_bytes(), &mut Decider::default()).unwrap()
     }
 
@@ -1701,7 +1699,7 @@ mod tests {
             let exact = Rational::from_f64_exact(value).unwrap();
             [exact.clone(), exact]
         });
-        for entity in [2, 13] {
+        for entity in [2, 13, 14] {
             let mixed = surface(&parsed, entity);
             let fresh = surface(&parsed, entity);
             let sample = |carrier: &NativeSurface, precision, reuse| {
@@ -1727,6 +1725,34 @@ mod tests {
             assert_eq!(walked, expected, "entity {entity}");
             assert_eq!(sample(&fresh, 96, true).1, walk_work, "entity {entity}");
         }
+    }
+
+    #[test]
+    fn projection_filter_cache_does_not_change_the_required_allowance() {
+        use catallax_numbers::with_operation_budget;
+
+        let parsed = spans();
+        let cold = surface(&parsed, 2);
+        let warm = surface(&parsed, 2);
+        let seed = warm.0.location([0.125, 0.25]).unwrap();
+        let target = [5.0, 17.0, 12.0];
+        let project = |surface: &NativeSurface, allowance| {
+            with_operation_budget(allowance, || {
+                surface.0.project(
+                    target,
+                    Some(seed),
+                    surface.2.as_ref(),
+                    surface.3.as_deref(),
+                    &mut Decider::default(),
+                )
+            })
+        };
+        project(&warm, u64::MAX).0.unwrap();
+        let (expected, warm_work) = project(&warm, u64::MAX);
+        let (actual, cold_work) = project(&cold, warm_work.used);
+        assert_eq!(bits(&actual.unwrap()), bits(&expected.unwrap()));
+        assert_eq!(cold_work.used, warm_work.used);
+        assert!(!cold_work.exhausted);
     }
 
     fn every_chart(carrier: &Carrier) -> Carrier {

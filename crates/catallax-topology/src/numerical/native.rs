@@ -115,6 +115,14 @@ impl<'a> Index<'a> {
                     "a complete ellipse rim requires its elementary trim",
                 ));
             }
+            if matches!(definition.faces[face].surface, Surface::EllipticCylinder(_))
+                && matches!(edge.curve, Curve::Line(_))
+            {
+                return Err(bad(
+                    "trim",
+                    "an elliptic wall seam requires its elementary trim",
+                ));
+            }
             let [lo, hi] = binding.curve.domain();
             if edge.parameters.iter().any(|t| t < lo || t > hi) {
                 return Err(bad(
@@ -262,12 +270,13 @@ pub(super) fn endpoints(
 pub(super) fn check_loops(
     face_index: usize,
     face: &NumericalFace,
-    edges: &[NumericalEdge],
+    definition: &NumericalDefinition,
     index: &Index<'_>,
     tolerance: &Rational,
     ends: &Rational,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
+    let edges = &definition.edges;
     if index.has_face(face_index) && matches!(face.surface, Surface::Sphere(_) | Surface::Torus(_))
     {
         domain::check(face_index, face, edges, index, dec)?;
@@ -287,6 +296,9 @@ pub(super) fn check_loops(
     }
     if index.sampled_carriers.contains(&face.key) {
         return check_numerical_loops(face_index, face, edges, index, dec);
+    }
+    if let Surface::EllipticCylinder(cylinder) = &face.surface {
+        analytic::check_elliptic_wall(face, cylinder, edges, &definition.vertices, dec)?;
     }
     if !index.has_face(face_index) {
         return analytic::check_loops(face, edges, tolerance, ends, dec);

@@ -216,7 +216,13 @@ fn check_authored_cylinder(steps: i64) {
         edges,
         faces: vec![face],
     };
-    let controls = [u.clone(), &u + &(&epsilon * &q(steps)), u.clone(), u]
+    let curve = |offset: i64| {
+        let controls = [
+            u.clone(),
+            &u + &(&epsilon * &q(offset)),
+            u.clone(),
+            u.clone(),
+        ]
         .into_iter()
         .enumerate()
         .map(|(j, angle)| {
@@ -227,29 +233,48 @@ fn check_authored_cylinder(steps: i64) {
             )
         })
         .collect();
-    let curve = BSplineCurve::new(
-        3,
-        [2, 2, 2, 2, 3, 3, 3, 3].map(q).to_vec(),
-        controls,
-        vec![Real::one(); 4],
-        &mut Decider::default(),
-    )
-    .unwrap();
+        BSplineCurve::new(
+            3,
+            [2, 2, 2, 2, 3, 3, 3, 3].map(q).to_vec(),
+            controls,
+            vec![Real::one(); 4],
+            &mut Decider::default(),
+        )
+        .unwrap()
+    };
     let binding = n::NumericalNativeTrim {
         face: source.faces[0].key.clone(),
         boundary: 0,
         use_index: 3,
         edge: source.edges[3].key.clone(),
-        curve,
+        curve: curve(steps),
         tag: n::CopyTag::Independent,
     };
     let options = n::NumericalOptions {
         tolerance_mm: Rational::parse("0.000001").unwrap(),
         vertex_tolerance_mm: None,
     };
-    let patch =
-        n::build_surface_with_native_trims(source, vec![binding], options, &mut Decider::default())
+    let mut dec = Decider::default();
+    if steps == 3 {
+        let mut fitted = binding.clone();
+        fitted.tag = n::CopyTag::FittedCylinder;
+        fitted.curve = curve(0);
+        let initial = n::build_surface_with_native_trims(
+            source.clone(),
+            vec![fitted],
+            options.clone(),
+            &mut dec,
+        )
+        .unwrap();
+        let mut replacement = initial.native_trims().to_vec();
+        replacement[0].curve = binding.curve.clone();
+        let rebuilt = initial
+            .rebuild_with_native_trims(source.clone(), replacement, options.clone(), &mut dec)
             .unwrap();
+        assert_eq!(rebuilt.native_trims()[0].tag, n::CopyTag::Independent);
+    }
+    let patch =
+        n::build_surface_with_native_trims(source, vec![binding], options, &mut dec).unwrap();
     assert_eq!(
         (
             patch.counts().faces,

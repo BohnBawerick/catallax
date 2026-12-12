@@ -334,16 +334,6 @@ impl Context {
         }
         let ball = matches!(rounding, Rounding::Ball { .. });
         let result = (|| {
-            if let Rounding::Ball {
-                overflow, corner, ..
-            } = rounding
-                && !rolls(overflow, corner)
-            {
-                return Err(Refusal::new(
-                    "features.numerical-fillet-closure",
-                    "the rolling-ball construction cannot honour explicit neighbour limits or a non-cliff corner closure",
-                ));
-            }
             let legacy = recipe.format != catallax_recipe::FORMAT;
             let selected =
                 crate::fillet_build::select(model, target.body, selection, legacy, earlier, dec)?;
@@ -930,6 +920,14 @@ pub(super) fn rolls(overflow: Option<&FilletOverflow>, corner: Option<FilletCorn
         && !matches!(corner, Some(FilletCorner::Smooth))
 }
 
+/// The refusal of options the rolling ball does not build ([`rolls`]).
+pub(super) fn closure_refusal() -> Refusal {
+    Refusal::new(
+        "features.numerical-fillet-closure",
+        "the rolling-ball construction cannot honour explicit neighbour limits or a non-cliff corner closure",
+    )
+}
+
 /// Whether the exact builders refused where the fitted construction must
 /// refuse too.
 ///
@@ -937,7 +935,7 @@ pub(super) fn rolls(overflow: Option<&FilletOverflow>, corner: Option<FilletCorn
 /// reference that names no edge or no single nearest one, a law that names
 /// several edges or neither end of its edge, and laws that share an edge
 /// or disagree at a shared end.
-pub(super) fn shared_refusal(refusal: &Refusal) -> bool {
+fn shared_refusal(refusal: &Refusal) -> bool {
     matches!(
         refusal.code,
         "fillet.lost-edge"
@@ -949,6 +947,34 @@ pub(super) fn shared_refusal(refusal: &Refusal) -> bool {
     )
 }
 
+/// What the fitted construction says of a fillet by its controls alone,
+/// before it reads any geometry. `Ok` means it may build the fillet. An
+/// error holds the refusal it names, or nothing where the exact refusal
+/// stands as it is.
+fn by_controls(op: &Operation) -> Result<(), Option<Refusal>> {
+    match op {
+        Operation::Fillet {
+            radius,
+            overflow,
+            corner,
+            ..
+        } => {
+            if radius.value().sign() != catallax_numbers::Sign::Positive {
+                return Err(None);
+            }
+            if !rolls(overflow.as_ref(), *corner) {
+                return Err(Some(closure_refusal()));
+            }
+            Ok(())
+        }
+        Operation::FilletVariable { edges, .. } => edges
+            .iter()
+            .try_for_each(|edge| fitted_end_radii(&edge.radius).map(|_| ()).map_err(Some)),
+        Operation::FilletG2 { .. } => Ok(()),
+        _ => Err(None),
+    }
+}
+
 /// Whether the fitted construction may still build a fillet the exact
 /// builders refused with `refusal`.
 ///
@@ -958,24 +984,21 @@ pub(super) fn shared_refusal(refusal: &Refusal) -> bool {
 /// the neighbours, a smooth corner, and a radius law without two positive
 /// ends.
 pub fn fitted_fillet_eligible(op: &Operation, refusal: &Refusal) -> bool {
-    if shared_refusal(refusal) {
-        return false;
+    !shared_refusal(refusal) && by_controls(op).is_ok()
+}
+
+/// The same decision where the exact builders hand a refusal over. `Ok`
+/// returns the refusal for the fitted construction to try. An error is the
+/// fillet's verdict without a fitted attempt: the exact refusal, with the
+/// refusal the fitted construction names by the controls after it.
+pub(super) fn without_fitting(op: &Operation, exact: Refusal) -> Result<Refusal, Refusal> {
+    if shared_refusal(&exact) {
+        return Err(exact);
     }
-    match op {
-        Operation::Fillet {
-            radius,
-            overflow,
-            corner,
-            ..
-        } => {
-            radius.value().sign() == catallax_numbers::Sign::Positive
-                && rolls(overflow.as_ref(), *corner)
-        }
-        Operation::FilletVariable { edges, .. } => edges
-            .iter()
-            .all(|edge| fitted_end_radii(&edge.radius).is_ok()),
-        Operation::FilletG2 { .. } => true,
-        _ => false,
+    match by_controls(op) {
+        Ok(()) => Ok(exact),
+        Err(None) => Err(exact),
+        Err(Some(numerical)) => Err(both_refusals(exact, numerical)),
     }
 }
 
@@ -999,12 +1022,9 @@ fn fitted_end_radii(law: &catallax_recipe::RadiusLaw) -> Result<[&Rational; 2], 
 /// What the rolling ball's strips carry.
 #[derive(Clone, Copy)]
 pub(super) enum Rounding<'a> {
-    /// The scalar fillet: one radius, with its overflow and corner options.
-    Ball {
-        radius: &'a Rational,
-        overflow: Option<&'a FilletOverflow>,
-        corner: Option<FilletCorner>,
-    },
+    /// The scalar fillet: one radius. Its overflow and corner options are
+    /// settled before the construction starts ([`without_fitting`]).
+    Ball { radius: &'a Rational },
     /// A radius law along each selected edge (RECIPE.md section 4.5.2).
     Variable(&'a [catallax_recipe::VariableFilletEdge]),
     /// SMLib's curvature-continuous section (RECIPE.md section 4.5.3).

@@ -144,12 +144,6 @@ fn slope(angle: &Rational, dec: &mut Decider) -> Result<Real, Refusal> {
     Ok(sine / (Real::one() + cosine))
 }
 
-/// Whether the drilling direction is the zero vector, which
-/// [`HoleTool::new`] refuses.
-pub(crate) fn zero_direction(at: &HolePlacement) -> bool {
-    at.direction.0.iter().all(|value| value.value().is_zero())
-}
-
 impl HoleTool {
     /// Compiles the recipe definition without constructing topology.
     pub fn new(

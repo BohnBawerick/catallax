@@ -400,6 +400,12 @@ fn saved_numerical_recipe_replays_in_all_request_forms() {
             json!({"format":"catallax-numerical-step/1","recipe":saved,
             "tolerance_mm":"0.002"}),
         ),
+        // A looser wrapper tolerance does not replace the saved one.
+        (
+            "looser",
+            json!({"format":"catallax-numerical-step/1","recipe":saved,
+                "tolerance_mm":"0.01"}),
+        ),
     ] {
         let out = dir.join(name);
         let response = answer_recipe(problem, &out, 20_000_000);
@@ -631,18 +637,32 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
         ),
         law(json!({"between":[top, side("y_min")]}), corner, ["3", "4"]),
     ]));
-    // The retained evaluator meets the same laws after the selected bend.
-    let mut after_bend = incompatible_laws.clone();
-    after_bend["steps"].as_array_mut().unwrap().splice(
-        0..0,
-        [
-            json!({"id":"plate","op":"block","size":["30","2","20"],
-                "pose":{"rotation":["1","0","0","0"],"translation":["-15","19","0"]}}),
-            json!({"id":"bent","op":"bend","body":"plate","radius":"400",
-                "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"toward":["0","1","0"]}),
-        ],
-    );
-    after_bend["result"] = json!("bent");
+    // The retained evaluator meets fillets the fitted construction cannot
+    // build after the selected bend: the same laws, and a law with a zero
+    // end on an edge the exact builders refuse.
+    let behind_bend = |mut recipe: Value| {
+        recipe["steps"].as_array_mut().unwrap().splice(
+            0..0,
+            [
+                json!({"id":"plate","op":"block","size":["30","2","20"],
+                    "pose":{"rotation":["1","0","0","0"],"translation":["-15","19","0"]}}),
+                json!({"id":"bent","op":"bend","body":"plate","radius":"400",
+                    "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"toward":["0","1","0"]}),
+            ],
+        );
+        recipe["result"] = json!("bent");
+        recipe
+    };
+    let after_bend = behind_bend(incompatible_laws.clone());
+    let rim = json!({"step":"c","role":"end"});
+    let zero_end = behind_bend(json!({"format":"catallax-recipe/5","name":"zero end",
+    "result":"round","steps":[
+    {"id":"c","op":"cylinder","radius":"5","height":"12","pose":pose},
+    {"id":"round","op":"fillet_variable","body":"c","edges":[law(
+        json!({"between":[rim, wall("c")]}),
+        json!([rim, wall("c"), {"step":"c","role":"start"}]),
+        ["0", "1"],
+    )]}]}));
     let tied_reference = cylinders(
         "catallax-recipe/3",
         json!({"id":"round","op":"fillet","body":"joined","radius":"5/4",
@@ -693,6 +713,12 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
     assert_eq!(refusal["code"], "fillet.incompatible-radius-laws");
     assert_eq!(refusal["step"], "round");
     assert!(!refusal["detail"].as_str().unwrap().contains("continuation"));
+    let late = answer_recipe(zero_end, &dir, 100_000_000);
+    let refusal = &late["manifest"]["refusal"];
+    assert_eq!(refusal["code"], "fillet.unsupported-variable-contact");
+    assert_eq!(refusal["step"], "round");
+    let detail = refusal["detail"].as_str().unwrap();
+    assert!(detail.contains("positive radii at both ends"), "{detail}");
 
     let mut zero_direction = collar_with_skew_hole("2");
     zero_direction["steps"]
@@ -897,23 +923,32 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
     }
 
     // A bend the selected result does not read keeps the exact refusal too,
-    // even where the result reads another bend.
-    let bend = |id: &str, toward: &str| {
-        json!({"id":id,"op":"bend","body":"plate","radius":"400",
-            "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"toward":["0",toward,"0"]})
+    // where the numerical evaluator cannot build it. Where it can, the
+    // selected bend answers.
+    let two_bends = |first: &str| {
+        let bend = |id: &str, toward: &str| {
+            json!({"id":id,"op":"bend","body":"plate","radius":"400",
+                "axis":{"point":["0","0","0"],"direction":["0","0","1"]},
+                "toward":["0",toward,"0"]})
+        };
+        json!({"format":"catallax-recipe/5","name":"two bends","result":"bent","steps":[
+            {"id":"plate","op":"block","size":["30","2","20"],
+                "pose":{"rotation":["1","0","0","0"],"translation":["-15","19","0"]}},
+            bend("across", first), bend("bent", "1")]})
     };
-    let unread = json!({"format":"catallax-recipe/5","name":"unread bend","result":"bent","steps":[
-        {"id":"plate","op":"block","size":["30","2","20"],
-            "pose":{"rotation":["1","0","0","0"],"translation":["-15","19","0"]}},
-        bend("across", "-1"), bend("bent", "1")]});
-    let response = answer_recipe(unread, &dir, 20_000_000);
+    let response = answer_recipe(two_bends("-1"), &dir, 20_000_000);
     assert_eq!(response["manifest"]["format"], "catallax-manifest/3");
     assert_eq!(
         response["manifest"]["refusal"]["code"],
         "deform.requires-numerical-evaluation"
     );
     assert_eq!(response["manifest"]["refusal"]["step"], "across");
-    assert_eq!(response["work"]["refunded"], 0);
+    assert!(!dir.join("answer.step").exists());
+    let response = answer_recipe(two_bends("1"), &dir, 20_000_000);
+    let manifest = &response["manifest"];
+    assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
+    assert_eq!(manifest["status"], "answered", "{manifest}");
+    assert_eq!(manifest["result"]["faces"], 6);
 
     // The same cut of a loft guided by a rail stops its exact prefix at the
     // loft, for want of the sweep evaluator, and goes on to sweep admission.

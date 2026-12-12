@@ -7,7 +7,7 @@ use catallax_features::{
     StandIn, fitted_fillet_eligible,
 };
 use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
-use catallax_recipe::{Recipe, StepId};
+use catallax_recipe::{Operation, Recipe, StepId};
 use catallax_step::numerical::{self as step, NumericalStepOptions};
 use catallax_topology::numerical::{self, NumericalOptions};
 use serde::Deserialize;
@@ -27,7 +27,9 @@ pub(crate) enum RecipeBuild<T> {
 #[derive(Clone, Copy)]
 enum Route {
     /// The kernel named the evaluator the refused step needs. The request
-    /// is a numerical one, answered or refused by that evaluator.
+    /// is a numerical one, answered or refused by that evaluator. The
+    /// retained evaluator leaves one case to the exact verdict: a bend or
+    /// twist it refuses that the selected result does not read.
     Sweep,
     Retained,
     /// The exact builders gave a verdict of their own, and a construction
@@ -53,25 +55,36 @@ fn route(recipe: &Recipe, step: &StepId, refusal: &Refusal, plain: bool) -> Opti
     if SWEEP_REFUSALS.contains(&refusal.code) {
         return (!attached).then_some(Route::Sweep);
     }
-    // A retained body publishes only as the selected result. A refused
-    // step the result does not read would leave an exact result beside a
-    // numerical branch.
-    if catallax_features::result_ancestry(recipe).contains(step) {
-        if refusal.code == "deform.requires-numerical-evaluation" {
-            return Some(Route::Retained);
-        }
-        // A fitted fillet over a field envelope always meets the export guard.
-        if fitted_fillet_eligible(&recipe.step(step)?.op, refusal)
-            && !StandIn::read_by_result(recipe)
-        {
-            return Some(Route::Fitted);
-        }
+    // A retained body publishes only as the selected result. Where the
+    // result reads nothing the evaluator builds numerically, an exact
+    // result would be left beside a numerical branch.
+    let read = catallax_features::result_ancestry(recipe);
+    if refusal.code == "deform.requires-numerical-evaluation" {
+        return deformations(recipe)
+            .any(|id| read.contains(id))
+            .then_some(Route::Retained);
+    }
+    // A fitted fillet over a field envelope always meets the export guard.
+    if read.contains(step)
+        && fitted_fillet_eligible(&recipe.step(step)?.op, refusal)
+        && !StandIn::read_by_result(recipe)
+    {
+        return Some(Route::Fitted);
     }
     (plain
         && *step == recipe.result
         && !attached
-        && catallax_features::numerical_hole_eligible(recipe))
+        && catallax_features::numerical_hole_eligible(recipe, refusal))
     .then_some(Route::Hole)
+}
+
+/// The bends and twists of a recipe.
+fn deformations(recipe: &Recipe) -> impl Iterator<Item = &StepId> {
+    recipe
+        .steps
+        .iter()
+        .filter(|entry| matches!(entry.op, Operation::Bend { .. } | Operation::Twist { .. }))
+        .map(|entry| &entry.id)
 }
 
 /// Runs the exact evaluation, charged in full, and follows the route its
@@ -132,15 +145,14 @@ fn follow(
 ) -> Option<io::Result<Value>> {
     *dec = Decider::default();
     let retained = |dec: &mut Decider| {
-        let built = catallax_features::evaluate_incremental_outcome(recipe, None, files, dec).map(
-            |outcome| match outcome {
+        catallax_features::evaluate_incremental_outcome(recipe, None, files, dec).map(|outcome| {
+            match outcome {
                 EvaluationOutcome::Numerical(body) => body,
                 EvaluationOutcome::Exact(_) => {
                     unreachable!("the exact evaluation refused this recipe")
                 }
-            },
-        );
-        publish_recipe(built, recipe, out, export_tolerance, dec)
+            }
+        })
     };
     match route {
         Route::Sweep => Some(publish_sweep(
@@ -150,15 +162,30 @@ fn follow(
             dec,
             Publication::New,
         )),
-        Route::Retained => Some(retained(dec)),
-        Route::Fitted => optional_publication(|| Some(retained(dec))),
-        Route::Hole => optional_publication(|| {
+        Route::Retained => attempt(|| {
+            let built = retained(dec);
+            // A bend or twist the selected result does not read is no part
+            // of the numerical request. One that refuses keeps the exact
+            // refusal.
+            if let Err(BuildError::Geometry { step, .. }) = &built
+                && deformations(recipe).any(|id| id == step)
+                && !catallax_features::result_ancestry(recipe).contains(step)
+            {
+                return None;
+            }
+            Some(publish_recipe(built, recipe, out, export_tolerance, dec))
+        }),
+        Route::Fitted => attempt(|| {
+            let built = retained(dec);
+            answered(publish_recipe(built, recipe, out, export_tolerance, dec))
+        }),
+        Route::Hole => attempt(|| {
             let options = NumericalOptions::default();
             let tolerance = options.tolerance_mm.clone();
             let built = catallax_features::evaluate_numerical_hole(recipe, options, dec)
                 .ok()
                 .flatten()?;
-            Some(publish(
+            answered(publish(
                 Admitted::hole(built),
                 recipe.result.as_str(),
                 &tolerance,
@@ -170,21 +197,28 @@ fn follow(
     }
 }
 
-/// An optional retry: its answer, the spent allowance, or `None` with its
-/// charges returned, which restores the verdict it retried.
-fn optional_publication(
-    attempt: impl FnOnce() -> Option<io::Result<Value>>,
-) -> Option<io::Result<Value>> {
-    catallax_numbers::refund_on_refusal(|| match attempt() {
+/// Runs a numerical evaluator that may leave the exact verdict standing.
+/// `None` from `run` restores that verdict and returns the charges. A
+/// manifest is the response. A spent allowance is the budget refusal.
+fn attempt(run: impl FnOnce() -> Option<io::Result<Value>>) -> Option<io::Result<Value>> {
+    catallax_numbers::refund_on_refusal(|| match run() {
         Some(Err(error)) => Ok(Err(error)),
         _ if current_operation_work().exhausted => Ok(Ok(refused(
             "numbers.operation-budget",
             "operation work allowance exhausted",
         ))),
-        Some(Ok(manifest)) if manifest["status"] == "answered" => Ok(Ok(manifest)),
-        _ => Err(()),
+        Some(Ok(manifest)) => Ok(Ok(manifest)),
+        None => Err(()),
     })
     .ok()
+}
+
+/// An optional retry answers, or leaves the exact verdict standing.
+fn answered(response: io::Result<Value>) -> Option<io::Result<Value>> {
+    match response {
+        Ok(manifest) if manifest["status"] != "answered" => None,
+        response => Some(response),
+    }
 }
 
 #[derive(Deserialize)]
@@ -327,15 +361,12 @@ fn publish_saved_recipe(
         Err(error) => return Ok(refused(error.code, error.detail)),
     };
     let body = built.into_body();
-    let tolerance = match export_tolerance {
-        Some(tolerance) => {
-            if let Err(error) = check_entity_tolerance(&body, tolerance) {
-                return Ok(refused(error.code, error.detail));
-            }
-            tolerance.clone()
-        }
-        None => body.evidence().tolerance_mm().clone(),
-    };
+    if let Some(tolerance) = export_tolerance
+        && let Err(error) = check_entity_tolerance(&body, tolerance)
+    {
+        return Ok(refused(error.code, error.detail));
+    }
+    let tolerance = capped_tolerance(&body, export_tolerance);
     let result = body.definition().name.clone();
     let admitted = Admitted {
         body,
@@ -373,9 +404,7 @@ fn publish_recipe(
             return Ok(refused(error.code, error.detail));
         }
     };
-    let tolerance = export_tolerance
-        .unwrap_or_else(|| admitted.body.evidence().tolerance_mm())
-        .clone();
+    let tolerance = capped_tolerance(&admitted.body, export_tolerance);
     publish(
         admitted,
         recipe.result.as_str(),
@@ -384,6 +413,17 @@ fn publish_recipe(
         dec,
         Publication::New,
     )
+}
+
+/// The tolerance a retained or saved body exports under. That is the
+/// tolerance the body declares. The explicit wrapper's tolerance caps it and
+/// never loosens it.
+fn capped_tolerance(body: &numerical::NumericalBody, wrapper: Option<&Rational>) -> Rational {
+    let declared = body.evidence().tolerance_mm();
+    wrapper
+        .filter(|wrapper| *wrapper < declared)
+        .unwrap_or(declared)
+        .clone()
 }
 
 /// Whether the explicit wrapper published this answer before the numerical

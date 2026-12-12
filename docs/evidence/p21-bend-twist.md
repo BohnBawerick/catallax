@@ -204,10 +204,10 @@ cargo test -p catallax-cli --test numerical_step bend_recipe_builds_through_cata
 
 Every number in this section compares two source trees on one build host.
 The base is main at `fec6609e`, whose `crates/` tree is `dd8388bce08f`.
-The candidate is the `crates/` tree `120f220af174`, which
-`git rev-parse HEAD:crates` prints at the commit that recorded this section.
-A later commit that changes only documents keeps that tree, so the numbers
-still describe it.
+The build host measured the candidate `crates/` tree `56d95a16c0ee`.
+The production source files in the review fix match the measured candidate.
+The integration test file differs from the supplied build-host blob, so the
+build-host test results apply to the measured tree.
 
 ### Builds through the verifier
 
@@ -345,18 +345,21 @@ the work each refusal charged, in all three request forms. An unnecessary
 retry would spend that allowance and change the refusal.
 
 - Six refusals of the fillet selection or its radius laws, two of them also
-  ahead of a bend, keep their code, step, format and work. The same laws
-  behind a selected bend refuse in the retained evaluator without a fitted
-  attempt.
+  ahead of a bend, keep their code, step, format and work. Behind a selected
+  bend the same laws refuse without a fitted attempt. A law with a zero
+  endpoint gets its fitted-control refusal before the fitter reads geometry.
 - A pocket rim the selected result does not read, and one rounded over a
   lattice envelope, keep `fillet.unsupported-topology` with nothing refunded.
-- A refused bend the selected result does not read keeps the exact refusal,
-  though the result reads a later bend. An unrelated bend ahead of a loft
-  cut keeps the preflight's `catallax-manifest/5` refusal, with or without
-  a helix path after it.
+- An unread bend across its axis keeps the exact refusal, even with a later
+  bend selected. Two valid bends answer with the selected body. The loft
+  preflight still reports an unrelated bend in `catallax-manifest/5`, with
+  or without a later helix path.
 - A cut of a loft guided by a rail answers in all three forms.
 - The refused tolerance check of a fitted rim and the refused export of a
   bent lattice envelope are in the operation log.
+- A saved recipe keeps its declared tolerance under a looser wrapper.
+- A Hole of zero diameter or zero direction keeps its refusal and work
+  with an allowance two units above the exact charge.
 
 ### Parts scoreboard at 1M
 

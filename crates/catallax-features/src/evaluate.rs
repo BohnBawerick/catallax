@@ -526,25 +526,17 @@ fn terminal_through_hole(recipe: &Recipe) -> Option<&catallax_recipe::Step> {
 }
 
 /// Whether the numerical Hole construction may build the recipe's last
-/// step: the selected result, one flat through placement with no head,
-/// valid dimensions and a direction, in a recipe with no field step, which
-/// the construction refuses wherever it stands.
-pub fn numerical_hole_eligible(recipe: &Recipe) -> bool {
-    !recipe.steps.iter().any(|step| field_only(&step.op))
-        && terminal_through_hole(recipe).is_some_and(|step| match &step.op {
-            Operation::Hole {
-                at,
-                diameter,
-                depth,
-                tip,
-                head,
-                ..
-            } => {
-                crate::hole::validate(diameter.value(), depth, tip, head.as_ref()).is_ok()
-                    && !crate::hole::zero_direction(&at[0])
-            }
-            _ => false,
-        })
+/// step after the exact builders refused it with `refusal`.
+///
+/// The step must be the selected result with one flat through placement
+/// and no head. The construction refuses a diameter or a direction the
+/// exact builders refused, and a field step wherever it stands.
+pub fn numerical_hole_eligible(recipe: &Recipe, refusal: &Refusal) -> bool {
+    !matches!(
+        refusal.code,
+        "hole.non-positive-diameter" | "hole.zero-direction"
+    ) && !recipe.steps.iter().any(|step| field_only(&step.op))
+        && terminal_through_hole(recipe).is_some()
 }
 
 fn numerical_hole_impl(

@@ -261,8 +261,8 @@ pub(super) fn run(
 /// finish is the exact result, charged as it always was. A refusal of theirs
 /// is no verdict on the fillet and returns what it charged, so the
 /// rolling-ball construction keeps the whole allowance it found. The one
-/// exception is a refusal that construction shares
-/// (`numerical_fillet::shared_refusal`), which is the fillet's verdict. With
+/// exception is a fillet that construction cannot build
+/// (`numerical_fillet::without_fitting`), whose verdict stands at once. With
 /// `capped`, the attempt runs under the cap of its tier, which the builders
 /// set once they have resolved their selection (`predictor.rs`): reaching it
 /// is a refusal of the attempt like any other. Without it, the attempt runs
@@ -271,7 +271,7 @@ pub(super) fn run(
 fn exact_or_fitted<T>(
     numerical: Option<&mut numerical_fillet::Context>,
     capped: bool,
-    step: &StepId,
+    step: &Step,
     model: &mut Model,
     dec: &mut Decider,
     mut exact: impl FnMut(&mut Model, &mut Decider) -> Result<T, Refusal>,
@@ -301,7 +301,7 @@ fn exact_or_fitted<T>(
     match attempt {
         Ok(result) => {
             crate::predictor::record(
-                step,
+                &step.id,
                 crate::predictor::Path::Exact,
                 work().used - used,
                 counted() - before,
@@ -310,15 +310,14 @@ fn exact_or_fitted<T>(
         }
         Err(refusal) => {
             let attempt = work().refunded - refunded;
-            // A refusal both constructions share stands without the fitted
-            // construction spending the allowance on it again.
-            let built = if numerical_fillet::shared_refusal(&refusal) {
-                Err(refusal)
-            } else {
-                fitted(context, model, refusal, dec)
+            // Where the fitted construction cannot build the fillet, its
+            // verdict stands without the allowance being spent on it again.
+            let built = match numerical_fillet::without_fitting(&step.op, refusal) {
+                Ok(refusal) => fitted(context, model, refusal, dec),
+                Err(verdict) => Err(verdict),
             };
             crate::predictor::record(
-                step,
+                &step.id,
                 if built.is_ok() {
                     crate::predictor::Path::Fitted
                 } else {
@@ -446,10 +445,7 @@ fn build(
             && context.continues_fillet(body, recipe)
         {
             if !numerical_fillet::rolls(overflow.as_ref(), *corner) {
-                return Err(Refusal::new(
-                    "features.numerical-fillet-closure",
-                    "the rolling-ball construction cannot honour explicit neighbour limits or a non-cliff corner closure",
-                ));
+                return Err(numerical_fillet::closure_refusal());
             }
             let edit = crate::boolean_tolerant::blend::Edit::Fillet(radius.value());
             context.blend(body, edges, &edit, &step.id, recipe, dec)?;
@@ -1123,8 +1119,6 @@ fn build(
             };
             let rounding = numerical_fillet::Rounding::Ball {
                 radius: radius.value(),
-                overflow: overflow.as_ref(),
-                corner: *corner,
             };
             let fitted = |context: &mut numerical_fillet::Context,
                           model: &Model,
@@ -1145,7 +1139,7 @@ fn build(
             let Some((body, definitions)) = exact_or_fitted(
                 numerical.as_deref_mut(),
                 true,
-                &step.id,
+                step,
                 model,
                 dec,
                 exact,
@@ -1205,7 +1199,7 @@ fn build(
             let Some((body, definitions)) = exact_or_fitted(
                 numerical.as_deref_mut(),
                 false,
-                &step.id,
+                step,
                 model,
                 dec,
                 exact,
@@ -1263,7 +1257,7 @@ fn build(
             let Some(body) = exact_or_fitted(
                 numerical.as_deref_mut(),
                 false,
-                &step.id,
+                step,
                 model,
                 dec,
                 exact,

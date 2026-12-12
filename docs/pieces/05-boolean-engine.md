@@ -286,12 +286,11 @@ available when the chart proof is unresolved. Numeric refusals do not reset the
 allowance.
 
 The projected-box key includes the exact model surface and chart choice, edge,
-trace piece, parameter interval and precision. The cache retains at most 4096
-entries; a full cache computes further boxes without storing them. Cancellation
-is checked on hits. Drop the batch before leaving its budget scope or changing
-existing geometry or topology. Auxiliary query geometry may be appended.
-Outside the closed-form planar and cylindrical cases below, ordinary
-construction and single-point queries retain their previous proof order.
+trace piece, parameter interval, precision and whether the box uses the
+tighter enclosure. The cache retains at most 4096 entries. A full cache
+computes further boxes without storing them. Cancellation is checked on hits.
+Drop the batch before leaving its budget scope or changing existing geometry
+or topology. Auxiliary query geometry may be appended.
 
 Planar loops of lines and circular arcs use signed chord crossings and an exact
 circular-segment correction. An oriented arc minus its chord bounds the part of

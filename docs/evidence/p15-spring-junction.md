@@ -2,9 +2,9 @@
 
 Phase 6 item P15, kernel half, step 6.5, third batch. The whole P8 recipe
 and its edit now build and admit inside the 100M application allowance.
-Properties of a screw-swept wall have a path of one-variable integrals.
-The SolidDraft half of P15 is a later task. RECIPE section 4.11.2 states
-the rules.
+The SolidDraft half of P15 is a later task. The
+[recipe reference](../RECIPE.md#4112-numerical-guides-twist-and-helices)
+states the sweep and measurement rules.
 
 ## What builds
 
@@ -62,11 +62,12 @@ line against one.
   64 placements per list. A different request solves the point again; even
   a hit in the same request respects its deadline and remaining allowance.
   On main each question about a sample point cost about 0.6M work.
-- [imprinting.rs](../../crates/catallax-boolean/src/imprinting.rs): where two
-  halfedges leave a vertex the way on needs no radial order. Elsewhere the
-  order is found once for the vertex, and a curvature is computed only when
-  two tangents agree. A face bounded by a recorded row of a screw wall
-  that no section edge lies on keeps its split boundary as its one piece.
+- [imprinting.rs](../../crates/catallax-boolean/src/imprinting.rs): the walk
+  can skip radial sorting at a vertex with two outgoing halfedges when the
+  reverse halfedge is present and neither operand is fitted. When the
+  reverse halfedge is present, the walk can reuse the vertex's radial order.
+  Ordinary germs defer curvature until two tangents agree. Fitted operands
+  and cone apexes still compute it up front.
 - [probe_path/bezier.rs](../../crates/catallax-boolean/src/probe_path/bezier.rs):
   whether a straight probe path on a plane face meets a section edge is
   settled by certified boxes of the edge: clear, crossed, or undecided. Only
@@ -128,8 +129,9 @@ that built before:
   with a larger allowance. The default tests compare topology and charged
   work for the side cuts at 1/2/4 kernel threads and the top cuts at 1/4.
   The [slow STEP job](../../tools/step-regressions/slow_m10_top_refusals.py)
-  also waits for worker replay at 2/4 threads and checks that each group
-  adopted worker decisions. Run that kernel test directly with
+  forces worker replay at 2/4 threads. At each count it checks for an
+  adoption across the three top-cut builds as a batch. Run the kernel test
+  directly with
   `cargo test --release --locked -p catallax-features --test m10_box_loft_workers top_cuts_match_the_serial_answers_with_forced_replay -- --exact --ignored`.
   The six forced top replays took 771 s of the combined test's 811 s:
   subtraction 157.5/97.6 s, union 157.6/107.0 s, intersection 152.6/98.4 s
@@ -145,10 +147,11 @@ that built before:
   adaptive integration their volume and area agree to 12 digits, and the
   two refitted edges lie within 5e-11 mm of main's. A 20M request now
   succeeds, so the test of a refused export asks at 15M.
-- Only a face bounded by a recorded row of a screw wall skips the
-  arrangement. Every other face still goes through it. Its probe adds a
-  temporary face to the model, which numbers every later face, so other
-  parts keep main's numbering, display digests and STEP bytes.
+- The new shortcut for faces without section edges requires a recorded
+  screw-wall row on the boundary. It reuses the split boundary when the
+  existing boundary walk can represent it as one piece. The restriction
+  preserves the arrangement probes on other parts, where temporary faces
+  affect later entity numbers.
 
 ### CLI retry work at unchanged allowances
 

@@ -16,10 +16,11 @@ counts were not profiled. Both signed solids pass raw OpenCASCADE validity with
 healing off. Profiling belongs to phase 5.
 
 The slow loft-source admission test timed out at 1,200 seconds in CI. It stays
-available with `--ignored`. The complete 100M top requests also have an explicit
-slow regression. Required Python CI still checks all three 20M refusals and artifact
-absence, in the `step-regressions-slow` job. The listed full-request counts come from the recorded source before the
-review's narrower predispatch checks; those long requests were not repeated.
+available with `--ignored`. Set `CATALLAX_SLOW_LOFT_TOP=1` to enable the
+100M top-cut requests in `test_m10_spline_boolean.py`. The listed full-request
+counts predate the review's narrower predispatch checks. See the
+[spring junction evidence](evidence/p15-spring-junction.md#what-the-union-needed)
+for the current M10 top-cut results and worker comparisons.
 
 ## Incomplete 2.1 bounded attempts
 

@@ -294,3 +294,75 @@ export uses 784,274 charged units in both builds.
   section loops. Sharing that update remains open.
 - The corner result keeps the fitted atlas in both the patch and the face
   surface. Using one stored reference remains open.
+
+## Fourth batch: corner fans and setback fits
+
+All eleven cases left in the third batch's table now build through the
+kernel's recipe evaluator. The three additional rows cover the rod rim,
+two independent patches and a strip shared by two patches. This is kernel
+evidence, not acceptance through the application.
+
+`g2_fillets` builds each case and writes STEP under separate 100,000,000
+work allowances. `tools/step-regressions/test_g2_fillets.py` reads those
+exports with OpenCASCADE (cadquery-ocp 8.0.1.1). Each gave one valid solid.
+Volumes below are measured, not exact reference answers.
+
+| Case or construction | STEP stem | Volume (mm³) | Build work | STEP work |
+| --- | --- | ---: | ---: | ---: |
+| `cov-fillet-g2-corner-beside-a-cylinder` | `g2-cylinder-corner` | 1422.169489 | 19,471,284 | 5,638,366 |
+| `cov-fillet-g2-oblique-three-edge-corner` | `g2-oblique` | 15880.886950 | 14,231,932 | 3,652,086 |
+| `cov-fillet-g2-four-edge-apex-corner` | `g2-four` | 1332.761997 | 25,972,651 | 2,356,944 |
+| `cov-fillet-g2-five-edge-apex-corner` | `g2-five` | 1277.308628 | 29,605,376 | 2,962,841 |
+| `cov-fillet-g2-mixed-corner` | `g2-mixed` | 20976.003370 | 7,190,757 | 5,371,260 |
+| `report-fillet-g2-corner-of-bar-running-into-cylinder` | `rolling-bar` | 9364.562928 | 43,459,251 | 56,318,019 |
+| `report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback` | `rolling-bar-cut` | 9238.899222 | 77,615,813 | 56,339,054 |
+| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues` | `g2-residue` | 9382.064449 | 38,520,117 | 10,238,877 |
+| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback` | `g2-residue-cut` | 9256.400743 | 42,778,815 | 10,259,900 |
+| `9-fillet-corner-curvature-with-reduce-fit` | `rolling-reduce` | 11914.475099 | 44,776,758 | 46,915,995 |
+| `9-fillet-corner-curvature-with-taper-fit` | `rolling-taper` | 11915.789923 | 40,295,289 | 39,929,210 |
+| Block and rod, top rim | `g2-rod-rim` | 13957.076905 | 38,089,166 | 12,478,514 |
+| Opposite corners in one operation | `g2-disjoint` | 47871.521087 | 16,882,135 | 18,141,912 |
+| Two corners sharing one strip | `g2-two-corners` | 47893.173860 | 16,638,629 | 16,732,914 |
+
+### What the measurements check
+
+- The oblique prism, clipped cylinder and two apexes use a single graph
+  fitted to the strip sections. Three coincident knots at a contact let
+  the third derivatives differ while retaining two continuous derivatives.
+  The mixed pocket lip has two contacts on the top plane and a fourth
+  boundary between them. The fit checks positions and both derivatives
+  at interleaved samples. A separate whole-chart check bounds the
+  projected derivatives by the Bernstein control differences. It runs
+  again on the written STEP controls. It proves the projection, not a
+  bound on curvature between samples.
+- At 23 points on each patch boundary the STEP reader compares normals
+  and second forms in a common tangent frame. The largest normal angle
+  among the new patches was 9.239 × 10⁻⁶ rad (limit 10⁻⁴). The largest
+  second-form step was 5.593 × 10⁻⁴/mm at the five-edge apex, radius
+  0.5 mm. Every seam passed the same 0.005/r limit, including the
+  plane boundary on the mixed corner.
+- The cylinder corner continues the circular guide past the oblique cap.
+  Lifting its angles across the seam keeps the first solve off the
+  antipodal branch. On the block and rod, the recovered seam runs under
+  the ring's native start; the closed-form volume is 13957.076908 mm³.
+  The largest rail curvature error was 2.602 × 10⁻⁵/mm. A clear seam
+  stays put. A blocked one can also use the interior of a clear interval
+  when an arc midpoint would leave the one-turn chart.
+- The tangent wall cuts the rolling strip beyond its transition. The
+  other bar's 8 × 10⁻⁹ mm endpoint shift over 16 mm gives a cosine of
+  about 5 × 10⁻¹⁰, inside the unchanged 10⁻⁹ squareness rule. Each
+  subsequent subtraction removes 40π mm³ within 10⁻⁵ mm³. The finite
+  cylindrical tool must span both crossings and clear the other trims.
+- With a 2 mm radius and an 8 mm setback, the 5 mm edge refuses without
+  `fit`. Reduce shortens all three transitions; taper keeps the two long
+  ones and leaves 1.314824 mm³ more material. Both preserve the radius.
+- The open fitter rejects a closed walk with `IntoCorner`. A corner law
+  also refuses with a circular or curvature section rather than losing
+  its transition.
+
+The release checks passed for `fillets`, `variable_fillets`, `g2_fillets`
+(36 tests), the Booleans after numerical fillets, the public rolling-ball
+fitter and the recipe controls. The box edge, two edges, pipe root, hole
+rim and boss root kept the charged work above to the unit. So did the peg
+front (35,945,691), the clear stepped rim (34,001,804) and its off-start
+refusal (71,030,289). No fit target or work allowance changed.

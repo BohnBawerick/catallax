@@ -20,7 +20,9 @@ On the census controls, an earlier build of this change with every part except t
 
 ## Measurements
 
-Main is `39b437804`; head is `ee3b68d6e`, the integrated kernel revision. Each ran the 413 P1 partial and surface files and the 822 P1 pass controls on the same shared machine, 12 observers at a time unless noted. “Fix only” is the earlier `a8b442777` baseline with just the edge-sample fix. At the default allowance both integrated revisions wrote exactly the same survey and control export bytes as their respective pre-integration measurements. Times vary with load.
+Main is `39b437804`; head is `ee3b68d6e`, the integrated revision used for the paired census. Each ran the 413 P1 partial and surface files and the 822 P1 pass controls on the same shared machine, 12 observers at a time unless noted. At the default allowance both wrote exactly the same survey and control export bytes as their respective pre-integration measurements. Times vary with load.
+
+There are two earlier clamp builds. The parked P12 build (`648eccdef`) has the clamp **without** fair sharing. The [P12 comparison](p12-curve-fit.md#default-20m-allowance) records 249 bodies at 20M against 256 without the clamp on the pre-sharing baseline. The diagnostic build for this lane (`18aa76790`) adds the clamp to `a8b442777`, which already has fair sharing but no clamp. The “sharing + clamp” column, the 00006985 profile and the control comparisons against the unaccelerated fit refer to this second configuration, not the parked build.
 
 ### No work cap
 
@@ -66,27 +68,27 @@ On 00002175, 72% of 75 stack samples were in the exact span polynomials for a su
 
 The observer ran unchanged with 600 s per file. Neither main nor head reached the deadline.
 
-| 413 files | Main | Fix only | Head |
+| 413 files | Main | Sharing + clamp, no speedup | Head |
 | --- | ---: | ---: | ---: |
 | Bodies that build | 265 | 267 | 531 |
 | Main-built bodies refused | | 1 | 0 |
 | Files with a body that builds | 113 | 114 | 225 |
 | Seconds, all files | 468 | 473 | 758 |
 
-The fix alone refuses 00006407 body 1: other bodies get past the curve fit and spend the allowance first. At head all six build. Against main, 266 bodies are gained in 167 files. In 00001085 two certified surface bodies become tolerant solids, as they do at main with no cap. The slowest file took 12.2 s on head against 6.8 s on main.
+With sharing and the clamp but no surface-fit speedup, 00006407 body 1 is refused: other bodies get past the curve fit and spend the allowance first. At head all six build. Against main, 266 bodies are gained in 167 files. In 00001085 two certified surface bodies become tolerant solids, as they do at main with no cap. The slowest file took 12.2 s on head against 6.8 s on main.
 
-00007505 body 6 built under the previous flat analytic charge at `cc39aca57`. The per-kind charge uses up its allowance at surface fit. It was already refused at curve fit on main and with the fix alone. This accounts for the change from 532 bodies to 531 since the flat-charge measurement.
+00007505 body 6 built under the previous flat analytic charge at `cc39aca57`. The per-kind charge uses up its allowance at surface fit. It was already refused at curve fit on main and with sharing plus the clamp. This accounts for the change from 532 bodies to 531 since the flat-charge measurement.
 
 ### Census controls
 
-Without a work cap all 822 controls kept their body outcomes, tiers, proofs, topology counts and first blockers; 2,156 bodies built on each revision. Under the default allowance **no control loses; nine gain** against the fix alone:
+Without a work cap all 822 controls kept their body outcomes, tiers, proofs, topology counts and first blockers; 2,156 bodies built on each revision. Under the default allowance **no control loses; nine gain** against sharing plus the clamp:
 
 - 00000826, 00001233, 00001799, 00007099 and 00007433 each gain a body, from 1,618 to 1,623 in all. Each was a surface body that ran out of work at surface fit and is now a tolerant solid.
 - 00009779 has work left for the exact upgrade and becomes a repaired solid.
 - 00004858 and 00007518 complete their export instead of exhausting work.
 - 00005387 no longer exhausts its allowance and otherwise reads the same.
 
-The other 813 read the same and write the same export bytes as the fix alone. Compared with main, 13 exports change: six where the clamp moves a pcurve knot in its last digits, and seven from the gains above. The census OpenCASCADE builder check independently validated all 13 integrated head exports, with complete raw-root and occurrence observations.
+The other 813 read the same and write the same export bytes as sharing plus the clamp. Compared with main, 13 exports change: six where the clamp moves a pcurve knot in its last digits, and seven from the gains above. The census OpenCASCADE builder check independently validated all 13 integrated head exports, with complete raw-root and occurrence observations.
 
 | Control | Valid solids at main | Valid solids at head |
 | --- | ---: | ---: |
@@ -95,6 +97,10 @@ The other 813 read the same and write the same export bytes as the fix alone. Co
 | 00000826, 00001799 | 1 each | 2 each |
 | 00001233, 00004858, 00007099, 00007433 | no export | 1 each |
 | 00007518 | no export | 2 |
+
+## Open review items
+
+The scan still checks the whole-patch distance bound after its caller has checked it. Removing the second check would change pinned work. The `at_most` and `above` helpers remain aliases for the corresponding comparisons. Neither refactor changes a projection result.
 
 ## Rerunning
 

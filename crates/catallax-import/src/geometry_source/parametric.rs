@@ -299,7 +299,7 @@ impl ParameterChart {
         // sweep's vector it says nothing of the point.
         if poor && (self.ruling.is_none() || ruling.is_some()) {
             dec.charge_work(program.len() as u64)?;
-            local = self.local(ruled);
+            local = self.local(ruled, dec)?;
             if let Some(local) = &local {
                 models = local.models;
                 split = local.taken;
@@ -320,7 +320,7 @@ impl ParameterChart {
     /// its domain, where they are polynomials or quotients of polynomials
     /// with rational coefficients: a spline span, or one swept along
     /// `ruled`, whose parameter is held at zero.
-    fn local(&self, ruled: Option<usize>) -> Option<Local> {
+    fn local(&self, ruled: Option<usize>, dec: &Decider) -> Result<Option<Local>, Refusal> {
         let mut taken = [false; 2];
         let mut frames = [None, None];
         for axis in 0..self.dimension.min(2) {
@@ -331,7 +331,9 @@ impl ParameterChart {
                 taken[axis] = true;
             }
         }
-        let spans = ex::spans(&self.coordinates, &frames)?;
+        let Some(spans) = ex::spans(&self.coordinates, &frames, dec)? else {
+            return Ok(None);
+        };
         let models = spans.map(|(terms, divisor)| {
             let value = ex::Model::of_terms(&terms);
             match divisor {
@@ -345,12 +347,12 @@ impl ParameterChart {
                 None => Interval::point(unused).unwrap_or(Interval::entire()),
             })
         };
-        Some(Local {
+        Ok(Some(Local {
             models,
             middle: frame(|frame| &frame.0, 0.0),
             half: frame(|frame| &frame.1, 1.0),
             taken,
-        })
+        }))
     }
 
     /// Compile the chart for binary64 sampling. The work is charged once,

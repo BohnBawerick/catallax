@@ -1464,6 +1464,8 @@ pub fn uncharged_memo<T>(fill: impl FnOnce() -> T) -> T {
             });
         }
     }
+    #[cfg(feature = "work-span")]
+    let _unobserved = crate::work_span::MemoFill::enter();
     let _closed = Uncounted::enter();
     // A tape of one decision cannot describe charges that are taken back.
     crate::ahead::unrecordable();

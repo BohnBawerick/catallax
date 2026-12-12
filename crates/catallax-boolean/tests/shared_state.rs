@@ -169,6 +169,11 @@ const KNOWN: &[(&str, &str, Kind)] = &[
     ("catallax-numbers/src/work_span.rs", "ACTIVE", Kind::Setting),
     (
         "catallax-numbers/src/work_span.rs",
+        "IN_MEMO_FILL",
+        Kind::PerThread,
+    ),
+    (
+        "catallax-numbers/src/work_span.rs",
         "INSTANCES",
         Kind::Setting,
     ),

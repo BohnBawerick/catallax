@@ -422,20 +422,22 @@ impl SectionTracePiece {
     /// point at the middle of `t` plus the derivative over `t` times the
     /// distance from the middle, wherever that is the tighter.
     pub fn enclose(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 3], Refusal> {
-        let whole = self.taylor(t, 0, dec)?.remove(0);
+        let plain = |dec: &Decider| self.taylor(t, 0, dec).map(|mut jets| jets.remove(0));
         let radius = (t.hi() - t.lo()).mul_pow2(-1);
         if radius.sign() != Sign::Positive {
-            return Ok(whole);
+            return plain(dec);
         }
         let bits = t.precision();
         // The box over all of `t` stands whatever the tighter one meets: a
         // derivative too wide to use, or a middle that rounding at this
         // precision moved off the piece.
-        let jets = match self.taylor(t, 1, dec) {
+        let mut jets = match self.taylor(t, 1, dec) {
             Ok(jets) => jets,
-            Err(refusal) if refusal.code == SECTION_REFUSAL => return Ok(whole),
+            Err(refusal) if refusal.code == SECTION_REFUSAL => return plain(dec),
             Err(refusal) => return Err(refusal),
         };
+        let slopes = jets.remove(1);
+        let whole = jets.remove(0);
         let middle = (t.lo() + t.hi()).mul_pow2(-1);
         let centre = match self.taylor(&Ball::from_rational(&middle, bits), 0, dec) {
             Ok(mut jets) => jets.remove(0),
@@ -443,7 +445,7 @@ impl SectionTracePiece {
             Err(refusal) => return Err(refusal),
         };
         Ok(std::array::from_fn(|axis| {
-            let slanted = Self::about_middle(&centre[axis], &jets[1][axis], &radius, bits);
+            let slanted = Self::about_middle(&centre[axis], &slopes[axis], &radius, bits);
             let lo = whole[axis].lo().max(slanted.lo());
             let hi = whole[axis].hi().min(slanted.hi());
             if lo <= hi {

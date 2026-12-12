@@ -964,6 +964,7 @@ impl Band {
         rectangle: bool,
         work: &mut Work,
     ) -> Result<Vec<Ball>, Stop> {
+        self.affordable(&plan, work)?;
         let Panels {
             depths,
             counts,
@@ -1135,17 +1136,22 @@ mod tests {
     }
 
     #[test]
-    fn a_grid_out_of_reach_is_refused_before_the_gauss_rule() {
-        let mut band = mixed_band(None);
+    fn a_grid_is_checked_before_and_after_rule_setup() {
         let dec = Decider::default();
-        let mut work = Work::new(dec.policy(), 128, 100_000, &dec).unwrap();
-        work.native_area = true;
-        work.tensor_depth = [8, 8];
-        let before = work.remaining();
-        let refused = band.integrate(&[], 0, false, &mut work, None);
-        assert!(matches!(refused, Err(Stop::Budget)));
-        assert_eq!(work.remaining(), before);
-        assert!(!work.has_gauss_rule());
+        for (depths, allowance, builds_rule) in [([8, 8], 100_000, false), ([6, 6], 10_000, true)] {
+            let mut band = mixed_band(None);
+            let mut work = Work::new(dec.policy(), 128, allowance, &dec).unwrap();
+            work.native_area = true;
+            work.tensor_depth = depths;
+            let mut expected = Work::new(dec.policy(), 128, allowance, &dec).unwrap();
+            if builds_rule {
+                expected.gauss_rule().unwrap();
+            }
+            let refused = band.integrate(&[], 0, false, &mut work, None);
+            assert!(matches!(refused, Err(Stop::Budget)), "{depths:?}");
+            assert_eq!(work.remaining(), expected.remaining(), "{depths:?}");
+            assert_eq!(work.has_gauss_rule(), builds_rule, "{depths:?}");
+        }
     }
 
     #[test]

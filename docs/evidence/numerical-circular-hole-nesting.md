@@ -11,9 +11,11 @@ All three now refuse with `numerical.invalid-trim`.
 
 ## The decision
 
-A complete rim reaches the nesting check only after disk clearance. Clearance proves that the rim's disk, grown by the tolerance, misses every line of the other boundary. For each arc it proves that the disk lies outside the arc's carrier disk or inside it, again with the tolerance to spare. The disk therefore meets no part of the boundary, and all of it is on one side. [`ClearedCircles::inside`](../../crates/catallax-topology/src/numerical/analytic.rs) finds that side at the rim's centre.
+A complete rim reaches the nesting check only after disk clearance. For each arc of the other boundary, clearance proves that the rim's disk lies outside the arc's carrier disk or inside it, with the tolerance to spare. So all of the rim is on one side of every arc. For a line, clearance proves that the disk misses the chord between the trim's declared ends. It proves nothing about the line as the polygon check samples it: that polygon's first and last chords run to the declared ends and can pass through the rim.
 
-The boundary winds round the centre as a polygon does that takes each line's sampled chords and each arc's chord between its trim's declared ends, plus once for each arc whose region between the arc and that chord holds the centre. Line trims keep the sampled chords the polygon check reads, so a line is judged exactly as before. A carrier that is clear of the rim holds its arc and its chord, so that region cannot hold the centre. For a carrier that holds the rim, take the ray from the rim's centre straight away from the carrier's centre. It leaves the carrier once, and it meets the arc exactly when its direction lies in the angle the arc turns through. The region holds the centre when the ray meets exactly one of the arc and the chord.
+[`ClearedCircles::inside`](../../crates/catallax-topology/src/numerical/analytic.rs) is therefore the polygon check with each arc's chords replaced by the arc, and nothing else. The polygon check tests one point of the hole, the first declared point of its rim, against the other boundary's chords. A line keeps that witness, those chords and that check's crossing rule, so a line is judged exactly as on the base. An arc is judged at the rim's centre.
+
+An arc runs from one declared end of its trim to the other, as the chord between them does, and it winds round the centre once more than that chord when the region between the arc and the chord holds the centre. A carrier that is clear of the rim holds its arc and its chord, so that region cannot hold the centre. For a carrier that holds the rim, take the ray from the rim's centre straight away from the carrier's centre. It leaves the carrier once, and it meets the arc exactly when its direction lies in the angle the arc turns through. The region holds the centre when the ray meets exactly one of the arc and the chord. The chord itself is counted from the witness, like the lines. Where it lies between the witness and the centre, one exact test of whether two segments cross corrects that count.
 
 An arc enters the decision through its trim's two declared ends, its carrier's centre, which clearance enclosed, the way it turns, from the order of its parameters and the side its circle's normal faces, and its parameter span. It turns from its first declared end by that span and then the short way to its second declared end.
 
@@ -25,8 +27,9 @@ The refusal stops there. Its bounds hold for every arc of the carrier at that to
 
 - **Working precision.** The decision works at the 128-bit precision of clearance and is not guaranteed where a comparison ties within that precision. It reads the carrier's centre and the rim's centre as clearance enclosed them. It compares the span with a half turn, and the first end turned by the span with the second end, at that precision. A tie takes lengths or angles that agree to about 38 digits. Settling such ties belongs to the follow-up in the roadmap.
 - **No sampled point of an arc.** The decision reads no sampled point of an arc and evaluates no arc. It reads an arc's parameters only as their difference, so adding the same amount to both, whole turns or not, cannot change it. The chord polygon has no such guarantee, and its checks still run first as they did.
-- **Ties.** An orientation of zero takes the sign it has after the centre moves by (e, e^2) for small positive e. The moved point is still in the disk and on no line through two distinct points, so its answer is the disk's answer.
-- **No charge.** The polygon checks run first with their old charges, and the new check charges nothing. A request allowance that admitted a face on the base admits it here with the same charged work. The chords the check reads and its arithmetic go to the request's uncharged work.
+- **Ties.** For an arc, an orientation of zero takes the sign it has after the centre and the witness both move by (e, e^2) for small positive e. The moved centre is still in the disk and on no line through two distinct points, so its answer is the disk's answer. For a line, a tie falls as the polygon check's own rule lets it.
+- **No charge.** The new checks charge nothing. A face that still admits is charged exactly the work the base charged it, so an allowance that covered it there covers it here. The refusal for a leaning arc runs during clearance, before the polygons are sampled. The winding check runs after the base's polygon witnesses. The chords it reads and its arithmetic go to the request's uncharged work.
+- **One difference from the base.** The decision differs from the base's polygon check in one way: each arc's sampled chords are replaced by the arc. A line's polygon, with its chords to the declared ends, is judged as the base judges it and is not repaired here.
 - **Refusals only grow.** A hole is refused when the polygon or the arcs put it inside another hole, and when either puts it outside the outer loop. Every face the base refused still refuses.
 
 The check runs for a pair of one complete rim and one other boundary that has an arc whose carrier holds the rim. Both hole orders, recorded admission and the analytic pass ahead of a native polygon reach it through the same call. Every other pair keeps the polygon decision. That includes two boundaries of lines and arcs with no complete rim, which have no clearance proof to build on.
@@ -50,11 +53,14 @@ The tests are in [`analytic/tests.rs`](../../crates/catallax-topology/src/numeri
 | Recorded rim at the carrier's centre of an arc of 0.0002 radians whose declared ends sit 0.75 and 0.85 from its own, 94 degrees apart and the other way round, tolerance 0.48, both hole orders | `admit_recorded` | admits, 7,836 work | admits, 7,836 work |
 | Recorded rim at the carrier's centre of an arc of 0.0002 radians that leans 37 degrees out of the plane, declared ends at the ends of its image, recorded tolerance 0.001, caller's limit 0.399, both hole orders | `admit_recorded` | admits, 7,836 work | admits, 7,836 work |
 | The same with a recorded tolerance of 0.399, both hole orders | `admit_recorded` | admits, 7,836 work | admits, 7,836 work |
+| Recorded rim of radius 0.002 at (0.039, 0.79) beside a hole of the left unit arc and a line at x = 0.011, with both trims' joins declared at (0.191, 1) and (0.191, -1), tolerance 0.1. The line's upper end chord passes between the rim's centre and its first declared point, (0.041, 0.79). Both hole orders | `admit_recorded` | admits, 7,836 work | admits, 7,836 work |
 | Rim at the centre of a split hole whose two half-turn arcs lean 37 degrees out of the plane, clearance 0.399, ends bounded by 0.001, 0.39 or 0.399 | `circle_clearance` | passes | passes |
 | The same with one arc's second end declared two degrees from its first, ends bounded by 0.39 | `circle_clearance` | passes | passes |
 | The same with ends bounded by 0.399 | `circle_clearance` | passes | refuses, a leaning circular arc cannot place a complete rim at this tolerance |
 
 `a_rim_centre_on_a_chord_or_at_a_carrier_centre_is_still_decided` runs the decision on trims with exact rational ends: a circle in two halves, a half-annulus, an arc of more than a half turn closed by its chord, and the two short arcs with their declared ends off their own. A centre that lies on a chord or at the carrier's centre gets the answer of the points beside it. One case is a semicircle whose carrier's centre is rounded a hair off its chord, as at the end of a slot. Census controls 00002014 and 00005343 have that shape, and a draft that took the arc's angle from its parameter span alone changed both. The same test runs the decision under an allowance of zero. It still answers, charges nothing and reports the chords it read as uncharged work.
+
+`a_line_is_judged_from_the_witness_of_the_polygon_check` also runs the decision on a half disk whose line polygon rises between the rim's centre and the witness, where the witness's side counts, and on a circle in two halves whose shared diameter parts the centre from the witness, where both are inside.
 
 The base has one tolerance for clearance and no bound for the ends, so its rows for the split hole give clearance at 0.399. `a_leaning_arc_refuses_only_where_two_turns_fit_its_declared_ends` also gives the arcs of that hole the in-plane normals (0, 0, 1), (0, 0, -1/3) and (0, 0, 7). Each reads as a lean of exactly zero, and clearance passes with 0.499 for both tolerances wherever the second end is declared. A normal of (0, 2^-70, 1) still reads as a lean.
 
@@ -71,12 +77,12 @@ All 822 published Phase 6 passes ran on base `fec6609e0675f531935dddd1c4d94acf46
 
 | Work allowance | Stage | Charged work, base | Charged work, head | Total work, base | Total work, head |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Default | Open | 2,601,051,195 | 2,601,051,195 | 13,651,735,965 | 13,662,269,713 |
+| Default | Open | 2,601,051,195 | 2,601,051,195 | 13,651,735,965 | 13,662,552,231 |
 | Default | Export | 445,324,426 | 445,324,426 | 4,393,984,656 | 4,393,984,656 |
-| Uncapped | Open | 2,926,612,703,482 | 2,926,612,703,482 | 4,566,434,449,160 | 4,566,453,815,377 |
+| Uncapped | Open | 2,926,612,703,482 | 2,926,612,703,482 | 4,566,434,449,160 | 4,566,454,456,379 |
 | Uncapped | Export | 891,755,478 | 891,755,478 | 6,936,688,310 | 6,936,688,310 |
 
-Total work adds refunded and uncharged work to charged work. The compared responses leave those two counters out, because the scratch observer adds them. Opening total work rose by 0.077% at the default allowance and by 0.0004% uncapped. No control's total fell, and the largest rise is 1.73%, on model 00004869.
+Total work adds refunded and uncharged work to charged work. The compared responses leave those two counters out, because the scratch observer adds them. Opening total work rose by 0.079% at the default allowance and by 0.0004% uncapped. No control's total fell, and the largest rise is 1.76%, on model 00004869.
 
 The [per-model work changes](numerical-circular-hole-nesting-work.csv) give the base and head totals across opening and export for every changed control at each allowance. The rerun writes the same report to `$lane/work-changes.csv`.
 

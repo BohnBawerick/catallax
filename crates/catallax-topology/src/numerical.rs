@@ -1635,19 +1635,6 @@ fn build_inner_kind_on(
                 "numerical admission needs a supported finite analytic chart or retained regular spline carrier",
             ));
         }
-        if matches!(face.surface, Surface::EllipticCylinder(_))
-            && !face.loops.iter().flatten().any(|trim| {
-                definition
-                    .edges
-                    .get(trim.edge)
-                    .is_some_and(|edge| matches!(edge.curve, Curve::Ellipse(_)))
-            })
-        {
-            return Err(bad(
-                "unsupported",
-                "an elliptic cylinder needs a complete elliptic rim",
-            ));
-        }
         analytic::validate_surface(&face.surface, dec)?;
         if let Surface::Plane(plane) = &face.surface {
             catallax_shapes::Plane::new(

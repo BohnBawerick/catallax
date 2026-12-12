@@ -486,6 +486,7 @@ fn p22_proved_winding_exports_after_handover() {
         assert_eq!(after.report().counts, [7, 15, 10]);
         after.check_written(after.bytes(), &mut dec).unwrap();
         if let Some(dir) = std::env::var_os("CATALLAX_ANALYTIC_EVIDENCE") {
+            std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
                 std::path::Path::new(&dir).join(format!("winding-bore-16-axis-{axis}.step")),
                 after.bytes(),

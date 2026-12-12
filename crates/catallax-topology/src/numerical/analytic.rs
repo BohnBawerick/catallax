@@ -327,6 +327,25 @@ pub(super) fn periodic_cell(
     edges: &[NumericalEdge],
     dec: &mut Decider,
 ) -> Result<Option<periodic::Cell>, Refusal> {
+    if matches!(face.surface, Surface::EllipticCylinder(_)) {
+        let [boundary] = face.loops.as_slice() else {
+            return Ok(None);
+        };
+        if boundary.len() != 4 {
+            return Ok(None);
+        }
+        let mut rims = boundary.iter().filter(|trim| {
+            edges.get(trim.edge).is_some_and(|edge| {
+                matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1]
+            })
+        });
+        if !matches!(
+            (rims.next(), rims.next(), rims.next()),
+            (Some(first), Some(second), None) if first.edge != second.edge
+        ) {
+            return Ok(None);
+        }
+    }
     periodic::paired_seam(face, edges, 0, dec)
 }
 

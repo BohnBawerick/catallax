@@ -1,15 +1,23 @@
-"""Read both 16-digit winding rims through their actual STEP trim selectors."""
+"""Check the written winding selectors and both rims on the built spline wall."""
+from math import hypot
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
+from OCP.BRep import BRep_Tool
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Curve2d, BRepAdaptor_Surface
+from OCP.GeomAbs import GeomAbs_BSplineSurface, GeomAbs_Circle
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_Reader
 from OCP.StepGeom import (StepGeom_BSplineSurface, StepGeom_Circle,
                           StepGeom_SurfaceCurve, StepGeom_TrimmedCurve)
 from OCP.StepToGeom import StepToGeom
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID
+from OCP.TopoDS import TopoDS
+
+from test_loopless_faces import raw_solid, unique
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -45,11 +53,47 @@ class WindingRims(unittest.TestCase):
                 heights.append(a.Z())
         self.assertEqual(sorted(heights), [0., 1.])
 
+        solid = raw_solid(path)
+        self.assertEqual(solid.ShapeType(), TopAbs_SOLID)
+        walls = [TopoDS.Face(face) for face in unique(solid, TopAbs_FACE)
+                 if BRepAdaptor_Surface(TopoDS.Face(face)).GetType() == GeomAbs_BSplineSurface]
+        self.assertEqual(len(walls), 1)
+        wall = walls[0]
+        surface = BRepAdaptor_Surface(wall)
+        heights = []
+        for shape in unique(wall, TopAbs_EDGE):
+            edge = TopoDS.Edge(shape)
+            curve = BRepAdaptor_Curve(edge)
+            if curve.GetType() != GeomAbs_Circle:
+                continue
+            self.assertTrue(BRep_Tool.IsClosed_s(edge))
+            circle = curve.Circle()
+            center = circle.Location()
+            self.assertLessEqual(hypot(center.X(), center.Y()), 1e-12)
+            self.assertAlmostEqual(circle.Radius(), 1., delta=1e-12)
+            heights.append(center.Z())
+
+            pcurve = BRepAdaptor_Curve2d(edge, wall)
+            lo, hi = pcurve.FirstParameter(), pcurve.LastParameter()
+            points = []
+            for i in range(33):
+                uv = pcurve.Value(lo + (hi - lo) * i / 32)
+                point = surface.Value(uv.X(), uv.Y())
+                self.assertAlmostEqual(point.Z(), center.Z(), delta=1e-12)
+                self.assertAlmostEqual(hypot(point.X(), point.Y()), 1., delta=0.02)
+                points.append(point)
+            self.assertLessEqual(points[0].Distance(points[-1]), 1e-12)
+            self.assertGreater(points[0].Distance(points[16]), 1.9)
+        self.assertEqual(sorted(heights), [0., 1.])
+
     def test_both_winding_axes_after_handover(self):
-        with tempfile.TemporaryDirectory() as output:
+        with tempfile.TemporaryDirectory(dir=ROOT) as output:
+            step_package = ROOT / 'crates' / 'catallax-step'
+            evidence = os.path.relpath(output, step_package)
             subprocess.run(['cargo', 'test', '--release', '--locked', '-p', 'catallax-step',
                             '--test', 'numerical_periodic', 'p22_proved_winding_exports_after_handover'],
-                           cwd=ROOT, env={**os.environ, 'CATALLAX_ANALYTIC_EVIDENCE': output}, check=True)
+                           cwd=ROOT, env={**os.environ, 'CATALLAX_ANALYTIC_EVIDENCE': evidence},
+                           check=True)
             for axis in range(2):
                 with self.subTest(axis=axis):
                     self.check_bore(Path(output) / f'winding-bore-16-axis-{axis}.step', axis)

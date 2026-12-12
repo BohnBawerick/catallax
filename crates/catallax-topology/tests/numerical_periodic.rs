@@ -23,6 +23,89 @@ fn complete_rims_and_one_paired_seam_admit_a_closed_bore() {
 }
 
 #[test]
+fn elliptic_wall_requires_both_rims_to_be_single_ellipse_edges() {
+    use catallax_shapes::{Curve, Ellipse, EllipticCylinder, Surface};
+    use fixture::q;
+
+    let mut definition = fixture::bore();
+    let wall = definition.faces.len() - 1;
+    let lower = definition.faces[wall].loops[0][0].edge;
+    let upper = definition.faces[wall].loops[0][2].edge;
+    let circle_edge = definition.edges[upper].clone();
+    let minor = q("0.9999999");
+    let minor_sq = &minor * &minor;
+    let Surface::Cylinder(cylinder) = &definition.faces[wall].surface else {
+        panic!("expected a cylinder");
+    };
+    definition.faces[wall].surface = Surface::EllipticCylinder(EllipticCylinder {
+        origin: cylinder.origin.clone(),
+        axis: cylinder.axis.clone(),
+        major_dir: cylinder.ref_dir.clone(),
+        major_sq: cylinder.radius_sq.clone(),
+        minor_sq: minor_sq.clone().into(),
+    });
+    for index in [lower, upper] {
+        let edge = &mut definition.edges[index];
+        let Curve::Circle(circle) = &edge.curve else {
+            panic!("expected a circular rim");
+        };
+        edge.curve = Curve::Ellipse(Ellipse {
+            center: circle.center.clone(),
+            normal: circle.normal.clone(),
+            major_dir: circle.ref_dir.clone(),
+            major_sq: circle.radius_sq.clone(),
+            minor_sq: minor_sq.clone().into(),
+        });
+    }
+    let build = |definition| {
+        n::build(
+            definition,
+            NumericalOptions::default(),
+            &mut Decider::default(),
+        )
+    };
+    build(definition.clone()).unwrap();
+
+    let period = circle_edge.parameters[1].clone();
+    let half = &period / &q("2");
+    let [anchor, _] = circle_edge.vertices;
+    let opposite = definition.vertices.len();
+    definition.vertices.push(n::NumericalVertex {
+        key: "opposite-upper-anchor".into(),
+        position: [q("-1"), q("0"), q("1")],
+    });
+    definition.edges[upper] = n::NumericalEdge {
+        parameters: [q("0"), half.clone()],
+        vertices: [anchor, opposite],
+        ..circle_edge.clone()
+    };
+    let second_upper = definition.edges.len();
+    definition.edges.push(n::NumericalEdge {
+        key: "second-upper-semicircle".into(),
+        parameters: [half.clone(), period.clone()],
+        vertices: [opposite, anchor],
+        ..circle_edge
+    });
+    let boundary = &mut definition.faces[wall].loops[0];
+    let mut second = boundary[2].clone();
+    second.edge = second_upper;
+    boundary[2].uv[1] = [half, q("1")];
+    second.uv[0] = boundary[2].uv[1].clone();
+    boundary.insert(3, second);
+
+    let cap = &mut definition.faces[1].loops[1];
+    let mut second = cap[0].clone();
+    second.edge = second_upper;
+    cap[0].uv[0] = [q("-1"), q("0")];
+    second.uv[1] = cap[0].uv[0].clone();
+    cap.insert(0, second);
+
+    let error = build(definition).unwrap_err();
+    assert_eq!(error.code, "numerical.invalid-trim");
+    assert!(error.detail.contains("two complete rims"), "{error:?}");
+}
+
+#[test]
 fn closed_partial_arcs_extra_turns_and_implicit_closure_refuse() {
     for kind in 0..3 {
         let mut definition = fixture::bore();

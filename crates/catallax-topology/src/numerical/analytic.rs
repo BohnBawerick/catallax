@@ -6,6 +6,7 @@ use catallax_numbers::count_uncharged_work;
 
 use super::*;
 
+mod nesting;
 mod periodic;
 #[cfg(test)]
 mod tests;
@@ -210,7 +211,8 @@ pub(super) fn check_loops(
             enclosed,
         }),
         dec,
-    )
+    )?;
+    nesting::check(face, edges, &sampled, ends, dec)
 }
 
 fn sample_planar_loops(
@@ -657,9 +659,7 @@ impl<'a> ClearedCircles<'a> {
                 let first = index * SUBDIVISIONS as usize;
                 for chord in &sampled[first..first + SUBDIVISIONS as usize] {
                     count_uncharged_work(1);
-                    let [a, b] = &chord.uv;
-                    inside ^= (a[1] > witness[1]) != (b[1] > witness[1])
-                        && (super::orient(a, b, witness).sign() == Sign::Positive) == (b[1] > a[1]);
+                    inside ^= super::crosses_ray(&chord.uv, witness);
                 }
                 continue;
             }

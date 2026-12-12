@@ -715,15 +715,17 @@ fn a_complete_rim_in_the_bay_of_a_concave_outer_arc_is_outside_the_face() {
     });
 }
 
-#[test]
-fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
-    let tolerance = q("0.0005");
-    let (mut face, mut edges) = rim_in_outer_half_annulus([q("0.9641"), q("0.1918")]);
-    // Close the top half of the small rim by its diameter. Both boundaries
-    // now contain lines and finite arcs, and neither is a complete circle.
-    let arc = &mut face.loops[1][0];
+// Close half of the small rim of `half_annulus` with its diameter.
+fn half_disk(face: &mut NumericalFace, edges: &mut Vec<NumericalEdge>, boundary: usize) {
+    let arc = &mut face.loops[boundary][0];
     arc.uv[1][0] = &arc.uv[0][0] - &q("0.002");
-    edges[arc.edge].parameters[1] = period().mul_pow2(-1);
+    let half = period().mul_pow2(-1);
+    edges[arc.edge].parameters[1] = if arc.sense == Sense::Same {
+        half
+    } else {
+        -half
+    };
+    arc.sense = Sense::Same;
     edges[arc.edge].vertices[1] = 6;
     let [left, y] = &arc.uv[1];
     edges.push(NumericalEdge {
@@ -736,13 +738,19 @@ fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
         vertices: [6, 1],
     });
     let uv = [arc.uv[1].clone(), arc.uv[0].clone()];
-    face.loops[1].push(NumericalTrim {
+    face.loops[boundary].push(NumericalTrim {
         edge: edges.len() - 1,
         tag: CopyTag::Independent,
         sense: Sense::Same,
         uv,
     });
+}
 
+#[test]
+fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
+    let tolerance = q("0.0005");
+    let (mut face, mut edges) = rim_in_outer_half_annulus([q("0.9641"), q("0.1918")]);
+    half_disk(&mut face, &mut edges, 1);
     polygon_check(&face, &edges).unwrap();
     let err = check_loops(
         &face,
@@ -757,6 +765,61 @@ fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
         err.to_string()
             .contains("hole is not strictly inside the outer loop")
     );
+}
+
+#[test]
+fn two_line_and_arc_holes_use_the_projected_arcs_in_either_order() {
+    let tolerance = q("0.0005");
+    for (distance, nested) in [(q("1.0025"), true), (q("0.991"), false)] {
+        let NumericalDefinition {
+            mut faces,
+            mut edges,
+            ..
+        } = half_annulus(
+            [&distance * &q("99/101"), &distance * &q("20/101")],
+            &q("0.001"),
+        );
+        let face = &mut faces[0];
+        half_disk(face, &mut edges, 2);
+        // Project both holes by (x,y) -> (x,4y/5). Comparing to carrier
+        // circles rather than projected ellipses misplaces the nested hole.
+        for edge in &mut edges[1..] {
+            match &mut edge.curve {
+                Curve::Circle(c) => {
+                    c.normal = RVector3::new(q("0"), q("3"), q("4")).to_real();
+                    c.center.y = &c.center.y * &q("4/5").into();
+                }
+                Curve::Line(l) => {
+                    l.origin.y = &l.origin.y * &q("4/5").into();
+                    l.dir.y = &l.dir.y * &q("4/5").into();
+                }
+                _ => unreachable!(),
+            }
+        }
+        for trim in face.loops[1..].iter_mut().flatten() {
+            for uv in &mut trim.uv {
+                uv[1] = &uv[1] * &q("4/5");
+            }
+        }
+        for _ in 0..2 {
+            polygon_check(face, &edges).unwrap();
+            let answer = check_loops(
+                face,
+                &edges,
+                &tolerance,
+                &tolerance,
+                &mut Decider::default(),
+            );
+            if nested {
+                let error = answer.unwrap_err();
+                assert_eq!(error.code, "numerical.invalid-trim");
+                assert!(error.to_string().contains("interior holes overlap or nest"));
+            } else {
+                answer.unwrap();
+            }
+            face.loops.swap(1, 2);
+        }
+    }
 }
 
 // Place the near end of a half-disk on the radius (9999, 200)/10001

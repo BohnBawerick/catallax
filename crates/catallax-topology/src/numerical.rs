@@ -2469,6 +2469,11 @@ fn check_distinct_boundary_vertices(
     Ok(())
 }
 
+fn crosses_ray([a, b]: &[[Rational; 2]; 2], point: &[Rational; 2]) -> bool {
+    (a[1] > point[1]) != (b[1] > point[1])
+        && (orient(a, b, point).sign() == Sign::Positive) == (b[1] > a[1])
+}
+
 fn inside_loop(
     point: &[Rational; 2],
     boundary: &[NumericalTrim],
@@ -2477,12 +2482,7 @@ fn inside_loop(
     let mut inside = false;
     for edge in boundary {
         dec.charge_work(1)?;
-        let [a, b] = &edge.uv;
-        if (a[1] > point[1]) != (b[1] > point[1])
-            && (orient(a, b, point).sign() == Sign::Positive) == (b[1] > a[1])
-        {
-            inside = !inside;
-        }
+        inside ^= crosses_ray(&edge.uv, point);
     }
     Ok(inside)
 }

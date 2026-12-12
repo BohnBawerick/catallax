@@ -160,13 +160,22 @@ integrals, and a screw wall fell to two-variable panels in ball arithmetic.
   there the axis split first can differ from main's. No recipe produces
   such a band today.
 
-Measured as one request each, release build, one thread:
+Release build. Each property query has its own work allowance, separate
+from the thread or boss build.
 
 | Request | Main | This change |
 | --- | --- | --- |
-| properties of the thread, accuracy 1e-12 | exhausts 400M (second batch's evidence) | 20.0M work, 5 s |
+| properties of the thread, default accuracy (1e-12) | refuses `numbers.operation-budget` at 100,000,000 work in both runs | returns at 29,639,102 work |
 | properties of the threaded boss, accuracy 1e-12 | exhausts 400M after 2 minutes | exhausts 100M on the centroid |
 | properties of the threaded boss, accuracy 1e-9 | not measured | 22.6M work, 8 s |
+
+For the thread row, `origin-main-properties-twice.log` records the same
+query in two fresh processes on main (`7e8be9d97d0a`): both report
+`used: 100000000, exhausted: true`. On the measured candidate
+(`1886ea811fab`), `run5-restored-proof.log` records `used: 29639102,
+exhausted: false`. Two independent validation runs of the query returned
+the same charge and the expected enclosures. The earlier 20.0M figure
+was not the baseline for this comparison.
 
 The thread's volume encloses 46.08 pi^2, the closed form for a round
 section of radius 0.6 turned 16 pi at radius 8. The threaded boss's volume

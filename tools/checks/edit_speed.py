@@ -119,7 +119,7 @@ def prepare(app, epoch):
     old = '                radius: native::number(radius, "fillet radius")?,'
     assert text.count(old) == 1, "unexpected released fillet constructor"
     adapter.write_text(text.replace(
-        old, old + "\n                overflow: None,\n                corner: None,"))
+        old, old + "\n                overflow: None,\n                corner: None,\n                setback: None,"))
     return original
 
 

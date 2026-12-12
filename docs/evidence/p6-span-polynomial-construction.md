@@ -28,6 +28,6 @@ Only `00005387` changed work: native admission fell from 18,031,565 to 18,031,55
 
 ## Rerun
 
-Verify the STEP bytes against the [frozen source hashes](../research/step-census/source-hashes.json). Build `catallax-import`'s `span_polynomials` example in release mode and pass `STEP 571 6`. In the baseline build, use the same example but call `surface.span_polynomials(span, &dec)` in place of the cached evaluator. Pass `--coefficients` in a separate run to compare ordered exact coefficients without timing serialization.
+Verify the STEP bytes against the [frozen source hashes](../research/step-census/source-hashes.json). Build `catallax-import`'s `span_polynomials` example in release mode and pass the path to the `00002175` STEP file. In the baseline build, use the same example but call `surface.span_polynomials(span, &dec)` in place of the cached evaluator. Pass `--coefficients` in a separate run to compare ordered exact coefficients without timing serialization.
 
 For the capped comparison, use the unmodified `opened_import` observer with `CATALLAX_THREADS=1`, a 600-second observation limit, and the rows classified `all_solids_valid_after_builder` in the P1 table. Compare the full records apart from work counters, compare each written STEP SHA-256, and compare the work counters separately.

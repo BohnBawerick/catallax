@@ -75,9 +75,9 @@ struct Filters {
     /// Where each chart's samples can be, built together when a projection
     /// first scans a carrier of several charts.
     patches: OnceLock<Vec<Patch>>,
-    /// Each chart's binary64 enclosure, compiled when a scan first samples
-    /// the chart.
-    charts: Vec<OnceLock<EnclosingChart>>,
+    /// Each chart's binary64 enclosure, kept from when a scan first samples
+    /// the chart. A chart that no scan samples keeps none.
+    charts: Vec<OnceLock<Box<EnclosingChart>>>,
     #[cfg(test)]
     exhaustive: bool,
 }
@@ -182,25 +182,35 @@ impl Carrier {
         })
     }
 
-    fn patches(&self, dec: &Decider) -> Result<&[Patch], Error> {
+    /// Where each chart's samples can be. The call that builds them compiles
+    /// every chart, and hands those enclosures back, in chart order, for the
+    /// scan that asked: it keeps the ones of the charts it samples
+    /// ([`Self::keep`]) and drops the rest.
+    fn patches(&self, dec: &Decider) -> Result<(&[Patch], Vec<Option<EnclosingChart>>), Error> {
         if let Some(patches) = self.filters.patches.get() {
-            return Ok(patches);
+            return Ok((patches, Vec::new()));
         }
         let mut patches = Vec::with_capacity(self.charts.len());
+        let mut compiled = Vec::with_capacity(self.charts.len());
         for chart in &self.charts {
             let enclosing = chart.enclosing(dec).map_err(mapped)?;
             patches.push(enclosing.patch());
+            compiled.push(Some(enclosing));
         }
-        Ok(self.filters.patches.get_or_init(|| patches))
+        Ok((self.filters.patches.get_or_init(|| patches), compiled))
     }
 
     fn enclosing(&self, chart: usize, dec: &Decider) -> Result<&EnclosingChart, Error> {
-        let cell = &self.filters.charts[chart];
-        if let Some(enclosing) = cell.get() {
+        if let Some(enclosing) = self.filters.charts[chart].get() {
             return Ok(enclosing);
         }
         let enclosing = self.charts[chart].enclosing(dec).map_err(mapped)?;
-        Ok(cell.get_or_init(|| enclosing))
+        Ok(self.keep(chart, enclosing))
+    }
+
+    /// Keeps a chart's enclosure for the scans to come.
+    fn keep(&self, chart: usize, enclosing: EnclosingChart) -> &EnclosingChart {
+        self.filters.charts[chart].get_or_init(|| Box::new(enclosing))
     }
 
     /// This carrier with its samples evaluated in binary64 where that
@@ -696,11 +706,20 @@ impl Carrier {
         let filtered = self.display.is_none();
         #[cfg(test)]
         let filtered = filtered && !self.filters.exhaustive;
-        let patches = if filtered && self.charts.len() > 1 {
+        let [first, second] = self.station_grid();
+        let grid = (first * second) as u64;
+        let (patches, mut compiled) = if filtered && self.charts.len() > 1 {
             dec.charge_work((self.charts.len() as u64).div_ceil(64))?;
-            Some(self.patches(dec)?)
+            if best.is_none() {
+                // With nothing held, the first chart's grid is sampled
+                // whatever the patches say, and it costs at least a unit a
+                // station.
+                dec.check_work_at_least(grid)?;
+            }
+            let (patches, compiled) = self.patches(dec)?;
+            (Some(patches), compiled)
         } else {
-            None
+            (None, Vec::new())
         };
         let mut order: Vec<(f64, usize)> = (0..self.charts.len())
             .map(|chart| {
@@ -728,9 +747,13 @@ impl Carrier {
             let enclosing = if filtered {
                 // The grid costs at least a unit a station, and its own
                 // charge is known only once the chart is compiled.
-                let [first, second] = self.station_grid();
-                dec.check_work_at_least((first * second) as u64)?;
-                Some(self.enclosing(chart, dec)?)
+                dec.check_work_at_least(grid)?;
+                // The scan that built the patches has compiled this chart
+                // already.
+                Some(match compiled.get_mut(chart).and_then(Option::take) {
+                    Some(enclosing) => self.keep(chart, enclosing),
+                    None => self.enclosing(chart, dec)?,
+                })
             } else {
                 None
             };
@@ -1776,12 +1799,14 @@ mod tests {
             &mut Decider::default(),
         )
         .unwrap();
-        for (budget, patches_expected) in [(0, false), (2, true)] {
+        // Neither the charge for ordering the charts nor, once that is paid,
+        // the five stations of a first grid fit.
+        for budget in [0, 2, 6] {
             let (result, work) = with_operation_budget(budget, || {
                 curve.project([5.0, 17.0, 12.0], None, &mut Decider::default())
             });
             assert!(result.is_err() && work.exhausted);
-            assert_eq!(curve.0.filters.patches.get().is_some(), patches_expected);
+            assert!(curve.0.filters.patches.get().is_none());
             assert!(
                 curve
                     .0

@@ -575,12 +575,25 @@ impl Ball {
             precision: self.precision,
         }
     }
+    /// The series runs in machine words where it fits them
+    /// ([`small::series`]) and in big integers where it does not
+    /// ([`Self::series_wide`]), to the same ball.
     fn trig(&self, cosine: bool) -> Self {
-        self.trig_by(cosine, true)
+        let p = self.precision;
+        let Some((term, square, g)) = self.series_start(cosine) else {
+            return Self::bounds(Rational::from_i64(-1), Rational::one(), p);
+        };
+        let (sum, error) = match small::series(&term, &square, cosine, g) {
+            Some((sum, last)) => (sum, last.magnitude()),
+            None => Self::series_wide(term, &square, cosine, g),
+        };
+        sum.inflate(&error).with_precision(p)
     }
-    /// With `small` the series runs in machine words where it fits them
-    /// ([`small::series`]), to the same ball.
-    fn trig_by(&self, cosine: bool, small: bool) -> Self {
+    /// The argument less its whole turns, as the series takes it: the first
+    /// term, what a term is multiplied by before its divisor, and the
+    /// working precision. `None` where the reduced argument is too wide to
+    /// sum.
+    fn series_start(&self, cosine: bool) -> Option<(Self, Self, u32)> {
         let p = self.precision;
         let extra = if self.mid.is_zero() {
             0
@@ -596,27 +609,26 @@ impl Ball {
         if reduced.magnitude() > Rational::from_i64(4)
             || reduced.rad() > Rational::from_ratio(1, 4).unwrap()
         {
-            return Self::bounds(Rational::from_i64(-1), Rational::one(), p);
+            return None;
         }
         let square = -reduced.square();
-        let mut term = if cosine {
-            scalar(1, g)
-        } else {
-            reduced.clone()
-        };
-        if small && let Some((sum, last)) = small::series(&term, &square, cosine, g) {
-            return sum.inflate(&last.magnitude()).with_precision(p);
-        }
+        let term = if cosine { scalar(1, g) } else { reduced };
+        Some((term, square, g))
+    }
+    /// The series from [`Self::series_start`] summed in big integers: the
+    /// sum of the terms before the first one small enough to stop at, and
+    /// that term's size.
+    fn series_wide(mut term: Self, square: &Self, cosine: bool, g: u32) -> (Self, Rational) {
         let mut sum = term.clone();
         let mut k = 1u64;
         let eps = epsilon(g);
         let reuse = SERIES_RECIPROCALS.with_borrow(|tables| tables.wide.is_some());
         loop {
             let a = if cosine { 2 * k - 1 } else { 2 * k };
-            term = (&term * &square).divide_series_term(a * (a + 1), reuse);
+            term = (&term * square).divide_series_term(a * (a + 1), reuse);
             let error = term.magnitude();
             if a > 4 && error <= eps {
-                return sum.inflate(&error).with_precision(p);
+                return (sum, error);
             }
             sum = &sum + &term;
             k += 1;

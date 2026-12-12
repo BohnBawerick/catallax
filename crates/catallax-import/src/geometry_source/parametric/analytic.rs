@@ -134,15 +134,28 @@ impl AnalyticChart {
         Ok(LocalChart { angle, kind })
     }
 
-    /// What one sample is charged: about its ball operations, a sine or a
-    /// cosine at [`super::ex::TURN`].
+    /// What one sample is charged: a unit for each ball sum and product it
+    /// runs, and a sine or a cosine at [`super::ex::TURN`].
+    ///
+    /// Placing the local point in the frame takes nine products and nine
+    /// sums. The local point of a plane takes two products. On the other
+    /// kinds the azimuth takes a product, a sine and a cosine, and the radial
+    /// distance scales both. Then a cylinder scales its height, a product.
+    /// A cone scales its height and adds the slope's share to the radius,
+    /// two products and a sum. A sphere takes its latitude, the latitude's
+    /// sine and cosine, and scales both by the radius, three products. A
+    /// torus does the same about its minor circle and adds the major radius,
+    /// three products and a sum.
     fn tally(&self) -> u64 {
-        16 + super::ex::TURN
-            * match self.kind {
-                Kind::Plane => 0,
-                Kind::Cylinder(_) | Kind::Cone(..) => 2,
-                Kind::Sphere(_) | Kind::Torus(..) => 4,
-            }
+        const FRAME: u64 = 18;
+        let (local, turns) = match self.kind {
+            Kind::Plane => (2, 0),
+            Kind::Cylinder(_) => (4, 2),
+            Kind::Cone(..) => (6, 2),
+            Kind::Sphere(_) => (6, 4),
+            Kind::Torus(..) => (7, 4),
+        };
+        FRAME + local + super::ex::TURN * turns
     }
 
     pub(super) fn sample(
@@ -355,8 +368,7 @@ mod tests {
     use super::*;
     use crate::tolerant::native::NativeSurface;
 
-    #[test]
-    fn analytic_samples_keep_enclosures_and_invert_in_source_units() {
+    fn surfaces() -> ParsedStep {
         let bytes = b"ISO-10303-21;
 HEADER;
 FILE_DESCRIPTION(('analytic projection'),'2;1');
@@ -377,8 +389,47 @@ DATA;
 ENDSEC;
 END-ISO-10303-21;
 ";
+        ParsedStep::read(bytes, &mut Decider::default()).unwrap()
+    }
+
+    #[test]
+    fn a_sample_is_charged_a_unit_a_ball_operation() {
+        use catallax_numbers::with_operation_budget;
+
+        let source = surfaces();
+        let length = Rational::parse("1.25").unwrap();
+        // The frame takes 18 operations. The rest is counted by hand from
+        // the local point of each kind, with a sine or a cosine at 64.
+        for (id, uv, operations, turns) in [
+            (5, [0.125, -1.5], 18 + 2, 0),
+            (6, [312.0, -1.5], 18 + 4, 2),
+            (7, [39.0, -8.0], 18 + 6, 2),
+            (8, [70.0, -22.0], 18 + 6, 4),
+            (9, [223.0, 262.0], 18 + 7, 4),
+        ] {
+            let charts = source
+                .surface_charts(id, &length, AngleUnit::Degrees, &mut Decider::default())
+                .unwrap();
+            let point = uv.map(|value| {
+                let exact = Rational::from_f64_exact(value).unwrap();
+                [exact.clone(), exact]
+            });
+            // The first sample fills the chart's constants. The second finds
+            // them kept. Each ends in a deadline check, a unit more.
+            for _ in 0..2 {
+                let (sample, work) = with_operation_budget(u64::MAX, || {
+                    charts[0].sample_box(&point, 96, &mut Decider::default())
+                });
+                sample.unwrap();
+                assert_eq!(work.used, operations + 64 * turns + 1, "surface #{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn analytic_samples_keep_enclosures_and_invert_in_source_units() {
         let mut dec = Decider::default();
-        let source = ParsedStep::read(bytes, &mut dec).unwrap();
+        let source = surfaces();
         let length = Rational::parse("1.25").unwrap();
         for (id, uv) in [
             (5, [0.125, -1.5]),

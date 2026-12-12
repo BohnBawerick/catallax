@@ -109,6 +109,7 @@ fn complete_rims_clear_finite_arc_neighbours_in_both_nesting_directions() {
 const D_SHAPED_HOLE_MAIN_WORK: [u64; 2] = [7_724, 7_724];
 const OUTER_HALF_ANNULUS_MAIN_WORK: u64 = 9_728;
 const HALF_ANNULUS_SURFACE_MAIN_WORK: [u64; 2] = [22_074, 22_074];
+const SHORT_ARC_RECORDED_MAIN_WORK: [u64; 2] = [16_828, 16_828];
 // Without and with whole turns added to the arcs' parameters.
 const HALF_ANNULUS_RECORDED_MAIN_WORK: [[u64; 2]; 2] = [[13_730, 13_730], [13_730, 13_730]];
 
@@ -268,6 +269,156 @@ fn recorded_rim_near_inner_arc(turns: bool) -> (NumericalDefinition, Rational) {
     (definition, radius)
 }
 
+// A hole bounded by five radians of the unit circle and the line joining the
+// arc's ends, inside a complete outer circle, with a complete rim at
+// (0.95, 0) inside the hole. The arc's parameters start at 2^126 + 39/4,
+// where a 128-bit parameter cannot place a sample on the arc.
+fn rim_inside_arc_with_huge_parameters() -> NumericalDefinition {
+    let (mut face, mut edges) = split_annulus("0", false);
+    let unit = match &edges[2].curve {
+        Curve::Circle(circle) => circle.clone(),
+        _ => unreachable!(),
+    };
+    let mut rim = unit.clone();
+    rim.center = RPoint3::new(q("0.95"), q("0"), q("0")).to_real();
+    rim.radius_sq = q("0.000001").into();
+    edges[1].curve = Curve::Circle(rim);
+    edges.truncate(2);
+
+    // The hole turns clockwise, so the arc runs from its last parameter.
+    let start = Rational::one().mul_pow2(126) + q("39/4");
+    let parameters = [&start + &q("5"), start];
+    let ends = parameters.each_ref().map(|parameter| {
+        let angle = Ball::from_rational(parameter, 512);
+        [angle.cos().mid(), angle.sin().mid()]
+    });
+    // The arc is centred near angle 0.02, so both ends are west of the rim.
+    assert!(ends[0][0] < q("-0.7") && ends[0][1] > q("0.5"));
+    assert!(ends[1][0] < q("-0.7") && ends[1][1] < q("-0.5"));
+    edges.push(NumericalEdge {
+        key: "arc".into(),
+        curve: Curve::Circle(unit),
+        parameters,
+        vertices: [2, 3],
+    });
+    edges.push(NumericalEdge {
+        key: "chord".into(),
+        curve: Curve::Line(catallax_shapes::Line {
+            origin: RPoint3::new(ends[1][0].clone(), ends[1][1].clone(), q("0")).to_real(),
+            dir: RVector3::new(&ends[0][0] - &ends[1][0], &ends[0][1] - &ends[1][1], q("0"))
+                .to_real(),
+        }),
+        parameters: [q("0"), q("1")],
+        vertices: [3, 2],
+    });
+    let rim_start = [q("0.951"), q("0")];
+    face.loops[1] = [[0, 1], [1, 0]]
+        .into_iter()
+        .zip(2..)
+        .map(|(uv, edge)| NumericalTrim {
+            tag: CopyTag::Independent,
+            edge,
+            sense: Sense::Same,
+            uv: uv.map(|end| ends[end].clone()),
+        })
+        .collect();
+    face.loops.push(vec![NumericalTrim {
+        tag: CopyTag::Independent,
+        edge: 1,
+        sense: Sense::Reversed,
+        uv: [rim_start.clone(), rim_start.clone()],
+    }]);
+    let [arc_start, arc_end] = ends;
+    NumericalDefinition {
+        name: "rim inside an arc with huge parameters".into(),
+        vertices: [[q("3"), q("0")], rim_start, arc_start, arc_end]
+            .into_iter()
+            .enumerate()
+            .map(|(index, [x, y])| NumericalVertex {
+                key: format!("v{index}"),
+                position: [x, y, q("0")],
+            })
+            .collect(),
+        edges,
+        faces: vec![face],
+    }
+}
+
+// A hole whose top edge steps down along a clockwise arc of 0.0002 radians
+// of the unit circle, from (1, 0.0001) to (1, -0.0001), and a complete rim
+// at (0.5, 0) outside it. The arc's trim declares its ends 0.0005 nearer the
+// carrier's centre and 0.0005 further out. Both are within a tolerance of
+// 0.001, and they sit the other way round as seen from that centre.
+fn rim_beside_short_arc_with_swapped_ends() -> NumericalDefinition {
+    let (mut face, mut edges) = split_annulus("0", false);
+    let unit = match &edges[2].curve {
+        Curve::Circle(circle) => circle.clone(),
+        _ => unreachable!(),
+    };
+    let mut rim = unit.clone();
+    rim.center = RPoint3::new(q("0.5"), q("0"), q("0")).to_real();
+    rim.radius_sq = q("0.0001").into();
+    edges[1].curve = Curve::Circle(rim);
+    edges.truncate(2);
+
+    let corners = [
+        ["0.9995", "-0.0001"],
+        ["1.0005", "0.0001"],
+        ["1.2", "-0.0001"],
+        ["1.2", "-0.1"],
+        ["0.9", "-0.1"],
+        ["0.9", "0.0001"],
+    ]
+    .map(|corner| corner.map(q));
+    edges.push(NumericalEdge {
+        key: "arc".into(),
+        curve: Curve::Circle(unit),
+        parameters: [q("0.0001"), q("-0.0001")],
+        vertices: [2, 3],
+    });
+    for index in 1..6 {
+        let [from, to] = [&corners[index], &corners[(index + 1) % 6]];
+        edges.push(NumericalEdge {
+            key: format!("side-{index}"),
+            curve: Curve::Line(catallax_shapes::Line {
+                origin: RPoint3::new(from[0].clone(), from[1].clone(), q("0")).to_real(),
+                dir: RVector3::new(&to[0] - &from[0], &to[1] - &from[1], q("0")).to_real(),
+            }),
+            parameters: [q("0"), q("1")],
+            vertices: [2 + index, 2 + (index + 1) % 6],
+        });
+    }
+    face.loops[1] = (0..6)
+        .map(|index| NumericalTrim {
+            tag: CopyTag::Independent,
+            edge: 2 + index,
+            sense: Sense::Same,
+            uv: [corners[index].clone(), corners[(index + 1) % 6].clone()],
+        })
+        .collect();
+    let rim_start = [q("0.51"), q("0")];
+    face.loops.push(vec![NumericalTrim {
+        tag: CopyTag::Independent,
+        edge: 1,
+        sense: Sense::Reversed,
+        uv: [rim_start.clone(), rim_start.clone()],
+    }]);
+    NumericalDefinition {
+        name: "rim beside a short arc with swapped ends".into(),
+        vertices: [[q("3"), q("0")], rim_start]
+            .into_iter()
+            .chain(corners)
+            .enumerate()
+            .map(|(index, [x, y])| NumericalVertex {
+                key: format!("v{index}"),
+                position: [x, y, q("0")],
+            })
+            .collect(),
+        edges,
+        faces: vec![face],
+    }
+}
+
 // The sampled polygon check alone, which decided nesting before the arcs did.
 fn polygon_check(face: &NumericalFace, edges: &[NumericalEdge]) -> Result<(), Refusal> {
     let dec = &mut Decider::default();
@@ -293,11 +444,13 @@ fn admits_within<T>(main_work: u64, admit: impl FnOnce() -> Result<T, Refusal>) 
 fn a_complete_rim_between_a_chord_and_its_arc_is_decided_against_the_arc() {
     let tolerance = q("1/1000");
     let (mut face, mut edges) = rim_between_chord_and_arc();
-    for reverse_normal in [false, true] {
-        if reverse_normal {
+    // The second pass turns both arcs' circles to face away from the plane
+    // and negates their parameters, which leaves every point where it was.
+    for away in [false, true] {
+        if away {
             for edge in &mut edges[2..4] {
                 let Curve::Circle(circle) = &mut edge.curve else {
-                    unreachable!();
+                    unreachable!()
                 };
                 circle.normal = RVector3::new(q("0"), q("0"), q("-1")).to_real();
                 edge.parameters = edge.parameters.each_ref().map(|parameter| -parameter);
@@ -389,82 +542,17 @@ fn a_rim_in_the_bay_of_a_half_annular_hole_admits_within_the_base_allowance() {
 }
 
 #[test]
-fn a_recorded_arc_with_a_collapsed_sample_still_refuses_a_nested_rim() {
-    let (mut face, mut edges) = split_annulus("0", false);
-    let Curve::Circle(unit) = edges[2].curve.clone() else {
-        unreachable!();
-    };
+fn an_arc_that_cannot_be_sampled_still_decides_the_rim_inside_it() {
     let radius = q("0.001");
-    let rim_start = [q("0.951"), q("0")];
-    edges[1].curve = Curve::Circle(Circle {
-        center: RPoint3::new(q("0.95"), q("0"), q("0")).to_real(),
-        radius_sq: (&radius * &radius).into(),
-        ..unit.clone()
-    });
-    edges.truncate(2);
-    let start = Rational::one().mul_pow2(126) + q("39/4");
-    let parameters = [&start + &q("5"), start];
-    let ends = parameters.each_ref().map(|parameter| {
-        let angle = Ball::from_rational(parameter, 512);
-        [angle.cos().mid(), angle.sin().mid()]
-    });
-    assert!(ends[0][0] < q("-0.7") && ends[0][1] > q("0.5"));
-    assert!(ends[1][0] < q("-0.7") && ends[1][1] < q("-0.5"));
-    edges.extend([
-        NumericalEdge {
-            key: "arc".into(),
-            curve: Curve::Circle(unit),
-            parameters,
-            vertices: [2, 3],
-        },
-        NumericalEdge {
-            key: "chord".into(),
-            curve: Curve::Line(catallax_shapes::Line {
-                origin: RPoint3::new(ends[1][0].clone(), ends[1][1].clone(), q("0")).to_real(),
-                dir: RVector3::new(&ends[0][0] - &ends[1][0], &ends[0][1] - &ends[1][1], q("0"))
-                    .to_real(),
-            }),
-            parameters: [q("0"), q("1")],
-            vertices: [3, 2],
-        },
-    ]);
-    face.loops[1] = [[0, 1], [1, 0]]
-        .into_iter()
-        .zip(2..)
-        .map(|(uv, edge)| NumericalTrim {
-            tag: CopyTag::Independent,
-            edge,
-            sense: Sense::Same,
-            uv: uv.map(|end| ends[end].clone()),
-        })
-        .collect();
-    face.loops.push(vec![NumericalTrim {
-        tag: CopyTag::Independent,
-        edge: 1,
-        sense: Sense::Reversed,
-        uv: [rim_start.clone(), rim_start.clone()],
-    }]);
-    circle_clearance(&face, &edges, &radius, &mut Decider::default()).unwrap();
-    polygon_check(&face, &edges).unwrap();
-
-    let [arc_start, arc_end] = ends;
-    let mut definition = NumericalDefinition {
-        name: "rim inside a recorded arc with a collapsed sample".into(),
-        vertices: [[q("3"), q("0")], rim_start, arc_start, arc_end]
-            .into_iter()
-            .enumerate()
-            .map(|(index, [x, y])| NumericalVertex {
-                key: format!("v{index}"),
-                position: [x, y, q("0")],
-            })
-            .collect(),
-        edges,
-        faces: vec![face],
-    };
+    let mut definition = rim_inside_arc_with_huge_parameters();
     let options = NumericalOptions {
         tolerance_mm: radius.clone(),
         ..NumericalOptions::default()
     };
+    // The sampled polygon of the arc misses the rim and passes on its own.
+    let face = &definition.faces[0];
+    circle_clearance(face, &definition.edges, &radius, &mut Decider::default()).unwrap();
+    polygon_check(face, &definition.edges).unwrap();
     for _ in 0..2 {
         let error = admit_recorded(
             BodyKind::Surface,
@@ -482,6 +570,29 @@ fn a_recorded_arc_with_a_collapsed_sample_still_refuses_a_nested_rim() {
 }
 
 #[test]
+fn a_short_arc_with_swapped_declared_ends_keeps_its_rim_outside() {
+    let radius = q("0.001");
+    let mut definition = rim_beside_short_arc_with_swapped_ends();
+    let options = NumericalOptions {
+        tolerance_mm: radius.clone(),
+        ..NumericalOptions::default()
+    };
+    for main_work in SHORT_ARC_RECORDED_MAIN_WORK {
+        admits_within(main_work, || {
+            admit_recorded(
+                BodyKind::Surface,
+                definition.clone(),
+                Vec::new(),
+                options.clone(),
+                &radius,
+                &mut Decider::default(),
+            )
+        });
+        definition.faces[0].loops.swap(1, 2);
+    }
+}
+
+#[test]
 fn a_rim_centre_on_a_chord_or_at_a_carrier_centre_is_still_decided() {
     let trim = |from: [&str; 2], to: [&str; 2]| NumericalTrim {
         tag: CopyTag::Independent,
@@ -490,6 +601,8 @@ fn a_rim_centre_on_a_chord_or_at_a_carrier_centre_is_still_decided() {
         uv: [from.map(q), to.map(q)],
     };
     let (mut face, edges) = split_annulus("1", false);
+    // Decides a rim centre against one boundary. Each listed trim is an arc:
+    // its carrier's centre, its turn and whether it is over a half turn.
     type Arc = (usize, [&'static str; 2], Sign, bool);
     let mut decide = |boundary: Vec<NumericalTrim>, arcs: &[Arc], center: [&str; 2]| {
         face.loops = vec![boundary];
@@ -502,15 +615,9 @@ fn a_rim_centre_on_a_chord_or_at_a_carrier_centre_is_still_decided() {
                     center: center.map(q),
                     arcs: arcs
                         .iter()
-                        .map(|&(index, center, turn, wide)| {
-                            (
-                                index,
-                                HoldingArc {
-                                    center: center.map(q),
-                                    turn,
-                                    wide,
-                                },
-                            )
+                        .map(|&(trim, center, turn, wide)| {
+                            let center = center.map(q);
+                            (trim, HoldingArc { center, turn, wide })
                         })
                         .collect(),
                 },
@@ -519,11 +626,24 @@ fn a_rim_centre_on_a_chord_or_at_a_carrier_centre_is_still_decided() {
         .inside(1, 0)
     };
     let (origin, east, west) = (["0", "0"], ["1", "0"], ["-1", "0"]);
+    let counter = Sign::Positive;
+
+    // The unit circle as two counter-clockwise semicircles. Their chords are
+    // one diameter. A centre on it, or at the carrier's centre, is inside.
     let circle = || vec![trim(east, west), trim(west, east)];
-    let halves = [
-        (0, origin, Sign::Positive, false),
-        (1, origin, Sign::Positive, false),
-    ];
+    let halves = [(0, origin, counter, false), (1, origin, counter, false)];
+    for center in [
+        origin,
+        ["1/2", "0"],
+        ["-1/2", "0"],
+        ["0", "1/2"],
+        ["0", "-1/2"],
+    ] {
+        assert_eq!(decide(circle(), &halves, center), Some(true), "{center:?}");
+    }
+
+    // The upper half-annulus between radii 1 and 2. Its bay lies under the
+    // inner arc and beside both chords, and is outside.
     let annulus = || {
         vec![
             trim(["2", "0"], ["-2", "0"]),
@@ -533,7 +653,7 @@ fn a_rim_centre_on_a_chord_or_at_a_carrier_centre_is_still_decided() {
         ]
     };
     let both = [
-        (0, origin, Sign::Positive, false),
+        (0, origin, counter, false),
         (2, origin, Sign::Negative, false),
     ];
     for center in [
@@ -543,19 +663,60 @@ fn a_rim_centre_on_a_chord_or_at_a_carrier_centre_is_still_decided() {
         ["0", "1/2"],
         ["0", "-1/2"],
     ] {
-        assert_eq!(decide(circle(), &halves, center), Some(true), "{center:?}");
         assert_eq!(decide(annulus(), &both, center), Some(false), "{center:?}");
     }
-    assert_eq!(decide(annulus(), &both[..1], ["0", "3/2"]), Some(true));
+    // Between the arcs only the outer carrier holds the rim.
+    let outer = [(0, origin, counter, false)];
+    assert_eq!(decide(annulus(), &outer, ["0", "3/2"]), Some(true));
 
-    let half = || vec![trim(["0", "1"], ["0", "-1"]), trim(["0", "-1"], ["0", "1"])];
-    let offset = "1/1267650600228229401496703205376";
-    for x in [offset, "-1/1267650600228229401496703205376"] {
-        let arc = [(0, [x, "0"], Sign::Negative, false)];
-        assert_eq!(decide(half(), &arc, [offset, "-1/2"]), Some(true));
-        assert_eq!(decide(half(), &arc, ["-1/4", "0"]), Some(false));
+    // More than a half turn of the unit circle, closed by its chord at
+    // x = 3/5. The carrier's centre is inside and the far cap is outside.
+    let (top, bottom) = (["3/5", "4/5"], ["3/5", "-4/5"]);
+    let cut = || vec![trim(top, bottom), trim(bottom, top)];
+    let wide = [(0, origin, counter, true)];
+    for (center, inside) in [(origin, true), (["-1/2", "0"], true), (["4/5", "0"], false)] {
+        assert_eq!(decide(cut(), &wide, center), Some(inside), "{center:?}");
     }
 
+    // A clockwise semicircle from (0, 1) to (0, -1), closed by its chord,
+    // whose carrier's centre is rounded a hair off that chord, to either
+    // side. A rim centre just on the arc's side of the chord is in the half
+    // disk, also straight below the carrier's centre. One across the chord
+    // is not.
+    let half = || vec![trim(["0", "1"], ["0", "-1"]), trim(["0", "-1"], ["0", "1"])];
+    for (carrier, below) in [
+        (
+            ["1/1267650600228229401496703205376", "0"],
+            ["1/1267650600228229401496703205376", "-1/2"],
+        ),
+        (
+            ["-1/1267650600228229401496703205376", "0"],
+            ["1/1267650600228229401496703205376", "-1/2"],
+        ),
+    ] {
+        let arc = [(0, carrier, Sign::Negative, false)];
+        assert_eq!(decide(half(), &arc, below), Some(true), "{carrier:?}");
+        assert_eq!(
+            decide(half(), &arc, ["-1/4", "0"]),
+            Some(false),
+            "{carrier:?}"
+        );
+    }
+
+    // A clockwise arc of the unit circle shorter than the offsets of its
+    // declared ends, which sit the other way round, closed by its chord. A
+    // rim centre in line with it is in neither the arc nor the chord's side.
+    let short = || {
+        vec![
+            trim(["9995/10000", "-1/10000"], ["10005/10000", "1/10000"]),
+            trim(["10005/10000", "1/10000"], ["9995/10000", "-1/10000"]),
+        ]
+    };
+    let swapped = [(0, origin, Sign::Negative, false)];
+    assert_eq!(decide(short(), &swapped, ["1/2", "0"]), Some(false));
+
+    // The decision takes nothing from a request: it answers under an empty
+    // allowance and reports the trims it read as uncharged work.
     let (decided, work) = with_operation_budget(0, || decide(annulus(), &both, ["1/2", "0"]));
     assert_eq!(decided, Some(false));
     assert_eq!((work.used, work.exhausted), (0, false));

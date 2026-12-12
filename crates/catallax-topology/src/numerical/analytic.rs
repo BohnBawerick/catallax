@@ -286,6 +286,8 @@ struct ProjectedCircle {
     center: [Ball; 2],
     enclosing_radius: Rational,
     interior_radius: Option<Rational>,
+    // The sign of the circle's normal along the plane's, read with the
+    // interior radius. It is not zero where that radius is positive.
     facing: Sign,
 }
 
@@ -389,22 +391,44 @@ type EnclosedRims = BTreeMap<(usize, usize), EnclosedRim>;
 struct EnclosedRim {
     // The rim's projected centre, a point of its cleared disk.
     center: [Rational; 2],
+    // The arcs whose carrier disk holds that disk, by trim in the boundary.
     arcs: BTreeMap<usize, HoldingArc>,
 }
 
 #[derive(Debug)]
 struct HoldingArc {
+    // The carrier's projected centre.
     center: [Rational; 2],
+    // The way the trim turns round that centre in the face's parameters:
+    // positive is counter-clockwise.
     turn: Sign,
+    // Whether the trim's parameter span is more than a half turn. It is read
+    // only where the trim's ends cannot tell a short arc from a long one.
     wide: bool,
 }
 
 impl HoldingArc {
+    /// Whether the region between this arc and the chord from `a` to `b`,
+    /// its trim's declared ends, holds `point`, a point of the carrier disk.
+    ///
+    /// The ray from `point` straight away from the carrier's centre leaves
+    /// the carrier once. It meets the arc when its direction lies in the
+    /// angle the arc turns through at that centre, from `a` to `b`. The
+    /// region holds the point when that ray meets exactly one of the arc
+    /// and the chord.
     fn segment_holds(&self, a: &[Rational; 2], b: &[Rational; 2], point: &[Rational; 2]) -> bool {
         let center = &self.center;
         let from = side(center, a, point);
         let to = side(center, b, point);
         let against = opposite(self.turn);
+        // Where the ends sit round the centre gives the angle. Ends more than
+        // a quarter turn apart leave no doubt: under a half turn when `b` is
+        // on the turning side of `a`, over when it is on the other. Closer
+        // ends bound a narrow wedge, and the arc is that wedge or all the
+        // rest, as its parameter span says. Declared ends that sit the other
+        // way round, as the tolerance allows on a very short arc, bound the
+        // same wedge: the ray crosses the short join from a declared end to
+        // the arc's own end exactly when it runs between their directions.
         let across = super::orient(center, a, b).sign();
         let apart = (0..2)
             .map(|axis| (&a[axis] - &center[axis]) * (&b[axis] - &center[axis]))
@@ -418,12 +442,16 @@ impl HoldingArc {
                 _ if across == self.turn => under,
                 _ => over,
             }
-        } else if self.wide {
-            across != against || over
         } else {
-            across == self.turn && under
+            let between = match across {
+                Sign::Zero => false,
+                _ if across == self.turn => under,
+                _ => !over,
+            };
+            between != self.wide
         };
-
+        // The chord's ends lie either side of the ray's line, and the point
+        // moves towards the chord's line as it moves away from the centre.
         let ahead = super::orient(a, b, point);
         let nearing = moved(&(&ahead - &super::orient(a, b, center)), a, b);
         let meets_chord = from != to && nearing == opposite(moved(&ahead, a, b));
@@ -453,6 +481,24 @@ impl<'a> ClearedCircles<'a> {
         complete_circle(&self.face.loops[index], self.edges).is_some()
     }
 
+    /// Whether the complete rim `circle` lies inside `boundary`, decided
+    /// against that boundary's lines and arcs. It is `None` when no arc's
+    /// carrier holds the rim, and the polygon witness then stands.
+    ///
+    /// Clearance left the rim's whole disk off the boundary, so every point
+    /// of the disk has the same answer and the centre gives it. The boundary
+    /// winds round the centre as the polygon of its trims' declared ends
+    /// does, plus once for each arc whose region between arc and chord holds
+    /// the centre. A carrier clear of the rim holds its arc and chord, so it
+    /// adds nothing. `HoldingArc::segment_holds` decides the others.
+    ///
+    /// No sampled point is read. An arc is placed by its trim's declared
+    /// ends, which admission holds to the curve within the tolerance, by its
+    /// parameter span and by the way it turns. The answer is exact for that
+    /// boundary and never a refusal, because `moved` breaks every tie. It
+    /// charges nothing, so an allowance that covered the polygon checks
+    /// still covers the face. The trims it reads and its arithmetic are
+    /// counted as uncharged work.
     pub(super) fn inside(&self, circle: usize, boundary: usize) -> Option<bool> {
         let rim = self.enclosed.get(&(circle, boundary))?;
         let point = &rim.center;
@@ -460,6 +506,7 @@ impl<'a> ClearedCircles<'a> {
         for (index, trim) in self.face.loops[boundary].iter().enumerate() {
             count_uncharged_work(1);
             let [a, b] = &trim.uv;
+            // The chord's own crossing of the ray to the right.
             inside ^= (a[1] > point[1]) != (b[1] > point[1])
                 && (side(a, b, point) == Sign::Positive) == (b[1] > a[1]);
             if let Some(arc) = rim.arcs.get(&index) {
@@ -473,11 +520,14 @@ impl<'a> ClearedCircles<'a> {
 // The side of the line from `a` to `b` that holds `point` after a move by
 // (e, e^2), for every small enough positive e. The move keeps a point of an
 // open disk inside it and takes it off every line through two distinct
-// points, so a centre on a chord or in line with a vertex still has a side.
+// points, so a centre on a chord or in line with a trim's end has a side.
 fn side(a: &[Rational; 2], b: &[Rational; 2], point: &[Rational; 2]) -> Sign {
     moved(&super::orient(a, b, point), a, b)
 }
 
+// The sign after that move of `value`, which is the orientation of `a`, `b`
+// and the point, or that orientation less a fixed one. Either gains
+// e^2 (b.x - a.x) - e (b.y - a.y).
 fn moved(value: &Rational, a: &[Rational; 2], b: &[Rational; 2]) -> Sign {
     let sign = |order| match order {
         Ordering::Less => Sign::Negative,
@@ -485,7 +535,6 @@ fn moved(value: &Rational, a: &[Rational; 2], b: &[Rational; 2]) -> Sign {
         Ordering::Greater => Sign::Positive,
     };
     match value.sign() {
-        // orient gains e^2 (b.x - a.x) - e (b.y - a.y).
         Sign::Zero => match a[1].cmp(&b[1]) {
             Ordering::Equal => sign(b[0].cmp(&a[0])),
             order => sign(order),

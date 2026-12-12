@@ -156,13 +156,13 @@ impl NumericalRadiusLaw {
                 "a run into a corner needs a flat length past its corner and a setback past that",
             ));
         }
-        if setback > total {
-            return Err(Refusal::new(
-                "fillet.setback-too-long",
-                format!(
-                    "the corner setback, {setback:.6} mm, is longer than its edge, {total:.6} mm"
-                ),
-            ));
+        // Whether the setback fits its edge is the caller's to say, from the
+        // edge's own length. The length measured here is a binary64 sum and
+        // can fall a rounding short of it, so the run is placed within what
+        // was measured.
+        let setback = setback.min(total);
+        if flat >= setback {
+            return Err(bad("a corner's run is too short for the guide"));
         }
         // The parameter grows away from a corner at the guide's start and
         // towards one at its end.

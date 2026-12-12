@@ -16,13 +16,19 @@ That control uses `admit_recorded` at 0.0005 mm. Recorded admission trusts the f
 
 At a split arc, two joins to the same declared end cancel when they return to the same geometric endpoint. Equal enclosure midpoints alone do not establish identity. A circle's cosine axis does not depend on its normal; reversing both normal and parameter preserves its sine term. Equivalent ends share a representative in the intersection of their enclosures. At declared radius 0.9998 the split unit semicircle puts the point in the bay even though both joins pass through it. That point winding does not establish clearance of its entire displacement disk.
 
-The complete recorded fixtures distinguish four cases:
+The complete recorded fixtures distinguish five cases:
 
 - Split the inner arc of radius 1.00001 at 0.000001 radians. Reverse the next arc's parameters and scale its normal by −√3 and its reference direction by √2. Its center and squared radius use the exact zero √(3 + 2√2) − (1 + √2). Move the shared declared join inward by 0.00098 mm. A tiny half-disk 0.001015 mm inward has a 0.001 mm witness disk that hits the cancelling joins but misses the true arcs. The exact predicate compares centers and squared radii, proves parallel axes by their cross product, and proves direction by the sign of their dot product. It runs only when an intervening join needs an identity certificate. If the required proof exhausts its budget, admission returns `numerical.invalid-trim` instead of assuming the joins are separate.
 - Route the outer loop through a radius-10,000,000 mm edge-on arc at the witness height. Its projected carrier spans the witness; its finite span from x = 2 to x ≈ 1.5 does not. When the carrier test ties, enclose the finite span as four rational quadratics. Their weights are positive, so the direction from the witness is that of the numerator. A subspan contracts to its chord only when its three Bernstein controls and the two endpoint representatives lie in the same open coordinate half-plane. A span that cannot be separated at clearance precision leaves the winding unresolved.
 
 - Split two **distinct** circles at parameter zero. Increase the second squared radius to `s` and translate its center to `h − √s` on the x axis. Their exact parameter origins still coincide at `(h, 0)`. Main admits the tiny half-disk in the bay; comparing those origins cancels the joins and removes that false admission.
 - Put the physical half-disk endpoint at `(1.0001, 0)`, declare its witness at `(0.9992, 0)`, and declare the inner arc's split at `(0.99902, 0)`. The witness lies on the joins but its displacement disk reaches the unit arc. This valid face must build even if the algebraic join proof has zero work available. All true arcs and retained line chords get a clearance check before any obstructing join can require an identity proof.
+
+- Split the algebraically reparameterized arc a second time, at +0.00002 radians. Move both declared ends inward by 0.00098 mm and increase the following radius by 0.000000001 mm. The witness disk hits both joins, but the second pair of endpoint boxes is disjoint. That alone prevents a strict contradiction. The public call must build as on main, and the nesting check must reach that answer with zero identity-proof work.
+
+The point test first asks whether even cancelling every candidate through the point could contradict the polygon. A refusal still requires clearance of the true geometry and certification of the joins. A disjoint box or a rational mismatch in any coordinate or frame prevents an earlier algebraic equality from consuming the proof allowance. Only an identity needed after these checks can refuse on exhaustion.
+
+**Open, inherited from main:** At a parameter-zero split, move the second center out of the plane by 0.0000001 mm at the recorded tolerance of 0.0005 mm. The 3D origins differ but project to the same point. Both main and the new test retain the bay admission; equality of just the projections is not certified here.
 
 ## Precision floor
 
@@ -38,15 +44,16 @@ The new checks keep the projected carrier coefficients from the frames already e
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Recorded half-disk in the bay, false admission removed | 11,830 | 11,710 | 324,889 | 378,738 | **16.57%** |
 | Distant edge-on span, false admission removed | 22,854 | 22,654 | 308,683 | 388,870 | **25.98%** |
-| Algebraically reparameterized circle at the join, false admission removed | 45,753 | 46,214 | 559,234 | 640,523 | **14.54%** |
-| Distinct circles with coincident parameter origins, false admission removed | 17,203 | 17,341 | 531,162 | 606,938 | **14.27%** |
-| Witness on joins but disk touching a true arc, still admitted | 17,987 | 17,987 | 526,089 | 645,128 | **22.63%** |
+| Algebraically reparameterized circle at the join, false admission removed | 45,753 | 46,214 | 559,234 | 641,385 | **14.69%** |
+| Distinct circles with coincident parameter origins, false admission removed | 17,203 | 17,341 | 531,162 | 607,464 | **14.37%** |
+| Witness on joins but disk touching a true arc, still admitted | 17,987 | 17,987 | 526,089 | 645,879 | **22.77%** |
+| Disjoint second split after an algebraic join, still admitted | 74,102 | 74,102 | 631,963 | 715,004 | **13.14%** |
 | Recorded half-disk with displaced UV end, still admitted | 11,830 | 11,830 | 322,704 | 414,397 | **28.41%** |
 | Disjoint tilted holes, private loop check, either order | 14,784 | 14,784 | 397,990 | 467,181 | **17.39%** |
 | Precision tie, witness inside the inner radius | 23,094 | 23,094 | 345,818 | 494,705 | **43.05%** |
 | Precision tie, witness outside the inner radius | 22,604 | 22,604 | 344,705 | 493,586 | **43.19%** |
 
-All nine synthetic comparisons exceed the 10% total-work threshold. Every unchanged admission keeps its allowance. The uncapped exact proof for the algebraic split charges 461 units more than main's false admission. At main's 45,753-unit cap, the public call still returns `numerical.invalid-trim` without exhausting the request. Run `cargo test -p catallax-topology --lib numerical::analytic::`. For the totals, record `work.used + work.refunded + work.uncharged` from the operation budget around each call, using the same fixtures on main.
+All ten synthetic comparisons exceed the 10% total-work threshold. Every unchanged admission keeps its allowance. The uncapped exact proof for the algebraic split charges 461 units more than main's false admission. At main's 45,753-unit cap, the public call still returns `numerical.invalid-trim` without exhausting the request. Run `cargo test -p catallax-topology --lib numerical::analytic::`. For the totals, record `work.used + work.refunded + work.uncharged` from the operation budget around each call, using the same fixtures on main.
 
 ## Phase 6 census
 
@@ -58,10 +65,10 @@ Each observer is built from a separate `git archive` of a full commit SHA, with 
 
 | Commit emitted by the observer | Allowance | Report SHA-256 |
 | --- | --- | --- |
-| `e7cfc6d584eae2aac854a0177edc447393c3eafd` | 20 million | `08712dcde2b5b83c3cbf39ad25a64975d5d1e3f01264efa48f8fbe30eb6184a1` |
-| `e7cfc6d584eae2aac854a0177edc447393c3eafd` | Uncapped | `02bc75d4823acda69bd6b4e57279fd8037373e95fd6822b0a56da47490f83f3d` |
-| `90c01348ee56a90c8126a43628935330c401b426` | 20 million | `bd77f3a8ed2960740350b4cf8e8c55ad2edb458cacaa7d57f1330b2f3a2bc3e7` |
-| `90c01348ee56a90c8126a43628935330c401b426` | Uncapped | `d2b5a371cf15a002cf36f6a30cd52f04ed3f54e1e2f8f2f597783389d8498d6a` |
+| `7e8be9d97d0a9c5c88054b12266153a62a0f7763` | 20 million | `4860bf29cdf71d7105c15ac4df98479fba3a8ce946300acb431a10f2bfc0310f` |
+| `7e8be9d97d0a9c5c88054b12266153a62a0f7763` | Uncapped | `ca70d6ceb7c57052d7a45d34d88e0df297cc3903a575b0af323b840c63c78e9b` |
+| `cc93314e9b27a526b46b3947fc4b383d292428c9` | 20 million | `f12199c4d6b578a79fbd90fd6690e25db9a6e665313d6a6127060a1a12e289f6` |
+| `cc93314e9b27a526b46b3947fc4b383d292428c9` | Uncapped | `fcc4f7d68eb9eaf652d25c43e500035f8bd1add0bc80efcb0f41a439675905e6` |
 
 The final reviewed commit has its own observer build and two fresh receipts. The verification record and PR body carry its literal commit SHA and both report hashes outside the commit they identify. They must differ from the implementation receipts: the commit SHA is part of every hashed row, not a label added to a digest from an earlier run.
 
@@ -69,9 +76,9 @@ Hash 822 LF-terminated, compact JSON rows in model-ID order: `[id,measured_commi
 
 | Allowance | Stage | Charged, both | Total, main | Total, head |
 | --- | --- | ---: | ---: | ---: |
-| 20 million | Open | 2,601,051,195 | 13,662,552,231 | 13,764,069,541 |
+| 20 million | Open | 2,601,051,183 | 13,662,550,599 | 13,764,067,909 |
 | 20 million | Export | 445,324,426 | 4,393,984,656 | 4,393,984,656 |
-| Uncapped | Open | 2,926,612,703,482 | 4,566,454,456,379 | 4,566,562,123,827 |
+| Uncapped | Open | 2,926,612,703,470 | 4,566,454,454,747 | 4,566,562,122,195 |
 | Uncapped | Export | 891,755,478 | 6,936,688,310 | 6,936,688,310 |
 
 Total open-plus-export work changed on 96 controls at 20 million and 101 uncapped. **No census control exceeded 10%.** The largest rise at either allowance was 3.39% on `00004862`, from 11,892,961 to 12,296,392 units.

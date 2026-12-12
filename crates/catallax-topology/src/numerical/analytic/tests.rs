@@ -1227,15 +1227,16 @@ fn a_later_disjoint_split_needs_no_earlier_join_proof() {
         ..Default::default()
     });
     wind.check(&sampled, &dec).unwrap();
-    admit_recorded(
-        BodyKind::Surface,
-        def,
-        Vec::new(),
-        NumericalOptions::default(),
-        &q("0.0005"),
-        &mut Decider::default(),
-    )
-    .unwrap();
+    admits_within(74_102, || {
+        admit_recorded(
+            BodyKind::Surface,
+            def,
+            Vec::new(),
+            NumericalOptions::default(),
+            &q("0.0005"),
+            &mut Decider::default(),
+        )
+    });
 }
 
 #[test]

@@ -57,6 +57,16 @@ pub enum FilletCorner {
     Curvature,
 }
 
+/// How a curvature corner fits its transition into the available edge lengths.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilletFit {
+    /// Shorten all transitions to the shortest available run.
+    Reduce,
+    /// Shorten only the transitions that would overrun their edge.
+    Taper,
+}
+
 /// A station measured along a selected input edge from one of its endpoints.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -290,6 +300,9 @@ pub enum Operation {
         /// radii when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         setback: Option<Number>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// How to fit a curvature transition on an edge shorter than its setback.
+        fit: Option<FilletFit>,
     },
     /// Edges rounded by explicitly oriented radius laws.
     FilletVariable {

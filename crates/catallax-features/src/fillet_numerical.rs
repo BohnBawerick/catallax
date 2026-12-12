@@ -76,6 +76,11 @@ fn uv_at(curve: &BSplineCurve, t: &Rational, dec: &Decider) -> Result<[Rational;
     let p = curve.evaluate_box([t, t], 128, dec)?;
     Ok([p[0].mid(), p[1].mid()])
 }
+fn nearest_turn(angle: &Rational, near: &Rational) -> Rational {
+    let turns = ((near - angle).to_f64_nearest() / std::f64::consts::TAU).round() as i64;
+    Ball::pi(128).mid().mul_pow2(1) * Rational::from_i64(turns)
+}
+
 fn plane_uv(surface: &Surface, p: &[Rational; 3], dec: &Decider) -> Result<[Rational; 2], Refusal> {
     let p = p.each_ref().map(|v| Ball::from_rational(v, 128));
     Ok(surface
@@ -249,7 +254,16 @@ fn project(
     tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<Rational, Refusal> {
-    let mut bounds = edge.parameters.clone();
+    project_with_bounds(edge, point, edge.parameters.clone(), tolerance, dec)
+}
+
+fn project_with_bounds(
+    edge: &NumericalEdge,
+    point: &[Rational; 3],
+    mut bounds: [Rational; 2],
+    tolerance: &Rational,
+    dec: &mut Decider,
+) -> Result<Rational, Refusal> {
     bounds.sort();
     let target = point.each_ref().map(Rational::to_f64_nearest);
     let (mut lo, mut hi) = (bounds[0].to_f64_nearest(), bounds[1].to_f64_nearest());

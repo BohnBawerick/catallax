@@ -174,6 +174,79 @@ fn morphing_sections_require_an_open_strip_with_a_corner_run() {
         );
     }
 
+    for section in [
+        NumericalFilletSection::Circular,
+        NumericalFilletSection::Curvature {
+            fullness: one.clone(),
+        },
+    ] {
+        let spine = walk(&guide, corner(&mut dec), ["0", "1"], &mut dec).unwrap();
+        let refusal = NumericalSplineFillet::fit_section(spine, &section, &mut dec).unwrap_err();
+        assert!(
+            refusal.detail.contains("a corner run requires"),
+            "{refusal:?}"
+        );
+    }
+    // The open fitting entry point must not hide a closed walk.
+    let circle = BSplineCurve::new(
+        2,
+        [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4]
+            .map(Rational::from_i64)
+            .to_vec(),
+        [
+            (4, 0),
+            (4, 4),
+            (0, 4),
+            (-4, 4),
+            (-4, 0),
+            (-4, -4),
+            (0, -4),
+            (4, -4),
+            (4, 0),
+        ]
+        .map(|(x, y)| point(x, y, 0))
+        .to_vec(),
+        (0..9)
+            .map(|i| {
+                if i % 2 == 0 {
+                    Real::one()
+                } else {
+                    Real::from_rational(Rational::from_ratio(1, 2).unwrap()).sqrt()
+                }
+            })
+            .collect(),
+        &mut dec,
+    )
+    .unwrap();
+    let supports = [
+        Surface::Plane(Plane::new(point(0, 0, 0), axis(0, 0, 1), axis(1, 0, 0), &mut dec).unwrap()),
+        Surface::Cylinder(
+            Cylinder::new(
+                point(0, 0, 0),
+                axis(0, 0, 1),
+                Real::from_i64(4),
+                axis(1, 0, 0),
+                &mut dec,
+            )
+            .unwrap(),
+        ),
+    ]
+    .map(|s| NumericalFilletSupport::new(s, -&one, &mut dec).unwrap());
+    let law = NumericalRadiusLaw::into_corner(&circle, &one, 0, &run, &mut dec).unwrap();
+    let closed = NumericalFilletSpine::walk_with_law(
+        supports,
+        circle,
+        [zero.clone(), Rational::from_i64(4)],
+        [[Rational::from_i64(3), zero.clone()], [zero, -&one]],
+        Rational::parse("1e-6").unwrap(),
+        law,
+        &mut dec,
+    )
+    .unwrap();
+    let refusal =
+        NumericalSplineFillet::fit_section(closed, &NumericalFilletSection::IntoCorner, &mut dec)
+            .unwrap_err();
+    assert!(refusal.detail.contains("an open strip"), "{refusal:?}");
     let longer = BSplineCurve::new(
         1,
         guide.knots().to_vec(),
@@ -196,6 +269,169 @@ fn morphing_sections_require_an_open_strip_with_a_corner_run() {
     let spine = walk(&guide, law, ["0", "1"], &mut dec).unwrap();
     NumericalSplineFillet::fit_section(spine, &NumericalFilletSection::IntoCorner, &mut dec)
         .unwrap();
+}
+
+#[test]
+fn tangent_wall_crosses_the_circular_part_of_a_curved_corner_strip() {
+    use catallax_shapes::{
+        NumericalCornerRun, NumericalFilletSection, NumericalRadiusLaw, NumericalSplineFillet,
+    };
+
+    let mut dec = Decider::default();
+    let cylinder = |x, radius, dec: &mut Decider| {
+        Cylinder::new(
+            point(x, 0, 0),
+            axis(0, 0, 1),
+            Real::from_i64(radius),
+            axis(1, 0, 0),
+            dec,
+        )
+        .unwrap()
+    };
+    let supports = [
+        Surface::Plane(Plane::new(point(0, 0, 0), axis(0, 0, 1), axis(1, 0, 0), &mut dec).unwrap()),
+        Surface::Cylinder(cylinder(0, 4, &mut dec)),
+    ]
+    .map(|surface| NumericalFilletSupport::new(surface, Rational::from_i64(-1), &mut dec).unwrap());
+    let guide = quarter_circle(0, &mut dec);
+    let run = NumericalCornerRun {
+        corner: Rational::one(),
+        flat: Rational::from_ratio(3, 2).unwrap(),
+        setback: Rational::from_i64(2),
+    };
+    let law = NumericalRadiusLaw::into_corner(&guide, &Rational::one(), 1, &run, &mut dec).unwrap();
+    let tolerance = Rational::parse("1e-6").unwrap();
+    let zero = Rational::zero();
+    let spine = NumericalFilletSpine::walk_with_law(
+        supports,
+        guide,
+        [Rational::from_ratio(-1, 7).unwrap(), Rational::one()],
+        [
+            [Rational::from_i64(3), Rational::from_ratio(-3, 5).unwrap()],
+            [Rational::from_ratio(-1, 5).unwrap(), Rational::from_i64(-1)],
+        ],
+        tolerance.clone(),
+        law,
+        &mut dec,
+    )
+    .unwrap();
+    let strip =
+        NumericalSplineFillet::fit_section(spine, &NumericalFilletSection::IntoCorner, &mut dec)
+            .unwrap();
+    let cut = strip
+        .tangent_cylinder_cut(
+            cylinder(2, 2, &mut dec),
+            ["0.46", "1.45", "0"].map(|seed| Rational::parse(seed).unwrap()),
+            &mut dec,
+        )
+        .unwrap();
+    let [x, y, z] = cut.curve().evaluate_box([&zero, &zero], 128, &dec).unwrap();
+    let intersection_x = Rational::from_ratio(9, 4).unwrap();
+    assert!((x.mid() - intersection_x).abs() <= tolerance);
+    assert!(y.lo() > zero);
+    assert!(z.mid().abs() <= tolerance);
+    let one = Rational::one();
+    let [x, _, z] = cut.curve().evaluate_box([&one, &one], 128, &dec).unwrap();
+    assert!((x.mid() - Rational::from_i64(4)).abs() <= tolerance);
+    assert!((z.mid() + one).abs() <= tolerance);
+}
+
+#[test]
+fn planar_tangent_cut_keeps_the_transverse_seed_branch() {
+    use catallax_shapes::{
+        NumericalCornerRun, NumericalFilletSection, NumericalRadiusLaw, NumericalSplineFillet,
+    };
+    let mut dec = Decider::default();
+    let q = |value: &str| Rational::parse(value).unwrap();
+    let run = NumericalCornerRun {
+        corner: q("1"),
+        flat: q("3/2"),
+        setback: q("2"),
+    };
+    for (heights, start, seed, wall_z, angle, sign) in [
+        (vec![-4, 4], "0", "0.72", 0, "1.047", 1),
+        (vec![0, 3, 8], "0", "0", 0, "1.047", 1),
+        // The lower crossing selected by the angle is off the strip.
+        // The ordinary solver can still follow the positive crossing.
+        (vec![0, 8], "0", "0", 0, "-1.047", 1),
+        (vec![0, 8], "0", "0", 3, "-1.047", -1),
+        (vec![0, 8], "0", "0", 3, "1.047", 1),
+        (vec![0, 8], "-1/4", "0", 0, "0", 1),
+    ] {
+        let degree = heights.len() - 1;
+        let first = Rational::from_i64(i64::from(heights[0])) + q(start) * q("8");
+        let guide = BSplineCurve::new(
+            degree,
+            [vec![q("0"); degree + 1], vec![q("1"); degree + 1]].concat(),
+            heights.into_iter().map(|z| point(0, 0, z.into())).collect(),
+            vec![Real::one(); degree + 1],
+            &mut dec,
+        )
+        .unwrap();
+        let supports = [
+            (axis(1, 0, 0), axis(0, 1, 0)),
+            (axis(0, 1, 0), axis(1, 0, 0)),
+        ]
+        .map(|(normal, reference)| {
+            let plane = Plane::new(point(0, 0, 0), normal, reference, &mut dec).unwrap();
+            NumericalFilletSupport::new(Surface::Plane(plane), q("-1"), &mut dec).unwrap()
+        });
+        let law = NumericalRadiusLaw::into_corner(&guide, &q("1"), 1, &run, &mut dec).unwrap();
+        let tolerance = q("1e-6");
+        let spine = NumericalFilletSpine::walk_with_law(
+            supports,
+            guide,
+            [q(start), q("1")],
+            [[q("-1"), first.clone()], [q("-1"), -first]],
+            tolerance.clone(),
+            law,
+            &mut dec,
+        )
+        .unwrap();
+        let strip = NumericalSplineFillet::fit_section(
+            spine,
+            &NumericalFilletSection::IntoCorner,
+            &mut dec,
+        )
+        .unwrap();
+        let wall = Cylinder::new(
+            point(0, -2, wall_z),
+            axis(1, 0, 0),
+            Real::from_i64(2),
+            axis(0, 1, 0),
+            &mut dec,
+        )
+        .unwrap();
+        let seed = [q(seed), q(angle), q("0")];
+        let cut = strip.tangent_cylinder_cut(wall.clone(), seed.clone(), &mut dec);
+        if start == "-1/4" {
+            let mut control_seed = seed;
+            control_seed[0] = q("1e-400");
+            let control = strip.tangent_cylinder_cut(wall, control_seed, &mut dec);
+            assert_eq!(
+                cut.as_ref()
+                    .map(|cut| cut.tau_ends())
+                    .map_err(|error| error.code),
+                control
+                    .as_ref()
+                    .map(|cut| cut.tau_ends())
+                    .map_err(|error| error.code),
+            );
+            if control.is_err() {
+                continue;
+            }
+        }
+        let cut = cut.unwrap();
+        let [x, y, z] = cut
+            .curve()
+            .evaluate_box([&q("0"), &q("0")], 128, &dec)
+            .unwrap();
+        assert!(x.mid().abs() <= tolerance);
+        assert!((y.mid() + q("1")).abs() <= tolerance);
+        let root = Ball::from_rational(&q("3"), 128).sqrt().unwrap().mid();
+        let expected = Rational::from_i64(wall_z) + root * Rational::from_i64(sign);
+        assert!((z.mid() - expected).abs() <= tolerance, "{z:?}");
+    }
 }
 
 #[test]

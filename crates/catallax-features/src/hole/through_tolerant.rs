@@ -201,14 +201,25 @@ impl Frame {
                 "only a hole of one radius has a construction on a body with tolerant entities",
             )
         })?;
-        let origin = rationals(&tool.point.x, &tool.point.y, &tool.point.z, "point")?;
-        let axis = rationals(&tool.axis.x, &tool.axis.y, &tool.axis.z, "direction")?;
-        let reference = rationals(
-            &tool.reference.x,
-            &tool.reference.y,
-            &tool.reference.z,
-            "seam direction",
-        )?;
+        Self::new(
+            &tool.point,
+            &tool.axis,
+            &tool.reference,
+            &span.cylinder.radius_sq,
+            dec,
+        )
+    }
+
+    fn new(
+        point: &Point3,
+        axis: &Vector3,
+        reference: &Vector3,
+        radius_sq: &Real,
+        dec: &mut Decider,
+    ) -> Result<Self, Refusal> {
+        let origin = rationals(&point.x, &point.y, &point.z, "point")?;
+        let axis = rationals(&axis.x, &axis.y, &axis.z, "direction")?;
+        let reference = rationals(&reference.x, &reference.y, &reference.z, "seam direction")?;
         let length = crate::extrude::sqrt(&dot(&reference, &reference, dec)?)
             .filter(|length| length.sign() == Sign::Positive)
             .ok_or_else(|| {
@@ -228,7 +239,7 @@ impl Frame {
         let second = cross(&axis, &first, dec)?;
         let opposite =
             |v: &[Rational; 3]| -> [Rational; 3] { std::array::from_fn(|i| -v[i].clone()) };
-        let radius = crate::extrude::sqrt(&rational(&span.cylinder.radius_sq, "radius")?)
+        let radius = crate::extrude::sqrt(&rational(radius_sq, "radius")?)
             .ok_or_else(|| refuse("hole.numerical-frame", "the hole's radius is not rational"))?;
         Ok(Self {
             line: predicate::Line {
@@ -315,10 +326,13 @@ impl Reading<'_> {
     /// the squared distance over the box, in outward-rounded binary64
     /// intervals, less the squared reach. The axis is a unit vector.
     fn box_beyond(&self, enclosure: &[Ball; 3], reach: &Rational) -> bool {
+        self.intervals_beyond(enclosure.each_ref().map(Ball::to_interval), reach)
+    }
+
+    fn intervals_beyond(&self, enclosure: [Interval; 3], reach: &Rational) -> bool {
         let line = &self.frame.line;
-        let from: [Interval; 3] = std::array::from_fn(|i| {
-            enclosure[i].to_interval() - Interval::from_rational(&line.origin[i])
-        });
+        let from: [Interval; 3] =
+            std::array::from_fn(|i| enclosure[i] - Interval::from_rational(&line.origin[i]));
         let d: [Interval; 3] = std::array::from_fn(|i| Interval::from_rational(&line.direction[i]));
         let w = [
             from[1] * d[2] - from[2] * d[1],
@@ -328,6 +342,31 @@ impl Reading<'_> {
         let distance = w[0].square() + w[1].square() + w[2].square();
         let reach = Interval::from_rational(reach).square();
         (distance - reach).lo() > 0.0
+    }
+
+    // Positive spline weights put the entire curve or carrier in the
+    // control box. If that box misses the bore, so does every chord used
+    // for winding. Otherwise keep the existing adaptive interval proof.
+    fn controls_beyond<'a>(
+        &mut self,
+        controls: impl Iterator<Item = &'a Point3>,
+        reach: &Rational,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let mut bounds: Option<[Interval; 3]> = None;
+        for point in controls {
+            dec.charge_work(1)?;
+            let Some(xyz) = point.rational_components() else {
+                return Ok(false);
+            };
+            let next = xyz.map(Interval::from_rational);
+            bounds = Some(match bounds {
+                None => next,
+                Some(old) => std::array::from_fn(|i| old[i].hull(&next[i])),
+            });
+        }
+        self.boxes += 1;
+        Ok(bounds.is_some_and(|b| self.intervals_beyond(b, reach)))
     }
 
     /// The parameters that cut `curve` between `from` and `to` into pieces
@@ -490,7 +529,35 @@ pub fn through(
     tool: &HoleTool,
     dec: &mut Decider,
 ) -> Result<Drilled, Refusal> {
-    let frame = Frame::of(tool, dec)?;
+    drill(source, key, Frame::of(tool, dec)?, None, dec)
+}
+
+/// The exact tool is a finite cylinder. Only use the through construction
+/// if its caps clear every entry and exit and the side clears every trim.
+pub(crate) fn subtract_cylinder(
+    source: &NumericalBody,
+    key: &str,
+    cylinder: &Cylinder,
+    height: &Rational,
+    dec: &mut Decider,
+) -> Result<Drilled, Refusal> {
+    let frame = Frame::new(
+        &cylinder.origin,
+        &cylinder.axis,
+        &cylinder.ref_dir,
+        &cylinder.radius_sq,
+        dec,
+    )?;
+    drill(source, key, frame, Some(height), dec)
+}
+
+fn drill(
+    source: &NumericalBody,
+    key: &str,
+    frame: Frame,
+    height: Option<&Rational>,
+    dec: &mut Decider,
+) -> Result<Drilled, Refusal> {
     let mut reading = Reading {
         frame: &frame,
         stages: Stages::default(),
@@ -562,6 +629,16 @@ pub fn through(
             nodes.push(ends.to_vec());
             continue;
         }
+        if height.is_some()
+            && let Curve::BSpline(curve) = &edge.curve
+            && reading.controls_beyond(curve.controls(), &reach, dec)?
+        {
+            nodes.push(vec![
+                Reading::at(&edge.curve, from, dec)?,
+                Reading::at(&edge.curve, to, dec)?,
+            ]);
+            continue;
+        }
         let cuts = reading.clear_pieces(
             &edge.curve,
             [from, to],
@@ -626,6 +703,12 @@ pub fn through(
                 depth: dot(&from, frame.axis(), dec)?,
                 entry: outward.sign() == Sign::Negative,
             });
+            continue;
+        }
+        if height.is_some()
+            && let Surface::BSpline(surface) = &face.surface
+            && reading.controls_beyond(surface.carrier().controls().iter(), &frame.radius, dec)?
+        {
             continue;
         }
         // The parameter rectangle of the face: its trims' ends, and the
@@ -707,6 +790,17 @@ pub fn through(
         ));
     }
 
+    if let Some(height) = height {
+        let gap = &source.tolerances().cap_mm;
+        if crossings[0].depth <= *gap
+            || &crossings.last().expect("a crossing").depth + gap >= *height
+        {
+            return Err(refuse(
+                NOT_CLEAR,
+                "the tool caps do not clear all crossings of the fitted body",
+            ));
+        }
+    }
     let mut next = definition.clone();
     let quarter = Ball::pi(ADMISSION_BITS).mid().mul_pow2(-1);
     let zero = Rational::zero();

@@ -1511,10 +1511,18 @@ impl Decider {
             && crate::operation::work_fits(units.saturating_add(1))
     }
 
-    /// Checks a prospective charge and its deadline checkpoint.
+    /// Checks a fixed-price operation and its checkpoint together. A
+    /// refused preflight marks the exhausted allowance but spends no work.
     pub fn check_work(&mut self, units: u64) -> Result<(), Refusal> {
-        if !self.can_charge_work(units) {
-            return self.charge_work(units);
+        if self.exact_work_remaining.is_some_and(|left| units > left) {
+            return self.debit_work(units); // refuses without a debit
+        }
+        let required = units.saturating_add(1);
+        if !crate::operation::work_fits(required) {
+            // Record the *refused* reservation for replay. Reserving only
+            // `units` here could spend them without running the operation.
+            crate::operation::charge(required);
+            return Err(deadline());
         }
         self.check_deadline_if_set()
     }

@@ -1040,6 +1040,25 @@ mod tests {
     use catallax_numbers::with_operation_budget;
 
     #[test]
+    fn singular_offset_does_not_reserve_allowance_for_the_walk() {
+        let u = Expr::parameter(0);
+        let du = u.add(&u);
+        let offset = chart(1, 2, [
+            u.mul(&u),
+            Expr::parameter(1),
+            du.div(&du.mul(&du).sqrt()),
+        ]);
+        let at = [[Rational::zero(), Rational::zero()], [Rational::one(), Rational::one()]];
+        let mut dec = Decider::default();
+        let (sample, work) = with_operation_budget(8, || offset.sample_box(&at, 96, &mut dec));
+        assert!(matches!(sample, Err(MappingError::Geometry(e)) if e.code == "numbers.operation-budget"));
+        // Seven attempted steps and their checkpoint fit. The tree walk
+        // then refuses its first debit; the compiled prefix did not refuse.
+        assert_eq!((dec.stats().work, work.used), (7, 8));
+        assert!(work.exhausted);
+    }
+
+    #[test]
     fn partial_sample_allowance_still_reaches_the_tree_domain_refusal() {
         let u = Expr::parameter(0);
         let chart = chart(1, 1, [u.div(&u), u.sin(), u.cos()]);

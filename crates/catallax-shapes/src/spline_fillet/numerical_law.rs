@@ -88,13 +88,13 @@ pub struct NumericalRadiusLaw {
     shape: Shape,
     reference: Rational,
     reference64: f64,
-    breaks: Vec<Rational>,
+    integration_breaks: Vec<Rational>,
     lengths: Vec<f64>,
     speeds: [f64; 2],
     /// The stations of the run into a corner, and those of them where the
     /// sections pass from one cubic piece to the next.
     marks: Vec<Rational>,
-    joints: Vec<Rational>,
+    breaks: Vec<Rational>,
 }
 
 impl NumericalRadiusLaw {
@@ -185,10 +185,17 @@ impl NumericalRadiusLaw {
             spacing = spacing.mul_pow2(-1);
         }
         let tick = &(&at_setback - start) / &spacing;
-        let tick = if from_start { tick.floor() } else { tick.ceil() };
+        let tick = if from_start {
+            tick.floor()
+        } else {
+            tick.ceil()
+        };
         let outer = start + &(&Rational::from_integer(tick) * &spacing);
         let flat_gap = (&outer - &at_flat).abs();
-        let steps = (&flat_gap / &spacing.mul_pow2(4)).to_f64_nearest().round().max(1.0);
+        let steps = (&flat_gap / &spacing.mul_pow2(4))
+            .to_f64_nearest()
+            .round()
+            .max(1.0);
         let stride = &spacing * &rational(away * steps)?;
         let inner = &outer - &stride.mul_pow2(4);
         if (from_start && inner <= at_corner) || (!from_start && inner >= at_corner) {
@@ -197,8 +204,8 @@ impl NumericalRadiusLaw {
         let station = |k: i64| &inner + &(&stride * &Rational::from_i64(k));
         law.marks = ZONE_STATIONS.into_iter().map(station).collect();
         law.marks.sort();
-        law.joints = ZONE_BREAKS.into_iter().map(station).collect();
-        law.joints.sort();
+        law.breaks = ZONE_BREAKS.into_iter().map(station).collect();
+        law.breaks.sort();
         law.shape = Shape::Constant(Some(Zone {
             corner: at_corner,
             flat: inner,
@@ -215,6 +222,8 @@ impl NumericalRadiusLaw {
         if length == 0.0 {
             return Ok(start.clone());
         }
+        // Clamping can pass the stored total exactly. Return the exact end.
+        #[allow(clippy::float_cmp)]
         if length == total {
             return Ok(end.clone());
         }
@@ -243,17 +252,20 @@ impl NumericalRadiusLaw {
         let [start, end] = guide.domain();
         let mut corners = vec![start];
         corners.extend(
-            guide.knots().iter().filter(|knot| *knot > start && *knot < end),
+            guide
+                .knots()
+                .iter()
+                .filter(|knot| *knot > start && *knot < end),
         );
         corners.push(end);
         corners.dedup();
-        let mut breaks = vec![start.clone()];
+        let mut integration_breaks = vec![start.clone()];
         for pair in corners.windows(2) {
             let width = pair[1] - pair[0];
             for piece in 1..=PIECES {
-                let share = Rational::from_ratio(piece as i64, PIECES as i64)
-                    .expect("positive pieces");
-                breaks.push(pair[0] + &(&width * &share));
+                let share =
+                    Rational::from_ratio(piece as i64, PIECES as i64).expect("positive pieces");
+                integration_breaks.push(pair[0] + &(&width * &share));
             }
         }
         let mut law = Self {
@@ -261,19 +273,19 @@ impl NumericalRadiusLaw {
             shape,
             reference,
             reference64,
-            breaks: Vec::new(),
+            integration_breaks: Vec::new(),
             lengths: vec![0.0],
             speeds: [0.0; 2],
             marks: Vec::new(),
-            joints: Vec::new(),
+            breaks: Vec::new(),
         };
-        for pair in breaks.windows(2) {
+        for pair in integration_breaks.windows(2) {
             let piece = law.integral(&pair[0], &pair[1], dec)?;
             law.lengths
                 .push(law.lengths.last().expect("a start") + piece);
         }
         law.speeds = [law.speed(start, dec)?, law.speed(end, dec)?];
-        law.breaks = breaks;
+        law.integration_breaks = integration_breaks;
         let total = *law.lengths.last().expect("an end");
         if !total.is_finite() || total <= 0.0 || law.speeds.iter().any(|s| *s <= 0.0) {
             return Err(bad("the radius law's guide has no positive arc length"));
@@ -297,7 +309,11 @@ impl NumericalRadiusLaw {
             .first_box_reusing([at, at], 128, dec, &mut Vec::new())?;
         let [start, end] = self.guide.domain();
         let width = end - start;
-        let speed = norm(tangent.each_ref().map(|v| (&v.mid() * &width).to_f64_nearest()));
+        let speed = norm(
+            tangent
+                .each_ref()
+                .map(|v| (&v.mid() * &width).to_f64_nearest()),
+        );
         if speed.is_finite() {
             Ok(speed)
         } else {
@@ -320,7 +336,10 @@ impl NumericalRadiusLaw {
     /// The share of the edge's arc length from its start to `t`.
     fn share(&self, t: &Rational, dec: &mut Decider) -> Result<f64, Refusal> {
         let total = *self.lengths.last().expect("an end");
-        let [first, last] = [&self.breaks[0], self.breaks.last().expect("an end")];
+        let [first, last] = [
+            &self.integration_breaks[0],
+            self.integration_breaks.last().expect("an end"),
+        ];
         if t <= first {
             let fraction = &(t - first) / &(last - first);
             return Ok(fraction.to_f64_nearest() * self.speeds[0] / total);
@@ -329,8 +348,8 @@ impl NumericalRadiusLaw {
             let fraction = &(t - last) / &(last - first);
             return Ok(1.0 + fraction.to_f64_nearest() * self.speeds[1] / total);
         }
-        let piece = self.breaks.partition_point(|b| b <= t) - 1;
-        let partial = self.integral(&self.breaks[piece], t, dec)?;
+        let piece = self.integration_breaks.partition_point(|b| b <= t) - 1;
+        let partial = self.integral(&self.integration_breaks[piece], t, dec)?;
         Ok((self.lengths[piece] + partial) / total)
     }
 
@@ -343,7 +362,7 @@ impl NumericalRadiusLaw {
     /// The stations where the sections pass from one cubic piece along the
     /// guide to the next.
     pub(super) fn breaks(&self) -> &[Rational] {
-        &self.joints
+        &self.breaks
     }
 
     pub(super) fn corner_run_in(&self, lo: &Rational, hi: &Rational) -> bool {
@@ -448,7 +467,10 @@ mod tests {
         let narrow_start = &one + &one.mul_pow2(-54);
         let narrow_end = &one + &Rational::from_i64(5).mul_pow2(-54);
         for [a, b] in [
-            [Rational::from_ratio(1, 3).unwrap(), Rational::from_ratio(4, 3).unwrap()],
+            [
+                Rational::from_ratio(1, 3).unwrap(),
+                Rational::from_ratio(4, 3).unwrap(),
+            ],
             [narrow_start, narrow_end],
         ] {
             check_rational_guide(a, b);
@@ -496,7 +518,10 @@ mod tests {
                 marks.last().unwrap()
             };
             assert_eq!(flat, &from_corner(1, 4), "end {end}");
-            assert!((law.morph(&from_corner(5, 8)) - 0.5).abs() < 1e-12, "end {end}");
+            assert!(
+                (law.morph(&from_corner(5, 8)) - 0.5).abs() < 1e-12,
+                "end {end}"
+            );
             assert_eq!(law.morph(ends[end]), 1.0);
             assert_eq!(law.morph(ends[1 - end]), 0.0);
         }

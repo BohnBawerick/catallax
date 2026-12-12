@@ -130,8 +130,7 @@ fn morphing_sections_require_an_open_strip_with_a_corner_run() {
         ]
         .map(|(n, r)| {
             let plane = Plane::new(point(0, 0, 0), n, r, dec).unwrap();
-            NumericalFilletSupport::new(Surface::Plane(plane), Rational::from_i64(-1), dec)
-                .unwrap()
+            NumericalFilletSupport::new(Surface::Plane(plane), Rational::from_i64(-1), dec).unwrap()
         });
         let range = [lo, hi].map(|s| Rational::parse(s).unwrap());
         let z = &range[0] * &Rational::from_i64(6);
@@ -139,9 +138,15 @@ fn morphing_sections_require_an_open_strip_with_a_corner_run() {
         let tol = Rational::parse("1e-6").unwrap();
         match law {
             None => NumericalFilletSpine::walk(supports, curve.clone(), range, seed, tol, dec),
-            Some(law) => {
-                NumericalFilletSpine::walk_with_law(supports, curve.clone(), range, seed, tol, law, dec)
-            }
+            Some(law) => NumericalFilletSpine::walk_with_law(
+                supports,
+                curve.clone(),
+                range,
+                seed,
+                tol,
+                law,
+                dec,
+            ),
         }
     };
     for (law, closed, lo, hi) in [

@@ -1,9 +1,11 @@
-# P20: variable fillets on curved edges and G2 sections, first batch
+# P20: variable fillets on curved edges and G2 sections
 
-Phase 6 addition P20, step 6.13. This batch builds the fitted construction
+Phase 6 addition P20, step 6.13. The first batch builds the fitted construction
 for `fillet_variable` and `fillet_g2` on one open edge that the exact
-constructors refuse: curved or concave supports, or oblique end faces. Closed
-rings and corners are the next batches.
+constructors refuse on curved or concave supports or at oblique end faces.
+See the [second batch](#second-batch-closed-rings) for closed rings and the
+[third batch](#third-batch-seams-tangent-ends-and-corners) for seam recovery,
+tangent ends and corners.
 
 ## Construction
 
@@ -49,10 +51,10 @@ Catallax's closed forms, not the donors'.
 | `2708-fillet-curvature-continuous-angled-ends` | Fitted, 7 faces (oblique end faces) |
 | `cov-fillet-section-curvature-pipe-on-plate-r2` | Fitted. Test `a_pipe_root_takes_the_pipe_curvature_at_its_contact` |
 | `every-hole-top-rim-r1-curvature`, `cov-fillet-section-curvature-boss-root-r2` | Fitted in the second batch, below. Test `rings_take_the_curvature_section_in_every_meridian_plane` |
-| `every-block-cylinder-crease-block-top-edge-r2-curvature`, `report-peg-front-curvature-round-r2` | Refused before the fillet: the source body's embedding has no valid cylinder seam (second batch, below) |
+| `every-block-cylinder-crease-block-top-edge-r2-curvature`, `report-peg-front-curvature-round-r2` | Refused in the first batch. See the [third-batch results](#agreed-cases-1) |
 | `every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain` | Refused: the edge continues tangentially into the first round's end section. The agreed answer allows this refusal |
 | `every-fillet-after-fillet-curvature-front-then-side-r3` | Refused. `fillet_g2` has no tangent-chain option, and the chain's three edges meet, so they refuse as strips that meet. The agreed answer is a refusal too |
-| The 19 corner and setback cases | Corners refuse by name. G2 corner patches are a later batch |
+| Corner and setback cases | See the [third-batch results](#agreed-cases-1) |
 
 The variable round on a circular edge has no agreed case: the only variable
 case is a straight edge. Test
@@ -157,25 +159,6 @@ A rod's two rims, `fillet_g2` radius 1, now build in 82M work (one rim in
 strip, rose from 8,202,016 to 8,202,241 (+0.003%) for the tangential-end
 check.
 
-### Still refused
-
-P20 is not complete: the crease and peg cases still refuse before the
-fillet, and the corner and setback cases remain.
-
-- **Seams along a rim edge.** In
-  `every-block-cylinder-crease-block-top-edge-r2-curvature` and
-  `report-peg-front-curvature-round-r2` a block or a bar meets a cylinder
-  along edges parallel to its axis. Every vertex of the cylinder face's rim
-  lies on such an edge, so the embedding's seam, which runs from the top
-  ring's vertex down through a rim vertex, runs along a rim edge or through a
-  vertex. Admission refuses that seam (`numerical.invalid-trim` and rule T5).
-  The source needs a seam through a new vertex on a rim arc. That change is
-  in the embedding every numerical operation uses, and is left for the next
-  batch.
-- **Corners and setbacks.** The 19 corner and setback cases need G2 corner
-  patches, and several need a setback option `fillet_g2` does not have yet.
-  They are the next batch.
-
 ## Third batch: seams, tangent ends and corners
 
 This batch builds the two source bodies the embedding refused and adds
@@ -184,67 +167,13 @@ the table under "Agreed cases" names each case it covers and each it leaves
 for the next batch. The exact builders are unchanged, and so is every exact
 answer of `fillet`, `fillet_variable` and `fillet_g2`.
 
-### Construction
-
-- **A seam vertex on a rim arc.** A cylinder face with one closed rim gets
-  its seam from that rim down the meridian of the other rim's first vertex,
-  and the seam ends at that vertex. In both bodies the seam passes another
-  vertex of the rim on the way and runs along the line below it, and
-  admission refuses it. The embedding now sees this before it draws the seam
-  (`rings::seam_meets_rim`), cuts the rim's longest clear circle arc at its
-  middle in a scratch copy of the model, and embeds that copy
-  (`crates/catallax-features/src/numerical_embedding/seams.rs`). The faces
-  keep their keys, and the new vertex is keyed `<edge>:seam-vertex`. The
-  check looks at cylinders only, and tests the seam's own segment against
-  each edge of the rim, an arc as a level line and an axial edge as a
-  meridian. So it also sees a rim that turns back and passes over the seam
-  between two of its vertices, and a rim vertex on the same meridian beyond
-  the seam's end leaves the body as it was. The arc to cut is chosen by the
-  same test: a seam down to it meets no other part of the rim. Starting
-  the rim at the cut must also keep every vertex inside the one-turn chart;
-  a clear segment alone does not prove this for an overhanging rim. No edge the
-  fillet was asked to round is the arc that is cut. Unit tests pin each of
-  these. Ring strips are walked from their source vertices before the body
-  is embedded. Only if recovery moves a seam are the final ring vertices
-  read. A strip whose selected ring moved must be fitted from its new start.
-  A clear seam keeps the original walk, refusal order and work.
-- **A tangent face that cuts the strip.** The peg's wall is tangent to the
-  bar's front face along the line where the rolled edge ends, and no edge
-  runs on from there. The tangent-cylinder cut requires a G2 strip and a
-  cylinder with a closed circular rim. The end check looks for an edge
-  that runs on (`runs_on` in
-  `evaluate_numerical_fillet.rs`). Other tangent ends keep the earlier
-  refusal. The partial-chain case still uses 9,245 work units. The strip's
-  rail on the front face touches the wall at one point. If the ordinary cut
-  returns `fillet.numerical-spine`, the cut solver retries from that rail
-  (`trace_touching`, `solve_touching` and `solve_leaving` in
-  `crates/catallax-shapes/src/spline_fillet/numerical.rs`).
-- **Corner patches.** RECIPE.md section 4.5.3 defines the patch that closes
-  three strips at a corner of plane faces square to each other. Its carrier
-  is fitted in `numerical_corner_patch.rs`: a quintic spline graph on
-  whole-number knots, with the three sections weighted 100 to 1 in the fit.
-  `fillet_numerical_vertex.rs` builds the corner's ball and sections as it
-  does for a sphere corner, and `fillet_rolling_corner_body.rs` publishes
-  strips that end on the patch at one end and on a face at the other. A
-  strip that ends on a plane square to its edge ends on its own section
-  there, with no march. One patch is built in an operation. A selection
-  with two corners of three edges refuses by name, and so do more than
-  three selected edges at one vertex. The same rule is read from the
-  selected edges by the exact builders, the fitted route and the edit of
-  a body with tolerant entities: where no vertex has three, a curvature
-  corner changes nothing. A refusal of these corner gates, for faces not
-  square, for the count of edges at a vertex or for a second corner, is
-  the step's refusal under `fillet.unsupported-corner`, whatever the
-  exact builders refused first.
-- **Rounds that pass into the corner.** With `"corner": "curvature"` the
-  rolling ball's rounds pass from their arc to the corner's section within
-  the setback (`NumericalRadiusLaw::into_corner`,
-  `NumericalFilletSection::IntoCorner`). Only a round that ends at the
-  corner does: any other round in the selection keeps the ball's arc. The
-  step between them is made of three cubics. The fit starts with 13
-  stations at binary fractions of the edge's parameter, checks the carrier
-  between those stations and refines it where needed. `station_slopes` takes the stations where the pieces meet and
-  keeps each slope's interpolant on one side of them.
+The [recipe reference](../RECIPE.md#453-curvature-continuous-fillets) defines
+seam recovery, the tangent-cylinder cut and the supported corner geometry.
+The seam tests cover a rim that passes over the seam between vertices and
+a vertex on the same meridian beyond the seam's end. With a clear seam,
+the walk still reads the source ring vertices first and keeps its refusal
+order and work. When recovery moves the seam, the walk reads the final ring
+vertices and refits a strip whose start moved.
 
 ### Agreed cases
 
@@ -263,7 +192,7 @@ cases. This batch covers nine of the twenty:
 | `9-fillet-corner-setback-2-not-past-r2-curvature` | refuses as agreed, `fillet.setback-too-short` |
 | `every-box-corner-three-edges-r3-curvature-setback-3-refused` | refuses as agreed, `fillet.setback-too-short` |
 
-Eleven are left for the next batch, so P20's done-when line is not yet met:
+Eleven cases remain for later batches:
 
 | Case | State after this batch | What it needs |
 | --- | --- | --- |
@@ -326,7 +255,8 @@ that returned a refusal. The untouched cases of `g2_fillets` keep their
 work to the unit: the box edge 8,371, two edges 14,578, the pipe root
 8,202,241, the hole rim 33,422,310 and the boss root 37,656,468.
 
-The stadium's front edge still refuses at 4,222 charged, 57 refunded and
+The partial-chain case still refuses at 9,245 charged units. The stadium's
+front edge still refuses at 4,222 charged, 57 refunded and
 15,259 uncharged units, matching main. Its cylinder wall has no closed rim,
 so the touching-end gate has no cusp proof to run. The peg's closed rim
 allows the metered cusp check. Its build now uses 35,945,691 charged, 173
@@ -343,11 +273,8 @@ export uses 784,274 charged units in both builds.
   2% of the radius. The face is trimmed to the patch, but a bounding box
   taken from the carrier's parameter rectangle, as OpenCASCADE's is, is that
   much too large.
-- A ring's strip fits only when it starts where the ring's own curve starts.
-  After seam recovery, the strip starts at the selected ring's own vertex
-  on the recovered meridian. The new seam endpoint lies on the opposite rim.
-  The strip fit still refuses by name when the ring vertex differs from
-  the curve's start. Placing the seam under the ring's start
+- The block-and-rod rim still hits the [ring start refusal](../RECIPE.md#453-curvature-continuous-fillets).
+  Placing the seam under the ring's start
   builds the rod's top rim of the block and rod at 38.1M, with an
   OpenCASCADE volume of 13957.076905 mm³ against 13957.076908 in closed
   form. That is left for the next batch, with several patches in one

@@ -747,7 +747,8 @@ impl NumericalFilletSpine {
     }
 
     /// [`Self::walk`] with a radius that follows `law` along the guide. Both
-    /// supports' signed distances must be the law's reference radius.
+    /// supports' signed distances must have the law's reference radius as
+    /// their magnitude. A corner run must use the guide it was measured on.
     pub fn walk_with_law(
         supports: [NumericalFilletSupport; 2],
         guide: BSplineCurve,

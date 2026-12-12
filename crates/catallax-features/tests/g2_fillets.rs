@@ -1376,7 +1376,10 @@ fn a_stadiums_tangent_continuation_keeps_its_refusal_work() {
         "{refusal:?}"
     );
     assert!(!work.exhausted, "{work:?}");
-    assert_eq!((work.used, work.refunded, work.uncharged), (4_222, 57, 15_259));
+    assert_eq!(
+        (work.used, work.refunded, work.uncharged),
+        (4_222, 57, 15_259)
+    );
 }
 
 #[test]

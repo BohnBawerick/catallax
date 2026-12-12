@@ -500,7 +500,14 @@ impl NumericalCornerPatch {
             if !(edge_worst <= tolerance / 2.0 && worst <= INSIDE * tolerance) {
                 continue;
             }
-            return Self::admitted(corner.centre(), shape, [across, upright], spans, &heights, dec);
+            return Self::admitted(
+                corner.centre(),
+                shape,
+                [across, upright],
+                spans,
+                &heights,
+                dec,
+            );
         }
         Err(bad(format!(
             "corner patch fit reaches a sampled {edge_worst:.3e} mm along its sections against {:.3e} mm, and {worst:.3e} mm elsewhere against {:.3e} mm",
@@ -772,11 +779,7 @@ mod tests {
             .map(|(normal, reference)| {
                 let [x, y, z] = normal.map(|n| Rational::from_ratio(n, 5).unwrap());
                 let plane = Plane {
-                    origin: Point3::new(
-                        (translation + &x).into(),
-                        y.into(),
-                        z.into(),
-                    ),
+                    origin: Point3::new((translation + &x).into(), y.into(), z.into()),
                     normal: Vector3::new(q(normal[0]), q(normal[1]), q(normal[2])),
                     ref_dir: Vector3::new(q(reference[0]), q(reference[1]), q(reference[2])),
                 };

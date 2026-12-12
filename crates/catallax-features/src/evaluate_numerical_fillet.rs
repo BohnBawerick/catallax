@@ -966,8 +966,9 @@ fn runs_on(
                 break;
             }
         }
-        if parallel && dec.enclose_budgeted_at(&own.dot(&theirs), 128)?.lo().sign()
-            != catallax_numbers::Sign::Positive
+        if parallel
+            && dec.enclose_budgeted_at(&own.dot(&theirs), 128)?.lo().sign()
+                != catallax_numbers::Sign::Positive
         {
             return Ok(true);
         }
@@ -1041,7 +1042,10 @@ fn check_ends(
                             };
                             let rim = model.edge(model.coedge(*coedge).edge);
                             rim.start == rim.end
-                                && matches!(model.geom().curve(rim.curve), catallax_shapes::Curve::Circle(_))
+                                && matches!(
+                                    model.geom().curve(rim.curve),
+                                    catallax_shapes::Curve::Circle(_)
+                                )
                         })
                     {
                         let incident: Vec<_> = model

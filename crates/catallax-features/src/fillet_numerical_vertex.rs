@@ -38,9 +38,6 @@ pub(crate) struct VertexBlend {
     pub source: VertexId,
     pub faces: [FaceId; 3],
     pub ball: NumericalFilletCorner,
-    /// The fitted patch that closes curvature-continuous strips, in place of
-    /// the ball's sphere.
-    pub patch: Option<NumericalCornerPatch>,
     pub surface: Surface,
     pub sense: Sense,
     pub sections: [VertexSection; 3],
@@ -434,18 +431,16 @@ fn corner(
             section.reversed = !section.reversed;
         }
     }
-    let patch = fullness
-        .map(|fullness| NumericalCornerPatch::fit(&ball, fullness, dec))
-        .transpose()?;
     Ok(VertexBlend {
         source: vertex,
         faces,
-        surface: match &patch {
-            Some(patch) => Surface::BSpline(SplineSupport::RationalAtlas(patch.surface().clone())),
+        surface: match fullness {
+            Some(w) => Surface::BSpline(SplineSupport::RationalAtlas(
+                NumericalCornerPatch::fit(&ball, w, dec)?.surface().clone(),
+            )),
             None => carrier(&ball, dec)?,
         },
         sense: if convex { Sense::Same } else { Sense::Reversed },
-        patch,
         ball,
         sections: sections
             .try_into()

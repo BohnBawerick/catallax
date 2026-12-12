@@ -404,6 +404,12 @@ mod tests {
             // The corner's section at the corner's end of the guide, the
             // ball's arc at the other.
             let ends = [Rational::zero(), Rational::one()];
+            for station in law.marks().iter().chain(law.breaks()) {
+                assert!(
+                    station >= &ends[0] && station <= &ends[1],
+                    "end {end}: {station}"
+                );
+            }
             assert_eq!(law.morph(&ends[end]), 1.0, "end {end}");
             assert_eq!(law.morph(&ends[1 - end]), 0.0, "end {end}");
         }

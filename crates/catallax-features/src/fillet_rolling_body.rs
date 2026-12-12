@@ -64,6 +64,7 @@ pub(super) fn material_sense(
 pub(crate) fn cap_strip(
     source: &NumericalBody,
     strip: &RolledStrip,
+    touching: &super::rolling::TouchingEnds,
     key: &str,
     tolerance: &Rational,
     dec: &mut Decider,
@@ -110,9 +111,10 @@ pub(crate) fn cap_strip(
         let seed =
             crate::numerical_embedding::surface_parameters(&face.surface, &point, tolerance, dec)?;
         strip
-            .fillet
-            .surface_cut(
-                face.surface.clone(),
+            .cut_end(
+                touching,
+                end,
+                &face.surface,
                 [q(end as i64), seed[0].clone(), seed[1].clone()],
                 dec,
             )

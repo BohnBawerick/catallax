@@ -1099,6 +1099,7 @@ fn build(
                 // three selected edges end at one vertex, the option changes
                 // nothing, and more than three there refuse by name.
                 if *corner == Some(catallax_recipe::FilletCorner::Curvature)
+                    && radius.value().sign() == catallax_numbers::Sign::Positive
                     && numerical_fillet::closes_on_a_patch(
                         model,
                         target.body,

@@ -81,19 +81,25 @@ impl NumericalSplineFillet {
     /// the first rail. All regular support adapters use the same zero-offset
     /// intersection equations. Tangencies, missing charts and failed solves
     /// retain their typed causes; no exact intersection certificate is required.
-    ///
-    /// A neighbour that is tangent to one of the strip's supports at the seed
-    /// leaves the cut no regular first station: that support's rail touches
-    /// the neighbour there. Where the ordinary march refuses, the cut is
-    /// marched again from the rail that touches, first taking it for the
-    /// first rail and then for the second.
     pub fn surface_cut(
         &self,
         neighbour: Surface,
         seed: [Rational; 3],
         dec: &mut Decider,
     ) -> Result<NumericalSurfaceCut, Refusal> {
-        let refused = match self.cut_from(neighbour.clone(), seed.clone(), None, dec) {
+        self.cut_from(neighbour, seed, None, dec)
+    }
+
+    /// Cuts a cylinder already identified as tangent to a strip support at
+    /// this end. If the regular march fails, start at a touching rail.
+    pub fn tangent_cylinder_cut(
+        &self,
+        cylinder: crate::Cylinder,
+        seed: [Rational; 3],
+        dec: &mut Decider,
+    ) -> Result<NumericalSurfaceCut, Refusal> {
+        let neighbour = Surface::Cylinder(cylinder);
+        let refused = match self.surface_cut(neighbour.clone(), seed.clone(), dec) {
             Err(refusal) if refusal.code == "fillet.numerical-spine" => refusal,
             other => return other,
         };

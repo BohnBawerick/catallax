@@ -1,7 +1,7 @@
 //! One guide-normal rolling-ball construction over regular support adapters.
 //! Surface recipes do not select the algorithm or qualify its numerical result.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Ball, Decider, NumericalCheck, Rational, Refusal, Sign};
 use catallax_shapes::{
@@ -19,6 +19,30 @@ pub(crate) struct RolledStrip {
     pub source: ChainEdge,
     pub fillet: NumericalSplineFillet,
     pub convex: bool,
+}
+
+/// Ends where the cylinder wall is tangent but the selected edge does not
+/// continue into the rim. The index follows the source edge's vertex order.
+pub(crate) type TouchingEnds = BTreeSet<(EdgeId, usize)>;
+
+impl RolledStrip {
+    pub(super) fn cut_end(
+        &self,
+        touching: &TouchingEnds,
+        end: usize,
+        neighbour: &Surface,
+        seed: [Rational; 3],
+        dec: &mut Decider,
+    ) -> Result<catallax_shapes::NumericalSurfaceCut, Refusal> {
+        if let Surface::Cylinder(cylinder) = neighbour
+            && touching.contains(&(self.source.edge, end))
+        {
+            self.fillet
+                .tangent_cylinder_cut(cylinder.clone(), seed, dec)
+        } else {
+            self.fillet.surface_cut(neighbour.clone(), seed, dec)
+        }
+    }
 }
 
 pub(crate) struct RolledChain {

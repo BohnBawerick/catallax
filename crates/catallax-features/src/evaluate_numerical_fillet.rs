@@ -586,12 +586,10 @@ impl Context {
             } else {
                 None
             };
-            if !ball && one_open_strip {
-                continues_tangentially(model, target.body, &grouped[0].edges[0], dec)?;
-            }
-            if corner.is_some() {
+            let mut touching = crate::fillet::numerical::rolling::TouchingEnds::new();
+            if !ball && one_open_strip || corner.is_some() {
                 for source in grouped.iter().flat_map(|chain| &chain.edges) {
-                    continues_tangentially(model, target.body, source, dec)?;
+                    check_ends(model, target.body, source, &mut touching, dec)?;
                 }
             }
             let profile = crate::fillet::numerical::rolling::Profile {
@@ -653,6 +651,7 @@ impl Context {
                 crate::fillet::numerical::body::cap_strip(
                     &source,
                     &chains[0].strips[0],
+                    &touching,
                     step.as_str(),
                     &tolerance,
                     dec,
@@ -678,6 +677,7 @@ impl Context {
                     &source,
                     &chains,
                     &blend,
+                    &touching,
                     step.as_str(),
                     &tolerance,
                     dec,
@@ -1012,14 +1012,16 @@ fn runs_on(
 /// is not blended with: a face there is tangent to one of the strip's
 /// supports and holds the edge's continuation, so it cannot cut the strip
 /// off.
-fn continues_tangentially(
+fn check_ends(
     model: &Model,
     body: BodyId,
     source: &crate::fillet_build::chains::ChainEdge,
+    touching: &mut crate::fillet::numerical::rolling::TouchingEnds,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let edge = model.edge(source.edge);
-    for vertex in [edge.start, edge.end].into_iter().flatten() {
+    for (end, vertex) in [edge.start, edge.end].into_iter().enumerate() {
+        let Some(vertex) = vertex else { continue };
         let point = model.geom().position(model.vertex(vertex).point);
         for face in model.faces_of_body(body) {
             if source.faces.contains(&face) {
@@ -1058,10 +1060,13 @@ fn continues_tangentially(
                 // A cylinder wall tangent to a support may cut the strip
                 // at a cusp of its rim. Other tangent ends keep the
                 // parallel-normal refusal without walking incident edges.
-                if parallel
-                    && (!matches!(surface(face), catallax_shapes::Surface::Cylinder(_))
-                        || runs_on(model, source.edge, vertex, face, dec)?)
-                {
+                if parallel {
+                    if matches!(surface(face), catallax_shapes::Surface::Cylinder(_))
+                        && !runs_on(model, source.edge, vertex, face, dec)?
+                    {
+                        touching.insert((source.edge, end));
+                        continue;
+                    }
                     let mut at = [0.0; 3];
                     for (slot, value) in at.iter_mut().zip([&point.x, &point.y, &point.z]) {
                         *slot = dec.enclose_budgeted_at(value, 64)?.mid().to_f64_nearest();

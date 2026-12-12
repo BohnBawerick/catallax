@@ -1285,6 +1285,19 @@ fn mixed_selections_only_promote_the_named_corner_verdicts() {
 }
 
 #[test]
+fn a_curvature_corner_still_needs_a_positive_ball_radius() {
+    let doc = corner_rounds(
+        ["10", "10", "10"],
+        json!({"op":"fillet","radius":"0","corner":"curvature"}),
+    );
+    let (outcome, _) = build(&parse(&doc).unwrap());
+    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
+        panic!("expected geometric refusal")
+    };
+    assert_eq!(refusal.code, "fillet.non-positive-radius", "{refusal:?}");
+}
+
+#[test]
 fn an_algebraic_edge_shorter_than_the_setback_refuses_before_rounding() {
     let mut doc = block_into_cylinder();
     doc["steps"][0]["size"][0] = json!("15");

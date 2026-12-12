@@ -104,6 +104,7 @@ pub(crate) fn build(
     source: &NumericalBody,
     chains: &[RolledChain],
     corner: &VertexBlend,
+    touching: &super::rolling::TouchingEnds,
     key: &str,
     tolerance: &Rational,
     dec: &mut Decider,
@@ -270,9 +271,10 @@ pub(crate) fn build(
                 Some(cut) => cut,
                 None => {
                     let cut: NumericalSurfaceCut = strip
-                        .fillet
-                        .surface_cut(
-                            cap_face.surface.clone(),
+                        .cut_end(
+                            touching,
+                            end,
+                            &cap_face.surface,
                             [q(end as i64), seed[0].clone(), seed[1].clone()],
                             dec,
                         )
@@ -528,9 +530,7 @@ pub(crate) fn build(
         curves.push(Some(boundary.parameters[1].clone()));
     }
     let face_key = format!("{key}/corner/{:?}", corner.source);
-    if corner.patch.is_some() {
-        sampled.insert(face_key.clone());
-    }
+    sampled.insert(face_key.clone());
     d.faces.push(NumericalFace {
         key: face_key,
         surface: corner.surface.clone(),

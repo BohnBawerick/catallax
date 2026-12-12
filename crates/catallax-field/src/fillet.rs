@@ -38,6 +38,20 @@ pub(crate) struct Settings<'a> {
     pub overflow: Option<&'a catallax_recipe::FilletOverflow>,
 }
 
+impl Settings<'_> {
+    /// Called once three resolved runs meet. The field's ball sector
+    /// cannot stand in for a curvature-continuous patch.
+    fn check_corner(&self) -> Result<(), Refusal> {
+        if self.closure == catallax_recipe::FilletCorner::Curvature {
+            return Err(Refusal::new(
+                "fillet.unsupported-corner",
+                "a curvature-continuous corner has no field construction",
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn bad(detail: &str) -> Refusal {
     Refusal::new("field.fillet-contact", detail)
 }
@@ -561,15 +575,7 @@ impl Plan {
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<usize, ComparisonBuildRefusal> {
-        let (radius, roll_over) = (settings.radius, settings.roll_over);
-        // A curvature corner's patch is fitted geometry with no field
-        // construction, and the rolling ball's corner is not that patch.
-        if settings.closure == catallax_recipe::FilletCorner::Curvature {
-            return Err(ComparisonBuildRefusal::Ordinary(Refusal::new(
-                "fillet.unsupported-corner",
-                "a curvature-continuous corner has no field construction",
-            )));
-        }
+        let radius = settings.radius;
         if matches!(
             settings.overflow,
             Some(catallax_recipe::FilletOverflow::KeepNeighbours(_))
@@ -620,15 +626,7 @@ impl Plan {
             let refusal = self
                 .refuse_over_rolling(root)
                 .expect_err("the body holds a rolling piece");
-            return match self.chain_fillet(
-                root,
-                source_faces,
-                selection,
-                radius,
-                roll_over,
-                step,
-                dec,
-            ) {
+            return match self.chain_fillet(root, source_faces, selection, &settings, step, dec) {
                 Ok(Some(result)) => Ok(result),
                 Ok(None) => Err(refusal),
                 Err(chained) if chain::retried(&chained) => Err(refusal),
@@ -637,7 +635,7 @@ impl Plan {
             .map_err(ComparisonBuildRefusal::Ordinary);
         }
         let saved = (self.instructions.len(), self.leaves.len(), self.faces.len());
-        match self.fillet_runs(root, source_faces, selection, settings, step, dec) {
+        match self.fillet_runs(root, source_faces, selection, &settings, step, dec) {
             Err(refusal) if chain::retried(&refusal) => {
                 // The routes before only append; drop what the refused one
                 // left before trying runs that end at tangent junctions or
@@ -645,8 +643,7 @@ impl Plan {
                 self.instructions.truncate(saved.0);
                 self.leaves.truncate(saved.1);
                 self.faces.truncate(saved.2);
-                match self.chain_fillet(root, source_faces, selection, radius, roll_over, step, dec)
-                {
+                match self.chain_fillet(root, source_faces, selection, &settings, step, dec) {
                     Ok(Some(result)) => Ok(result),
                     Ok(None) => Err(refusal),
                     // An `"all"` selection the chain cannot close keeps the
@@ -711,13 +708,11 @@ impl Plan {
         root: usize,
         source_faces: &[usize],
         selection: &EdgeSelection,
-        settings: Settings<'_>,
+        settings: &Settings<'_>,
         step: &StepId,
         dec: &mut Decider,
     ) -> Result<usize, Refusal> {
-        let Settings {
-            radius, closure, ..
-        } = settings;
+        let (radius, closure) = (settings.radius, settings.closure);
         if geometry::sign(radius, dec)? != Sign::Positive {
             return Err(Refusal::new(
                 "fillet.non-positive-radius",
@@ -971,6 +966,9 @@ impl Plan {
                     for (other, runs) in &mut endpoints {
                         if geometry::sign(&point.minus(other).norm_squared(), dec)? == Sign::Zero {
                             runs.push(i);
+                            if runs.len() == 3 {
+                                settings.check_corner()?;
+                            }
                             if runs.len() > 4 {
                                 return Err(bad(
                                     "five or more selected runs at a vertex need a general corner patch",

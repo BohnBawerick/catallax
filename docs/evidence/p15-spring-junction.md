@@ -211,6 +211,12 @@ encloses 10000 + 1282.304 pi + 23.04 pi^2.
   patch can still pass the grid check, so the section may be tried before a
   boundary row. The chart declines and the exact probe still decides the
   step.
+- A section start exactly on a shared knot can likewise be tried before a
+  boundary row. Neither adjacent span owns the start uniquely, so the
+  chart declines and the exact probe runs. Only the search order changes.
+- A funded placement-cache hit in the same request checks the deadline and
+  cancellation but charges no additional work. Its recorded work is not
+  the cost of a fresh inversion.
 
 ROADMAP lists these as follow-ups of P15. The head-to-head harness
 ([general_sweeps.rs](../../crates/catallax-cli/examples/head_to_head/general_sweeps.rs))

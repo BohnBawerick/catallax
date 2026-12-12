@@ -180,29 +180,40 @@ def volume_of(shape):
     return properties.Mass()
 
 
-def normal_and_curvature(face, point, direction):
-    """The surface normal at `point` and the normal curvature along
-    `direction`, or across it in the tangent plane when `direction` is
-    None."""
+def second_form(face, point, frame):
+    """The surface's unit normal at `point` and its second fundamental form
+    on the two directions of `frame`: the normal curvature along each and
+    the mixed term between them. A direction counts by its part in the
+    tangent plane."""
     surface = BRep_Tool.Surface_s(face)
     uv = ShapeAnalysis_Surface(surface).ValueOfUV(point, 1e-7)
     props = BRepLProp_SLProps(BRepAdaptor_Surface(face), uv.X(), uv.Y(), 2, 1e-9)
     du, dv = props.D1U(), props.D1V()
     normal = du.Crossed(dv)
     normal.Normalize()
-    across = normal.Crossed(direction)
     e, f, g = du.Dot(du), du.Dot(dv), dv.Dot(dv)
     l, m, n = props.D2U().Dot(normal), props.DUV().Dot(normal), props.D2V().Dot(normal)
-    a = (across.Dot(du) * g - across.Dot(dv) * f) / (e * g - f * f)
-    b = (across.Dot(dv) * e - across.Dot(du) * f) / (e * g - f * f)
-    curvature = (l * a * a + 2 * m * a * b + n * b * b) / (e * a * a + 2 * f * a * b + g * b * b)
-    return normal, curvature
+
+    def parts(w):
+        return ((w.Dot(du) * g - w.Dot(dv) * f) / (e * g - f * f),
+                (w.Dot(dv) * e - w.Dot(du) * f) / (e * g - f * f))
+
+    def form(first, second):
+        (a, b), (c, d) = parts(first), parts(second)
+        return l * a * c + m * (a * d + b * c) + n * b * d
+
+    along, across = frame
+    return normal, (form(along, along), form(along, across), form(across, across))
 
 
 def patch_seams(shape):
     """The corner patch, the spline face of three edges, and for each of its
     edges the largest angle between the normals of the patch and the round
-    beside it and the largest step in normal curvature across the edge."""
+    beside it and the largest step in the second fundamental form across the
+    edge. Both forms are taken on one frame, the edge's tangent and the
+    direction across it in the patch's tangent plane, with the round's
+    normal turned to the patch's side. A round that bends the other way, or
+    twists differently along the edge, steps by the whole difference."""
     faces = [TopoDS.Face(f) for f in items(shape, TopAbs_FACE)]
     splines = [f for f in faces
                if BRepAdaptor_Surface(f).GetType() == GeomAbs_BSplineSurface]
@@ -222,10 +233,13 @@ def patch_seams(shape):
             point = curve.Value(t)
             tangent = curve.DN(t, 1)
             tangent.Normalize()
-            n0, k0 = normal_and_curvature(patch, point, tangent)
-            n1, k1 = normal_and_curvature(beside[0], point, tangent)
-            angle = max(angle, math.acos(min(1.0, abs(n0.Dot(n1)))))
-            step = max(step, abs(abs(k0) - abs(k1)))
+            normal, _ = second_form(patch, point, (tangent, tangent))
+            frame = (tangent, normal.Crossed(tangent))
+            n0, form0 = second_form(patch, point, frame)
+            n1, form1 = second_form(beside[0], point, frame)
+            side = 1.0 if n0.Dot(n1) > 0 else -1.0
+            angle = max(angle, math.acos(min(1.0, side * n0.Dot(n1))))
+            step = max(step, *(abs(a - side * b) for a, b in zip(form0, form1)))
         found.append((angle, step))
     return found
 
@@ -250,7 +264,7 @@ def check_corner(case, path, faces, radius, whole):
     case.assertLess(abs(found - whole), radius ** 3)
     # The agreed bound on a patch's seams: 0.5% of 1 / r.
     for angle, step in patch_seams(shape):
-        print(f'{path.name}: seam normals {angle:.3e} rad apart, curvature step {step:.3e} / mm')
+        print(f'{path.name}: seam normals {angle:.3e} rad apart, second form step {step:.3e} / mm')
         case.assertLess(angle, 1e-4)
         case.assertLess(step, 0.005 / radius)
 

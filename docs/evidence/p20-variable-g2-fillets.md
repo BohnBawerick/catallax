@@ -298,9 +298,10 @@ export uses 784,274 charged units in both builds.
 ## Fourth batch: corner fans and setback fits
 
 All eleven cases left in the third batch's table now build through the
-kernel's recipe evaluator. The three additional rows cover the rod rim,
-two independent patches and a strip shared by two patches. This is kernel
-evidence, not acceptance through the application.
+kernel's recipe evaluator. Three more rows cover the rod rim, two
+independent patches and a strip shared by two patches. Two controls use
+`fillet_g2` on the same slightly skewed bar as the scalar `fillet`
+residue cases. This is kernel evidence, not application acceptance.
 
 `g2_fillets` builds each case and writes STEP under separate 100,000,000
 work allowances. `tools/step-regressions/test_g2_fillets.py` reads those
@@ -316,8 +317,10 @@ Volumes below are measured, not exact reference answers.
 | `cov-fillet-g2-mixed-corner` | `g2-mixed` | 20976.003370 | 7,190,757 | 5,371,260 |
 | `report-fillet-g2-corner-of-bar-running-into-cylinder` | `rolling-bar` | 9364.562928 | 43,459,251 | 56,318,019 |
 | `report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback` | `rolling-bar-cut` | 9238.899222 | 77,615,813 | 56,339,054 |
-| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues` | `g2-residue` | 9382.064449 | 38,520,117 | 10,238,877 |
-| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback` | `g2-residue-cut` | 9256.400743 | 42,778,815 | 10,259,900 |
+| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues` | `rolling-residue` | 9364.562927 | 51,319,560 | 61,133,903 |
+| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback` | `rolling-residue-cut` | 9238.899221 | 85,535,037 | 61,154,938 |
+| `fillet_g2` residue control | `g2-residue` | 9382.064449 | 38,520,117 | 10,238,877 |
+| `fillet_g2` residue control with bore | `g2-residue-cut` | 9256.400743 | 42,778,815 | 10,259,900 |
 | `9-fillet-corner-curvature-with-reduce-fit` | `rolling-reduce` | 11914.475099 | 44,776,758 | 46,915,995 |
 | `9-fillet-corner-curvature-with-taper-fit` | `rolling-taper` | 11915.789923 | 40,295,289 | 39,929,210 |
 | Block and rod, top rim | `g2-rod-rim` | 13957.076905 | 38,089,166 | 12,478,514 |
@@ -348,11 +351,15 @@ Volumes below are measured, not exact reference answers.
   The largest rail curvature error was 2.602 × 10⁻⁵/mm. A clear seam
   stays put. A blocked one can also use the interior of a clear interval
   when an arc midpoint would leave the one-turn chart.
-- The tangent wall cuts the rolling strip beyond its transition. The
-  other bar's 8 × 10⁻⁹ mm endpoint shift over 16 mm gives a cosine of
-  about 5 × 10⁻¹⁰, inside the unchanged 10⁻⁹ squareness rule. Each
-  subsequent subtraction removes 40π mm³ within 10⁻⁵ mm³. The finite
-  cylindrical tool must span both crossings and clear the other trims.
+- The tangent wall cuts the rolling strip beyond its transition. Shifting
+  a bar endpoint by 8 × 10⁻⁹ mm over 16 mm gives a cosine of about
+  5 × 10⁻¹⁰, inside the unchanged 10⁻⁹ squareness rule. On this bar,
+  `fillet` with `"corner": "curvature"` gave 11 faces before the bore and
+  15 after. The largest normal angle was 9.239 × 10⁻⁶ rad and the largest
+  second-form step was 3.491 × 10⁻⁴/mm in both exports. Each bore removes
+  40π mm³ within 10⁻⁵ mm³, checked independently on the square bar, the
+  shifted bar and the shifted `fillet_g2` control. The finite cylindrical
+  tool must span both crossings and clear the other trims.
 - With a 2 mm radius and an 8 mm setback, the 5 mm edge refuses without
   `fit`. Reduce shortens all three transitions; taper keeps the two long
   ones and leaves 1.314824 mm³ more material. Both preserve the radius.
@@ -361,7 +368,7 @@ Volumes below are measured, not exact reference answers.
   its transition.
 
 The release checks passed for `fillets`, `variable_fillets`, `g2_fillets`
-(36 tests), the Booleans after numerical fillets, the public rolling-ball
+(38 tests), the Booleans after numerical fillets, the public rolling-ball
 fitter and the recipe controls. The box edge, two edges, pipe root, hole
 rim and boss root kept the charged work above to the unit. So did the peg
 front (35,945,691), the clear stepped rim (34,001,804) and its off-start

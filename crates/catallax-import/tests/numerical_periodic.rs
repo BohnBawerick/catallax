@@ -15,8 +15,9 @@ fn refs(line: &str) -> Vec<u64> {
     line.split_once('=')
         .unwrap()
         .1
-        .split('#')
-        .skip(1)
+        .split('\'')
+        .step_by(2)
+        .flat_map(|fields| fields.split('#').skip(1))
         .map(|s| {
             s.chars()
                 .take_while(char::is_ascii_digit)

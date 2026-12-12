@@ -952,22 +952,17 @@ fn by_controls(op: &Operation) -> Result<(), Option<Refusal>> {
             Ok(())
         }
         Operation::FilletVariable { edges, .. } => {
-            let unsupported = |detail: &str| {
-                Some(Refusal::new(
+            let positive = |radius: &Rational| radius.sign() == catallax_numbers::Sign::Positive;
+            edges.iter().try_for_each(|edge| {
+                let radii = end_radii(&edge.radius).map_err(Some)?;
+                if radii.into_iter().all(positive) {
+                    return Ok(());
+                }
+                Err(Some(Refusal::new(
                     "fillet.unsupported-variable-contact",
-                    detail.to_owned(),
-                ))
-            };
-            let positive = |radius: &&Rational| radius.sign() == catallax_numbers::Sign::Positive;
-            edges
-                .iter()
-                .try_for_each(|edge| match end_radii(&edge.radius) {
-                    None => Err(unsupported("the radius law has no construction definition")),
-                    Some(radii) if !radii.iter().all(positive) => Err(unsupported(
-                        "a fitted variable round needs positive radii at both ends; a zero end needs its apex construction",
-                    )),
-                    Some(_) => Ok(()),
-                })
+                    "a fitted variable round needs positive radii at both ends; a zero end needs its apex construction",
+                )))
+            })
         }
         Operation::FilletG2 { .. } => Ok(()),
         _ => Err(None),
@@ -996,12 +991,16 @@ pub fn fitted_verdict(op: &Operation, exact: &Refusal) -> Option<Refusal> {
     }
 }
 
-/// The radii a law gives the two ends of its edge, where it states them.
-fn end_radii(law: &catallax_recipe::RadiusLaw) -> Option<[&Rational; 2]> {
+/// The radii a law gives the two ends of its edge. This is the one reading
+/// of a law for sizing, eligibility and construction.
+pub(super) fn end_radii(law: &catallax_recipe::RadiusLaw) -> Result<[&Rational; 2], Refusal> {
     let catallax_recipe::RadiusLaw::Linear { start, end } = law else {
-        return None;
+        return Err(Refusal::new(
+            "fillet.unsupported-variable-contact",
+            "the radius law has no construction definition",
+        ));
     };
-    Some([start.value(), end.value()])
+    Ok([start.value(), end.value()])
 }
 
 /// What the rolling ball's strips carry.
@@ -1026,14 +1025,10 @@ impl Rounding<'_> {
             Self::Ball { radius, .. } | Self::Curvature { radius, .. } => (*radius).clone(),
             Self::Variable(laws) => laws
                 .iter()
-                .filter_map(|law| match &law.radius {
-                    catallax_recipe::RadiusLaw::Linear { start, end } => {
-                        Some(start.value().max(end.value()).clone())
-                    }
-                    #[allow(unreachable_patterns)]
-                    _ => None,
-                })
+                .filter_map(|law| end_radii(&law.radius).ok())
+                .flatten()
                 .max()
+                .cloned()
                 .unwrap_or_else(Rational::zero),
         }
     }
@@ -1096,8 +1091,7 @@ impl Rounding<'_> {
                     ));
                 }
             };
-            let [start, end] = end_radii(&law.radius)
-                .expect("the eligibility verdict admits only laws that state both end radii");
+            let [start, end] = end_radii(&law.radius)?;
             if resolved
                 .insert(edge, (from, [start.clone(), end.clone()]))
                 .is_some()

@@ -80,16 +80,6 @@ fn route(recipe: &Recipe, step: &StepId, refusal: &Refusal, plain: bool) -> Opti
     .then_some(Route::Hole)
 }
 
-/// Whether a step ahead of `step` needs the sweep evaluator, which is
-/// where the exact evaluation stops first.
-fn swept_before(recipe: &Recipe, step: &StepId) -> bool {
-    recipe
-        .steps
-        .iter()
-        .take_while(|entry| entry.id != *step)
-        .any(|entry| catallax_features::general_sweep::step_requires_numerical(&entry.op))
-}
-
 /// The bends and twists of a recipe.
 fn deformations(recipe: &Recipe) -> impl Iterator<Item = &StepId> {
     recipe
@@ -876,13 +866,14 @@ fn publish_explicit_recipe(
     if files.is_empty() && catallax_features::general_sweep::requires_numerical(recipe) {
         let prepared = prepare_sweep(recipe, tolerance, dec);
         // So no exact refusal has chosen a route here. Preparation may
-        // stop at a bend or twist with no sweep step ahead of it. The
-        // exact evaluation would have stopped there too, so the retained
-        // evaluator is asked, as it is in the other request forms.
+        // stop at a bend or twist that the exact evaluation would have
+        // reached too. Then the retained evaluator is asked, as it is in
+        // the other request forms. Otherwise the refusal of preparation
+        // stands and no replay starts.
         if let Err(BuildError::Geometry { step, refusal }) = &prepared
             && !current_operation_work().exhausted
             && let Some(Route::Retained) = route(recipe, step, refusal, false)
-            && !swept_before(recipe, step)
+            && !catallax_features::general_sweep::exact_stops_before(recipe, step)
             && let Some(response) = follow(
                 Route::Retained,
                 step,

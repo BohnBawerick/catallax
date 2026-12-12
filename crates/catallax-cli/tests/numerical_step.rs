@@ -1074,19 +1074,27 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
         );
         assert_eq!(manifest["refusal"]["step"], "bent");
     }
-    // The explicit form starts no replay there. Its refusal is the same at
-    // the allowance preparation used, with nothing refunded.
+    // The explicit form starts no replay there. The 145,941 units sweep
+    // preparation charges are allowance enough, and the log holds one pass
+    // over the sketch.
     let explicit =
         json!({"format":"catallax-numerical-step/1","recipe":swept,"tolerance_mm":"0.01"});
-    let used = answer_recipe(explicit.clone(), &dir, 100_000_000)["work"]["used"]
-        .as_u64()
-        .unwrap();
-    let response = answer_recipe(explicit, &dir, used);
+    let response = answer_recipe(explicit, &dir, 145_941);
     assert_eq!(
         response["manifest"]["refusal"]["code"], "deform.requires-numerical-evaluation",
         "{response}"
     );
+    assert_eq!(response["work"]["used"], 145_941);
     assert_eq!(response["work"]["refunded"], 0);
+    let passes = |response: &Value, id: &str| {
+        response["operation_log"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|operation| operation["id"] == id)
+            .count()
+    };
+    assert_eq!(passes(&response, "profile"), 1);
 
     // The same cut of a loft guided by a rail stops its exact prefix at the
     // loft, for want of the sweep evaluator, and goes on to sweep admission.
@@ -1133,6 +1141,35 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
         // The file holds the loft, not the block that was cut away.
         assert_step_has_vertex(&file, [2.0, -2.0, 10.0]);
     }
+    // A rail of no length ahead of the selected bend, for a loft after it.
+    // Sweep preparation leaves the rail to the loft and stops at the bend.
+    // The exact evaluator would refuse the rail first, so the explicit form
+    // keeps preparation's refusal and starts no replay.
+    let mut railed = two_bends("1");
+    railed["format"] = json!("catallax-recipe/6");
+    let steps = railed["steps"].as_array_mut().unwrap();
+    steps.remove(1);
+    steps.insert(
+        1,
+        json!({"id":"rail","op":"path","start":["1","-1","0"],
+            "segments":[{"kind":"line","id":"rail_line","to":["1","-1","0"]}]}),
+    );
+    steps.insert(1, square("b", "2", "10"));
+    steps.insert(1, square("a", "1", "0"));
+    steps.push(guided["steps"][3].clone());
+    let response = answer_recipe(
+        json!({"format":"catallax-numerical-step/1","recipe":railed,"tolerance_mm":"0.01"}),
+        &dir,
+        20_000_000,
+    );
+    let manifest = &response["manifest"];
+    assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
+    assert_eq!(
+        manifest["refusal"]["code"], "deform.requires-numerical-evaluation",
+        "{manifest}"
+    );
+    assert_eq!(manifest["refusal"]["step"], "bent");
+    assert_eq!(passes(&response, "rail"), 1);
     fs::remove_dir_all(dir).unwrap();
 }
 

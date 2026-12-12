@@ -1158,13 +1158,9 @@ fn build(
             let target = &bodies[body];
             let mut maximum = Rational::zero();
             for law in edges {
-                let catallax_recipe::RadiusLaw::Linear { start, end } = &law.radius else {
-                    return Err(Refusal::new(
-                        "fillet.unsupported-variable-contact",
-                        "the radius law has no construction definition",
-                    ));
-                };
-                maximum = maximum.max(start.value().clone()).max(end.value().clone());
+                for radius in numerical_fillet::end_radii(&law.radius)? {
+                    maximum = maximum.max(radius.clone());
+                }
             }
             let exact = |model: &mut Model, dec: &mut Decider| {
                 crate::fillet_build::build_variable(

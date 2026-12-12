@@ -204,7 +204,7 @@ cargo test -p catallax-cli --test numerical_step bend_recipe_builds_through_cata
 
 Every number in this section compares two source trees on one build host.
 The base is main at `fec6609e`, whose `crates/` tree is `dd8388bce08f`.
-The candidate is the `crates/` tree `78f378bb3813`, which
+The candidate is the `crates/` tree `987a76bcf175`, which
 `git rev-parse HEAD:crates` prints at the commit that recorded this section.
 A later commit that changes only documents keeps that tree, so the numbers
 still describe it.
@@ -240,7 +240,7 @@ requests and the loft cut preflight all ask it. A request main answered, or
 refused for a reason of its own, never reaches a numerical evaluator.
 
 A scratch test sent the same 45 requests through `verification::answer` on
-both trees, base `fec6609e` and candidate `crates/` tree `78f378bb3813`: 42
+both trees, base `fec6609e` and candidate `crates/` tree `987a76bcf175`: 42
 verifier requests and three application sweep builds. For
 each verifier request it recorded the following.
 
@@ -365,8 +365,11 @@ retry would spend that allowance and change the refusal.
   `sweep.requires-numerical-evaluation` refusal in all three forms. A sweep
   ahead of the selected bend gets sweep preparation's
   `deform.requires-numerical-evaluation` at the bend in all three. The
-  explicit form starts no replay for it: the refusal is the same at the
-  allowance preparation used, with nothing refunded.
+  explicit form starts no replay for it: the 145,941 units preparation
+  charges are allowance enough, and the log holds one pass over the sketch.
+  A rail of no length ahead of the bend, for a loft after it, is the same
+  case. The exact evaluator would refuse the rail first, so the explicit
+  form keeps preparation's refusal at the bend.
 - A sweep in a recipe that reads an embedded source keeps its refusal, in the
   numerical manifest, in all three forms.
 - A cut of a loft guided by a rail answers in all three forms with the
@@ -377,10 +380,26 @@ retry would spend that allowance and change the refusal.
 - A Hole of zero diameter or zero direction keeps its refusal and work
   with an allowance two units above the exact charge.
 
+### Open
+
+One review warning is left for the owner to decide.
+
+- The STEP tolerance of a retained body. An answer with a bend, a twist or
+  a fitted fillet is written under the tolerance its body declares, which is
+  the kernel's T2 tolerance. An explicit wrapper tolerance only tightens it.
+  Main's `catallax-step/1` numerical route stores the T2 cap in the same
+  way. The warning asked for the numerical builder's default of 0.01 mm
+  where the request states no tolerance, with the kernel's tolerance kept in
+  the source evidence. That would loosen the tolerance of every bend and
+  twist file and change the files and numbers recorded above. This branch
+  keeps the rule the interface documents.
+
+A sweep beside an embedded source is a roadmap follow-up of P21.
+
 ### Parts scoreboard at 1M
 
 Release builds of the same two trees, base `fec6609e` and candidate
-`crates/` tree `78f378bb3813`, ran the parts scoreboard at 1,000,000 units with
+`crates/` tree `987a76bcf175`, ran the parts scoreboard at 1,000,000 units with
 the recipe, field and comparison columns:
 `control-catallax.py parts parts --max-work 1000000 --compare`. All 18 parts
 completed on both, with no crash and no comparison disagreement.

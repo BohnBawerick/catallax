@@ -82,9 +82,27 @@ pub fn requires_numerical(recipe: &Recipe) -> bool {
         .any(|step| step_requires_numerical(&step.op))
 }
 
+/// Whether the exact evaluator stops ahead of `step` where sweep
+/// preparation goes on. That is at an operation that needs the sweep
+/// evaluator, or at a path that preparation leaves to its sweep and the
+/// exact evaluator refuses to build.
+pub fn exact_stops_before(recipe: &Recipe, step: &StepId) -> bool {
+    recipe
+        .steps
+        .iter()
+        .take_while(|entry| entry.id != *step)
+        .any(|entry| match &entry.op {
+            Operation::Path { start, segments } => {
+                path_needs_numerical(recipe, &entry.id)
+                    && crate::sweep::Path::new(start, segments).is_err()
+            }
+            op => step_requires_numerical(op),
+        })
+}
+
 /// Whether the exact evaluator stops at this operation for want of the
 /// sweep evaluator.
-pub fn step_requires_numerical(op: &Operation) -> bool {
+fn step_requires_numerical(op: &Operation) -> bool {
     match op {
         Operation::Path { segments, .. } => segments
             .iter()

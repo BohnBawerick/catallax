@@ -145,11 +145,11 @@ pub struct OperationWork {
     /// exhausts a request. `used + refunded + uncharged` is the request's
     /// arithmetic counted once.
     ///
-    /// The number types count it themselves as they run, so no caller can
-    /// leave an operation out: every sum, difference, product, square,
-    /// reciprocal and square root of a [`Ball`], and every sum, difference,
-    /// product, quotient and decimal conversion of a [`crate::Rational`]. The
-    /// rules are at `count_arithmetic` in `operation.rs`.
+    /// Shared memo fills wrapped in [`uncounted_memo`] or [`uncharged_memo`]
+    /// are outside this count. The number types otherwise count each sum,
+    /// difference, product, square, reciprocal and square root of a [`Ball`],
+    /// and each sum, difference, product, quotient and decimal conversion of a
+    /// [`crate::Rational`]. See `count_arithmetic` for the pricing rules.
     ///
     /// The count is that of one thread. Arithmetic a helper thread did reaches
     /// it only with a record the request adopts ([`crate::Charges::adopt`]),
@@ -1383,7 +1383,8 @@ pub fn uncounted_memo<T>(fill: impl FnOnce() -> T) -> T {
 /// Runs the fill of a memo that lives on a value shared between threads or
 /// requests, where the fill asks a [`crate::Decider`]. The request is charged
 /// nothing for it, and its arithmetic is not counted in
-/// [`OperationWork::uncharged`].
+/// [`OperationWork::uncharged`]. The request's work-span observer also skips
+/// the fill, including its proof-cache events.
 ///
 /// Whichever request reads the value first fills it, once for the process. A
 /// charge for the fill would make that request's work differ from the next

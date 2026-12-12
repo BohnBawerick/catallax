@@ -1,11 +1,9 @@
 //! Binary64 enclosures of chart expressions.
 //!
-//! A projection that finds no converged seed scans every chart of its carrier
-//! and keeps the nearest sample. Each sample is an enclosing evaluation at 96
-//! bits. The enclosures here cost a small fraction of one and never choose an
-//! answer. They only show that a chart, or one sample, lies too far from the
-//! target to be the nearest, so the scan can leave it out and still return
-//! what it returned before.
+//! The projection scan uses these bounds to skip a chart or grid station
+//! whose distance bound rules out matching the current residual. Enclosing
+//! evaluations rank the remaining candidates and preserve the result of an
+//! exhaustive scan.
 //!
 //! Every bound is outward rounded: the arithmetic is [`Interval`]'s, and each
 //! series carries its tail.

@@ -910,10 +910,7 @@ fn opposite_joins_at_a_split_end_do_not_obscure_the_point_winding() {
     let sampled =
         sample_planar_loops(&face, &edges, Some(&mut wind), &mut Decider::default()).unwrap();
     let p = &face.loops[1][0].uv[0];
-    assert_eq!(
-        wind.inside(0, p, &sampled.loops[0], &mut None).unwrap(),
-        Some(false)
-    );
+    assert_eq!(wind.point_winding(0, p, &sampled.loops[0]), Some(false));
 }
 
 #[test]
@@ -1053,19 +1050,15 @@ fn radial_half_disk(
     def
 }
 
-fn half_disk_at_algebraic_split() -> NumericalDefinition {
-    let h = q("1.00001");
-    let mut def = radial_half_disk(
-        &h - &q("0.001015"),
-        (&h * &h).into(),
-        h.clone(),
-        q("0.000001"),
-        [q("99999991/100000009"), q("60000/100000009")],
-    );
+fn split_half_annulus(
+    mut def: NumericalDefinition,
+    h: Rational,
+    split: Rational,
+    alter: impl Fn(&mut catallax_shapes::Circle),
+) -> NumericalDefinition {
     let trims = &mut def.faces[0].loops[0];
-    // Split both sides at the same nonzero angle so the coarser convex
-    // polygon cannot cross the inner polygon. Only the concave UV join moves.
-    let split = q("0.000001");
+    // Split both sides at the same angle so the coarser convex polygon
+    // cannot cross the inner polygon. Only the concave UV join moves.
     let angle = Ball::from_rational(&split, BITS);
     for (i, r, offset) in [(2, h, q("0.00098")), (0, q("1.005"), q("0"))] {
         let index = trims[i].edge;
@@ -1086,15 +1079,8 @@ fn half_disk_at_algebraic_split() -> NumericalDefinition {
             let Curve::Circle(c) = &mut right.curve else {
                 unreachable!()
             };
-            let root = catallax_numbers::Real::from_i64(2).sqrt();
-            let three = catallax_numbers::Real::from_i64(3);
-            // sqrt(3+2 sqrt(2)) = 1+sqrt(2), without matching definitions.
-            let one = catallax_numbers::Real::one();
-            let zero = (&three + &(&root + &root)).sqrt() - (&one + &root);
-            c.center.x = zero.clone();
-            c.radius_sq = &c.radius_sq + &zero;
-            c.ref_dir.x = root;
-            c.normal.z = -three.sqrt();
+            c.normal.z = -&c.normal.z;
+            alter(c);
             right.parameters = right.parameters.map(|t| -t);
         }
         let mut second = trims[i].clone();
@@ -1106,6 +1092,93 @@ fn half_disk_at_algebraic_split() -> NumericalDefinition {
         trims.insert(i + 1, second);
     }
     def
+}
+
+fn split_bay(split: Rational, alter: impl Fn(&mut catallax_shapes::Circle)) -> NumericalDefinition {
+    let h = q("1.00001");
+    let def = radial_half_disk(
+        &h - &q("0.001015"),
+        (&h * &h).into(),
+        h.clone(),
+        q("0.000001"),
+        [q("99999991/100000009"), q("60000/100000009")],
+    );
+    split_half_annulus(def, h, split, alter)
+}
+
+fn algebraic_zero() -> catallax_numbers::Real {
+    let root = catallax_numbers::Real::from_i64(2).sqrt();
+    // sqrt(3+2 sqrt(2)) = 1+sqrt(2), without matching definitions.
+    (&catallax_numbers::Real::from_i64(3) + &(&root + &root)).sqrt()
+        - (&catallax_numbers::Real::one() + &root)
+}
+
+fn half_disk_at_algebraic_split() -> NumericalDefinition {
+    split_bay(q("0.000001"), |c| {
+        let zero = algebraic_zero();
+        c.center.x = zero.clone();
+        c.radius_sq = &c.radius_sq + &zero;
+        c.ref_dir.x = catallax_numbers::Real::from_i64(2).sqrt();
+        c.normal.z = -catallax_numbers::Real::from_i64(3).sqrt();
+    })
+}
+
+#[test]
+fn distinct_circles_join_at_the_same_parameter_origin_in_the_bay() {
+    let def = split_bay(q("0"), |c| {
+        // Move the center by precisely the increase in radius: the
+        // endpoints coincide at (h,0), although neither carrier is the other.
+        c.radius_sq = &c.radius_sq + &catallax_numbers::Real::from(q("0.00000001"));
+        c.center.x = &catallax_numbers::Real::from(q("1.00001")) - &c.radius_sq.sqrt();
+    });
+    polygon_check(&def.faces[0], &def.edges).unwrap();
+    let err = admit_recorded(
+        BodyKind::Surface,
+        def,
+        Vec::new(),
+        NumericalOptions::default(),
+        &q("0.0005"),
+        &mut Decider::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "numerical.invalid-trim");
+    assert!(err.detail.contains("hole is not strictly inside"));
+}
+
+#[test]
+fn a_displaced_witness_touching_a_true_arc_needs_no_join_proof() {
+    let mut def = radial_half_disk(
+        q("1.0001"),
+        q("1").into(),
+        q("1"),
+        q("0.0002"),
+        [q("1"), q("0")],
+    );
+    let hole = &mut def.faces[0].loops[1];
+    let p = [q("0.9992"), q("0")];
+    hole[0].uv[0] = p.clone();
+    hole[1].uv[1] = p;
+    let def = split_half_annulus(def, q("1"), q("0"), |c| c.center.x = algebraic_zero());
+    let face = &def.faces[0];
+    let mut wind = nesting::Arcs::for_face(face, &def.edges, &q("0.0005")).unwrap();
+    let sampled =
+        sample_planar_loops(face, &def.edges, Some(&mut wind), &mut Decider::default()).unwrap();
+    // Geometry and polygon sampling are already available. The disk hits
+    // the unit arc, so this nesting check must need zero exact-proof work.
+    let dec = Decider::new(catallax_numbers::BudgetPolicy {
+        max_work: 0,
+        ..Default::default()
+    });
+    wind.check(&sampled, &dec).unwrap();
+    admit_recorded(
+        BodyKind::Surface,
+        def,
+        Vec::new(),
+        NumericalOptions::default(),
+        &q("0.0005"),
+        &mut Decider::default(),
+    )
+    .unwrap();
 }
 
 #[test]

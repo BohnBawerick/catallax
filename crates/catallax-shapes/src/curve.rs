@@ -176,6 +176,15 @@ impl EllipseFrame {
 }
 
 impl Circle {
+    /// Exact point at parameter zero, independent of the normal.
+    pub fn parameter_origin(&self) -> Point3 {
+        self.center.plus(
+            &self
+                .ref_dir
+                .scaled(&(&self.radius_sq / &self.ref_dir.norm_squared()).sqrt()),
+        )
+    }
+
     /// The ordinary sample in the plane chart, followed by the projected
     /// centre and the cosine and sine radius vectors. All four use the two
     /// frames already enclosed to evaluate and project that one sample.
@@ -479,10 +488,7 @@ impl Curve {
     pub fn parameter_origin(&self, store: &GeomStore) -> Point3 {
         match self {
             Self::Line(c) | Self::Ray(Ray(c)) => c.origin.clone(),
-            Self::Circle(c) => c.center.plus(
-                &c.ref_dir
-                    .scaled(&(&c.radius_sq / &c.ref_dir.norm_squared()).sqrt()),
-            ),
+            Self::Circle(c) => c.parameter_origin(),
             Self::Ellipse(c) => c.center.plus(
                 &c.major_dir
                     .scaled(&(&c.major_sq / &c.major_dir.norm_squared()).sqrt()),

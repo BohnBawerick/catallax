@@ -144,8 +144,7 @@ integrals, and a screw wall fell to two-variable panels in ball arithmetic.
   two factors are summed before any quadrature.
 - The area form is no such sum. A rigid motion keeps the squared normal and
   the weight as polynomials, so the congruent spans of a sweep share one
-  area integral. A form that occurs once and has no reusable binary64
-  panel stays on the ordinary tensor grid, even beside a grouped wall.
+  area integral.
 - When the binary64 panels of those areas ask for a finer split, only they
   are split, and they keep their panels while another face limits the
   width. On main every such round also doubled the panels of every other
@@ -184,6 +183,11 @@ encloses 10000 + 1282.304 pi + 23.04 pi^2.
   refining panels before switching arithmetic. The ball integrator uses
   one panel depth for every face. These requests can return valid
   enclosures wider than requested.
+- Whether a unique ball-only area form can refine separately from a wall
+  with binary64 panels remains open. With separate grids,
+  `a_mixed_band_meets_a_width_below_the_binary64_floor` exhausted its
+  2,000,000-work allowance at absolute width `1e-17`. The grouped
+  integrator meets that width under the same allowance.
 
 - The box filters that prune section arcs and face pairs compute the
   bounds of unchanged curves and faces again in every search, outside the

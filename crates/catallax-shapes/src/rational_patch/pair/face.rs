@@ -193,7 +193,11 @@ pub(super) fn excluded(
 }
 
 /// Whether disjoint slabs along either cell's normal direction exclude a meeting.
-pub(super) fn slabs_separated(a: Hull<'_>, b: Hull<'_>, dec: &mut Decider) -> Result<bool, Refusal> {
+pub(super) fn slabs_separated(
+    a: Hull<'_>,
+    b: Hull<'_>,
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
     // A binary64 estimate skips a slab test that clearly fails; only exact
     // arithmetic excludes.
     Ok(

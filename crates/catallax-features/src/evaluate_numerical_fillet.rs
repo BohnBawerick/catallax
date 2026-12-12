@@ -160,6 +160,78 @@ impl Context {
         })
     }
 
+    pub(super) fn has_tangent_corner_strip(&self, id: &StepId) -> bool {
+        use catallax_shapes::{SplineSupport, Surface};
+        let source = &self.bodies[id];
+        let faces = &source.body.definition().faces;
+        let uses = |face: &catallax_topology::numerical::NumericalFace, edge| {
+            face.loops.iter().flatten().any(|trim| trim.edge == edge)
+        };
+        faces.iter().any(|strip| {
+            let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &strip.surface else {
+                return false;
+            };
+            if !source
+                .origins
+                .get(&strip.key)
+                .into_iter()
+                .flatten()
+                .any(|origin| matches!(origin.role, Role::Blend { .. }))
+            {
+                return false;
+            }
+            let [lo, hi] = atlas.source().domain()[1];
+            let ends = || {
+                strip.loops.iter().flatten().filter(|trim| {
+                    let [a, b] = trim.uv.each_ref().map(|uv| &uv[1]);
+                    (a == lo && b == hi) || (a == hi && b == lo)
+                })
+            };
+            if !ends().any(|trim| {
+                faces.iter().any(|face| {
+                    uses(face, trim.edge)
+                        && source
+                            .origins
+                            .get(&face.key)
+                            .into_iter()
+                            .flatten()
+                            .any(|origin| matches!(origin.role, Role::Corner { .. }))
+                })
+            }) {
+                return false;
+            }
+            ends().any(|end| {
+                faces.iter().any(|face| {
+                    let Surface::Cylinder(wall) = &face.surface else {
+                        return false;
+                    };
+                    uses(face, end.edge)
+                        && strip.loops.iter().flatten().any(|rail| {
+                            let [a, b] = rail.uv.each_ref().map(|uv| &uv[1]);
+                            a == b
+                                && (a == lo || a == hi)
+                                && faces.iter().any(|face| {
+                                    let Surface::Plane(support) = &face.surface else {
+                                        return false;
+                                    };
+                                    uses(face, rail.edge) && {
+                                        let radial =
+                                            wall.origin.minus(&support.origin).dot(&support.normal);
+                                        wall.axis
+                                            .dot(&support.normal)
+                                            .rational_ref()
+                                            .is_some_and(Rational::is_zero)
+                                            && radial.square().same_definition(
+                                                &(&wall.radius_sq * &support.normal.norm_squared()),
+                                            )
+                                    }
+                                })
+                        })
+                })
+            })
+        })
+    }
+
     pub(super) fn continues_fillet(&self, target: &StepId, recipe: &Recipe) -> bool {
         if !self.has(target) {
             return false;
@@ -645,8 +717,9 @@ impl Context {
             };
             let mut touching = crate::fillet::numerical::rolling::TouchingEnds::new();
             if !ball && one_open_strip || corners.is_some() {
-                let allow_touching_cylinder = curved || matches!(rounding, Rounding::Curvature { .. });
                 for source in grouped.iter().flat_map(|chain| &chain.edges) {
+                    let allow_touching_cylinder = matches!(rounding, Rounding::Curvature { .. })
+                        || runs.as_ref().is_some_and(|runs| runs.contains_key(&source.edge));
                     check_ends(
                         model,
                         target.body,

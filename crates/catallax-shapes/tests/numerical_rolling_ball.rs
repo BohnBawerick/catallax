@@ -337,6 +337,77 @@ fn tangent_wall_crosses_the_circular_part_of_a_curved_corner_strip() {
 }
 
 #[test]
+fn planar_tangent_cut_keeps_the_transverse_seed_branch() {
+    use catallax_shapes::{
+        NumericalCornerRun, NumericalFilletSection, NumericalRadiusLaw, NumericalSplineFillet,
+    };
+    let mut dec = Decider::default();
+    let q = |value: &str| Rational::parse(value).unwrap();
+    let run = NumericalCornerRun {
+        corner: q("1"),
+        flat: q("3/2"),
+        setback: q("2"),
+    };
+    for (heights, seed) in [(vec![-4, 4], "0.72"), (vec![0, 3, 8], "0")] {
+        let degree = heights.len() - 1;
+        let first = Rational::from_i64(i64::from(heights[0]));
+        let guide = BSplineCurve::new(
+            degree,
+            [vec![q("0"); degree + 1], vec![q("1"); degree + 1]].concat(),
+            heights.into_iter().map(|z| point(0, 0, z.into())).collect(),
+            vec![Real::one(); degree + 1],
+            &mut dec,
+        )
+        .unwrap();
+        let supports = [
+            (axis(1, 0, 0), axis(0, 1, 0)),
+            (axis(0, 1, 0), axis(1, 0, 0)),
+        ]
+        .map(|(normal, reference)| {
+            let plane = Plane::new(point(0, 0, 0), normal, reference, &mut dec).unwrap();
+            NumericalFilletSupport::new(Surface::Plane(plane), q("-1"), &mut dec).unwrap()
+        });
+        let law = NumericalRadiusLaw::into_corner(&guide, &q("1"), 1, &run, &mut dec).unwrap();
+        let tolerance = q("1e-6");
+        let spine = NumericalFilletSpine::walk_with_law(
+            supports,
+            guide,
+            [q("0"), q("1")],
+            [[q("-1"), first.clone()], [q("-1"), -first]],
+            tolerance.clone(),
+            law,
+            &mut dec,
+        )
+        .unwrap();
+        let strip = NumericalSplineFillet::fit_section(
+            spine,
+            &NumericalFilletSection::IntoCorner,
+            &mut dec,
+        )
+        .unwrap();
+        let wall = Cylinder::new(
+            point(0, -2, 0),
+            axis(1, 0, 0),
+            Real::from_i64(2),
+            axis(0, 1, 0),
+            &mut dec,
+        )
+        .unwrap();
+        let cut = strip
+            .tangent_cylinder_cut(wall, [q(seed), q("1.047"), q("0")], &mut dec)
+            .unwrap();
+        let [x, y, z] = cut
+            .curve()
+            .evaluate_box([&q("0"), &q("0")], 128, &dec)
+            .unwrap();
+        assert!(x.mid().abs() <= tolerance);
+        assert!((y.mid() + q("1")).abs() <= tolerance);
+        let expected = Ball::from_rational(&q("3"), 128).sqrt().unwrap();
+        assert!((z.mid() - expected.mid()).abs() <= tolerance, "{z:?}");
+    }
+}
+
+#[test]
 fn circular_cylinder_rim_keeps_the_selected_quarter_and_unit_ball_contacts() {
     check_walk(
         |dec| {

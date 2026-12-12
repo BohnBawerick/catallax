@@ -1850,6 +1850,64 @@ fn rolling_bar_cut_outside_the_setback() {
 }
 
 #[test]
+fn curvature_box_bore_uses_the_existing_boolean() {
+    let mut doc = corner_rounds(
+        ["40", "30", "20"],
+        json!({"op":"fillet", "radius":"3", "corner":"curvature", "setback":"3.5"}),
+    );
+    let target = doc["result"].clone();
+    doc["steps"].as_array_mut().unwrap().extend([
+        json!({"id":"bore","op":"cylinder","radius":"2","height":"22",
+               "pose":{"rotation":["1","0","0","0"],"translation":["20","15","-1"]}}),
+        json!({"id":"drilled","op":"boolean","kind":"subtract","target":target,"tool":"bore"}),
+    ]);
+    doc["result"] = json!("drilled");
+    let recipe = parse(&doc).unwrap();
+    let ((outcome, work), log) = catallax_numbers::with_operation_log(|| {
+        with_operation_budget(52_000_000, || {
+            evaluate_incremental_outcome(
+                &recipe,
+                None,
+                &Default::default(),
+                &mut Decider::default(),
+            )
+        })
+    });
+    let bore = log.iter().find(|entry| entry.id == "drilled");
+    assert_eq!(
+        bore.and_then(|entry| entry.path),
+        Some("boolean.tolerant"),
+        "{outcome:?}, {work:?}"
+    );
+}
+
+#[test]
+fn scalar_tangent_end_refuses_on_a_strip_without_a_corner_run() {
+    let mut doc = bar_corner(true, false, false);
+    let outline = doc["steps"][0]["loops"][0].as_array_mut().unwrap();
+    outline[2]["to"] = json!(["20", "16"]);
+    outline.insert(3, json!({"kind":"line","id":"rear","to":["0","15"]}));
+    doc["steps"][4]["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"between":[
+            {"step":"bar","role":"end"},
+            {"step":"bar","role":{"side":{"segment":"back"}}}
+        ]}));
+    let (outcome, work) = build(&parse(&doc).unwrap());
+    assert!(!work.exhausted, "{work:?}");
+    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
+        panic!("expected the unrelated tangent strip to refuse");
+    };
+    assert!(
+        refusal
+            .detail
+            .contains("tangentially at (40.000, 16.000, 10.000)"),
+        "{refusal:?}"
+    );
+}
+
+#[test]
 fn square_within_solver_residue() {
     let result = exported_case(bar_corner(false, true, false), "g2-residue", 1);
     let corner = result

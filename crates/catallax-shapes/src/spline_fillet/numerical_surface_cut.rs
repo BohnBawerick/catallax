@@ -99,15 +99,17 @@ impl NumericalSplineFillet {
         dec: &mut Decider,
     ) -> Result<NumericalSurfaceCut, Refusal> {
         let problem = &self.spine().problem;
-        if problem
-            .law
-            .as_ref()
-            .is_some_and(NumericalRadiusLaw::has_corner)
+        if (seed[0].is_zero() || seed[0] == Rational::one())
+            && problem
+                .law
+                .as_ref()
+                .is_some_and(NumericalRadiusLaw::has_corner)
             && problem
                 .supports
                 .iter()
                 .all(NumericalFilletSupport::is_plane)
             && problem.morph(&seed[0]) == 0.0
+            && matches!(&problem.guide, SpineGuide::Curve(guide) if affine_guide(guide))
         {
             return self.translated_cut(cylinder, seed, dec);
         }
@@ -360,4 +362,43 @@ impl NumericalSplineFillet {
         }
         unreachable!("last refinement level returns its measured refusal")
     }
+}
+
+fn affine_guide(guide: &BSplineCurve) -> bool {
+    let degree = guide.degree();
+    let weight = guide.weights().next().expect("curve weights");
+    let Some(start) = guide.control(0).rational_components() else {
+        return false;
+    };
+    let Some(end) = guide
+        .control(guide.control_count() - 1)
+        .rational_components()
+    else {
+        return false;
+    };
+    let [lo, hi] = guide.domain().map(Rational::to_f64_nearest);
+    let displacement: [f64; 3] = std::array::from_fn(|i| (end[i] - start[i]).to_f64_nearest());
+    let length = norm(displacement);
+    if !(lo < hi && length.is_finite() && length > 0.0) {
+        return false;
+    }
+    let roundoff = 64.0 * f64::EPSILON * length;
+    guide
+        .controls()
+        .zip(guide.weights())
+        .enumerate()
+        .all(|(i, (point, w))| {
+            w.same_definition(weight)
+                && point.rational_components().is_some_and(|xyz| {
+                    let share = guide.knots()[i + 1..=i + degree]
+                        .iter()
+                        .map(|u| (u.to_f64_nearest() - lo) / (hi - lo))
+                        .sum::<f64>()
+                        / degree as f64;
+                    (0..3).all(|axis| {
+                        let actual = (xyz[axis] - start[axis]).to_f64_nearest();
+                        (actual - displacement[axis] * share).abs() <= roundoff
+                    })
+                })
+        })
 }

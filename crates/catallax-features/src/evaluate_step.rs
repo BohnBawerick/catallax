@@ -430,9 +430,11 @@ fn build(
                 && let Some(Operation::Cylinder { height, .. }) =
                     recipe.steps.iter().find(|s| s.id == *tool).map(|s| &s.op)
                 && context.has_fitted_corner(target)
+                && (!continues || context.has_tangent_corner_strip(target))
             {
                 let cylinder = bodies[tool].body;
                 require_material(model, &[cylinder])?;
+                catallax_numbers::record_operation_path("boolean.fitted-corner-bore");
                 match context.cut_corner_cylinder(
                     model,
                     target,
@@ -452,6 +454,7 @@ fn build(
                 let lumps = model.body(tool.body).lumps.len();
                 if lumps == 1 || (*kind == BooleanKind::Subtract && lumps > 1) {
                     require_material(model, &[tool.body])?;
+                    catallax_numbers::record_operation_path("boolean.tolerant");
                     context.boolean(model, target, tool.body, *kind, step, recipe, dec)?;
                     return Ok(Value::Numerical);
                 }

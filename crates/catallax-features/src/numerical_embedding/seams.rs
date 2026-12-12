@@ -29,6 +29,10 @@ impl Cut {
     pub(super) fn edge(&self) -> EdgeId {
         self.edge
     }
+
+    pub(super) fn point(&self) -> [f64; 3] {
+        self.point
+    }
 }
 
 /// Prefer the selected ring's natural start, then an arc midpoint. If the

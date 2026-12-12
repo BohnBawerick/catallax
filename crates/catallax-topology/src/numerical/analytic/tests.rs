@@ -875,9 +875,9 @@ fn radial_half_disk(
     distance: Rational,
     radius_sq: catallax_numbers::Real,
     h: Rational,
+    r: Rational,
 ) -> NumericalDefinition {
     let unit = [q("9999/10001"), q("200/10001")];
-    let r = q("0.0002");
     let uv = |d: &Rational| unit.each_ref().map(|v| v * d);
     let mut def = half_annulus(uv(&(&distance + &r)), &r);
     let face = &mut def.faces[0];
@@ -951,7 +951,8 @@ fn radial_half_disk(
 #[test]
 fn an_allowed_witness_displacement_cannot_refuse_a_disjoint_half_disk() {
     let tol = q("0.0005");
-    let mut def = radial_half_disk(q("1.0001"), q("1").into(), q("1"));
+    // The diameter must also clear the independent vertex-tolerance rule.
+    let mut def = radial_half_disk(q("1.0001"), q("1").into(), q("1"), q("0.0005"));
     let declared = [q("9999/10001"), q("200/10001")].map(|v| v * q("0.9999"));
     let hole = &mut def.faces[0].loops[1];
     hole[0].uv[0] = declared.clone();
@@ -996,7 +997,7 @@ fn main_admission_of_a_strict_gap_that_ties_at_clearance_precision() {
                 &fine.lo() - &distance
             } > recorded
         );
-        let def = radial_half_disk(distance, radius_sq.clone(), fine.mid());
+        let def = radial_half_disk(distance, radius_sq.clone(), fine.mid(), q("0.0002"));
         admits_within(if outside { 22_604 } else { 23_094 }, || {
             admit_recorded(
                 BodyKind::Surface,

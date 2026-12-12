@@ -52,29 +52,30 @@ const SWEEP_REFUSALS: [&str; 2] = [
 /// result. A request that evaluation answered, or refused for a reason of
 /// its own, never reaches a numerical evaluator.
 fn route(recipe: &Recipe, step: &StepId, refusal: &Refusal, plain: bool) -> Option<Route> {
-    let attached = crate::import_recipe::uses_files(recipe);
     if SWEEP_REFUSALS.contains(&refusal.code) {
-        return (!attached).then_some(Route::Sweep);
+        return Some(Route::Sweep);
     }
-    // A retained body publishes only as the selected result. Where the
-    // result reads nothing the evaluator builds numerically, an exact
-    // result would be left beside a numerical branch.
+    // A retained body publishes only as the selected result. So the result
+    // must read a step the evaluator builds numerically: a bend or twist,
+    // or the refused fillet. Otherwise an exact result would be left beside
+    // a numerical branch.
     let read = catallax_features::result_ancestry(recipe);
+    let deformed = deformations(recipe).any(|id| read.contains(id));
     if refusal.code == "deform.requires-numerical-evaluation" {
-        return deformations(recipe)
-            .any(|id| read.contains(id))
-            .then_some(Route::Retained);
+        return deformed.then_some(Route::Retained);
     }
-    // A fitted fillet over a field envelope always meets the export guard.
-    if read.contains(step)
+    // A fitted fillet over a field envelope always meets the export guard,
+    // and the retained evaluator builds no step that needs sweep admission.
+    if (deformed || read.contains(step))
         && fitted_verdict(&recipe.step(step)?.op, refusal).is_none()
         && !StandIn::read_by_result(recipe)
+        && !catallax_features::general_sweep::requires_numerical(recipe)
     {
         return Some(Route::Fitted);
     }
     (plain
         && *step == recipe.result
-        && !attached
+        && !crate::import_recipe::uses_files(recipe)
         && catallax_features::numerical_hole_eligible(recipe, refusal))
     .then_some(Route::Hole)
 }
@@ -104,8 +105,18 @@ pub(crate) fn build_recipe<T>(
     };
     let response = match &original {
         BuildError::Geometry { step, refusal } if !current_operation_work().exhausted => {
-            route(recipe, step, refusal, export_tolerance.is_none())
-                .and_then(|route| follow(route, step, recipe, files, out, export_tolerance, dec))
+            route(recipe, step, refusal, export_tolerance.is_none()).and_then(|route| {
+                follow(
+                    route,
+                    step,
+                    refusal,
+                    recipe,
+                    files,
+                    out,
+                    export_tolerance,
+                    dec,
+                )
+            })
         }
         _ => None,
     };
@@ -131,15 +142,28 @@ pub(crate) fn after_loft_preflight(
         return None;
     }
     let step = StepId::new(refusal["step"].as_str()?).ok()?;
-    let opened = route(recipe, &step, &Refusal::new(code, ""), true)?;
-    follow(opened, &step, recipe, &ImportFiles::new(), out, None, dec)
+    let refusal = Refusal::new(code, refusal["detail"].as_str().unwrap_or_default());
+    let opened = route(recipe, &step, &refusal, true)?;
+    follow(
+        opened,
+        &step,
+        &refusal,
+        recipe,
+        &ImportFiles::new(),
+        out,
+        None,
+        dec,
+    )
 }
 
 /// The response of the evaluator `route` chose after the exact evaluation
-/// stopped at `refused`, or `None` where the exact verdict stands.
+/// stopped at `stopped` with `refusal`, or `None` where the exact verdict
+/// stands.
+#[allow(clippy::too_many_arguments)]
 fn follow(
     route: Route,
-    refused: &StepId,
+    stopped: &StepId,
+    refusal: &Refusal,
     recipe: &Recipe,
     files: &ImportFiles<'_>,
     out: &Path,
@@ -158,8 +182,14 @@ fn follow(
         })
     };
     match route {
+        // The sweep evaluator reads no embedded source. The request is
+        // still a numerical one, so its refusal moves to this manifest.
+        Route::Sweep if crate::import_recipe::uses_files(recipe) => {
+            Some(Ok(geometry_refusal(stopped, refusal)))
+        }
         Route::Sweep => Some(publish_sweep(
             recipe,
+            files,
             export_tolerance,
             out,
             dec,
@@ -171,8 +201,8 @@ fn follow(
             // selected result does not read. Where the evaluator cannot
             // build that step either, the exact refusal stands.
             if let Err(BuildError::Geometry { step, .. }) = &built
-                && step == refused
-                && !catallax_features::result_ancestry(recipe).contains(refused)
+                && step == stopped
+                && !catallax_features::result_ancestry(recipe).contains(stopped)
             {
                 return None;
             }
@@ -690,7 +720,7 @@ impl Admitted {
         built: Arc<NumericalFilletEvaluation>,
         export_tolerance: Option<&Rational>,
     ) -> Result<Self, Refusal> {
-        if StandIn::affects_result(built.recipe(), built.stand_ins()) {
+        if StandIn::read_by_result(built.recipe()) {
             return Err(stand_in_refusal());
         }
         if let Some(tolerance) = export_tolerance {
@@ -734,18 +764,45 @@ fn stand_in_refusal() -> Refusal {
 }
 
 /// Sweep admission of a recipe at the stated tolerance, or at the numerical
-/// default where the request states none.
+/// default where the request states none. A refusal of its preparation
+/// goes to the shared decision once more, because the refused step may
+/// need the retained evaluator instead.
 fn publish_sweep(
     recipe: &Recipe,
-    tolerance: Option<&Rational>,
+    files: &ImportFiles<'_>,
+    stated: Option<&Rational>,
     out: &Path,
     dec: &mut Decider,
     publication: Publication,
 ) -> io::Result<Value> {
-    let tolerance = tolerance
+    let tolerance = stated
         .cloned()
         .unwrap_or_else(|| NumericalOptions::default().tolerance_mm);
-    match admit_sweep(recipe, &tolerance, dec) {
+    let prepared = catallax_features::general_sweep::prepare_recipe(
+        recipe,
+        NumericalOptions {
+            tolerance_mm: tolerance.clone(),
+            vertex_tolerance_mm: None,
+        },
+        dec,
+    );
+    let candidate = match prepared {
+        Ok(candidate) => candidate,
+        Err(error) => {
+            let rerouted = match &error {
+                BuildError::Geometry { step, refusal } if !current_operation_work().exhausted => {
+                    route(recipe, step, refusal, stated.is_none())
+                        .filter(|next| !matches!(next, Route::Sweep))
+                        .and_then(|next| {
+                            follow(next, step, refusal, recipe, files, out, stated, dec)
+                        })
+                }
+                _ => None,
+            };
+            return rerouted.unwrap_or_else(|| Ok(build_refusal(error)));
+        }
+    };
+    match admit_sweep(recipe, candidate, dec) {
         Ok(admitted) => publish(
             admitted,
             recipe.result.as_str(),
@@ -760,19 +817,10 @@ fn publish_sweep(
 
 fn admit_sweep(
     recipe: &Recipe,
-    tolerance: &Rational,
+    candidate: catallax_features::general_sweep::RecipeCandidate,
     dec: &mut Decider,
 ) -> Result<Admitted, Value> {
-    let candidate = catallax_features::general_sweep::prepare_recipe(
-        recipe,
-        NumericalOptions {
-            tolerance_mm: tolerance.clone(),
-            vertex_tolerance_mm: None,
-        },
-        dec,
-    )
-    .map_err(build_refusal)?;
-    if StandIn::affects_result(recipe, candidate.stand_ins()) {
+    if StandIn::read_by_result(recipe) {
         let error = stand_in_refusal();
         return Err(refused(error.code, error.detail));
     }
@@ -814,7 +862,14 @@ fn publish_explicit_recipe(
     // The wrapper has always sent a sweep recipe with no attachment to
     // sweep admission by its text, before any exact evaluation.
     if files.is_empty() && catallax_features::general_sweep::requires_numerical(recipe) {
-        return publish_sweep(recipe, Some(tolerance), out, dec, Publication::Legacy);
+        return publish_sweep(
+            recipe,
+            files,
+            Some(tolerance),
+            out,
+            dec,
+            Publication::Legacy,
+        );
     }
     use catallax_features::HoleEvaluation;
     let built = match build_recipe(recipe, files, dec, out, Some(tolerance), |dec| {
@@ -913,12 +968,16 @@ fn check_entity_tolerance(
 fn build_refusal(error: catallax_features::BuildError) -> Value {
     match error {
         catallax_features::BuildError::Geometry { step, refusal } => {
-            let mut manifest = refused(refusal.code, refusal.detail);
-            manifest["refusal"]["step"] = json!(step.to_string());
-            manifest
+            geometry_refusal(&step, &refusal)
         }
         error => refused("cli.invalid-recipe", error),
     }
+}
+
+fn geometry_refusal(step: &StepId, refusal: &Refusal) -> Value {
+    let mut manifest = refused(refusal.code, &refusal.detail);
+    manifest["refusal"]["step"] = json!(step.to_string());
+    manifest
 }
 
 /// What a numerical file records of its own values (check once): the

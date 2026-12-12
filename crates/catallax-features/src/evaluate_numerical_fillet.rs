@@ -58,7 +58,6 @@ pub struct NumericalFilletEvaluation {
     body: NumericalBody,
     origins: BTreeMap<String, Vec<Origin>>,
     deformation: Option<Arc<crate::deform::DeformBounds>>,
-    stand_ins: Vec<StandIn>,
 }
 impl NumericalFilletEvaluation {
     /// Numerical geometry, native trims, declared tolerance and edit history.
@@ -78,10 +77,6 @@ impl NumericalFilletEvaluation {
     /// the exact warp of the source geometry.
     pub fn deform_bounds(&self) -> Option<&crate::deform::DeformBounds> {
         self.deformation.as_deref()
-    }
-    /// Field steps represented by their region envelopes in this evaluation.
-    pub fn stand_ins(&self) -> &[StandIn] {
-        &self.stand_ins
     }
     /// Consumes the result into its admitted geometry, authored controls and origins.
     pub fn into_parts(self) -> (NumericalBody, Arc<Recipe>, BTreeMap<String, Vec<Origin>>) {
@@ -230,7 +225,6 @@ impl Context {
                 body,
                 origins,
                 deformation: None,
-                stand_ins: Vec::new(),
             }),
         );
         Ok(())
@@ -272,7 +266,6 @@ impl Context {
                 body: built.body,
                 origins: built.origins,
                 deformation: None,
-                stand_ins: Vec::new(),
             }),
         );
         Ok(())
@@ -308,7 +301,6 @@ impl Context {
                 body: built.body,
                 origins: built.origins,
                 deformation: None,
-                stand_ins: Vec::new(),
             }),
         );
         Ok(())
@@ -327,11 +319,7 @@ impl Context {
         exact_refusal: Refusal,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
-        // A radius that is not positive has no rolling ball to construct.
         let radius = &rounding.radius();
-        if radius.sign() != catallax_numbers::Sign::Positive {
-            return Err(exact_refusal);
-        }
         let ball = matches!(rounding, Rounding::Ball { .. });
         let result = (|| {
             let legacy = recipe.format != catallax_recipe::FORMAT;
@@ -431,7 +419,6 @@ impl Context {
                     body,
                     origins,
                     deformation: None,
-                    stand_ins: Vec::new(),
                 });
             }
             // A radius no ball can roll at is refused before anything is built.
@@ -470,7 +457,6 @@ impl Context {
                     body,
                     origins,
                     deformation: None,
-                    stand_ins: Vec::new(),
                 });
             }
             let laws = rounding.laws(model, target.body, legacy, earlier, dec)?;
@@ -636,7 +622,6 @@ impl Context {
                 body,
                 origins,
                 deformation: None,
-                stand_ins: Vec::new(),
             })
         })()
         .map_err(|refusal: Refusal| both_refusals(exact_refusal, refusal))?;
@@ -815,7 +800,6 @@ impl Context {
                 body,
                 origins,
                 deformation: Some(Arc::new(warped.bounds)),
-                stand_ins: Vec::new(),
             }),
         );
         Ok(())
@@ -967,9 +951,24 @@ fn by_controls(op: &Operation) -> Result<(), Option<Refusal>> {
             }
             Ok(())
         }
-        Operation::FilletVariable { edges, .. } => edges
-            .iter()
-            .try_for_each(|edge| fitted_end_radii(&edge.radius).map(|_| ()).map_err(Some)),
+        Operation::FilletVariable { edges, .. } => {
+            let unsupported = |detail: &str| {
+                Some(Refusal::new(
+                    "fillet.unsupported-variable-contact",
+                    detail.to_owned(),
+                ))
+            };
+            let positive = |radius: &&Rational| radius.sign() == catallax_numbers::Sign::Positive;
+            edges
+                .iter()
+                .try_for_each(|edge| match end_radii(&edge.radius) {
+                    None => Err(unsupported("the radius law has no construction definition")),
+                    Some(radii) if !radii.iter().all(positive) => Err(unsupported(
+                        "a fitted variable round needs positive radii at both ends; a zero end needs its apex construction",
+                    )),
+                    Some(_) => Ok(()),
+                })
+        }
         Operation::FilletG2 { .. } => Ok(()),
         _ => Err(None),
     }
@@ -979,42 +978,30 @@ fn by_controls(op: &Operation) -> Result<(), Option<Refusal>> {
 /// the fitted construction cannot build it either. `None` means the fitted
 /// construction may still build it.
 ///
-/// It cannot after a refusal both constructions share, and the verdict is
-/// that refusal. It also cannot where it refuses the operation by its
-/// controls before it builds anything: a radius that is not positive,
-/// station limits on the neighbours, a smooth corner, and a radius law
-/// without two positive ends. The verdict is then the exact refusal, with
-/// the refusal the fitted construction names for the controls after it.
+/// It cannot where it refuses the operation by its controls before it
+/// builds anything: a radius that is not positive, station limits on the
+/// neighbours, a smooth corner, and a radius law without two positive ends.
+/// The verdict is then the exact refusal, with the refusal the fitted
+/// construction names for the controls after it. It also cannot after a
+/// refusal both constructions share, and the verdict is that refusal.
 ///
 /// This is the one eligibility decision. The evaluator asks it before it
 /// hands a refused fillet to the fitted construction, and a caller that
 /// would replay a recipe for that construction asks it first.
 pub fn fitted_verdict(op: &Operation, exact: &Refusal) -> Option<Refusal> {
-    if shared_refusal(exact) {
-        return Some(exact.clone());
-    }
     match by_controls(op) {
-        Ok(()) => None,
+        Ok(()) => shared_refusal(exact).then(|| exact.clone()),
         Err(None) => Some(exact.clone()),
         Err(Some(numerical)) => Some(both_refusals(exact.clone(), numerical)),
     }
 }
 
-fn fitted_end_radii(law: &catallax_recipe::RadiusLaw) -> Result<[&Rational; 2], Refusal> {
-    let unsupported =
-        |detail: &str| Refusal::new("fillet.unsupported-variable-contact", detail.to_owned());
+/// The radii a law gives the two ends of its edge, where it states them.
+fn end_radii(law: &catallax_recipe::RadiusLaw) -> Option<[&Rational; 2]> {
     let catallax_recipe::RadiusLaw::Linear { start, end } = law else {
-        return Err(unsupported("the radius law has no construction definition"));
+        return None;
     };
-    let [start, end] = [start.value(), end.value()];
-    if start.sign() != catallax_numbers::Sign::Positive
-        || end.sign() != catallax_numbers::Sign::Positive
-    {
-        return Err(unsupported(
-            "a fitted variable round needs positive radii at both ends; a zero end needs its apex construction",
-        ));
-    }
-    Ok([start, end])
+    Some([start.value(), end.value()])
 }
 
 /// What the rolling ball's strips carry.
@@ -1109,7 +1096,8 @@ impl Rounding<'_> {
                     ));
                 }
             };
-            let [start, end] = fitted_end_radii(&law.radius)?;
+            let [start, end] = end_radii(&law.radius)
+                .expect("the eligibility verdict admits only laws that state both end radii");
             if resolved
                 .insert(edge, (from, [start.clone(), end.clone()]))
                 .is_some()
@@ -1181,10 +1169,7 @@ pub fn evaluate_incremental_outcome(
         Some(&mut context),
         dec,
     )?;
-    if let Some(mut result) = context.bodies.remove(&recipe.result) {
-        if !state.stand_ins.is_empty() {
-            Arc::make_mut(&mut result).stand_ins = state.stand_ins;
-        }
+    if let Some(result) = context.bodies.remove(&recipe.result) {
         return Ok(EvaluationOutcome::Numerical(result));
     }
     if !context.bodies.is_empty() {

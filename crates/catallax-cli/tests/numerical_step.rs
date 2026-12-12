@@ -719,6 +719,39 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
     assert_eq!(refusal["step"], "round");
     let detail = refusal["detail"].as_str().unwrap();
     assert!(detail.contains("positive radii at both ends"), "{detail}");
+    // A corner the fitted construction lacks is still named beside a
+    // refusal of the selection.
+    let smooth = behind_bend(
+        json!({"format":"catallax-recipe/5","name":"smooth","result":"round",
+        "steps":[block("a"), {"id":"round","op":"fillet","body":"a","radius":"1","corner":"smooth",
+            "edges":[{"between":[side("x_min"), side("x_max")]}]}]}),
+    );
+    let late = answer_recipe(smooth, &dir, 100_000_000);
+    let refusal = &late["manifest"]["refusal"];
+    assert_eq!(refusal["code"], "fillet.lost-edge");
+    let detail = refusal["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("features.numerical-fillet-closure"),
+        "{detail}"
+    );
+
+    // A sweep in a recipe that reads an embedded source has no numerical
+    // evaluator. The request is still a numerical one, and says so.
+    let mut attached = sweep_fixture["recipe"].clone();
+    attached["format"] = json!("catallax-recipe/5");
+    attached["steps"].as_array_mut().unwrap().push(json!({
+        "id":"sheet","op":"import_step","file":{"name":"surface.step","sha256":sha},"pose":pose}));
+    let attached = json!({"format":"catallax-import-recipe/1","files":{sha.as_str():source},
+        "recipe":attached});
+    for problem in forms(&attached) {
+        let manifest = &answer_recipe(problem, &dir, 20_000_000)["manifest"];
+        assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
+        assert_eq!(manifest["status"], "refused", "{manifest}");
+        assert_eq!(
+            manifest["refusal"]["code"],
+            "sweep.requires-numerical-evaluation"
+        );
+    }
 
     let mut zero_direction = collar_with_skew_hole("2");
     zero_direction["steps"]
@@ -848,6 +881,26 @@ fn optional_fillet_preserves_work_and_refusal_until_step_answers() {
     );
     assert!(!dir.join("answer.step").exists());
 
+    // A selected bend on a separate plate needs the same evaluator. The
+    // replay fits the rim it does not read and returns the bend.
+    let mut beside = recipe.clone();
+    beside["steps"].as_array_mut().unwrap().extend([
+        json!({"id":"plate","op":"block","size":["30","2","20"],
+            "pose":{"rotation":["1","0","0","0"],"translation":["-15","19","0"]}}),
+        json!({"id":"bent","op":"bend","body":"plate","radius":"400",
+            "axis":{"point":["0","0","0"],"direction":["0","0","1"]},"toward":["0","1","0"]}),
+    ]);
+    beside["result"] = json!("bent");
+    let response = answer_recipe(beside, &dir, 100_000_000);
+    let manifest = &response["manifest"];
+    assert_eq!(manifest["status"], "answered", "{manifest}");
+    assert_eq!(manifest["result"]["faces"], 6);
+    let (sin, cos) = (15.0_f64 / 400.0).sin_cos();
+    assert_step_has_vertex(
+        &fs::read(dir.join("answer.step")).unwrap(),
+        [19.0 * sin, 19.0 * cos, 20.0],
+    );
+
     // No fit starts where it could not be published: the selected result
     // does not read the rim, or reads it over a field envelope.
     let mut unread = recipe.clone();
@@ -926,15 +979,15 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
     // where the numerical evaluator cannot build it. Where it can, the
     // selected bend answers.
     let two_bends = |first: &str| {
-        let bend = |id: &str, toward: &str| {
-            json!({"id":id,"op":"bend","body":"plate","radius":"400",
+        let bend = |id: &str, radius: &str, toward: &str| {
+            json!({"id":id,"op":"bend","body":"plate","radius":radius,
                 "axis":{"point":["0","0","0"],"direction":["0","0","1"]},
                 "toward":["0",toward,"0"]})
         };
         json!({"format":"catallax-recipe/5","name":"two bends","result":"bent","steps":[
             {"id":"plate","op":"block","size":["30","2","20"],
                 "pose":{"rotation":["1","0","0","0"],"translation":["-15","19","0"]}},
-            bend("across", first), bend("bent", "1")]})
+            bend("across", "400", first), bend("bent", "300", "1")]})
     };
     let response = answer_recipe(two_bends("-1"), &dir, 20_000_000);
     assert_eq!(response["manifest"]["format"], "catallax-manifest/3");
@@ -943,12 +996,28 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
         "deform.requires-numerical-evaluation"
     );
     assert_eq!(response["manifest"]["refusal"]["step"], "across");
+    // The numerical evaluator was tried, and its refusal and work are kept.
+    assert!(
+        response["operation_log"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|operation| operation["id"] == "across"
+                && operation["refusal"]["code"] == "deform.bend-axis")
+    );
+    assert!(response["work"]["refunded"].as_u64().unwrap() > 0);
     assert!(!dir.join("answer.step").exists());
     let response = answer_recipe(two_bends("1"), &dir, 20_000_000);
     let manifest = &response["manifest"];
     assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
     assert_eq!(manifest["status"], "answered", "{manifest}");
     assert_eq!(manifest["result"]["faces"], 6);
+    // The file holds the selected bend, of radius 300, at its own corner.
+    let (sin, cos) = (15.0_f64 / 300.0).sin_cos();
+    assert_step_has_vertex(
+        &fs::read(dir.join("answer.step")).unwrap(),
+        [19.0 * sin, 19.0 * cos, 20.0],
+    );
     // With the selected bend first the exact evaluation stops at it, so the
     // request is a numerical one and reports the unread bend's own refusal.
     let mut late = two_bends("-1");
@@ -962,6 +1031,26 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
     );
     assert_eq!(manifest["refusal"]["step"], "across");
     assert!(!dir.join("answer.step").exists());
+    // A helix path after the selected bend: every form asks the retained
+    // evaluator, which builds the bend and refuses the path.
+    let path = sweep["recipe"]["steps"][1].clone();
+    let mut with_path = two_bends("1");
+    let steps = with_path["steps"].as_array_mut().unwrap();
+    steps.remove(1);
+    steps.push(path.clone());
+    for problem in [
+        with_path.clone(),
+        json!({"format":"catallax-step/1","recipe":with_path}),
+        json!({"format":"catallax-numerical-step/1","recipe":with_path,"tolerance_mm":"0.01"}),
+    ] {
+        let manifest = &answer_recipe(problem, &dir, 20_000_000)["manifest"];
+        assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
+        assert_eq!(
+            manifest["refusal"]["code"], "sweep.requires-numerical-evaluation",
+            "{manifest}"
+        );
+        assert_eq!(manifest["refusal"]["step"], path["id"]);
+    }
 
     // The same cut of a loft guided by a rail stops its exact prefix at the
     // loft, for want of the sweep evaluator, and goes on to sweep admission.
@@ -1003,7 +1092,10 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
                 .contains_key("admission"),
             i != 2
         );
-        assert!(catallax_step::check_seams(&fs::read(dir.join("answer.step")).unwrap()).is_ok());
+        let file = fs::read(dir.join("answer.step")).unwrap();
+        assert!(catallax_step::check_seams(&file).is_ok());
+        // The file holds the loft, not the block that was cut away.
+        assert_step_has_vertex(&file, [2.0, -2.0, 10.0]);
     }
     fs::remove_dir_all(dir).unwrap();
 }

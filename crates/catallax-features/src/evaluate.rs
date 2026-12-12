@@ -70,15 +70,6 @@ pub fn result_ancestry(recipe: &Recipe) -> BTreeSet<&StepId> {
 }
 
 impl StandIn {
-    /// Whether the selected result reads a field step carried as a region envelope.
-    pub fn affects_result(recipe: &Recipe, stand_ins: &[Self]) -> bool {
-        if stand_ins.is_empty() {
-            return false;
-        }
-        let read = result_ancestry(recipe);
-        stand_ins.iter().any(|entry| read.contains(&entry.step))
-    }
-
     /// Whether the selected result reads a step that builds as a field
     /// alone, which every evaluation carries as its region envelope.
     pub fn read_by_result(recipe: &Recipe) -> bool {
@@ -971,7 +962,7 @@ pub(crate) fn numerical_sweep_impl(
     recipe: &Recipe,
     context: &mut crate::general_sweep::Context,
     dec: &mut Decider,
-) -> Result<(Model, BodyId, Vec<StandIn>), BuildError> {
+) -> Result<(Model, BodyId), BuildError> {
     let state = evaluate_impl(
         recipe,
         &ImportFiles::new(),
@@ -983,7 +974,7 @@ pub(crate) fn numerical_sweep_impl(
         dec,
     )?;
     let body = state.values.bodies[&recipe.result].body;
-    Ok((state.values.model, body, state.stand_ins))
+    Ok((state.values.model, body))
 }
 
 /// Evaluate the opt-in numerical source and its edits atomically. Every stage shares

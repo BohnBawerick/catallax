@@ -204,7 +204,7 @@ cargo test -p catallax-cli --test numerical_step bend_recipe_builds_through_cata
 
 Every number in this section compares two source trees on one build host.
 The base is main at `fec6609e`, whose `crates/` tree is `dd8388bce08f`.
-The candidate is the `crates/` tree `55006d023a27`, which
+The candidate is the `crates/` tree `4966ab0637b2`, which
 `git rev-parse HEAD:crates` prints at the commit that recorded this section.
 A later commit that changes only documents keeps that tree, so the numbers
 still describe it.
@@ -240,7 +240,7 @@ requests and the loft cut preflight all ask it. A request main answered, or
 refused for a reason of its own, never reaches a numerical evaluator.
 
 A scratch test sent the same 45 requests through `verification::answer` on
-both trees, base `fec6609e` and candidate `crates/` tree `55006d023a27`: 42
+both trees, base `fec6609e` and candidate `crates/` tree `4966ab0637b2`: 42
 verifier requests and three application sweep builds. For
 each verifier request it recorded the following.
 
@@ -349,15 +349,24 @@ retry would spend that allowance and change the refusal.
   ahead of a bend, keep their code, step, format and work. Behind a selected
   bend the same laws refuse without a fitted attempt. A law with a zero
   endpoint gets its fitted-control refusal before the fitter reads geometry.
+  A smooth corner is still named beside a lost edge.
 - A pocket rim the selected result does not read, and one rounded over a
   lattice envelope, keep `fillet.unsupported-topology` with nothing refunded.
+  With a bend on a separate plate selected, the replay fits the rim and
+  answers with the bend.
 - An unread bend across its axis keeps the exact refusal when the exact
   evaluation stops at it, even with a later bend selected. With the selected
   bend first, the request is a numerical one and reports the unread bend's
-  `deform.bend-axis`. Two valid bends answer with the selected body. The
-  loft preflight still reports an unrelated bend in `catallax-manifest/5`,
-  with or without a later helix path.
-- A cut of a loft guided by a rail answers in all three forms.
+  `deform.bend-axis`. Two valid bends answer with the selected body, checked
+  at a corner only that bend makes. The loft preflight still reports an
+  unrelated bend in `catallax-manifest/5`, with or without a later helix
+  path.
+- A helix path after the selected bend gets the same
+  `sweep.requires-numerical-evaluation` refusal in all three forms.
+- A sweep in a recipe that reads an embedded source keeps its refusal, in the
+  numerical manifest, in all three forms.
+- A cut of a loft guided by a rail answers in all three forms with the
+  loft's own corner in the file.
 - The refused tolerance check of a fitted rim and the refused export of a
   bent lattice envelope are in the operation log.
 - A saved recipe keeps its declared tolerance under a looser wrapper.
@@ -367,7 +376,7 @@ retry would spend that allowance and change the refusal.
 ### Parts scoreboard at 1M
 
 Release builds of the same two trees, base `fec6609e` and candidate
-`crates/` tree `55006d023a27`, ran the parts scoreboard at 1,000,000 units with
+`crates/` tree `4966ab0637b2`, ran the parts scoreboard at 1,000,000 units with
 the recipe, field and comparison columns:
 `control-catallax.py parts parts --max-work 1000000 --compare`. All 18 parts
 completed on both, with no crash and no comparison disagreement.

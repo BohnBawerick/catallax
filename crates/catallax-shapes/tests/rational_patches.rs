@@ -158,6 +158,69 @@ fn saddle(weighted: bool, dec: &mut Decider) -> RationalPatch {
     .unwrap()
 }
 
+#[test]
+fn another_requests_placement_cannot_override_its_limits() {
+    use catallax_numbers::with_operation_budget;
+    use std::time::Instant;
+
+    let cold = saddle(false, &mut Decider::default());
+    let warm = saddle(false, &mut Decider::default());
+    let uv = [r("1/2"), r("1/2")];
+    let (point, _) = with_operation_budget(1_000_000, || {
+        warm.point_kept([1, 1], &uv, &mut Decider::default())
+            .unwrap()
+    });
+    for patch in [&cold, &warm] {
+        for (limit, expired, expected) in [
+            (0, false, "numbers.operation-budget"),
+            (1_000_000, true, "numbers.deadline"),
+        ] {
+            let (refusal, _) = with_operation_budget(limit, || {
+                let mut dec = Decider::default();
+                if expired {
+                    dec.set_deadline(Some(Instant::now()));
+                }
+                patch.parameters_at(&point, &mut dec).unwrap_err()
+            });
+            assert_eq!(refusal.code, expected);
+        }
+    }
+}
+
+#[test]
+fn a_request_reuses_its_placement_only_while_it_can_continue() {
+    use catallax_numbers::{current_operation_work, operation_work_left, with_operation_budget};
+    use std::time::Instant;
+
+    let patch = saddle(false, &mut Decider::default());
+    let uv = [r("1/2"), r("1/2")];
+    with_operation_budget(1_000_000, || {
+        let point = patch
+            .point_kept([1, 1], &uv, &mut Decider::default())
+            .unwrap();
+        let mut dec = Decider::default();
+        let before = current_operation_work().used;
+        let at = patch.parameters_at(&point, &mut dec).unwrap().unwrap();
+        assert_eq!(
+            at.each_ref().map(Real::rational_ref),
+            uv.each_ref().map(Some)
+        );
+        assert_eq!(current_operation_work().used, before);
+        dec.set_deadline(Some(Instant::now()));
+        assert_eq!(
+            patch.parameters_at(&point, &mut dec).unwrap_err().code,
+            "numbers.deadline"
+        );
+        dec.set_deadline(None);
+        dec.charge_traversal(operation_work_left().unwrap())
+            .unwrap();
+        assert_eq!(
+            patch.parameters_at(&point, &mut dec).unwrap_err().code,
+            "numbers.operation-budget"
+        );
+    });
+}
+
 fn plane(z: &str) -> Plane {
     Plane {
         origin: p("0", "0", z),

@@ -325,6 +325,7 @@ fn polar(
             .collect();
         let centers = math::stations(&centers, shape);
         let mut orientation = None;
+        let mut spans = source.span_polynomial_evaluator();
         for span in source.span_indices() {
             let domain = bounds(source, span);
             let band = centers
@@ -332,7 +333,7 @@ fn polar(
                 .enumerate()
                 .find(|(i, _)| domain[1][0] == Rational::from_i64(*i as i64))
                 .expect("integer loft station");
-            let h = source.span_polynomials(span, dec)?;
+            let h = spans.evaluate(span, dec)?;
             let xy: [RealPoly; 2] = std::array::from_fn(|axis| {
                 let direction = components(&f[axis]);
                 let origin = [&o.x, &o.y, &o.z];

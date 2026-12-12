@@ -652,12 +652,9 @@ impl Compiler<'_> {
                     .spline_surface(id, &self.length_mm, dec)?
                     .to_surface(dec)?;
                 let mut charts = Vec::new();
+                let mut spans = native.span_polynomial_evaluator();
                 for span in native.span_indices() {
-                    let p = polynomials(
-                        &native.span_polynomials(span, dec)?,
-                        &[u.clone(), v.clone()],
-                        dec,
-                    )?;
+                    let p = polynomials(&spans.evaluate(span, dec)?, &[u.clone(), v.clone()], dec)?;
                     let mut c = chart(id, 2, p);
                     for axis in 0..2 {
                         let knots = native.knots()[axis];

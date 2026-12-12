@@ -43,10 +43,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         spline.degrees()
     );
 
+    let mut evaluator = surface.span_polynomial_evaluator();
     if dump {
         let mut out = io::BufWriter::new(io::stdout().lock());
         for span in surface.span_indices() {
-            let polys = surface.span_polynomials(span, &dec)?;
+            let polys = evaluator.evaluate(span, &dec)?;
             write!(out, "{span:?}")?;
             for poly in &polys {
                 write!(
@@ -62,7 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let start = Instant::now();
         let (result, work) = with_operation_budget(u64::MAX, || {
             for span in surface.span_indices() {
-                black_box(surface.span_polynomials(span, &dec)?);
+                black_box(evaluator.evaluate(span, &dec)?);
             }
             Ok::<(), catallax_numbers::Refusal>(())
         });

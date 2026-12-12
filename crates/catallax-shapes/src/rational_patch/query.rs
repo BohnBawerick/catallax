@@ -673,8 +673,8 @@ impl RationalPatch {
         Ok(found)
     }
 
-    /// The point at rational parameters, kept with them: a later
-    /// [`Self::parameters_at`] of this point solves nothing.
+    /// The exact point at rational parameters. The request's writer can
+    /// reuse the placement in [`Self::parameters_at`] while it is cached.
     pub fn point_kept(&self, at: &[Rational; 2], dec: &mut Decider) -> Result<Point3, Refusal> {
         let carrier = self.carrier();
         let knots = carrier.knots();

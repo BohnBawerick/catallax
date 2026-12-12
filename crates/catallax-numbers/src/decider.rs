@@ -1515,6 +1515,23 @@ impl Decider {
         self.check_deadline_if_set()
     }
 
+    /// Checks that `units` fit what is left, and charges nothing. It is for
+    /// the least a step can cost, asked before a setup that has to run
+    /// before the step's own charge is known. Where the units do not fit,
+    /// the refusal is the one their charge makes, and that charge takes
+    /// nothing either. So the request has spent the same whether the setup
+    /// had been done before or not.
+    pub fn check_work_at_least(&mut self, units: u64) -> Result<(), Refusal> {
+        if self
+            .exact_work_remaining
+            .is_some_and(|remaining| units > remaining)
+            || !crate::operation::work_fits(units)
+        {
+            return self.charge_work(units);
+        }
+        self.check_deadline_if_set()
+    }
+
     /// Charges visited index cells or candidates. The allowance charge checks
     /// cancellation itself. Read the clock only when a deadline was set.
     pub fn charge_traversal(&mut self, visits: u64) -> Result<(), Refusal> {

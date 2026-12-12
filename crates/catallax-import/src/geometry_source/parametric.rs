@@ -59,6 +59,30 @@ pub struct ParameterChart {
     compiled: std::sync::OnceLock<Arc<ex::Compiled>>,
 }
 impl ParameterChart {
+    /// This chart for a display carrier, which samples through
+    /// [`Self::evaluate_box`]. It leaves behind the analytic form, the ruling
+    /// and the program, which only [`Self::sample_box`] and a projection's
+    /// filters read, and with them the constants they keep.
+    pub(crate) fn for_display(&self) -> Self {
+        Self {
+            source: self.source,
+            dimension: self.dimension,
+            domain: self.domain.clone(),
+            wrappers: self.wrappers.clone(),
+            coordinates: self.coordinates.clone(),
+            analytic: None,
+            coordinate_space: self.coordinate_space,
+            ruling: None,
+            compiled: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Whether the chart holds what only native sampling reads.
+    #[cfg(test)]
+    pub(crate) fn holds_sampling_state(&self) -> bool {
+        self.analytic.is_some() || self.ruling.is_some() || self.compiled.get().is_some()
+    }
+
     /// Original geometry instance requested by the caller.
     pub fn source(&self) -> EntityId {
         self.source
@@ -147,7 +171,9 @@ impl ParameterChart {
         let compiled = if let Some(compiled) = self.compiled.get() {
             compiled
         } else {
-            dec.check_work(1)?;
+            // A sample costs at least a unit, and its own charge is known
+            // only once the program is.
+            dec.check_work_at_least(1)?;
             self.compiled
                 .get_or_init(|| Arc::new(ex::Compiled::new(&self.coordinates)))
         };

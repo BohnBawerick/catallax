@@ -214,7 +214,11 @@ impl Carrier {
         Ok(Self {
             display: Some(display),
             source: self.source,
-            charts: self.charts.clone(),
+            charts: self
+                .charts
+                .iter()
+                .map(ParameterChart::for_display)
+                .collect(),
             dimension: self.dimension,
             period: self.period,
             filters: Filters::default(),
@@ -722,8 +726,10 @@ impl Carrier {
                 }
             }
             let enclosing = if filtered {
+                // The grid costs at least a unit a station, and its own
+                // charge is known only once the chart is compiled.
                 let [first, second] = self.station_grid();
-                dec.check_work((first * second) as u64)?;
+                dec.check_work_at_least((first * second) as u64)?;
                 Some(self.enclosing(chart, dec)?)
             } else {
                 None
@@ -1784,6 +1790,71 @@ mod tests {
                     .iter()
                     .all(|chart| chart.get().is_none())
             );
+        }
+    }
+
+    #[test]
+    fn a_cold_carrier_spends_what_a_warm_one_spends() {
+        use catallax_numbers::with_operation_budget;
+
+        let parsed = spans();
+        let warm = surface(&parsed, 2);
+        let location = warm.0.location([0.125, 0.25]).unwrap();
+        // A sample compiles its chart's program the first time, and a scan
+        // the patches and each chart's enclosure. Neither may take from a
+        // request what a warm carrier would not.
+        let sample = |surface: &NativeSurface, allowance| {
+            let (point, work) = with_operation_budget(allowance, || {
+                surface.0.sample(location, &mut Decider::default())
+            });
+            (point.is_ok(), work.used, work.exhausted)
+        };
+        let scan = |surface: &NativeSurface, allowance| {
+            let (found, work) = with_operation_budget(allowance, || {
+                surface
+                    .0
+                    .scan([5.0, 17.0, 12.0], None, &mut Decider::default())
+            });
+            (found.is_ok(), work.used, work.exhausted)
+        };
+        let whole = sample(&warm, u64::MAX).1;
+        scan(&warm, u64::MAX);
+        // The grid's own charge is more than a unit a station here.
+        assert!(warm.0.enclosing(0, &Decider::default()).unwrap().work() > 1);
+        for allowance in (0..=64).chain(whole - 2..=whole + 1) {
+            let cold = surface(&parsed, 2);
+            assert_eq!(
+                sample(&cold, allowance),
+                sample(&warm, allowance),
+                "sample, {allowance}"
+            );
+            let cold = surface(&parsed, 2);
+            assert_eq!(
+                scan(&cold, allowance),
+                scan(&warm, allowance),
+                "scan, {allowance}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_display_carrier_holds_nothing_native_sampling_kept() {
+        let parsed = spans();
+        // A rational spline keeps its program, an extrusion its ruling as
+        // well, and a cylinder its analytic form with the constants.
+        for entity in [2, 6, 13] {
+            let native = surface(&parsed, entity);
+            let location = native.0.location([0.125, 0.25]).unwrap();
+            native.0.sample(location, &mut Decider::default()).unwrap();
+            let holds = |carrier: &Carrier| {
+                carrier
+                    .charts
+                    .iter()
+                    .any(ParameterChart::holds_sampling_state)
+            };
+            assert!(holds(&native.0), "entity {entity}");
+            let display = native.for_display(&mut Decider::default()).unwrap();
+            assert!(!holds(&display.0.0), "entity {entity}");
         }
     }
 

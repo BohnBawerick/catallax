@@ -2138,9 +2138,9 @@ pub(crate) fn ring_vertices_in(
 }
 
 /// The guide of a closed edge, started at `start`, the edge's vertex in the
-/// numerical body. The curve is the same point set, cut at the point nearest
-/// `start` and joined where it closed, so a strip walked along it starts and
-/// ends in the plane through the seams of the periodic faces beside it.
+/// numerical body. Retain the native start when it is within tolerance.
+/// Otherwise split near `start` and join at the old closure so the walk
+/// starts near the seams of the periodic faces beside it.
 pub(crate) fn guide_started_at(
     guide: FilletGuide,
     start: &[Rational; 3],
@@ -2194,7 +2194,6 @@ pub(crate) fn guide_started_at(
             "a ring's vertex is {gap:e} mm from its guide"
         )));
     }
-    // A start within rounding of the guide's own needs no cut.
     let width = b - a;
     // A coincident guide start needs no split. Leave the embedded seam
     // and the ring's vertex alone rather than creating a sliver span.

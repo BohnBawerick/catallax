@@ -1,12 +1,10 @@
 //! Topology publication of a strip rolled once round a closed edge: a
 //! hole's rim or a boss's root.
 //!
-//! The strip's guide starts at the ring's vertex
-//! ([`crate::numerical_embedding::guide_started_at`]), where the periodic
-//! faces beside the ring have their seams. So each rail is one closed edge
-//! from its first station round to it, a support's seam runs on from that
-//! vertex, and the band's own seam is its first section, used once at each
-//! end of the strip.
+//! The strip starts at the ring vertex within the fit tolerance
+//! ([`crate::numerical_embedding::guide_started_at`]). Each rail is a
+//! closed edge, the support seams end at the rail vertices, and the
+//! band's seam uses its first section at both ends of the strip.
 
 use super::body::{material_sense, occurrence, publish};
 use super::rolling::RolledStrip;

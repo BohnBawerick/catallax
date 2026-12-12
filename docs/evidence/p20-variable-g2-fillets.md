@@ -350,9 +350,8 @@ Volumes below are measured, not exact reference answers.
   Lifting its angles across the seam keeps the first solve off the
   antipodal branch. On the block and rod, the recovered seam runs under
   the ring's native start; the closed-form volume is 13957.076908 mm³.
-  The largest rail curvature error was 2.602 × 10⁻⁵/mm. A clear seam
-  stays put. A blocked one can also use the interior of a clear interval
-  when an arc midpoint would leave the one-turn chart.
+  The largest rail curvature error was 2.602 × 10⁻⁵/mm. See the
+  [recipe reference](../RECIPE.md#453-curvature-continuous-fillets) for seam recovery.
 - The tangent wall cuts the rolling strip beyond its transition. Shifting
   a bar endpoint by 8 × 10⁻⁹ mm over 16 mm gives a cosine of about
   5 × 10⁻¹⁰, inside the unchanged 10⁻⁹ squareness rule. On this bar,
@@ -362,23 +361,15 @@ Volumes below are measured, not exact reference answers.
   40π mm³ within 10⁻⁵ mm³, checked independently on the square bar, the
   shifted bar and the shifted `fillet_g2` control. The box bore removes
   80π mm³ within 10⁻⁵ mm³ and adds four cylindrical faces.
-- A finite cylinder through a fitted curvature corner body must clear
-  the other trims and span the planar crossings. Positive spline weights
-  let a control box prove clearance without subdividing a distant strip.
-  If the proof fails, the original Boolean keeps its allowance and deadline.
-  At x = 200 mm the cutter misses the bar. The general Boolean still
+- At x = 200 mm the cutter misses the bar. The general Boolean still
   refuses at 100,000,000 units (`numbers.operation-budget`); the build
   reports another 77,341 units refunded, not a successful cut.
-- The straight-section shortcut requires an affine guide and a seed that
-  distinguishes the crossings. The fitter tests cover a curved guide,
+- The tangent cutter tests cover a curved guide,
   nonuniform speed on a line, both seed branches and an out-of-domain
   crossing with a second root on the strip.
 - With a 2 mm radius and an 8 mm setback, the 5 mm edge refuses without
-  `fit`. Reduce shortens all three transitions; taper keeps the two long
-  ones and leaves 1.314824 mm³ more material. Both preserve the radius.
-- The open fitter rejects a closed walk with `IntoCorner`. A corner law
-  also refuses with a circular or curvature section rather than losing
-  its transition.
+  `fit`. Taper leaves 1.314824 mm³ more material than reduce. See the
+  [recipe reference](../RECIPE.md#453-curvature-continuous-fillets) for how each fit sets the runs.
 
 The release checks passed for `fillets`, `variable_fillets`, `g2_fillets`
 (41 tests), the Booleans after numerical fillets, the public rolling-ball

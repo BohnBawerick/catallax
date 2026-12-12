@@ -91,7 +91,9 @@ impl NumericalSplineFillet {
     }
 
     /// Cuts a cylinder already identified as tangent to a strip support at
-    /// this end. If the regular march fails, start at a touching rail.
+    /// this end. Beyond a corner run, a planar strip on an affine guide can
+    /// use a translated section when the end seed identifies a crossing in
+    /// the fitted domain. If the regular march fails, retry from a touching rail.
     pub fn tangent_cylinder_cut(
         &self,
         cylinder: crate::Cylinder,

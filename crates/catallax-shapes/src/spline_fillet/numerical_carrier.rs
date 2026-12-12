@@ -28,7 +28,9 @@ pub enum NumericalFilletSection {
     },
     /// The rolling ball's arc, passing to the curvature-continuous section
     /// of fullness one where the strip's law runs into a corner (RECIPE.md
-    /// section 4.5.3).
+    /// section 4.5.3). A corner law requires this section. The walked
+    /// interval must include a corner run and its endpoints must be farther
+    /// apart than the spine tolerance.
     IntoCorner,
 }
 
@@ -566,7 +568,8 @@ impl NumericalSplineFillet {
     /// whose last station is its first. The last section is set to the first
     /// before each fit, so the carrier closes exactly: its two rails are
     /// closed curves and its first and last sections are one curve. The
-    /// stations must agree to half the spine's tolerance.
+    /// stations must agree to half the spine's tolerance. Closed fits
+    /// accept the circular and curvature sections with laws free of corner runs.
     pub fn fit_closed_section(
         spine: NumericalFilletSpine,
         section: &NumericalFilletSection,

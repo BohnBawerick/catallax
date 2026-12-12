@@ -267,8 +267,8 @@ a later item.
 
 ### Final replay
 
-This replay compared release builds of `ssi_case` at baseline
-`fec6609e0675` and at `7720a03eaf4b`, on the same pinned corpus revision,
+This replay compared release builds of `ssi_case` at main
+`39b4378047dd` and candidate `2c4841260d17`, on the same pinned corpus revision,
 scorer mode, tolerance and work allowance as the graph-gap replay. Each build
 ran all 119 pairs in all four poses. The comparison read the raw runner
 answers, drawings and refusal codes and the unmodified scorer's verdicts from
@@ -296,6 +296,12 @@ all 476 runs per build.
 | wrong | 1 → 1 | 1 → 1 | 1 → 1 | 1 → 1 |
 | crashed | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 |
 | runner error | 24 → 24 | 24 → 24 | 24 → 24 | 24 → 24 |
+
+| Raw scorer verdict | As given | Moved | Turned | Scaled |
+| --- | ---: | ---: | ---: | ---: |
+| `PASS` | 63 → 64 | 62 → 63 | 61 → 62 | 63 → 64 |
+| `ERROR` | 54 → 53 | 55 → 54 | 56 → 55 | 54 → 53 |
+| `INCOMPLETE` | 2 → 2 | 2 → 2 | 2 → 2 | 2 → 2 |
 
 Only `c5n_cylN_quilt_seam` changed. It returns the exact segment in all four
 poses, and the unmodified scorer marks it `PASS`, up from `ERROR`. The

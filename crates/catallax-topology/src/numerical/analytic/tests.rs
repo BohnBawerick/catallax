@@ -798,6 +798,115 @@ fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
 }
 
 #[test]
+fn a_displaced_line_cannot_disprove_nesting_of_a_valid_half_disk() {
+    let arc_ends = [q("-0.7"), q("0.9")];
+    let bay_radius = q("0.436");
+    let bay_center = q("0.434");
+    let bay_end = |t| {
+        let angle = Ball::from_rational(t, BITS);
+        [
+            &bay_center - &(&bay_radius * &angle.cos().mid()),
+            &bay_radius * &angle.sin().mid(),
+        ]
+    };
+    let declared = [
+        bay_end(&arc_ends[1]),
+        [q("-1"), q("0.4")],
+        [q("-1"), q("-0.5")],
+        [q("1"), q("-0.5")],
+        [q("1"), q("0.4")],
+        [q("0.4"), q("0.4")],
+        [q("0.4"), q("0.01")],
+        [q("0.00101"), q("0.01")],
+        [q("0.00049"), q("-0.0001")],
+        [q("0.4"), q("-0.06")],
+        [q("0.4"), q("-0.35")],
+        bay_end(&arc_ends[0]),
+        [q("-0.00075"), q("0")],
+        [q("0.000115"), q("0.000035")],
+        [q("0.000115"), q("-0.000035")],
+    ];
+    let mut vertices: Vec<_> = declared
+        .iter()
+        .enumerate()
+        .map(|(i, [x, y])| NumericalVertex {
+            key: format!("v{i}"),
+            position: [x.clone(), y.clone(), q("0")],
+        })
+        .collect();
+    vertices[8].position[0] = q("0.000245");
+    vertices[12].position[0] = q("-0.000335");
+
+    let mut edges = Vec::new();
+    let mut trim = |vertices: [usize; 2], curve, parameters| {
+        let edge = edges.len();
+        edges.push(NumericalEdge {
+            key: format!("e{edge}"),
+            curve,
+            parameters,
+            vertices,
+        });
+        NumericalTrim {
+            edge,
+            sense: Sense::Same,
+            tag: CopyTag::Independent,
+            uv: vertices.map(|i| declared[i].clone()),
+        }
+    };
+    let line_end = |i: usize| {
+        if i == 8 {
+            [q("0"), q("-0.0001")]
+        } else {
+            declared[i].clone()
+        }
+    };
+    let line = |[a, b]: [usize; 2]| {
+        let [x, y] = line_end(a);
+        let [u, v] = line_end(b);
+        Curve::Line(catallax_shapes::Line {
+            dir: RVector3::new(u - &x, v - &y, q("0")).to_real(),
+            origin: RPoint3::new(x, y, q("0")).to_real(),
+        })
+    };
+    let mut outer: Vec<_> = (0..11)
+        .map(|i| trim([i, i + 1], line([i, i + 1]), [q("0"), q("1")]))
+        .collect();
+    let circle = |x, radius: &Rational| {
+        Curve::Circle(Circle {
+            center: RPoint3::new(x, q("0"), q("0")).to_real(),
+            normal: RVector3::new(q("0"), q("0"), q("-1")).to_real(),
+            ref_dir: RVector3::new(q("-1"), q("0"), q("0")).to_real(),
+            radius_sq: (radius * radius).into(),
+        })
+    };
+    outer.push(trim([11, 0], circle(bay_center, &bay_radius), arc_ends));
+    let half_disk = circle(q("0.000115"), &q("0.000035"));
+    let quarter = period().mul_pow2(-2);
+    let hole = vec![
+        trim([12, 13], half_disk.clone(), [q("0"), quarter.clone()]),
+        trim([13, 14], line([13, 14]), [q("0"), q("1")]),
+        trim([14, 12], half_disk, [-quarter, q("0")]),
+    ];
+    let (mut face, _) = split_annulus("0", false);
+    face.loops = vec![outer, hole];
+    let def = NumericalDefinition {
+        name: "half-disk beside a displaced bay wall".into(),
+        vertices,
+        edges,
+        faces: vec![face],
+    };
+    admit_recorded(
+        BodyKind::Surface,
+        def,
+        Vec::new(),
+        NumericalOptions::default(),
+        &q("0.0005"),
+        &mut Decider::default(),
+    )
+    .unwrap();
+}
+
+#[test]
 fn distant_edge_on_arc_does_not_hide_a_hole_in_the_bay() {
     let mut def = half_disk_in_bay();
     let trims = &mut def.faces[0].loops[0];

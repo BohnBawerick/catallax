@@ -24,6 +24,36 @@ pub(super) fn segment_clear(a: &Point, b: &Point, p: &Point, gap: &Rational) -> 
     }
 }
 
+pub(super) fn line_clears_disk(
+    [a, b]: &[Point; 2],
+    chords: &[NumericalTrim],
+    p: &Point,
+    gap: &Rational,
+) -> bool {
+    let direction: Point = std::array::from_fn(|i| &b[i] - &a[i]);
+    let offset: Point = std::array::from_fn(|i| &p[i] - &a[i]);
+    let dot = |a: &Point, b: &Point| &a[0] * &b[0] + &a[1] * &b[1];
+    let len_sq = dot(&direction, &direction);
+    let along = dot(&offset, &direction)
+        .max(Rational::zero())
+        .min(len_sq.clone());
+    let normal = if len_sq.is_zero() {
+        offset
+    } else {
+        let t = along.checked_div(&len_sq).unwrap();
+        std::array::from_fn(|i| &offset[i] - &(&t * &direction[i]))
+    };
+    let normal_sq = dot(&normal, &normal);
+    let gap_sq = gap * gap;
+    let min_projection_sq = &normal_sq * &gap_sq;
+    normal_sq > gap_sq.mul_pow2(2)
+        && chords.iter().all(|chord| {
+            let offset = std::array::from_fn(|i| &p[i] - &chord.uv[1][i]);
+            let projection = dot(&offset, &normal);
+            projection.sign() == Sign::Positive && &projection * &projection > min_projection_sq
+        })
+}
+
 impl Arc {
     pub(super) fn clears_disk(
         &self,

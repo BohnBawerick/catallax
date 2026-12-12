@@ -528,10 +528,8 @@ impl<'a> Arcs<'a> {
                 }
             } else {
                 let first = i * SUBDIVISIONS as usize;
-                if !sampled[first..first + SUBDIVISIONS as usize]
-                    .iter()
-                    .all(|s| clearance::segment_clear(&s.uv[0], &s.uv[1], p, &self.gap))
-                {
+                let chords = &sampled[first..first + SUBDIVISIONS as usize];
+                if !clearance::line_clears_disk(&trim.uv, chords, p, &self.gap) {
                     return false;
                 }
             }

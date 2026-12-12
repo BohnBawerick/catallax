@@ -276,6 +276,22 @@ fn quad_crossing([a, b, c]: [&Box2; 3], [from, to]: [&Point; 2], depth: u32) -> 
 #[derive(Debug)]
 pub(super) struct UndecidedJoin;
 
+// A proven mismatch settles the conjunction even if an earlier term
+// could not be proved within the current allowance.
+fn all_decided(
+    terms: impl IntoIterator<Item = Result<bool, UndecidedJoin>>,
+) -> Result<bool, UndecidedJoin> {
+    let mut result = Ok(true);
+    for term in terms {
+        match term {
+            Ok(false) => return Ok(false),
+            Err(e) => result = Err(e),
+            Ok(true) => {}
+        }
+    }
+    result
+}
+
 fn sign(value: &Real, dec: &mut Option<&mut Decider>) -> Result<Sign, UndecidedJoin> {
     if let Some(q) = value.rational_ref() {
         return Ok(q.sign());
@@ -327,17 +343,18 @@ fn same_direction(
         return Ok(true);
     }
     let cross = a.cross(b);
-    for c in [&cross.x, &cross.y, &cross.z] {
-        if sign(c, dec)? != Sign::Zero {
-            return Ok(false);
-        }
-    }
-    Ok(sign(&a.dot(b), dec)?
-        == if reverse {
-            Sign::Negative
+    all_decided((0..4).map(|i| {
+        if i == 3 {
+            let expected = if reverse {
+                Sign::Negative
+            } else {
+                Sign::Positive
+            };
+            Ok(sign(&a.dot(b), dec)? == expected)
         } else {
-            Sign::Positive
-        })
+            Ok(sign([&cross.x, &cross.y, &cross.z][i], dec)? == Sign::Zero)
+        }
+    }))
 }
 
 pub(super) struct Arcs<'a> {
@@ -418,13 +435,7 @@ impl<'a> Arcs<'a> {
     // The two joins at a split arc are the same segment traversed in
     // opposite directions. Overlapping endpoint boxes alone are not proof:
     // require an exact common point or equal evaluated circle endpoints.
-    fn common_end(
-        &self,
-        boundary: usize,
-        index: usize,
-        end: usize,
-        dec: &mut Option<&mut Decider>,
-    ) -> Result<Option<&Box2>, UndecidedJoin> {
+    fn candidate(&self, boundary: usize, index: usize, end: usize) -> Option<(usize, &Arc)> {
         let trims = &self.face.loops[boundary];
         let next = if end == 0 {
             (index + trims.len() - 1) % trims.len()
@@ -434,11 +445,28 @@ impl<'a> Arcs<'a> {
         let trim_a = &trims[index];
         let trim_b = &trims[next];
         if trim_a.uv[end] != trim_b.uv[1 - end] {
-            return Ok(None);
+            return None;
         }
-        let Some(other) = self.by_trim.get(&(boundary, next)) else {
+        let other = self.by_trim.get(&(boundary, next))?;
+        let own = &self.by_trim[&(boundary, index)].ends[end];
+        let neighbour = &other.ends[1 - end];
+        (0..2)
+            .all(|i| own[i].hi() >= neighbour[i].lo() && neighbour[i].hi() >= own[i].lo())
+            .then_some((next, other))
+    }
+
+    fn common_end(
+        &self,
+        boundary: usize,
+        index: usize,
+        end: usize,
+        dec: &mut Option<&mut Decider>,
+    ) -> Result<Option<&Box2>, UndecidedJoin> {
+        let Some((next, other)) = self.candidate(boundary, index, end) else {
             return Ok(None);
         };
+        let trims = &self.face.loops[boundary];
+        let (trim_a, trim_b) = (&trims[index], &trims[next]);
         let arc = &self.by_trim[&(boundary, index)];
         let cache = if end == 0 {
             &other.shared_end
@@ -450,10 +478,6 @@ impl<'a> Arcs<'a> {
             return Ok(shared.then_some(neighbour));
         }
         let own = &arc.ends[end];
-        if (0..2).any(|i| own[i].hi() < neighbour[i].lo() || neighbour[i].hi() < own[i].lo()) {
-            cache.set(Some(false));
-            return Ok(None);
-        }
         if (0..2).all(|i| {
             own[i].rad().is_zero()
                 && neighbour[i].rad().is_zero()
@@ -477,15 +501,24 @@ impl<'a> Arcs<'a> {
             // Distinct circles can meet at their parameter origins. Compare
             // the evaluated positions, not the centers, radii or frames.
             let (a, b) = (a.parameter_origin(), b.parameter_origin());
-            equal(&a.x, &b.x, dec)? && equal(&a.y, &b.y, dec)? && equal(&a.z, &b.z, dec)?
+            all_decided(
+                [(&a.x, &b.x), (&a.y, &b.y), (&a.z, &b.z)]
+                    .into_iter()
+                    .map(|(x, y)| equal(x, y, dec)),
+            )?
         } else {
+            let scalars = [
+                (&a.radius_sq, &b.radius_sq),
+                (&a.center.x, &b.center.x),
+                (&a.center.y, &b.center.y),
+                (&a.center.z, &b.center.z),
+            ];
             (same_t || ta == &-tb)
-                && equal(&a.radius_sq, &b.radius_sq, dec)?
-                && equal(&a.center.x, &b.center.x, dec)?
-                && equal(&a.center.y, &b.center.y, dec)?
-                && equal(&a.center.z, &b.center.z, dec)?
-                && same_direction(&a.ref_dir, &b.ref_dir, false, dec)?
-                && same_direction(&a.normal, &b.normal, !same_t, dec)?
+                && all_decided((0..6).map(|i| match i {
+                    4 => same_direction(&a.ref_dir, &b.ref_dir, false, dec),
+                    5 => same_direction(&a.normal, &b.normal, !same_t, dec),
+                    _ => equal(scalars[i].0, scalars[i].1, dec),
+                }))?
         };
         cache.set(Some(shared));
         Ok(shared.then_some(neighbour))
@@ -521,6 +554,7 @@ impl<'a> Arcs<'a> {
         p: &Point,
         dec: &mut Option<&mut Decider>,
     ) -> Result<bool, UndecidedJoin> {
+        let mut result = Ok(true);
         for (&(_, i), arc) in self.by_trim.range((boundary, 0)..=(boundary, usize::MAX)) {
             let trim = &self.face.loops[boundary][i];
             for (end, (own, declared)) in arc.ends.iter().zip(&trim.uv).enumerate() {
@@ -532,13 +566,16 @@ impl<'a> Arcs<'a> {
                     &own.each_ref().map(Ball::mid),
                     p,
                     &(&self.gap + &error),
-                ) && self.common_end(boundary, i, end, dec)?.is_none()
-                {
-                    return Ok(false);
+                ) {
+                    match self.common_end(boundary, i, end, dec) {
+                        Ok(None) => return Ok(false),
+                        Err(e) => result = Err(e),
+                        Ok(Some(_)) => {}
+                    }
                 }
             }
         }
-        Ok(true)
+        result
     }
 
     fn contradicts(
@@ -549,23 +586,28 @@ impl<'a> Arcs<'a> {
         expected: bool,
         dec: &mut Option<&mut Decider>,
     ) -> Result<bool, UndecidedJoin> {
-        // An unobstructed point can settle "no contradiction" cheaply.
-        // Do not ask for any join identity on this pass. If the displacement
-        // disk can reach *any* true arc or line chord, identity is irrelevant.
-        let winding = self.inside(boundary, p, sampled, |_, _| Err(UndecidedJoin));
-        if matches!(winding,Ok(w) if w!=Some(!expected))
+        // Only cancellation can settle a join through the point. Even if
+        // every candidate cancels, does the winding contradict the polygon?
+        // This probe cannot refuse or certify an identity.
+        let mut assumed = false;
+        let winding = self.inside(boundary, p, sampled, |i, end| {
+            assumed = true;
+            Ok(self
+                .candidate(boundary, i, end)
+                .map(|(_, arc)| &arc.ends[1 - end]))
+        })?;
+        if winding != Some(!expected)
             || !self.clears_geometry(boundary, p, sampled)
+            || !self.clears_joins(boundary, p, dec)?
         {
             return Ok(false);
         }
-        if winding.is_err()
-            && self.inside(boundary, p, sampled, |i, end| {
+        if assumed {
+            return Ok(self.inside(boundary, p, sampled, |i, end| {
                 self.common_end(boundary, i, end, dec)
-            })? != Some(!expected)
-        {
-            return Ok(false);
+            })? == Some(!expected));
         }
-        self.clears_joins(boundary, p, dec)
+        Ok(true)
     }
 
     fn inside<'walk>(

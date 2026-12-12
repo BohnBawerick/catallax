@@ -329,6 +329,7 @@ fn corner(
     ends: &[StripEnd],
     radius: &Rational,
     fullness: Option<(&Rational, bool)>,
+    allow_mixed: bool,
     tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<VertexBlend, Refusal> {
@@ -337,6 +338,11 @@ fn corner(
     let convex = convex_count * 2 > ends.len();
     let mut reordered;
     let ends = if mixed {
+        if !allow_mixed {
+            return Err(bad(
+                "incident strips require incompatible material sides of one rolling ball",
+            ));
+        }
         if !matches!(fullness, Some((_, true))) {
             return Err(bad("mixed rounds require three square plane supports"));
         }
@@ -637,7 +643,7 @@ pub(crate) fn construct(
         if group.len() == 3 {
             let sections = [group[0].1, group[1].1, group[2].1];
             result.push(corner(
-                model, chains, group[0].0, &sections, radius, None, tolerance, dec,
+                model, chains, group[0].0, &sections, radius, None, false, tolerance, dec,
             )?);
         }
     }
@@ -645,12 +651,14 @@ pub(crate) fn construct(
 }
 
 /// Close each approved vertex fan once; an intervening strip belongs to both.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn construct_patches(
     model: &Model,
     chains: &[RolledChain],
     vertices: &std::collections::BTreeMap<VertexId, bool>,
     radius: &Rational,
     fullness: &Rational,
+    allow_mixed: bool,
     tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<Vec<VertexBlend>, Refusal> {
@@ -687,6 +695,7 @@ pub(crate) fn construct_patches(
                     &sections,
                     radius,
                     Some((fullness, square)),
+                    allow_mixed,
                     tolerance,
                     dec,
                 )?);

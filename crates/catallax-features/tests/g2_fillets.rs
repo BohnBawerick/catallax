@@ -4,10 +4,12 @@
 //!
 //! Set `CATALLAX_G2_PROOF` to a directory to keep the STEP files for the raw
 //! OpenCASCADE check in `tools/step-regressions/test_g2_fillets.py`.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use catallax_boolean::{Containment, classify_point};
-use catallax_features::{BuildError, Built, EvaluationOutcome, evaluate_incremental_outcome};
+use catallax_features::{
+    BuildError, Built, EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
+};
 use catallax_import::sha256_hex;
 use catallax_measure::Accuracy;
 use catallax_mesh::{MeshOptions, mesh_body};
@@ -1258,7 +1260,7 @@ fn rolling_rounds_at_a_box_corner_close_on_a_curvature_patch() {
     );
 }
 
-fn exported_case(doc: Value, name: &str, patches: usize) {
+fn exported_case(doc: Value, name: &str, patches: usize) -> Arc<NumericalFilletEvaluation> {
     let recipe = parse(&doc).unwrap();
     let (outcome, work) = build(&recipe);
     println!("{name}: build work {}", work.used);
@@ -1284,6 +1286,7 @@ fn exported_case(doc: Value, name: &str, patches: usize) {
     let step = step.unwrap_or_else(|e| panic!("{name}: {e:?}"));
     assert!(!export.exhausted, "{export:?}");
     keep(&format!("{name}.step"), step.bytes());
+    result
 }
 
 fn apex(five: bool) -> Value {
@@ -1807,7 +1810,66 @@ fn rolling_bar_cut_outside_the_setback() {
 
 #[test]
 fn square_within_solver_residue() {
-    exported_case(bar_corner(false, true, false), "g2-residue", 1);
+    let result = exported_case(bar_corner(false, true, false), "g2-residue", 1);
+    let corner = result
+        .body()
+        .definition()
+        .faces
+        .iter()
+        .find(|face| {
+            result.face_origins()[&face.key]
+                .iter()
+                .any(|origin| matches!(origin.role, Role::Corner { .. }))
+        })
+        .unwrap();
+    let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &corner.surface else {
+        panic!("expected a fitted corner carrier");
+    };
+    let carrier = atlas.source();
+    let [[u0, u1], [v0, v1]] = carrier.domain();
+    let dec = Decider::default();
+    let point = |u: &Rational, v: &Rational| {
+        carrier
+            .evaluate_box([u, u], [v, v], 128, &dec)
+            .unwrap()
+            .map(|coordinate| coordinate.mid().to_f64_nearest())
+    };
+    let project = |[x, y, z]: [f64; 3]| [x + z, y + z];
+    let difference = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    let determinant = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+    let origin = project(point(u0, v0));
+    let across = difference(project(point(u1, v0)), origin);
+    let up = difference(project(point(u0, v1)), origin);
+    let area = determinant(across, up);
+    let recipe_patch_points = [
+        [0.618_294_107, 0.618_294_107, 9.381_705_893],
+        [0.493_813_297, 0.693_813_297, 9.306_186_703],
+        [0.404_199_538, 0.844_199_538, 9.295_800_462],
+    ];
+    for expected in recipe_patch_points {
+        let offset = difference(project(expected), origin);
+        let u_share = Rational::from_f64_exact(determinant(offset, up) / area).unwrap();
+        let v_share = Rational::from_f64_exact(determinant(across, offset) / area).unwrap();
+        let u = u0 + &((u1 - u0) * u_share);
+        let v = v0 + &((v1 - v0) * v_share);
+        let actual = point(&u, &v);
+        let error = (0..3)
+            .map(|i| (actual[i] - expected[i]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        assert!(error <= 5e-6, "{actual:?} is {error:e} mm from {expected:?}");
+    }
+
+    let mut oblique = bar_corner(true, false, false);
+    oblique["steps"][0]["loops"][0][2]["to"][0] = json!("0.000000024");
+    oblique["steps"].as_array_mut().unwrap().drain(2..4);
+    oblique["steps"][2]["body"] = json!("bar");
+    let (outcome, work) = build(&parse(&oblique).unwrap());
+    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
+        panic!("expected an oblique corner refusal");
+    };
+    assert_eq!(refusal.code, "fillet.unsupported-corner", "{refusal:?}");
+    assert!(work.used < 100_000, "{work:?}");
 }
 
 #[test]

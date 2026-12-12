@@ -427,9 +427,9 @@ fn build(
         {
             let continues = context.continues_fillet(target, recipe);
             if *kind == BooleanKind::Subtract
-                && context.has_corner(target)
                 && let Some(Operation::Cylinder { height, .. }) =
                     recipe.steps.iter().find(|s| s.id == *tool).map(|s| &s.op)
+                && context.has_fitted_corner(target)
             {
                 let cylinder = bodies[tool].body;
                 require_material(model, &[cylinder])?;

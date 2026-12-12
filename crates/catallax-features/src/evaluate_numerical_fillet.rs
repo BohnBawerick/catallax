@@ -125,13 +125,33 @@ impl Context {
         self.bodies.contains_key(step)
     }
 
-    pub(super) fn has_corner(&self, id: &StepId) -> bool {
+    pub(super) fn has_fitted_corner(&self, id: &StepId) -> bool {
         self.bodies.get(id).is_some_and(|source| {
-            source
-                .origins
-                .values()
-                .flatten()
-                .any(|origin| matches!(origin.role, Role::Corner { .. }))
+            source.body.definition().faces.iter().any(|face| {
+                matches!(
+                    face.surface,
+                    catallax_shapes::Surface::BSpline(
+                        catallax_shapes::SplineSupport::RationalAtlas(_)
+                    )
+                ) && source.origins.get(&face.key).into_iter().flatten().any(|origin| {
+                    matches!(origin.role, Role::Corner { .. })
+                        && face
+                            .key
+                            .strip_prefix(origin.step.as_str())
+                            .is_some_and(|suffix| suffix.starts_with("/corner/"))
+                        && source.recipe.steps.iter().any(|step| {
+                            step.id == origin.step
+                                && matches!(
+                                    step.op,
+                                    Operation::FilletG2 { .. }
+                                        | Operation::Fillet {
+                                            corner: Some(FilletCorner::Curvature),
+                                            ..
+                                        }
+                                )
+                        })
+                })
+            })
         })
     }
 
@@ -510,6 +530,7 @@ impl Context {
             }
             // A corner verdict belongs to the selected edges, not to the
             // rolling ball's later contact proof or a chain's closure.
+            let general_fan = matches!(rounding, Rounding::Curvature { .. });
             let patch_fullness = match rounding {
                 Rounding::Curvature { fullness, .. } => Some(fullness.clone()),
                 Rounding::Ball { .. } if curved => Some(Rational::one()),
@@ -523,7 +544,7 @@ impl Context {
                 &tolerance,
                 |vertices, faces, dec| {
                     if patch_fullness.is_some() && selected.len() >= 3 {
-                        corner_vertex(model, vertices, faces, at_corner_gate, dec)
+                    corner_vertex(model, vertices, faces, general_fan, at_corner_gate, dec)
                     } else {
                         Ok(None)
                     }
@@ -707,7 +728,7 @@ impl Context {
                 )?
             } else if let (Some(corners), Some(fullness)) = (corners, &patch_fullness) {
                 let blends = crate::fillet::numerical::vertex::construct_patches(
-                    model, &chains, &corners, radius, fullness, &tolerance, dec,
+                    model, &chains, &corners, radius, fullness, general_fan, &tolerance, dec,
                 )?;
                 for &corner in corners.keys() {
                 let vertex = model.vertex_name(target.body, corner).ok_or_else(|| {
@@ -1183,15 +1204,11 @@ impl PatchCorner {
     }
 }
 
-/// The corner a patch closes (RECIPE.md section 4.5.3): the vertex where
-/// three selected edges, each a strip of its own, meet between three plane
-/// faces square to each other. `None` when no three selected edges share a
-/// vertex. One patch is built in an operation: a second such vertex, and
-/// more than three selected edges at one, refuse.
 fn corner_vertex(
     model: &Model,
     at: &BTreeMap<catallax_topology::VertexId, Vec<crate::fillet_build::chains::Endpoint>>,
     incident: &BTreeMap<EdgeId, [FaceId; 2]>,
+    general_fan: bool,
     at_gate: impl Fn(Refusal) -> Refusal,
     dec: &mut Decider,
 ) -> Result<Option<PatchCorner>, Refusal> {
@@ -1234,6 +1251,11 @@ fn corner_vertex(
                 let bound = dec.enclose_budgeted_at(&cosine, 128)?;
                 square &= bound.hi() <= Rational::parse("1e-18").expect("a decimal");
             }
+        }
+        if !general_fan && !square {
+            return Err(at_gate(unsupported(
+                "a curvature-continuous corner patch needs three plane faces square to each other",
+            )));
         }
         if faces.len() != edges.len()
             || faces.iter().any(|face| {

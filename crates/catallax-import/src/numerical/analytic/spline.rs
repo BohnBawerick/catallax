@@ -285,6 +285,7 @@ impl OffsetFits {
         &mut self,
         face: &crate::Face,
         source: &crate::geometry_source::RetainedGeometry,
+        basis_entity: crate::geometry_source::EntityId,
         input: OffsetInput,
         extended: bool,
         dec: &mut Decider,
@@ -329,12 +330,19 @@ impl OffsetFits {
             }
             Err(error) => {
                 let message = offset_fit_error(face, &error);
-                self.refused = Some(LegacyRefusal {
+                let may_retry = adaptive_eligible
+                    || (!input.distance.is_zero()
+                        && matches!(source.is_revolution_basis(basis_entity), Ok(true)))
+                    || self.fits.iter().any(|cached| cached.input == input);
+                self.refused = may_retry.then(|| LegacyRefusal {
                     source: source.clone(),
                     input,
                     error,
                     adaptive_eligible,
                 });
+                if !may_retry {
+                    self.fits.clear();
+                }
                 Err(message)
             }
         }
@@ -428,13 +436,13 @@ pub(super) fn carrier(
                 };
                 use crate::geometry_source::OffsetBasis;
                 match basis {
-                    OffsetBasis::Spline(basis) => {
+                    OffsetBasis::Spline { geometry, entity } => {
                         let input = OffsetInput {
-                            basis: decimal_parameters(basis, dec)?,
+                            basis: decimal_parameters(geometry, dec)?,
                             distance,
                             target,
                         };
-                        offsets.spline_fit(face, retained, input, extended, dec)?
+                        offsets.spline_fit(face, retained, entity, input, extended, dec)?
                     }
                     OffsetBasis::Revolution(revolution) => {
                         if let Some(fit) =
@@ -1177,7 +1185,7 @@ fn p22_offset_basis(
         .unwrap()
         .unwrap();
     let basis = match basis {
-        OffsetBasis::Spline(basis) => basis,
+        OffsetBasis::Spline { geometry, .. } => geometry,
         OffsetBasis::Revolution(revolution) => revolution.surface(dec).unwrap().geometry,
         OffsetBasis::Other => panic!("the fixture must have a spline offset basis"),
     };
@@ -1322,6 +1330,17 @@ fn p22_revolution_offset_step(profile_y: u8) -> String {
 }
 
 #[cfg(test)]
+fn p22_direct_and_revolution_offset_step() -> String {
+    p22_revolution_offset_step(0).replace(
+        "#84=OFFSET_SURFACE('',#83,0.01,.F.);",
+        "#206=CARTESIAN_POINT('',(1.,1.,0.));\n\
+         #207=CARTESIAN_POINT('',(1.,1.,1.));\n\
+         #208=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#201,#202),(#206,#207)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);\n\
+         #84=OFFSET_SURFACE('',#208,0.01,.F.);",
+    )
+}
+
+#[cfg(test)]
 fn p22_offset_file(step: &str) -> crate::StepFile {
     let mut dec = Decider::default();
     let bytes = step.as_bytes();
@@ -1334,6 +1353,114 @@ fn p22_offset_file(step: &str) -> crate::StepFile {
     .unwrap()
     .definition(&mut dec)
     .unwrap()
+}
+
+#[cfg(test)]
+#[test]
+fn p22_declined_meridian_retry_surfaces_deadline_after_refund() {
+    use catallax_numbers::{TestDeadline, TestDeadlinePoint, with_operation_budget};
+
+    let step = p22_revolution_offset_step(1);
+    let file = p22_offset_file(&step);
+    let parsed =
+        crate::geometry_source::ParsedStep::read(step.as_bytes(), &mut Decider::default()).unwrap();
+    let solid = &file.solids[0];
+    let face = solid.faces.iter().find(|face| face.name == "#151").unwrap();
+    let options = n::NumericalOptions {
+        tolerance_mm: Rational::from_ratio(1, 10).unwrap(),
+        vertex_tolerance_mm: None,
+    };
+    let mut offsets = OffsetFits::default();
+    let (legacy, _) = with_operation_budget(50_000, || {
+        carrier(
+            solid,
+            face,
+            &options,
+            &mut Vec::new(),
+            false,
+            &mut offsets,
+            &mut Decider::default(),
+        )
+    });
+    assert!(legacy.is_err());
+    assert!(offsets.has_refusal());
+
+    let mut retry = |dec: &mut Decider| {
+        with_operation_budget(50_000, || {
+            super::admit_definition(
+                &mut super::super::EdgeCap::of_the_checker(),
+                &file,
+                Some((&parsed, SplineFamily::Extended, &mut offsets)),
+                parsed.source_sha256(),
+                ImportRefusal::NotSolid {
+                    detail: "the skew profile needs a meridian certificate".into(),
+                },
+                &options,
+                true,
+                None,
+                dec,
+            )
+        })
+    };
+    let (ordinary, work) = retry(&mut Decider::default());
+    assert!(matches!(
+        ordinary,
+        Err(ImportError::Source(ImportRefusal::NotSolid { .. }))
+    ));
+    assert_eq!(work.used, 0);
+    assert!(work.refunded > 0 && !work.exhausted);
+
+    let clock = TestDeadline::after(TestDeadlinePoint::Enclosure, 2);
+    let mut dec = Decider::default();
+    dec.set_deadline(Some(clock.instant()));
+    let (expired, work) = retry(&mut dec);
+    clock.assert_expired();
+    assert!(
+        matches!(expired, Err(ImportError::Numerical(error)) if error.code == "numbers.deadline")
+    );
+    assert_eq!(work.used, 0);
+    assert!(work.refunded > 0 && !work.exhausted);
+}
+
+#[cfg(test)]
+#[test]
+fn p22_ineligible_legacy_offset_releases_prior_proof() {
+    use catallax_numbers::with_operation_budget;
+
+    let step = p22_direct_and_revolution_offset_step().replace(
+        "#205=OFFSET_SURFACE('',#83,0.01,.F.);",
+        "#209=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#201,#201),(#206,#207)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);\n\
+         #205=OFFSET_SURFACE('',#209,0.01,.F.);",
+    );
+    let file = p22_offset_file(&step);
+    let solid = &file.solids[0];
+    let plane = solid.faces.iter().find(|face| face.name == "#151").unwrap();
+    let collapsed = solid.faces.iter().find(|face| face.name == "#144").unwrap();
+    let options = n::NumericalOptions {
+        tolerance_mm: Rational::from_ratio(1, 10).unwrap(),
+        vertex_tolerance_mm: None,
+    };
+    let mut offsets = OffsetFits::default();
+    with_operation_budget(100_000, || {
+        let mut build = |face| {
+            carrier(
+                solid,
+                face,
+                &options,
+                &mut Vec::new(),
+                false,
+                &mut offsets,
+                &mut Decider::default(),
+            )
+        };
+        assert!(build(plane).unwrap().is_some());
+        let Err(ImportError::Numerical(error)) = build(collapsed) else {
+            panic!("the collapsed offset must refuse");
+        };
+        assert!(error.detail.contains("normal"), "{error:?}");
+        assert!(!offsets.has_refusal());
+        assert!(offsets.fits.is_empty());
+    });
 }
 
 #[cfg(test)]
@@ -1410,13 +1537,7 @@ fn p22_revolution_reuses_matching_direct_certificate() {
 
     // The authored plane is exactly the cylinder's unit tangent strip.
     // Its angular degree and control count cannot match the cylinder's sweep.
-    let step = p22_revolution_offset_step(0).replace(
-        "#84=OFFSET_SURFACE('',#83,0.01,.F.);",
-        "#206=CARTESIAN_POINT('',(1.,1.,0.));\n\
-         #207=CARTESIAN_POINT('',(1.,1.,1.));\n\
-         #208=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#201,#202),(#206,#207)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);\n\
-         #84=OFFSET_SURFACE('',#208,0.01,.F.);",
-    );
+    let step = p22_direct_and_revolution_offset_step();
     let file = p22_offset_file(&step);
     let solid = &file.solids[0];
     let direct = solid.faces.iter().find(|face| face.name == "#151").unwrap();

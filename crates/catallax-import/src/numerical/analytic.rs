@@ -1002,7 +1002,7 @@ pub(super) fn admit_definition(
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
     if let Some((parsed, family, offsets)) = family.filter(|_| spline_parts(file)) {
-        return catallax_numbers::refund_on_refusal(|| {
+        let attempt = catallax_numbers::refund_on_refusal(|| {
             if family == SplineFamily::Extended && !offsets.prepare_retry(dec)? {
                 return Err(refusal.into());
             }
@@ -1019,6 +1019,10 @@ pub(super) fn admit_definition(
                 dec,
             )
         });
+        if family == SplineFamily::Extended && attempt.is_err() {
+            dec.check_deadline_if_set()?;
+        }
+        return attempt;
     }
     admit_definition_inner(
         cap,

@@ -318,7 +318,10 @@ fn context_field(count: usize, id: EntityId) -> Result<usize, ImportRefusal> {
 }
 
 pub(crate) enum OffsetBasis {
-    Spline(catallax_shapes::spline_tools::RationalSplineSurface),
+    Spline {
+        geometry: catallax_shapes::spline_tools::RationalSplineSurface,
+        entity: EntityId,
+    },
     Revolution(Box<crate::recognize::Revolution>),
     Other,
 }
@@ -388,16 +391,20 @@ impl RetainedGeometry {
             .map(|source| (source, &distance * &self.length_mm)))
     }
 
+    pub(crate) fn is_revolution_basis(&self, basis: EntityId) -> Result<bool, ImportRefusal> {
+        Ok(self
+            .source
+            .entity(basis)?
+            .part("SURFACE_OF_REVOLUTION")
+            .is_some())
+    }
+
     fn revolution_basis(
         &self,
         basis: EntityId,
         dec: &mut Decider,
     ) -> Result<Option<crate::recognize::Revolution>, ImportRefusal> {
-        if !self
-            .source
-            .entity_types(basis)?
-            .contains(&"SURFACE_OF_REVOLUTION")
-        {
+        if !self.is_revolution_basis(basis)? {
             return Ok(None);
         }
         crate::recognize::source_revolution(&self.source.graph, basis, &self.length_mm, dec)
@@ -433,7 +440,10 @@ impl RetainedGeometry {
         )?;
         Ok(Some((
             match surface {
-                crate::Surface::BSpline(spline) => OffsetBasis::Spline(spline.geometry),
+                crate::Surface::BSpline(spline) => OffsetBasis::Spline {
+                    geometry: spline.geometry,
+                    entity: basis,
+                },
                 _ => OffsetBasis::Other,
             },
             &distance * &self.length_mm,

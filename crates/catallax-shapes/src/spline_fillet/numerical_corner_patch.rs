@@ -281,6 +281,11 @@ pub struct NumericalCornerPatch {
     rows: [[Rational; 4]; 2],
 }
 
+enum PatchGrid {
+    Uniform(usize),
+    Contacts([Vec<f64>;2]),
+}
+
 impl NumericalCornerPatch {
     /// Fits the patch that closes three strips of `corner`'s radius and the
     /// given section fullness. The plane supports must pass the squareness
@@ -508,11 +513,7 @@ impl NumericalCornerPatch {
                 shape.radius,
                 [shape.world(0), shape.world(1), shape.world(2)],
                 [across, upright],
-                std::array::from_fn(|_| {
-                    (0..=spans + 2 * DEGREE)
-                        .map(|i| i.saturating_sub(DEGREE).min(spans) as f64)
-                        .collect()
-                }),
+                PatchGrid::Uniform(spans),
                 &heights,
                 dec,
             );
@@ -531,10 +532,17 @@ impl NumericalCornerPatch {
         radius: f64,
         directions: [[f64; 3]; 3],
         ranges: [[f64; 2]; 2],
-        knots: [Vec<f64>; 2],
+        grid: PatchGrid,
         heights: &[f64],
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        let use_projection = matches!(grid,PatchGrid::Contacts(_));
+        let knots = match grid {
+            PatchGrid::Uniform(spans) => std::array::from_fn(|_| {
+                (0..=spans + 2 * DEGREE).map(|i| i.saturating_sub(DEGREE).min(spans) as f64).collect()
+            }),
+            PatchGrid::Contacts(knots) => knots,
+        };
         let [nu, nv] = knots.each_ref().map(|axis| axis.len() - DEGREE - 1);
         let spans = *knots[0].last().expect("carrier knots");
         // A spline with its Greville points for controls is the identity,
@@ -575,12 +583,6 @@ impl NumericalCornerPatch {
             vec![Real::one(); nu * nv],
             dec,
         )?;
-        let [surface] = <[_; 1]>::try_from(RationalAtlas::partition_with_polynomial_bounds(
-            carrier,
-            [false, false],
-            dec,
-        )?)
-        .map_err(|_| bad("corner patch carrier does not form one regular logical face"))?;
         let vector = |[x, y, z]: [f64; 3]| -> Result<crate::RVector3, Refusal> {
             Ok(crate::RVector3::new(
                 rational(x)?,
@@ -606,10 +608,16 @@ impl NumericalCornerPatch {
             let [x, y, z] = row;
             rows.push([x, y, z, origin]);
         }
-        Ok(Self {
-            surface,
-            rows: rows.try_into().expect("two parameter rows"),
-        })
+        let rows: [[Rational;4];2] = rows.try_into().expect("two parameter rows");
+        let patches = if use_projection {
+            let frame = rows.each_ref().map(|[x,y,z,_]| crate::Vector3::new(x.clone().into(),y.clone().into(),z.clone().into()));
+            RationalAtlas::partition_graph(carrier, &frame, dec)?
+        } else {
+            RationalAtlas::partition_with_polynomial_bounds(carrier, [false,false], dec)?
+        };
+        let [surface] = <[_;1]>::try_from(patches)
+            .map_err(|_| bad("corner patch carrier does not form one regular logical face"))?;
+        Ok(Self { surface, rows })
     }
 
     /// Exact regular atlas of the fitted carrier.

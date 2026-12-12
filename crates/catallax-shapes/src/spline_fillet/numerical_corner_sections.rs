@@ -308,7 +308,7 @@ impl NumericalCornerPatch {
                 && worst[1] <= 5e-5
                 && worst[2] <= 0.0025
             {
-                return Self::admitted(centre, radius, frame, ranges, knots, &heights, dec);
+                return Self::admitted(centre, radius, frame, ranges, super::PatchGrid::Contacts(knots), &heights, dec);
             }
         }
         Err(bad(format!(

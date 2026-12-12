@@ -629,15 +629,14 @@ impl Context {
                 runs: runs.as_ref(),
                 bounded_arcs: corners.as_ref().is_some_and(|map| map.values().any(|square| !square)),
                 section: rounding.section(),
-                ring_starts: ring_starts.as_ref(),
+                ring_starts: ring_starts.as_ref().map(|r| &r.positions),
             };
             let walk = |profile: &_, dec: &mut Decider| {
                 crate::fillet::numerical::rolling::construct_profile(
                     model, target.body, &selected, profile, &tolerance, dec,
                 )
             };
-            let early = ring_starts.is_some()
-                && crate::numerical_embedding::may_move_ring(model, target.body, &keep);
+            let early = ring_starts.as_ref().is_some_and(|r| r.inside_quadrant);
             if rings { eprintln!("ring early={early}"); }
             let mut chains = if early { None } else { Some(walk(&profile, dec)?) };
             let embedded = embed(dec)?;
@@ -645,7 +644,7 @@ impl Context {
             let starts;
             if embedded.moved_seam && let Some(original) = &ring_starts {
                 starts = crate::numerical_embedding::ring_vertices_in(&embedded.definition, &selected);
-                if starts.iter().any(|(edge, at)| original.get(edge) != Some(at)) {
+                if starts.iter().any(|(edge, at)| original.positions.get(edge) != Some(at)) {
                     profile.ring_starts = Some(&starts);
                     chains = None;
                 }

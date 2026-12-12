@@ -1206,7 +1206,7 @@ fn embed(
             position,
         });
     }
-    let ring_vertices = rings::vertices(model, body, &mut vertices, dec)?;
+    let (ring_vertices, _) = rings::vertices(model, body, &mut vertices, dec)?;
     let edge_ends: BTreeMap<EdgeId, [usize; 2]> = model
         .edges_of_body(body)
         .into_iter()
@@ -2004,7 +2004,10 @@ fn one_tangent_at_closure(curve: BSplineCurve, dec: &mut Decider) -> Result<BSpl
     )
 }
 
-pub(crate) use rings::may_move_ring;
+pub(crate) struct RingStarts {
+    pub positions: BTreeMap<EdgeId,[Rational;3]>,
+    pub inside_quadrant: bool,
+}
 
 /// Where the embedding puts the one vertex of each circular ring: where the
 /// periodic faces beside the ring have their seams.
@@ -2012,13 +2015,11 @@ pub(crate) fn ring_vertex_positions(
     model: &Model,
     body: BodyId,
     dec: &mut Decider,
-) -> Result<BTreeMap<EdgeId, [Rational; 3]>, Refusal> {
+) -> Result<RingStarts, Refusal> {
     let mut vertices = Vec::new();
-    let rings = rings::vertices(model, body, &mut vertices, dec)?;
-    Ok(rings
-        .into_iter()
-        .map(|(edge, index)| (edge, vertices[index].position.clone()))
-        .collect())
+    let (rings, inside_quadrant) = rings::vertices(model, body, &mut vertices, dec)?;
+    let positions = rings.into_iter().map(|(edge, index)| (edge, vertices[index].position.clone())).collect();
+    Ok(RingStarts {positions, inside_quadrant})
 }
 
 /// Where an embedded body has the one vertex of each circular ring among

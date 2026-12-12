@@ -8,6 +8,8 @@ use catallax_shapes::{
     SectionSurface, Surface,
 };
 
+mod circular_section;
+
 fn reversed(curve: &BSplineCurve, dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
     let mut controls = curve.controls().cloned().collect::<Vec<_>>();
     let mut weights = curve.weights().cloned().collect::<Vec<_>>();
@@ -27,7 +29,18 @@ pub(super) fn section(
     swap: bool,
     dec: &mut Decider,
 ) -> Result<Plan, Refusal> {
-    let section = patch.sections(surface, dec)?;
+    let section = match patch.sections(surface, dec) {
+        Ok(section) => section,
+        Err(reason) => {
+            if reason.code == "intersect.rational-patch-section"
+                && let SectionSurface::Plane(plane) = surface
+                && let Some(circle) = circular_section::prove(plane, patch, swap, dec)
+            {
+                return Ok(Plan::form(circle, Contact::Crossing));
+            }
+            return Err(reason);
+        }
+    };
     let mut plan = Plan::empty();
     plan.points.extend_from_slice(section.points());
     push_branches(&mut plan, section.branches(), swap, dec)?;

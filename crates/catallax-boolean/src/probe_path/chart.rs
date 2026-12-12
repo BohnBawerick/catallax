@@ -9,7 +9,7 @@ use catallax_shapes::{
     Curve, CurveId, Point3, RationalPatch, SplineBoundary, SplineSupport, Surface, SurfaceId,
     Vector3,
 };
-use catallax_topology::{EdgeId, Model};
+use catallax_topology::{CoedgeId, EdgeId, Model};
 
 /// What a step from a section arc found.
 pub(crate) enum ChartProbe {
@@ -30,12 +30,53 @@ fn on_patch(branch: &catallax_shapes::PatchSectionBranch, patch: &RationalPatch)
     matches!(branch.charts(), [chart] if chart.shares_definition_nodes(patch))
 }
 
+/// Prefer section starts only where a chart step can clear every barrier.
+pub(crate) fn order_starts(
+    model: &Model,
+    (surface_id, surface): (SurfaceId, &Surface),
+    coedges: &mut [CoedgeId],
+    barriers: &[EdgeId],
+    dec: &Decider,
+) -> bool {
+    let Surface::BSpline(SplineSupport::RationalPatch(patch)) = surface else {
+        return false;
+    };
+    let same_chart = |curve| matches!(model.geom().curve(curve), Curve::PatchSection(branch) if on_patch(branch, patch));
+    let source = |coedge: &CoedgeId| same_chart(model.edge(model.coedge(*coedge).edge).curve);
+    if dec.policy().max_precision_bits == 0 || !coedges.iter().any(source) {
+        return false;
+    }
+    let carrier = patch.carrier();
+    if !barriers.iter().all(|&edge| {
+        let curve = model.edge(edge).curve;
+        match model.geom().curve(curve) {
+            Curve::BSpline(row) => {
+                [
+                    SplineBoundary::UMin,
+                    SplineBoundary::UMax,
+                    SplineBoundary::VMin,
+                    SplineBoundary::VMax,
+                ]
+                .into_iter()
+                .any(|side| row.is_boundary_of(carrier, side))
+                    || crate::curve_pair::PatchWalls::is_row(model, surface_id, curve)
+            }
+            Curve::PatchSection(branch) => on_patch(branch, patch),
+            _ => false,
+        }
+    }) {
+        return false;
+    }
+    coedges.sort_by_key(|coedge| !source(coedge));
+    true
+}
+
 /// A rational point of the patch reached from `p` on the source arc by a
 /// straight path in the patch's parameters that leaves the arc to its left
 /// and meets no barrier after its start.
 pub(crate) fn probe(
     model: &Model,
-    (surface_id, surface): (SurfaceId, &Surface),
+    surface: &Surface,
     (p, source): (&Point3, CurveId),
     left: &Vector3,
     step: &Real,
@@ -53,35 +94,7 @@ pub(crate) fn probe(
         return Ok(ChartProbe::Declined);
     }
     let carrier = patch.carrier();
-    // Every barrier is a boundary row of the patch, which a path ending
-    // strictly inside the parameter rectangle never meets after its start,
-    // or a section arc in this patch's parameters.
-    let mut sections = Vec::new();
-    for &edge in barriers {
-        match model.geom().curve(model.edge(edge).curve) {
-            Curve::BSpline(row)
-                if [
-                    SplineBoundary::UMin,
-                    SplineBoundary::UMax,
-                    SplineBoundary::VMin,
-                    SplineBoundary::VMax,
-                ]
-                .into_iter()
-                .any(|side| row.is_boundary_of(carrier, side)) => {}
-            Curve::BSpline(_)
-                if crate::curve_pair::PatchWalls::is_row(
-                    model,
-                    surface_id,
-                    model.edge(edge).curve,
-                ) => {}
-            Curve::PatchSection(other) if on_patch(other, patch) => sections.push(edge),
-            _ => return Ok(ChartProbe::Declined),
-        }
-    }
     let bits = dec.policy().max_precision_bits.min(128);
-    if bits == 0 {
-        return Ok(ChartProbe::Declined);
-    }
     let Some((_, at)) = branch.parameters_of(p, dec)? else {
         return Ok(ChartProbe::Declined);
     };
@@ -188,8 +201,13 @@ pub(crate) fn probe(
         across: [-&along[1], along[0].clone()],
         along,
     };
-    for edge in sections {
+    // `order_starts` checked every barrier. A step inside the rectangle
+    // cannot meet its rows; visit the section arcs in the current probe order.
+    for &edge in barriers {
         let curve = model.edge(edge).curve;
+        if !matches!(model.geom().curve(curve), Curve::PatchSection(_)) {
+            continue;
+        }
         let on_source = curve == source || model.geom().curve(curve).same_definition(source_curve);
         let (from, to) = natural_ends(model, edge);
         let traced = catallax_intersect::trace(model.geom(), curve, from, to, dec)?;
@@ -223,4 +241,118 @@ pub(crate) fn probe(
     // The patch keeps the end with its parameters, so that placing it on the
     // face afterwards solves nothing.
     Ok(ChartProbe::Found(patch.point_kept(span, &to, dec)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catallax_shapes::{BSplineSurface, Line, Plane, PointDef, RationalAtlas, SectionSurface};
+    use catallax_topology::{Coedge, Edge, Sense, Vertex};
+
+    #[test]
+    fn exact_only_boundaries_keep_the_original_probe_start() {
+        let mut dec = Decider::default();
+        let half = Real::from_rational(Rational::one().mul_pow2(-1));
+        let quarter = Real::from_rational(Rational::one().mul_pow2(-2));
+        let carrier = |heights: [Real; 4], dec: &mut Decider| {
+            let knots = [0, 0, 1, 1].map(Rational::from_i64).to_vec();
+            let controls = [(0, 0), (0, 1), (1, 0), (1, 1)]
+                .into_iter()
+                .zip(heights)
+                .map(|((x, y), z)| Point3::new(Real::from_i64(x), Real::from_i64(y), z))
+                .collect();
+            BSplineSurface::new(
+                [1, 1],
+                [knots.clone(), knots],
+                [2, 2],
+                controls,
+                vec![Real::one(); 4],
+                dec,
+            )
+            .unwrap()
+        };
+        let saddle = carrier(
+            [Real::zero(), Real::zero(), Real::zero(), Real::one()],
+            &mut dec,
+        );
+        let clip = SectionSurface::Plane(Plane {
+            origin: Point3::new(Real::zero(), Real::zero(), quarter.clone()),
+            normal: Vector3::new(Real::zero(), Real::zero(), Real::one()),
+            ref_dir: Vector3::new(Real::one(), Real::zero(), Real::zero()),
+        });
+        let atlases = RationalAtlas::partition(saddle, [false, false], &mut dec).unwrap();
+        let cut = atlases[0].sections(&clip, &mut dec).unwrap();
+        let arc = &cut.branches()[0];
+        let patch = &arc.charts()[0];
+        let flat = RationalPatch::new(
+            carrier([(); 4].map(|_| quarter.clone()), &mut dec),
+            &mut dec,
+        )
+        .unwrap();
+        let mut model = Model::new();
+        let edge = |model: &mut Model, curve: Curve, ends: [Point3; 2]| {
+            let curve = model.geom_mut().add_curve(curve);
+            let [a, b] = ends.map(|p| {
+                let point = model.geom_mut().add_point(PointDef::Explicit(p));
+                model.add_vertex(Vertex {
+                    point,
+                    tolerance: None,
+                })
+            });
+            let edge = model.add_edge(Edge {
+                curve,
+                start: Some(a),
+                end: Some(b),
+                sense: Sense::Same,
+                tolerance: None,
+            });
+            model.add_coedge(Coedge {
+                edge,
+                sense: Sense::Same,
+            })
+        };
+        let section = edge(
+            &mut model,
+            Curve::PatchSection(arc.clone()),
+            arc.endpoints(),
+        );
+        let ends = [
+            Point3::new(half.clone(), Real::zero(), Real::zero()),
+            Point3::new(half.clone(), Real::one(), half),
+        ];
+        let line = Line {
+            origin: ends[0].clone(),
+            dir: ends[1].minus(&ends[0]),
+        };
+        let interior_trim = edge(&mut model, Curve::Line(line), ends);
+        for (support, row_z, same_chart) in [(patch, Real::zero(), true), (&flat, quarter, false)] {
+            let surface = Surface::BSpline(SplineSupport::RationalPatch(support.clone()));
+            let id = model.geom_mut().add_surface(surface.clone());
+            let row = edge(
+                &mut model,
+                Curve::BSpline(support.boundary(SplineBoundary::VMin)),
+                [Real::zero(), Real::one()].map(|x| Point3::new(x, Real::zero(), row_z.clone())),
+            );
+            let original = [row, section];
+            let boundary = original.map(|c| model.coedge(c).edge);
+            let mut starts = original;
+            assert_eq!(
+                order_starts(&model, (id, &surface), &mut starts, &boundary, &dec),
+                same_chart
+            );
+            assert_eq!(starts, if same_chart { [section, row] } else { original });
+            if same_chart {
+                let mut starts = original;
+                let barriers = [boundary[0], boundary[1], model.coedge(interior_trim).edge];
+                assert!(!order_starts(
+                    &model,
+                    (id, &surface),
+                    &mut starts,
+                    &barriers,
+                    &dec
+                ));
+                assert_eq!(starts, original);
+            }
+        }
+    }
 }

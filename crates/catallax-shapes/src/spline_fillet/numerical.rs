@@ -308,14 +308,7 @@ impl Problem {
                 if met {
                     return self.station(tau, x, dec);
                 }
-                return self.solve_touching(tau, x, dec).map_err(|error| {
-                    // A spent allowance or deadline keeps its own name.
-                    if error.code == "fillet.numerical-spine" {
-                        bad("singular numerical offset-spine Jacobian")
-                    } else {
-                        error
-                    }
-                });
+                return Err(bad("singular numerical offset-spine Jacobian"));
             };
             let mut accepted = None;
             for power in 0..16 {
@@ -335,13 +328,9 @@ impl Problem {
                 if met {
                     return self.station(tau, x, dec);
                 }
-                return self.solve_touching(tau, x, dec).map_err(|error| {
-                    if error.code == "fillet.numerical-spine" {
-                        bad("numerical offset-spine Newton step did not reduce the residual")
-                    } else {
-                        error
-                    }
-                });
+                return Err(bad(
+                    "numerical offset-spine Newton step did not reduce the residual",
+                ));
             };
             x = next;
         }

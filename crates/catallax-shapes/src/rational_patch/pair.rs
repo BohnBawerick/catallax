@@ -664,8 +664,8 @@ impl Context {
 /// amount, only chooses the quaternion; the rotation is exact, and any
 /// rotation keeps the meeting. The identity stays unless another quaternion
 /// is clearly better.
-fn upright(
-    source: Source<'_>,
+fn upright<'a>(
+    domains: impl Iterator<Item = &'a Domain>,
     spans: &[[MPoly; 4]],
     dec: &mut Decider,
 ) -> Result<[[Rational; 3]; 3], Refusal> {
@@ -677,11 +677,11 @@ fn upright(
     dec.charge_work(terms.saturating_mul(16).saturating_add(4096))?;
     // Mean directions, each span's sum over its corners scaled to unit size.
     let mut means = [[0.0f64; 3]; 2];
-    for ((_, _, span), homogeneous) in source.spans().zip(spans) {
+    for (domain, homogeneous) in domains.zip(spans) {
         let partials = [0, 1].map(|axis| homogeneous.each_ref().map(|p| p.partial(axis)));
         let mut totals = [[0.0f64; 3]; 2];
-        for u in &span.domain[0] {
-            for v in &span.domain[1] {
+        for u in &domain[0] {
+            for v in &domain[1] {
                 let at = [u.to_f64_nearest(), v.to_f64_nearest()];
                 let h = homogeneous.each_ref().map(|p| approximate(p, at));
                 let [tu, tv] = partials.each_ref().map(|d| {
@@ -881,7 +881,11 @@ fn meeting(
     // the axes follow tilted surfaces once they are turned upright. An
     // offset of the turned patch is the turned offset.
     let spans = [rational_spans(this)?, rational_spans(other)?];
-    let rotation = upright(this, &spans[0], dec)?;
+    let rotation = upright(
+        this.spans().map(|(_, _, span)| &span.domain),
+        &spans[0],
+        dec,
+    )?;
     let [first, second] = spans;
     let sides = [
         Side::new(this, first, &rotation, distances[0].as_ref(), dec)?,

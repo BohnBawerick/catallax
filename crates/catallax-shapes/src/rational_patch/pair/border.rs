@@ -1,6 +1,5 @@
 //! Complete border meetings of a narrow class of rational extrusions.
 
-use super::original::OriginalAtlas;
 use super::*;
 use net::{add, cross, mul, sub};
 
@@ -13,7 +12,7 @@ fn declined() -> Refusal {
     )
 }
 
-/// Most work one attempt may charge: the two source spans' cells, their
+/// Most work one attempt may charge: the two source spans' preparation, their
 /// root exclusion and the border proof.
 const BORDER_WORK: u64 = 250_000;
 
@@ -39,22 +38,60 @@ pub(super) fn prove(atlases: [&RationalAtlas; 2], dec: &mut Decider) -> Option<B
     }
     catallax_numbers::capped_attempt(|| {
         catallax_numbers::cap_attempt(BORDER_WORK);
-        // Each proves that its charts cover the whole tensor rectangle.
-        let originals = [
-            OriginalAtlas::new(atlases[0], dec)?,
-            OriginalAtlas::new(atlases[1], dec)?,
-        ];
-        let (context, _) =
-            prepared::cached_context(originals.each_ref().map(Source::Original), dec)?;
-        let ([first], [second]) = (&context.sides[0].spans[..], &context.sides[1].spans[..]) else {
-            return Err(declined());
-        };
-        if face::excluded(&context, &first.root, &second.root, dec)? {
+        let context = span_context(sources, dec)?;
+        let [first, second] = context.sides.each_ref().map(|side| &side.spans[0].root);
+        if face::excluded(&context, first, second, dec)? {
             return Err(declined());
         }
         certify(sources, dec)
     })
     .ok()
+}
+
+fn whole_span(source: &BSplineSurface, dec: &mut Decider) -> Result<(Domain, [MPoly; 4]), Refusal> {
+    let homogeneous = source.rational_span_polynomials(source.degrees(), dec)?;
+    let [u, v] = source.domain();
+    let domain = [
+        [dec.exact_clone(u[0])?, dec.exact_clone(u[1])?],
+        [dec.exact_clone(v[0])?, dec.exact_clone(v[1])?],
+    ];
+    Ok((domain, homogeneous))
+}
+
+fn physical_side(
+    (domain, homogeneous): &(Domain, [MPoly; 4]),
+    rotation: &[[Rational; 3]; 3],
+    dec: &mut Decider,
+) -> Result<Side, Refusal> {
+    let polynomials = SpanPolynomials::new(homogeneous, rotation, dec)?;
+    let root = Cell::span(0, domain, &polynomials.homogeneous, None, dec)?;
+    Ok(Side {
+        periodic: [None, None],
+        distance: None,
+        spans: vec![SideSpan {
+            chart: 0,
+            local_span: 0,
+            physical: [true; 4],
+            polynomials: PolynomialStorage::Owned(polynomials),
+            offset: None,
+            root: Arc::new(root),
+        }],
+    })
+}
+
+fn span_context(sources: [&BSplineSurface; 2], dec: &mut Decider) -> Result<Context, Refusal> {
+    let first = whole_span(sources[0], dec)?;
+    let second = whole_span(sources[1], dec)?;
+    let rotation = upright(
+        std::iter::once(&first.0),
+        std::slice::from_ref(&first.1),
+        dec,
+    )?;
+    let sides = [
+        physical_side(&first, &rotation, dec)?,
+        physical_side(&second, &rotation, dec)?,
+    ];
+    Ok(Context::new(sides, rotation))
 }
 
 fn delta(a: &Point3, b: &Point3, dec: &mut Decider) -> Result<V3, Refusal> {
@@ -87,16 +124,19 @@ fn extrusion(source: &BSplineSurface, dec: &mut Decider) -> Result<V3, Refusal> 
         let a = weights[0].rational_ref().ok_or_else(declined)?;
         let b = weights[1].rational_ref().ok_or_else(declined)?;
         dec.reserve_uncounted_arithmetic(a, b, true)?;
-        if a != b || delta(&row[1], &row[0], dec)? != direction {
+        if a != b {
             return Err(declined());
+        }
+        for (step, along) in delta(&row[1], &row[0], dec)?.iter().zip(&direction) {
+            if !dec.exact_eq(step, along)? {
+                return Err(declined());
+            }
         }
     }
     Ok(direction)
 }
 
 fn certify(sources: [&BSplineSurface; 2], dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
-    // One clamped span per direction, and the caller proved that each face
-    // covers its whole tensor rectangle, whatever charts admission cut.
     let [a, b] = sources.map(BSplineSurface::controls);
     for (i, j) in [(0, 4), (4, 0)] {
         if !same(&a[i], &b[j], dec)? || !same(&a[i + 1], &b[j + 1], dec)? {

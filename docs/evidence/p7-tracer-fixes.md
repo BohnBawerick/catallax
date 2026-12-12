@@ -222,12 +222,13 @@ before any pair survived root exclusion.
 
 The proof therefore runs before the cell search, on the faces read as their
 original tensor spans. Each quilt face is one cell there, whatever chart cover
-admission needed. The attempt first proves by exact area that the charts of
-each face cover its whole tensor rectangle. It then asks the existing root
-exclusion about that one pair of cells, and proves the border only if the pair
-survives. The attempt has a 250,000-unit cap. A declined attempt returns every
-charge, and the cached-span cell search then runs exactly as on main. The
-search loop itself is main's.
+admission needed. A nonperiodic source with one tensor span has a single
+atlas covering the whole chart grid, since admission joins adjacent charts
+from the same span in both directions. The attempt prepares the two span
+roots directly from the source definitions, checks the existing root
+exclusion, and proves the border only if the pair survives. The 250,000-unit
+cap covers span preparation, exclusion and the border proof. A declined
+attempt returns every charge and hands off to the cached-span cell search.
 
 Chart admission is unchanged, so the moved pose still pays for its charts.
 Scratch builds that bounded a failing atlas cell a second time, from the
@@ -238,7 +239,7 @@ loft refuse with `measure.budget-exhausted`, because integration reads the
 chart cells. That change is not part of this work. The roadmap carries it as
 a later item.
 
-### Final replay
+### Replay before removal of the cover recheck
 
 This replay compared release builds of `ssi_case` at baseline
 `fec6609e0675` and at `b0ca21755a65`, on the same pinned corpus revision,
@@ -278,7 +279,7 @@ before refuses, and no other scorer verdict or refusal code changed.
 
 Work is compared as charged plus refunded units. No untouched run rose by more
 than 10%. The other 472 runs have the same charged and refunded work on both
-builds.
+builds. These totals exclude the cover recheck arithmetic in that revision.
 
 | Pose | Quilt charged work before | After | Of that, chart admission |
 | --- | ---: | ---: | ---: |

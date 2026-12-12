@@ -174,8 +174,31 @@ pub(super) fn meeting_cached(
     patches: [Source<'_>; 2],
     dec: &mut Decider,
 ) -> Result<PatchPairIntersection, Refusal> {
-    let (context, work) = cached_context(patches, dec)?;
-    finish(patches, [None, None], context, work, dec)
+    let [this, other] = patches;
+    let budget = catallax_numbers::operation_budget_active();
+    let start = if budget {
+        catallax_numbers::current_operation_work().used
+    } else {
+        dec.stats().work
+    };
+    let spans = [rational_spans(this)?, rational_spans(other)?];
+    let rotation = upright(
+        this.spans().map(|(_, _, span)| &span.domain),
+        &spans[0],
+        dec,
+    )?;
+    let [first, second] = spans;
+    let sides = [
+        Side::cached(this, first, &rotation, dec)?,
+        Side::cached(other, second, &rotation, dec)?,
+    ];
+    finish(
+        patches,
+        [None, None],
+        Context::new(sides, rotation),
+        (budget, start),
+        dec,
+    )
 }
 
 /// The straight border proof first, on the faces' original tensor spans.
@@ -189,27 +212,4 @@ pub(super) fn meeting_with_border(
         return Ok(AtlasPairMeeting::StraightBorder(curve));
     }
     meeting_cached([Source::Atlas(first), Source::Atlas(second)], dec).map(AtlasPairMeeting::Cells)
-}
-
-/// The search context with cached span polynomials, and the work counter's
-/// kind and start.
-pub(super) fn cached_context(
-    patches: [Source<'_>; 2],
-    dec: &mut Decider,
-) -> Result<(Context, (bool, u64)), Refusal> {
-    let [this, other] = patches;
-    let budget = catallax_numbers::operation_budget_active();
-    let start = if budget {
-        catallax_numbers::current_operation_work().used
-    } else {
-        dec.stats().work
-    };
-    let spans = [rational_spans(this)?, rational_spans(other)?];
-    let rotation = upright(this, &spans[0], dec)?;
-    let [first, second] = spans;
-    let sides = [
-        Side::cached(this, first, &rotation, dec)?,
-        Side::cached(other, second, &rotation, dec)?,
-    ];
-    Ok((Context::new(sides, rotation), (budget, start)))
 }

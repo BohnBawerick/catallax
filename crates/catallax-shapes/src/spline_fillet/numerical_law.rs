@@ -40,14 +40,11 @@ pub struct NumericalCornerRun {
 }
 
 /// A run into a corner in the guide's parameter: where the section stops
-/// being the corner's, where it has become the arc, and the stations
-/// between, all short binary fractions.
+/// being the corner's and where it has become the arc.
 #[derive(Debug)]
 struct Zone {
     flat: f64,
     setback: f64,
-    stations: Vec<Rational>,
-    joints: Vec<Rational>,
 }
 
 #[derive(Debug)]
@@ -192,23 +189,20 @@ impl NumericalRadiusLaw {
         let station = |k: i64| -> Result<Rational, Refusal> {
             Ok(&rational(inner)? + &(&rational(away * sixteenth)? * &Rational::from_i64(k)))
         };
-        let zone = Zone {
+        law.marks = ZONE_STATIONS
+            .into_iter()
+            .map(station)
+            .collect::<Result<_, _>>()?;
+        law.marks.sort();
+        law.joints = ZONE_BREAKS
+            .into_iter()
+            .map(station)
+            .collect::<Result<_, _>>()?;
+        law.joints.sort();
+        law.shape = Shape::Constant(Some(Zone {
             flat: inner,
             setback: outer,
-            stations: ZONE_STATIONS
-                .iter()
-                .map(|k| station(*k))
-                .collect::<Result<_, _>>()?,
-            joints: ZONE_BREAKS
-                .iter()
-                .map(|k| station(*k))
-                .collect::<Result<_, _>>()?,
-        };
-        law.marks.clone_from(&zone.stations);
-        law.marks.sort();
-        law.joints.clone_from(&zone.joints);
-        law.joints.sort();
-        law.shape = Shape::Constant(Some(zone));
+        }));
         Ok(law)
     }
 

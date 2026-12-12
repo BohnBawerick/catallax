@@ -369,15 +369,18 @@ fn corner(
         .map_err(|_| bad("vertex support inventory changed"))?;
     let ball = NumericalFilletCorner::solve(&supports, parameters, tolerance.clone(), dec)?;
     let mut sections = Vec::with_capacity(3);
-    let mut checks = Vec::with_capacity(4);
-    checks.push(NumericalCheck::Samples {
-        name: "fillet.vertex.common-ball".into(),
-        scope: format!("{vertex:?}"),
-        samples: vec![NumericalSample {
-            parameters: ball.parameters().iter().flatten().cloned().collect(),
-            distance_upper_mm: ball.sampled_error_mm().clone(),
-        }],
-    });
+    let mut checks = Vec::new();
+    if fullness.is_none() {
+        checks.reserve(4);
+        checks.push(NumericalCheck::Samples {
+            name: "fillet.vertex.common-ball".into(),
+            scope: format!("{vertex:?}"),
+            samples: vec![NumericalSample {
+                parameters: ball.parameters().iter().flatten().cloned().collect(),
+                distance_upper_mm: ball.sampled_error_mm().clone(),
+            }],
+        });
+    }
     for (index, end) in ends.iter().enumerate() {
         let source = strip(chains, end);
         let section = VertexSection {

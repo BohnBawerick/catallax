@@ -588,8 +588,16 @@ impl Context {
             };
             let mut touching = crate::fillet::numerical::rolling::TouchingEnds::new();
             if !ball && one_open_strip || corner.is_some() {
+                let allow_touching_cylinder = matches!(rounding, Rounding::Curvature { .. });
                 for source in grouped.iter().flat_map(|chain| &chain.edges) {
-                    check_ends(model, target.body, source, &mut touching, dec)?;
+                    check_ends(
+                        model,
+                        target.body,
+                        source,
+                        allow_touching_cylinder,
+                        &mut touching,
+                        dec,
+                    )?;
                 }
             }
             let profile = crate::fillet::numerical::rolling::Profile {
@@ -1016,6 +1024,7 @@ fn check_ends(
     model: &Model,
     body: BodyId,
     source: &crate::fillet_build::chains::ChainEdge,
+    allow_touching_cylinder: bool,
     touching: &mut crate::fillet::numerical::rolling::TouchingEnds,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
@@ -1061,7 +1070,8 @@ fn check_ends(
                 // at a cusp of its rim. Other tangent ends keep the
                 // parallel-normal refusal without walking incident edges.
                 if parallel {
-                    if matches!(surface(face), catallax_shapes::Surface::Cylinder(_))
+                    if allow_touching_cylinder
+                        && matches!(surface(face), catallax_shapes::Surface::Cylinder(_))
                         && !runs_on(model, source.edge, vertex, face, dec)?
                     {
                         touching.insert((source.edge, end));

@@ -211,16 +211,14 @@ answer of `fillet`, `fillet_variable` and `fillet_g2`.
   takes the old path, in the old order.
 - **A tangent face that cuts the strip.** The peg's wall is tangent to the
   bar's front face along the line where the rolled edge ends, and no edge
-  runs on from there. At a tangent cylinder wall the check looks for an
-  edge that runs on (`runs_on` in `evaluate_numerical_fillet.rs`). Other
-  tangent ends keep the earlier refusal; the partial-chain case still uses
-  9,245 work units. The
-  strip's rail on the front face touches the wall at one point, where the
-  cut's first station is singular, so the cut is marched from that rail
+  runs on from there. For a G2 strip at a tangent cylinder wall, the end
+  check looks for an edge that runs on (`runs_on` in
+  `evaluate_numerical_fillet.rs`). Other tangent ends keep the earlier
+  refusal. The partial-chain case still uses 9,245 work units. The strip's
+  rail on the front face touches the wall at one point. If the ordinary cut
+  returns `fillet.numerical-spine`, the cut solver retries from that rail
   (`trace_touching`, `solve_touching` and `solve_leaving` in
-  `crates/catallax-shapes/src/spline_fillet/numerical.rs`). The march is
-  tried only after the ordinary cut refuses, and only by the cut: a walk
-  that asked for no tangent start never takes the touching equations.
+  `crates/catallax-shapes/src/spline_fillet/numerical.rs`).
 - **Corner patches.** RECIPE.md section 4.5.3 defines the patch that closes
   three strips at a corner of plane faces square to each other. Its carrier
   is fitted in `numerical_corner_patch.rs`: a quintic spline graph on
@@ -275,7 +273,7 @@ Eleven are left for the next batch, so P20's done-when line is not yet met:
 | `cov-fillet-g2-four-edge-apex-corner` | refuses, `fillet.unsupported-corner` | a patch of four sections |
 | `cov-fillet-g2-five-edge-apex-corner` | refuses, `fillet.unsupported-corner` | a patch of five sections |
 | `cov-fillet-g2-mixed-corner` | refuses, `fillet.unsupported-corner` | a patch between convex and concave strips |
-| `report-fillet-g2-corner-of-bar-running-into-cylinder` | refuses, `fillet.numerical-spine` | the cut of a rolling-ball round by a tangent wall |
+| `report-fillet-g2-corner-of-bar-running-into-cylinder` | refuses at the tangent end | the cut of a rolling-ball round by a tangent wall |
 | `report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback` | refuses | that cut, then a Boolean after a fitted corner |
 | `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback` | refuses, `features.tolerant-input` | a Boolean after a fitted corner |
 | `report-fillet-curvature-three-edges-at-bar-corner-solver-residues` | its corner builds from exact input; no test has faces off square by solver residues | a fixture whose faces are square only within the `10^-9` rule |

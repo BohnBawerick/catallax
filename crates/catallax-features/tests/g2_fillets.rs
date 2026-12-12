@@ -889,6 +889,36 @@ fn peg() -> Value {
 }
 
 #[test]
+fn a_variable_round_at_the_peg_keeps_the_tangent_end_refusal() {
+    let mut doc = peg();
+    let round = &mut doc["steps"][4];
+    let edge = round["edges"][0].take();
+    *round = json!({
+        "id": "round", "op": "fillet_variable", "body": "joined",
+        "edges": [{
+            "edge": edge,
+            "from": {"faces": [
+                {"step": "bar", "role": "end"},
+                {"step": "bar", "role": {"side": {"segment": "front"}}},
+                {"step": "bar", "role": {"side": {"segment": "left"}}}
+            ]},
+            "radius": {"kind": "linear", "start": "2", "end": "3"}
+        }]
+    });
+    let (outcome, work) = build(&parse(&doc).unwrap());
+    assert!(!work.exhausted, "{work:?}");
+    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
+        panic!("expected a geometric refusal");
+    };
+    assert!(
+        refusal
+            .detail
+            .contains("continues tangentially at (40.000, 0.000, 10.000)"),
+        "{refusal:?}"
+    );
+}
+
+#[test]
 fn a_bar_edge_running_tangent_into_a_peg_is_fitted() {
     // Every vertex of the peg wall's rim lies on one of the two lines where
     // the bar's sides run tangent into it, so its seam ends at a vertex of

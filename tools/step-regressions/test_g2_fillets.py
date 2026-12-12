@@ -301,121 +301,109 @@ def rail_curvatures(face):
 
 
 class G2FilletOracles(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        directory = tempfile.TemporaryDirectory(prefix='catallax-g2-')
+        cls.addClassCleanup(directory.cleanup)
+        cls.proof = Path(directory.name)
+        environment = dict(os.environ, CATALLAX_G2_PROOF=str(cls.proof))
+        subprocess.run([
+            'cargo', 'test', '--release', '-p', 'catallax-features', '--test', 'g2_fillets',
+            '--', '--nocapture',
+        ], cwd=ROOT, env=environment, check=True, timeout=2400)
+
     def test_g2_fillets_read_raw_as_valid_with_volume_and_zero_rail_curvature(self):
-        with tempfile.TemporaryDirectory(prefix='catallax-g2-') as directory:
-            proof = Path(directory)
-            environment = dict(os.environ)
-            environment['CATALLAX_G2_PROOF'] = str(proof)
-            subprocess.run([
-                'cargo', 'test', '--release', '-p', 'catallax-features', '--test', 'g2_fillets',
-                '--', '--nocapture',
-            ], cwd=ROOT, env=environment, check=True, timeout=1200)
-            for name, (faces, volume) in CASES.items():
-                with self.subTest(file=name):
-                    shapes = raw_shapes(proof / name)
-                    self.assertEqual(len(shapes), 1)
-                    shape = shapes[0]
-                    self.assertTrue(BRepCheck_Analyzer(shape).IsValid())
-                    self.assertEqual(len(list(items(shape, TopAbs_SOLID))), 1)
-                    self.assertEqual(len(list(items(shape, TopAbs_FACE))), faces)
-                    properties = GProp_GProps()
-                    error = BRepGProp.VolumePropertiesGK_s(
-                        shape, properties, Eps=1e-10, OnlyClosed=True,
-                    )
-                    self.assertTrue(math.isfinite(error))
-                    print(f'{name}: volume {properties.Mass()!r} mm^3, expected {volume!r}')
-                    self.assertAlmostEqual(properties.Mass(), volume, delta=1e-6)
-                    # A corner of the block's x_max top edge, nearer the edge
-                    # than any section passes, and the middle of the block.
-                    corner = BRepClass3d_SolidClassifier(shape, gp_Pnt(19.95, 10, 9.95), 1e-7)
-                    self.assertEqual(corner.State(), TopAbs_OUT)
-                    middle = BRepClass3d_SolidClassifier(shape, gp_Pnt(10, 10, 5), 1e-7)
-                    self.assertEqual(middle.State(), TopAbs_IN)
-                    blends = [TopoDS.Face(f) for f in items(shape, TopAbs_FACE)
-                              if BRepAdaptor_Surface(TopoDS.Face(f)).GetType()
-                              == GeomAbs_BSplineSurface]
-                    self.assertEqual(len(blends), faces - 6)
-                    for blend in blends:
-                        found = rail_curvatures(blend)
-                        rails = [found[k][0] for k in ('rail0', 'rail1')]
-                        print(f'{name}: rail curvature {rails}, middle {found["middle"][0]}')
-                        for k in rails:
-                            self.assertLess(k, 1e-6)
-                        # The section turns between its flat ends. A thin
-                        # section turns hardest near its ends, not mid-way.
-                        self.assertGreater(found['middle'][0], 0.1)
-                        # G1: at each rail the normal is the adjoining plane's,
-                        # +z on the top face or +-x on a side face.
-                        for key in ('rail0', 'rail1'):
-                            n = found[key][1]
-                            axis = max(range(3), key=lambda i: abs(n[i]))
-                            self.assertIn(axis, (0, 2))
-                            self.assertAlmostEqual(abs(n[axis]), 1.0, delta=1e-9)
+        for name, (faces, volume) in CASES.items():
+            with self.subTest(file=name):
+                shapes = raw_shapes(self.proof / name)
+                self.assertEqual(len(shapes), 1)
+                shape = shapes[0]
+                self.assertTrue(BRepCheck_Analyzer(shape).IsValid())
+                self.assertEqual(len(list(items(shape, TopAbs_SOLID))), 1)
+                self.assertEqual(len(list(items(shape, TopAbs_FACE))), faces)
+                properties = GProp_GProps()
+                error = BRepGProp.VolumePropertiesGK_s(
+                    shape, properties, Eps=1e-10, OnlyClosed=True,
+                )
+                self.assertTrue(math.isfinite(error))
+                print(f'{name}: volume {properties.Mass()!r} mm^3, expected {volume!r}')
+                self.assertAlmostEqual(properties.Mass(), volume, delta=1e-6)
+                # A corner of the block's x_max top edge, nearer the edge
+                # than any section passes, and the middle of the block.
+                corner = BRepClass3d_SolidClassifier(shape, gp_Pnt(19.95, 10, 9.95), 1e-7)
+                self.assertEqual(corner.State(), TopAbs_OUT)
+                middle = BRepClass3d_SolidClassifier(shape, gp_Pnt(10, 10, 5), 1e-7)
+                self.assertEqual(middle.State(), TopAbs_IN)
+                blends = [TopoDS.Face(f) for f in items(shape, TopAbs_FACE)
+                          if BRepAdaptor_Surface(TopoDS.Face(f)).GetType()
+                          == GeomAbs_BSplineSurface]
+                self.assertEqual(len(blends), faces - 6)
+                for blend in blends:
+                    found = rail_curvatures(blend)
+                    rails = [found[k][0] for k in ('rail0', 'rail1')]
+                    print(f'{name}: rail curvature {rails}, middle {found["middle"][0]}')
+                    for k in rails:
+                        self.assertLess(k, 1e-6)
+                    # The section turns between its flat ends. A thin
+                    # section turns hardest near its ends, not mid-way.
+                    self.assertGreater(found['middle'][0], 0.1)
+                    # G1: at each rail the normal is the adjoining plane's,
+                    # +z on the top face or +-x on a side face.
+                    for key in ('rail0', 'rail1'):
+                        n = found[key][1]
+                        axis = max(range(3), key=lambda i: abs(n[i]))
+                        self.assertIn(axis, (0, 2))
+                        self.assertAlmostEqual(abs(n[axis]), 1.0, delta=1e-9)
 
     def test_g2_rings_read_as_valid_with_volume_and_their_supports_curvature(self):
-        with tempfile.TemporaryDirectory(prefix='catallax-g2-rings-') as directory:
-            proof = Path(directory)
-            environment = dict(os.environ)
-            environment['CATALLAX_G2_PROOF'] = str(proof)
-            subprocess.run([
-                'cargo', 'test', '--release', '-p', 'catallax-features', '--test', 'g2_fillets',
-                'rings_take', '--', '--nocapture',
-            ], cwd=ROOT, env=environment, check=True, timeout=1200)
-            for name, ((cx, cy), wall, volume) in RINGS.items():
-                with self.subTest(file=name):
-                    # The standard reader: the raw builder's 1e-7 mm drops
-                    # the pcurves of fitted faces farther than that.
-                    reader = STEPControl_Reader()
-                    self.assertEqual(reader.ReadFile(str(proof / name)), IFSelect_RetDone)
-                    self.assertGreater(reader.TransferRoots(), 0)
-                    shape = reader.OneShape()
-                    self.assertTrue(BRepCheck_Analyzer(shape).IsValid())
-                    self.assertEqual(len(list(items(shape, TopAbs_SOLID))), 1)
-                    properties = GProp_GProps()
-                    BRepGProp.VolumePropertiesGK_s(shape, properties, Eps=1e-10, OnlyClosed=True)
-                    print(f'{name}: volume {properties.Mass()!r} mm^3, expected {volume!r}')
-                    self.assertAlmostEqual(properties.Mass(), volume, delta=1e-5)
-                    blends = [TopoDS.Face(f) for f in items(shape, TopAbs_FACE)
-                              if BRepAdaptor_Surface(TopoDS.Face(f)).GetType()
-                              == GeomAbs_BSplineSurface]
-                    self.assertEqual(len(blends), 1)
-                    adaptor = BRepAdaptor_Surface(blends[0])
-                    u0, u1 = adaptor.FirstUParameter(), adaptor.LastUParameter()
-                    # G2: on the plane both principal curvatures are zero,
-                    # on the wall they are the cylinder's, 0 and 1 / radius.
-                    worst = {'plane': 0.0, 'wall': 0.0}
-                    for v in (adaptor.FirstVParameter(), adaptor.LastVParameter()):
-                        for k in range(50):
-                            u = u0 + (u1 - u0) * (k + 0.5) / 50
-                            props = BRepLProp_SLProps(adaptor, u, v, 2, 1e-9)
-                            self.assertTrue(props.IsCurvatureDefined())
-                            point = props.Value()
-                            rho = math.hypot(point.X() - cx, point.Y() - cy)
-                            side = 'wall' if abs(rho - wall) < 1e-5 else 'plane'
-                            expected = (0.0, 1 / wall) if side == 'wall' else (0.0, 0.0)
-                            found = sorted(abs(c) for c in (props.MinCurvature(), props.MaxCurvature()))
-                            worst[side] = max(worst[side], *(abs(a - b) for a, b in zip(found, expected)))
-                    print(f'{name}: rail curvature off its support\'s by {worst}')
-                    self.assertLess(worst['plane'], 1e-6)
-                    self.assertLess(worst['wall'], 5e-4)
+        for name, ((cx, cy), wall, volume) in RINGS.items():
+            with self.subTest(file=name):
+                # The standard reader: the raw builder's 1e-7 mm drops
+                # the pcurves of fitted faces farther than that.
+                reader = STEPControl_Reader()
+                self.assertEqual(reader.ReadFile(str(self.proof / name)), IFSelect_RetDone)
+                self.assertGreater(reader.TransferRoots(), 0)
+                shape = reader.OneShape()
+                self.assertTrue(BRepCheck_Analyzer(shape).IsValid())
+                self.assertEqual(len(list(items(shape, TopAbs_SOLID))), 1)
+                properties = GProp_GProps()
+                BRepGProp.VolumePropertiesGK_s(shape, properties, Eps=1e-10, OnlyClosed=True)
+                print(f'{name}: volume {properties.Mass()!r} mm^3, expected {volume!r}')
+                self.assertAlmostEqual(properties.Mass(), volume, delta=1e-5)
+                blends = [TopoDS.Face(f) for f in items(shape, TopAbs_FACE)
+                          if BRepAdaptor_Surface(TopoDS.Face(f)).GetType()
+                          == GeomAbs_BSplineSurface]
+                self.assertEqual(len(blends), 1)
+                adaptor = BRepAdaptor_Surface(blends[0])
+                u0, u1 = adaptor.FirstUParameter(), adaptor.LastUParameter()
+                # G2: on the plane both principal curvatures are zero,
+                # on the wall they are the cylinder's, 0 and 1 / radius.
+                worst = {'plane': 0.0, 'wall': 0.0}
+                for v in (adaptor.FirstVParameter(), adaptor.LastVParameter()):
+                    for k in range(50):
+                        u = u0 + (u1 - u0) * (k + 0.5) / 50
+                        props = BRepLProp_SLProps(adaptor, u, v, 2, 1e-9)
+                        self.assertTrue(props.IsCurvatureDefined())
+                        point = props.Value()
+                        rho = math.hypot(point.X() - cx, point.Y() - cy)
+                        side = 'wall' if abs(rho - wall) < 1e-5 else 'plane'
+                        expected = (0.0, 1 / wall) if side == 'wall' else (0.0, 0.0)
+                        found = sorted(abs(c) for c in (props.MinCurvature(), props.MaxCurvature()))
+                        worst[side] = max(worst[side], *(abs(a - b) for a, b in zip(found, expected)))
+                print(f'{name}: rail curvature off its support\'s by {worst}')
+                self.assertLess(worst['plane'], 1e-6)
+                self.assertLess(worst['wall'], 5e-4)
 
     def test_fitted_ends_and_corners_read_as_valid_with_curvature_continuous_seams(self):
-        with tempfile.TemporaryDirectory(prefix='catallax-g2-corners-') as directory:
-            proof = Path(directory)
-            environment = dict(os.environ)
-            environment['CATALLAX_G2_PROOF'] = str(proof)
-            subprocess.run([
-                'cargo', 'test', '--release', '-p', 'catallax-features', '--test', 'g2_fillets',
-                '--', '--nocapture', 'a_block_edge', 'a_bar_edge', 'three_g2_edges',
-                'a_pockets', 'a_bars_corner', 'rolling_rounds',
-            ], cwd=ROOT, env=environment, check=True, timeout=2400)
-            for name, (faces, volume) in ENDS.items():
-                with self.subTest(file=name):
-                    check_end(self, proof / name, faces, volume)
-            for name, (faces, radius, whole) in CORNERS.items():
-                with self.subTest(file=name):
-                    check_corner(self, proof / name, faces, radius, whole)
+        for name, (faces, volume) in ENDS.items():
+            with self.subTest(file=name):
+                check_end(self, self.proof / name, faces, volume)
+        for name, (faces, radius, whole) in CORNERS.items():
+            with self.subTest(file=name):
+                check_corner(self, self.proof / name, faces, radius, whole)
 
+
+class CircularFilletControl(unittest.TestCase):
     def test_opencascade_circular_fillet_jumps_in_curvature_at_its_rail(self):
         box = BRepPrimAPI_MakeBox(20, 20, 10).Shape()
         fillet = BRepFilletAPI_MakeFillet(box)

@@ -29,11 +29,9 @@ pub(crate) struct VertexBoundary {
     pub contacts: [BoundaryContact; 2],
     /// The cap loop walks all three curves backwards when this is true.
     pub reversed: bool,
-    // Both are read by the boundary controls in this module's tests.
+    // Read by the sphere boundary controls in this module's tests.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub sampled_error_mm: Rational,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub check: NumericalCheck,
+    sphere_check: Option<(Rational, NumericalCheck)>,
 }
 
 fn bad(detail: impl Into<String>) -> Refusal {
@@ -395,8 +393,6 @@ fn on_patch(
         curve.weights().cloned().collect(),
         dec,
     )?;
-    let mut samples = Vec::with_capacity(17);
-    let mut upper = Rational::zero();
     for index in 0..=16 {
         dec.charge_work(1)?;
         let t = Rational::from_ratio(index, 16).expect("constant denominator");
@@ -414,11 +410,6 @@ fn on_patch(
                 t.to_f64_nearest()
             )));
         }
-        upper = upper.max(error.clone());
-        samples.push(NumericalSample {
-            parameters: vec![t],
-            distance_upper_mm: error,
-        });
     }
     let domain = fillet.domain()[1];
     let strip_uv = BSplineCurve::new(
@@ -435,12 +426,7 @@ fn on_patch(
         parameters: [strip_uv, patch_uv],
         contacts,
         reversed: section.reversed,
-        sampled_error_mm: upper,
-        check: NumericalCheck::Samples {
-            name: "fillet.vertex.world-and-paired-native-curves".into(),
-            scope: "fixed-tau section; finite sample locations only".into(),
-            samples,
-        },
+        sphere_check: None,
     })
 }
 
@@ -553,12 +539,14 @@ pub(crate) fn construct(
         parameters: [strip_uv, sphere_uv],
         contacts,
         reversed: section.reversed,
-        sampled_error_mm: upper,
-        check: NumericalCheck::Samples {
-            name: "fillet.vertex.world-and-paired-native-curves".into(),
-            scope: "fixed-tau section; finite sample locations only".into(),
-            samples,
-        },
+        sphere_check: Some((
+            upper,
+            NumericalCheck::Samples {
+                name: "fillet.vertex.world-and-paired-native-curves".into(),
+                scope: "fixed-tau section; finite sample locations only".into(),
+                samples,
+            },
+        )),
     })
 }
 
@@ -635,8 +623,9 @@ mod tests {
                                 construct(chain, vertex, section, &tolerance, &mut dec).unwrap();
                             boundary_work += current_operation_work().used - start;
                             assert_eq!(boundary.reversed, section.reversed);
-                            assert!(boundary.sampled_error_mm <= tolerance);
-                            let NumericalCheck::Samples { samples, .. } = &boundary.check else {
+                            let (upper, check) = boundary.sphere_check.as_ref().unwrap();
+                            assert!(upper <= &tolerance);
+                            let NumericalCheck::Samples { samples, .. } = check else {
                                 panic!("boundary composition needs numerical evidence")
                             };
                             assert!(

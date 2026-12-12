@@ -42,9 +42,9 @@ mod outcome;
 pub use operation::{
     ATTEMPT_CAP, OperationAllowance, OperationTask, OperationWork, RecordedWork, cap_attempt,
     cap_attempt_when_reached, capped_attempt, capped_attempt_open, count_uncharged_work,
-    current_operation_work, operation_budget_active, operation_work_left,
+    current_operation_work, enclosure_price_is_fixed, operation_budget_active, operation_work_left,
     prefer_reduced_angle_series, refund_on_refusal, reuse_operation_enclosures, shared_attempt,
-    uncounted_memo, with_operation_budget,
+    uncharged_memo, uncounted_memo, with_operation_budget,
 };
 mod poly;
 #[cfg(feature = "work-profile")]
@@ -73,7 +73,7 @@ mod tests;
 
 pub use algebraic::{Algebraic, RealRoot};
 pub use angle::sin_cos_degrees;
-pub use ball::Ball;
+pub use ball::{Ball, SmallBall, SmallBalls};
 pub use bounded::{BoundedAnswer, BoundedEvidence, BoundedRule, OperationResult};
 pub use certificate::{
     CertificateIdentity, CertificateScope, DecisionBook, DecisionEvidence, EvidenceBook,

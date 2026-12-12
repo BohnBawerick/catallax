@@ -29,6 +29,24 @@ use std::{
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
+thread_local! {
+    static IN_MEMO_FILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) struct MemoFill(bool);
+
+impl MemoFill {
+    pub(crate) fn enter() -> Self {
+        Self(IN_MEMO_FILL.replace(true))
+    }
+}
+
+impl Drop for MemoFill {
+    fn drop(&mut self) {
+        IN_MEMO_FILL.set(self.0);
+    }
+}
+
 /// What may run side by side on the ideal machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Model {
@@ -492,7 +510,7 @@ fn lock() -> std::sync::MutexGuard<'static, Option<State>> {
 fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
     // A run-ahead worker computes on its own copy and its own counter; only
     // the writer's work and reads belong to the request.
-    if crate::ahead::is_worker() {
+    if crate::ahead::is_worker() || IN_MEMO_FILL.get() {
         return None;
     }
     let mut guard = lock();

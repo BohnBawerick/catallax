@@ -17,7 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(flag) if flag == "--coefficients" && args.next().is_none() => true,
         _ => return Err("usage: span_polynomials STEP [--coefficients]".into()),
     };
-    let source = read_step(&std::fs::read(input)?)?;
+    let source = read_step(&std::fs::read(input)?)
+        .map_err(|refusal| format!("STEP recognition refused: {refusal:?}"))?;
     let (face, spline) = source
         .named_faces()
         .filter_map(|(_, face)| match &face.surface {

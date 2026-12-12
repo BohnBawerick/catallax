@@ -227,20 +227,27 @@ tensor span has a single atlas covering the whole chart grid, since admission
 joins adjacent charts from the same span in both directions. The face is then
 its whole tensor rectangle, and all four borders are physical.
 
-The attempt builds one root cell for each face from the source definition, in
-the face's own frame. A root cell holds the position nets and the boxes that
-root exclusion reads. The attempt builds no tangent or normal polynomials and
-does not choose the search's rotation, because exclusion reads neither. It
-asks the existing root exclusion about that one pair, and proves the border
-only if the pair survives.
+The attempt reads each face's controls once, with charged reads, as the exact
+Bezier net of its one span. From that net it builds a root for the face, in
+the face's own frame: the exact controls, and the box, control boxes, normal
+direction and slab that exclusion by boxes and slabs reads. A root has no
+border boxes, no extent and no tangent or normal nets, and the attempt does
+not choose the search's rotation, because that exclusion reads none of them.
+
+The attempt asks the box and slab tests of the existing root exclusion about
+that one pair. It leaves out the touch rule, which drops a pair only when a
+cell passes a border to a neighbour: a whole physical span passes none. If the
+pair survives, the attempt proves the border on the same exact controls and
+returns the segment between two of them.
 
 The attempt has a 250,000-unit cap, and its arithmetic is charged by the size
-of its numbers: the span polynomials, the nets, the exclusion and the proof.
-Building a cell copies its boxes to binary64 for a quick first test. The
-search does not charge those copies, so the attempt reserves eight units for
-each limb of the nets before it makes them. A declined attempt returns every
-charge, and the cached-span cell search then runs exactly as on main. The
-search loop itself is main's.
+of its numbers: the reads, the controls, the bounds, the exclusion and the
+proof. The steps that build the bounds are the search's own. They copy some
+bounds, and take binary64 copies for a quick first test, with no charge. The
+attempt reserves sixteen units for each limb of the control boxes before those
+steps run. A declined attempt returns every charge, and the cached-span cell
+search then runs exactly as on main. The search's own preparation and
+exclusion charge what they did.
 
 Chart admission is unchanged, so the moved pose still pays for its charts.
 Scratch builds that bounded a failing atlas cell a second time, from the
@@ -254,7 +261,7 @@ a later item.
 ### Final replay
 
 This replay compared release builds of `ssi_case` at baseline
-`fec6609e0675` and at `7172db0d08ae`, on the same pinned corpus revision,
+`fec6609e0675` and at `65a3af5085ca`, on the same pinned corpus revision,
 scorer mode, tolerance and work allowance as the graph-gap replay. Each build
 ran all 119 pairs in all four poses. The comparison read the raw runner
 answers, drawings and refusal codes and the unmodified scorer's verdicts from
@@ -296,16 +303,16 @@ charges all of its arithmetic.
 
 | Pose | Quilt charged work before | After | Of that, chart admission |
 | --- | ---: | ---: | ---: |
-| As given | 99,999,918 | 31,136 | 16,158 |
-| Moved | 99,999,998 | 10,745,053 | 10,728,128 |
-| Turned | 99,999,988 | 94,335 | 72,967 |
-| Scaled | 99,999,913 | 31,420 | 16,395 |
+| As given | 99,999,918 | 23,989 | 16,158 |
+| Moved | 99,999,998 | 10,736,541 | 10,728,128 |
+| Turned | 99,999,988 | 83,471 | 72,967 |
+| Scaled | 99,999,913 | 24,273 | 16,395 |
 
 The quilt refunds no work in any pose. Outside chart admission the quilt costs
-between 14,978 and 21,368 units. The moved and turned poses cost more than
+between 7,831 and 10,504 units. The moved and turned poses cost more than
 the as-given pose, and chart admission accounts for
-10,711,970 of the 10,713,917 more units when moved and
-56,809 of the 63,199 when turned.
+10,711,970 of the 10,712,552 more units when moved and
+56,809 of the 59,482 when turned.
 
 ### Checks outside the corpus
 
@@ -323,9 +330,14 @@ straight segment inside one 3,000,000-unit allowance, and that swapping the
 arguments reverses its direction.
 
 A second regression lifts one face three units in z, so the pair no longer
-meets. Root exclusion ends the attempt and the cell search returns no branch.
-The charged work is 25,763 units, the same as the cached-span search alone.
-The declined attempt's 10,129 units are refunded, inside its cap.
+meets. The attempt declines and the cell search returns no branch. The charged
+work is 25,763 units, the same as the cached-span search alone. The declined
+attempt's 4,476 units are refunded, inside its cap.
+
+A unit test of the attempt tells its two ways of declining apart. With the
+face lifted three units, root exclusion ends the attempt. Lifted one unit, the
+faces still meet along half of the old border, so the roots survive exclusion
+and the border proof declines.
 
 ## The tracer's candidates on the corpus
 

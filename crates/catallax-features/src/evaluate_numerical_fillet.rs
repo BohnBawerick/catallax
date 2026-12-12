@@ -623,11 +623,11 @@ impl Context {
                     )?;
                 }
             }
-            let profile = crate::fillet::numerical::rolling::Profile {
+            let mut profile = crate::fillet::numerical::rolling::Profile {
                 radius: radius.clone(),
                 laws: laws.as_ref(),
                 runs: runs.as_ref(),
-                bounded_arcs: corners.as_ref().is_some_and(|map|map.values().any(|square| !square)),
+                bounded_arcs: corners.as_ref().is_some_and(|map| map.values().any(|square| !square)),
                 section: rounding.section(),
                 ring_starts: ring_starts.as_ref(),
             };
@@ -636,19 +636,22 @@ impl Context {
                     model, target.body, &selected, profile, &tolerance, dec,
                 )
             };
-            let early = ring_starts.is_some() && crate::numerical_embedding::may_move_ring(model, target.body, &keep);
-            let mut chains = if early { None } else { Some(walk(&profile,dec)?) };
+            let early = ring_starts.is_some()
+                && crate::numerical_embedding::may_move_ring(model, target.body, &keep);
+            let mut chains = if early { None } else { Some(walk(&profile, dec)?) };
             let embedded = embed(dec)?;
+            let starts;
             if embedded.moved_seam && let Some(original) = &ring_starts {
-                let starts = crate::numerical_embedding::ring_vertices_in(&embedded.definition, &selected);
+                starts = crate::numerical_embedding::ring_vertices_in(&embedded.definition, &selected);
                 if starts.iter().any(|(edge, at)| original.get(edge) != Some(at)) {
-                    chains = Some(walk(&crate::fillet::numerical::rolling::Profile {
-                        ring_starts: Some(&starts),
-                        ..profile
-                    }, dec)?);
+                    profile.ring_starts = Some(&starts);
+                    chains = None;
                 }
             }
-            let chains = match chains {Some(c)=>c,None=>walk(&profile,dec)?};
+            let chains = match chains {
+                Some(chains) => chains,
+                None => walk(&profile, dec)?,
+            };
             let source = catallax_topology::numerical::build_with_native_trims(
                 embedded.definition, embedded.trims, cap, dec,
             )?;

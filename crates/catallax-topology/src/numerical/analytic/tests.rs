@@ -1254,7 +1254,7 @@ fn a_later_disjoint_split_needs_no_earlier_join_proof() {
 fn projected_singleton_ends_at_different_heights_keep_main_admission() {
     let def = split_bay_at_radius(q("1"), q("0"), |c| {
         let delta = Rational::one().mul_pow2(-20);
-        let r = q("1") + &delta;
+        let r = &q("1") + &delta;
         c.radius_sq = (&r * &r).into();
         c.center.x = (-delta).into();
         c.center.z = Rational::one().mul_pow2(-23).into();
@@ -1281,7 +1281,8 @@ fn two_separated_bays_keep_main_admission() {
     // Join the parallel radial edges by two horizontal lines, making one
     // outer boundary. Each bay keeps its own witness and displaced joins.
     let shift = q("-4");
-    let translate = |x: &catallax_numbers::Real| catallax_numbers::Real::from(shift.clone()) - x;
+    let dx = catallax_numbers::Real::from(shift.clone());
+    let translate = |x: &catallax_numbers::Real| &dx - x;
     let nv = first.vertices.len();
     let ne = first.edges.len();
     for v in &mut second.vertices {

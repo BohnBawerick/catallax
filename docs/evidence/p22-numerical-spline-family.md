@@ -221,6 +221,8 @@ On `00004060`, face `#61` admitted with both source rims and both uses of the de
 
 A synthetic square stock with an axial elliptic bore exercises the positive path: the importer keeps the major and minor radii, repairs the missing seam and writes the bore and its two rims. A second stock adds a conical hole to the same solid. The curved writer cannot export cones. The extended pass leaves this stock at its previous `tolerant_solid` tier with `native_sampled` proof rather than promoting it to a numerical body that cannot be written.
 
+The mixed stock was bound to a product before export (source SHA-256 `d5938b9a17d4a11a538d22f1d2b9dcf4b5f03f7e644694debe01f9314a9e2b35`). At both allowances, main `e7cfc6d584eae2aac854a0177edc447393c3eafd` and kernel `6c605082eb17c977db669ad1d2ce4e859cf71777` wrote the same selected document, SHA-256 `e5019591a510ca55b2e8f64691355ab509968a25d338d7f97f4f280d3dad9d07`. The raw builder found one reachable solid with eight faces, sixteen edges and twelve vertices; it marked the prototype invalid on both revisions. Default occurrence transfer marked the shape valid on both. Neither bore was omitted, and this is not a gain in raw validity.
+
 ### Census procedure
 
 The input set is P1's 35 first sweep/offset refusals and 822 checked-export controls, matched by source SHA-256. Nine P8 inputs contain surface models; the other 26 are the solid-only subset in P22's done-when. The observer opens and exports each unmodified input in release mode with one solver thread. The 600-second deadline includes open, export and the independent raw builder. An individual face export, an exported subset, and a document that contains an invalid solid all fail the whole-file test.
@@ -240,7 +242,13 @@ No control lost a body or a checked export. No completed untouched input increas
 
 **Done-when:** all 26 solid-only P8 files were remeasured against P1, all 822 controls kept their results, and batch 3 introduced no deadline relative to main. It did not recover the two uncapped deadlines already present on main relative to P1.
 
-### Two faces for the next batch
+**Review integration.** Main `2a0b0d87e9ffb8523d40bb24a35d73de3c4e1eea` changed the run-ahead wait loop when the solver drops to one thread. On the reviewed integration `061f180666d7c4586562f4fc96f7bb48b556e984`, the first 40 P1 controls by ID plus `00004060` and `00008292` ran again at 20M. All 42 matched the measured kernel `d69d70f0ab6c3691445ff25469ba68d87480de76` on bodies, tiers, proofs, selected STEP digests, raw-builder results, and charged open and export work. The full measurements above were accepted for that integration; the spot check did not measure all 857 files or either uncapped deadline again.
+
+The 42-file check also matched on `6c605082eb17c977db669ad1d2ce4e859cf71777` after the writer scope and cone fallback changes. The raw builder accepted face `#61` again with both rims using descending `EDGE_CURVE` parameters and the coedges preserving the physical traversal. An unclamped quadratic regression on each parameter axis has equal source end controls but distinct active boundaries; the extracted carrier correctly refuses their identification as a seam.
+
+### Deferred geometry
+
+Axial elliptic extrusions in this batch require each rim to be one closed `EDGE_CURVE`. A rim split into two half-ellipse edges needs a clearance check over each arc and a seam construction that preserves their shared vertices. It remains next-batch work.
 
 - `00004060`, face `#49`: edge `#3089` failed the distance check, not the winding check. On the first span of its full turn, at edge parameter 0.00153398, the proposed lift was at `(3.99923300946, 0.04249510773)` on the fitted offset. The 3D gap was 0.000785241 mm; the signed normal component was −0.000785241 mm. Dropping that edge point again gave a closest-point gap of 0.000785241 mm. Refining the angular interpolation did not remove the normal discrepancy. The lift limit remains 0.000625 mm.
 - `00008292`, face `#69`: the spline's three smooth components cover `u` from −0.017234274 to 0, 0 to 1, and 1 to 1.01. Its fitted trim controls span 0 to 1.000000000000438. The middle component does not contain the full control hull. That does not prove the trim crosses the join, but selecting that component or rounding the last control to 1 would not prove containment either. This face needs a tighter parameter-image bound or new checked trims.

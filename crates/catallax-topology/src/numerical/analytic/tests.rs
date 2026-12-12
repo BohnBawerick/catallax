@@ -1128,6 +1128,21 @@ fn a_required_join_identity_cannot_be_admitted_on_an_exhausted_proof() {
 fn a_reversed_circle_frame_cancels_the_shared_join_over_the_disk() {
     let def = half_disk_at_algebraic_split();
     polygon_check(&def.faces[0], &def.edges).unwrap();
+    // Main admitted this definition at 45,753 units. A bounded identity
+    // decision may refuse sooner, but must not leak a spent request or admit.
+    let limited = def.clone();
+    let (bounded, work) = with_operation_budget(45_753, || {
+        admit_recorded(
+            BodyKind::Surface,
+            limited,
+            Vec::new(),
+            NumericalOptions::default(),
+            &q("0.0005"),
+            &mut Decider::default(),
+        )
+    });
+    assert_eq!(bounded.unwrap_err().code, "numerical.invalid-trim");
+    assert!(!work.exhausted);
     let err = admit_recorded(
         BodyKind::Surface,
         def,

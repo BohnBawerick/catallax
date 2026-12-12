@@ -2,8 +2,11 @@
 //! spline-with-spline stage, on the 2026 field method of Yang and Jia with an
 //! exact proof layer.
 //!
-//! The meeting is that of the closed patches, borders included. The search
-//! splits the first patch's parameter domain into cells. Each cell keeps a
+//! The meeting is that of the closed patches, borders included.
+//! [The atlas border entry point](RationalAtlas::patch_meeting_with_border)
+//! can certify a shared straight border before the cell search described here.
+//!
+//! The search splits the first patch's parameter domain into cells. Each cell keeps a
 //! cover: the second patch's cells, split to its size, that exclusion has not
 //! removed. A strictly signed height difference can exclude two polynomial
 //! graphs with a common affine projection. For individual cell pairs,
@@ -55,8 +58,10 @@
 //! refuses at the split limit instead.
 
 use super::*;
+use crate::RationalAtlas;
 use catallax_numbers::{BoxRoots, IsolatedRoot, MPoly, PolySystem, RootBox};
 
+mod border;
 mod correlated;
 mod cover;
 use cover::{RetainedSource, Source};
@@ -239,6 +244,16 @@ pub struct PatchPairSearch {
     pub levels: usize,
     /// Deterministic decision work of the whole search.
     pub work: u64,
+}
+
+/// The complete intersection of two atlas faces, including certified borders.
+#[allow(clippy::large_enum_variant)] // Keep the ordinary cell result allocation-free.
+pub enum AtlasPairMeeting {
+    /// The unchanged cell search result.
+    Cells(PatchPairIntersection),
+    /// The faces cross along one shared straight border and meet nowhere
+    /// else. The segment runs along the first normal cross the second.
+    StraightBorder(BSplineCurve),
 }
 
 /// The complete checked meeting of two rational patches, or of their exact

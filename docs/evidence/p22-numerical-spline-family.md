@@ -221,15 +221,19 @@ On `00004060`, face `#61` admitted with both source rims and both uses of the de
 
 A synthetic square stock with an axial elliptic bore exercises the positive path: the importer keeps the major and minor radii, repairs the missing seam and writes the bore and its two rims. A second stock adds a conical hole to the same solid. The curved writer cannot export cones. The extended pass leaves this stock at its previous `tolerant_solid` tier with `native_sampled` proof rather than promoting it to a numerical body that cannot be written.
 
-The mixed stock was bound to a product before export (source SHA-256 `d5938b9a17d4a11a538d22f1d2b9dcf4b5f03f7e644694debe01f9314a9e2b35`). At both allowances, main `e7cfc6d584eae2aac854a0177edc447393c3eafd` and kernel `892467064486d3d9874fedde3a5efc6c7130194d` wrote the same selected document, SHA-256 `e5019591a510ca55b2e8f64691355ab509968a25d338d7f97f4f280d3dad9d07`. The raw builder found one reachable solid with eight faces, sixteen edges and twelve vertices; it marked the prototype invalid on both revisions. Default occurrence transfer marked the shape valid on both. Neither bore was omitted, and this is not a gain in raw validity.
+The mixed stock was bound to a product before export (source SHA-256 `d5938b9a17d4a11a538d22f1d2b9dcf4b5f03f7e644694debe01f9314a9e2b35`). At both allowances, main `7e8be9d97d0a9c5c88054b12266153a62a0f7763` and kernel `5536c97dc2b60caa5c16df75b4d782f8327d9605` wrote the same selected document, SHA-256 `e5019591a510ca55b2e8f64691355ab509968a25d338d7f97f4f280d3dad9d07`. The raw builder found one reachable solid with eight faces, sixteen edges and twelve vertices; it marked the prototype invalid on both revisions. Default occurrence transfer marked the shape valid on both. Neither bore was omitted, and this is not a gain in raw validity.
 
 The fallback applies only when the new representation is used. A conical bore beside a separate spline face that needs the earlier adaptive offset fit still builds as a numerical solid, as on main.
+
+In a two-body input, the first body had an elliptic bore and the second needed an adaptive spline offset. At main's measured allowance of 120,144,330 units, both revisions kept the first body native sampled and admitted the second numerically. Without the cap, the kernel admitted both for 121,192,410 units. The new bore did not consume the offset's allowance.
+
+The unit-cylinder control with `u = 2π − ε`, `ε = 10⁻⁸`, and cubic angular controls `[u, u + 2ε, u, u]` built on both revisions. Its control hull crosses one turn, but the curve peaks at `u + 8ε/9`. A separate paired-cell case refused a curve that actually crossed the sloping seam. An inconclusive cylinder hull falls back to the established sampled-loop check.
 
 ### Census procedure
 
 The input set is P1's 35 first sweep/offset refusals and 822 checked-export controls, matched by source SHA-256. Nine P8 inputs contain surface models; the other 26 are the solid-only subset in P22's done-when. The observer opens and exports each unmodified input in release mode with one solver thread. The 600-second deadline includes open, export and the independent raw builder. An individual face export, an exported subset, and a document that contains an invalid solid all fail the whole-file test.
 
-At kernel revision `892467064486d3d9874fedde3a5efc6c7130194d`, no P8 file gained a checked whole-file export against P1 (`7a86b7ccac26b0c7a116451ec05747c9a5dd89cd`), including the 26 solid-only files. On uncapped `00003119`, body 4 moved from `tolerant_solid` with native sampled proof on main to `repaired_solid` with numerical proof. The raw builder still rejected that solid. Both revisions exported six bodies, two valid and four invalid.
+At kernel revision `5536c97dc2b60caa5c16df75b4d782f8327d9605`, no P8 file gained a checked whole-file export against P1 (`7a86b7ccac26b0c7a116451ec05747c9a5dd89cd`), including the 26 solid-only files. On uncapped `00003119`, body 4 moved from `tolerant_solid` with native sampled proof on main to `repaired_solid` with numerical proof. The raw builder still rejected that solid. Both revisions exported six bodies, two valid and four invalid.
 
 | Cohort | Work allowance | Files | P1 checked | Integrated main checked | Batch 3 checked |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -238,9 +242,9 @@ At kernel revision `892467064486d3d9874fedde3a5efc6c7130194d`, no P8 file gained
 | Controls | 20M | 822 | 772 | 772 | 772 |
 | Controls | Uncapped | 822 | 822 | 822 | 822 |
 
-The [per-file results](p22-batch3-census.csv) compare P1, integrated main `e7cfc6d584eae2aac854a0177edc447393c3eafd` and the kernel above. No file newly hit the deadline against main. Uncapped `00000449` and `00002449` timed out on both main and batch 3; both had finished on P1. Uncapped `00001881` timed out on main at 600 seconds but finished on batch 3 in 576.624 seconds with an invalid raw export. A single run does not establish a speedup.
+The [per-file results](p22-batch3-census.csv) compare P1, integrated main `7e8be9d97d0a9c5c88054b12266153a62a0f7763` and the kernel above. No file newly hit the deadline against main. Uncapped `00000449` and `00002449` timed out on both main and batch 3; both had finished on P1. Uncapped `00001881` finished in 588.553 seconds on main and 581.587 seconds on batch 3, with an invalid raw export on both.
 
-Across the 1,714 comparisons against main, no previously built body lost its tier, no exact answer changed, and no exported body disappeared. No completed untouched input increased charged open or export work by more than 10%. Elapsed time exceeded main by 10% on one default and three uncapped control observations, and on two default and three uncapped unchanged P8 observations. The CSV records charged work separately from elapsed seconds, which include scheduling four single-threaded observers concurrently.
+Across the 1,714 comparisons against main, no previously built body lost its tier, no exact answer changed, and no exported body disappeared. No completed input increased charged open or export work by more than 10%. Elapsed time rose by more than 10% on 161 default and 331 uncapped control observations, and on six default and seven uncapped unchanged P8 observations. The CSV records charged work separately from elapsed seconds, which include scheduling four single-threaded observers concurrently.
 
 **Done-when:** all 35 P8 files, including all 26 without surface models, were remeasured against P1 at both allowances. All 822 controls retained their results. No file newly hit the deadline relative to main; two P8 files still hit the uncapped deadline relative to P1.
 

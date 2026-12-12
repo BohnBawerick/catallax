@@ -227,7 +227,13 @@ pub struct ProofOwner {
 }
 
 impl ProofOwner {
-    /// Whether this request or standalone decider still exists.
+    /// The request whose writer may reuse a proof. Standalone calls and
+    /// speculative tasks have no owner: their work is not paid by a writer.
+    pub fn current() -> Option<Self> {
+        crate::operation::proof_owner().map(|request| Self { request })
+    }
+
+    /// Whether this request still exists.
     pub fn is_live(&self) -> bool {
         self.request.strong_count() != 0
     }
@@ -250,7 +256,6 @@ pub struct Decider {
     exact_work_remaining: Option<u64>,
     root_cache: HashMap<Arc<UPoly>, Arc<CachedRoots>>,
     root_cache_order: VecDeque<Arc<UPoly>>,
-    standalone_proofs: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// Access to the exact arithmetic and reservations used by spline fitting.
@@ -380,19 +385,8 @@ impl Decider {
             exact_work_remaining: None,
             root_cache: HashMap::new(),
             root_cache_order: VecDeque::new(),
-            standalone_proofs: None,
         }
     }
-    /// Deciders in the same budgeted request share an owner. Without a
-    /// request allowance, proofs belong only to the decider that made them.
-    pub fn proof_owner(&mut self) -> ProofOwner {
-        ProofOwner {
-            request: crate::operation::proof_owner().unwrap_or_else(|| {
-                Arc::downgrade(self.standalone_proofs.get_or_insert_with(Default::default))
-            }),
-        }
-    }
-
     /// A hit performs no proof arithmetic, but cannot revive a cancelled
     /// request or an exact-work scope with no allowance left.
     pub fn check_proof_reuse(&mut self) -> Result<(), Refusal> {

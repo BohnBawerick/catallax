@@ -210,6 +210,11 @@ fn uninstall() -> Option<State> {
 }
 
 pub(crate) fn proof_owner() -> Option<std::sync::Weak<AtomicBool>> {
+    // A captured task shares the request's abort signal, even on the
+    // caller's thread. Its recorded reservations may never be admitted.
+    if !crate::shared_caches() || RESERVATIONS.with(|slot| slot.borrow().is_some()) {
+        return None;
+    }
     ACTIVE.with(|slot| {
         slot.borrow()
             .as_ref()

@@ -51,7 +51,7 @@ Catallax's closed forms, not the donors'.
 | `2708-fillet-curvature-continuous-angled-ends` | Fitted, 7 faces (oblique end faces) |
 | `cov-fillet-section-curvature-pipe-on-plate-r2` | Fitted. Test `a_pipe_root_takes_the_pipe_curvature_at_its_contact` |
 | `every-hole-top-rim-r1-curvature`, `cov-fillet-section-curvature-boss-root-r2` | Fitted in the second batch, below. Test `rings_take_the_curvature_section_in_every_meridian_plane` |
-| `every-block-cylinder-crease-block-top-edge-r2-curvature`, `report-peg-front-curvature-round-r2` | Refused in the first batch. See the [third-batch results](#agreed-cases-1) |
+| `every-block-cylinder-crease-block-top-edge-r2-curvature`, `report-peg-front-curvature-round-r2` | See the [third-batch results](#agreed-cases-1) |
 | `every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain` | Refused: the edge continues tangentially into the first round's end section. The agreed answer allows this refusal |
 | `every-fillet-after-fillet-curvature-front-then-side-r3` | Refused. `fillet_g2` has no tangent-chain option, and the chain's three edges meet, so they refuse as strips that meet. The agreed answer is a refusal too |
 | Corner and setback cases | See the [third-batch results](#agreed-cases-1) |
@@ -87,11 +87,10 @@ application's 100M allowance.
 
 ## Work on refusals
 
-A fillet the exact constructor refuses now goes on to the fitted path. Rings
-and corners, which the fitted path does not build yet, refuse there by
-topology before the walk starts, with the exact constructor's code. Two
-untouched refusals still cost more than on `main`, above the sprint's 10%
-flag line in proportion but under 1 ms each:
+In the first batch, the fitted path refused rings and corners before the
+walk, with the exact constructor's code. Two untouched refusals cost more
+than on `main`, above the sprint's 10% flag line in proportion but under
+1 ms each:
 
 | Case | Work on `main` | Work now |
 | --- | --- | --- |
@@ -173,7 +172,7 @@ The seam tests cover a rim that passes over the seam between vertices and
 a vertex on the same meridian beyond the seam's end. With a clear seam,
 the walk still reads the source ring vertices first and keeps its refusal
 order and work. When recovery moves the seam, the walk reads the final ring
-vertices and refits a strip whose start moved.
+vertices and reruns the fit for the selection if any ring start moved.
 
 ### Agreed cases
 
@@ -266,13 +265,9 @@ export uses 784,274 charged units in both builds.
 
 ### Limits
 
-- A patch's carrier is measured against its definition within half the class
-  cap away from its three sections, not half the fit target. A patch at the
-  target everywhere costs more than twice the work.
-- Beside a patch its carrier runs on past the corner's faces by up to about
-  2% of the radius. The face is trimmed to the patch, but a bounding box
-  taken from the carrier's parameter rectangle, as OpenCASCADE's is, is that
-  much too large.
+- Using the fit target across the entire patch costs more than twice the
+  work of the [recipe reference's sampled fit](../RECIPE.md#453-curvature-continuous-fillets).
+  OpenCASCADE's bounding box includes the carrier past the trimmed patch.
 - The block-and-rod rim still hits the [ring start refusal](../RECIPE.md#453-curvature-continuous-fillets).
   Placing the seam under the ring's start
   builds the rod's top rim of the block and rod at 38.1M, with an

@@ -666,7 +666,7 @@ mod tests {
             let domain = surface.domain();
             let uv = domain.map(|[a, b]| (a + b).mul_pow2(-1));
             surface
-                .evaluate_box([&uv[0], &uv[0]], [&uv[1], &uv[1]], 128, &mut dec)
+                .evaluate_box([&uv[0], &uv[0]], [&uv[1], &uv[1]], 128, &dec)
                 .unwrap()
                 .map(|p| p.mid().to_f64_nearest())
         };

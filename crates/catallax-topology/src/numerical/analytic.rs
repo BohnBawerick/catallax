@@ -633,11 +633,10 @@ impl<'a> ClearedCircles<'a> {
     /// carried from the centre to the witness when the chord parts the two.
     ///
     /// No sampled point of an arc is read. An arc is placed by its trim's
-    /// declared ends, by its parameter span and by the way it turns. The
-    /// answer is never a refusal, because `moved` breaks every tie about an
-    /// arc. It charges nothing, so an allowance that covered the polygon
-    /// checks still covers the face. The chords it reads and its arithmetic
-    /// are counted as uncharged work.
+    /// declared ends, by its parameter span and by the way it turns.
+    /// `moved` settles exact orientation ties. The angular comparisons use
+    /// the same working precision as clearance. The chords this check reads
+    /// and its arithmetic count as uncharged work.
     pub(super) fn inside(
         &self,
         circle: usize,

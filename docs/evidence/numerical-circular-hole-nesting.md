@@ -29,7 +29,6 @@ The refusal stops there. Its bounds hold for every arc of the carrier at that to
 - **No sampled point of an arc.** The decision reads no sampled point of an arc and evaluates no arc. It reads an arc's parameters only as their difference, so adding the same amount to both, whole turns or not, cannot change it. The chord polygon has no such guarantee, and its checks still run first as they did.
 - **Ties.** For an arc, an orientation of zero takes the sign it has after the centre and the witness both move by (e, e^2) for small positive e. The moved centre is still in the disk and on no line through two distinct points, so its answer is the disk's answer. For a line, a tie falls as the polygon check's own rule lets it.
 - **No charge.** The new checks charge nothing. A face that still admits is charged exactly the work the base charged it, so an allowance that covered it there covers it here. The refusal for a leaning arc runs during clearance, before the polygons are sampled. The winding check runs after the base's polygon witnesses. The chords it reads and its arithmetic go to the request's uncharged work.
-- **One difference from the base.** The decision differs from the base's polygon check in one way: each arc's sampled chords are replaced by the arc. A line's polygon, with its chords to the declared ends, is judged as the base judges it and is not repaired here.
 - **Refusals only grow.** A hole is refused when the polygon or the arcs put it inside another hole, and when either puts it outside the outer loop. Every face the base refused still refuses.
 
 The check runs for a pair of one complete rim and one other boundary that has an arc whose carrier holds the rim. Both hole orders, recorded admission and the analytic pass ahead of a native polygon reach it through the same call. Every other pair keeps the polygon decision. That includes two boundaries of lines and arcs with no complete rim, which have no clearance proof to build on.
@@ -68,7 +67,7 @@ At the head, `cargo fmt --all --check` and `cargo clippy --workspace --all-targe
 
 ## Census controls
 
-All 822 published Phase 6 passes ran on base `fec6609e0675f531935dddd1c4d94acf46c86bb1` and on the head, at the default allowance of 20 million and at `u64::MAX`. The head is the commit that last changed the decision, `git log -1 --format=%H -- crates/catallax-topology/src/numerical/analytic.rs`. The observer's response records each body's admission, tier and proof, every charged work counter and the SHA-256 of each exported STEP file. It does not record exact query answers, so the admissions and export hashes stand in for them. No control's response changed, so none newly refuses.
+All 822 published Phase 6 passes ran on base `fec6609e0675f531935dddd1c4d94acf46c86bb1` and on `523e43e46914b4457f3e3f3ca9f10f96444f953d`, at the default allowance of 20 million and at `u64::MAX`. The observer's response records each body's admission, tier and proof, every charged work counter and the SHA-256 of each exported STEP file. It does not record exact query answers, so the admissions and export hashes stand in for them. No control's response changed, so none newly refuses.
 
 | Work allowance | Identical responses | Controls with different total work | Controls with over 10% more total work |
 | --- | ---: | ---: | ---: |

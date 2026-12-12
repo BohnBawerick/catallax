@@ -765,7 +765,7 @@ fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
 #[test]
 fn main_admission_of_a_strict_gap_that_ties_at_clearance_precision() {
     let dec = &mut Decider::default();
-    let radius_sq = Real::from(q("1.0002")).sqrt();
+    let radius_sq = catallax_numbers::Real::from(q("1.0002")).sqrt();
     let radius = |bits| dec.enclose_at(&radius_sq, bits).unwrap().sqrt().unwrap();
     let fine = radius(512);
     let coarse = radius(BITS);
@@ -777,9 +777,9 @@ fn main_admission_of_a_strict_gap_that_ties_at_clearance_precision() {
     };
     for outside in [false, true] {
         let distance = if outside {
-            fine.hi() + &step
+            &fine.hi() + &step
         } else {
-            fine.lo() - &step
+            &fine.lo() - &step
         };
         assert!(coarse.lo() < distance && distance < coarse.hi());
         assert!(
@@ -815,7 +815,7 @@ fn main_admission_of_a_strict_gap_that_ties_at_clearance_precision() {
             });
         }
         for edge in [3, 5] {
-            def.edges[edge].parameters[1] = q("1.005") - &h;
+            def.edges[edge].parameters[1] = &q("1.005") - &h;
         }
         let Curve::Line(line) = &mut def.edges[5].curve else {
             unreachable!()

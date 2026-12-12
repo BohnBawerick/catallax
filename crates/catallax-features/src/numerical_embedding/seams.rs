@@ -31,13 +31,9 @@ impl Cut {
     }
 }
 
-/// The cut for the band `face`, whose rim is its loop `rim`: the middle of
-/// the rim arc that turns furthest round the axis, among the arcs a seam
-/// can reach: the arc's middle meridian passes no rim vertex, and the seam
-/// from the ring down to the arc meets no other part of the rim
-/// ([`rings::seam_meets`]). Arcs that turn equally far are taken in the
-/// rim's order. No edge of `keep` is cut: an operation that builds on an
-/// edge of the body finds it whole in the embedding.
+/// Prefer the selected ring's natural start, then an arc midpoint. If the
+/// rim doubles back, only part of an arc may fit in the one-turn chart.
+/// No edge that the operation needs whole can host a cut.
 pub(super) fn plan(
     id: FaceId,
     face: &NumericalFace,
@@ -65,39 +61,88 @@ pub(super) fn plan(
     // A stable sort keeps the rim's order among equal turns.
     arcs.sort_by(|a, b| b.0.total_cmp(&a.0));
     let winding = u(row.last().expect("finite rim"), 1) - u(&row[0], 0);
+    let start = if keep.contains(&edge_ids[ring.edge])
+        && let Curve::Circle(circle) = &edges[ring.edge].curve
+    {
+        Some(Circle64::new(circle, dec)?.point(0.0))
+    } else {
+        None
+    };
+    let mut fallback = None;
     for (turn, index) in arcs {
         let trim = &row[index];
         dec.charge_work(1)?;
-        if turn <= 4.0 * CLEAR {
+        if turn <= 2.0 * CLEAR {
             break;
-        }
-        let middle = 0.5 * (u(trim, 0) + u(trim, 1));
-        // Rotating the rim to the cut lifts every preceding vertex one
-        // turn. Each must lie strictly inside the new seam pair, even
-        // when the rim overhangs beyond the seam's finite height.
-        let clear = row.iter().enumerate().all(|(i, other)| {
-            let lifted = u(other, 0) + if i <= index { winding } else { 0.0 };
-            let across = (lifted - middle) * winding.signum();
-            across >= CLEAR && across <= winding.abs() - CLEAR
-        });
-        // An arc of a cylinder's rim is a level line: one height.
-        if !clear || rings::seam_meets(row, middle, [&ring.uv[0][1], &trim.uv[0][1]]) {
-            continue;
         }
         let edge = &edges[trim.edge];
         let Curve::Circle(circle) = &edge.curve else {
             unreachable!("filtered above")
         };
-        let at = (&edge.parameters[0] + &edge.parameters[1])
-            .mul_pow2(-1)
-            .to_f64_nearest();
-        return Ok(Some(Cut {
-            face: id,
-            edge: edge_ids[trim.edge],
-            point: Circle64::new(circle, dec)?.point(at),
-        }));
+        // With the cut as origin, every vertex must be in (0, one turn).
+        // Preceding vertices move forward one turn when the rim rotates.
+        let sign = winding.signum();
+        let a = sign * u(trim, 0);
+        let b = sign * u(trim, 1);
+        let mut low = a.min(b) + CLEAR;
+        let mut high = a.max(b) - CLEAR;
+        for (i, other) in row.iter().enumerate() {
+            let lifted = sign * (u(other, 0) + if i <= index { winding } else { 0.0 });
+            low = low.max(lifted - winding.abs() + CLEAR);
+            high = high.min(lifted - CLEAR);
+        }
+        if low >= high {
+            continue;
+        }
+        let clear = |at: f64| {
+            low <= at
+                && at <= high
+                && !rings::seam_meets(row, sign * at, [&ring.uv[0][1], &trim.uv[0][1]])
+        };
+        let [from, to] = edge.parameters.each_ref().map(Rational::to_f64_nearest);
+        let middle = 0.5 * (a + b);
+        let cut = |share: f64, dec: &mut Decider| -> Result<Cut, Refusal> {
+            let share = if trim.sense == Sense::Same {
+                share
+            } else {
+                1.0 - share
+            };
+            Ok(Cut {
+                face: id,
+                edge: edge_ids[trim.edge],
+                point: Circle64::new(circle, dec)?.point(from + (to - from) * share),
+            })
+        };
+        if let Some(start) = start {
+            let frame = Circle64::new(circle, dec)?;
+            let phase = frame.phase(start);
+            let tau = std::f64::consts::TAU;
+            let phase = phase + ((0.5 * (from + to) - phase) / tau).round() * tau;
+            let share = (phase - from) / (to - from);
+            let share = if trim.sense == Sense::Same {
+                share
+            } else {
+                1.0 - share
+            };
+            if clear(a + (b - a) * share) {
+                return cut(share, dec).map(Some);
+            }
+        }
+        if clear(middle) {
+            if start.is_none() {
+                return cut(0.5, dec).map(Some);
+            }
+            if fallback.is_none() {
+                fallback = Some(cut(0.5, dec)?);
+            }
+        } else if fallback.is_none() {
+            let at = 0.5 * (low + high);
+            if clear(at) {
+                fallback = Some(cut((at - a) / (b - a), dec)?);
+            }
+        }
     }
-    Ok(None)
+    Ok(fallback)
 }
 
 /// The keys of what the cuts made or replaced, by the scratch model's

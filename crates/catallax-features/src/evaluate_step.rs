@@ -1092,6 +1092,7 @@ fn build(
             overflow,
             corner,
             setback,
+            fit,
         } => {
             let target = &bodies[body];
             let exact = |model: &mut Model, dec: &mut Decider| {
@@ -1126,6 +1127,7 @@ fn build(
                 radius: radius.value(),
                 corner: *corner,
                 setback: setback.as_ref().map(|setback| setback.value()),
+                fit: *fit,
             };
             let fitted = |context: &mut numerical_fillet::Context,
                           model: &Model,

@@ -581,16 +581,22 @@ impl NumericalSplineFillet {
         closed: bool,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        let law = spine.problem.law.as_ref();
+        if law.is_some_and(NumericalRadiusLaw::has_corner)
+            && !matches!(section, NumericalFilletSection::IntoCorner)
+        {
+            return Err(bad("a corner run requires an into-corner section"));
+        }
         match section {
             NumericalFilletSection::Circular => Self::fit_rows(spine, packed, closed, dec),
             NumericalFilletSection::IntoCorner => {
+                let first = &spine.nodes[0];
+                let last = spine.nodes.last().expect("spine stations");
                 if closed
-                    || !spine.problem.law.as_ref().is_some_and(|law| {
-                        law.corner_run_in(
-                            &spine.nodes[0].tau,
-                            &spine.nodes.last().expect("spine stations").tau,
-                        )
-                    })
+                    || !law.is_some_and(|law| law.corner_run_in(&first.tau, &last.tau))
+                    || (0..3).fold(Rational::zero(), |sum, i| {
+                        sum + (&last.centre[i] - &first.centre[i]).square()
+                    }) <= spine.tolerance_mm.square()
                 {
                     return Err(bad(
                         "an into-corner section requires an open strip with a corner run",

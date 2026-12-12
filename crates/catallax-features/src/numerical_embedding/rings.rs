@@ -571,9 +571,9 @@ mod tests {
         // ring and the rim's start, but two of its arcs pass over it.
         let (face, edges) = band(cylinder(), &OVERHUNG);
         assert_eq!(seam_meets_rim(&face, &edges), Some(1));
-        // The widest arc is covered, and cutting the upper arc that runs
-        // backwards would put vertices outside the one-turn chart.
-        assert_eq!(cut(&face, &edges, &[]), None);
+        // Only the interval from 3 to 5 of the widest arc clears both
+        // the upper arc and the rotated chart. Its midpoint at 2 does not.
+        assert_eq!(cut(&face, &edges, &[]), Some(4));
 
         // Here the widest arc's middle is clear at its own height, but
         // the rim at height zero would leave the rotated chart. The last

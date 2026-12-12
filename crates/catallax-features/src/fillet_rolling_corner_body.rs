@@ -1,6 +1,5 @@
-//! Shared topology for strips that close on one corner's patch at the ends
-//! that meet there and on the face beside the edge at the others (RECIPE.md
-//! section 4.5.3).
+//! Each strip end closes on its own corner patch or on the neighbouring
+//! face. Build shared contacts before trimming either rail (RECIPE 4.5.3).
 
 use super::body::{material_sense, occurrence, publish};
 use super::rolling::{RolledChain, RolledStrip};
@@ -103,7 +102,7 @@ struct Closing {
 pub(crate) fn build(
     source: &NumericalBody,
     chains: &[RolledChain],
-    corner: &VertexBlend,
+    corners: &[VertexBlend],
     touching: &super::rolling::TouchingEnds,
     key: &str,
     tolerance: &Rational,
@@ -121,7 +120,7 @@ pub(crate) fn build(
                 .map(move |(index, strip)| (chain, index, strip))
         })
         .collect();
-    let corner_face = original.faces.len() + strips.len();
+    let first_corner = original.faces.len() + strips.len();
     let face_index = |id: FaceId| {
         keyed(
             original.faces.iter().map(|face| &face.key),
@@ -129,89 +128,154 @@ pub(crate) fn build(
         )
         .ok_or_else(|| bad("a rolling support has no retained source face"))
     };
-    let section = |index: usize, dec: &mut Decider| {
-        let section = &corner.sections[index];
-        boundaries::construct(
-            &chains[section.strip.chain],
-            corner,
-            section,
-            tolerance,
-            dec,
-        )
-    };
-    let geometry = [section(0, dec)?, section(1, dec)?, section(2, dec)?];
-    // The strip ends that close on the corner, and the section of each.
-    let name = format!("{:?}", corner.source);
-    let at = keyed(original.vertices.iter().map(|vertex| &vertex.key), &name)
-        .ok_or_else(|| bad("a corner has no retained source vertex"))?;
-    let mut end_sections = BTreeMap::new();
-    for (index, section) in corner.sections.iter().enumerate() {
-        if end_sections
-            .insert((section.strip.chain, section.strip.strip, at), index)
-            .is_some()
-        {
-            return Err(bad("a rolling end has more than one shared vertex section"));
-        }
-    }
     let mut d = original.clone();
-    // As in `fillet_numerical::build_impl`: earlier derived copies are
-    // measured again.
     d.reset_copy_tags();
     d.name = format!("{} / {key}", original.name);
     let mut native = native_rows(source)?;
     let mut parameters: Parameters = BTreeMap::new();
-    let mut canonical: [Option<&boundaries::BoundaryContact>; 3] = [None; 3];
-    for boundary in &geometry {
-        for contact in &boundary.contacts {
-            if let Some(previous) = canonical[contact.contact]
-                && (previous.xyz != contact.xyz || previous.sphere_uv != contact.sphere_uv)
-            {
-                return Err(bad(
-                    "shared sections disagree on a canonical vertex contact",
-                ));
-            }
-            canonical[contact.contact] = Some(contact);
-        }
-    }
-    let mut corner_vertices = [0; 3];
-    for contact in 0..3 {
-        let canonical =
-            canonical[contact].ok_or_else(|| bad("a vertex contact has no section boundary"))?;
-        let id = d.vertices.len();
-        corner_vertices[contact] = id;
-        d.vertices.push(NumericalVertex {
-            key: format!(
-                "{key}/vertex/{:?}/contact/{:?}",
-                corner.source, corner.faces[contact]
-            ),
-            position: canonical.xyz.clone(),
-        });
-        parameters.insert(
-            (face_index(corner.faces[contact])?, id),
-            corner.ball.parameters()[contact].clone(),
-        );
-        parameters.insert((corner_face, id), canonical.sphere_uv.clone());
-    }
-    let mut section_edges = [0; 3];
-    for (index, boundary) in geometry.iter().enumerate() {
-        let section = &corner.sections[index];
-        let strip = &chains[section.strip.chain].strips[section.strip.strip];
-        section_edges[index] = d.edges.len();
-        d.edges.push(NumericalEdge {
-            key: format!(
-                "{key}/vertex/{:?}/section/{:?}",
-                corner.source, strip.source.edge
-            ),
-            curve: Curve::BSpline(boundary.curve.clone()),
-            vertices: boundary
-                .contacts
-                .each_ref()
-                .map(|contact| corner_vertices[contact.contact]),
-            parameters: [q(0), q(1)],
-        });
-    }
     let mut sampled = source.sampled_carriers().clone();
+    let mut end_sections = BTreeMap::new();
     let mut closings = Vec::new();
+    let mut patches = Vec::with_capacity(corners.len());
+    for (offset, corner) in corners.iter().enumerate() {
+        let corner_face = first_corner + offset;
+        let name = format!("{:?}", corner.source);
+        let at = keyed(original.vertices.iter().map(|vertex| &vertex.key), &name)
+            .ok_or_else(|| bad("a corner has no retained source vertex"))?;
+        let mut vertices: Vec<Option<usize>> = vec![None; corner.faces.len()];
+        let mut loop_ = Vec::with_capacity(corner.sections.len());
+        let mut curves = Vec::with_capacity(corner.sections.len());
+        for section in &corner.sections {
+            let end = section.strip;
+            let strip = &chains[end.chain].strips[end.strip];
+            let boundary =
+                boundaries::construct(&chains[end.chain], corner, section, tolerance, dec)?;
+            let mut pair = [0; 2];
+            for (side, contact) in boundary.contacts.iter().enumerate() {
+                let index = contact.contact;
+                let face = corner.faces[index];
+                if face != strip.source.faces[side] {
+                    return Err(bad(
+                        "a vertex section contact names a different rolling support",
+                    ));
+                }
+                pair[side] = match vertices[index] {
+                    Some(id) => {
+                        if d.vertices[id].position != contact.xyz
+                            || parameters[&(corner_face, id)] != contact.sphere_uv
+                        {
+                            return Err(bad(
+                                "shared sections disagree on a canonical vertex contact",
+                            ));
+                        }
+                        id
+                    }
+                    None => {
+                        let id = d.vertices.len();
+                        d.vertices.push(NumericalVertex {
+                            key: format!("{key}/vertex/{:?}/contact/{face:?}", corner.source),
+                            position: contact.xyz.clone(),
+                        });
+                        parameters.insert((face_index(face)?, id), corner.contact(index).1.clone());
+                        parameters.insert((corner_face, id), contact.sphere_uv.clone());
+                        vertices[index] = Some(id);
+                        id
+                    }
+                };
+            }
+            let edge = d.edges.len();
+            d.edges.push(NumericalEdge {
+                key: format!(
+                    "{key}/vertex/{:?}/section/{:?}",
+                    corner.source, strip.source.edge
+                ),
+                curve: Curve::BSpline(boundary.curve),
+                vertices: pair,
+                parameters: [q(0), q(1)],
+            });
+            let sense = if boundary.reversed {
+                Sense::Reversed
+            } else {
+                Sense::Same
+            };
+            loop_.push(new_trim(
+                edge,
+                sense,
+                walked(&d.edges[edge], sense)
+                    .map(|vertex| parameters[&(corner_face, vertex)].clone()),
+            ));
+            let [on_strip, on_patch] = boundary.parameters;
+            curves.push(Some(on_patch));
+            if end_sections
+                .insert(
+                    (end.chain, end.strip, at),
+                    (edge, section.tau.clone(), on_strip),
+                )
+                .is_some()
+            {
+                return Err(bad("a rolling end has more than one shared vertex section"));
+            }
+        }
+        if let Some((curve, reversed)) = &corner.plane_edge {
+            let patch = corner.patch.as_ref().expect("mixed corner patch");
+            let face = face_index(corner.faces[2])?;
+            let pair = [2, 3].map(|i| vertices[i].expect("mixed plane contact"));
+            let edge = d.edges.len();
+            d.edges.push(NumericalEdge {
+                key: format!("{key}/vertex/{:?}/plane", corner.source),
+                curve: Curve::BSpline(curve.clone()),
+                vertices: pair,
+                parameters: [q(0), q(1)],
+            });
+            let mut on_face = Vec::with_capacity(6);
+            let mut on_patch = Vec::with_capacity(6);
+            for p in curve.controls() {
+                let xyz = [&p.x, &p.y, &p.z]
+                    .map(|x| x.rational_ref().expect("rational plane controls").clone());
+                let point = |[u, v]: [Rational; 2]| Point3::new(u.into(), v.into(), Real::zero());
+                on_face.push(point(plane_uv(&d.faces[face].surface, &xyz, dec)?));
+                on_patch.push(point(patch.parameters(&xyz)));
+            }
+            let pcurve = |controls, dec: &mut Decider| {
+                BSplineCurve::new(
+                    curve.degree(),
+                    curve.knots().to_vec(),
+                    controls,
+                    curve.weights().cloned().collect(),
+                    dec,
+                )
+            };
+            let sense = if *reversed {
+                Sense::Reversed
+            } else {
+                Sense::Same
+            };
+            loop_.push(new_trim(
+                edge,
+                sense,
+                walked(&d.edges[edge], sense)
+                    .map(|vertex| parameters[&(corner_face, vertex)].clone()),
+            ));
+            curves.push(Some(pcurve(on_patch, dec)?));
+            closings.push(Closing {
+                face,
+                edge,
+                vertices: pair,
+                curve: pcurve(on_face, dec)?,
+            });
+        }
+        let face_key = format!("{key}/corner/{:?}", corner.source);
+        sampled.insert(face_key.clone());
+        patches.push((
+            NumericalFace {
+                key: face_key,
+                surface: corner.surface.clone(),
+                sense: corner.sense,
+                loops: vec![loop_],
+            },
+            vec![curves],
+        ));
+    }
     for (flat, (chain_index, strip_index, strip)) in strips.iter().enumerate() {
         let edge_key = format!("{:?}", strip.source.edge);
         let selected = keyed(original.edges.iter().map(|edge| &edge.key), &edge_key)
@@ -237,20 +301,14 @@ pub(crate) fn build(
         let mut end_curves = Vec::with_capacity(2);
         for end in 0..2 {
             let at = input.vertices[end];
-            if let Some(&section) = end_sections.get(&(*chain_index, *strip_index, at)) {
-                let boundary = &geometry[section];
+            if let Some((edge, tau, curve)) = end_sections.remove(&(*chain_index, *strip_index, at))
+            {
                 for side in 0..2 {
-                    let contact = boundary.contacts[side].contact;
-                    if corner.faces[contact] != strip.source.faces[side] {
-                        return Err(bad(
-                            "a vertex section contact names a different rolling support",
-                        ));
-                    }
-                    rail_vertices[side][end] = corner_vertices[contact];
-                    taus[side][end] = corner.sections[section].tau.clone();
+                    rail_vertices[side][end] = d.edges[edge].vertices[side];
+                    taus[side][end] = tau.clone();
                 }
-                end_edges[end] = section_edges[section];
-                end_curves.push(boundary.parameters[0].clone());
+                end_edges[end] = edge;
+                end_curves.push(curve);
                 continue;
             }
             let cap = end_face(original, at, sides)?;
@@ -514,29 +572,12 @@ pub(crate) fn build(
             "a strip's end curve found no gap in its neighbouring face",
         ));
     }
-    let mut loop_ = Vec::with_capacity(3);
-    let mut curves = Vec::with_capacity(3);
-    for (boundary, edge) in geometry.iter().zip(section_edges) {
-        let sense = if boundary.reversed {
-            Sense::Reversed
-        } else {
-            Sense::Same
-        };
-        loop_.push(new_trim(
-            edge,
-            sense,
-            walked(&d.edges[edge], sense).map(|vertex| parameters[&(corner_face, vertex)].clone()),
-        ));
-        curves.push(Some(boundary.parameters[1].clone()));
+    if !end_sections.is_empty() {
+        return Err(bad("a patch section has no incident strip end"));
     }
-    let face_key = format!("{key}/corner/{:?}", corner.source);
-    sampled.insert(face_key.clone());
-    d.faces.push(NumericalFace {
-        key: face_key,
-        surface: corner.surface.clone(),
-        sense: corner.sense,
-        loops: vec![loop_],
-    });
-    native.push(vec![curves]);
+    for (face, curves) in patches {
+        d.faces.push(face);
+        native.push(curves);
+    }
     publish(source, d, native, sampled, dec)
 }

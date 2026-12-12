@@ -1258,17 +1258,43 @@ fn rolling_rounds_at_a_box_corner_close_on_a_curvature_patch() {
     );
 }
 
-#[test]
-fn a_curvature_corner_closes_three_edges_at_one_corner_in_an_operation() {
-    // Two wedges cut a pyramid whose four slant edges end at its apex. A
-    // curvature corner closes three edges at a vertex: four refuse by name
-    // and do not get the ball's own corner.
+fn exported_case(doc: Value, name: &str, patches: usize) {
+    let recipe = parse(&doc).unwrap();
+    let (outcome, work) = build(&recipe);
+    println!("{name}: build work {}", work.used);
+    let EvaluationOutcome::Numerical(result) = outcome.unwrap_or_else(|e| panic!("{name}: {e:?}"))
+    else {
+        panic!("{name}: expected a fitted result");
+    };
+    assert!(!work.exhausted, "{work:?}");
+    let origins = result.face_origins();
+    let count = origins
+        .values()
+        .filter(|uses| uses.iter().any(|o| matches!(o.role, Role::Corner { .. })))
+        .count();
+    assert_eq!(count, patches, "{name}: corner origins");
+    let (step, export) = with_operation_budget(100_000_000, || {
+        catallax_step::numerical::build(result.body(), &Default::default(), &mut Decider::default())
+    });
+    println!(
+        "{name}: {} faces, STEP export work {}",
+        result.body().definition().faces.len(),
+        export.used
+    );
+    let step = step.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    assert!(!export.exhausted, "{export:?}");
+    keep(&format!("{name}.step"), step.bytes());
+}
+
+fn apex(five: bool) -> Value {
+    // The third wedge clips one ridge into two. Its normal (3/5,4/5,1)
+    // gives the same slope and hence the same inscribed ball.
     let wall =
         |step: &str, segment: &str| json!({"step": step, "role": {"side": {"segment": segment}}});
     let triangle = json!([[{"kind": "line", "id": "left", "to": ["-10", "0"]},
                            {"kind": "line", "id": "base", "to": ["10", "0"]},
                            {"kind": "line", "id": "right", "to": ["0", "10"]}]]);
-    let apex = json!({"format": "catallax-recipe/5", "name": "apex of four", "result": "round", "steps": [
+    let mut apex = json!({"format": "catallax-recipe/5", "name": "apex", "result": "round", "steps": [
         {"id": "as", "op": "sketch", "loops": triangle.clone(),
          "plane": {"rotation": ["1", "1", "0", "0"], "translation": ["0", "10", "0"]}},
         {"id": "a", "op": "extrude", "profile": "as", "distance": "20"},
@@ -1276,26 +1302,46 @@ fn a_curvature_corner_closes_three_edges_at_one_corner_in_an_operation() {
          "plane": {"rotation": ["1", "1", "1", "1"], "translation": ["-10", "0", "0"]}},
         {"id": "b", "op": "extrude", "profile": "bs", "distance": "20"},
         {"id": "j", "op": "boolean", "kind": "intersect", "target": "a", "tool": "b"},
-        {"id": "round", "op": "fillet", "body": "j", "radius": "1/2", "corner": "curvature", "edges": [
+        {"id": "round", "op": "fillet_g2", "body": "j", "radius": "1/2", "edges": [
             {"between": [wall("a", "right"), wall("b", "right")]},
             {"between": [wall("a", "left"), wall("b", "right")]},
             {"between": [wall("a", "right"), wall("b", "left")]},
             {"between": [wall("a", "left"), wall("b", "left")]}]}]});
-    let (outcome, work) = build(&parse(&apex).unwrap());
-    assert!(!work.exhausted, "{work:?}");
-    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
-        panic!("expected a geometric refusal");
-    };
-    assert_eq!(refusal.code, "fillet.unsupported-corner", "{refusal:?}");
-    assert!(
-        refusal
-            .detail
-            .contains("4 selected edges end at one vertex"),
-        "{refusal:?}"
-    );
-    // Two corners of three edges in one step: one patch is built in an
-    // operation, so these refuse by name too.
-    let side = |segment: &str| json!({"step": "b", "role": {"side": {"segment": segment}}});
+    if five {
+        let steps = apex["steps"].as_array_mut().unwrap();
+        let mut round = steps.pop().unwrap();
+        steps.extend([
+            json!({"id":"cs","op":"sketch","loops":[[
+                {"kind":"line","id":"base","to":["15","-5"]},
+                {"kind":"line","id":"right","to":["-25","35"]},
+                {"kind":"line","id":"left","to":["-25","-5"]}]],
+                "plane":{"rotation":["2","2","1","1"],"translation":["-12","9","0"]}}),
+            json!({"id":"c","op":"extrude","profile":"cs","distance":"30"}),
+            json!({"id":"k","op":"boolean","kind":"intersect","target":"j","tool":"c"}),
+        ]);
+        round["body"] = json!("k");
+        round["edges"][0] = json!({"between":[wall("a","right"),wall("c","right")]});
+        round["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"between":[wall("b","right"),wall("c","right")]}));
+        steps.push(round);
+    }
+    apex
+}
+
+#[test]
+fn four_edges_end_at_one_apex() {
+    exported_case(apex(false), "g2-four", 1);
+}
+
+#[test]
+fn five_edges_end_at_one_apex() {
+    exported_case(apex(true), "g2-five", 1);
+}
+
+#[test]
+fn a_strip_between_two_patches_has_two_shared_sections() {
     let mut two = corner_rounds(
         ["60", "40", "20"],
         json!({"op": "fillet_g2", "radius": "2"}),
@@ -1304,16 +1350,7 @@ fn a_curvature_corner_closes_three_edges_at_one_corner_in_an_operation() {
         json!({"between": [top(), side("y_min")]}),
         json!({"between": [side("x_max"), side("y_min")]}),
     ]);
-    let (outcome, work) = build(&parse(&two).unwrap());
-    assert!(!work.exhausted, "{work:?}");
-    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
-        panic!("expected a geometric refusal");
-    };
-    assert_eq!(refusal.code, "fillet.unsupported-corner", "{refusal:?}");
-    assert!(
-        refusal.detail.contains("2 corners of three edges"),
-        "{refusal:?}"
-    );
+    exported_case(two, "g2-two-corners", 2);
 }
 
 #[test]
@@ -1352,7 +1389,11 @@ fn mixed_selections_only_promote_the_named_corner_verdicts() {
         json!({"between":[top(),wall("x_min")]}),
         json!({"between":[top(),{"step":"bore","role":{"side":{"segment":"wall"}}}]}),
     ]);
-    check(&doc, "fillet.unsupported-corner", "corners of three edges");
+    check(
+        &doc,
+        "fillet.unsupported-g2-contact",
+        "ring beside other strips",
+    );
 }
 
 fn stadium_front() -> Value {
@@ -1383,7 +1424,7 @@ fn a_stadiums_tangent_continuation_keeps_its_refusal_work() {
 }
 
 #[test]
-fn nonplanar_corner_verdict_precedes_chain_and_contact_refusals() {
+fn invalid_nonplanar_fans_still_refuse() {
     let side = |step: &str, segment: &str| json!({"step":step,"role":{"side":{"segment":segment}}});
     let end = |step: &str| json!({"step":step,"role":"end"});
     let between = |a: Value, b: Value| json!({"between":[a,b]});
@@ -1393,11 +1434,7 @@ fn nonplanar_corner_verdict_precedes_chain_and_contact_refusals() {
         let BuildError::Geometry { refusal, .. } = result.unwrap_err() else {
             panic!("expected corner refusal")
         };
-        assert_eq!(refusal.code, "fillet.unsupported-corner", "{refusal:?}");
-        assert!(
-            refusal.detail.contains("three plane faces square"),
-            "{refusal:?}"
-        );
+        assert!(refusal.code.starts_with("fillet."), "{refusal:?}");
     };
     // Four top edges form a closed tangent chain, but each edge has two
     // distinct vertices. A selected upright shares one of their junctions.
@@ -1671,7 +1708,7 @@ fn rolling_rounds_take_a_setback_just_past_their_radius() {
 }
 
 #[test]
-fn a_corner_of_faces_not_square_to_each_other_refuses_by_name() {
+fn oblique_corner() {
     // A prism on a triangle with a corner of 45 degrees: its top corner
     // there has two faces that are not square to each other.
     let side = |segment: &str| json!({"step": "prism", "role": {"side": {"segment": segment}}});
@@ -1688,16 +1725,92 @@ fn a_corner_of_faces_not_square_to_each_other_refuses_by_name() {
             {"between": [end, side("base")]},
             {"between": [end, side("slope")]},
             {"between": [side("base"), side("slope")]}]}]});
-    let (outcome, work) = build(&parse(&doc).unwrap());
-    assert!(!work.exhausted, "{work:?}");
-    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
-        panic!("expected a geometric refusal");
-    };
-    assert_eq!(refusal.code, "fillet.unsupported-corner", "{refusal:?}");
-    assert!(
-        refusal
-            .detail
-            .contains("needs three plane faces square to each other"),
-        "{refusal:?}"
-    );
+    exported_case(doc, "g2-oblique", 1);
+}
+
+#[test]
+fn mixed_corner_at_a_pocket_lip() {
+    let mut doc = pocket();
+    for edge in &mut doc["steps"][3]["edges"].as_array_mut().unwrap()[..2] {
+        edge["between"][0] = json!({"step":"plate","role":"end"});
+    }
+    exported_case(doc, "g2-mixed", 1);
+}
+
+#[test]
+fn corner_on_a_cylinder() {
+    let mut doc = block_into_cylinder();
+    doc["steps"][2]["kind"] = json!("intersect");
+    let wall = json!({"step":"rod","role":{"side":{"segment":"wall"}}});
+    let side = json!({"step":"block","role":{"side":{"segment":"y_max"}}});
+    let end = json!({"step":"block","role":"end"});
+    doc["steps"][3]["edges"] = json!([
+        {"between":[end,side]}, {"between":[end,wall]}, {"between":[side,wall]}]);
+    exported_case(doc, "g2-cylinder-corner", 1);
+}
+
+#[test]
+fn a_rod_rim_over_a_stepped_band() {
+    let mut doc = block_into_cylinder();
+    doc["steps"][3]["edges"] = json!([{"between":[{"step":"rod","role":"end"},
+        {"step":"rod","role":{"side":{"segment":"wall"}}}]}]);
+    exported_case(doc, "g2-rod-rim", 0);
+}
+
+fn bar_corner(rolling: bool, residue: bool, cut: bool) -> Value {
+    let mut doc = peg();
+    if residue {
+        // The left side is off square by 5e-10 radians, not exactly normal.
+        doc["steps"][0]["loops"][0][2]["to"][0] = json!("0.000000008");
+    }
+    let side = |segment: &str| json!({"step":"bar","role":{"side":{"segment":segment}}});
+    let end = json!({"step":"bar","role":"end"});
+    let round = &mut doc["steps"][4];
+    round["edges"] = json!([{"between":[end,side("front")]},
+        {"between":[end,side("left")]},{"between":[side("front"),side("left")]}]);
+    if rolling {
+        round["op"] = json!("fillet");
+        round["corner"] = json!("curvature");
+    }
+    if cut {
+        doc["steps"].as_array_mut().unwrap().extend([
+            json!({"id":"bore","op":"cylinder","radius":"2","height":"12",
+                   "pose":{"rotation":["1","0","0","0"],"translation":["20","8","-1"]}}),
+            json!({"id":"drilled","op":"boolean","kind":"subtract","target":"round","tool":"bore"}),
+        ]);
+        doc["result"] = json!("drilled");
+    }
+    doc
+}
+
+#[test]
+fn rolling_bar_at_a_tangent_wall() {
+    exported_case(bar_corner(true, false, false), "rolling-bar", 1);
+}
+
+#[test]
+fn rolling_bar_cut_outside_the_setback() {
+    exported_case(bar_corner(true, false, true), "rolling-bar-cut", 1);
+}
+
+#[test]
+fn square_within_solver_residue() {
+    exported_case(bar_corner(false, true, false), "g2-residue", 1);
+}
+
+#[test]
+fn residue_bar_cut_outside_the_setback() {
+    exported_case(bar_corner(false, true, true), "g2-residue-cut", 1);
+}
+
+#[test]
+fn corner_fit_modes_keep_the_requested_radius() {
+    for fit in ["reduce", "taper"] {
+        let doc = corner_rounds(
+            ["60", "40", "20"],
+            json!({"op":"fillet","radius":"2",
+            "corner":"curvature","fit":fit}),
+        );
+        exported_case(doc, &format!("rolling-{fit}"), 1);
+    }
 }

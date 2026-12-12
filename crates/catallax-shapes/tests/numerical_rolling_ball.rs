@@ -174,6 +174,79 @@ fn morphing_sections_require_an_open_strip_with_a_corner_run() {
         );
     }
 
+    for section in [
+        NumericalFilletSection::Circular,
+        NumericalFilletSection::Curvature {
+            fullness: one.clone(),
+        },
+    ] {
+        let spine = walk(&guide, corner(&mut dec), ["0", "1"], &mut dec).unwrap();
+        let refusal = NumericalSplineFillet::fit_section(spine, &section, &mut dec).unwrap_err();
+        assert!(
+            refusal.detail.contains("a corner run requires"),
+            "{refusal:?}"
+        );
+    }
+    // The open fitting entry point must not hide a closed walk.
+    let circle = BSplineCurve::new(
+        2,
+        [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4]
+            .map(Rational::from_i64)
+            .to_vec(),
+        [
+            (4, 0),
+            (4, 4),
+            (0, 4),
+            (-4, 4),
+            (-4, 0),
+            (-4, -4),
+            (0, -4),
+            (4, -4),
+            (4, 0),
+        ]
+        .map(|(x, y)| point(x, y, 0))
+        .to_vec(),
+        (0..9)
+            .map(|i| {
+                if i % 2 == 0 {
+                    Real::one()
+                } else {
+                    Real::from_rational(Rational::from_ratio(1, 2).unwrap()).sqrt()
+                }
+            })
+            .collect(),
+        &mut dec,
+    )
+    .unwrap();
+    let supports = [
+        Surface::Plane(Plane::new(point(0, 0, 0), axis(0, 0, 1), axis(1, 0, 0), &mut dec).unwrap()),
+        Surface::Cylinder(
+            Cylinder::new(
+                point(0, 0, 0),
+                axis(0, 0, 1),
+                Real::from_i64(4),
+                axis(1, 0, 0),
+                &mut dec,
+            )
+            .unwrap(),
+        ),
+    ]
+    .map(|s| NumericalFilletSupport::new(s, -&one, &mut dec).unwrap());
+    let law = NumericalRadiusLaw::into_corner(&circle, &one, 0, &run, &mut dec).unwrap();
+    let closed = NumericalFilletSpine::walk_with_law(
+        supports,
+        circle,
+        [zero.clone(), Rational::from_i64(4)],
+        [[Rational::from_i64(3), zero.clone()], [zero, -&one]],
+        Rational::parse("1e-6").unwrap(),
+        law,
+        &mut dec,
+    )
+    .unwrap();
+    let refusal =
+        NumericalSplineFillet::fit_section(closed, &NumericalFilletSection::IntoCorner, &mut dec)
+            .unwrap_err();
+    assert!(refusal.detail.contains("an open strip"), "{refusal:?}");
     let longer = BSplineCurve::new(
         1,
         guide.knots().to_vec(),

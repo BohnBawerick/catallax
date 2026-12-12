@@ -36,16 +36,30 @@ pub(crate) struct VertexSection {
 #[derive(Clone, Debug)]
 pub(crate) struct VertexBlend {
     pub source: VertexId,
-    pub faces: [FaceId; 3],
+    pub faces: Vec<FaceId>,
+    extra_contacts: Vec<([Rational; 3], [Rational; 2])>,
+    pub plane_edge: Option<(catallax_shapes::BSplineCurve, bool)>,
     pub ball: NumericalFilletCorner,
     /// Maps strip sections into the fitted patch's parameter chart.
     pub patch: Option<NumericalCornerPatch>,
     pub surface: Surface,
     pub sense: Sense,
-    pub sections: [VertexSection; 3],
+    pub sections: Vec<VertexSection>,
     // Read by the vertex controls in this module's tests.
     #[cfg_attr(not(test), allow(dead_code))]
     pub checks: Vec<NumericalCheck>,
+}
+
+impl VertexBlend {
+    pub(crate) fn contact(&self, i: usize) -> (&[Rational; 3], &[Rational; 2]) {
+        let shared = if self.plane_edge.is_some() { 2 } else { 3 };
+        if i < shared {
+            (&self.ball.contacts()[i], &self.ball.parameters()[i])
+        } else {
+            let (point, parameters) = &self.extra_contacts[i - shared];
+            (point, parameters)
+        }
+    }
 }
 
 struct FaceSeed {
@@ -310,24 +324,39 @@ fn corner(
     vertex: VertexId,
     ends: &[StripEnd],
     radius: &Rational,
-    fullness: Option<&Rational>,
+    fullness: Option<(&Rational, bool)>,
     tolerance: &Rational,
     dec: &mut Decider,
 ) -> Result<VertexBlend, Refusal> {
-    let convex = strip(chains, &ends[0]).convex;
-    if ends.iter().any(|end| strip(chains, end).convex != convex) {
-        return Err(bad(
-            "incident strips require incompatible material sides of one rolling ball",
-        ));
-    }
+    let convex_count = ends.iter().filter(|end| strip(chains, end).convex).count();
+    let mixed = convex_count != 0 && convex_count != ends.len();
+    let convex = convex_count * 2 > ends.len();
+    let mut reordered;
+    let ends = if mixed {
+        if !matches!(fullness, Some((_, true))) {
+            return Err(bad("mixed rounds require three square plane supports"));
+        }
+        // Start on the strip of opposite convexity. Its two side contacts
+        // are the two vertices shared with the other strips.
+        reordered = ends.to_vec();
+        let odd = ends
+            .iter()
+            .position(|end| strip(chains, end).convex != convex)
+            .expect("one odd strip");
+        reordered.swap(0, odd);
+        &reordered[..]
+    } else {
+        ends
+    };
     let point = model.geom().position(model.vertex(vertex).point);
     let near = [
         dec.enclose_budgeted_at(&point.x, BITS)?.mid(),
         dec.enclose_budgeted_at(&point.y, BITS)?.mid(),
         dec.enclose_budgeted_at(&point.z, BITS)?.mid(),
     ];
-    let mut seeds = Vec::<FaceSeed>::with_capacity(3);
-    let mut contacts = [[0usize; 2]; 3];
+    let count = ends.len();
+    let mut seeds = Vec::<FaceSeed>::with_capacity(count);
+    let mut contacts = vec![[0usize; 2]; count];
     for (index, end) in ends.iter().enumerate() {
         let source = strip(chains, end);
         for side in 0..2 {
@@ -335,10 +364,8 @@ fn corner(
             let found = if let Some(found) = seeds.iter().position(|seed| seed.face == face) {
                 found
             } else {
-                if seeds.len() == 3 {
-                    return Err(bad(
-                        "three incident strips do not bound one three-support vertex fan",
-                    ));
+                if seeds.len() == count {
+                    return Err(bad("incident strips do not bound one complete vertex fan"));
                 }
                 seeds.push(face_seed(model, source, side, &near, radius, dec)?);
                 seeds.len() - 1
@@ -346,29 +373,87 @@ fn corner(
             contacts[index][side] = found;
         }
     }
-    if seeds.len() != 3
-        || (0..3).any(|face| contacts.iter().flatten().filter(|&&i| i == face).count() != 2)
+    if seeds.len() != count
+        || (0..count).any(|face| contacts.iter().flatten().filter(|&&i| i == face).count() != 2)
     {
-        return Err(bad(
-            "incident section contacts do not form one three-sided vertex loop",
-        ));
+        return Err(bad("incident section contacts do not form one vertex loop"));
     }
-    let faces = std::array::from_fn(|i| seeds[i].face);
-    let parameters = std::array::from_fn(|i| seeds[i].parameters.clone());
-    let supports: [NumericalFilletSupport; 3] = seeds
-        .into_iter()
-        .map(|seed| {
+    let mut faces: Vec<_> = seeds.iter().map(|seed| seed.face).collect();
+    // The first two faces and a third isolate the centre. Each additional
+    // face must reproduce that same centre, not merely a ball of like size.
+    let solve = |third: usize, dec: &mut Decider| {
+        let triple = [&seeds[0], &seeds[1], &seeds[third]];
+        let parameters = triple.map(|seed| seed.parameters.clone());
+        let [a, b, c] = triple.map(|seed| {
             NumericalFilletSupport::new(
                 model.geom().surface(model.face(seed.face).surface).clone(),
-                seed.offset,
+                seed.offset.clone(),
                 dec,
             )
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .try_into()
-        .map_err(|_| bad("vertex support inventory changed"))?;
-    let ball = NumericalFilletCorner::solve(&supports, parameters, tolerance.clone(), dec)?;
-    let mut sections = Vec::with_capacity(3);
+        });
+        NumericalFilletCorner::solve(&[a?, b?, c?], parameters, tolerance.clone(), dec)
+    };
+    let ball = solve(2, dec)?;
+    let mut extra_contacts = Vec::with_capacity(count - 3);
+    for i in 3..count {
+        let other = solve(i, dec)?;
+        let gap = (0..3).fold(Rational::zero(), |sum, j| {
+            sum + (&other.centre()[j] - &ball.centre()[j]).abs()
+        });
+        if gap > tolerance.mul_pow2(-3) {
+            return Err(bad("the vertex fan does not share one rolling centre"));
+        }
+        extra_contacts.push((other.contacts()[2].clone(), other.parameters()[2].clone()));
+    }
+    // On the common plane of the two like strips the contacts are distinct.
+    // Reflect each side centre through its support. Twice the odd strip's
+    // section, translated onto the plane, joins the two resulting contacts.
+    let mut plane_edge = None;
+    if mixed {
+        let surface = model.geom().surface(model.face(faces[2]).surface);
+        faces.push(faces[2]);
+        for side in 0..2 {
+            let xyz: [Rational; 3] = std::array::from_fn(|i| {
+                &ball.contacts()[2][i]
+                    + &(&ball.contacts()[side][i] - &ball.centre()[i]).mul_pow2(1)
+            });
+            let [x, y, z] = xyz.clone();
+            let uv = crate::numerical_embedding::surface_parameters(
+                surface,
+                &catallax_shapes::Point3::new(x.into(), y.into(), z.into()),
+                tolerance,
+                dec,
+            )?;
+            extra_contacts.push((xyz, uv));
+        }
+        let sine = 0.5f64.sqrt();
+        let step = Rational::from_f64_exact(
+            6.0 * fullness.expect("square patch").0.to_f64_nearest() * sine
+                / (5.0 * (1.0 + 2.0 * sine)),
+        )
+        .expect("finite step");
+        let mut controls = Vec::with_capacity(6);
+        for k in 0..6 {
+            let side = usize::from(k >= 3);
+            let factor = &step * &Rational::from_i64(k.min(5 - k));
+            let [x, y, z] = std::array::from_fn(|i| {
+                &extra_contacts[side].0[i]
+                    + &(&factor * &(&extra_contacts[1 - side].0[i] - &ball.contacts()[2][i]))
+            });
+            controls.push(catallax_shapes::Point3::new(x.into(), y.into(), z.into()));
+        }
+        let curve = catallax_shapes::BSplineCurve::new(
+            5,
+            [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]
+                .map(Rational::from_i64)
+                .to_vec(),
+            controls,
+            vec![catallax_numbers::Real::one(); 6],
+            dec,
+        )?;
+        plane_edge = Some((curve, true));
+    }
+    let mut sections = Vec::with_capacity(count);
     let mut checks = Vec::new();
     if fullness.is_none() {
         checks.reserve(4);
@@ -383,10 +468,21 @@ fn corner(
     }
     for (index, end) in ends.iter().enumerate() {
         let source = strip(chains, end);
+        let mut pair = contacts[index];
+        let reflected;
+        let centre = if mixed && index != 0 {
+            let side = *pair.iter().min().expect("a contact pair");
+            reflected =
+                std::array::from_fn(|i| &ball.contacts()[side][i].mul_pow2(1) - &ball.centre()[i]);
+            pair = pair.map(|i| if i == 2 { 2 + side } else { i });
+            &reflected
+        } else {
+            ball.centre()
+        };
         let section = VertexSection {
             strip: *end,
-            tau: section_tau(source, ball.centre(), tolerance, dec)?,
-            contacts: contacts[index],
+            tau: section_tau(source, centre, tolerance, dec)?,
+            contacts: pair,
             reversed: false,
         };
         // A patch's sections are measured against its carrier where their
@@ -401,17 +497,25 @@ fn corner(
         sections.push(section);
     }
     // Orient the section cycle through its shared support contacts.
-    let start = sections[0].contacts[0];
-    let mut current = sections[0].contacts[1];
-    for index in 1..3 {
-        let next = (index..3)
+    if mixed {
+        let first = sections
+            .iter()
+            .position(|s| s.contacts.contains(&2))
+            .expect("first plane contact");
+        sections.swap(0, first);
+        sections[0].reversed = sections[0].contacts[1] == 2;
+    }
+    let start = sections[0].contacts[usize::from(sections[0].reversed)];
+    let mut current = sections[0].contacts[usize::from(!sections[0].reversed)];
+    for index in 1..count {
+        let next = (index..count)
             .find(|&j| sections[j].contacts.contains(&current))
             .ok_or_else(|| bad("vertex sections do not close through their source supports"))?;
         sections.swap(index, next);
         sections[index].reversed = sections[index].contacts[1] == current;
         current = sections[index].contacts[usize::from(!sections[index].reversed)];
     }
-    if current != start {
+    if current != if mixed { 3 } else { start } {
         return Err(bad("vertex section cycle is open"));
     }
     let contact_order = [
@@ -419,8 +523,14 @@ fn corner(
         sections[1].contacts[usize::from(sections[1].reversed)],
         sections[2].contacts[usize::from(sections[2].reversed)],
     ];
-    let rays: [[Rational; 3]; 3] = contact_order
-        .map(|contact| std::array::from_fn(|i| &ball.contacts()[contact][i] - &ball.centre()[i]));
+    let rays: [[Rational; 3]; 3] = contact_order.map(|contact| {
+        let point = if contact < 3 {
+            &ball.contacts()[contact]
+        } else {
+            &extra_contacts[contact - 3].0
+        };
+        std::array::from_fn(|i| &point[i] - &ball.centre()[i])
+    });
     let orientation = (0..3).fold(Rational::zero(), |sum, i| {
         let (j, k) = ((i + 1) % 3, (i + 2) % 3);
         sum + &rays[0][i] * &(&(&rays[1][j] * &rays[2][k]) - &(&rays[1][k] * &rays[2][j]))
@@ -430,15 +540,39 @@ fn corner(
             "vertex contacts do not orient a finite spherical sector",
         ));
     }
-    if (orientation.sign() == Sign::Positive) != convex {
+    let reverse = if mixed {
+        orientation.sign() == Sign::Positive
+    } else {
+        (orientation.sign() == Sign::Positive) != convex
+    };
+    if reverse {
+        if let Some((_, reversed)) = &mut plane_edge {
+            *reversed = false;
+        }
         sections.reverse();
         for section in &mut sections {
             section.reversed = !section.reversed;
         }
     }
-    let patch = fullness
-        .map(|fullness| NumericalCornerPatch::fit(&ball, fullness, dec))
-        .transpose()?;
+    let patch = match fullness {
+        None => None,
+        Some((fullness, true)) if !mixed => Some(NumericalCornerPatch::fit(&ball, fullness, dec)?),
+        Some(_) => {
+            let rims: Vec<_> = sections
+                .iter()
+                .map(|section| {
+                    let surface = strip(chains, &section.strip).fillet.surface().source();
+                    (surface, &section.tau)
+                })
+                .collect();
+            Some(NumericalCornerPatch::fit_sections(
+                &ball,
+                &rims,
+                plane_edge.as_ref().map(|(curve, _)| curve),
+                dec,
+            )?)
+        }
+    };
     Ok(VertexBlend {
         source: vertex,
         faces,
@@ -449,9 +583,9 @@ fn corner(
         sense: if convex { Sense::Same } else { Sense::Reversed },
         patch,
         ball,
-        sections: sections
-            .try_into()
-            .map_err(|_| bad("vertex section inventory changed"))?,
+        sections,
+        extra_contacts,
+        plane_edge,
         checks,
     })
 }
@@ -506,18 +640,16 @@ pub(crate) fn construct(
     Ok(result)
 }
 
-/// The patch that closes three strips of curvature-continuous end sections
-/// at the vertex `at` (RECIPE.md section 4.5.3). Every other strip end must
-/// be alone at its vertex.
-pub(crate) fn construct_patch(
+/// Close each approved vertex fan once; an intervening strip belongs to both.
+pub(crate) fn construct_patches(
     model: &Model,
     chains: &[RolledChain],
-    at: VertexId,
+    vertices: &std::collections::BTreeMap<VertexId, bool>,
     radius: &Rational,
     fullness: &Rational,
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<VertexBlend, Refusal> {
+) -> Result<Vec<VertexBlend>, Refusal> {
     let mut ends = Vec::new();
     for (chain, group) in chains.iter().enumerate() {
         for (index, source) in group.strips.iter().enumerate() {
@@ -537,24 +669,25 @@ pub(crate) fn construct_patch(
         }
     }
     ends.sort_unstable_by_key(|&(vertex, end)| (vertex, end.chain, end.strip, end.source_end));
-    let mut result = None;
+    let mut result = Vec::with_capacity(vertices.len());
     for group in ends.chunk_by(|a, b| a.0 == b.0) {
         dec.charge_work(1)?;
-        match (group.len(), group[0].0 == at) {
-            (3, true) => {
-                let sections = [group[0].1, group[1].1, group[2].1];
-                result = Some(corner(
+        let at = group[0].0;
+        match (group.len(), vertices.get(&at)) {
+            (3..=5, Some(&square)) => {
+                let sections: Vec<_> = group.iter().map(|entry| entry.1).collect();
+                result.push(corner(
                     model,
                     chains,
                     at,
                     &sections,
                     radius,
-                    Some(fullness),
+                    Some((fullness, square)),
                     tolerance,
                     dec,
                 )?);
             }
-            (1, false) => (),
+            (1, None) => (),
             _ => {
                 return Err(bad(
                     "curvature-continuous strips meet at a vertex that has no corner patch",
@@ -562,7 +695,10 @@ pub(crate) fn construct_patch(
             }
         }
     }
-    result.ok_or_else(|| bad("no three strips end at the corner's vertex"))
+    if result.len() != vertices.len() {
+        return Err(bad("a selected vertex has no incident patch"));
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -625,7 +761,7 @@ mod tests {
                     };
                     assert_eq!(surface.radius.rational_ref(), Some(&radius));
                     assert_eq!(vertex.sense, Sense::Same);
-                    assert_eq!(vertex.faces.into_iter().collect::<BTreeSet<_>>().len(), 3);
+                    assert_eq!(vertex.faces.iter().collect::<BTreeSet<_>>().len(), 3);
                     for section in &vertex.sections {
                         let source = strip(&chains, &section.strip);
                         let curve = source.fillet.spine().centre_curve();

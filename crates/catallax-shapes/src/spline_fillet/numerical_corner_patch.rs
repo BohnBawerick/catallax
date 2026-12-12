@@ -42,6 +42,9 @@
 use super::*;
 use crate::BSplineSurface;
 
+#[path = "numerical_corner_sections.rs"]
+mod sections;
+
 const DEGREE: usize = 5;
 /// Spans along each side of the carrier, tried in turn until the fit meets
 /// its two limits.
@@ -502,7 +505,8 @@ impl NumericalCornerPatch {
             }
             return Self::admitted(
                 corner.centre(),
-                shape,
+                shape.radius,
+                [shape.world(0), shape.world(1), shape.world(2)],
                 [across, upright],
                 spans,
                 &heights,
@@ -520,7 +524,8 @@ impl NumericalCornerPatch {
     /// stand over the Greville points of the rectangle at those heights.
     fn admitted(
         centre: &[Rational; 3],
-        shape: Shape,
+        radius: f64,
+        directions: [[f64; 3]; 3],
         ranges: [[f64; 2]; 2],
         spans: usize,
         heights: &[f64],
@@ -539,7 +544,6 @@ impl NumericalCornerPatch {
                 .sum();
             range[0] + (range[1] - range[0]) * sum as f64 / (DEGREE * spans) as f64
         };
-        let directions = [shape.world(0), shape.world(1), shape.world(2)];
         let mut controls = Vec::with_capacity(count * count);
         for i in 0..count {
             dec.charge_work(count as u64)?;
@@ -548,7 +552,7 @@ impl NumericalCornerPatch {
                 let v = greville(ranges[1], j);
                 let h = heights[i * count + j];
                 let coordinate = |axis: usize| -> Result<Real, Refusal> {
-                    let offset = shape.radius
+                    let offset = radius
                         * (u * directions[0][axis]
                             + v * directions[1][axis]
                             + h * directions[2][axis]);
@@ -586,12 +590,12 @@ impl NumericalCornerPatch {
         let determinant = u.dot(&dual_u);
         let mut rows = Vec::with_capacity(2);
         for (dual, range) in [dual_u, dual_v].into_iter().zip(ranges) {
-            let per = spans as f64 / ((range[1] - range[0]) * shape.radius);
+            let per = spans as f64 / ((range[1] - range[0]) * radius);
             let scale = &rational(per)? / &determinant;
             let crate::RVector3 { x, y, z } = dual.scaled(&scale);
             let row = [x, y, z];
             let origin = row.iter().zip(centre).fold(
-                rational(range[0] * shape.radius * per)?,
+                rational(range[0] * radius * per)?,
                 |sum, (coefficient, coordinate)| sum + coefficient * coordinate,
             );
             let [x, y, z] = row;

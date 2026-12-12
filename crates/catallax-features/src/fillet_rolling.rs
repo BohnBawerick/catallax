@@ -115,9 +115,8 @@ fn support(
 /// and at the other end (RECIPE.md section 4.5.2).
 pub(crate) type Laws = BTreeMap<EdgeId, (VertexId, [Rational; 2])>;
 
-/// The end of an edge that runs into the operation's corner, its start (0)
-/// or its end (1), and the run (RECIPE.md section 4.5.3).
-pub(crate) type Runs = BTreeMap<EdgeId, (usize, NumericalCornerRun)>;
+/// Runs indexed by source edge, then by its start (0) and end (1).
+pub(crate) type Runs = BTreeMap<EdgeId, [Option<NumericalCornerRun>; 2]>;
 
 /// What every strip carries.
 pub(crate) struct Profile<'a> {
@@ -268,7 +267,7 @@ pub(crate) fn construct_profile(
             // The run into a corner at one of this edge's ends, by the
             // guide's end: the guide may run the other way from the edge.
             let run = match profile.runs.and_then(|runs| runs.get(&source.edge)) {
-                Some((end, run)) if law.is_none() && !is_ring => {
+                Some(runs) if law.is_none() && !is_ring => {
                     let start = model
                         .edge(source.edge)
                         .start
@@ -279,7 +278,11 @@ pub(crate) fn construct_profile(
                         let d = from.minus(end);
                         *gap = dec.enclose_budgeted_at(&d.dot(&d), 128)?.mid();
                     }
-                    Some((if gaps[0] <= gaps[1] { *end } else { 1 - *end }, run))
+                    let mut ordered = runs.each_ref().map(Option::as_ref);
+                    if gaps[0] > gaps[1] {
+                        ordered.reverse();
+                    }
+                    Some(ordered)
                 }
                 _ => None,
             };
@@ -389,11 +392,10 @@ pub(crate) fn construct_profile(
                 })
             });
             let law = match (&run, law) {
-                (Some((end, run)), _) => Some(NumericalRadiusLaw::into_corner(
+                (Some(runs), _) => Some(NumericalRadiusLaw::into_corners(
                     &guide.curve,
                     radius,
-                    *end,
-                    run,
+                    *runs,
                     dec,
                 )?),
                 (None, law) => law

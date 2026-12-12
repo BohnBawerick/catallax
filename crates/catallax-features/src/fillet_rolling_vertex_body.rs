@@ -37,7 +37,7 @@ pub(crate) fn build(
         .collect();
     let mut face_indices = BTreeMap::<FaceId, usize>::new();
     for corner in corners {
-        for face in corner.faces {
+        for &face in &corner.faces {
             if let std::collections::btree_map::Entry::Vacant(entry) = face_indices.entry(face) {
                 let name = format!("{face:?}");
                 let index = face_keys

@@ -350,12 +350,7 @@ fn on_patch(
         carrier.evaluate_box([&uv[0], &uv[0]], [&uv[1], &uv[1]], BITS, dec)
     };
     let contact = |index: usize, dec: &mut Decider| -> Result<BoundaryContact, Refusal> {
-        let xyz = vertex
-            .ball
-            .contacts()
-            .get(index)
-            .ok_or_else(|| bad("fixed section has no common-ball contact"))?
-            .clone();
+        let xyz = vertex.contact(index).0.clone();
         let uv = patch.parameters(&xyz);
         if gap(&enclosed(&xyz), &on_carrier(&uv, dec)?) > *tolerance {
             return Err(bad(

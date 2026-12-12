@@ -198,12 +198,11 @@ answer of `fillet`, `fillet_variable` and `fillet_g2`.
   check looks at cylinders only, and only at the seam's own segment: a rim
   vertex on the same meridian beyond the seam's end leaves the body as it
   was, and a unit test pins both. No edge the fillet was asked to round is
-  the arc that is cut. Where the ring above the seam is itself rounded, its
-  strip is walked from where the ring's circle starts, so the seam ends
-  under that point if a rim arc passes clear below it, and the strip's
-  start is read from the embedding the strips are published on. The body
-  is embedded before the walk only where some band could need such a
-  vertex. A body whose seam is clear takes the old path, in the old order.
+  the arc that is cut, which a second unit test pins. A ring's strip starts
+  at the vertex the embedding gives its ring, read from the embedding the
+  strips are published on, and the body is embedded before the walk only
+  where some band could need a seam vertex. A body whose seam is clear
+  takes the old path, in the old order.
 - **A tangent face that cuts the strip.** The peg's wall is tangent to the
   bar's front face along the line where the rolled edge ends, and no edge
   runs on from there. The check of the second batch now refuses only where
@@ -212,20 +211,28 @@ answer of `fillet`, `fillet_variable` and `fillet_g2`.
   cut's first station is singular, so the cut is marched from that rail
   (`trace_touching`, `solve_touching` and `solve_leaving` in
   `crates/catallax-shapes/src/spline_fillet/numerical.rs`). The march is
-  tried only after the ordinary cut refuses.
+  tried only after the ordinary cut refuses, and only by the cut: a walk
+  that asked for no tangent start never takes the touching equations.
 - **Corner patches.** RECIPE.md section 4.5.3 defines the patch that closes
   three strips at a corner of plane faces square to each other. Its carrier
   is fitted in `numerical_corner_patch.rs`: a quintic spline graph on
   whole-number knots, with the three sections weighted 100 to 1 in the fit.
   `fillet_numerical_vertex.rs` builds the corner's ball and sections as it
   does for a sphere corner, and `fillet_rolling_corner_body.rs` publishes
-  strips that end on a patch at some ends and on a face at the others. A
+  strips that end on the patch at one end and on a face at the other. A
   strip that ends on a plane square to its edge ends on its own section
-  there, with no march.
+  there, with no march. One patch is built in an operation. A selection
+  with two corners of three edges refuses by name, and so do more than
+  three selected edges at one vertex. The same rule is read from the
+  selected edges by the exact builders, the fitted route and the edit of
+  a body with tolerant entities: where no vertex has three, a curvature
+  corner changes nothing.
 - **Rounds that pass into the corner.** With `"corner": "curvature"` the
   rolling ball's rounds pass from their arc to the corner's section within
-  the setback (`NumericalRadiusLaw::into_corners`,
-  `NumericalFilletSection::IntoCorner`). The step between them is made of
+  the setback (`NumericalRadiusLaw::into_corner`,
+  `NumericalFilletSection::IntoCorner`). Only a round that ends at the
+  corner does: any other round in the selection keeps the ball's arc. The
+  step between them is made of
   three cubics on stations at binary fractions of the edge's parameter, so
   along a straight edge the fitted strip's cubic spans reproduce it from 13
   stations. `station_slopes` takes the stations where the pieces meet and
@@ -275,18 +282,15 @@ were read with OpenCASCADE through cadquery-ocp 8.0.1.1
 | Body | Faces | OpenCASCADE volume (mm³) | Closed form (mm³) | Build work | STEP export work |
 | --- | --- | --- | --- | --- | --- |
 | Block into a cylinder, G2 2 | 8 | 13972.999521 | 13972.999529 | 10.1M | 0.6M |
-| Peg front, G2 2 | 8 | 9395.419890 | 9395.419890 | 36.6M | 0.8M |
-| Block and rod, the rod's top rim, G2 2 | 8 | 13957.076905 | 13957.076908 | 38.1M | 12.5M |
+| Peg front, G2 2 | 8 | 9395.419890 | 9395.419890 | 35.9M | 0.8M |
 | Box corner, G2 3 | 10 | 23892.808994 | none | 8.4M | 8.1M |
 | Pocket corner, G2 2 | 15 | 21029.053701 | none | 8.4M | 8.4M |
-| Bar corner beside its peg, G2 2 | 11 | 9382.064450 | none | 39.1M | 10.1M |
+| Bar corner beside its peg, G2 2 | 11 | 9382.064450 | none | 38.4M | 10.1M |
 | Box corner, ball 5, curvature corner | 10 | 47406.635213 | none | 50.0M | 65.4M |
 | Box corner, ball 3, setback 3.5 | 10 | 23835.743395 | none | 49.8M | 63.9M |
 
-The closed forms integrate the section over the strip's length to the wall,
-or round the rim's axis. The rim's body is no agreed case: it shows a ring
-rounded over a band that needed a seam vertex, which ends at (10, 0, 15)
-under the ring's start. A corner has no closed form. The box corner leaves 2.43 mm³ more than three rounds
+The closed forms integrate the section over the strip's length to the wall.
+A corner has none. The box corner leaves 2.43 mm³ more than three rounds
 run whole to the vertex would, and the pocket corner 0.72 mm³ less, both
 inside the cube of side `r` at the vertex.
 
@@ -324,10 +328,13 @@ work to the unit: the box edge 8,371, two edges 14,578, the pipe root
   taken from the carrier's parameter rectangle, as OpenCASCADE's is, is that
   much too large.
 - A ring's strip fits only when it starts where the ring's own curve starts.
-  A ring on a band that needs a seam vertex therefore builds where a rim arc
-  passes clear below that start. Elsewhere, and on a cylinder whose frame is
-  turned away from the world axis the rings share, the strip refuses by
-  name, as it did before this batch.
+  A ring on a band that needs a seam vertex starts at the seam's new end
+  instead and refuses by name in its strip fit, as it did before this
+  batch for a different start. Placing the seam under the ring's start
+  builds the rod's top rim of the block and rod at 38.1M, with an
+  OpenCASCADE volume of 13957.076905 mm³ against 13957.076908 in closed
+  form. That is left for the next batch, with several patches in one
+  operation and strips that run into a patch at both ends.
 - A corner of rolling-ball rounds costs 50M to build and 65M to export, most
   of it in the three rounds' strips, whose sections are rational and whose
   stations are many. Two such corners in one step would pass the 100M

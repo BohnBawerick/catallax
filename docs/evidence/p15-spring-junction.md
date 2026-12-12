@@ -77,7 +77,7 @@ line against one.
   rejects its own step, or the caller declines its witness, the exact probe
   takes that same step before any shorter step from that arc. This keeps
   main's depth order within each arc. A section arc goes first only if it
-  belongs to this chart, has a rational span, and every barrier is a patch
+  belongs to this chart, visits only rational spans, and every barrier is a patch
   boundary row, a recorded wall row or a section on the same chart.
   Exact-only searches keep their boundary order. On P8 the same-step retry
   costs 7,176 work units on the part and 6,088 on its edit, under 0.01%.

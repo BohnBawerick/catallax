@@ -80,10 +80,10 @@ impl PatchSectionBranch {
         &self.charts
     }
 
-    /// Whether a knot span visited by the branch has rational homogeneous
-    /// coefficients. Only such a span can supply a rational chart probe.
-    pub fn has_rational_span(&self) -> bool {
-        self.cells.iter().any(|cell| {
+    /// Whether every knot span visited by the branch has rational homogeneous
+    /// coefficients. A clipped edge may start anywhere on the branch.
+    pub fn spans_are_rational(&self) -> bool {
+        self.cells.iter().all(|cell| {
             self.span(cell)
                 .coordinates
                 .iter()

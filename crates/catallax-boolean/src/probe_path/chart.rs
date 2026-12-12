@@ -44,7 +44,7 @@ pub(crate) fn order_starts(
     let source = |coedge: &CoedgeId| {
         let curve = model.edge(model.coedge(*coedge).edge).curve;
         matches!(model.geom().curve(curve), Curve::PatchSection(branch)
-            if on_patch(branch, patch) && branch.has_rational_span())
+            if on_patch(branch, patch) && branch.spans_are_rational())
     };
     if dec.policy().max_precision_bits == 0 || !coedges.iter().any(source) {
         return false;
@@ -320,6 +320,46 @@ mod tests {
         let atlases = RationalAtlas::partition(algebraic, [false, false], &mut dec).unwrap();
         let algebraic_cut = atlases[0].sections(&clip, &mut dec).unwrap();
         let algebraic_arc = &algebraic_cut.branches()[0];
+        // Same z section on [0,2] × [0,1], with a wide XY footprint so
+        // both spans admit one chart. Only the last y control row is shifted.
+        let u_knots = [0, 0, 0, 1, 2, 2, 2].map(Rational::from_i64).to_vec();
+        let v_knots = [0, 0, 0, 1, 1, 1].map(Rational::from_i64).to_vec();
+        let mut controls = Vec::new();
+        for (row, (x2, q2)) in [(0, 0), (1, 1), (3, 7), (4, 12)].into_iter().enumerate() {
+            let x = Real::from_i64(64 * x2);
+            let q = &Real::from_i64(q2) * &half;
+            for (y, z) in linear.iter().zip(&quadratic) {
+                let y = y * &Real::from_i64(128);
+                let y = if row == 3 { &y + &stretch } else { y };
+                controls.push(Point3::new(x.clone(), y, &q * z));
+            }
+        }
+        let spline = BSplineSurface::new(
+            [2, 2],
+            [u_knots, v_knots],
+            [4, 3],
+            controls,
+            vec![Real::one(); 12],
+            &mut dec,
+        )
+        .unwrap();
+        let mixed = RationalPatch::new(spline, &mut dec).unwrap();
+        let mixed_cut = mixed.sections(&clip, &mut dec).unwrap();
+        let [mixed_arc] = mixed_cut.branches() else {
+            panic!("expected one section across both spans")
+        };
+        assert!(
+            mixed_arc
+                .display_cells()
+                .any(|(_, _, bounds, _)| bounds[0][1] <= Rational::one())
+        );
+        let (_, _, _, clipped) = mixed_arc
+            .display_cells()
+            .find(|(_, _, bounds, _)| bounds[0][0] >= Rational::one())
+            .unwrap();
+        let clipped = clipped
+            .each_ref()
+            .map(|uv| mixed.point_at(uv, &mut dec).unwrap());
         let mut model = Model::new();
         let edge = |model: &mut Model, curve: Curve, ends: [Point3; 2]| {
             let curve = model.geom_mut().add_curve(curve);
@@ -351,27 +391,34 @@ mod tests {
             dir: ends[1].minus(&ends[0]),
         };
         let interior_trim = edge(&mut model, Curve::Line(line), ends);
-        for (support, branch, row_z, preferred) in [
-            (patch, arc, Real::zero(), true),
-            (&flat, arc, quarter, false),
+        for (support, branch, ends, preferred) in [
+            (patch, arc, arc.endpoints(), true),
+            (&flat, arc, arc.endpoints(), false),
+            (&mixed, mixed_arc, clipped, false),
             (
                 &algebraic_arc.charts()[0],
                 algebraic_arc,
-                Real::zero(),
+                algebraic_arc.endpoints(),
                 false,
             ),
         ] {
-            let section = edge(
-                &mut model,
-                Curve::PatchSection(branch.clone()),
-                branch.endpoints(),
-            );
+            let section = edge(&mut model, Curve::PatchSection(branch.clone()), ends);
             let surface = Surface::BSpline(SplineSupport::RationalPatch(support.clone()));
             let id = model.geom_mut().add_surface(surface.clone());
             let row = edge(
                 &mut model,
                 Curve::BSpline(support.boundary(SplineBoundary::VMin)),
-                [Real::zero(), Real::one()].map(|x| Point3::new(x, Real::zero(), row_z.clone())),
+                support.domain()[0].each_ref().map(|u| {
+                    support
+                        .point_at(
+                            &[
+                                Real::from(u.clone()),
+                                Real::from(support.domain()[1][0].clone()),
+                            ],
+                            &mut dec,
+                        )
+                        .unwrap()
+                }),
             );
             let original = [row, section];
             let boundary = original.map(|c| model.coedge(c).edge);

@@ -245,6 +245,30 @@ fn a_discarded_task_cannot_place_a_point_for_its_writer() {
 }
 
 #[test]
+fn a_kept_corner_does_not_exhaust_an_otherwise_complete_request() {
+    use catallax_numbers::{operation_work_left, with_operation_budget};
+
+    let uv = [r("0"), r("0")];
+    for keep in [false, true] {
+        let patch = saddle(false, &mut Decider::default());
+        let (at, work) = with_operation_budget(1_000_000, || {
+            let mut dec = Decider::default();
+            if keep {
+                patch.point_kept([1, 1], &uv, &mut dec).unwrap();
+            }
+            dec.charge_traversal(operation_work_left().unwrap())
+                .unwrap();
+            patch
+                .parameters_at(&Point3::origin(), &mut dec)
+                .unwrap()
+                .unwrap()
+        });
+        assert_parameters(at, &uv);
+        assert!(!work.exhausted);
+    }
+}
+
+#[test]
 fn a_request_reuses_its_placement_only_while_it_can_continue() {
     use catallax_numbers::{current_operation_work, operation_work_left, with_operation_budget};
     use std::time::Instant;

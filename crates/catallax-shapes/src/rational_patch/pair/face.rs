@@ -232,7 +232,7 @@ pub(super) fn face_excluded(
     }
     if !border_cell.clearly_meets(other, Some(edge), dec)?
         && apart(
-            &border_cell.slab(&other.frame[0], Some(edge), dec)?,
+            &border_cell.edge_slab(&other.frame[0], edge, dec)?,
             &other.own[0],
             dec,
         )?

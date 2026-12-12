@@ -888,7 +888,7 @@ impl Cell {
             box_of(&mut (0..=nu).map(|i| i * stride + nv), dec)?,
         ];
         let frame = [frame_of(&coarse, [nu, nv], dec)?];
-        let own = [slab_of(&coarse, &frame[0], None, [nu, nv], dec)?];
+        let own = [slab_of(&coarse, &frame[0], 0..coarse.len(), dec)?];
         let rough = Rough::of(&coarse, &frame[0], &own[0]);
         let mut extent = Rational::zero();
         for [lo, hi] in &bbox {
@@ -986,22 +986,20 @@ impl Cell {
     pub(super) fn hull(&self) -> Hull<'_> {
         Hull {
             coarse: &self.coarse,
-            degree: self.degree,
             frame: &self.frame[0],
             own: &self.own[0],
             rough: &self.rough,
         }
     }
 
-    /// The range of `direction . P` over the patch on the cell, or on one of
-    /// its borders.
-    pub(super) fn slab(
+    /// The range of `direction . P` over one of the cell's borders.
+    pub(super) fn edge_slab(
         &self,
         direction: &[Rational; 3],
-        edge: Option<usize>,
+        edge: usize,
         dec: &mut Decider,
     ) -> Result<[Rational; 2], Refusal> {
-        slab_of(&self.coarse, direction, edge, self.degree, dec)
+        slab_of(&self.coarse, direction, self.edge_indices(edge), dec)
     }
 
     /// The exact box of the controls. Only the request's own thread asks,
@@ -1358,7 +1356,6 @@ fn frame_of(
 #[derive(Clone, Copy)]
 pub(super) struct Hull<'a> {
     coarse: &'a [[[Rational; 2]; 3]],
-    degree: [usize; 2],
     pub(super) frame: &'a [Rational; 3],
     pub(super) own: &'a [Rational; 2],
     rough: &'a Rough,
@@ -1381,7 +1378,7 @@ impl Hull<'_> {
         direction: &[Rational; 3],
         dec: &mut Decider,
     ) -> Result<[Rational; 2], Refusal> {
-        slab_of(self.coarse, direction, None, self.degree, dec)
+        slab_of(self.coarse, direction, 0..self.coarse.len(), dec)
     }
 }
 
@@ -1455,7 +1452,7 @@ impl Root {
 
     pub(super) fn slabs(&self, dec: &mut Decider) -> Result<RootSlabs, Refusal> {
         let frame = frame_of(&self.coarse, self.degree, dec)?;
-        let own = slab_of(&self.coarse, &frame, None, self.degree, dec)?;
+        let own = slab_of(&self.coarse, &frame, 0..self.coarse.len(), dec)?;
         let rough = Rough::of(&self.coarse, &frame, &own);
         Ok(RootSlabs { frame, own, rough })
     }
@@ -1463,7 +1460,6 @@ impl Root {
     pub(super) fn hull<'a>(&'a self, slabs: &'a RootSlabs) -> Hull<'a> {
         Hull {
             coarse: &self.coarse,
-            degree: self.degree,
             frame: &slabs.frame,
             own: &slabs.own,
             rough: &slabs.rough,
@@ -1500,14 +1496,9 @@ fn small_direction(n: &[Rational; 3], dec: &mut Decider) -> Result<[Rational; 3]
 fn slab_of(
     boxes: &[[[Rational; 2]; 3]],
     direction: &[Rational; 3],
-    edge: Option<usize>,
-    degree: [usize; 2],
+    indices: impl IntoIterator<Item = usize>,
     dec: &mut Decider,
 ) -> Result<[Rational; 2], Refusal> {
-    let indices: Vec<usize> = match edge {
-        Some(edge) => edge_indices(degree, edge),
-        None => (0..boxes.len()).collect(),
-    };
     let mut out: Option<[Rational; 2]> = None;
     for k in indices {
         let mut total = [Rational::zero(), Rational::zero()];

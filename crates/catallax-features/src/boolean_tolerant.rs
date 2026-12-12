@@ -1237,7 +1237,6 @@ mod tests {
             BooleanKind::Subtract,
             "clear",
             &|_| Vec::new(),
-            false,
             &mut dec,
         )
         .unwrap();

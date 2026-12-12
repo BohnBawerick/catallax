@@ -2531,10 +2531,10 @@ fn check_boundaries(
             let contained = inside_loop(&hole[0].uv[0], other, dec)?;
             // A chord polygon misplaces a witness that lies between a chord
             // and its arc. A cleared complete rim is also decided against
-            // the arcs themselves.
+            // the arcs themselves, from the same witness.
             let rim_inside = || match &cleared_circles {
-                Some(rims) if hole_circle => rims.inside(i, j, other),
-                Some(rims) if other_circle => rims.inside(j, i, hole),
+                Some(rims) if hole_circle => rims.inside(i, j, &hole[0].uv[0], other),
+                Some(rims) if other_circle => rims.inside(j, i, &other[0].uv[0], hole),
                 _ => None,
             };
             if j == 0 {

@@ -495,21 +495,19 @@ impl HoldingArc {
     /// Whether the declared ends `a` and `b` settle how far the arc turns.
     ///
     /// `offset` bounds the sine of the angle at the centre between a
-    /// declared end and the arc's own end. `lean` bounds the sine of the
-    /// angle by which a leaning circle's image runs ahead of the circle or
-    /// behind it. So the arc's turn is within twice both angles of its span,
-    /// and it ends at the second declared end. The turns that end there are
-    /// whole turns apart. `passes_start` takes the one nearest the span,
-    /// and that is the arc's turn unless the next nearest is within those
-    /// bounds too. Then two turns fit, and the ends do not place the arc.
+    /// declared end and the arc's own end, and clearance keeps it under
+    /// one. `lean` bounds the sine of the angle by which a leaning circle's
+    /// image runs ahead of the circle or behind it. So the arc's turn is
+    /// within twice both angles of its span, and it ends at the second
+    /// declared end. The turns that end there are whole turns apart.
+    /// `passes_start` takes the one nearest the span, and that is the arc's
+    /// turn unless the next nearest is within those bounds too. Then two
+    /// turns fit, and the ends do not place the arc.
     ///
     /// A circle in the plane does not lean, and clearance kept both its
     /// offsets under a quarter turn, so its ends always settle the turn.
     fn placed(&self, [a, b]: &[[Rational; 2]; 2], lean: &Rational, offset: &Rational) -> bool {
         let one = Rational::one();
-        if *offset >= one {
-            return false;
-        }
         let (lean_sq, offset_sq) = (lean * lean, offset * offset);
         // Both angles together under a quarter turn: the next nearest turn
         // is over a half turn from the span, beyond the bounds.
@@ -613,38 +611,42 @@ impl<'a> ClearedCircles<'a> {
     }
 
     /// Whether the complete rim `circle` lies inside `boundary`, decided
-    /// against that boundary's lines and arcs. `sampled` is the boundary's
-    /// polygon, with `SUBDIVISIONS` chords for each trim. It is `None` when
-    /// no arc's carrier holds the rim, and the polygon witness then stands.
+    /// against that boundary's lines and arcs. `witness` is the rim's point
+    /// that the polygon check tests, and `sampled` is the boundary's polygon
+    /// from that check, with `SUBDIVISIONS` chords for each trim. The answer
+    /// is `None` when no arc's carrier holds the rim, and the polygon witness
+    /// then stands.
     ///
-    /// Clearance left the rim's whole disk off the boundary, so every point
-    /// of the disk has the same answer and the centre gives it. The boundary
-    /// winds round the centre as a polygon of its lines' sampled chords and
-    /// its arcs' declared chords does, plus once for each arc whose region
-    /// between arc and chord holds the centre. A carrier clear of the rim
-    /// holds its arc and chord, so it adds nothing.
-    /// `HoldingArc::segment_holds` decides the others.
+    /// This is the polygon check with each arc's chords replaced by the arc.
+    /// A line keeps the witness, the sampled chords and the crossing rule of
+    /// `inside_loop`, so a line is judged exactly as there. Its first and
+    /// last chords run to the trim's declared ends and can pass through the
+    /// rim, which clearance does not rule out.
+    ///
+    /// An arc is judged at the rim's centre, because clearance left the
+    /// rim's whole disk on one side of it. The arc runs from one declared
+    /// end to the other, as its declared chord does, and it winds round the
+    /// centre once more than that chord when the region between arc and
+    /// chord holds the centre. A carrier clear of the rim holds its arc and
+    /// chord, so it adds nothing. `HoldingArc::segment_holds` decides the
+    /// others. The chord is counted as the witness sees it, so its count is
+    /// carried from the centre to the witness when the chord parts the two.
     ///
     /// No sampled point of an arc is read. An arc is placed by its trim's
     /// declared ends, by its parameter span and by the way it turns. The
-    /// answer is never a refusal, because `moved` breaks every tie. It
-    /// charges nothing, so an allowance that covered the polygon checks
-    /// still covers the face. The chords it reads and its arithmetic are
-    /// counted as uncharged work.
+    /// answer is never a refusal, because `moved` breaks every tie about an
+    /// arc. It charges nothing, so an allowance that covered the polygon
+    /// checks still covers the face. The chords it reads and its arithmetic
+    /// are counted as uncharged work.
     pub(super) fn inside(
         &self,
         circle: usize,
         boundary: usize,
+        witness: &[Rational; 2],
         sampled: &[NumericalTrim],
     ) -> Option<bool> {
         let rim = self.enclosed.get(&(circle, boundary))?;
-        let point = &rim.center;
-        // A chord's own crossing of the ray to the right.
-        let crosses = |a: &[Rational; 2], b: &[Rational; 2]| {
-            count_uncharged_work(1);
-            (a[1] > point[1]) != (b[1] > point[1])
-                && (side(a, b, point) == Sign::Positive) == (b[1] > a[1])
-        };
+        let center = &rim.center;
         let mut inside = false;
         for (index, trim) in self.face.loops[boundary].iter().enumerate() {
             let line = self
@@ -655,18 +657,43 @@ impl<'a> ClearedCircles<'a> {
                 // The sampler gives each trim its chords, in order.
                 let first = index * SUBDIVISIONS as usize;
                 for chord in &sampled[first..first + SUBDIVISIONS as usize] {
-                    inside ^= crosses(&chord.uv[0], &chord.uv[1]);
+                    count_uncharged_work(1);
+                    let [a, b] = &chord.uv;
+                    inside ^= (a[1] > witness[1]) != (b[1] > witness[1])
+                        && (super::orient(a, b, witness).sign() == Sign::Positive) == (b[1] > a[1]);
                 }
                 continue;
             }
+            count_uncharged_work(1);
             let [a, b] = &trim.uv;
-            inside ^= crosses(a, b);
+            // The declared chord's crossing of the ray to the right of the
+            // witness, with ties broken as for the centre.
+            let crosses = (a[1] > witness[1]) != (b[1] > witness[1])
+                && (side(a, b, witness) == Sign::Positive) == (b[1] > a[1]);
+            inside ^= crosses != parts(a, b, witness, center);
             if let Some(arc) = rim.arcs.get(&index) {
-                inside ^= arc.segment_holds(a, b, point);
+                inside ^= arc.segment_holds(a, b, center);
             }
         }
         Some(inside)
     }
+}
+
+// Whether the chord from `a` to `b` parts `first` from `second`, with
+// both points moved by (e, e^2) for a small positive e.
+fn parts(
+    a: &[Rational; 2],
+    b: &[Rational; 2],
+    first: &[Rational; 2],
+    second: &[Rational; 2],
+) -> bool {
+    // The side of the line through the two moved points that holds an end
+    // of the chord.
+    let beside = |end: &[Rational; 2]| match super::orient(first, second, end).sign() {
+        Sign::Zero => opposite(moved(&Rational::zero(), first, second)),
+        sign => sign,
+    };
+    side(a, b, first) != side(a, b, second) && beside(a) != beside(b)
 }
 
 // The side of the line from `a` to `b` that holds `point` after a move by

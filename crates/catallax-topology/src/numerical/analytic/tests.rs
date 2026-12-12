@@ -120,6 +120,7 @@ const SHORT_ARC_RECORDED_MAIN_WORK: [u64; 2] = [16_828, 16_828];
 const FAR_ENDS_RECORDED_MAIN_WORK: [u64; 2] = [7_836, 7_836];
 const LEANING_ARC_RECORDED_MAIN_WORK: [u64; 2] = [7_836, 7_836];
 const LEANING_ARC_WIDE_RECORDED_MAIN_WORK: [u64; 2] = [7_836, 7_836];
+const LINE_END_CHORD_RECORDED_MAIN_WORK: [u64; 2] = [7_836, 7_836];
 // Without and with whole turns added to the arcs' parameters.
 const HALF_ANNULUS_RECORDED_MAIN_WORK: [[u64; 2]; 2] = [[13_730, 13_730], [13_730, 13_730]];
 
@@ -526,6 +527,74 @@ fn rim_at_centre_of_short_leaning_arc() -> NumericalDefinition {
     )
 }
 
+// A hole made of the left part of the unit circle, closed by a line at
+// x = 0.011, and a complete rim of radius 0.002 at (0.039, 0.79), right of
+// that line and outside the hole. Both trims declare their joins at
+// (0.191, -1) and (0.191, 1), 0.18 from the line's own ends and within twice
+// a tolerance of 0.1. The line's polygon runs from each declared end to the
+// line's nearest sample, and the upper of those two chords passes between
+// the rim's centre and its first declared point, (0.041, 0.79).
+fn rim_astride_a_line_end_chord() -> NumericalDefinition {
+    let (mut face, mut edges) = split_annulus("0", false);
+    let unit = match &edges[2].curve {
+        Curve::Circle(circle) => circle.clone(),
+        _ => unreachable!(),
+    };
+    let mut rim = unit.clone();
+    rim.center = RPoint3::new(q("0.039"), q("0.79"), q("0")).to_real();
+    rim.radius_sq = q("0.000004").into();
+    edges[1].curve = Curve::Circle(rim);
+    edges.truncate(2);
+
+    let ends = [["0.191", "-1"], ["0.191", "1"]].map(|end| end.map(q));
+    edges.push(NumericalEdge {
+        key: "arc".into(),
+        curve: Curve::Circle(unit),
+        parameters: [q("-1.56"), q("-4.7231853")],
+        vertices: [2, 3],
+    });
+    edges.push(NumericalEdge {
+        key: "side".into(),
+        curve: Curve::Line(catallax_shapes::Line {
+            origin: RPoint3::new(q("0.011"), q("1"), q("0")).to_real(),
+            dir: RVector3::new(q("0"), q("-2"), q("0")).to_real(),
+        }),
+        parameters: [q("0"), q("1")],
+        vertices: [3, 2],
+    });
+    face.loops[1] = [[0, 1], [1, 0]]
+        .into_iter()
+        .zip(2..)
+        .map(|(uv, edge)| NumericalTrim {
+            tag: CopyTag::Independent,
+            edge,
+            sense: Sense::Same,
+            uv: uv.map(|end| ends[end].clone()),
+        })
+        .collect();
+    let rim_start = [q("0.041"), q("0.79")];
+    face.loops.push(vec![NumericalTrim {
+        tag: CopyTag::Independent,
+        edge: 1,
+        sense: Sense::Reversed,
+        uv: [rim_start.clone(), rim_start.clone()],
+    }]);
+    NumericalDefinition {
+        name: "rim astride a line's end chord".into(),
+        vertices: [[q("3"), q("0")], rim_start]
+            .into_iter()
+            .chain(ends)
+            .enumerate()
+            .map(|(index, [x, y])| NumericalVertex {
+                key: format!("v{index}"),
+                position: [x, y, q("0")],
+            })
+            .collect(),
+        edges,
+        faces: vec![face],
+    }
+}
+
 // The sampled polygon check alone, which decided nesting before the arcs did.
 fn polygon_check(face: &NumericalFace, edges: &[NumericalEdge]) -> Result<(), Refusal> {
     let dec = &mut Decider::default();
@@ -854,6 +923,120 @@ fn a_leaning_arc_refuses_only_where_two_turns_fit_its_declared_ends() {
 }
 
 #[test]
+fn a_line_is_judged_from_the_witness_of_the_polygon_check() {
+    // Recorded admission of a rim whose first declared point and centre lie
+    // either side of a line's end chord. The polygon check judges the point,
+    // which is outside the hole, and the face admits as it does on the base.
+    let mut definition = rim_astride_a_line_end_chord();
+    for main_work in LINE_END_CHORD_RECORDED_MAIN_WORK {
+        admits_within(main_work, || {
+            admit_recorded(
+                BodyKind::Surface,
+                definition.clone(),
+                Vec::new(),
+                NumericalOptions::default(),
+                &q("0.1"),
+                &mut Decider::default(),
+            )
+        });
+        definition.faces[0].loops.swap(1, 2);
+    }
+
+    let trim = |edge: usize, from: [&str; 2], to: [&str; 2]| NumericalTrim {
+        tag: CopyTag::Independent,
+        edge,
+        sense: Sense::Same,
+        uv: [from.map(q), to.map(q)],
+    };
+    let (mut face, mut edges) = split_annulus("1", false);
+    edges.push(NumericalEdge {
+        key: "side".into(),
+        curve: Curve::Line(catallax_shapes::Line {
+            origin: RPoint3::new(q("-1"), q("0"), q("0")).to_real(),
+            dir: RVector3::new(q("2"), q("0"), q("0")).to_real(),
+        }),
+        parameters: [q("0"), q("1")],
+        vertices: [3, 2],
+    });
+    let (arc, line) = (0, edges.len() - 1);
+    let (east, west, origin) = (["1", "0"], ["-1", "0"], ["0", "0"]);
+    let half = period().mul_pow2(-1);
+
+    // The upper half of the unit disk: a counter-clockwise half turn, closed
+    // by a line whose polygon rises to y = 1/5 between its declared ends.
+    // The rim's centre is above that polygon at (0, 3/10), inside the half
+    // disk. A witness under it at (0, 1/10) is outside as the polygon check
+    // sees the line, and the line is judged from there.
+    let risen = [
+        ["-1", "0"],
+        ["-3/4", "1/5"],
+        ["-1/2", "1/5"],
+        ["-1/4", "1/5"],
+        ["0", "1/5"],
+        ["1/4", "1/5"],
+        ["1/2", "1/5"],
+        ["3/4", "1/5"],
+        ["1", "0"],
+    ];
+    let mut sampled = vec![trim(arc, east, west); SUBDIVISIONS as usize];
+    sampled.extend(risen.windows(2).map(|ends| trim(line, ends[0], ends[1])));
+    face.loops = vec![vec![trim(arc, east, west), trim(line, west, east)]];
+    let upper = ClearedCircles {
+        face: &face,
+        edges: &edges,
+        enclosed: BTreeMap::from([(
+            (1, 0),
+            EnclosedRim {
+                center: ["0", "3/10"].map(q),
+                arcs: BTreeMap::from([(
+                    0,
+                    HoldingArc {
+                        center: origin.map(q),
+                        turn: Sign::Positive,
+                        span: half.clone(),
+                    },
+                )]),
+            },
+        )]),
+    };
+    assert_eq!(
+        upper.inside(1, 0, &["0", "3/10"].map(q), &sampled),
+        Some(true)
+    );
+    assert_eq!(
+        upper.inside(1, 0, &["0", "1/10"].map(q), &sampled),
+        Some(false)
+    );
+
+    // The unit circle in two halves, whose declared chords are one diameter.
+    // The centre is in the upper half and the witness in the lower. The
+    // diameter parts them, and both are inside the circle.
+    face.loops = vec![vec![trim(arc, east, west), trim(arc, west, east)]];
+    let halves = [0, 1].map(|index| {
+        let (center, turn, span) = (origin.map(q), Sign::Positive, half.clone());
+        (index, HoldingArc { center, turn, span })
+    });
+    let whole = ClearedCircles {
+        face: &face,
+        edges: &edges,
+        enclosed: BTreeMap::from([(
+            (1, 0),
+            EnclosedRim {
+                center: ["0", "1/2"].map(q),
+                arcs: BTreeMap::from(halves),
+            },
+        )]),
+    };
+    for witness in [["0", "1/2"], ["0", "-1/2"], ["1/4", "0"], ["0", "0"]] {
+        assert_eq!(
+            whole.inside(1, 0, &witness.map(q), &[]),
+            Some(true),
+            "{witness:?}"
+        );
+    }
+}
+
+#[test]
 fn a_rim_centre_on_a_chord_or_at_a_carrier_centre_is_still_decided() {
     let trim = |from: [&str; 2], to: [&str; 2]| NumericalTrim {
         tag: CopyTag::Independent,
@@ -884,7 +1067,7 @@ fn a_rim_centre_on_a_chord_or_at_a_carrier_centre_is_still_decided() {
                 },
             )]),
         }
-        .inside(1, 0, &[])
+        .inside(1, 0, &center.map(q), &[])
     };
     let (origin, east, west) = (["0", "0"], ["1", "0"], ["-1", "0"]);
     let counter = Sign::Positive;

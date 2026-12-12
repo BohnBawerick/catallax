@@ -193,7 +193,8 @@ pub(crate) fn construct_profile(
         ));
     }
     let mut output = Vec::new();
-    let grouped = chains::group(model, body, selected, radius, tolerance, dec)?;
+    let (grouped, ()) =
+        chains::group(model, body, selected, radius, tolerance, |_, _, _| Ok(()), dec)?;
     crate::fillet_build::fillet_limit::check_rolling_contacts(
         model,
         body,

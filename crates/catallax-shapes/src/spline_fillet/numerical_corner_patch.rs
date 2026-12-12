@@ -61,6 +61,7 @@ const MARGIN: f64 = 0.02;
 /// millimetres. Short controls and whole-number knots keep the exact
 /// polynomials of each span short.
 const GRID_BITS: i64 = 40;
+const GRID_STEP: f64 = 1.0 / (1u64 << GRID_BITS) as f64;
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -69,7 +70,6 @@ fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// The corner's definition in binary64.
 #[derive(Clone, Debug)]
 struct Shape {
-    centre: [f64; 3],
     /// Unit directions from the centre to the three contacts.
     axes: [[f64; 3]; 3],
     radius: f64,
@@ -302,7 +302,6 @@ impl NumericalCornerPatch {
                 "a corner patch needs a positive radius and a fullness in (0, 5/4]",
             ));
         }
-        let centre = corner.centre().each_ref().map(Rational::to_f64_nearest);
         let mut axes = [[0.0; 3]; 3];
         for (axis, contact) in axes.iter_mut().zip(corner.contacts()) {
             let reach: [f64; 3] =
@@ -336,7 +335,6 @@ impl NumericalCornerPatch {
             .sum::<f64>();
         let side = if turn < 0.0 { -sine } else { sine };
         let shape = Shape {
-            centre,
             axes,
             radius,
             step: 6.0 * fullness * sine / (5.0 * (1.0 + 2.0 * sine)),
@@ -497,10 +495,14 @@ impl NumericalCornerPatch {
                     edge_worst = edge_worst.max((fitted - h).abs() * radius);
                 }
             }
+            let height = heights.iter().fold(0.0f64, |max, h| max.max(h.abs()));
+            let control_error = GRID_STEP + 16.0 * f64::EPSILON * radius * (1.0 + height);
+            edge_worst += control_error;
+            worst += control_error;
             if !(edge_worst <= tolerance / 2.0 && worst <= INSIDE * tolerance) {
                 continue;
             }
-            return Self::admitted(shape, [across, upright], spans, &heights, dec);
+            return Self::admitted(corner.centre(), shape, [across, upright], spans, &heights, dec);
         }
         Err(bad(format!(
             "corner patch fit reaches a sampled {edge_worst:.3e} mm along its sections against {:.3e} mm, and {worst:.3e} mm elsewhere against {:.3e} mm",
@@ -512,6 +514,7 @@ impl NumericalCornerPatch {
     /// The exact carrier of the fitted heights: the spline whose controls
     /// stand over the Greville points of the rectangle at those heights.
     fn admitted(
+        centre: &[Rational; 3],
         shape: Shape,
         ranges: [[f64; 2]; 2],
         spans: usize,
@@ -532,7 +535,6 @@ impl NumericalCornerPatch {
             range[0] + (range[1] - range[0]) * sum as f64 / (DEGREE * spans) as f64
         };
         let directions = [shape.world(0), shape.world(1), shape.world(2)];
-        let scale = (1u64 << GRID_BITS) as f64;
         let mut controls = Vec::with_capacity(count * count);
         for i in 0..count {
             dec.charge_work(count as u64)?;
@@ -541,14 +543,12 @@ impl NumericalCornerPatch {
                 let v = greville(ranges[1], j);
                 let h = heights[i * count + j];
                 let coordinate = |axis: usize| -> Result<Real, Refusal> {
-                    let value = shape.centre[axis]
-                        + shape.radius
-                            * (u * directions[0][axis]
-                                + v * directions[1][axis]
-                                + h * directions[2][axis]);
-                    Ok(Real::from_rational(
-                        rational((value * scale).round())?.mul_pow2(-GRID_BITS),
-                    ))
+                    let offset = shape.radius
+                        * (u * directions[0][axis]
+                            + v * directions[1][axis]
+                            + h * directions[2][axis]);
+                    let local = rational((offset / GRID_STEP).round())?.mul_pow2(-GRID_BITS);
+                    Ok(Real::from_rational(&centre[axis] + &local))
                 };
                 controls.push(Point3::new(coordinate(0)?, coordinate(1)?, coordinate(2)?));
             }
@@ -572,13 +572,14 @@ impl NumericalCornerPatch {
         let mut rows = Vec::with_capacity(2);
         for (direction, range) in directions.iter().zip(ranges) {
             let per = spans as f64 / ((range[1] - range[0]) * shape.radius);
-            let row = direction.map(|v| v * per);
-            rows.push([
-                rational(row[0])?,
-                rational(row[1])?,
-                rational(row[2])?,
-                rational(dot3(row, shape.centre) + range[0] * shape.radius * per)?,
-            ]);
+            let [x, y, z] = direction.map(|v| rational(v * per));
+            let row = [x?, y?, z?];
+            let origin = row.iter().zip(centre).fold(
+                rational(range[0] * shape.radius * per)?,
+                |sum, (coefficient, coordinate)| sum + coefficient * coordinate,
+            );
+            let [x, y, z] = row;
+            rows.push([x, y, z, origin]);
         }
         Ok(Self {
             surface,
@@ -678,7 +679,7 @@ mod tests {
 
     #[test]
     fn translating_square_contacts_translates_the_patch() {
-        let sample = |translation: i64| {
+        let sample = |translation: &Rational| {
             let mut dec = Decider::default();
             let supports = [
                 ([3, 4, 0], [-4, 3, 0]),
@@ -689,7 +690,7 @@ mod tests {
                 let [x, y, z] = normal.map(|n| Rational::from_ratio(n, 5).unwrap());
                 let plane = Plane {
                     origin: Point3::new(
-                        (&Rational::from_i64(translation) + &x).into(),
+                        (translation + &x).into(),
                         y.into(),
                         z.into(),
                     ),
@@ -710,16 +711,29 @@ mod tests {
             let surface = patch.surface().source();
             let domain = surface.domain();
             let uv = domain.map(|[a, b]| (a + b).mul_pow2(-1));
-            surface
+            let point = surface
                 .evaluate_box([&uv[0], &uv[0]], [&uv[1], &uv[1]], 128, &dec)
                 .unwrap()
-                .map(|p| p.mid().to_f64_nearest())
+                .map(|p| p.mid());
+            let parameters = patch.parameters(&point);
+            (point, parameters)
         };
-        let local = sample(0);
-        let moved = sample(100_000_000);
-        for i in 0..3 {
-            let shift = if i == 0 { 100_000_000.0 } else { 0.0 };
-            assert!((moved[i] - shift - local[i]).abs() < 1e-6);
+        let origin = Rational::zero();
+        let large = Rational::one().mul_pow2(40);
+        let nearby = &large + &Rational::one().mul_pow2(-14);
+        assert_eq!(large.to_f64_nearest(), nearby.to_f64_nearest());
+        let (local, local_uv) = sample(&origin);
+        for translation in [&large, &nearby] {
+            let (moved, moved_uv) = sample(translation);
+            for i in 0..3 {
+                let shift = if i == 0 { translation } else { &origin };
+                let error = &(&moved[i] - shift) - &local[i];
+                assert!(error.abs() < Rational::parse("1e-6").unwrap(), "{error}");
+            }
+            for (moved, local) in moved_uv.iter().zip(&local_uv) {
+                let error = (moved - local).abs();
+                assert!(error < Rational::parse("1e-10").unwrap(), "{error}");
+            }
         }
     }
 

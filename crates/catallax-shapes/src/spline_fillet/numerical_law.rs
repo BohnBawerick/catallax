@@ -138,6 +138,11 @@ impl NumericalRadiusLaw {
         run: &NumericalCornerRun,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
+        let from_start = match end {
+            0 => true,
+            1 => false,
+            _ => return Err(bad("a corner run needs guide end 0 or 1")),
+        };
         if radius.sign() != Sign::Positive {
             return Err(bad("a fitted radius law needs a positive radius"));
         }
@@ -164,9 +169,9 @@ impl NumericalRadiusLaw {
         }
         // The parameter grows away from a corner at the guide's start and
         // towards one at its end.
-        let away = if end == 0 { 1.0 } else { -1.0 };
+        let away = if from_start { 1.0 } else { -1.0 };
         let at = |from: f64, dec: &mut Decider| {
-            law.parameter(if end == 0 { from } else { total - from }, dec)
+            law.parameter(if from_start { from } else { total - from }, dec)
         };
         let [at_corner, at_flat, at_setback] =
             [at(corner, dec)?, at(flat, dec)?, at(setback, dec)?];
@@ -177,7 +182,7 @@ impl NumericalRadiusLaw {
         if grid <= 0.0 {
             return Err(bad("a corner's run is too short for the guide"));
         }
-        let outer = if end == 0 {
+        let outer = if from_start {
             (at_setback / grid).floor() * grid
         } else {
             (at_setback / grid).ceil() * grid
@@ -403,6 +408,9 @@ mod tests {
             flat: Rational::from_i64(2),
             setback: Rational::from_i64(6),
         };
+        let refusal = NumericalRadiusLaw::into_corner(&guide, &Rational::one(), 2, &run, &mut dec)
+            .unwrap_err();
+        assert_eq!(refusal.detail, "a corner run needs guide end 0 or 1");
         for end in 0..2 {
             let law =
                 NumericalRadiusLaw::into_corner(&guide, &Rational::one(), end, &run, &mut dec)

@@ -1397,6 +1397,8 @@ fn nonplanar_corner_verdict_precedes_chain_and_contact_refusals() {
         between(end("block"), side("rod", "wall")),
         between(side("rod", "wall"), side("block", "y_max")),
     ]);
+    check(clipped.clone());
+    clipped["steps"][3]["radius"] = json!("0.000000001");
     check(clipped);
 }
 

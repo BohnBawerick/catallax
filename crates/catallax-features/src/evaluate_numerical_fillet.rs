@@ -2,7 +2,10 @@
 
 use super::*;
 use catallax_recipe::{EdgeSelection, FilletCorner, FilletOverflow, Origin, Step};
-use catallax_topology::numerical::{NumericalBody, NumericalOptions, tolerance};
+use catallax_topology::{
+    EdgeId, FaceId,
+    numerical::{NumericalBody, NumericalOptions, tolerance},
+};
 
 /// Rule T1's floor for own fitted geometry built from an exact body: the
 /// floor in the frame of the body's vertices.
@@ -447,15 +450,6 @@ impl Context {
                     deformation: None,
                 });
             }
-            // A radius no ball can roll at is refused before anything is built.
-            let grouped = crate::fillet_build::chains::group(
-                model,
-                target.body,
-                &selected,
-                radius,
-                &tolerance,
-                dec,
-            )?;
             // A corner verdict belongs to the selected edges, not to the
             // rolling ball's later contact proof or a chain's closure.
             let patch_fullness = match rounding {
@@ -463,11 +457,21 @@ impl Context {
                 Rounding::Ball { .. } if curved => Some(Rational::one()),
                 _ => None,
             };
-            let patch = if patch_fullness.is_some() && selected.len() >= 3 {
-                corner_vertex(model, &grouped, at_corner_gate, dec)?
-            } else {
-                None
-            };
+            let (grouped, patch) = crate::fillet_build::chains::group(
+                model,
+                target.body,
+                &selected,
+                radius,
+                &tolerance,
+                |vertices, faces, dec| {
+                    if patch_fullness.is_some() && selected.len() >= 3 {
+                        corner_vertex(model, vertices, faces, at_corner_gate, dec)
+                    } else {
+                        Ok(None)
+                    }
+                },
+                dec,
+            )?;
             crate::fillet_build::fillet_limit::check_rolling_contacts(
                 model,
                 target.body,
@@ -1107,23 +1111,12 @@ impl PatchCorner {
 /// more than three selected edges at one, refuse.
 fn corner_vertex(
     model: &Model,
-    grouped: &[crate::fillet_build::chains::Chain],
+    at: &BTreeMap<catallax_topology::VertexId, Vec<crate::fillet_build::chains::Endpoint>>,
+    incident: &BTreeMap<EdgeId, [FaceId; 2]>,
     at_gate: impl Fn(Refusal) -> Refusal,
     dec: &mut Decider,
 ) -> Result<Option<PatchCorner>, Refusal> {
     let unsupported = |detail: &str| Refusal::new(crate::fillet::UNSUPPORTED_CORNER, detail);
-    let mut at =
-        BTreeMap::<catallax_topology::VertexId, Vec<&crate::fillet_build::chains::ChainEdge>>::new(
-        );
-    for source in grouped.iter().flat_map(|chain| &chain.edges) {
-        let edge = model.edge(source.edge);
-        if edge.start == edge.end {
-            continue;
-        }
-        for vertex in [edge.start, edge.end].into_iter().flatten() {
-            at.entry(vertex).or_default().push(source);
-        }
-    }
     let most = at.values().map(Vec::len).max().unwrap_or(0);
     if most < 3 {
         return Ok(None);
@@ -1136,14 +1129,14 @@ fn corner_vertex(
         ))));
     }
     let mut corner = None;
-    for (vertex, edges) in &at {
+    for (vertex, edges) in at {
         dec.charge_work(1)?;
         if edges.len() != 3 {
             continue;
         }
         let mut faces = std::collections::BTreeSet::new();
-        for source in edges {
-            faces.extend(source.faces);
+        for (edge, _) in edges {
+            faces.extend(incident[edge]);
         }
         let mut normals = Vec::with_capacity(3);
         for face in &faces {

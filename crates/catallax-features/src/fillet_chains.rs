@@ -4,7 +4,7 @@
 use super::*;
 use catallax_numbers::{Ball, NumericalCheck, NumericalSample};
 
-type Endpoint = (EdgeId, usize);
+pub(crate) type Endpoint = (EdgeId, usize);
 
 pub(crate) struct ChainEdge {
     pub edge: EdgeId,
@@ -126,14 +126,19 @@ fn joining(
 
 /// Joins only unique tangent continuations; sharp junctions remain strip ends.
 /// The caller supplies positive radius and tolerance before construction.
-pub(crate) fn group(
+pub(crate) fn group<T>(
     model: &Model,
     body: BodyId,
     selected: &[EdgeId],
     radius: &Rational,
     tolerance: &Rational,
+    before_joining: impl FnOnce(
+        &BTreeMap<VertexId, Vec<Endpoint>>,
+        &BTreeMap<EdgeId, [FaceId; 2]>,
+        &mut Decider,
+    ) -> Result<T, Refusal>,
     dec: &mut Decider,
-) -> Result<Vec<Chain>, Refusal> {
+) -> Result<(Vec<Chain>, T), Refusal> {
     let incident = uses(model, body);
     let mut remaining: BTreeSet<_> = selected.iter().copied().collect();
     if remaining.is_empty() {
@@ -165,6 +170,7 @@ pub(crate) fn group(
             _ => return Err(refused("an unbounded half-edge has no finite fillet chain")),
         }
     }
+    let junction = before_joining(&vertices, &faces, dec)?;
     let scale = Ball::from_rational(radius, 128);
     let limit = tolerance.mul_pow2(-3);
     let mut joints = Vec::new();
@@ -262,5 +268,5 @@ pub(crate) fn group(
         }
         result.push(chain);
     }
-    Ok(result)
+    Ok((result, junction))
 }

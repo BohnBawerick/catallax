@@ -374,6 +374,106 @@ and the segment keeps that exact coordinate. The test also checks the segment
 reservation alone: it counts all six end coordinates, and with one unit less
 than it in the allowance nothing is built.
 
+## Tiny circular section follow-up
+
+### Where the eleven refusals stopped
+
+Nine hit the complete section cell search's depth or cell limit. Four of
+those nine are the same cut at different heights: `c7_tiny_loop_parab_1e-4`
+through `c7_tiny_loop_parab_1e-7`. The cut is regular, but the search does
+not isolate the small closed loop within its limit. The other five are the
+quartic contacts `c2n_quartic_circle` and `c3n_four_points`, the cusp
+`c4n_cusp`, the boundary curve `c5n_curve_on_edge`, and the sphere cut
+`c6n_sphere_vs_nurbssphere`. These names describe the corpus inputs, not a
+proof of their nominal geometry from their written decimals.
+
+As-given baseline work profiles for the `1e-4` and `1e-7` loops each counted
+420 filtered signs (1,680 units) in `branch::uniform`, which tests all
+coefficients for the same strict sign. The cusp counted 450 there (1,800
+units). For `c3n_four_points`, six real-root calls alone cost 735,099 units.
+The full runner charged 7,211, 9,560, 19,110 and 785,092 units respectively.
+These refusals reached a cell-search limit, not the 100,000,000-unit request
+limit.
+
+The other two refused before the cell search. In `c4n_saddle_tangent_plane`
+the rational graph reduction finds a whole parameter row where both its
+numerator and denominator vanish. In `c6n_plane_vs_nurbsplane` the cut
+equation vanishes on the entire span.
+
+### The circle proof
+
+Only a plane cutting one complete, clamped, polynomial biquadratic span is
+eligible. The existing section runs first, including its cheap exclusion.
+An exact answer never reaches the new proof. On a section refusal, the proof
+checks all nine written controls for the identity
+$P(s,t)=V+As+Bt+H(s^2+t^2)$ on the normalized square $[-1,1]^2$.
+It requires equal positive weights, equal nonzero lengths for $A$ and $B$,
+and $A$, $B$ and the plane normal $n$ pairwise perpendicular.
+
+For a point $O$ on the plane, its equation on the patch reduces to
+$s^2+t^2=L$, where $L=n\cdot(O-V)/(n\cdot H)$. A zero divisor or any
+level outside $0<L<1$ declines. The entire circle therefore lies strictly
+inside the retained rectangle. Its center is $V+HL$ and its squared radius
+is $L(A\cdot A)$. Along the circle the two normals are independent; their
+cross product sets its direction, which reverses when the surfaces swap.
+
+The attempt has a 32,000-unit local limit. It charges rational reads by limb
+count and uses the decider's size-priced arithmetic and comparisons. Before
+building the circle, it reserves 16 units per limb of its center, normal,
+reference direction and squared radius for the real constructors. A decline
+refunds its charges and returns the **original** refusal. Neither the generic
+search limits nor the scorer changed.
+
+### Four-pose replay
+
+Base `e7cfc6d584ea`, kernel candidate `e47033170224`, public corpus
+`b04c8a6093a8b3505d865d1dd874ec3879ccb1f9`. Release `ssi_case`,
+119 pairs per pose, unmodified `gsi` scorer at `1e-6`, 100,000,000 work units
+per pair. Each cell below is before → after; a single count is unchanged.
+
+| `intersect.rational-patch-section` by cause | As given | Moved | Turned | Scaled |
+| --- | ---: | ---: | ---: | ---: |
+| Search limit: tiny circular cuts | 4 → 0 | 4 → 0 | 4 → 0 | 4 → 0 |
+| Search limit: quartic contacts | 2 | 2 | 0 | 2 |
+| Search limit: cusp | 1 | 1 | 1 | 1 |
+| Search limit: boundary curve | 1 | 1 | 1 | 1 |
+| Search limit: sphere cut | 1 | 1 | 1 | 1 |
+| Graph reduction: whole row | 1 | 1 | 1 | 1 |
+| Identically zero span | 1 | 1 | 1 | 1 |
+| Total section refusals | 11 → 7 | 11 → 7 | 9 → 5 | 11 → 7 |
+
+Both turned quartic contacts still refuse with `work-limit`. Counts for
+the remaining refusal codes and the original scorer:
+
+| Measure | As given | Moved | Turned | Scaled |
+| --- | ---: | ---: | ---: | ---: |
+| `work-limit` | 13 | 13 | 17 | 13 |
+| `intersect.traced-pair-required` | 2 | 2 | 2 | 2 |
+| `intersect.spline-pair-tangent` | 2 | 2 | 2 | 2 |
+| `shapes.rational-atlas-unproven` | 2 | 3 | 2 | 2 |
+| All refused | 30 → 26 | 31 → 27 | 32 → 28 | 30 → 26 |
+| Exact kernel answers | 66 → 70 | 65 → 69 | 64 → 68 | 66 → 70 |
+| Answered / scorer `PASS` | 64 → 68 | 63 → 67 | 62 → 66 | 64 → 68 |
+| Wrong | 1 | 1 | 1 | 1 |
+| Runner error | 24 | 24 | 24 | 24 |
+| Crashed | 0 | 0 | 0 | 0 |
+| Scorer `ERROR` | 53 → 49 | 54 → 50 | 55 → 51 | 53 → 49 |
+| Scorer `INCOMPLETE` | 2 | 2 | 2 | 2 |
+
+All 16 new exact intersections score `PASS`. The 261 previously delivered
+exact answers kept their exactness, answer kind and drawing. No prior answer
+refused. The other 460 pair/pose runs kept their raw status, diagnostic,
+geometry, charged and refunded work, and scorer verdict.
+
+| Tiny loop radius | As given | Moved | Turned | Scaled |
+| --- | ---: | ---: | ---: | ---: |
+| `1e-4`, `1e-6` (each) | **7,211 → 7,986** | **7,211 → 8,014** | **7,686 → 8,714** | **7,211 → 8,013** |
+| `1e-5` | 9,531 → 10,350 | 9,531 → 10,398 | **10,006 → 11,105** | 9,560 → 10,425 |
+| `1e-7` | 9,560 → 10,379 | 9,860 → 10,727 | **10,035 → 11,134** | 9,560 → 10,425 |
+
+Bold flags a work increase over 10% (charged plus refunded). All ten flags
+are newly answered loops, with no refunded work. No untouched run increased.
+
 ## The tracer's candidates on the corpus
 
 `tools/ssi-corpus/candidates.py` grades the tracer alone, the way the corpus

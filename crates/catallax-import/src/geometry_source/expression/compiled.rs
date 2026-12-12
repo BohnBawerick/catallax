@@ -77,6 +77,13 @@ enum Step {
 }
 
 impl Step {
+    fn price(&self) -> u64 {
+        match self {
+            Self::Sin(_) | Self::Cos(_) => TURN,
+            _ => 1,
+        }
+    }
+
     fn unary(self, value: &Ball) -> Option<Ball> {
         match self {
             Self::Reciprocal(_) => value.recip(),
@@ -233,14 +240,7 @@ impl Compiled {
             seen: BTreeMap::new(),
         };
         let outputs = [0, 1, 2].map(|axis| compiler.step(&coordinates[axis]));
-        let tally = compiler
-            .steps
-            .iter()
-            .map(|step| match step {
-                Step::Sin(_) | Step::Cos(_) => TURN,
-                _ => 1,
-            })
-            .sum();
+        let tally = compiler.steps.iter().map(Step::price).sum();
         Self {
             tally,
             steps: compiler.steps,
@@ -250,9 +250,8 @@ impl Compiled {
         }
     }
 
-    /// What [`Expr::evaluate`] returns for the three expressions, charged
-    /// the program's tally, or `None` with nothing charged where only the
-    /// walk can say.
+    /// Returns the walk's balls, or `None` if the caller must walk. Charges
+    /// through the last step attempted, including a failed reciprocal or root.
     pub(in crate::geometry_source) fn evaluate(
         &self,
         parameters: &[Ball],
@@ -287,11 +286,12 @@ impl Compiled {
             Some(small) => self.run_small(parameters, &constants.balls, small, bits),
             None => self.run(parameters, &constants.balls, Vec::new()),
         };
-        let Some(point) = point else {
-            return Ok(None);
+        let charge = match &point {
+            Ok(_) => self.tally,
+            Err(attempted) => self.steps[..*attempted].iter().map(Step::price).sum(),
         };
-        dec.charge_work(self.tally)?;
-        Ok(Some(point))
+        dec.charge_work(charge)?;
+        Ok(point.ok())
     }
 
     fn run_small(
@@ -300,7 +300,7 @@ impl Compiled {
         constants: &[Ball],
         small: &[SmallBall],
         bits: u32,
-    ) -> Option<[Ball; 3]> {
+    ) -> Result<[Ball; 3], usize> {
         let mut balls = SmallBalls::new(bits);
         let mut values: Vec<SmallBall> = Vec::with_capacity(self.steps.len());
         for &step in &self.steps {
@@ -310,7 +310,7 @@ impl Compiled {
                 Step::Parameter(axis) => {
                     let Some(parameter) = parameters.get(axis) else {
                         balls.counted();
-                        return None;
+                        return Err(values.len() + 1);
                     };
                     SmallBall::of(parameter).filter(|_| parameter.precision() == bits)
                 }
@@ -323,7 +323,7 @@ impl Compiled {
                 | Step::Exp(a) => {
                     let Some(ball) = step.unary(&values[a].ball(bits)) else {
                         balls.counted();
-                        return None;
+                        return Err(values.len() + 1);
                     };
                     let value = SmallBall::of(&ball);
                     completed = Some(ball);
@@ -340,7 +340,7 @@ impl Compiled {
             values.push(value);
         }
         balls.counted();
-        Some(self.outputs.map(|output| values[output].ball(bits)))
+        Ok(self.outputs.map(|output| values[output].ball(bits)))
     }
 
     fn run<'a>(
@@ -348,23 +348,25 @@ impl Compiled {
         parameters: &'a [Ball],
         constants: &'a [Ball],
         mut values: Vec<Cow<'a, Ball>>,
-    ) -> Option<[Ball; 3]> {
+    ) -> Result<[Ball; 3], usize> {
         values.reserve(self.steps.len() - values.len());
         for &step in &self.steps[values.len()..] {
             let value = match step {
                 Step::Constant(index) => Cow::Borrowed(&constants[index]),
-                Step::Parameter(axis) => Cow::Borrowed(parameters.get(axis)?),
+                Step::Parameter(axis) => {
+                    Cow::Borrowed(parameters.get(axis).ok_or(values.len() + 1)?)
+                }
                 Step::Add(a, b) => Cow::Owned(values[a].as_ref() + values[b].as_ref()),
                 Step::Mul(a, b) => Cow::Owned(values[a].as_ref() * values[b].as_ref()),
                 Step::Reciprocal(a)
                 | Step::Sqrt(a)
                 | Step::Sin(a)
                 | Step::Cos(a)
-                | Step::Exp(a) => Cow::Owned(step.unary(&values[a])?),
+                | Step::Exp(a) => Cow::Owned(step.unary(&values[a]).ok_or(values.len() + 1)?),
             };
             values.push(value);
         }
-        Some(self.outputs.map(|output| values[output].as_ref().clone()))
+        Ok(self.outputs.map(|output| values[output].as_ref().clone()))
     }
 }
 
@@ -523,18 +525,34 @@ mod tests {
                 .unwrap()
         });
         assert!(reusing.is_none());
-        // The weight is zero at u = -8, v = 0: the walk refuses, at its charge.
-        let input = balls([-8.0, 0.0]);
-        let (singular, work) = with_operation_budget(u64::MAX, || {
-            compiled.evaluate(&input, 96, &mut Decider::default())
-        });
-        assert!(singular.unwrap().is_none() && work.used == 0);
-        let constants = Arc::clone(&compiled.kept.0.lock().unwrap()[&96]);
-        let (wide, reference) = with_operation_budget(u64::MAX, || {
-            compiled.run(&input, &constants.balls, Vec::new())
-        });
-        assert!(wide.is_none() && reference.uncharged > 0);
-        assert_eq!(work.uncharged, reference.uncharged);
-        assert!(walk(&chart, [-8.0, 0.0], &mut Decider::default()).is_none());
+    }
+
+    #[test]
+    fn singular_offset_pays_for_the_prefix_before_the_walk() {
+        // A unit offset of P=(u²,v,0) has normal (0,0,2u)/sqrt((2u)²).
+        let u = Expr::parameter(0);
+        let du = u.add(&u);
+        let chart = [u.mul(&u), Expr::parameter(1), du.div(&du.mul(&du).sqrt())];
+        let compiled = Compiled::new(&chart);
+        // u, u², v, 2u, (2u)², sqrt, failed reciprocal; no final multiply.
+        let prefix = 7;
+        let sample = |v_precision| {
+            let mut dec = Decider::default();
+            let input = [
+                Ball::from_rational(&Rational::zero(), 96),
+                Ball::from_rational(&Rational::one(), v_precision),
+            ];
+            let (point, work) =
+                with_operation_budget(u64::MAX, || compiled.evaluate(&input, 96, &mut dec));
+            assert!(point.unwrap().is_none());
+            assert_eq!(dec.stats().work, prefix);
+            assert_eq!(work.used, prefix + 1); // includes the deadline checkpoint
+            work.uncharged
+        };
+        let compact = sample(96);
+        let wide = sample(128); // a parameter at another precision uses wide balls
+        assert!(compact > 0);
+        assert_eq!(compact, wide);
+        assert!(walk(&chart, [0.0, 1.0], &mut Decider::default()).is_none());
     }
 }

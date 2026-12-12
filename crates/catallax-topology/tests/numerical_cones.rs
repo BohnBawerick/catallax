@@ -130,7 +130,7 @@ fn nearly_full_cylinder_keeps_an_authored_curve_whose_hull_crosses_one_turn() {
     use catallax_numbers::{Ball, Rational};
     let q = Rational::from_i64;
     let epsilon = Rational::parse("0.00000001").unwrap();
-    let u = Ball::pi(128).mid().mul_pow2(1) - &epsilon;
+    let u = &Ball::pi(128).mid().mul_pow2(1) - &epsilon;
     let angle = Ball::from_rational(&u, 128);
     let xy = [angle.cos().mid(), angle.sin().mid()];
     let bore = fixture::periodic::bore();

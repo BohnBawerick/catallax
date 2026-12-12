@@ -100,6 +100,12 @@ pub(crate) fn probe(
         return Ok(ChartProbe::Declined);
     };
     let homogeneous = carrier.span_polynomials(span, dec)?;
+    if homogeneous
+        .iter()
+        .any(|coordinate| coordinate.rational().is_none())
+    {
+        return Ok(ChartProbe::Declined);
+    }
     // The patch's two parameter derivatives at the start.
     let weight = homogeneous[3].eval_ball(&at, dec)?;
     let mut derivatives: [Vec<Ball>; 2] = [Vec::new(), Vec::new()];

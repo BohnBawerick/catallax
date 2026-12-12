@@ -100,7 +100,14 @@ fn split_annulus(center: &str, split_outer: bool) -> (NumericalFace, Vec<Numeric
 fn complete_rims_clear_finite_arc_neighbours_in_both_nesting_directions() {
     for split_outer in [false, true] {
         let (face, edges) = split_annulus("1", split_outer);
-        circle_clearance(&face, &edges, &q("1/1000"), &mut Decider::default()).unwrap();
+        circle_clearance(
+            &face,
+            &edges,
+            &q("1/1000"),
+            &q("1/1000"),
+            &mut Decider::default(),
+        )
+        .unwrap();
     }
 }
 
@@ -111,6 +118,7 @@ const OUTER_HALF_ANNULUS_MAIN_WORK: u64 = 9_728;
 const HALF_ANNULUS_SURFACE_MAIN_WORK: [u64; 2] = [22_074, 22_074];
 const SHORT_ARC_RECORDED_MAIN_WORK: [u64; 2] = [16_828, 16_828];
 const FAR_ENDS_RECORDED_MAIN_WORK: [u64; 2] = [7_836, 7_836];
+const LEANING_ARC_RECORDED_MAIN_WORK: [u64; 2] = [7_836, 7_836];
 // Without and with whole turns added to the arcs' parameters.
 const HALF_ANNULUS_RECORDED_MAIN_WORK: [[u64; 2]; 2] = [[13_730, 13_730], [13_730, 13_730]];
 
@@ -420,16 +428,18 @@ fn rim_beside_short_arc_with_swapped_ends() -> NumericalDefinition {
     }
 }
 
-// A face that faces away from its plane, so its holes turn
-// counter-clockwise. One hole is a clockwise arc of 0.0002 radians of the
-// unit circle closed by a line, and a complete rim sits at the carrier's
-// centre, outside that hole. The arc's trim declares its ends at
-// (1.01, -0.75) and (0.35, 0.54), 0.75 and 0.85 from the arc's own ends and
-// within twice a tolerance of 0.48. From the centre they are 94 degrees
-// apart, the other way round from the arc.
-fn rim_at_centre_of_short_arc_with_far_ends() -> NumericalDefinition {
+// A hole made of a clockwise arc of 0.0002 radians of a unit circle with the
+// given normal, closed by a line between the declared ends of the arc's
+// trim. A complete rim sits at the carrier's centre, outside that hole.
+// `away` turns the face away from its plane, so that its holes turn
+// counter-clockwise.
+fn rim_at_centre_of_short_arc(
+    ends: [[&str; 2]; 2],
+    normal: [&str; 3],
+    away: bool,
+) -> NumericalDefinition {
     let (mut face, mut edges) = split_annulus("0", false);
-    let unit = match &edges[2].curve {
+    let mut unit = match &edges[2].curve {
         Curve::Circle(circle) => circle.clone(),
         _ => unreachable!(),
     };
@@ -437,8 +447,15 @@ fn rim_at_centre_of_short_arc_with_far_ends() -> NumericalDefinition {
     rim.radius_sq = q("0.000001").into();
     edges[1].curve = Curve::Circle(rim);
     edges.truncate(2);
+    let [x, y, z] = normal.map(q);
+    unit.normal = RVector3::new(x, y, z).to_real();
+    let (face_sense, rim_sense) = if away {
+        (Sense::Reversed, Sense::Same)
+    } else {
+        (Sense::Same, Sense::Reversed)
+    };
 
-    let ends = [["1.01", "-0.75"], ["0.35", "0.54"]].map(|end| end.map(q));
+    let ends = ends.map(|end| end.map(q));
     edges.push(NumericalEdge {
         key: "arc".into(),
         curve: Curve::Circle(unit),
@@ -455,8 +472,8 @@ fn rim_at_centre_of_short_arc_with_far_ends() -> NumericalDefinition {
         parameters: [q("0"), q("1")],
         vertices: [3, 2],
     });
-    face.sense = Sense::Reversed;
-    face.loops[0][0].sense = Sense::Reversed;
+    face.sense = face_sense;
+    face.loops[0][0].sense = face_sense;
     face.loops[1] = [[0, 1], [1, 0]]
         .into_iter()
         .zip(2..)
@@ -471,11 +488,11 @@ fn rim_at_centre_of_short_arc_with_far_ends() -> NumericalDefinition {
     face.loops.push(vec![NumericalTrim {
         tag: CopyTag::Independent,
         edge: 1,
-        sense: Sense::Same,
+        sense: rim_sense,
         uv: [rim_start.clone(), rim_start.clone()],
     }]);
     NumericalDefinition {
-        name: "rim at the centre of a short arc with far ends".into(),
+        name: "rim at the centre of a short arc".into(),
         vertices: [[q("3"), q("0")], rim_start]
             .into_iter()
             .chain(ends)
@@ -488,6 +505,24 @@ fn rim_at_centre_of_short_arc_with_far_ends() -> NumericalDefinition {
         edges,
         faces: vec![face],
     }
+}
+
+// The arc lies in the plane of a face that faces away. Its trim declares the
+// ends (1.01, -0.75) and (0.35, 0.54), 0.75 and 0.85 from the arc's own ends
+// and within twice a tolerance of 0.48. From the centre they are 94 degrees
+// apart, the other way round from the arc.
+fn rim_at_centre_of_short_arc_with_far_ends() -> NumericalDefinition {
+    rim_at_centre_of_short_arc([["1.01", "-0.75"], ["0.35", "0.54"]], ["0", "0", "1"], true)
+}
+
+// The arc leans 37 degrees out of the face's plane, and its trim declares
+// the ends of its image, 0.00006 under the arc's own.
+fn rim_at_centre_of_short_leaning_arc() -> NumericalDefinition {
+    rim_at_centre_of_short_arc(
+        [["0.999999995", "0.00008"], ["0.999999995", "-0.00008"]],
+        ["0", "3/5", "4/5"],
+        false,
+    )
 }
 
 // The sampled polygon check alone, which decided nesting before the arcs did.
@@ -528,10 +563,23 @@ fn a_complete_rim_between_a_chord_and_its_arc_is_decided_against_the_arc() {
             }
         }
         for _ in 0..2 {
-            circle_clearance(&face, &edges, &tolerance, &mut Decider::default()).unwrap();
+            circle_clearance(
+                &face,
+                &edges,
+                &tolerance,
+                &tolerance,
+                &mut Decider::default(),
+            )
+            .unwrap();
             polygon_check(&face, &edges).unwrap();
-            let error =
-                check_loops(&face, &edges, &tolerance, &mut Decider::default()).unwrap_err();
+            let error = check_loops(
+                &face,
+                &edges,
+                &tolerance,
+                &tolerance,
+                &mut Decider::default(),
+            )
+            .unwrap_err();
             assert_eq!(error.code, "numerical.invalid-trim");
             assert!(error.to_string().contains("interior holes overlap or nest"));
             face.loops.swap(1, 2);
@@ -541,7 +589,13 @@ fn a_complete_rim_between_a_chord_and_its_arc_is_decided_against_the_arc() {
     let (mut face, edges) = rim_beside_d_shaped_hole();
     for main_work in D_SHAPED_HOLE_MAIN_WORK {
         admits_within(main_work, || {
-            check_loops(&face, &edges, &tolerance, &mut Decider::default())
+            check_loops(
+                &face,
+                &edges,
+                &tolerance,
+                &tolerance,
+                &mut Decider::default(),
+            )
         });
         face.loops.swap(1, 2);
     }
@@ -554,9 +608,23 @@ fn a_complete_rim_in_the_bay_of_a_concave_outer_arc_is_outside_the_face() {
     // starts on the x axis. That is between the chord and its arc, so inside
     // the outer polygon and off the face.
     let (face, edges) = rim_in_outer_half_annulus([q("0.9641"), q("0.1918")]);
-    circle_clearance(&face, &edges, &tolerance, &mut Decider::default()).unwrap();
+    circle_clearance(
+        &face,
+        &edges,
+        &tolerance,
+        &tolerance,
+        &mut Decider::default(),
+    )
+    .unwrap();
     polygon_check(&face, &edges).unwrap();
-    let error = check_loops(&face, &edges, &tolerance, &mut Decider::default()).unwrap_err();
+    let error = check_loops(
+        &face,
+        &edges,
+        &tolerance,
+        &tolerance,
+        &mut Decider::default(),
+    )
+    .unwrap_err();
     assert_eq!(error.code, "numerical.invalid-trim");
     assert!(
         error
@@ -567,7 +635,13 @@ fn a_complete_rim_in_the_bay_of_a_concave_outer_arc_is_outside_the_face() {
     // Between the two arcs the rim is on the face.
     let (face, edges) = rim_in_outer_half_annulus([q("1.0025"), q("0")]);
     admits_within(OUTER_HALF_ANNULUS_MAIN_WORK, || {
-        check_loops(&face, &edges, &tolerance, &mut Decider::default())
+        check_loops(
+            &face,
+            &edges,
+            &tolerance,
+            &tolerance,
+            &mut Decider::default(),
+        )
     });
 }
 
@@ -622,7 +696,14 @@ fn an_arc_that_cannot_be_sampled_still_decides_the_rim_inside_it() {
     };
     // The sampled polygon of the arc misses the rim and passes on its own.
     let face = &definition.faces[0];
-    circle_clearance(face, &definition.edges, &radius, &mut Decider::default()).unwrap();
+    circle_clearance(
+        face,
+        &definition.edges,
+        &radius,
+        &radius,
+        &mut Decider::default(),
+    )
+    .unwrap();
     polygon_check(face, &definition.edges).unwrap();
     for _ in 0..2 {
         let error = admit_recorded(
@@ -642,20 +723,31 @@ fn an_arc_that_cannot_be_sampled_still_decides_the_rim_inside_it() {
 
 #[test]
 fn a_short_arc_with_declared_ends_off_its_own_keeps_its_rim_outside() {
-    for (mut definition, tolerance, main_work) in [
+    // Each face with the caller's limit and the tolerance its file recorded.
+    // The last limit is far above the recorded tolerance: clearance keeps
+    // the limit, and the recorded tolerance bounds the ends.
+    for (mut definition, limit, recorded, main_work) in [
         (
             rim_beside_short_arc_with_swapped_ends(),
-            q("0.001"),
+            "0.001",
+            "0.001",
             SHORT_ARC_RECORDED_MAIN_WORK,
         ),
         (
             rim_at_centre_of_short_arc_with_far_ends(),
-            q("0.48"),
+            "0.48",
+            "0.48",
             FAR_ENDS_RECORDED_MAIN_WORK,
+        ),
+        (
+            rim_at_centre_of_short_leaning_arc(),
+            "0.399",
+            "0.001",
+            LEANING_ARC_RECORDED_MAIN_WORK,
         ),
     ] {
         let options = NumericalOptions {
-            tolerance_mm: tolerance.clone(),
+            tolerance_mm: q(limit),
             ..NumericalOptions::default()
         };
         for main_work in main_work {
@@ -665,7 +757,7 @@ fn a_short_arc_with_declared_ends_off_its_own_keeps_its_rim_outside() {
                     definition.clone(),
                     Vec::new(),
                     options.clone(),
-                    &tolerance,
+                    &q(recorded),
                     &mut Decider::default(),
                 )
             });
@@ -677,14 +769,6 @@ fn a_short_arc_with_declared_ends_off_its_own_keeps_its_rim_outside() {
 #[test]
 fn a_leaning_arc_that_cannot_place_a_rim_at_its_centre_refuses() {
     let (mut face, mut edges) = split_annulus("0", false);
-    // Both arcs of the split hole lean 37 degrees out of the face's plane,
-    // and a complete rim sits at their carrier's centre.
-    for edge in &mut edges[2..4] {
-        let Curve::Circle(circle) = &mut edge.curve else {
-            unreachable!()
-        };
-        circle.normal = RVector3::new(q("0"), q("3/5"), q("4/5")).to_real();
-    }
     let Curve::Circle(rim) = &mut edges[1].curve else {
         unreachable!()
     };
@@ -696,14 +780,50 @@ fn a_leaning_arc_that_cannot_place_a_rim_at_its_centre_refuses() {
         sense: Sense::Reversed,
         uv: [at.clone(), at],
     }]);
+    // A complete rim sits at the carrier's centre of the split hole's two
+    // arcs. Gives the arcs a normal, then runs clearance and reads how far
+    // their circle leans.
+    let mut probe = |normal: [&str; 3], tolerance: &str, ends: &str| {
+        for edge in &mut edges[2..4] {
+            let Curve::Circle(circle) = &mut edge.curve else {
+                unreachable!()
+            };
+            let [x, y, z] = normal.map(q);
+            circle.normal = RVector3::new(x, y, z).to_real();
+        }
+        let dec = &mut Decider::default();
+        let Curve::Circle(arc) = &edges[2].curve else {
+            unreachable!()
+        };
+        let lean = projected_circle(&face, arc, true, &q(tolerance), dec)
+            .unwrap()
+            .lean;
+        let cleared = circle_clearance(&face, &edges, &q(tolerance), &q(ends), dec);
+        (cleared.map(|_| ()), lean)
+    };
 
-    // The carrier's image holds the rim at both tolerances. At the larger
-    // one, ends within twice the tolerance of the arc's own no longer say
-    // which way round the centre the arc goes.
-    circle_clearance(&face, &edges, &q("0.39"), &mut Decider::default()).unwrap();
-    let error = circle_clearance(&face, &edges, &q("0.399"), &mut Decider::default()).unwrap_err();
+    // Arcs that lean 37 degrees out of the plane. Their carrier's image
+    // holds the rim at a clearance of 0.399. Ends within twice 0.001 or
+    // twice 0.39 of the arcs' own still say which way round the centre each
+    // arc goes. Ends within twice 0.399 do not.
+    let leaning = ["0", "3/5", "4/5"];
+    probe(leaning, "0.399", "0.001").0.unwrap();
+    probe(leaning, "0.399", "0.39").0.unwrap();
+    let error = probe(leaning, "0.399", "0.399").0.unwrap_err();
     assert_eq!(error.code, "numerical.invalid-trim");
     assert!(error.to_string().contains("leaning circular arc"));
+
+    // A circle in the plane does not lean, whichever way its normal points
+    // and however long it is, also where the normal has no exact enclosure.
+    // Its arcs never refuse this way.
+    for level in [["0", "0", "1"], ["0", "0", "-1/3"], ["0", "0", "7"]] {
+        let (cleared, lean) = probe(level, "0.499", "0.499");
+        cleared.unwrap();
+        assert_eq!(lean, Rational::zero(), "{level:?}");
+    }
+    // The slightest lean still counts.
+    let (_, lean) = probe(["0", "1/1180591620717411303424", "1"], "0.001", "0.001");
+    assert_eq!(lean.sign(), Sign::Positive);
 }
 
 #[test]
@@ -849,8 +969,14 @@ fn a_rim_centre_on_a_chord_or_at_a_carrier_centre_is_still_decided() {
 fn arc_bulges_and_sub_tolerance_rim_gaps_do_not_pass_endpoint_clearance() {
     for (center, split_outer) in [("5/2", false), ("5/2", true), ("1999/1000", false)] {
         let (face, edges) = split_annulus(center, split_outer);
-        let error =
-            circle_clearance(&face, &edges, &q("1/1000"), &mut Decider::default()).unwrap_err();
+        let error = circle_clearance(
+            &face,
+            &edges,
+            &q("1/1000"),
+            &q("1/1000"),
+            &mut Decider::default(),
+        )
+        .unwrap_err();
         assert_eq!(error.code, "numerical.invalid-trim");
     }
 }

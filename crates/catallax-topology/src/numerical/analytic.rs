@@ -108,10 +108,15 @@ pub(super) fn projected_edge(face: &NumericalFace, edge: &NumericalEdge) -> bool
         && matches!(edge.curve, Curve::Circle(_) | Curve::BSpline(_))
 }
 
+/// Checks a face's boundaries. `tolerance` is the clearance a complete rim
+/// keeps from its neighbours. `ends` bounds each of the two gaps between an
+/// arc's own end and its trim's declared end: the tolerance a file recorded
+/// in recorded admission, the admission tolerance otherwise.
 pub(super) fn check_loops(
     face: &NumericalFace,
     edges: &[NumericalEdge],
     tolerance: &Rational,
+    ends: &Rational,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     if matches!(face.surface, Surface::Sphere(_) | Surface::Torus(_)) {
@@ -192,7 +197,7 @@ pub(super) fn check_loops(
         }
     }
     let enclosed = if complete && face.loops.len() > 1 {
-        circle_clearance(face, edges, tolerance, dec)?
+        circle_clearance(face, edges, tolerance, ends, dec)?
     } else {
         BTreeMap::new()
     };
@@ -290,7 +295,8 @@ struct ProjectedCircle {
     // interior radius. It is not zero where that radius is positive.
     facing: Sign,
     // How far the circle leans out of the plane, read with the interior
-    // radius: (1 - c) / (1 + c) for the least cosine c between the normals.
+    // radius: (1 - c) / (1 + c) for the least cosine c between the normals,
+    // and zero for a circle in the plane.
     lean: Rational,
 }
 
@@ -346,7 +352,20 @@ fn projected_circle(
             .checked_div(&(normal_sq * plane_sq))
             .and_then(|value| value.sqrt())
             .ok_or_else(|| bad("trim", "circular outer projection is unresolved"))?;
-        lean = (Rational::one() - cosine.lo()) / (Rational::one() + cosine.lo());
+        // A circle in the plane does not lean, and the enclosure cannot say
+        // so: its lower end stays under one. Rational normals are compared
+        // exactly. Others are along the plane's when the enclosure reaches
+        // one.
+        let level = match (rationals(&circle.normal), rationals(&plane.normal)) {
+            (Some(own), Some(support)) => (0..3).all(|axis| {
+                let (next, last) = ((axis + 1) % 3, (axis + 2) % 3);
+                own[next] * support[last] == own[last] * support[next]
+            }),
+            _ => cosine.hi() >= Rational::one(),
+        };
+        if !level {
+            lean = (Rational::one() - cosine.lo()) / (Rational::one() + cosine.lo());
+        }
         // A tilted circle projects to an ellipse. Its inscribed disk uses
         // r*|cos(angle)|, not the enclosing radius used for holes.
         Some(&(&radius.lo() * &cosine.lo()) - tolerance)
@@ -360,6 +379,15 @@ fn projected_circle(
         facing,
         lean,
     })
+}
+
+// A vector's components where all three are rational.
+fn rationals(vector: &catallax_shapes::Vector3) -> Option<[&Rational; 3]> {
+    Some([
+        vector.x.rational_ref()?,
+        vector.y.rational_ref()?,
+        vector.z.rational_ref()?,
+    ])
 }
 
 fn segment_distance_squared(
@@ -464,27 +492,28 @@ impl HoldingArc {
     /// end, and that short way makes up for both offsets. Their sum stays
     /// under a half turn while each declared end is nearer to the arc's end
     /// than that end is to the centre, which clearance gives for ends
-    /// within twice the tolerance. The wedge is a whole turn out when the
-    /// short way passes the first end's direction.
+    /// within twice the tolerance that bounds them. The wedge is a whole
+    /// turn out when the short way passes the first end's direction.
     fn passes_start(&self, across: &Rational, along: &Rational, wide: bool) -> bool {
         let against = opposite(self.turn);
         let span = Ball::from_rational(&self.span, BITS);
-        // The first end turned by the span, crossed with the second end.
-        let sine = if self.turn == Sign::Positive {
-            span.sin()
-        } else {
-            -span.sin()
-        };
-        let short_way = certain(
-            &(&(&span.cos() * &Ball::from_rational(across, BITS))
-                - &(&sine * &Ball::from_rational(along, BITS))),
-        );
+        let sine = span.sin();
         // The side of the turned end that holds the first end.
-        let back = match certain(&span.sin()) {
+        let back = match certain(&sine) {
             Sign::Positive => against,
             Sign::Negative => self.turn,
             Sign::Zero => return false,
         };
+        // The first end turned by the span, crossed with the second end.
+        let turned = if self.turn == Sign::Positive {
+            sine
+        } else {
+            -sine
+        };
+        let short_way = certain(
+            &(&(&span.cos() * &Ball::from_rational(across, BITS))
+                - &(&turned * &Ball::from_rational(along, BITS))),
+        );
         match short_way {
             // The turned end and the second end point the same way to
             // within rounding. Only ends on almost one ray can then be a
@@ -622,6 +651,7 @@ fn circle_clearance(
     face: &NumericalFace,
     edges: &[NumericalEdge],
     tolerance: &Rational,
+    ends: &Rational,
     dec: &mut Decider,
 ) -> Result<EnclosedRims, Refusal> {
     let mut circles = Vec::with_capacity(face.loops.len());
@@ -700,13 +730,15 @@ fn circle_clearance(
                     }
                     if let (true, Some(radius)) = (holds_rim, &other.interior_radius) {
                         // The rim's side of this arc is read from the trim's
-                        // declared ends, which may sit up to twice the
-                        // tolerance from the arc's own. The angle those two
-                        // offsets can turn at the centre, with the angle a
-                        // leaning circle's image adds, must stay under a
-                        // half turn. Otherwise the ends do not place the arc.
+                        // declared ends, which may sit up to twice `ends`
+                        // from the arc's own. The angle those two offsets
+                        // can turn at the centre, with the angle a leaning
+                        // circle's image adds, must stay under a half turn.
+                        // Otherwise the ends do not place the arc. A circle
+                        // in the plane always passes: clearance kept twice
+                        // `tolerance`, which is no less, under its radius.
                         let reach = radius + tolerance;
-                        let offset = tolerance.mul_pow2(1);
+                        let offset = ends.mul_pow2(1);
                         if &offset * &offset + &(&other.lean * &other.lean) * &(&reach * &reach)
                             >= &reach * &reach
                         {

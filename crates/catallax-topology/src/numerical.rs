@@ -1657,6 +1657,7 @@ fn build_inner_kind_on(
                 &definition.edges,
                 &native,
                 &options.tolerance_mm,
+                recorded.unwrap_or(&options.tolerance_mm),
                 dec,
             )?;
             check_distinct_boundary_vertices(face, &definition.edges, dec)?;
@@ -1781,6 +1782,7 @@ fn build_inner_kind_on(
                 &definition.edges,
                 &native,
                 &options.tolerance_mm,
+                recorded.unwrap_or(&options.tolerance_mm),
                 dec,
             )?;
         }

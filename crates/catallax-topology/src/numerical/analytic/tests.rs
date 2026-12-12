@@ -864,7 +864,7 @@ fn a_displaced_line_cannot_disprove_nesting_of_a_valid_half_disk() {
         let [x, y] = line_end(a);
         let [u, v] = line_end(b);
         Curve::Line(catallax_shapes::Line {
-            dir: RVector3::new(u - &x, v - &y, q("0")).to_real(),
+            dir: RVector3::new(&u - &x, &v - &y, q("0")).to_real(),
             origin: RPoint3::new(x, y, q("0")).to_real(),
         })
     };

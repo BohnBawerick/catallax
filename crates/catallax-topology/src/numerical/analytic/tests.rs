@@ -1183,6 +1183,62 @@ fn a_displaced_witness_touching_a_true_arc_needs_no_join_proof() {
 }
 
 #[test]
+fn a_later_disjoint_split_needs_no_earlier_join_proof() {
+    let mut def = half_disk_at_algebraic_split();
+    // Split the algebraically reparameterized concave arc again, moving
+    // its following true endpoint outwards but both declared ends inwards.
+    let angle = q("0.00002");
+    let t = Ball::from_rational(&angle, BITS);
+    let h = q("1.00001");
+    let (x, y) = (&h * &t.cos().mid(), &h * &t.sin().mid());
+    let trims = &mut def.faces[0].loops[0];
+    let i = 4;
+    let edge = &mut def.edges[trims[i].edge];
+    let mut following = edge.clone();
+    let mut tail = trims[i].clone();
+    let v = def.vertices.len();
+    def.vertices.push(NumericalVertex {
+        key: "second-split".into(),
+        position: [x.clone(), y.clone(), q("0")],
+    });
+    edge.parameters[1] = -&angle;
+    edge.vertices[1] = v;
+    following.parameters[0] = -&angle;
+    following.vertices[0] = v;
+    following.key = "after-second-split".into();
+    let Curve::Circle(c) = &mut following.curve else {
+        unreachable!()
+    };
+    let r = h + q("0.000000001");
+    c.radius_sq = (&r * &r).into();
+    tail.edge = def.edges.len();
+    def.edges.push(following);
+    let uv = [x - q("0.00098"), y];
+    trims[i].uv[1] = uv.clone();
+    tail.uv[0] = uv;
+    trims.insert(i + 1, tail);
+
+    let face = &def.faces[0];
+    let mut wind = nesting::Arcs::for_face(face, &def.edges, &q("0.0005")).unwrap();
+    let sampled =
+        sample_planar_loops(face, &def.edges, Some(&mut wind), &mut Decider::default()).unwrap();
+    let dec = Decider::new(catallax_numbers::BudgetPolicy {
+        max_work: 0,
+        ..Default::default()
+    });
+    wind.check(&sampled, &dec).unwrap();
+    admit_recorded(
+        BodyKind::Surface,
+        def,
+        Vec::new(),
+        NumericalOptions::default(),
+        &q("0.0005"),
+        &mut Decider::default(),
+    )
+    .unwrap();
+}
+
+#[test]
 fn a_required_join_identity_cannot_be_admitted_on_an_exhausted_proof() {
     let def = half_disk_at_algebraic_split();
     let face = &def.faces[0];

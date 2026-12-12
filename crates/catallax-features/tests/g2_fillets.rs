@@ -453,7 +453,7 @@ fn fitted(
     usize,
 ) {
     let (outcome, work) = build(recipe);
-    println!("{}: build work {}", recipe.name, work.used);
+    println!("{}: build work {work:?}", recipe.name);
     assert!(!work.exhausted, "{work:?}");
     let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
         panic!("a G2 fillet on a curved face is fitted");
@@ -1376,7 +1376,7 @@ fn a_stadiums_tangent_continuation_keeps_its_refusal_work() {
         "{refusal:?}"
     );
     assert!(!work.exhausted, "{work:?}");
-    assert_eq!(work.used, 4_222, "{work:?}");
+    assert_eq!((work.used, work.refunded, work.uncharged), (4_222, 57, 15_259));
 }
 
 #[test]

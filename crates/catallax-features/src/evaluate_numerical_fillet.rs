@@ -921,57 +921,58 @@ impl Context {
 /// that tangent makes a cusp with `edge` and does not continue it: the
 /// rim of a peg at the point where a bar's side runs tangent into its wall.
 /// A tangent that cannot be read counts as a continuation.
-fn runs_on(model: &Model, edge: EdgeId, vertex: catallax_topology::VertexId, face: FaceId) -> bool {
-    let geom = model.geom();
-    let point = geom.position(model.vertex(vertex).point);
-    let into = |id: EdgeId| {
+fn runs_on(
+    model: &Model,
+    edge: EdgeId,
+    vertex: catallax_topology::VertexId,
+    incident: &[EdgeId],
+    dec: &mut Decider,
+) -> Result<bool, Refusal> {
+    let into = |id: EdgeId, dec: &mut Decider| {
         let ends = model.edge(id);
         if ends.start == ends.end {
             return None;
         }
-        let tangent = match geom.curve(ends.curve) {
-            catallax_shapes::Curve::Line(line) => line.dir.clone(),
-            catallax_shapes::Curve::Circle(circle) => {
-                circle.normal.cross(&point.minus(&circle.center))
-            }
-            _ => return None,
-        };
         let positive =
             (ends.start == Some(vertex)) == (ends.sense == catallax_topology::Sense::Same);
-        let tangent = tangent.as_rational()?;
-        if tangent.norm_squared().is_zero() {
-            return None;
-        }
+        let tangents = catallax_intersect::tangent_at(
+            model.geom(),
+            ends.curve,
+            model.vertex(vertex).point,
+            dec,
+        )
+        .ok()?;
+        let tangent = tangents[usize::from(positive)].clone();
         Some(if positive {
             tangent
         } else {
-            tangent.scaled(&Rational::from_i64(-1))
+            tangent.scaled(&Real::from_i64(-1))
         })
     };
-    let Some(own) = into(edge) else {
-        return true;
+    let Some(own) = into(edge, dec) else {
+        return Ok(true);
     };
-    for boundary in &model.face(face).loops {
-        let catallax_topology::Loop::Coedges(uses) = model.loop_(*boundary) else {
-            continue;
+    for &other in incident {
+        dec.charge_work(1)?;
+        let Some(theirs) = into(other, dec) else {
+            return Ok(true);
         };
-        for coedge in uses {
-            let other = model.coedge(*coedge).edge;
-            let ends = model.edge(other);
-            if other == edge || (ends.start != Some(vertex) && ends.end != Some(vertex)) {
-                continue;
-            }
-            let Some(theirs) = into(other) else {
-                return true;
-            };
-            if own.cross(&theirs).norm_squared().is_zero()
-                && own.dot(&theirs).sign() != catallax_numbers::Sign::Positive
-            {
-                return true;
+        let cross = own.cross(&theirs);
+        let mut parallel = true;
+        for axis in [&cross.x, &cross.y, &cross.z] {
+            let value = dec.enclose_budgeted_at(axis, 128)?;
+            if !value.contains_zero() {
+                parallel = false;
+                break;
             }
         }
+        if parallel && dec.enclose_budgeted_at(&own.dot(&theirs), 128)?.lo().sign()
+            != catallax_numbers::Sign::Positive
+        {
+            return Ok(true);
+        }
     }
-    false
+    Ok(false)
 }
 
 /// Refuses a strip whose edge runs on tangentially at an end into an edge it
@@ -1030,10 +1031,37 @@ fn check_ends(
                 if parallel {
                     if allow_touching_cylinder
                         && matches!(surface(face), catallax_shapes::Surface::Cylinder(_))
-                        && !runs_on(model, source.edge, vertex, face)
+                        && model.face(face).loops.iter().any(|boundary| {
+                            let catallax_topology::Loop::Coedges(uses) = model.loop_(*boundary)
+                            else {
+                                return false;
+                            };
+                            let [coedge] = uses.as_slice() else {
+                                return false;
+                            };
+                            let rim = model.edge(model.coedge(*coedge).edge);
+                            rim.start == rim.end
+                                && matches!(model.geom().curve(rim.curve), catallax_shapes::Curve::Circle(_))
+                        })
                     {
-                        touching.insert((source.edge, end));
-                        continue;
+                        let incident: Vec<_> = model
+                            .face(face)
+                            .loops
+                            .iter()
+                            .flat_map(|boundary| match model.loop_(*boundary) {
+                                catallax_topology::Loop::Coedges(uses) => uses.as_slice(),
+                                _ => &[],
+                            })
+                            .map(|coedge| model.coedge(*coedge).edge)
+                            .filter(|id| {
+                                let edge = model.edge(*id);
+                                edge.start == Some(vertex) || edge.end == Some(vertex)
+                            })
+                            .collect();
+                        if !runs_on(model, source.edge, vertex, &incident, dec)? {
+                            touching.insert((source.edge, end));
+                            continue;
+                        }
                     }
                     let mut at = [0.0; 3];
                     for (slot, value) in at.iter_mut().zip([&point.x, &point.y, &point.z]) {

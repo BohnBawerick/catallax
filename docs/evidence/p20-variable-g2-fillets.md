@@ -325,6 +325,14 @@ that returned a refusal. The untouched cases of `g2_fillets` keep their
 work to the unit: the box edge 8,371, two edges 14,578, the pipe root
 8,202,241, the hole rim 33,422,310 and the boss root 37,656,468.
 
+The stadium's front edge still refuses at 4,222 charged, 57 refunded and
+15,259 uncharged units, matching main. Its cylinder wall has no closed rim,
+so the touching-end gate has no cusp proof to run. The peg's closed rim
+allows the metered cusp check. Its build now uses 35,945,691 charged, 173
+refunded and 142,541,841 uncharged units. Before the metering fix it used
+35,945,702 charged, 173 refunded and 142,541,966 uncharged units. The STEP
+export uses 784,274 charged units in both builds.
+
 ### Limits
 
 - A patch's carrier is measured against its definition within half the class
@@ -358,3 +366,5 @@ work to the unit: the box edge 8,371, two edges 14,578, the pipe root
   eligibility check. Collecting only the three approved ends remains open.
 - The STEP oracle still inverts each patch seam point twice. Sharing the
   derivative evaluation used for the normal and the second form remains open.
+- The patch fit still accumulates normal equations in separate interior and
+  section loops. Sharing that update remains open.

@@ -44,8 +44,8 @@ pub struct NumericalCornerRun {
 #[derive(Debug)]
 struct Zone {
     corner: Rational,
-    flat: f64,
-    setback: f64,
+    flat: Rational,
+    setback: Rational,
 }
 
 #[derive(Debug)]
@@ -88,7 +88,7 @@ pub struct NumericalRadiusLaw {
     shape: Shape,
     reference: Rational,
     reference64: f64,
-    breaks: Vec<f64>,
+    breaks: Vec<Rational>,
     lengths: Vec<f64>,
     speeds: [f64; 2],
     /// The stations of the run into a corner, and those of them where the
@@ -174,20 +174,21 @@ impl NumericalRadiusLaw {
         };
         let [at_corner, at_flat, at_setback] =
             [at(corner, dec)?, at(flat, dec)?, at(setback, dec)?];
-        let transition = (&at_setback - &at_flat).abs().to_f64_nearest();
-        let mut grid = 1.0f64;
-        while grid > transition / 32.0 {
-            grid *= 0.5;
-        }
-        if grid <= 0.0 {
+        let transition = (&at_setback - &at_flat).abs();
+        if transition.is_zero() {
             return Err(bad("a corner's run is too short for the guide"));
         }
-        let spacing = rational(grid)?;
-        let tick = &at_setback / &spacing;
+        let limit = transition.mul_pow2(-5);
+        let [start, end] = guide.domain();
+        let mut spacing = end - start;
+        while spacing > limit {
+            spacing = spacing.mul_pow2(-1);
+        }
+        let tick = &(&at_setback - start) / &spacing;
         let tick = if from_start { tick.floor() } else { tick.ceil() };
-        let outer = &Rational::from_integer(tick) * &spacing;
-        let flat_gap = (&outer - &at_flat).abs().to_f64_nearest();
-        let steps = (flat_gap / (16.0 * grid)).round().max(1.0);
+        let outer = start + &(&Rational::from_integer(tick) * &spacing);
+        let flat_gap = (&outer - &at_flat).abs();
+        let steps = (&flat_gap / &spacing.mul_pow2(4)).to_f64_nearest().round().max(1.0);
         let stride = &spacing * &rational(away * steps)?;
         let inner = &outer - &stride.mul_pow2(4);
         if (from_start && inner <= at_corner) || (!from_start && inner >= at_corner) {
@@ -200,8 +201,8 @@ impl NumericalRadiusLaw {
         law.joints.sort();
         law.shape = Shape::Constant(Some(Zone {
             corner: at_corner,
-            flat: inner.to_f64_nearest(),
-            setback: outer.to_f64_nearest(),
+            flat: inner,
+            setback: outer,
         }));
         Ok(law)
     }
@@ -217,20 +218,16 @@ impl NumericalRadiusLaw {
         if length == total {
             return Ok(end.clone());
         }
-        let [first, last] = [self.breaks[0], *self.breaks.last().expect("an end")];
-        let (mut low, mut high) = (
-            first - 2.0 * total / self.speeds[0],
-            last + 2.0 * total / self.speeds[1],
-        );
+        let (mut low, mut high) = (start.clone(), end.clone());
         for _ in 0..64 {
-            let middle = 0.5 * (low + high);
-            if self.share(middle, dec)? * total < length {
+            let middle = (&low + &high).mul_pow2(-1);
+            if self.share(&middle, dec)? * total < length {
                 low = middle;
             } else {
                 high = middle;
             }
         }
-        rational(0.5 * (low + high))
+        Ok((&low + &high).mul_pow2(-1))
     }
 
     fn measured(
@@ -244,21 +241,19 @@ impl NumericalRadiusLaw {
             return Err(bad("radius law is outside binary64 range"));
         }
         let [start, end] = guide.domain();
-        let domain = [start, end].map(Rational::to_f64_nearest);
-        let mut knots: Vec<f64> = guide
-            .knots()
-            .iter()
-            .map(Rational::to_f64_nearest)
-            .filter(|knot| *knot > domain[0] && *knot < domain[1])
-            .collect();
-        knots.dedup();
-        let mut corners = vec![domain[0]];
-        corners.extend(knots);
-        corners.push(domain[1]);
-        let mut breaks = vec![domain[0]];
+        let mut corners = vec![start];
+        corners.extend(
+            guide.knots().iter().filter(|knot| *knot > start && *knot < end),
+        );
+        corners.push(end);
+        corners.dedup();
+        let mut breaks = vec![start.clone()];
         for pair in corners.windows(2) {
+            let width = pair[1] - pair[0];
             for piece in 1..=PIECES {
-                breaks.push(pair[0] + (pair[1] - pair[0]) * piece as f64 / PIECES as f64);
+                let share = Rational::from_ratio(piece as i64, PIECES as i64)
+                    .expect("positive pieces");
+                breaks.push(pair[0] + &(&width * &share));
             }
         }
         let mut law = Self {
@@ -273,7 +268,7 @@ impl NumericalRadiusLaw {
             joints: Vec::new(),
         };
         for pair in breaks.windows(2) {
-            let piece = law.integral(pair[0], pair[1], dec)?;
+            let piece = law.integral(&pair[0], &pair[1], dec)?;
             law.lengths
                 .push(law.lengths.last().expect("a start") + piece);
         }
@@ -296,7 +291,9 @@ impl NumericalRadiusLaw {
         let [_, tangent] = self
             .guide
             .first_box_reusing([at, at], 128, dec, &mut Vec::new())?;
-        let speed = norm(tangent.each_ref().map(|v| v.mid().to_f64_nearest()));
+        let [start, end] = self.guide.domain();
+        let width = end - start;
+        let speed = norm(tangent.each_ref().map(|v| (&v.mid() * &width).to_f64_nearest()));
         if speed.is_finite() {
             Ok(speed)
         } else {
@@ -304,27 +301,32 @@ impl NumericalRadiusLaw {
         }
     }
 
-    fn integral(&self, from: f64, to: f64, dec: &mut Decider) -> Result<f64, Refusal> {
-        let (middle, half) = (0.5 * (from + to), 0.5 * (to - from));
+    fn integral(&self, from: &Rational, to: &Rational, dec: &mut Decider) -> Result<f64, Refusal> {
+        let width = to - from;
         let mut sum = 0.0;
         for (node, weight) in GAUSS {
-            sum += weight * self.speed(&rational(middle + half * node)?, dec)?;
+            let at = from + &(&width * &rational(0.5 * (1.0 + node))?);
+            sum += weight * self.speed(&at, dec)?;
         }
-        Ok(sum * half)
+        let [start, end] = self.guide.domain();
+        let fraction = &width / &(end - start);
+        Ok(sum * fraction.mul_pow2(-1).to_f64_nearest())
     }
 
     /// The share of the edge's arc length from its start to `t`.
-    fn share(&self, t: f64, dec: &mut Decider) -> Result<f64, Refusal> {
+    fn share(&self, t: &Rational, dec: &mut Decider) -> Result<f64, Refusal> {
         let total = *self.lengths.last().expect("an end");
-        let [first, last] = [self.breaks[0], *self.breaks.last().expect("an end")];
+        let [first, last] = [&self.breaks[0], self.breaks.last().expect("an end")];
         if t <= first {
-            return Ok((t - first) * self.speeds[0] / total);
+            let fraction = &(t - first) / &(last - first);
+            return Ok(fraction.to_f64_nearest() * self.speeds[0] / total);
         }
         if t >= last {
-            return Ok(1.0 + (t - last) * self.speeds[1] / total);
+            let fraction = &(t - last) / &(last - first);
+            return Ok(1.0 + fraction.to_f64_nearest() * self.speeds[1] / total);
         }
-        let piece = self.breaks.partition_point(|b| *b <= t) - 1;
-        let partial = self.integral(self.breaks[piece], t, dec)?;
+        let piece = self.breaks.partition_point(|b| b <= t) - 1;
+        let partial = self.integral(&self.breaks[piece], t, dec)?;
         Ok((self.lengths[piece] + partial) / total)
     }
 
@@ -357,7 +359,7 @@ impl NumericalRadiusLaw {
         let Shape::Constant(Some(zone)) = &self.shape else {
             return 0.0;
         };
-        1.0 - step((tau.to_f64_nearest() - zone.flat) / (zone.setback - zone.flat))
+        1.0 - step((&(tau - &zone.flat) / &(&zone.setback - &zone.flat)).to_f64_nearest())
     }
 
     /// The station's radius over the reference radius, in binary64 and as
@@ -369,7 +371,7 @@ impl NumericalRadiusLaw {
     ) -> Result<(f64, Rational), Refusal> {
         let radius = match &self.shape {
             Shape::Linear(radii) => {
-                let share = self.share(tau.to_f64_nearest(), dec)?;
+                let share = self.share(tau, dec)?;
                 radii[0] + share * (radii[1] - radii[0])
             }
             Shape::Constant(_) => return Ok((1.0, Rational::one())),
@@ -438,9 +440,19 @@ mod tests {
 
     #[test]
     fn radius_laws_measure_guides_at_rational_knots() {
+        let one = Rational::one();
+        let narrow_start = &one + &one.mul_pow2(-54);
+        let narrow_end = &one + &Rational::from_i64(5).mul_pow2(-54);
+        for [a, b] in [
+            [Rational::from_ratio(1, 3).unwrap(), Rational::from_ratio(4, 3).unwrap()],
+            [narrow_start, narrow_end],
+        ] {
+            check_rational_guide(a, b);
+        }
+    }
+
+    fn check_rational_guide(a: Rational, b: Rational) {
         let mut dec = Decider::default();
-        let a = Rational::from_ratio(1, 3).unwrap();
-        let b = Rational::from_ratio(4, 3).unwrap();
         let guide = BSplineCurve::new(
             1,
             vec![a.clone(), a.clone(), b.clone(), b.clone()],
@@ -457,14 +469,23 @@ mod tests {
         let linear = NumericalRadiusLaw::linear(&guide, [&one, &two], &mut dec).unwrap();
         assert_eq!(linear.scale(&a, &mut dec).unwrap().1, one.mul_pow2(-1));
         assert_eq!(linear.scale(&b, &mut dec).unwrap().1, one);
+        let middle = (&a + &b).mul_pow2(-1);
+        assert!((linear.scale(&middle, &mut dec).unwrap().0 - 0.75).abs() < 1e-12);
         let run = NumericalCornerRun {
             corner: Rational::zero(),
-            flat: two,
+            flat: Rational::from_ratio(3, 2).unwrap(),
             setback: Rational::from_i64(6),
         };
         for end in [0, 1] {
             let law = NumericalRadiusLaw::into_corner(&guide, &one, end, &run, &mut dec).unwrap();
             assert!(law.corner_run_in(&a, &b));
+            let marks = law.marks();
+            assert!(marks.windows(2).all(|pair| pair[0] < pair[1]));
+            let transition_middle = (&marks[0] + marks.last().unwrap()).mul_pow2(-1);
+            assert!((law.morph(&transition_middle) - 0.5).abs() < 1e-12);
+            let ends = [&a, &b];
+            assert_eq!(law.morph(ends[end]), 1.0);
+            assert_eq!(law.morph(ends[1 - end]), 0.0);
         }
     }
 }

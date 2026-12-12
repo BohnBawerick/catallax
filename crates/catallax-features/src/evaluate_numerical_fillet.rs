@@ -1009,8 +1009,12 @@ pub(super) enum Rounding<'a> {
     /// The scalar fillet: one radius. Its overflow and corner options are
     /// settled before the construction starts ([`fitted_verdict`]).
     Ball { radius: &'a Rational },
-    /// A radius law along each selected edge (RECIPE.md section 4.5.2).
-    Variable(&'a [catallax_recipe::VariableFilletEdge]),
+    /// A radius law along each selected edge (RECIPE.md section 4.5.2),
+    /// with the largest radius of every law.
+    Variable {
+        laws: &'a [catallax_recipe::VariableFilletEdge],
+        radius: &'a Rational,
+    },
     /// SMLib's curvature-continuous section (RECIPE.md section 4.5.3).
     Curvature {
         radius: &'a Rational,
@@ -1022,14 +1026,9 @@ impl Rounding<'_> {
     /// The ball radius, or the largest radius of every law.
     fn radius(&self) -> Rational {
         match self {
-            Self::Ball { radius, .. } | Self::Curvature { radius, .. } => (*radius).clone(),
-            Self::Variable(laws) => laws
-                .iter()
-                .filter_map(|law| end_radii(&law.radius).ok())
-                .flatten()
-                .max()
-                .cloned()
-                .unwrap_or_else(Rational::zero),
+            Self::Ball { radius }
+            | Self::Curvature { radius, .. }
+            | Self::Variable { radius, .. } => (*radius).clone(),
         }
     }
 
@@ -1054,7 +1053,7 @@ impl Rounding<'_> {
         earlier: &[crate::fillet::FilletDefinition],
         dec: &mut Decider,
     ) -> Result<Option<crate::fillet::numerical::rolling::Laws>, Refusal> {
-        let Self::Variable(laws) = self else {
+        let Self::Variable { laws, .. } = self else {
             return Ok(None);
         };
         let unsupported =

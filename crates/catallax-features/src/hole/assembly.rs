@@ -52,7 +52,7 @@ impl NumericalHole {
         dec: &mut Decider,
     ) -> Result<Option<Self>, Refusal> {
         guarded(|| {
-            prepare(model, body, key, span, options, dec)?
+            prepare(model, body, key, span, options, &mut false, dec)?
                 .map(|prepared| prepared.admit(Some(&self.body), dec))
                 .transpose()
         })
@@ -729,8 +729,23 @@ pub fn build_numerical_hole(
     options: NumericalOptions,
     dec: &mut Decider,
 ) -> Result<Option<NumericalHole>, Refusal> {
+    build_numerical_hole_noting(model, body, key, span, options, &mut false, dec)
+}
+
+/// [`build_numerical_hole`], setting `taken` once the stock has proved to
+/// be of the family this continuation builds. A refusal after that is a
+/// verdict on the Hole. One before it says nothing of the stock.
+pub(crate) fn build_numerical_hole_noting(
+    model: &Model,
+    body: BodyId,
+    key: &str,
+    span: &CylinderSpan,
+    options: NumericalOptions,
+    taken: &mut bool,
+    dec: &mut Decider,
+) -> Result<Option<NumericalHole>, Refusal> {
     guarded(|| {
-        prepare(model, body, key, span, options, dec)?
+        prepare(model, body, key, span, options, taken, dec)?
             .map(|prepared| prepared.admit(None, dec))
             .transpose()
     })
@@ -782,6 +797,7 @@ fn prepare(
     key: &str,
     span: &CylinderSpan,
     options: NumericalOptions,
+    taken: &mut bool,
     dec: &mut Decider,
 ) -> Result<Option<Prepared>, Refusal> {
     let faces = model.faces_of_body(body);
@@ -829,6 +845,7 @@ fn prepare(
     {
         return Ok(None);
     }
+    *taken = true;
 
     let bore_query = numerical_native_cylinder_intersection(
         [bore.original(), &span.cylinder],

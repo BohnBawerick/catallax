@@ -1184,7 +1184,10 @@ fn build(
                     model,
                     target,
                     &selection,
-                    numerical_fillet::Rounding::Variable(edges),
+                    numerical_fillet::Rounding::Variable {
+                        laws: edges,
+                        radius: &maximum,
+                    },
                     records.fillets(),
                     &step.id,
                     recipe,

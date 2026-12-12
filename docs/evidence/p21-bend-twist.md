@@ -204,7 +204,7 @@ cargo test -p catallax-cli --test numerical_step bend_recipe_builds_through_cata
 
 Every number in this section compares two source trees on one build host.
 The base is main at `fec6609e`, whose `crates/` tree is `dd8388bce08f`.
-The candidate is the `crates/` tree `987a76bcf175`, which
+The candidate is the `crates/` tree `30908ef96eb6`, which
 `git rev-parse HEAD:crates` prints at the commit that recorded this section.
 A later commit that changes only documents keeps that tree, so the numbers
 still describe it.
@@ -240,7 +240,7 @@ requests and the loft cut preflight all ask it. A request main answered, or
 refused for a reason of its own, never reaches a numerical evaluator.
 
 A scratch test sent the same 45 requests through `verification::answer` on
-both trees, base `fec6609e` and candidate `crates/` tree `987a76bcf175`: 42
+both trees, base `fec6609e` and candidate `crates/` tree `30908ef96eb6`: 42
 verifier requests and three application sweep builds. For
 each verifier request it recorded the following.
 
@@ -379,10 +379,18 @@ retry would spend that allowance and change the refusal.
 - A saved recipe keeps its declared tolerance under a looser wrapper.
 - A Hole of zero diameter or zero direction keeps its refusal and work
   with an allowance two units above the exact charge.
+- A skew Hole in a collar with one bevel is stock the numerical Hole does
+  not build. The retry logs `hole.numerical-stock` and the exact refusal
+  stands with 825 units refunded. It also stands at the 59,597 units the
+  exact evaluation charges, where the retry cannot start on the stock. On
+  the collar with two bevels the exact refusal stands at 61,000 units, short
+  of the work to build the stock again, and 1,000,000 units give
+  `numbers.operation-budget` as before. So the budget refusal of a Hole
+  retry now needs a stock the construction has taken.
 
 ### Open
 
-One review warning is left for the owner to decide.
+Two review warnings are left for the owner to decide.
 
 - The STEP tolerance of a retained body. An answer with a bend, a twist or
   a fitted fillet is written under the tolerance its body declares, which is
@@ -393,13 +401,23 @@ One review warning is left for the owner to decide.
   the source evidence. That would loosen the tolerance of every bend and
   twist file and change the files and numbers recorded above. This branch
   keeps the rule the interface documents.
+- The uncharged count of an explicit sweep request whose preparation stops
+  at a bend. Before the wrapper asks the retained evaluator, it checks
+  whether the exact evaluator would have refused a path that preparation
+  left to its sweep. That check runs the path's own construction, and the
+  meter counts its rational arithmetic in `work.uncharged`. Where the check
+  keeps preparation's refusal, the verdict, step, format, charged and
+  refunded work and operation log are main's, and `work.uncharged` is higher
+  by that arithmetic. The warning asked for main's whole work record there.
+  That needs arithmetic the meter leaves out, and the meter counts every
+  operation by design.
 
 A sweep beside an embedded source is a roadmap follow-up of P21.
 
 ### Parts scoreboard at 1M
 
 Release builds of the same two trees, base `fec6609e` and candidate
-`crates/` tree `987a76bcf175`, ran the parts scoreboard at 1,000,000 units with
+`crates/` tree `30908ef96eb6`, ran the parts scoreboard at 1,000,000 units with
 the recipe, field and comparison columns:
 `control-catallax.py parts parts --max-work 1000000 --compare`. All 18 parts
 completed on both, with no crash and no comparison disagreement.

@@ -3,8 +3,8 @@
 use std::{fs, io, path::Path, sync::Arc};
 
 use catallax_features::{
-    BuildError, EvaluationOutcome, ImportFiles, NumericalFilletEvaluation, NumericalHoleBuilt,
-    StandIn, fitted_verdict,
+    BuildError, EvaluationOutcome, HoleRetryEnd, ImportFiles, NumericalFilletEvaluation,
+    NumericalHoleBuilt, StandIn, fitted_verdict,
 };
 use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
 use catallax_recipe::{Operation, Recipe, StepId};
@@ -203,44 +203,66 @@ fn follow(
                 && step == stopped
                 && !catallax_features::result_ancestry(recipe).contains(stopped)
             {
-                return None;
+                return Ok(None);
             }
-            Some(publish_recipe(built, recipe, out, export_tolerance, dec))
+            Ok(Some(publish_recipe(
+                built,
+                recipe,
+                out,
+                export_tolerance,
+                dec,
+            )))
         }),
         Route::Fitted => attempt(|| {
             let built = retained(dec);
-            answered(publish_recipe(built, recipe, out, export_tolerance, dec))
+            Ok(answered(publish_recipe(
+                built,
+                recipe,
+                out,
+                export_tolerance,
+                dec,
+            )))
         }),
         Route::Hole => attempt(|| {
             let options = NumericalOptions::default();
             let tolerance = options.tolerance_mm.clone();
-            let built = catallax_features::evaluate_numerical_hole(recipe, options, dec)
-                .ok()
-                .flatten()?;
-            answered(publish(
+            let built = match catallax_features::retry_numerical_hole(recipe, options, dec) {
+                Ok(built) => built,
+                Err(HoleRetryEnd::Declined) => return Err(Declined),
+                Err(HoleRetryEnd::Refused) => return Ok(None),
+            };
+            Ok(answered(publish(
                 Admitted::hole(built),
                 recipe.result.as_str(),
                 &tolerance,
                 out,
                 dec,
                 Publication::New,
-            ))
+            )))
         }),
     }
 }
 
+/// The evaluator never took the request. The exact verdict stands, also
+/// where the attempt spent the allowance before the evaluator could tell.
+struct Declined;
+
 /// Runs a numerical evaluator that may leave the exact verdict standing.
-/// `None` from `run` restores that verdict and returns the charges. A
-/// manifest is the response. A spent allowance is the budget refusal.
-fn attempt(run: impl FnOnce() -> Option<io::Result<Value>>) -> Option<io::Result<Value>> {
+/// `None` from `run` restores that verdict and returns the charges, and so
+/// does `Declined`. A manifest is the response. A spent allowance is the
+/// budget refusal, unless the evaluator declined.
+fn attempt(
+    run: impl FnOnce() -> Result<Option<io::Result<Value>>, Declined>,
+) -> Option<io::Result<Value>> {
     catallax_numbers::refund_on_refusal(|| match run() {
-        Some(Err(error)) => Ok(Err(error)),
-        _ if current_operation_work().exhausted => Ok(Ok(refused(
+        Err(Declined) => Err(()),
+        Ok(Some(Err(error))) => Ok(Err(error)),
+        Ok(_) if current_operation_work().exhausted => Ok(Ok(refused(
             "numbers.operation-budget",
             "operation work allowance exhausted",
         ))),
-        Some(Ok(manifest)) => Ok(Ok(manifest)),
-        None => Err(()),
+        Ok(Some(Ok(manifest))) => Ok(Ok(manifest)),
+        Ok(None) => Err(()),
     })
     .ok()
 }

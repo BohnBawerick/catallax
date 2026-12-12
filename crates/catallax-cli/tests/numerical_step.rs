@@ -812,6 +812,44 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
         assert_eq!(response["work"]["exhausted"], true);
         assert!(!dir.join("answer.step").exists());
     }
+    // Short of the work to build the stock again and have the construction
+    // take it, the retry leaves the exact refusal standing.
+    let response = answer_recipe(skew.clone(), &dir, 61_000);
+    assert_eq!(response["manifest"]["format"], "catallax-manifest/3");
+    assert_eq!(
+        response["manifest"]["refusal"]["code"], "intersect.trace-native-cover",
+        "{response}"
+    );
+    assert_eq!(response["work"]["used"], 60_089);
+    assert_eq!(response["work"]["exhausted"], false);
+    // A collar without its lower bevel is stock the numerical Hole does not
+    // build. The retry says so in the log and the exact refusal stands. It
+    // also stands at the 59,597 units the exact evaluation charges, where
+    // the retry cannot start on the stock.
+    let mut one_bevel = skew.clone();
+    one_bevel["steps"][2]["edges"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    for (allowance, refunded, last) in [
+        (100_000_000, 825, "hole.numerical-stock"),
+        (59_597, 0, "numbers.operation-budget"),
+    ] {
+        for problem in [one_bevel.clone(), seamed(&one_bevel)] {
+            let response = answer_recipe(problem, &dir, allowance);
+            assert_eq!(response["manifest"]["format"], "catallax-manifest/3");
+            assert_eq!(
+                response["manifest"]["refusal"]["code"], "intersect.trace-native-cover",
+                "{response}"
+            );
+            assert_eq!(response["work"]["used"], 59_597);
+            assert_eq!(response["work"]["refunded"], refunded);
+            assert_eq!(response["work"]["exhausted"], false);
+            let operations = response["operation_log"]["operations"].as_array().unwrap();
+            assert_eq!(operations.last().unwrap()["refusal"]["code"], last);
+            assert!(!dir.join("answer.step").exists());
+        }
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1170,6 +1208,8 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
     );
     assert_eq!(manifest["refusal"]["step"], "bent");
     assert_eq!(passes(&response, "rail"), 1);
+    assert_eq!(response["work"]["used"], 710);
+    assert_eq!(response["work"]["refunded"], 0);
     fs::remove_dir_all(dir).unwrap();
 }
 

@@ -114,15 +114,6 @@ fn morphing_sections_require_an_open_strip_with_a_corner_run() {
         &mut dec,
     )
     .unwrap();
-    let supports = [
-        (axis(1, 0, 0), axis(0, 1, 0)),
-        (axis(0, 1, 0), axis(1, 0, 0)),
-    ]
-    .map(|(n, r)| {
-        let plane = Plane::new(point(0, 0, 0), n, r, &mut dec).unwrap();
-        NumericalFilletSupport::new(Surface::Plane(plane), Rational::from_i64(-1), &mut dec)
-            .unwrap()
-    });
     let run = NumericalCornerRun {
         corner: one.clone(),
         flat: Rational::from_i64(2),
@@ -131,20 +122,22 @@ fn morphing_sections_require_an_open_strip_with_a_corner_run() {
     let linear = NumericalRadiusLaw::linear(&guide, [&one, &one], &mut dec).unwrap();
     let corner = NumericalRadiusLaw::into_corner(&guide, &one, 0, &run, &mut dec).unwrap();
     for (law, closed) in [(None, false), (Some(linear), false), (Some(corner), true)] {
+        let supports = [
+            (axis(1, 0, 0), axis(0, 1, 0)),
+            (axis(0, 1, 0), axis(1, 0, 0)),
+        ]
+        .map(|(n, r)| {
+            let plane = Plane::new(point(0, 0, 0), n, r, &mut dec).unwrap();
+            NumericalFilletSupport::new(Surface::Plane(plane), Rational::from_i64(-1), &mut dec)
+                .unwrap()
+        });
         let range = [zero.clone(), one.clone()];
         let seed = std::array::from_fn(|_| [-&one, zero.clone()]);
         let tol = Rational::parse("1e-6").unwrap();
         let spine = match law {
-            None => NumericalFilletSpine::walk(
-                supports.clone(),
-                guide.clone(),
-                range,
-                seed,
-                tol,
-                &mut dec,
-            ),
+            None => NumericalFilletSpine::walk(supports, guide.clone(), range, seed, tol, &mut dec),
             Some(law) => NumericalFilletSpine::walk_with_law(
-                supports.clone(),
+                supports,
                 guide.clone(),
                 range,
                 seed,

@@ -537,6 +537,7 @@ pub(super) fn pcurve(
     surface: Id,
     ts: &[Rational; 2],
     ends: &[[Rational; 2]; 2],
+    finite: bool,
 ) -> Result<(Id, [[Ball; 2]; 2]), Refusal> {
     let dt = arithmetic(&ts[1], &ts[0], '-', w.dec)?;
     if dt.is_zero() {
@@ -591,13 +592,18 @@ pub(super) fn pcurve(
     let line = w
         .graph
         .add("LINE", vec![text("''"), point.into(), vector.into()]);
+    let curve = if finite {
+        finite_basis(w, line, ts.each_ref())?
+    } else {
+        line
+    };
     let context = w.graph.add_complex(vec![
         ("GEOMETRIC_REPRESENTATION_CONTEXT", vec![text("2")]),
         ("REPRESENTATION_CONTEXT", vec![text("''"), text("''")]),
     ]);
     let definition = w.graph.add(
         "DEFINITIONAL_REPRESENTATION",
-        vec![text("''"), refs([line]), context.into()],
+        vec![text("''"), refs([curve]), context.into()],
     );
     let id = w.graph.add(
         "PCURVE",
@@ -864,7 +870,7 @@ pub(super) fn build(
                 }
             }
             let (curve, actual) =
-                pcurve(&mut w, &mut parameter, surfaces[f], &edge.parameters, &ends)?;
+                pcurve(&mut w, &mut parameter, surfaces[f], &edge.parameters, &ends, false)?;
             // An audit measures the u/v line as it was written.
             if w.audit {
                 parameter_checks.push(pcurve_checks(

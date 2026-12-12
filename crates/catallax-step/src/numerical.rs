@@ -706,6 +706,33 @@ fn admit_written(
     NumericalEvidence::new(limit.tolerance_mm.clone(), checks, Vec::new())
 }
 
+fn finite_basis(
+    w: &mut Writer<'_>,
+    basis: Id,
+    mut interval: [&Rational; 2],
+) -> Result<Id, Refusal> {
+    interval.sort();
+    let trims = interval
+        .into_iter()
+        .map(|q| {
+            w.dec.charge_work(1)?;
+            let token = crate::number::rational(q, w.options.significant_digits).text;
+            Ok(Field::List(vec![text(format!("PARAMETER_VALUE({token})"))]))
+        })
+        .collect::<Result<Vec<_>, Refusal>>()?;
+    Ok(w.graph.add(
+        "TRIMMED_CURVE",
+        vec![
+            text("''"),
+            basis.into(),
+            trims[0].clone(),
+            trims[1].clone(),
+            boolean(true),
+            text(".PARAMETER."),
+        ],
+    ))
+}
+
 struct Writer<'a> {
     graph: Graph,
     options: &'a NumericalStepOptions,

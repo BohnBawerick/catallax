@@ -181,6 +181,40 @@ fn sewing_does_not_match_bowed_spline_edges_by_endpoints_alone() {
 }
 
 #[test]
+fn selected_elliptical_extrusion_export() {
+    let source = common::elliptical_extrusion::SOURCE
+        .replace("(-2.,0.,", "(-1.,0.,")
+        .replace(",2.,1.);", ",1.,0.5);");
+    for allowance in [20_000_000, u64::MAX] {
+        let (opened, work) = with_operation_budget(allowance, || {
+            opened::open_step(
+                source.as_bytes(),
+                &sha256_hex(source.as_bytes()),
+                &StepId::new("aligned-ellipse").unwrap(),
+                Default::default(),
+                &mut Decider::default(),
+            )
+        });
+        assert!(!work.exhausted);
+        let opened = opened.unwrap();
+        assert!(matches!(opened.body(0), Some(BodyView::Numerical(_))));
+        let (file, work) = with_operation_budget(allowance, || {
+            opened.export_step_document(&mut Decider::default())
+        });
+        assert!(!work.exhausted);
+        let file = file.unwrap();
+        if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                std::path::Path::new(&folder).join(format!("ellipse-{allowance}.step")),
+                file.bytes(),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
 fn exported_ellipse_extrusion_has_a_continuous_side_uv_wire() {
     use catallax_import::geometry_source::{AngleUnit, Curve, Geometry, Surface};
     use catallax_import::tolerant::native::{NativeLocation, NativeUvCurve};

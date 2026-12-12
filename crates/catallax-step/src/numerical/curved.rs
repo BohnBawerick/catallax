@@ -180,8 +180,9 @@ pub(super) fn build(
             if trim.sense == Sense::Reversed {
                 uv.reverse()
             }
+            let surface = &definition.faces[face_index].surface;
             if matches!(
-                definition.faces[face_index].surface,
+                surface,
                 Surface::Cylinder(_)
                     | Surface::EllipticCylinder(_)
                     | Surface::Sphere(_)
@@ -193,6 +194,9 @@ pub(super) fn build(
                     surfaces[face_index],
                     &edge.parameters,
                     &uv,
+                    // The finite interval fixes the UV span of each complete elliptic rim.
+                    matches!(surface, Surface::EllipticCylinder(_))
+                        && matches!(edge.curve, Curve::Ellipse(_)),
                 )?;
                 // An audit measures the u/v line as it was written.
                 if w.audit {

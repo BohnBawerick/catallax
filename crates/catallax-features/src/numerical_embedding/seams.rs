@@ -25,8 +25,14 @@ pub(super) struct Cut {
 /// The cut for the band `face`, whose rim is its loop `rim`: the middle of
 /// the rim arc that turns furthest round the axis, among the arcs whose
 /// middle meridian meets no rim vertex. Arcs that turn equally far are taken
-/// in the rim's order. No edge of `keep` is cut: an operation that builds on
-/// an edge of the body finds it whole in the embedding.
+/// in the rim's order.
+///
+/// No edge of `keep` is cut: an operation that builds on an edge of the body
+/// finds it whole in the embedding. Where the band's ring is one of them, the
+/// operation works along that ring from where the ring's own curve starts,
+/// and the ring's vertex stands where the seam ends. So the seam ends under
+/// that start where a rim arc passes clear below it, and at the middle of the
+/// longest clear arc otherwise.
 pub(super) fn plan(
     id: FaceId,
     face: &NumericalFace,
@@ -38,13 +44,57 @@ pub(super) fn plan(
 ) -> Result<Option<Cut>, Refusal> {
     let row = &face.loops[rim];
     let u = |trim: &NumericalTrim, end: usize| trim.uv[end][0].to_f64_nearest();
-    let mut arcs: Vec<_> = row
+    let clear = |meridian: f64| {
+        row.iter()
+            .all(|other| (0..2).all(|end| rings::turn_gap(u(other, end) - meridian) >= CLEAR))
+    };
+    let cuttable: Vec<_> = row
         .iter()
         .filter(|trim| {
             trim.edge < edge_ids.len()
                 && !keep.contains(&edge_ids[trim.edge])
                 && matches!(edges[trim.edge].curve, Curve::Circle(_))
         })
+        .collect();
+    if let Some(ring) = face.loops[1 - rim].first()
+        && ring.edge < edge_ids.len()
+        && keep.contains(&edge_ids[ring.edge])
+        && let Curve::Circle(circle) = &edges[ring.edge].curve
+    {
+        let own = Circle64::new(circle, dec)?;
+        let radial = sub(own.point(0.0), own.center);
+        for trim in &cuttable {
+            dec.charge_work(1)?;
+            let edge = &edges[trim.edge];
+            let Curve::Circle(arc) = &edge.curve else {
+                unreachable!("filtered above")
+            };
+            let arc = Circle64::new(arc, dec)?;
+            // The arc's parameter on the ring start's meridian, taken into
+            // the turn that starts at the arc's lower end.
+            let [from, to] = edge.parameters.each_ref().map(Rational::to_f64_nearest);
+            let turn = std::f64::consts::TAU;
+            let at = libm::atan2(dot(radial, arc.y), dot(radial, arc.x));
+            let at = at + ((from.min(to) - at) / turn).ceil() * turn;
+            let share = (at - from) / (to - from);
+            if !(share > 0.0 && share < 1.0) {
+                continue;
+            }
+            let (first, last) = match trim.sense {
+                Sense::Same => (u(trim, 0), u(trim, 1)),
+                Sense::Reversed => (u(trim, 1), u(trim, 0)),
+            };
+            if clear(first + (last - first) * share) {
+                return Ok(Some(Cut {
+                    face: id,
+                    edge: edge_ids[trim.edge],
+                    point: arc.point(at),
+                }));
+            }
+        }
+    }
+    let mut arcs: Vec<_> = cuttable
+        .into_iter()
         .map(|trim| ((u(trim, 1) - u(trim, 0)).abs(), trim))
         .collect();
     // A stable sort keeps the rim's order among equal turns.
@@ -54,11 +104,7 @@ pub(super) fn plan(
         if turn <= 4.0 * CLEAR {
             break;
         }
-        let middle = 0.5 * (u(trim, 0) + u(trim, 1));
-        let clear = row
-            .iter()
-            .all(|other| (0..2).all(|end| rings::turn_gap(u(other, end) - middle) >= CLEAR));
-        if !clear {
+        if !clear(0.5 * (u(trim, 0) + u(trim, 1))) {
             continue;
         }
         let edge = &edges[trim.edge];

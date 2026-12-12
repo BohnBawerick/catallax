@@ -809,10 +809,12 @@ fn block_into_cylinder() -> Value {
 
 #[test]
 fn a_rim_over_a_seam_vertex_starts_its_strip_there() {
-    // The body above with the rod's top rim rounded. The wall's seam ends at
-    // a vertex of its own at (-10, 0, 0), so the rim's vertex stands over it
-    // at (-10, 0, 30), not over a corner of the block: the strip starts and
-    // ends in the plane y = 0, and the seam below it stays on the wall.
+    // The body above with the rod's top rim rounded. The wall's seam needs a
+    // vertex of its own, and the rim's strip is walked from where the rim's
+    // circle starts, at (10, 0, 30). The arc on the block's top passes clear
+    // below that point, so the seam ends there, at (10, 0, 15), not at the
+    // middle of the long arc: the strip starts and ends in the plane y = 0,
+    // and the seam below it stays on the wall.
     let mut recipe = block_into_cylinder();
     recipe["name"] = json!("g2 rim over a seam vertex");
     recipe["steps"][3]["edges"] = json!([
@@ -821,9 +823,24 @@ fn a_rim_over_a_seam_vertex_starts_its_strip_there() {
     let recipe = parse(&recipe).unwrap();
     let (result, blend) = assert_ring(&recipe, 2.0, |p| [p[0].hypot(p[1]) - 10.0, p[2] - 30.0]);
     let (_, boundary) = carrier_and_boundary(&result, blend);
+    let cuts: Vec<_> = result
+        .body()
+        .definition()
+        .vertices
+        .iter()
+        .filter(|vertex| vertex.key.ends_with(":seam-vertex"))
+        .map(|vertex| vertex.position.each_ref().map(Rational::to_f64_nearest))
+        .collect();
+    let [at] = cuts[..] else {
+        panic!("one seam vertex, found {cuts:?}");
+    };
+    assert!(
+        (at[0] - 10.0).abs() <= 1e-9 && at[1].abs() <= 1e-9 && (at[2] - 15.0).abs() <= 1e-9,
+        "{at:?}"
+    );
     let seams = boundary
         .iter()
-        .filter(|curve| curve.iter().all(|p| p[1].abs() <= 1e-6 && p[0] < 0.0))
+        .filter(|curve| curve.iter().all(|p| p[1].abs() <= 1e-6 && p[0] > 0.0))
         .count();
     assert_eq!(seams, 2, "both ends of the strip lie over the seam vertex");
     let wall = result
@@ -845,7 +862,7 @@ fn a_rim_over_a_seam_vertex_starts_its_strip_there() {
     for [a, b] in wall {
         for p in [a, b] {
             assert!(
-                (p[0] + 10.0).abs() <= 1e-6 && p[1].abs() <= 1e-6,
+                (p[0] - 10.0).abs() <= 1e-6 && p[1].abs() <= 1e-6,
                 "the wall's seam runs from {a:?} to {b:?}"
             );
         }

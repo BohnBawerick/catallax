@@ -131,42 +131,80 @@ fn nearly_full_cylinder_keeps_an_authored_curve_whose_hull_crosses_one_turn() {
     let q = Rational::from_i64;
     let epsilon = Rational::parse("0.00000001").unwrap();
     let u = &Ball::pi(128).mid().mul_pow2(1) - &epsilon;
-    let angle = Ball::from_rational(&u, 128);
-    let xy = [angle.cos().mid(), angle.sin().mid()];
-    let bore = fixture::periodic::bore();
-    let mut face = bore.faces.last().unwrap().clone();
-    let mut vertices = bore.vertices[8..].to_vec();
-    for (i, z) in [0, 1].into_iter().enumerate() {
-        vertices.push(n::NumericalVertex {
-            key: format!("end-{i}"),
-            position: [xy[0].clone(), xy[1].clone(), q(z)],
+    use catallax_shapes::{Circle, Cylinder, Line, Vector3};
+    // Put the left and right generators at disjoint heights. Their physical
+    // separation then satisfies T5 independently of the angular trim test.
+    let uv = [
+        [q(0), q(0)],
+        [q(3), q(0)],
+        [q(3), q(2)],
+        [u.clone(), q(2)],
+        [u.clone(), q(3)],
+        [q(2), q(3)],
+        [q(2), q(1)],
+        [q(0), q(1)],
+    ];
+    let vertices: Vec<_> = uv
+        .iter()
+        .enumerate()
+        .map(|(i, [angle, z])| {
+            let phase = Ball::from_rational(angle, 128);
+            n::NumericalVertex {
+                key: format!("v{i}"),
+                position: [phase.cos().mid(), phase.sin().mid(), z.clone()],
+            }
+        })
+        .collect();
+    let z_axis = Vector3::new(0.into(), 0.into(), 1.into());
+    let x_axis = Vector3::new(1.into(), 0.into(), 0.into());
+    let mut edges = Vec::new();
+    let mut trims = Vec::new();
+    for i in 0..uv.len() {
+        let j = (i + 1) % uv.len();
+        let (curve, parameters) = if uv[i][1] == uv[j][1] {
+            (
+                Curve::Circle(Circle {
+                    center: Point3::new(0.into(), 0.into(), uv[i][1].clone().into()),
+                    normal: z_axis.clone(),
+                    radius_sq: 1.into(),
+                    ref_dir: x_axis.clone(),
+                }),
+                [uv[i][0].clone(), uv[j][0].clone()],
+            )
+        } else {
+            let p = &vertices[i].position;
+            (
+                Curve::Line(Line {
+                    origin: Point3::new(p[0].clone().into(), p[1].clone().into(), 0.into()),
+                    dir: z_axis.clone(),
+                }),
+                [uv[i][1].clone(), uv[j][1].clone()],
+            )
+        };
+        edges.push(n::NumericalEdge {
+            key: format!("e{i}"),
+            curve,
+            parameters,
+            vertices: [i, j],
+        });
+        trims.push(n::NumericalTrim {
+            tag: n::CopyTag::Independent,
+            edge: i,
+            sense: Sense::Same,
+            uv: [uv[i].clone(), uv[j].clone()],
         });
     }
-    let mut edges = Vec::new();
-    for (i, trim) in face.loops[0].iter_mut().enumerate() {
-        let mut edge = bore.edges[trim.edge].clone();
-        if i == 0 || i == 2 {
-            let start = i / 2;
-            edge.vertices = [start, start + 2];
-            edge.parameters = [q(0), u.clone()];
-        } else if i == 1 {
-            edge.vertices = [0, 1];
-        } else {
-            edge.key = "right-generator".into();
-            edge.vertices = [2, 3];
-            let Curve::Line(line) = &mut edge.curve else {
-                unreachable!()
-            };
-            line.origin = Point3::new(xy[0].clone().into(), xy[1].clone().into(), 0.into());
-        }
-        for uv in &mut trim.uv {
-            if !uv[0].is_zero() {
-                uv[0] = u.clone();
-            }
-        }
-        trim.edge = edges.len();
-        edges.push(edge);
-    }
+    let face = n::NumericalFace {
+        key: "wall".into(),
+        surface: Surface::Cylinder(Cylinder {
+            origin: Point3::new(0.into(), 0.into(), 0.into()),
+            axis: z_axis,
+            radius_sq: 1.into(),
+            ref_dir: x_axis,
+        }),
+        sense: Sense::Same,
+        loops: vec![trims],
+    };
     let source = n::NumericalDefinition {
         name: "open-nearly-full-cylinder".into(),
         vertices,
@@ -179,14 +217,14 @@ fn nearly_full_cylinder_keeps_an_authored_curve_whose_hull_crosses_one_turn() {
         .map(|(j, angle)| {
             Point3::new(
                 angle.into(),
-                Rational::from_ratio(j as i64, 3).unwrap().into(),
+                Rational::from_ratio(6 + j as i64, 3).unwrap().into(),
                 0.into(),
             )
         })
         .collect();
     let curve = BSplineCurve::new(
         3,
-        [0, 0, 0, 0, 1, 1, 1, 1].map(q).to_vec(),
+        [2, 2, 2, 2, 3, 3, 3, 3].map(q).to_vec(),
         controls,
         vec![Real::one(); 4],
         &mut Decider::default(),
@@ -213,7 +251,7 @@ fn nearly_full_cylinder_keeps_an_authored_curve_whose_hull_crosses_one_turn() {
             patch.counts().edges,
             patch.counts().vertices
         ),
-        (1, 4, 4)
+        (1, 8, 8)
     );
 }
 

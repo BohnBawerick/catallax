@@ -47,11 +47,11 @@ All seven synthetic comparisons exceed the 10% total-work threshold. Every uncha
 
 **Final reviewed revision: 822/822 identical observer responses at each allowance; no new refusals.** The comparison covers admission, tier, proof, charged work and exported STEP hashes. The observer does not issue exact geometry queries. Total work includes refunded and uncharged work.
 
-Base: `e7cfc6d584eae2aac854a0177edc447393c3eafd`. The final target is the evidence commit itself, not its kernel-only parent `1a70e7bc5d79b5066d9414344249bf581c9f8eb1`. Resolve that exact commit in the reviewed branch's history with:
+Base: `e7cfc6d584eae2aac854a0177edc447393c3eafd`. The final target is the sealed evidence commit itself, not the kernel-only revision `1a70e7bc5d79b5066d9414344249bf581c9f8eb1`. Resolve that exact commit in the reviewed branch's history with:
 
 ```sh
-target=$(git rev-parse 'HEAD^{/^Record the 1a70e7bc finite-arc census at the reviewed head$}')
-test "$(git rev-parse "$target^")" = 1a70e7bc5d79b5066d9414344249bf581c9f8eb1
+target=$(git rev-parse 'HEAD^{/^Seal finite-arc census record 1a70e7bc}')
+test "$(git rev-parse "$target^")" = 354d38589e229abd63c41d53e681414280b0d585
 ```
 
 The pull request records the literal target SHA from the completed shipping run. Keeping that literal outside the commit avoids changing the target to insert its own hash.

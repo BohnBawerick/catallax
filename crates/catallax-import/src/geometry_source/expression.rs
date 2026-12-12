@@ -3,6 +3,13 @@ use super::mapping::MappingError;
 use catallax_numbers::{Ball, Decider, Rational, Real, RealPoly, Refusal};
 use std::sync::Arc;
 
+mod compiled;
+mod local;
+mod range;
+pub(super) use compiled::{Compiled, Kept, TURN};
+pub(super) use local::spans;
+pub(super) use range::{Enclosing, Inside, Model, above, at_most};
+
 #[derive(Clone, Debug)]
 pub(super) struct Expr(Arc<Node>);
 #[derive(Debug)]

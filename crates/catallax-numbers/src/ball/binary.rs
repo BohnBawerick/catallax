@@ -47,6 +47,35 @@ impl Binary {
         Self::new(value.n, -(power as i64))
     }
 
+    /// Whether it is negative, the words of its magnitude from the lowest,
+    /// and its exponent.
+    pub(super) fn parts(&self) -> (bool, impl Iterator<Item = u64> + '_, i64) {
+        (
+            self.mantissa.0.sign() == num_bigint::Sign::Minus,
+            self.mantissa.0.magnitude().iter_u64_digits(),
+            self.exponent,
+        )
+    }
+
+    /// The dyadic of parts as [`Self::parts`] gives them: an odd magnitude,
+    /// or zero with exponent zero.
+    pub(super) fn from_parts(negative: bool, words: &[u64], exponent: i64) -> Self {
+        let mut digits = Vec::with_capacity(2 * words.len());
+        for word in words {
+            digits.push(*word as u32);
+            digits.push((*word >> 32) as u32);
+        }
+        let sign = if negative {
+            num_bigint::Sign::Minus
+        } else {
+            num_bigint::Sign::Plus
+        };
+        Self {
+            mantissa: Integer(BigInt::from_biguint(sign, num_bigint::BigUint::new(digits))),
+            exponent,
+        }
+    }
+
     pub(super) fn expanded_bits(&self) -> u64 {
         self.mantissa
             .bit_length()

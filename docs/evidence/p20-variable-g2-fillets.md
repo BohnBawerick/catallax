@@ -344,9 +344,10 @@ export uses 784,274 charged units in both builds.
   taken from the carrier's parameter rectangle, as OpenCASCADE's is, is that
   much too large.
 - A ring's strip fits only when it starts where the ring's own curve starts.
-  A ring on a band that needs a seam vertex starts at the seam's new end
-  instead and refuses by name in its strip fit, as it did before this
-  batch for a different start. Placing the seam under the ring's start
+  After seam recovery, the strip starts at the selected ring's own vertex
+  on the recovered meridian. The new seam endpoint lies on the opposite rim.
+  The strip fit still refuses by name when the ring vertex differs from
+  the curve's start. Placing the seam under the ring's start
   builds the rod's top rim of the block and rod at 38.1M, with an
   OpenCASCADE volume of 13957.076905 mm³ against 13957.076908 in closed
   form. That is left for the next batch, with several patches in one
@@ -369,3 +370,5 @@ export uses 784,274 charged units in both builds.
   derivative evaluation used for the normal and the second form remains open.
 - The patch fit still accumulates normal equations in separate interior and
   section loops. Sharing that update remains open.
+- The corner result keeps the fitted atlas in both the patch and the face
+  surface. Using one stored reference remains open.

@@ -18,6 +18,53 @@ pub use bicubic::BicubicGrid;
 
 /// Euclidean millimetre coordinates. Weights are always stored separately.
 pub type RationalPoint = [Rational; 3];
+
+/// Finds an exact monotone lift from one side of the chart to its opposite side
+/// at constant height. The controls must define a clamped, continuous spline
+/// with positive weights. This checks the lift, independent of seam geometry.
+pub fn full_turn_axis(
+    controls: &[Point3],
+    domain: [[&Rational; 2]; 2],
+    dec: &mut Decider,
+) -> Result<Option<usize>, Refusal> {
+    let Some((first, last)) = controls
+        .first()
+        .and_then(Point3::rational_components)
+        .zip(controls.last().and_then(Point3::rational_components))
+    else {
+        return Ok(None);
+    };
+    for axis in 0..2 {
+        let ends = [first[axis], last[axis]];
+        let mut ordered = ends;
+        ordered.sort();
+        let other = 1 - axis;
+        if ordered != domain[axis]
+            || first[other] < domain[other][0]
+            || first[other] > domain[other][1]
+        {
+            continue;
+        }
+        let increasing = ends == ordered;
+        let mut previous = first[axis];
+        for control in controls {
+            dec.charge_work(1)?;
+            let Some(p) = control.rational_components() else {
+                return Ok(None);
+            };
+            if p[other] != first[other]
+                || (increasing && p[axis] < previous)
+                || (!increasing && p[axis] > previous)
+            {
+                return Ok(None);
+            }
+            previous = p[axis];
+        }
+        return Ok(Some(axis));
+    }
+    Ok(None)
+}
+
 // Weighted coordinates, never Euclidean coordinates plus a weight.
 type Homogeneous = [Rational; 4];
 

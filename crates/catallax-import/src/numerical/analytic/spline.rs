@@ -1017,7 +1017,7 @@ impl Carrier {
         let tolerance = f64_of(&options.tolerance_mm);
         let drop_limit = tolerance / DROP_SHARE as f64;
         let fit_limit = tolerance / FIT_SHARE as f64;
-        let mut bind = |curve: BSplineCurve, tag| {
+        let mut bind = |curve: BSplineCurve| {
             let ends = [
                 curve.controls().next().expect("controls"),
                 curve.controls().last().expect("controls"),
@@ -1031,7 +1031,7 @@ impl Carrier {
                 use_index,
                 edge: edge.key.clone(),
                 curve,
-                tag,
+                tag: CopyTag::Independent,
             });
             let first = if sense == Sense::Same {
                 &edge.parameters[0]
@@ -1047,10 +1047,7 @@ impl Carrier {
         };
         if let Some(axis) = winding {
             return Ok((
-                bind(
-                    self.rim_curve(edge, &interval, axis, ends, fit_limit, dec)?,
-                    CopyTag::FittedWinding,
-                ),
+                bind(self.rim_curve(edge, &interval, axis, ends, fit_limit, dec)?),
                 true,
             ));
         }
@@ -1134,7 +1131,7 @@ impl Carrier {
                 continue;
             };
             let curve = self.exact_uv(&fit.curve, &interval, dec)?;
-            return Ok((bind(curve, CopyTag::Independent), false));
+            return Ok((bind(curve), false));
         }
         Err(refused(face, failure))
     }
@@ -2258,22 +2255,104 @@ fn p22_offset_file(step: &str) -> crate::StepFile {
     .unwrap()
 }
 
+#[cfg(test)]
+#[path = "../../../../catallax-topology/tests/common/periodic.rs"]
+mod periodic_fixture;
+#[cfg(test)]
+#[path = "../../../../catallax-topology/tests/common/winding.rs"]
+mod winding_fixture;
+
+#[cfg(test)]
+fn offset_and_winding_step() -> (String, String) {
+    let mut dec = Decider::default();
+    let body = n::build(
+        periodic_fixture::bore(),
+        n::NumericalOptions::default(),
+        &mut dec,
+    )
+    .unwrap();
+    let written = catallax_step::numerical::build(&body, &Default::default(), &mut dec).unwrap();
+    let mut step = std::str::from_utf8(written.bytes()).unwrap().to_owned();
+    let by_name = |name: &str| step.lines().find(|row| row.contains(name)).unwrap();
+    let by_id = |key: &str| {
+        step.lines()
+            .find(|row| row.split_once('=').unwrap_or_default().0 == key)
+            .unwrap()
+    };
+    let refs = |line: &str| {
+        line.split('#')
+            .skip(2)
+            .map(|tail| {
+                format!(
+                    "#{}",
+                    tail.split(|c: char| !c.is_ascii_digit()).next().unwrap()
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let plane = by_name("=ADVANCED_FACE('f2',").to_owned();
+    let wall = by_name("=ADVANCED_FACE('bore-wall',").to_owned();
+    let offset_face = plane.split_once('=').unwrap().0.to_owned();
+    let [bound, cylinder] = <[_; 2]>::try_from(refs(&wall)).unwrap();
+    let bound_row = by_id(&bound);
+    let loop_row = by_id(&refs(bound_row)[0]);
+    let coedges = refs(loop_row);
+    let rim = format!(
+        "{}=EDGE_LOOP('',({}));",
+        loop_row.split_once('=').unwrap().0,
+        coedges[0]
+    );
+    let far_bound = format!(
+        "#1000=EDGE_LOOP('',({}));\n#1001=FACE_OUTER_BOUND('',#1000,.T.);\n",
+        coedges[2]
+    );
+    step = step
+        .replace(loop_row, &rim)
+        .replace(
+            &wall,
+            &wall
+                .replace(&format!("({bound})"), &format!("({bound},#1001)"))
+                .replace(&cylinder, "#1002"),
+        )
+        .replace(
+            &plane,
+            &plane.replace(refs(&plane).last().unwrap(), "#1034"),
+        );
+    let mut geometry = far_bound;
+    let mut ring = Vec::new();
+    for (i, [x, y]) in winding_fixture::RING.into_iter().enumerate() {
+        let a = 1003 + 2 * i;
+        let b = a + 1;
+        ring.push(format!("(#{a},#{b})"));
+        geometry.push_str(&format!(
+            "#{a}=CARTESIAN_POINT('',({x},{y},0.));\n#{b}=CARTESIAN_POINT('',({x},{y},1.));\n"
+        ));
+    }
+    geometry.push_str(&format!(
+        "#1002=B_SPLINE_SURFACE_WITH_KNOTS('',3,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,(4,3,3,3,4),(2,2),(0.,1.,2.,3.,4.),(0.,1.),.UNSPECIFIED.);\n",
+        ring.join(",")
+    ));
+    geometry.push_str(
+        "#1029=CARTESIAN_POINT('',(-2.,-1.9,0.));\n\
+         #1030=CARTESIAN_POINT('',(-2.,-1.9,1.));\n\
+         #1031=CARTESIAN_POINT('',(2.,-1.9,0.));\n\
+         #1032=CARTESIAN_POINT('',(2.,-1.9,1.));\n\
+         #1033=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#1029,#1030),(#1031,#1032)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);\n\
+         #1034=OFFSET_SURFACE('',#1033,0.1,.F.);\n",
+    );
+    step.insert_str(step.rfind("ENDSEC;").unwrap(), &geometry);
+    (step, offset_face)
+}
+
 #[test]
 fn p22_review_refunded_offset_fits_are_charged_on_the_next_admission() {
     use catallax_numbers::with_operation_budget;
 
-    let step = include_str!("../../../tests/fixtures/offset-spline-ridge.step");
-    let valid = p22_offset_file(step);
+    let (step, offset_face) = offset_and_winding_step();
+    let valid = p22_offset_file(&step);
     let parsed =
         crate::geometry_source::ParsedStep::read(step.as_bytes(), &mut Decider::default()).unwrap();
-    let mut open_shell = valid.clone();
-    open_shell.solids[0].faces.retain(|face| face.name != "#96");
     let options = n::NumericalOptions::default();
-    let new_cache = || {
-        let mut offsets = OffsetFits::default();
-        offsets.record_rim("#151", 1, 0, &unsupported("the retry has a pending rim"));
-        offsets
-    };
     let admit = |file, family, offsets: &mut OffsetFits, limit| {
         with_operation_budget(limit, || {
             super::admit_definition(
@@ -2292,31 +2371,61 @@ fn p22_review_refunded_offset_fits_are_charged_on_the_next_admission() {
         })
     };
     let ample = 100_000_000;
-    for first in [SplineFamily::Legacy, SplineFamily::Extended] {
-        let mut reference = new_cache();
-        if first == SplineFamily::Legacy {
-            assert!(admit(&open_shell, first, &mut reference, ample).0.is_err());
-            assert_eq!(reference.fits.len(), 1);
-        }
-        let (valid_body, full) = admit(&valid, SplineFamily::Extended, &mut reference, ample);
-        assert!(valid_body.is_ok(), "{valid_body:?}");
+    let mut legacy = OffsetFits::default();
+    let (result, work) = admit(&valid, SplineFamily::Legacy, &mut legacy, ample);
+    assert!(result.is_err());
+    assert!(legacy.has_closed_rim(), "{result:?}");
+    assert!(work.refunded > 0 && work.used == 0);
+    let face = valid.solids[0]
+        .faces
+        .iter()
+        .find(|face| face.name == offset_face)
+        .unwrap();
+    let fit_work = p22_global_fit_work(face, &options.tolerance_mm, ample);
 
-        let mut offsets = new_cache();
-        let (refused, work) = admit(&open_shell, first, &mut offsets, ample);
-        assert!(refused.is_err());
-        assert!(work.refunded > 0 && work.used == 0);
-        assert_eq!(offsets.fits.len(), 1);
-        let (refused, work) = admit(&open_shell, SplineFamily::Extended, &mut offsets, ample);
-        assert!(refused.is_err());
-        assert!(work.refunded > 0 && work.used == 0);
-
-        let (short, work) = admit(&valid, SplineFamily::Extended, &mut offsets, full.used - 1);
-        assert!(short.is_err(), "the body admitted with a refunded fit");
+    let mut reference = OffsetFits::default();
+    assert!(
+        admit(&valid, SplineFamily::Legacy, &mut reference, ample)
+            .0
+            .is_err()
+    );
+    let [fit] = &mut reference.fits[..] else {
+        panic!("the offset must certify before the ordinary winding attempt refuses");
+    };
+    fit.paid = true;
+    let (valid_body, without_fit) = admit(&valid, SplineFamily::Extended, &mut reference, ample);
+    assert!(valid_body.is_ok(), "{valid_body:?}");
+    let short = without_fit.used + fit_work - 1;
+    for _ in 0..2 {
+        let (result, work) = admit(&valid, SplineFamily::Extended, &mut legacy, short);
+        assert!(result.is_err(), "the body admitted with a refunded fit");
         assert_eq!(work.used, 0);
-        let (body, work) = admit(&valid, SplineFamily::Extended, &mut offsets, ample);
-        assert!(body.is_ok(), "{body:?}");
-        assert!(work.used >= full.used);
     }
+    let (body, committed) = admit(&valid, SplineFamily::Extended, &mut legacy, ample);
+    assert!(body.is_ok(), "{body:?}");
+    assert!(committed.used >= without_fit.used + fit_work);
+
+    let mut open_shell = valid.clone();
+    open_shell.solids[0].faces.remove(0);
+    let mut extended = OffsetFits::default();
+    assert!(
+        admit(&open_shell, SplineFamily::Legacy, &mut extended, ample)
+            .0
+            .is_err()
+    );
+    extended.fits.clear();
+    let (_, refunded) = admit(&open_shell, SplineFamily::Extended, &mut extended, ample);
+    assert!(refunded.refunded > 0 && refunded.used == 0);
+    assert_eq!(extended.fits.len(), 1);
+    let (result, work) = admit(&valid, SplineFamily::Extended, &mut extended, short);
+    assert!(
+        result.is_err(),
+        "the body admitted with a refunded extended fit"
+    );
+    assert_eq!(work.used, 0);
+    let (body, work) = admit(&valid, SplineFamily::Extended, &mut extended, ample);
+    assert!(body.is_ok(), "{body:?}");
+    assert!(work.used >= without_fit.used + fit_work);
 }
 
 #[cfg(test)]

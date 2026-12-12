@@ -3,6 +3,8 @@
 mod fixture;
 #[path = "../../catallax-topology/tests/common/native_annulus.rs"]
 mod native_annulus;
+#[path = "../../catallax-topology/tests/common/winding.rs"]
+mod winding;
 use catallax_numbers::{Ball, Decider, Rational};
 use catallax_shapes::{Curve, Point3, Surface};
 use catallax_step::numerical::{self as output, NumericalStepOptions};
@@ -363,4 +365,121 @@ fn p22_review_authored_atlas_annulus_keeps_the_main_writer_refusal() {
         error.detail,
         "a closed circle with a fitted pcurve needs a jointly representable full-period knot domain"
     );
+}
+
+#[test]
+fn p22_proved_winding_exports_after_handover() {
+    use catallax_numbers::{Real, transfer};
+    use catallax_shapes::{BSplineCurve, BSplineSurface, RationalAtlas, SplineSupport};
+
+    let mut dec = Decider::default();
+    for axis in 0..2 {
+        let uv = |u: Rational, v: Rational| {
+            if axis == 0 {
+                [u, v]
+            } else {
+                [v, fixture::q("4") - u]
+            }
+        };
+        let mut ring = winding::RING;
+        if axis == 1 {
+            ring.reverse();
+        }
+        let control = |i: usize, z: i64| {
+            let [x, y] = ring[i].map(fixture::q);
+            Point3::new(x.into(), y.into(), z.into())
+        };
+        let angular_knots = [0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 4]
+            .map(Rational::from_i64)
+            .to_vec();
+        let axial_knots = [0, 0, 1, 1].map(Rational::from_i64).to_vec();
+        let (degrees, knots, counts, controls) = if axis == 0 {
+            (
+                [3, 1],
+                [angular_knots, axial_knots],
+                [13, 2],
+                (0..13)
+                    .flat_map(|i| [control(i, 0), control(i, 1)])
+                    .collect(),
+            )
+        } else {
+            (
+                [1, 3],
+                [axial_knots, angular_knots],
+                [2, 13],
+                (0..2)
+                    .flat_map(|z| (0..13).map(move |i| control(i, z)))
+                    .collect(),
+            )
+        };
+        let carrier = BSplineSurface::new(
+            degrees,
+            knots,
+            counts,
+            controls,
+            vec![Real::one(); 26],
+            &mut dec,
+        )
+        .unwrap();
+        let [atlas]: [_; 1] =
+            RationalAtlas::partition_with_polynomial_bounds(carrier, [false; 2], &mut dec)
+                .unwrap()
+                .try_into()
+                .unwrap();
+        let mut definition = fixture::bore();
+        let face = definition.faces.last_mut().unwrap();
+        assert_eq!(face.key, "bore-wall");
+        face.surface = Surface::BSpline(SplineSupport::RationalAtlas(atlas));
+        let mut bindings = Vec::new();
+        for (use_index, trim) in face.loops[0].iter_mut().enumerate() {
+            for point in &mut trim.uv {
+                let u = if point[0].is_zero() { "0" } else { "4" };
+                *point = uv(fixture::q(u), point[1].clone());
+            }
+            let edge = &definition.edges[trim.edge];
+            let [lo, hi] = edge.parameters.clone();
+            let mut ends = trim.uv.clone();
+            if trim.sense == Sense::Reversed {
+                ends.reverse();
+            }
+            let points = ends
+                .map(|[x, y]| Point3::new(x.into(), y.into(), 0.into()))
+                .to_vec();
+            bindings.push(n::NumericalNativeTrim {
+                tag: n::CopyTag::Independent,
+                face: face.key.clone(),
+                boundary: 0,
+                use_index,
+                edge: edge.key.clone(),
+                curve: BSplineCurve::new(
+                    1,
+                    vec![lo.clone(), lo, hi.clone(), hi],
+                    points,
+                    vec![Real::one(); 2],
+                    &mut dec,
+                )
+                .unwrap(),
+            });
+        }
+        let body = n::build_with_native_trims(
+            definition,
+            bindings,
+            n::NumericalOptions {
+                tolerance_mm: fixture::q("0.02"),
+                vertex_tolerance_mm: None,
+            },
+            &mut dec,
+        )
+        .unwrap();
+        let export = |body, dec: &mut Decider| {
+            output::build(body, &NumericalStepOptions::default(), dec).unwrap()
+        };
+        let before = export(&body, &mut dec);
+        let encoded = transfer::encode(&body, &mut dec).unwrap();
+        let restored: n::NumericalBody = transfer::decode(&encoded, &mut dec).unwrap();
+        let after = export(&restored, &mut dec);
+        assert_eq!(after.bytes(), before.bytes());
+        assert_eq!(after.report().counts, [7, 15, 10]);
+        after.check_written(after.bytes(), &mut dec).unwrap();
+    }
 }

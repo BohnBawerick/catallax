@@ -140,9 +140,12 @@ integrals, and a screw wall fell to two-variable panels in ball arithmetic.
 - When the binary64 panels of those areas ask for a finer split, only they
   are split, and they keep their panels while another face limits the
   width. On main every such round also doubled the panels of every other
-  face. A part with no such grouped walls refines exactly as on main: two
-  rotation-minimising springs give the same work and the same enclosures
-  at 1e-6, 1e-9 and 1e-12.
+  face. Two rotation-minimising springs, which have no grouped walls, give
+  the same work and the same enclosures as on main at 1e-6, 1e-9 and
+  1e-12. A band that mixes binary64 and ball panels reports the ball
+  panels' remainder to the binary64 grid whether it is grouped or not, so
+  there the axis split first can differ from main's. No recipe produces
+  such a band today.
 
 Measured as one request each, release build, one thread:
 
@@ -172,6 +175,10 @@ encloses 10000 + 1282.304 pi + 23.04 pi^2.
   refining panels before switching arithmetic. The ball integrator uses
   one panel depth for every face. These requests can return valid
   enclosures wider than requested.
+
+- The box filters that prune section arcs and face pairs compute the
+  bounds of unchanged curves and faces again in every search, outside the
+  charged work. That costs wall time, not answers.
 
 ROADMAP lists these as follow-ups of P15. The head-to-head harness
 ([general_sweeps.rs](../../crates/catallax-cli/examples/head_to_head/general_sweeps.rs))

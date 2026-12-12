@@ -277,6 +277,7 @@ pub(crate) fn build(
         ));
     }
     for (flat, (chain_index, strip_index, strip)) in strips.iter().enumerate() {
+        eprintln!("rail {flat} work={}",catallax_numbers::current_operation_work().used);
         let edge_key = format!("{:?}", strip.source.edge);
         let selected = keyed(original.edges.iter().map(|edge| &edge.key), &edge_key)
             .ok_or_else(|| bad("a rolling network edge has no retained source occurrence"))?;

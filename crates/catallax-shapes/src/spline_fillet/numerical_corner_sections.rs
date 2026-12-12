@@ -191,7 +191,20 @@ impl NumericalCornerPatch {
             normal.map(|x| x * dot3(normal, a).signum())
         };
         let height = unit(direction)?;
-        let u = unit(cross(height, a))?;
+        // Align the grid with the bisector at a symmetric three-way
+        // junction. At a prism this is the contact on the end plane.
+        let mut reference = a;
+        if sections.len() == 3 && plane_edge.is_none() {
+            let mut score = f64::INFINITY;
+            for [p, q, r] in [[a,b,c],[b,c,a],[c,a,b]] {
+                let difference = (dot3(p,q)-dot3(p,r)).abs();
+                if difference < score {
+                    reference = p;
+                    score = difference;
+                }
+            }
+        }
+        let u = unit(cross(height, reference))?;
         let frame = [u, cross(height, u), height];
         let project = |p| frame.map(|axis| dot3(axis, p));
         let vector = |v: [Ball; 3]| project(v.map(|c| c.mid().to_f64_nearest() / radius));
@@ -247,7 +260,7 @@ impl NumericalCornerPatch {
             range[1] += 0.05;
         }
         let mut worst = [0.0_f64; 3];
-        for spans in [16, 24, 32, 40] {
+        for spans in [6, 10, 12, 16, 20, 24, 32, 40] {
             // Two incident sections agree to order two but do not, in
             // general, admit a common cubic jet. Keep C2 at each contact
             // rather than forcing a fourth-order join through the vertex.
@@ -257,7 +270,9 @@ impl NumericalCornerPatch {
                 for section in samples.chunks(2 * SAMPLES + 2) {
                     for end in [&section[0], &section[2 * SAMPLES]] {
                         let t = (end.uv[axis] - lo) / (hi - lo) * spans as f64;
-                        if contacts.iter().all(|a: &f64| (t - *a).abs() > 1e-5) {
+                        // Bound the denominator of the exact Bezier extraction.
+                        let t = (t * 16384.0).round() / 16384.0;
+                        if !contacts.contains(&t) {
                             contacts.push(t);
                         }
                     }
@@ -288,6 +303,7 @@ impl NumericalCornerPatch {
                     worst[order] = worst[order].max(gap);
                 }
             }
+            eprintln!("fan {} spans={spans} worst={worst:?} work={}", sections.len(), catallax_numbers::current_operation_work().used);
             if worst[0] * radius + GRID_STEP <= corner.tolerance_mm().to_f64_nearest() / 2.0
                 && worst[1] <= 5e-5
                 && worst[2] <= 0.0025

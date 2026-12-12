@@ -2065,9 +2065,15 @@ pub(crate) fn guide_started_at(
         ))
     };
     let mut best = (f64::INFINITY, a);
+    let mut native = f64::INFINITY;
     for k in 0..64 {
         let t = a + (b - a) * f64::from(k) / 64.0;
-        let gap = distance(jet(t, dec)?.0, target);
+        let point = jet(t, dec)?.0;
+        let gap = distance(point, target);
+        if k == 0 {
+            native = gap;
+            eprintln!("ring native={point:?} target={target:?} gap={gap:e}");
+        }
         if gap < best.0 {
             best = (gap, t);
         }
@@ -2099,7 +2105,7 @@ pub(crate) fn guide_started_at(
     }
     // A start within rounding of the guide's own needs no cut.
     let width = b - a;
-    if t - a <= 1e-12 * width || b - t <= 1e-12 * width {
+    if native <= tolerance.to_f64_nearest() || t - a <= 1e-12 * width || b - t <= 1e-12 * width {
         return Ok(guide);
     }
     let cut = exact(t)?;

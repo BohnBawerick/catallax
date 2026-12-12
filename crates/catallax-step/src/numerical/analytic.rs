@@ -826,8 +826,10 @@ pub(super) fn build(
     let uses = curved::pcurve_uses(&d.faces, &[], d.edges.len(), w.dec)?;
     for (index, edge) in d.edges.iter().enumerate() {
         let mut pcurves = Vec::new();
-        for (f, trim, _) in &uses[index] {
-            let face = &d.faces[*f];
+        for usage in &uses[index] {
+            let f = usage.face;
+            let trim = usage.trim;
+            let face = &d.faces[f];
             w.dec.charge_work(1)?;
             let mut ends = if trim.sense == Sense::Same {
                 trim.uv.clone()
@@ -861,20 +863,15 @@ pub(super) fn build(
                     ends[1][1] = height;
                 }
             }
-            let (curve, actual) = pcurve(
-                &mut w,
-                &mut parameter,
-                surfaces[*f],
-                &edge.parameters,
-                &ends,
-            )?;
+            let (curve, actual) =
+                pcurve(&mut w, &mut parameter, surfaces[f], &edge.parameters, &ends)?;
             // An audit measures the u/v line as it was written.
             if w.audit {
                 parameter_checks.push(pcurve_checks(
                     edge,
                     face,
                     &actual,
-                    cone_parameters[*f].as_ref(),
+                    cone_parameters[f].as_ref(),
                     w.dec,
                 )?);
             }
@@ -884,7 +881,7 @@ pub(super) fn build(
             geometry[index]
         } else {
             w.graph.add(
-                if uses[index].len() == 2 && uses[index][0].0 == uses[index][1].0 {
+                if curved::is_seam_curve(&uses[index]) {
                     "SEAM_CURVE"
                 } else {
                     "SURFACE_CURVE"

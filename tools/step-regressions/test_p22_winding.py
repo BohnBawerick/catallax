@@ -101,8 +101,8 @@ class WindingRims(unittest.TestCase):
         uses = [boundary.EdgeListValue(i) for i in range(1, boundary.NbEdgeList() + 1)]
         self.assertEqual(
             [(use.EdgeElement().Name().ToCString(), use.Orientation()) for use in uses],
-            [('rim-1', True), ('rim-1-second', True), ('cylinder-u-seam', False),
-             ('rim-0-second', False), ('rim-0', False), ('cylinder-u-seam', True)])
+            [('rim-0-second', False), ('rim-0', False), ('cylinder-u-seam', True),
+             ('rim-1', True), ('rim-1-second', True), ('cylinder-u-seam', False)])
 
     def test_both_winding_axes_after_handover(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as output:

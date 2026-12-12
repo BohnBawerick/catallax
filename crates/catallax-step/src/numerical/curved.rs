@@ -10,13 +10,15 @@ use std::collections::BTreeMap;
 mod native;
 mod payload;
 
-pub(super) type PcurveUse<'a> = (usize, &'a NumericalTrim, Option<&'a BSplineCurve>);
+pub(super) struct PcurveUse<'a> {
+    pub face: usize,
+    boundary: usize,
+    pub trim: &'a NumericalTrim,
+    native: Option<&'a BSplineCurve>,
+}
 
-fn seam_face(uses: &[PcurveUse<'_>]) -> Option<usize> {
-    match uses {
-        [first, second] if first.0 == second.0 => Some(first.0),
-        _ => None,
-    }
+pub(super) fn is_seam_curve(uses: &[PcurveUse<'_>]) -> bool {
+    matches!(uses, [a, b] if a.face == b.face)
 }
 
 pub(super) fn pcurve_uses<'a>(
@@ -26,7 +28,7 @@ pub(super) fn pcurve_uses<'a>(
     dec: &mut Decider,
 ) -> Result<Vec<Vec<PcurveUse<'a>>>, Refusal> {
     dec.charge_work(edge_count as u64)?;
-    let mut uses = vec![Vec::new(); edge_count];
+    let mut uses: Vec<Vec<PcurveUse<'_>>> = (0..edge_count).map(|_| Vec::new()).collect();
     let mut native = BTreeMap::new();
     for trim in native_trims {
         dec.charge_work(1)?;
@@ -45,7 +47,12 @@ pub(super) fn pcurve_uses<'a>(
                     .get(&(face.key.as_str(), boundary_index, use_index))
                     .copied();
                 if !matches!(face.surface, Surface::Plane(_)) || curve.is_some() {
-                    uses[trim.edge].push((index, trim, curve));
+                    uses[trim.edge].push(PcurveUse {
+                        face: index,
+                        boundary: boundary_index,
+                        trim,
+                        native: curve,
+                    });
                 }
             }
         }
@@ -155,12 +162,14 @@ pub(super) fn build(
             },
         };
         let mut pcurves = Vec::new();
-        for (face_index, trim, native_curve) in &uses[index] {
+        for usage in &uses[index] {
             w.dec.charge_work(1)?;
-            if let Some(curve) = native_curve {
+            let face_index = usage.face;
+            let trim = usage.trim;
+            if let Some(curve) = usage.native {
                 pcurves.push(native::native_pcurve(
                     &mut w,
-                    surfaces[*face_index],
+                    surfaces[face_index],
                     context,
                     edge,
                     curve,
@@ -172,7 +181,7 @@ pub(super) fn build(
                 uv.reverse()
             }
             if matches!(
-                definition.faces[*face_index].surface,
+                definition.faces[face_index].surface,
                 Surface::Cylinder(_)
                     | Surface::EllipticCylinder(_)
                     | Surface::Sphere(_)
@@ -181,7 +190,7 @@ pub(super) fn build(
                 let (curve, actual) = super::analytic::pcurve(
                     &mut w,
                     &mut parameter,
-                    surfaces[*face_index],
+                    surfaces[face_index],
                     &edge.parameters,
                     &uv,
                 )?;
@@ -189,7 +198,7 @@ pub(super) fn build(
                 if w.audit {
                     parameter_checks.push(super::analytic::pcurve_checks(
                         edge,
-                        &definition.faces[*face_index],
+                        &definition.faces[face_index],
                         &actual,
                         None,
                         w.dec,
@@ -199,7 +208,7 @@ pub(super) fn build(
             } else {
                 pcurves.push(native::pcurve(
                     &mut w,
-                    surfaces[*face_index],
+                    surfaces[face_index],
                     context,
                     &edge.parameters,
                     uv,
@@ -210,7 +219,7 @@ pub(super) fn build(
             curve
         } else {
             w.graph.add(
-                if seam_face(&uses[index]).is_some() {
+                if is_seam_curve(&uses[index]) {
                     "SEAM_CURVE"
                 } else {
                     "SURFACE_CURVE"
@@ -232,8 +241,13 @@ pub(super) fn build(
     let mut faces = Vec::new();
     for (index, face) in definition.faces.iter().enumerate() {
         let mut bounds = Vec::new();
-        let is_seam = |edge: usize| seam_face(&uses[edge]) == Some(index);
         for (number, boundary) in face.loops.iter().enumerate() {
+            // Main rotates when the same edge occurs twice in this loop.
+            // The incidence index distinguishes two uses in separate bounds.
+            let is_seam = |edge: usize| {
+                matches!(&uses[edge][..], [a, b] if a.face == index && b.face == index
+                    && a.boundary == number && b.boundary == number)
+            };
             let start = match face.surface {
                 Surface::Cylinder(_)
                 | Surface::EllipticCylinder(_)
@@ -245,10 +259,7 @@ pub(super) fn build(
                     |_| true,
                     w.dec,
                 )?,
-                Surface::BSpline(_)
-                    if payload.winding_faces.contains(&index)
-                        && boundary.iter().any(|trim| is_seam(trim.edge)) =>
-                {
+                Surface::BSpline(_) if boundary.iter().any(|trim| is_seam(trim.edge)) => {
                     super::analytic::seam_loop_start(
                         boundary,
                         &definition.edges,

@@ -1170,15 +1170,16 @@ fn a_displaced_witness_touching_a_true_arc_needs_no_join_proof() {
         ..Default::default()
     });
     wind.check(&sampled, &dec).unwrap();
-    admit_recorded(
-        BodyKind::Surface,
-        def,
-        Vec::new(),
-        NumericalOptions::default(),
-        &q("0.0005"),
-        &mut Decider::default(),
-    )
-    .unwrap();
+    admits_within(17_987, || {
+        admit_recorded(
+            BodyKind::Surface,
+            def,
+            Vec::new(),
+            NumericalOptions::default(),
+            &q("0.0005"),
+            &mut Decider::default(),
+        )
+    });
 }
 
 #[test]

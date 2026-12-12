@@ -33,11 +33,11 @@ On the census controls, an earlier build of this change without the new charge w
 
 With the address-space limit raised to 12,000,000 KiB, 00000623 and 00004332 each built nine bodies (205.1 s at 5,653 MiB and 204.3 s at 5,652 MiB).
 
-**Current integration.** Main `7e8be9d97` and head `615068df7` both ran the 413-file 20M survey, all 822 controls at 20M and the six uncapped cases below. The new main [reuses exact spline span work](p6-span-polynomial-construction.md). Against `65b36a468`, the integrated head changed no 20M body, tier, proof, refusal or export. Of the 77 survey files with different total charges, 71 used less work and six used more. The largest increase was 704 units on 00008292 (+0.00352%). Only control 00005387 changed work: 12 fewer units at both main and head. The independent builder accepted all 13 integrated control exports that differ from main: 17 valid solids.
+**Spline-span integration.** Main `7e8be9d97` and head `615068df7` both ran the 413-file 20M survey, all 822 controls at 20M and the six uncapped cases below. The new main [reuses exact spline span work](p6-span-polynomial-construction.md). Against `65b36a468`, the integrated head changed no 20M body, tier, proof, refusal or export. Of the 77 survey files with different total charges, 71 used less work and six used more. The largest increase was 704 units on 00008292 (+0.00352%). Only control 00005387 changed work: 12 fewer units at both main and head. The independent builder accepted all 13 integrated control exports that differ from main: 17 valid solids.
 
 At the preceding integration, the non-debiting analytic preflight (`c3dcb9ecc`) changed no recorded charge, body, refusal or export at 20M compared with `e1f5de20a`. The partial-budget fix against `a230d7bea` changed no body, proof, refusal or export. Twenty survey files used more work; the largest increase was 202 units on 00008043 (19,999,800 to 20,000,002 across opening and export, +0.00101%). No control charge changed.
 
-The **full no-cap survey and controls** use the recorded main baseline `39b437804` and a complete head run at `a230d7bea`. Neither the wall-deadline fix nor the current integration repeated the full uncapped survey. Each repeated the 822 uncapped controls, the two files with changed singular-prefix debits and the six exception cases. Times across revisions were not measured simultaneously. The earlier paired head `cf3f42d20` had the same 406 survey records, body outcomes and 822 control records. `39b437804..c23055a41` changed `catallax-numbers` and `catallax-shapes`; `2a0b0d87..e7cfc6d58` changed rational-patch borders in `catallax-shapes`. We repeated the 20M survey, controls, builder checks and six uncapped cases after each of those changes. Each survey used the same shared machine with 12 observers unless noted.
+The **full no-cap survey and controls** use the recorded main baseline `39b437804` and a complete head run at `a230d7bea`. Neither the wall-deadline fix nor the spline-span integration repeated the full uncapped survey. Each repeated the 822 uncapped controls, the two files with changed singular-prefix debits and the six exception cases. Times across revisions were not measured simultaneously. The earlier paired head `cf3f42d20` had the same 406 survey records, body outcomes and 822 control records. `39b437804..c23055a41` changed `catallax-numbers` and `catallax-shapes`; `2a0b0d87..e7cfc6d58` changed rational-patch borders in `catallax-shapes`. We repeated the 20M survey, controls, builder checks and six uncapped cases after each of those changes. Each survey used the same shared machine with 12 observers unless noted.
 
 The measurements on `c23055a41` / `a15057f7c` are accepted for the subsequent run-ahead change `2a0b0d87`. That change affects only the wait loop when the thread count drops to one. At 20M, `ad14d6f46` matched `a15057f7c` on the first 40 P1 checked passes by model ID and on 00006985 and 00007512. All 42 observations completed. Their 153 body records, tiers, proofs, refusal details, topology counts, charged opening and export work, and 37 exported file digests were identical.
 
@@ -125,6 +125,31 @@ The other 813 read the same and write the same export bytes as sharing plus the 
 | 00000826, 00001799 | 1 each | 2 each |
 | 00001233, 00004858, 00007099, 00007433 | no export | 1 each |
 | 00007518 | no export | 2 |
+
+## Current integration
+
+Main `0d6795408682971a92db04d16463c818831ea584` includes the later shapes and numbers changes. The reviewed kernel was `80f6c6ae6765fa21e1f30c7a18f71ff0bcf9a2d5`. Both used the same 1,235 hash-verified STEP inputs, with 12 observers for the survey and controls and six for the uncapped exceptions. The reviewed kernel passed 325 focused tests and workspace Clippy with warnings denied.
+
+| Cohort and allowance | Bodies built, main | Bodies built, head | Main-built bodies lost | Files past deadline, main / head |
+| --- | ---: | ---: | ---: | ---: |
+| 413 survey files, 20M | 265 | 531 | 0 | 0 / 0 |
+| 822 controls, 20M | 1,618 | 1,623 | 0 | 0 / 0 |
+| 822 controls, uncapped opening | 2,156 | 2,156 | 0 | 0 / 0 |
+
+The 266 additional survey bodies came from 167 files. All 822 uncapped controls kept their body outcomes, tiers, proofs, topology counts and first blockers. Opening used less work in 16 controls and more in none. No unchanged case in these three comparisons used over 10% more work. At 20M, 13 control exports differed from main. The independent builder checked their recorded STEP digests and validated all 17 solids, with complete root and occurrence observations.
+
+| File | Uncapped main: outcome, time, peak RSS | Uncapped head: outcome, time, peak RSS | 20M outcome on both; time main / head |
+| --- | --- | --- | --- |
+| 00000623 | 2 built, 49.6 s, 808 MiB | address-space limit, 81.1 s, 4,377 MiB | reading `resource_limit`; 0.035 / 0.041 s |
+| 00001125 | 2 built, 298.5 s, 250 MiB | deadline, 300.0 s, 249 MiB | 1 repaired solid, 932 surface bodies; 0.404 / 0.422 s |
+| 00002175 | body refused, 2.6 s, 291 MiB | 1 built, 245.5 s, 1,706 MiB | 1 surface body; 0.223 / 0.222 s |
+| 00004332 | 2 built, 49.7 s, 809 MiB | address-space limit, 82.1 s, 4,378 MiB | reading `resource_limit`; 0.034 s each |
+| 00007512 | body refused, 0.18 s, 21 MiB | deadline, 300.0 s, 51 MiB | 1 surface body; 0.174 / 4.550 s |
+| 00009206 | 3 built, 110.4 s, 542 MiB | deadline, 300.3 s, 3,749 MiB | reading `resource_limit`; 0.032 / 0.037 s |
+
+With the address-space limit raised to 12,000,000 KiB, head built nine bodies in each large case: 00000623 in 202.8 s at 5,654 MiB and 00004332 in 202.2 s at 5,653 MiB. Main built two in each. Main finished the load-sensitive 00001125 just inside 300 s this time; both revisions timed out in the preceding integration.
+
+All 2,065 head observations in this rerun matched `615068df7` apart from elapsed time and peak memory, including recorded charges and export digests. The full 413-file uncapped survey was not repeated; its historical results above are for `39b437804` and `a230d7bea`.
 
 ## Open review items
 

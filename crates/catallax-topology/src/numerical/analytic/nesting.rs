@@ -150,16 +150,7 @@ impl Arc {
             {
                 true
             }
-            // An exactly rank-one carrier traces a line, possibly with
-            // backtracking. A finite walk on that line which misses the
-            // witness has the same crossing as the segment between its ends.
-            Sign::Zero
-                if self.det.is_exact_zero()
-                    && self.clears_disk(p, &Rational::zero(), parameters, false) =>
-            {
-                true
-            }
-            Sign::Zero => return None,
+            Sign::Zero => return self.finite_crossing(parameters, &mids, declared, p),
         };
         for axis in [1, 0] {
             // Outside the carrier, the arc is equivalent to its own chord.
@@ -168,7 +159,7 @@ impl Arc {
             // This works for a major arc as well as a minor one.
             let arc = if use_chord {
                 if !misses(a, b, p, orientation) {
-                    return None;
+                    return self.finite_crossing(parameters, &mids, declared, p);
                 }
                 crosses(&mids[0], &mids[1], p, axis)
             } else if a[axis].hi() < p[axis] && b[axis].lo() > p[axis] {
@@ -193,8 +184,89 @@ impl Arc {
                     ^ crosses(&declared[0], &declared[1], p, 1),
             );
         }
-        None
+        self.finite_crossing(parameters, &mids, declared, p)
     }
+
+    // A finite arc in an open half-plane missing the witness can be
+    // contracted to its endpoint chord there, even when its whole carrier
+    // spans the witness or has no certifiable determinant. Bisect only
+    // spans that fail this certificate. The two joins at each new midpoint
+    // run in opposite directions and use exactly the same representative.
+    fn finite_crossing(
+        &self,
+        parameters: &[Rational; 2],
+        mids: &[Point; 2],
+        declared: &[Point; 2],
+        p: &Point,
+    ) -> Option<bool> {
+        let mut t = parameters.each_ref();
+        if (t[1] > t[0]) != self.forward {
+            t.swap(0, 1);
+        }
+        let step = (t[1] - t[0]).mul_pow2(-2);
+        let half_step = step.mul_pow2(-1);
+        let weight = ball(&half_step).cos();
+        let offset = difference(&self.center, &p.each_ref().map(ball));
+        // The homogeneous quadratic for an arc shorter than a quadrant
+        // has positive weights [1, cos(half_step), 1]. Its numerator
+        // alone has the same angle about the witness as the finite arc.
+        let control = |t: &Rational, w: &Ball| {
+            let t = ball(t);
+            let (c, s) = (t.cos(), t.sin());
+            std::array::from_fn(|i| &offset[i] * w + &self.x[i] * &c + &self.y[i] * &s)
+        };
+        let relative = |a: &Point| std::array::from_fn(|i| &a[i] - &p[i]);
+        let one = ball(&Rational::one());
+        let mut angle = t[0].clone();
+        let mut a = control(&angle, &one);
+        let mut from = relative(&mids[0]);
+        let mut winding =
+            crosses(&declared[0], &mids[0], p, 1) ^ crosses(&mids[1], &declared[1], p, 1);
+        for i in 0..4 {
+            let b = control(&(&angle + &half_step), &weight);
+            angle = &angle + &step;
+            let c = control(&angle, &one);
+            let to = if i == 3 {
+                relative(&mids[1])
+            } else {
+                c.each_ref().map(Ball::mid)
+            };
+            winding ^= quad_crossing([&a, &b, &c], [&from, &to], BITS)?;
+            a = c;
+            from = to;
+        }
+        Some(winding)
+    }
+}
+
+fn quad_crossing([a, b, c]: [&Box2; 3], [from, to]: [&Point; 2], depth: u32) -> Option<bool> {
+    for i in 0..2 {
+        let sign = from[i].sign();
+        if sign != Sign::Zero
+            && to[i].sign() == sign
+            && [a, b, c].iter().all(|p| certain(&p[i]) == sign)
+        {
+            return Some(crosses(from, to, &[Rational::zero(), Rational::zero()], 1));
+        }
+    }
+    // If either end can be the witness, subdividing cannot separate it.
+    if depth == 0
+        || [a, c]
+            .iter()
+            .any(|p| p.iter().all(|v| certain(v) == Sign::Zero))
+    {
+        return None;
+    }
+    let half = ball(&Rational::one().mul_pow2(-1));
+    let mean = |a: &Box2, b: &Box2| std::array::from_fn(|i| (&a[i] + &b[i]) * &half);
+    let left = mean(a, b);
+    let right = mean(b, c);
+    let mid = mean(&left, &right);
+    let point = mid.each_ref().map(Ball::mid);
+    Some(
+        quad_crossing([a, &left, &mid], [from, &point], depth - 1)?
+            ^ quad_crossing([&mid, &right, c], [&point, to], depth - 1)?,
+    )
 }
 
 // Circle frames normalize their directions. Positive rescaling has no

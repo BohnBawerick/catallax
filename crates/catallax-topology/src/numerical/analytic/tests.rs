@@ -1061,29 +1061,36 @@ fn a_reversed_circle_frame_cancels_the_shared_join_over_the_disk() {
         [q("99999991/100000009"), q("60000/100000009")],
     );
     let trims = &mut def.faces[0].loops[0];
-    let index = trims[2].edge;
-    let mut right = def.edges[index].clone();
-    let vertex = def.vertices.len();
-    def.vertices.push(NumericalVertex {
-        key: "split".into(),
-        position: [h.clone(), q("0"), q("0")],
-    });
-    def.edges[index].parameters[1] = q("0");
-    def.edges[index].vertices[1] = vertex;
-    right.parameters = [q("0"), -&right.parameters[1]];
-    right.vertices[0] = vertex;
-    right.key = "equivalent-quarter".into();
-    let Curve::Circle(c) = &mut right.curve else {
-        unreachable!()
-    };
-    c.normal = RVector3::new(q("0"), q("0"), q("-1")).to_real();
-    let mut second = trims[2].clone();
-    second.edge = def.edges.len();
-    def.edges.push(right);
-    let join = [&h - &q("0.00098"), q("0")];
-    trims[2].uv[1] = join.clone();
-    second.uv[0] = join;
-    trims.insert(3, second);
+    // Split both sides at zero: the coarser convex polygon would otherwise
+    // cross the inner polygon. Only the concave side moves its declared join.
+    for (i, r, offset) in [(2, h, q("0.00098")), (0, q("1.005"), q("0"))] {
+        let index = trims[i].edge;
+        let mut right = def.edges[index].clone();
+        let vertex = def.vertices.len();
+        def.vertices.push(NumericalVertex {
+            key: format!("split-{i}"),
+            position: [r.clone(), q("0"), q("0")],
+        });
+        def.edges[index].parameters[1] = q("0");
+        def.edges[index].vertices[1] = vertex;
+        right.parameters[0] = q("0");
+        right.vertices[0] = vertex;
+        right.key = format!("quarter-{i}");
+        if i == 2 {
+            let Curve::Circle(c) = &mut right.curve else {
+                unreachable!()
+            };
+            c.normal = RVector3::new(q("0"), q("0"), q("-1")).to_real();
+            right.parameters[1] = -&right.parameters[1];
+        }
+        let mut second = trims[i].clone();
+        second.edge = def.edges.len();
+        def.edges.push(right);
+        let uv = [r - offset, q("0")];
+        trims[i].uv[1] = uv.clone();
+        second.uv[0] = uv;
+        trims.insert(i + 1, second);
+    }
     polygon_check(&def.faces[0], &def.edges).unwrap();
     let err = admit_recorded(
         BodyKind::Surface,

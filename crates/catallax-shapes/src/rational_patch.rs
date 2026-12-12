@@ -13,8 +13,8 @@ pub use grid::{RationalGridEmbedding, RationalPatchGrid};
 mod pair;
 pub(crate) use pair::curve_hulls_disjoint;
 pub use pair::{
-    OffsetPatch, PairArc, PairCertificate, PairPoint, PairTracePiece, PatchPairBranch,
-    PatchPairCurve, PatchPairIntersection, PatchPairSearch,
+    AtlasPairMeeting, OffsetPatch, PairArc, PairCertificate, PairPoint, PairTracePiece,
+    PatchPairBranch, PatchPairCurve, PatchPairIntersection, PatchPairSearch,
 };
 pub(crate) use pair::{PolynomialBounds, ProjectedJacobian};
 mod differential;

@@ -190,3 +190,16 @@ pub(super) fn meeting_cached(
     ];
     finish(patches, [None, None], sides, rotation, (budget, start), dec)
 }
+
+/// The straight border proof first, on the faces' original tensor spans.
+/// When it declines, the cached-span cell search runs as it always did.
+pub(super) fn meeting_with_border(
+    first: &RationalAtlas,
+    second: &RationalAtlas,
+    dec: &mut Decider,
+) -> Result<AtlasPairMeeting, Refusal> {
+    if let Some(curve) = border::prove([first, second], dec) {
+        return Ok(AtlasPairMeeting::StraightBorder(curve));
+    }
+    meeting_cached([Source::Atlas(first), Source::Atlas(second)], dec).map(AtlasPairMeeting::Cells)
+}

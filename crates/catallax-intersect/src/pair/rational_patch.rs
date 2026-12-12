@@ -4,7 +4,8 @@ use super::{Contact, CurveForm, Plan, Spec};
 use crate::math::sign;
 use catallax_numbers::{Decider, Real, Refusal, Sign};
 use catallax_shapes::{
-    BSplineCurve, PatchSectionBranch, RationalAtlas, RationalPatch, SectionSurface, Surface,
+    AtlasPairMeeting, BSplineCurve, PatchSectionBranch, RationalAtlas, RationalPatch,
+    SectionSurface, Surface,
 };
 
 fn reversed(curve: &BSplineCurve, dec: &mut Decider) -> Result<BSplineCurve, Refusal> {
@@ -161,7 +162,12 @@ pub(super) fn atlas_pair(
     second: &RationalAtlas,
     dec: &mut Decider,
 ) -> Result<Plan, Refusal> {
-    let meeting = first.patch_meeting_with_cached_spans(second, dec)?;
+    let meeting = match first.patch_meeting_with_border(second, dec)? {
+        AtlasPairMeeting::Cells(meeting) => meeting,
+        AtlasPairMeeting::StraightBorder(curve) => {
+            return Ok(Plan::form(CurveForm::BSpline(curve), Contact::Crossing));
+        }
+    };
     let mut plan = Plan::empty();
     for index in 0..meeting.branches().len() {
         let curve = meeting.curve_branch(index, dec)?;

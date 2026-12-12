@@ -220,4 +220,19 @@ impl RationalAtlas {
     ) -> Result<PatchPairIntersection, Refusal> {
         prepared::meeting_cached([Source::Atlas(self), Source::Atlas(other)], dec)
     }
+
+    /// Intersects two atlas faces, with a shortcut for a shared straight border.
+    ///
+    /// With an active operation budget, tries the border proof for nonperiodic
+    /// one-span extrusions of degrees `[2, 1]`. It returns a segment only when
+    /// the faces cross there and the segment is their entire intersection.
+    /// If the proof is inapplicable or declines, uses
+    /// [the cached-span cell search](Self::patch_meeting_with_cached_spans).
+    pub fn patch_meeting_with_border(
+        &self,
+        other: &Self,
+        dec: &mut Decider,
+    ) -> Result<AtlasPairMeeting, Refusal> {
+        prepared::meeting_with_border(self, other, dec)
+    }
 }

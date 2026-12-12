@@ -4,10 +4,10 @@ use catallax_intersect::{
     Component, Contact, Cyclic, SurfacePair, cyclic_order, intersect_surfaces, on_curve,
     same_curve, tangent_at,
 };
-use catallax_numbers::{Decider, Outcome, Real, with_operation_budget};
+use catallax_numbers::{Decider, Outcome, Rational, Real, with_operation_budget};
 use catallax_shapes::{
-    Curve, GeomStore, Plane, Point3, PointDef, RationalAtlas, SectionHits, SectionSurface, Surface,
-    Vector3,
+    AtlasPairMeeting, BSplineSurface, Curve, GeomStore, Plane, Point3, PointDef, RationalAtlas,
+    SectionHits, SectionSurface, Surface, Vector3,
 };
 
 #[allow(dead_code)]
@@ -180,6 +180,123 @@ fn atlas_pairs_answer_queries_and_identify_their_branches() {
             println!("WORK atlas pair {name} swap={swap}: {} units", work.used);
         }
     }
+}
+
+/// A quarter-turn rational extrusion of one span, from z = 0 to z = 2, moved
+/// by `shift`: the kind of face the straight border proof reads.
+fn extrusion(rows: [[&str; 2]; 3], shift: &[Rational; 3], dec: &mut Decider) -> RationalAtlas {
+    let points = rows
+        .iter()
+        .flat_map(|[x, y]| {
+            [0, 2].map(|z| {
+                let [x, y, z] = [r(x), r(y), Rational::from_i64(z)];
+                Point3::new(
+                    (&x + &shift[0]).into(),
+                    (&y + &shift[1]).into(),
+                    (&z + &shift[2]).into(),
+                )
+            })
+        })
+        .collect();
+    let bezier_knots = |degree: usize| {
+        [r("0"), r("1")]
+            .into_iter()
+            .flat_map(|k| std::iter::repeat_n(k, degree + 1))
+            .collect()
+    };
+    let carrier = BSplineSurface::new(
+        [2, 1],
+        [bezier_knots(2), bezier_knots(1)],
+        [3, 2],
+        points,
+        ["1", "1", "7/10", "7/10", "1", "1"]
+            .map(|w| r(w).into())
+            .into(),
+        dec,
+    )
+    .unwrap();
+    let [atlas]: [RationalAtlas; 1] = RationalAtlas::partition(carrier, [false; 2], dec)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    atlas
+}
+
+#[test]
+fn atlas_pair_shared_straight_border_has_exact_contact_and_orientation() {
+    let mut dec = Decider::default();
+    let mut geom = GeomStore::new();
+    let origin = [Rational::zero(), Rational::zero(), Rational::zero()];
+    let moved = [r("627/5"), r("-401/5"), r("203/5")];
+    // Chart admission cuts the shifted faces far finer. The proof reads the
+    // original spans, so both poses answer inside the same allowance.
+    let mut cases = Vec::new();
+    for shift in [origin, moved] {
+        let a = extrusion([["1", "0"], ["1", "99/100"], ["0", "1"]], &shift, &mut dec);
+        let b = extrusion([["0", "1"], ["-1", "1"], ["-1", "0"]], &shift, &mut dec);
+        let [a, b] = [a, b].map(|atlas| geom.add_surface(Surface::BSpline(atlas.into())));
+        cases.push((a, b, [0, 2], shift.clone()));
+        cases.push((b, a, [2, 0], shift));
+    }
+    for (first, second, heights, shift) in cases {
+        let (answer, work) = with_operation_budget(3_000_000, || {
+            intersect_surfaces(&mut geom, first, second, &mut dec)
+        });
+        let answer = answer.unwrap();
+        assert!(answer.is_exact());
+        let SurfacePair::Meets(components) = answer.value else {
+            panic!("expected the entire closed shared edge")
+        };
+        let [Component::Curve { curve, contact, .. }] = &components[..] else {
+            panic!("expected only the shared edge")
+        };
+        assert_eq!(*contact, Contact::Crossing);
+        let Curve::BSpline(curve) = geom.curve(*curve) else {
+            panic!("expected a finite segment")
+        };
+        assert_eq!(curve.degree(), 1);
+        assert_eq!(curve.control_count(), 2);
+        for (point, z) in curve.controls().zip(heights) {
+            let [x, y, z] = [
+                shift[0].clone(),
+                &Rational::one() + &shift[1],
+                &Rational::from_i64(z) + &shift[2],
+            ];
+            assert_eq!(point.rational_components().unwrap(), [&x, &y, &z]);
+        }
+        assert!(!work.exhausted);
+    }
+}
+
+#[test]
+fn atlas_pair_apart_in_z_declines_the_border_and_searches_as_before() {
+    let mut dec = Decider::default();
+    let origin = [Rational::zero(), Rational::zero(), Rational::zero()];
+    // The second face lifted clear of the first: the rows that shared a
+    // border are three apart in z, so root exclusion ends the attempt.
+    let lifted = [Rational::zero(), Rational::zero(), Rational::from_i64(3)];
+    let a = extrusion([["1", "0"], ["1", "99/100"], ["0", "1"]], &origin, &mut dec);
+    let b = extrusion([["0", "1"], ["-1", "1"], ["-1", "0"]], &lifted, &mut dec);
+    let (search, alone) = with_operation_budget(3_000_000, || {
+        a.patch_meeting_with_cached_spans(&b, &mut dec)
+    });
+    let (meeting, work) =
+        with_operation_budget(3_000_000, || a.patch_meeting_with_border(&b, &mut dec));
+    assert!(search.unwrap().branches().is_empty());
+    let AtlasPairMeeting::Cells(found) = meeting.unwrap() else {
+        panic!("the border proof must decline")
+    };
+    assert!(found.branches().is_empty());
+    // The declined attempt stayed inside its 250,000-unit cap and gave back
+    // all it charged, and the search then cost what it costs alone.
+    println!(
+        "WORK apart in z: search {} refunded {}, with border {} refunded {}",
+        alone.used, alone.refunded, work.used, work.refunded
+    );
+    assert!(!work.exhausted);
+    assert_eq!(work.used, alone.used);
+    assert!(work.refunded > alone.refunded);
+    assert!(work.refunded - alone.refunded < 4_476);
 }
 
 /// The meetings of the z = 3/10 loop with a third surface, as enclosed

@@ -228,14 +228,13 @@ impl SectionTracePiece {
         // and its value there is its value at the middle plus the free
         // derivative over the range times the distance.
         if radius.sign() == Sign::Positive {
-            let spread = Ball::from_rational(&-radius.clone(), bits)
-                .hull(&Ball::from_rational(&radius, bits));
             let clear = |cut: &Rational, above: bool, dec: &Decider| -> Result<bool, Refusal> {
                 let mut test = parameters.clone();
                 test[cell.solved] = Ball::from_rational(cut, bits);
                 let drift = self.along.eval_ball(&test, dec)?;
                 test[free] = Ball::from_rational(&middle_free, bits);
-                let value = &self.equation.eval_ball(&test, dec)? + &(&spread * &drift);
+                let centre = self.equation.eval_ball(&test, dec)?;
+                let value = Self::about_middle(&centre, &drift, &radius, bits);
                 Ok(value.sign().is_some_and(|sign| {
                     ((sign == catallax_numbers::StrictSign::Positive) == rising) == above
                 }))
@@ -410,6 +409,14 @@ impl SectionTracePiece {
         ))
     }
 
+    /// Encloses values within `radius` of a midpoint using the midpoint value
+    /// and a derivative enclosure over the full range.
+    pub fn about_middle(centre: &Ball, slope: &Ball, radius: &Rational, bits: u32) -> Ball {
+        let spread =
+            Ball::from_rational(&-radius.clone(), bits).hull(&Ball::from_rational(radius, bits));
+        centre + &(slope * &spread)
+    }
+
     /// A box round the piece over all of `t`. Evaluating the patch over a box
     /// of parameters overstates a wide range, so the box is cut down to the
     /// point at the middle of `t` plus the derivative over `t` times the
@@ -435,10 +442,8 @@ impl SectionTracePiece {
             Err(refusal) if refusal.code == SECTION_REFUSAL => return Ok(whole),
             Err(refusal) => return Err(refusal),
         };
-        let spread =
-            Ball::from_rational(&-radius.clone(), bits).hull(&Ball::from_rational(&radius, bits));
         Ok(std::array::from_fn(|axis| {
-            let slanted = &centre[axis] + &(&jets[1][axis] * &spread);
+            let slanted = Self::about_middle(&centre[axis], &jets[1][axis], &radius, bits);
             let lo = whole[axis].lo().max(slanted.lo());
             let hi = whole[axis].hi().min(slanted.hi());
             if lo <= hi {

@@ -162,11 +162,14 @@ pub(super) fn swept<P, const N: usize>(
                 // times the distance is a tighter box than the range's own.
                 let middle = (&lo + &hi).mul_pow2(-1);
                 let radius = (&hi - &lo).mul_pow2(-1);
-                let spread = Ball::from_rational(&-radius.clone(), bits)
-                    .hull(&Ball::from_rational(&radius, bits));
                 if let Some(centre) = jets(piece, &Ball::from_rational(&middle, bits), 0, dec)? {
                     let slanted: [Ball; N] = std::array::from_fn(|axis| {
-                        &centre[0][axis] + &(&slopes[1][axis] * &spread)
+                        catallax_shapes::SectionTracePiece::about_middle(
+                            &centre[0][axis],
+                            &slopes[1][axis],
+                            &radius,
+                            bits,
+                        )
                     });
                     if path.side(&slanted).is_some() || path.station(&slanted).0 {
                         continue;

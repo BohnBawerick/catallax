@@ -98,13 +98,16 @@ impl NumericalSplineFillet {
         seed: [Rational; 3],
         dec: &mut Decider,
     ) -> Result<NumericalSurfaceCut, Refusal> {
-        if self
-            .spine()
-            .problem
+        let problem = &self.spine().problem;
+        if problem
             .law
             .as_ref()
             .is_some_and(NumericalRadiusLaw::has_corner)
-            && self.spine().problem.morph(&seed[0]) == 0.0
+            && problem
+                .supports
+                .iter()
+                .all(NumericalFilletSupport::is_plane)
+            && problem.morph(&seed[0]) == 0.0
         {
             return self.translated_cut(cylinder, seed, dec);
         }

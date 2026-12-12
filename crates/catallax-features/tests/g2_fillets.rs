@@ -1753,6 +1753,47 @@ fn mixed_corner_at_a_pocket_lip() {
 }
 
 #[test]
+fn mixed_corner_at_a_boss_foot() {
+    let mut doc = pocket();
+    doc["steps"][0]["pose"]["translation"][2] = json!("10");
+    doc["steps"][1]["size"][2] = json!("5");
+    doc["steps"][2]["kind"] = json!("union");
+    for edge in &mut doc["steps"][3]["edges"].as_array_mut().unwrap()[..2] {
+        edge["between"][0] = json!({"step":"plate","role":"start"});
+    }
+    let (outcome, work) = build(&parse(&doc).unwrap());
+    assert!(!work.exhausted, "{work:?}");
+    let EvaluationOutcome::Numerical(result) = outcome.unwrap() else {
+        panic!("expected a fitted boss corner");
+    };
+    let definition = result.body().definition();
+    let patch = definition
+        .faces
+        .iter()
+        .find(|face| {
+            result.face_origins()[&face.key]
+                .iter()
+                .any(|o| matches!(o.role, Role::Corner { .. }))
+        })
+        .expect("a mixed patch at the foot of the boss");
+    assert_eq!(patch.loops.len(), 1);
+    assert_eq!(patch.loops[0].len(), 4);
+    for trim in &patch.loops[0] {
+        let others: Vec<_> = definition
+            .faces
+            .iter()
+            .filter(|face| face.key != patch.key)
+            .flat_map(|face| face.loops.iter().flatten())
+            .filter(|other| other.edge == trim.edge)
+            .collect();
+        let [other] = others.as_slice() else {
+            panic!("each patch edge is shared with one other face");
+        };
+        assert_ne!(trim.sense, other.sense);
+    }
+}
+
+#[test]
 fn corner_on_a_cylinder() {
     let mut doc = block_into_cylinder();
     doc["steps"][2]["kind"] = json!("intersect");

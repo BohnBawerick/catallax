@@ -551,7 +551,7 @@ fn corner(
         ));
     }
     let reverse = if mixed {
-        orientation.sign() == Sign::Positive
+        (orientation.sign() == Sign::Positive) == convex
     } else {
         (orientation.sign() == Sign::Positive) != convex
     };

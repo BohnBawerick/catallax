@@ -272,6 +272,71 @@ fn morphing_sections_require_an_open_strip_with_a_corner_run() {
 }
 
 #[test]
+fn tangent_wall_crosses_the_circular_part_of_a_curved_corner_strip() {
+    use catallax_shapes::{
+        NumericalCornerRun, NumericalFilletSection, NumericalRadiusLaw, NumericalSplineFillet,
+    };
+
+    let mut dec = Decider::default();
+    let cylinder = |x, radius, dec: &mut Decider| {
+        Cylinder::new(
+            point(x, 0, 0),
+            axis(0, 0, 1),
+            Real::from_i64(radius),
+            axis(1, 0, 0),
+            dec,
+        )
+        .unwrap()
+    };
+    let supports = [
+        Surface::Plane(Plane::new(point(0, 0, 0), axis(0, 0, 1), axis(1, 0, 0), &mut dec).unwrap()),
+        Surface::Cylinder(cylinder(0, 4, &mut dec)),
+    ]
+    .map(|surface| NumericalFilletSupport::new(surface, Rational::from_i64(-1), &mut dec).unwrap());
+    let guide = quarter_circle(0, &mut dec);
+    let run = NumericalCornerRun {
+        corner: Rational::one(),
+        flat: Rational::from_ratio(3, 2).unwrap(),
+        setback: Rational::from_i64(2),
+    };
+    let law = NumericalRadiusLaw::into_corner(&guide, &Rational::one(), 1, &run, &mut dec).unwrap();
+    let tolerance = Rational::parse("1e-6").unwrap();
+    let zero = Rational::zero();
+    let spine = NumericalFilletSpine::walk_with_law(
+        supports,
+        guide,
+        [Rational::from_ratio(-1, 7).unwrap(), Rational::one()],
+        [
+            [Rational::from_i64(3), Rational::from_ratio(-3, 5).unwrap()],
+            [Rational::from_ratio(-1, 5).unwrap(), Rational::from_i64(-1)],
+        ],
+        tolerance.clone(),
+        law,
+        &mut dec,
+    )
+    .unwrap();
+    let strip =
+        NumericalSplineFillet::fit_section(spine, &NumericalFilletSection::IntoCorner, &mut dec)
+            .unwrap();
+    let cut = strip
+        .tangent_cylinder_cut(
+            cylinder(2, 2, &mut dec),
+            ["0.46", "1.45", "0"].map(|seed| Rational::parse(seed).unwrap()),
+            &mut dec,
+        )
+        .unwrap();
+    let [x, y, z] = cut.curve().evaluate_box([&zero, &zero], 128, &dec).unwrap();
+    let intersection_x = Rational::from_ratio(9, 4).unwrap();
+    assert!((x.mid() - intersection_x).abs() <= tolerance);
+    assert!(y.lo() > zero);
+    assert!(z.mid().abs() <= tolerance);
+    let one = Rational::one();
+    let [x, _, z] = cut.curve().evaluate_box([&one, &one], 128, &dec).unwrap();
+    assert!((x.mid() - Rational::from_i64(4)).abs() <= tolerance);
+    assert!((z.mid() + one).abs() <= tolerance);
+}
+
+#[test]
 fn circular_cylinder_rim_keeps_the_selected_quarter_and_unit_ball_contacts() {
     check_walk(
         |dec| {

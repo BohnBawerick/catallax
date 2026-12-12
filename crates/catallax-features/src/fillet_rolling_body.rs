@@ -478,7 +478,15 @@ mod tests {
                 &mut dec,
             )
             .unwrap();
-            cap_strip(&source, &chains[0].strips[0], "round", &tolerance, &mut dec).unwrap()
+            cap_strip(
+                &source,
+                &chains[0].strips[0],
+                &Default::default(),
+                "round",
+                &tolerance,
+                &mut dec,
+            )
+            .unwrap()
         });
         assert!(!work.exhausted, "{work:?}");
         let dec = Decider::new(BudgetPolicy {
@@ -567,7 +575,15 @@ mod tests {
                 &mut dec,
             )
             .unwrap();
-            cap_strip(&source, &chains[0].strips[0], "round", &tolerance, &mut dec).unwrap()
+            cap_strip(
+                &source,
+                &chains[0].strips[0],
+                &Default::default(),
+                "round",
+                &tolerance,
+                &mut dec,
+            )
+            .unwrap()
         })
     }
 

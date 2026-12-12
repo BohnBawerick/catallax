@@ -123,7 +123,8 @@ pub fn threads() -> usize {
 }
 
 /// Forces the kernel's thread count for this process, or restores the default
-/// with `None`. One thread runs every proof on the request's own thread.
+/// with `None`. At one thread, pool workers stop taking new items. Workers
+/// that already claimed an item may finish it.
 pub fn set_threads(count: Option<NonZeroUsize>) {
     let state = lock(&POOL.state);
     FORCED_THREADS.store(count.map_or(0, NonZeroUsize::get), Ordering::Relaxed);
@@ -155,12 +156,11 @@ pub fn set_run_ahead_loops(on: bool) {
     LOOPS_TO_WORKERS.store(on, Ordering::Relaxed);
 }
 
-/// Hands loops to workers as [`set_run_ahead_loops`] does, and makes every
-/// loop wait until its workers have finished before the writer goes on, so
-/// that each recorded decision is adopted. If the thread count drops to one,
-/// unclaimed items are left to the writer. Tests use this to compare complete
-/// replays against one thread without depending on timing. The
-/// `CATALLAX_RUN_AHEAD=wait` environment variable does the same.
+/// Hands loops to workers as [`set_run_ahead_loops`] does. At handoff the
+/// writer waits for the workers to finish, or for the thread count to drop to
+/// one. In that case the writer handles unclaimed items. Tests use this mode
+/// with a fixed worker count to compare complete replays against one thread
+/// without depending on timing. `CATALLAX_RUN_AHEAD=wait` also enables it.
 #[doc(hidden)]
 pub fn set_run_ahead_wait(wait: bool) {
     WAIT_FOR_WORKERS.store(wait, Ordering::Relaxed);

@@ -407,6 +407,11 @@ impl OffsetFits {
         if let Some(index) = self.fits.iter().position(|cached| cached.input == input) {
             return Ok(Self::replay(&mut self.fits[index], dec)?);
         }
+        if let Some((prior, error)) = &self.failed_adaptive
+            && prior == &input
+        {
+            return Err(offset_fit_error(face, error));
+        }
         let fitter = match self.refused.as_ref().filter(|prior| prior.input == input) {
             Some(prior) if !prior.adaptive_eligible => {
                 return Err(offset_fit_error(face, &prior.error));
@@ -974,7 +979,8 @@ impl Carrier {
         } else {
             [vertex_uv[1], vertex_uv[0]]
         };
-        let seam_candidate = extended && self.winds(edge) && self.near_closed_seam(ends[0]);
+        let seam_candidate =
+            family == SplineFamily::Extended && self.winds(edge) && self.near_closed_seam(ends[0]);
         if !seam_candidate && let Some(error) = previous {
             return Err(error.clone());
         }
@@ -1933,7 +1939,11 @@ fn p22_interior_anchor_hole_keeps_its_first_fit_refusal() {
     let mut cache = OffsetFits::default();
     cache.record_rim(&face.name, 0, 0, &first);
     let (retry, work) = catallax_numbers::with_operation_budget(1, || {
-        fit(true, cache.failed_rim(&face.name, 0, 0), &mut dec)
+        fit(
+            SplineFamily::Extended,
+            cache.failed_rim(&face.name, 0, 0),
+            &mut dec,
+        )
     });
     let (ImportError::Numerical(first), Err(ImportError::Numerical(retry))) = (first, retry) else {
         panic!("expected the original geometric refusal");

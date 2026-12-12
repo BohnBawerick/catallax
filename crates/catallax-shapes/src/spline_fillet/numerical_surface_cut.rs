@@ -95,7 +95,7 @@ impl NumericalSplineFillet {
     pub fn tangent_cylinder_cut(
         &self,
         cylinder: crate::Cylinder,
-        seed: [Rational; 3],
+        mut seed: [Rational; 3],
         dec: &mut Decider,
     ) -> Result<NumericalSurfaceCut, Refusal> {
         let problem = &self.spine().problem;
@@ -111,7 +111,7 @@ impl NumericalSplineFillet {
             && problem.morph(&seed[0]) == 0.0
             && matches!(&problem.guide, SpineGuide::Curve(guide) if affine_guide(guide))
         {
-            match self.translated_cut(cylinder.clone(), seed.clone(), dec) {
+            match self.translated_cut(cylinder.clone(), &mut seed, dec) {
                 Err(refusal) if refusal.code == "fillet.numerical-spine" => {}
                 other => return other,
             }
@@ -137,7 +137,7 @@ impl NumericalSplineFillet {
     fn translated_cut(
         &self,
         wall: crate::Cylinder,
-        seed: [Rational; 3],
+        seed: &mut [Rational; 3],
         dec: &mut Decider,
     ) -> Result<NumericalSurfaceCut, Refusal> {
         let strip = self.surface().source();
@@ -222,6 +222,29 @@ impl NumericalSplineFillet {
             }
         };
         let [lo, hi] = strip.domain()[0];
+        let on_wall = |u: &Rational, v: &Rational, dec: &mut Decider| {
+            let xyz = strip.evaluate_box([u, u], [v, v], 128, dec)?;
+            let mut uv = neighbour
+                .parameters_of(&xyz, dec)?
+                .ok_or_else(|| bad("no parameters on the tangent wall"))?
+                .map(|x| x.mid());
+            let turns = ((&seed[1] - &uv[0]).to_f64_nearest() / std::f64::consts::TAU).round();
+            uv[0] = &uv[0] + &(&period * &rational(turns)?);
+            Ok::<_, Refusal>((xyz.map(|c| c.mid()), uv))
+        };
+        // The angle can point to a root outside the finite strip. In that
+        // case seed the ordinary march at the only remaining rail crossing;
+        // Newton cannot reach it by stepping through the end of the chart.
+        let (_, _, centre, span, _) = rails[0];
+        let first = &seed[0] + &rational(centre + toward * span)?;
+        if &first < lo || &first > hi {
+            let other = &seed[0] + &rational(centre - toward * span)?;
+            if lo <= &other && &other <= hi {
+                let (_, [angle, height]) = on_wall(&other, &zero, dec)?;
+                *seed = [other, angle, height];
+            }
+            return Err(bad("the seeded rail crossing is outside the strip"));
+        }
         let node = |v: &Rational, dec: &mut Decider| -> Result<NumericalSpineNode, Refusal> {
             let (_, _, middle, half, _) = if v.is_zero() {
                 rails[0]
@@ -238,16 +261,10 @@ impl NumericalSplineFillet {
             if self.spine().problem.morph(&u) != 0.0 {
                 return Err(bad("the tangent cut reaches the corner transition"));
             }
-            let xyz = strip.evaluate_box([&u, &u], [v, v], 128, dec)?;
-            let mut uv = neighbour
-                .parameters_of(&xyz, dec)?
-                .ok_or_else(|| bad("no parameters on the tangent wall"))?
-                .map(|x| x.mid());
-            let turns = ((&seed[1] - &uv[0]).to_f64_nearest() / std::f64::consts::TAU).round();
-            uv[0] = &uv[0] + &(&period * &rational(turns)?);
+            let (centre, uv) = on_wall(&u, v, dec)?;
             Ok(NumericalSpineNode {
                 tau: v.clone(),
-                centre: xyz.map(|c| c.mid()),
+                centre,
                 parameters: [[u, v.clone()], uv],
                 charts: [0, 0],
             })

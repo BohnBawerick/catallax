@@ -816,8 +816,10 @@ fn a_displaced_line_cannot_disprove_nesting_of_a_valid_half_disk() {
         [q("1"), q("-0.5")],
         [q("1"), q("0.4")],
         [q("0.4"), q("0.4")],
-        [q("0.4"), q("0.01")],
-        [q("0.00101"), q("0.01")],
+        // The first interior wall sample must stay to the right of the bay
+        // chord; otherwise the sampled outer loop already crosses itself.
+        [q("0.4"), q("0.04")],
+        [q("0.00401"), q("0.04")],
         [q("0.00049"), q("-0.0001")],
         [q("0.4"), q("-0.06")],
         [q("0.4"), q("-0.35")],

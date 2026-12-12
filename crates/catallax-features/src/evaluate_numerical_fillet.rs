@@ -538,25 +538,38 @@ impl Context {
                 )
             };
             // Each ring's strip starts at the ring's vertex in the embedded
-            // body, where the periodic faces beside it have their seams. A
-            // seam cut moves that vertex, so the starts are read from the
-            // embedding the strips are published on. Where the body does not
-            // embed, the walk still speaks first, from the starts its own
-            // rims give.
+            // body, where the periodic faces beside it have their seams.
+            // Where a band could get a seam vertex of its own, that moves
+            // the ring's vertex, so the body is embedded first and the
+            // starts are read from the embedding the strips are published
+            // on. If it does not embed, the walk still speaks first, from
+            // the starts the body's own rims give.
             let mut embedded = None;
             let ring_starts = if !ball && rings {
-                Some(match embed(dec) {
-                    Ok((definition, trims)) => {
-                        let starts =
-                            crate::numerical_embedding::ring_vertices_in(&definition, &selected);
-                        embedded = Some(Ok((definition, trims)));
-                        starts
-                    }
-                    Err(refusal) => {
-                        embedded = Some(Err(refusal));
+                Some(
+                    if crate::numerical_embedding::seam_cut_possible(model, target.body) {
+                        match embed(dec) {
+                            Ok((definition, trims)) => {
+                                let starts = crate::numerical_embedding::ring_vertices_in(
+                                    &definition,
+                                    &selected,
+                                );
+                                embedded = Some(Ok((definition, trims)));
+                                starts
+                            }
+                            Err(refusal) => {
+                                embedded = Some(Err(refusal));
+                                crate::numerical_embedding::ring_vertex_positions(
+                                    model,
+                                    target.body,
+                                    dec,
+                                )?
+                            }
+                        }
+                    } else {
                         crate::numerical_embedding::ring_vertex_positions(model, target.body, dec)?
-                    }
-                })
+                    },
+                )
             } else {
                 None
             };

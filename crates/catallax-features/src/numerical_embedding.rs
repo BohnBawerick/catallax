@@ -2008,6 +2008,13 @@ pub(crate) fn ring_vertex_positions(
         .collect())
 }
 
+/// Whether the embedding of `body` could give a band a seam vertex of its
+/// own ([`seams`]). Where it could not, the body's rings have their vertices
+/// where [`ring_vertex_positions`] says.
+pub(crate) fn seam_cut_possible(model: &Model, body: BodyId) -> bool {
+    seams::possible(model, body)
+}
+
 /// Where an embedded body has the one vertex of each circular ring among
 /// `edges`: where the periodic faces beside the ring have their seams, a seam
 /// that was moved to a vertex of its own included ([`seams`]).

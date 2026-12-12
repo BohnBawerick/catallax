@@ -71,6 +71,8 @@ All 822 published Phase 6 passes ran on base `fec6609e0675f531935dddd1c4d94acf46
 
 Total work adds refunded and uncharged work to charged work. The compared responses leave those two counters out, because the scratch observer adds them. Opening total work rose by 0.056% at the default allowance and by 0.0003% uncapped.
 
+The [per-model work changes](numerical-circular-hole-nesting-work.csv) give the base and head totals across opening and export for every changed control at each allowance. The rerun writes the same report to `$lane/work-changes.csv`.
+
 ### Rerun procedure
 
 Use [the pinned public archive and extraction procedure](../research/step-census-phase-6/README.md#rerun-procedure) and place the verified STEP files in `$steps` as `MODEL_ID.step`. `$lane` is an empty scratch folder. Run from a checkout of the head.
@@ -144,20 +146,29 @@ def compare(allowance, model):
     (base, base_work), (head, head_work) = (observe(revision, allowance, model) for revision in revisions)
     return model, base == head, base_work, head_work
 
-for allowance in ("20000000", str(2**64 - 1)):
-    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("CENSUS_WORKERS", "4"))) as pool:
-        rows = list(pool.map(lambda model: compare(allowance, model), sorted(controls)))
-    print(allowance, "identical responses:", sum(same for _, same, _, _ in rows), "of", len(rows))
-    print(allowance, "changed responses:", [model for model, same, _, _ in rows if not same])
-    totals = [[sum(used + other for used, other in work) for work in sides] for _, _, *sides in rows]
-    print(allowance, "controls with different total work:", sum(base != head for base, head in totals))
-    print(allowance, "over 10% more total work:",
-          [(model, base, head) for (model, *_), (base, head) in zip(rows, totals) if head * 10 > base * 11])
-    for stage, name in enumerate(("open", "export")):
-        for side, label in enumerate(("base", "head")):
-            charged = sum(row[2 + side][stage][0] for row in rows)
-            print(allowance, name, label, "charged", charged,
-                  "total", charged + sum(row[2 + side][stage][1] for row in rows))
+with (lane / "work-changes.csv").open("w", newline="") as report:
+    writer = csv.writer(report, lineterminator="\n")
+    writer.writerow(("allowance", "model_id", "base_total_work", "head_total_work"))
+    for allowance, allowance_name in (("20000000", "default"), (str(2**64 - 1), "uncapped")):
+        with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("CENSUS_WORKERS", "4"))) as pool:
+            rows = list(pool.map(lambda model: compare(allowance, model), sorted(controls)))
+        print(allowance, "identical responses:", sum(same for _, same, _, _ in rows), "of", len(rows))
+        print(allowance, "changed responses:", [model for model, same, _, _ in rows if not same])
+        changes = []
+        for model, _, base_work, head_work in rows:
+            base = sum(used + other for used, other in base_work)
+            head = sum(used + other for used, other in head_work)
+            if base != head:
+                changes.append((model, base, head))
+        writer.writerows((allowance_name, *change) for change in changes)
+        print(allowance, "controls with different total work:", len(changes))
+        print(allowance, "over 10% more total work:",
+              [(model, base, head) for model, base, head in changes if head * 10 > base * 11])
+        for stage, name in enumerate(("open", "export")):
+            for side, label in enumerate(("base", "head")):
+                charged = sum(row[2 + side][stage][0] for row in rows)
+                print(allowance, name, label, "charged", charged,
+                      "total", charged + sum(row[2 + side][stage][1] for row in rows))
 PYTHON
 ```
 

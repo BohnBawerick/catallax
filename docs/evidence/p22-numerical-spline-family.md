@@ -126,9 +126,10 @@ the face still got its exact sweep. An authored strip and a meridian with
 identical fit inputs share one certificate. A separate regression covers
 replaying a legacy revolution certificate when the profile has no meridian
 strip, and restoring its refunded fit charge only once. A direct spline
-with an exactly zero normal does not enter the adaptive solver. `00004060` edge `#3088`
-has one 3D vertex at both ends and needs distinct chart parameters
-there; moving the seam did not solve this winding problem. `00008292`
+with an exactly zero normal does not enter the adaptive solver. Full circular
+trims in `00004060` still need a rational-chart winding proof. Edge `#3088`
+has one 3D vertex at both ends and needs distinct chart parameters there.
+Moving the seam did not solve the winding problem. `00008292`
 still needs B-spline pcurves on cylindrical neighbors for checked whole-body
 admission. Its earlier 13 individual face exports are not whole-file proof.
 Four other `00009391` bases have an exact collapsed first control row and

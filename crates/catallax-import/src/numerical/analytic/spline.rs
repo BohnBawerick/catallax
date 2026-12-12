@@ -1162,6 +1162,58 @@ impl Carrier {
 }
 
 #[cfg(test)]
+fn p22_offset_basis(
+    face: &crate::Face,
+    extended: bool,
+    dec: &mut Decider,
+) -> (RationalSplineSurface, Rational) {
+    use crate::geometry_source::OffsetBasis;
+
+    let crate::Surface::Retained(source) = &face.surface else {
+        panic!("the fixture must retain its offset surface");
+    };
+    let (basis, distance) = source
+        .offset_basis(&face.loops, extended, dec)
+        .unwrap()
+        .unwrap();
+    let basis = match basis {
+        OffsetBasis::Spline(basis) => basis,
+        OffsetBasis::Revolution(revolution) => revolution.surface(dec).unwrap().geometry,
+        OffsetBasis::Other => panic!("the fixture must have a spline offset basis"),
+    };
+    (decimal_parameters(basis, dec).unwrap(), distance)
+}
+
+#[cfg(test)]
+fn p22_global_fit_work(face: &crate::Face, tolerance: &Rational, budget: u64) -> u64 {
+    let (basis, distance) = p22_offset_basis(face, false, &mut Decider::default());
+    let target = tolerance / &Rational::from_i64(OFFSET_SHARE);
+    let (fit, work) = catallax_numbers::with_operation_budget(budget, || {
+        n::surface::certified_global_offset(
+            &basis,
+            distance,
+            &target,
+            &mut false,
+            &mut Decider::default(),
+        )
+    });
+    fit.unwrap();
+    assert!(work.used > 0);
+    work.used
+}
+
+#[cfg(test)]
+fn p22_carrier_work_without_fit(face: &crate::Face, net: &RationalSplineSurface, budget: u64) -> u64 {
+    catallax_numbers::with_operation_budget(budget, || {
+        let mut dec = Decider::default();
+        p22_offset_basis(face, true, &mut dec);
+        binary64_carrier(net.clone(), &mut dec).unwrap();
+    })
+    .1
+    .used
+}
+
+#[cfg(test)]
 #[test]
 fn p22_offset_carrier_reuses_fit_across_distinct_face_trims() {
     use catallax_numbers::with_operation_budget;
@@ -1236,12 +1288,12 @@ fn p22_offset_carrier_reuses_fit_across_distinct_face_trims() {
     assert!(fit(first, false, 10_000_000).0.is_err());
     let (first, fresh_work) = fit(first, true, 100_000_000);
     let first = first.unwrap().unwrap();
-    let (second, work) = fit(second, true, fresh_work.used / 2);
-    assert_eq!(second.unwrap().unwrap().source, first.source);
+    let (reused, work) = fit(second, true, fresh_work.used / 2);
+    assert_eq!(reused.unwrap().unwrap().source, first.source);
     assert_eq!(work.refunded, 0);
-    assert!(
-        work.used < 10_000_000,
-        "a reused certificate only charges carrier construction"
+    assert_eq!(
+        work.used,
+        p22_carrier_work_without_fit(second, &first.source, fresh_work.used / 2)
     );
 }
 
@@ -1287,7 +1339,7 @@ fn p22_offset_file(step: &str) -> crate::StepFile {
 #[cfg(test)]
 #[test]
 fn p22_offset_carrier_replays_legacy_revolution_once() {
-    use catallax_numbers::{current_operation_work, with_operation_budget};
+    use catallax_numbers::{current_operation_work, refund_on_refusal, with_operation_budget};
 
     let file = p22_offset_file(&p22_revolution_offset_step(1));
     let solid = &file.solids[0];
@@ -1314,25 +1366,23 @@ fn p22_offset_carrier_replays_legacy_revolution_once() {
         with_operation_budget(budget, || build(first, true, &mut OffsetFits::default()));
     assert!(uncached.is_err(), "the skew profile has no meridian strip");
 
+    let fit_work = p22_global_fit_work(first, &options.tolerance_mm, budget);
     let mut offsets = OffsetFits::default();
-    let (legacy, _) = with_operation_budget(budget, || build(first, false, &mut offsets));
-    let legacy = legacy.unwrap().unwrap();
-    let (other_legacy_trim, other_legacy_work) =
-        with_operation_budget(budget, || build(second, false, &mut offsets));
-    assert_eq!(other_legacy_trim.unwrap().unwrap().source, legacy.source);
-    let [
-        CachedFit {
-            legacy_work: Some(fit_work),
-            ..
-        },
-    ] = offsets.fits.as_slice()
-    else {
-        panic!("legacy admission must retain the certified fit");
+    let mut refunded_legacy = |face| {
+        let (legacy, refunded) = with_operation_budget(budget, || {
+            refund_on_refusal(|| {
+                Err::<(), _>(build(face, false, &mut offsets).unwrap().unwrap())
+            })
+        });
+        assert_eq!(refunded.used, 0);
+        assert!(refunded.refunded >= fit_work);
+        legacy.unwrap_err()
     };
-    let fit_work = *fit_work;
-    assert!(fit_work > 0);
-    assert!(other_legacy_work.used >= fit_work);
-    with_operation_budget(budget, || {
+    let legacy = refunded_legacy(first);
+    assert_eq!(refunded_legacy(second).source, legacy.source);
+    assert_eq!(offsets.fits.len(), 1);
+
+    let ((first_work, other_trim_work), _) = with_operation_budget(budget, || {
         let replay = build(first, true, &mut offsets).unwrap().unwrap();
         let first_work = current_operation_work().used;
         let other_trim = build(second, true, &mut offsets).unwrap().unwrap();
@@ -1340,21 +1390,23 @@ fn p22_offset_carrier_replays_legacy_revolution_once() {
 
         assert_eq!(replay.source, legacy.source);
         assert_eq!(other_trim.source, legacy.source);
-        assert!(
-            (fit_work..2 * fit_work).contains(&first_work),
-            "the first trim pays one fit charge"
-        );
-        assert!(
-            other_trim_work < fit_work,
-            "the second trim only builds its carrier"
-        );
+        (first_work, other_trim_work)
     });
+    assert_eq!(
+        first_work,
+        fit_work + 1 + p22_carrier_work_without_fit(first, &legacy.source, budget),
+        "first replay pays for the fit and one deadline checkpoint"
+    );
+    assert_eq!(
+        other_trim_work,
+        p22_carrier_work_without_fit(second, &legacy.source, budget)
+    );
 }
 
 #[cfg(test)]
 #[test]
 fn p22_revolution_reuses_matching_direct_certificate() {
-    use catallax_numbers::with_operation_budget;
+    use catallax_numbers::{current_operation_work, refund_on_refusal, with_operation_budget};
 
     // The authored plane is exactly the cylinder's unit tangent strip.
     // Its angular degree and control count cannot match the cylinder's sweep.
@@ -1388,23 +1440,32 @@ fn p22_revolution_reuses_matching_direct_certificate() {
     let (cold, cold_work) =
         with_operation_budget(budget, || build(revolved, true, &mut OffsetFits::default()));
     let cold = cold.unwrap().unwrap();
-    let mut offsets = OffsetFits::default();
-    with_operation_budget(budget, || {
-        build(direct, false, &mut offsets).unwrap().unwrap();
-    });
-    let (replay, work) = with_operation_budget(budget, || {
-        build(direct, true, &mut offsets).unwrap().unwrap();
-        let before = catallax_numbers::current_operation_work().used;
+    let fit_work = p22_global_fit_work(direct, &options.tolerance_mm, budget);
+    assert_eq!(cold_work.refunded, 0);
+    let ((legacy, direct_work), _) = with_operation_budget(budget, || {
+        let mut offsets = OffsetFits::default();
+        let legacy = refund_on_refusal(|| {
+            Err::<(), _>(build(direct, false, &mut offsets).unwrap().unwrap())
+        })
+        .unwrap_err();
+        let refunded = current_operation_work();
+        assert_eq!(refunded.used, 0);
+        assert!(refunded.refunded >= fit_work);
+
+        let replay = build(direct, true, &mut offsets).unwrap().unwrap();
+        let direct_work = current_operation_work().used;
+        assert_eq!(replay.source, legacy.source);
         let carrier = build(revolved, true, &mut offsets).unwrap().unwrap();
-        (
-            carrier,
-            catallax_numbers::current_operation_work().used - before,
-        )
-    })
-    .0;
-    assert_eq!(replay.source, cold.source);
-    assert!(
-        work < cold_work.used,
-        "the sweep spends no work refitting the strip"
+        assert_eq!(carrier.source, cold.source);
+        assert_eq!(
+            current_operation_work().used - direct_work,
+            cold_work.used - fit_work
+        );
+        (legacy, direct_work)
+    });
+    assert_eq!(
+        direct_work,
+        fit_work + 1 + p22_carrier_work_without_fit(direct, &legacy.source, budget),
+        "first replay pays for the fit and one deadline checkpoint"
     );
 }

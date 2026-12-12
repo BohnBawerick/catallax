@@ -954,6 +954,39 @@ impl Carrier {
         let tolerance = f64_of(&options.tolerance_mm);
         let drop_limit = tolerance / DROP_SHARE as f64;
         let fit_limit = tolerance / FIT_SHARE as f64;
+        let mut bind = |curve: BSplineCurve| {
+            let ends = [
+                curve.controls().next().expect("controls"),
+                curve.controls().last().expect("controls"),
+            ]
+            .map(|p| {
+                [p.x.as_rational(), p.y.as_rational()].map(|q| q.expect("rational u/v control"))
+            });
+            native.push(NumericalNativeTrim {
+                face: face.name.clone(),
+                boundary,
+                use_index,
+                edge: edge.key.clone(),
+                curve,
+                tag: CopyTag::Independent,
+            });
+            let first = if sense == Sense::Same {
+                &edge.parameters[0]
+            } else {
+                &edge.parameters[1]
+            };
+            let [low, high] = ends;
+            if first == &interval[0] {
+                [low, high]
+            } else {
+                [high, low]
+            }
+        };
+        if let Some(axis) = winding {
+            return Ok(bind(
+                self.rim_curve(edge, &interval, axis, ends, fit_limit, dec)?,
+            ));
+        }
         let width = [
             self.domain.max.x - self.domain.min.x,
             self.domain.max.y - self.domain.min.y,
@@ -1033,34 +1066,8 @@ impl Carrier {
             let Some(fit) = chosen else {
                 continue;
             };
-            let curve =
-                self.exact_uv(&fit.curve, &interval, winding.map(|axis| (axis, ends)), dec)?;
-            let ends = [
-                curve.controls().next().expect("controls"),
-                curve.controls().last().expect("controls"),
-            ]
-            .map(|p| {
-                [p.x.as_rational(), p.y.as_rational()].map(|q| q.expect("rational u/v control"))
-            });
-            native.push(NumericalNativeTrim {
-                face: face.name.clone(),
-                boundary,
-                use_index,
-                edge: edge.key.clone(),
-                curve,
-                tag: CopyTag::Independent,
-            });
-            let first = if sense == Sense::Same {
-                &edge.parameters[0]
-            } else {
-                &edge.parameters[1]
-            };
-            let [low, high] = ends;
-            return Ok(if first == &interval[0] {
-                [low, high]
-            } else {
-                [high, low]
-            });
+            let curve = self.exact_uv(&fit.curve, &interval, dec)?;
+            return Ok(bind(curve));
         }
         Err(refused(face, failure))
     }
@@ -1125,6 +1132,106 @@ impl Carrier {
             }
         }
         Ok(ends)
+    }
+
+    /// Lift one circle at constant chart height. Each cubic Bézier span has
+    /// ordered controls, and the two exact end controls differ by one period:
+    /// the resulting pcurve has winding +1 or -1, independently of sampling.
+    /// Quarter- and midpoint distances guide subdivision, not the winding test.
+    fn rim_curve(
+        &self,
+        edge: &n::NumericalEdge,
+        interval: &[Rational; 2],
+        axis: usize,
+        ends: [[f64; 2]; 2],
+        limit: f64,
+        dec: &mut Decider,
+    ) -> Result<BSplineCurve, ImportError> {
+        const CELLS: i64 = 1024;
+        let range = interval.each_ref().map(f64_of);
+        let increasing = ends[0][axis] < ends[1][axis];
+        let exact_ends = [usize::from(!increasing), usize::from(increasing)]
+            .map(|i| &self.exact_domain[axis][i]);
+        let [first, last] = exact_ends.map(f64_of);
+        let level = ends[0][1 - axis];
+        let chart = |u: f64| if axis == 0 { [u, level] } else { [level, u] };
+        let height = exact(level)?;
+        let point = |u: Rational| {
+            let v = height.clone();
+            let [u, v] = if axis == 0 { [u, v] } else { [v, u] };
+            Point3::new(u.into(), v.into(), Real::zero())
+        };
+        let mut knots = vec![interval[0].clone(); 4];
+        let mut controls = vec![point(exact_ends[0].clone())];
+        let mut stack = vec![(0, CELLS, first, last)];
+        while let Some((i, j, a, d)) = stack.pop() {
+            dec.charge_work(1)?;
+            let parameter = |s: f64| {
+                range[0] + (range[1] - range[0]) * (i as f64 + s * (j - i) as f64) / CELLS as f64
+            };
+            let dropped = |s: f64, dec: &mut Decider| -> Result<f64, ImportError> {
+                let p = edge_point(&edge.curve, None, parameter(s), dec)?;
+                self.drop(p, Some(chart(a + (d - a) * s)))
+                    .map(|(uv, _)| uv[axis])
+                    .ok_or_else(|| unsupported("no point drop on a circular rim"))
+            };
+            // Interpolate the two interior samples in the cubic Bernstein basis.
+            let e = 27.0 * (dropped(1.0 / 3.0, dec)? - a) - (d - a);
+            let f = 27.0 * (dropped(2.0 / 3.0, dec)? - a) - 8.0 * (d - a);
+            let b = a + (2.0 * e - f) / 18.0;
+            let c = a + (2.0 * f - e) / 18.0;
+            let mut fits = if increasing {
+                a <= b && b <= c && c <= d
+            } else {
+                a >= b && b >= c && c >= d
+            };
+            if fits {
+                for s in [0.25, 0.5, 0.75] {
+                    let r = 1.0 - s;
+                    let u = r * r * r * a + 3.0 * r * s * (r * b + s * c) + s * s * s * d;
+                    let p = edge_point(&edge.curve, None, parameter(s), dec)?;
+                    if distance(self.point(chart(u))?, p) > limit {
+                        fits = false;
+                        break;
+                    }
+                }
+            }
+            if !fits {
+                if j - i == 1 {
+                    return Err(unsupported(
+                        "a circular rim has no monotone lift within the fit tolerance",
+                    ));
+                }
+                let mid = (i + j) / 2;
+                let u = dropped(0.5, dec)?;
+                stack.push((mid, j, u, d));
+                stack.push((i, mid, a, u));
+                continue;
+            }
+            let b = exact(b)?;
+            let c = exact(c)?;
+            if [&b, &c]
+                .iter()
+                .any(|&q| q < &self.exact_domain[axis][0] || q > &self.exact_domain[axis][1])
+            {
+                return Err(unsupported(
+                    "a circular lift leaves its exact chart interval",
+                ));
+            }
+            controls.push(point(b));
+            controls.push(point(c));
+            let end = if j == CELLS {
+                exact_ends[1].clone()
+            } else {
+                exact(d)?
+            };
+            controls.push(point(end));
+            let fraction = Rational::from_ratio(j, CELLS).expect("positive subdivision count");
+            let t = &interval[0] + &((&interval[1] - &interval[0]) * fraction);
+            knots.extend(std::iter::repeat_n(t, if j == CELLS { 4 } else { 3 }));
+        }
+        let weights = vec![Real::one(); controls.len()];
+        Ok(BSplineCurve::new(3, knots, controls, weights, dec)?)
     }
 
     /// Joins two rims that run round a closed carrier into one loop, with a
@@ -1363,7 +1470,6 @@ impl Carrier {
         &self,
         fit: &Curve64,
         interval: &[Rational; 2],
-        winding: Option<(usize, [[f64; 2]; 2])>,
         dec: &mut Decider,
     ) -> Result<BSplineCurve, ImportError> {
         let degree = fit.degree();
@@ -1384,9 +1490,7 @@ impl Carrier {
             });
         }
         let mut points = Vec::new();
-        let controls = fit.control_points();
-        let mut previous = None;
-        for (i, control) in controls.iter().enumerate() {
+        for control in fit.control_points() {
             let p = control.euclidean();
             let [x, y] = self.inside([p.x, p.y]);
             let p = Vector2::new(x, y);
@@ -1396,32 +1500,6 @@ impl Carrier {
             let v = exact(p.y)?
                 .max(self.exact_domain[1][0].clone())
                 .min(self.exact_domain[1][1].clone());
-            let mut uv = [u, v];
-            if let Some((axis, ends)) = winding {
-                let increasing = ends[0][axis] < ends[1][axis];
-                if i == 0 || i + 1 == controls.len() {
-                    let high = (i != 0) == increasing;
-                    uv[axis] = self.exact_domain[axis][usize::from(high)].clone();
-                }
-                // A complete rim is an isoparametric curve. Ordered controls of
-                // a unit-weight spline give a monotone chart coordinate; the
-                // exact endpoints span one period, not zero or two. Admission
-                // still measures the resulting curve against the source circle.
-                uv[1 - axis] = exact(ends[0][1 - axis])?;
-                if previous.as_ref().is_some_and(|p| {
-                    if increasing {
-                        p > &uv[axis]
-                    } else {
-                        p < &uv[axis]
-                    }
-                }) {
-                    return Err(unsupported(
-                        "a circular rim does not wind monotonically over one chart period",
-                    ));
-                }
-                previous = Some(uv[axis].clone());
-            }
-            let [u, v] = uv;
             points.push(Point3::new(u.into(), v.into(), Rational::zero().into()));
         }
         let weights = vec![Real::one(); points.len()];

@@ -309,6 +309,27 @@ fn definition(
             Some(elliptic) => elliptic.parameters(p, dec),
             None => parameters(p, face, dec),
         };
+        let fitted_cylinder = extended
+            && matches!(face.surface, crate::Surface::Cylinder(..))
+            && face
+                .loops
+                .iter()
+                .flat_map(|bound| &bound.edges)
+                .any(|edge| matches!(edge.curve, crate::Curve::BSpline(_)));
+        // STEP's elementary cylinder pcurves are recovered on [0, 2π).
+        // Start the independent splines on that same sheet. Following uses
+        // stay next to their predecessor, including when a loop crosses 0.
+        let start_u = |uv: &mut [Rational; 2],
+                       previous: Option<&n::NumericalTrim>,
+                       dec: &mut Decider|
+         -> Result<(), ImportError> {
+            if let Some(previous) = previous {
+                uv[0] = near(uv[0].clone(), &previous.uv[1][0], dec)?;
+            } else if fitted_cylinder && uv[0].sign() == Sign::Negative {
+                uv[0] = crate::planar_arithmetic::arithmetic(&uv[0], &turn(), '+', dec)?;
+            }
+            Ok(())
+        };
         let mut loops = Vec::new();
         // The u/v point of each vertex on a spline face, shared by its uses.
         let face_vertices = match &spline_carrier {
@@ -403,9 +424,7 @@ fn definition(
                         && let crate::Surface::Cylinder(frame, radius) = &face.surface
                     {
                         let mut start = parameters(a, face, dec)?;
-                        if let Some(previous) = trims.last() {
-                            start[0] = near(start[0].clone(), &previous.uv[1][0], dec)?;
-                        }
+                        start_u(&mut start, trims.last(), dec)?;
                         let end = parameters(b, face, dec)?;
                         let uv = spline::CylinderChart::new(frame, radius)?.trim(
                             face,
@@ -458,9 +477,7 @@ fn definition(
                             crate::Surface::Cylinder(..) | crate::Surface::Cone(..)
                         )
                     {
-                        if let Some(previous) = trims.last() {
-                            start[0] = near(start[0].clone(), &previous.uv[1][0], dec)?;
-                        }
+                        start_u(&mut start, trims.last(), dec)?;
                         let edge = &result.edges[index];
                         if edge.vertices[0] == edge.vertices[1] {
                             let delta = match &elliptic {

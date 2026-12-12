@@ -19,57 +19,152 @@ pub(super) struct AnalyticChart {
     pub(super) length: Rational,
     pub(super) angle: Expr,
     pub(super) kind: Kind,
+    pub(super) kept: super::ex::Kept<Constants>,
+}
+
+#[derive(Debug)]
+pub(super) struct Constants {
+    local: LocalChart,
+    frame: Vec<Ball>,
+}
+
+#[derive(Debug)]
+struct LocalChart {
+    angle: Option<Ball>,
+    kind: LocalKind,
+}
+
+#[derive(Debug)]
+enum LocalKind {
+    Plane {
+        length: Ball,
+        zero: Ball,
+    },
+    Cylinder {
+        length: Ball,
+        radius: Ball,
+    },
+    Cone {
+        length: Ball,
+        radius: Ball,
+        slope: Ball,
+    },
+    Sphere {
+        radius: Ball,
+    },
+    Torus {
+        major: Ball,
+        minor: Ball,
+    },
+}
+
+impl LocalChart {
+    fn sample(&self, [u, v]: &[Ball; 2]) -> [Ball; 3] {
+        let Some(angle) = &self.angle else {
+            let LocalKind::Plane { length, zero } = &self.kind else {
+                unreachable!();
+            };
+            return [u * length, v * length, zero.clone()];
+        };
+        let azimuth = u * angle;
+        let (sin_u, cos_u) = (azimuth.sin(), azimuth.cos());
+        let (radial, z) = match &self.kind {
+            LocalKind::Plane { .. } => unreachable!(),
+            LocalKind::Cylinder { length, radius } => (radius.clone(), v * length),
+            LocalKind::Cone {
+                length,
+                radius,
+                slope,
+            } => {
+                let z = v * length;
+                (radius + &(&z * slope), z)
+            }
+            LocalKind::Sphere { radius } => {
+                let latitude = v * angle;
+                (radius * &latitude.cos(), radius * &latitude.sin())
+            }
+            LocalKind::Torus { major, minor } => {
+                let meridian = v * angle;
+                (major + &(minor * &meridian.cos()), minor * &meridian.sin())
+            }
+        };
+        [&radial * &cos_u, &radial * &sin_u, z]
+    }
 }
 
 impl AnalyticChart {
+    const FRAME_WORK: u64 = 18;
+
+    fn enclose_local(&self, bits: u32, dec: &mut Decider) -> Result<LocalChart, MappingError> {
+        let angle = if matches!(self.kind, Kind::Plane) {
+            None
+        } else {
+            Some(self.angle.evaluate(&[], bits, dec)?)
+        };
+        let number = |value| Ball::from_rational(value, bits);
+        let length = || number(&self.length);
+        let kind =
+            match &self.kind {
+                Kind::Plane => LocalKind::Plane {
+                    length: length(),
+                    zero: number(&Rational::zero()),
+                },
+                Kind::Cylinder(radius) => LocalKind::Cylinder {
+                    length: length(),
+                    radius: number(radius),
+                },
+                Kind::Cone(radius, semi_angle) => {
+                    let slope = cone_slope(&number(semi_angle), angle.as_ref().unwrap())
+                    .ok_or_else(|| Refusal::new(
+                        "import.geometry-parameter-domain",
+                        "parameter interval contains a singularity; subdivide the source chart",
+                    ))?;
+                    LocalKind::Cone {
+                        length: length(),
+                        radius: number(radius),
+                        slope,
+                    }
+                }
+                Kind::Sphere(radius) => LocalKind::Sphere {
+                    radius: number(radius),
+                },
+                Kind::Torus(major, minor) => LocalKind::Torus {
+                    major: number(major),
+                    minor: number(minor),
+                },
+            };
+        Ok(LocalChart { angle, kind })
+    }
+
+    /// What one sample is charged: a unit for each ball sum and product it
+    /// runs, and a sine or a cosine at [`super::ex::TURN`].
+    ///
+    /// Placing the local point in the frame takes nine products and nine
+    /// sums. The local point of a plane takes two products. On the other
+    /// kinds the azimuth takes a product, a sine and a cosine, and the radial
+    /// distance scales both. Then a cylinder scales its height, a product.
+    /// A cone scales its height and adds the slope's share to the radius,
+    /// two products and a sum. A sphere takes its latitude, the latitude's
+    /// sine and cosine, and scales both by the radius, three products. A
+    /// torus does the same about its minor circle and adds the major radius,
+    /// three products and a sum.
+    fn tally(&self) -> u64 {
+        let (local, turns) = match self.kind {
+            Kind::Plane => (2, 0),
+            Kind::Cylinder(_) => (4, 2),
+            Kind::Cone(..) => (6, 2),
+            Kind::Sphere(_) => (6, 4),
+            Kind::Torus(..) => (7, 4),
+        };
+        Self::FRAME_WORK + local + super::ex::TURN * turns
+    }
+
     pub(super) fn sample(
         &self,
-        [u, v]: &[Ball; 2],
+        parameters: &[Ball; 2],
         bits: u32,
         dec: &mut Decider,
     ) -> Result<[Ball; 3], MappingError> {
-        dec.charge_work(1)?;
-        let number = |value| Ball::from_rational(value, bits);
-        let height = || v * &number(&self.length);
-        let local = if matches!(self.kind, Kind::Plane) {
-            [
-                u * &number(&self.length),
-                height(),
-                number(&Rational::zero()),
-            ]
-        } else {
-            let angle = self.angle.evaluate(&[], bits, dec)?;
-            let azimuth = u * &angle;
-            let (sin_u, cos_u) = (azimuth.sin(), azimuth.cos());
-            let (radial, z) = match &self.kind {
-                Kind::Plane => unreachable!(),
-                Kind::Cylinder(radius) => (number(radius), height()),
-                Kind::Cone(radius, semi_angle) => {
-                    let slope = cone_slope(&number(semi_angle), &angle).ok_or_else(|| {
-                        Refusal::new(
-                            "import.geometry-parameter-domain",
-                            "parameter interval contains a singularity; subdivide the source chart",
-                        )
-                    })?;
-                    let z = height();
-                    (number(radius) + &z * &slope, z)
-                }
-                Kind::Sphere(radius) => {
-                    let latitude = v * &angle;
-                    let radius = number(radius);
-                    (&radius * &latitude.cos(), &radius * &latitude.sin())
-                }
-                Kind::Torus(major, minor) => {
-                    let meridian = v * &angle;
-                    let minor = number(minor);
-                    (
-                        number(major) + &minor * &meridian.cos(),
-                        &minor * &meridian.sin(),
-                    )
-                }
-            };
-            [&radial * &cos_u, &radial * &sin_u, z]
-        };
         let point = [
             &self.frame.origin.x,
             &self.frame.origin.y,
@@ -80,6 +175,43 @@ impl AnalyticChart {
             .axes
             .each_ref()
             .map(|axis| [&axis.x, &axis.y, &axis.z]);
+        if catallax_numbers::enclosure_price_is_fixed() {
+            let tally = self.tally();
+            dec.check_work(tally)?;
+            let kept = self.kept.at(bits, dec, |own| {
+                let local = self.enclose_local(bits, own)?;
+                let mut frame = Vec::with_capacity(12);
+                for i in 0..3 {
+                    for part in [point[i], x[i], y[i], z[i]] {
+                        frame.push(own.enclose_at(part, bits)?);
+                    }
+                }
+                Ok(Constants { local, frame })
+            })?;
+            if let Some(kept) = kept {
+                let local = kept.local.sample(parameters);
+                // If the wall clock expired during local sampling, only that
+                // part ran. Otherwise charge the frame after placing the point.
+                let remaining = if dec.deadline().is_some() {
+                    dec.charge_traversal(tally - Self::FRAME_WORK)?;
+                    Self::FRAME_WORK
+                } else {
+                    tally
+                };
+                let placed = std::array::from_fn(|i| {
+                    let mut result = kept.frame[4 * i].clone();
+                    for (axis, value) in kept.frame[4 * i + 1..4 * i + 4].iter().zip(&local) {
+                        result = result + axis * value;
+                    }
+                    result
+                });
+                dec.charge_work(remaining)?;
+                return Ok(placed);
+            }
+        }
+        // The long way, where nothing is kept or the sample is singular.
+        dec.charge_work(1)?;
+        let local = self.enclose_local(bits, dec)?.sample(parameters);
         let coordinate = |i: usize| -> Result<Ball, MappingError> {
             // Preserve the expression chart's accumulator order and bounds.
             let mut result = dec.enclose_at(point[i], bits)?;
@@ -247,8 +379,7 @@ mod tests {
     use super::*;
     use crate::tolerant::native::NativeSurface;
 
-    #[test]
-    fn analytic_samples_keep_enclosures_and_invert_in_source_units() {
+    fn surfaces() -> ParsedStep {
         let bytes = b"ISO-10303-21;
 HEADER;
 FILE_DESCRIPTION(('analytic projection'),'2;1');
@@ -269,8 +400,116 @@ DATA;
 ENDSEC;
 END-ISO-10303-21;
 ";
+        ParsedStep::read(bytes, &mut Decider::default()).unwrap()
+    }
+
+    #[test]
+    fn a_sample_is_charged_a_unit_a_ball_operation() {
+        use catallax_numbers::with_operation_budget;
+
+        let source = surfaces();
+        let length = Rational::parse("1.25").unwrap();
+        // The frame takes 18 operations. The rest is counted by hand from
+        // the local point of each kind, with a sine or a cosine at 64.
+        for (id, uv, operations, turns) in [
+            (5, [0.125, -1.5], 18 + 2, 0),
+            (6, [312.0, -1.5], 18 + 4, 2),
+            (7, [39.0, -8.0], 18 + 6, 2),
+            (8, [70.0, -22.0], 18 + 6, 4),
+            (9, [223.0, 262.0], 18 + 7, 4),
+        ] {
+            let charts = source
+                .surface_charts(id, &length, AngleUnit::Degrees, &mut Decider::default())
+                .unwrap();
+            let point = uv.map(|value| {
+                let exact = Rational::from_f64_exact(value).unwrap();
+                [exact.clone(), exact]
+            });
+            // The first sample fills the chart's constants. The second finds
+            // them kept. Each ends in a deadline check, a unit more.
+            for _ in 0..2 {
+                let (sample, work) = with_operation_budget(u64::MAX, || {
+                    charts[0].sample_box(&point, 96, &mut Decider::default())
+                });
+                sample.unwrap();
+                assert_eq!(work.used, operations + 64 * turns + 1, "surface #{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn cold_plane_deadline_refuses_without_a_fallback_charge() {
+        use catallax_numbers::{TestDeadline, TestDeadlinePoint, with_operation_budget};
+
+        let surface = surfaces()
+            .surface_charts(
+                5,
+                &Rational::one(),
+                AngleUnit::Degrees,
+                &mut Decider::default(),
+            )
+            .unwrap();
+        let point = [
+            [Rational::zero(), Rational::zero()],
+            [Rational::one(), Rational::one()],
+        ];
         let mut dec = Decider::default();
-        let source = ParsedStep::read(bytes, &mut dec).unwrap();
+        let clock = TestDeadline::after(TestDeadlinePoint::Enclosure, 5);
+        dec.set_deadline(Some(clock.instant()));
+        let (late, work) =
+            with_operation_budget(21, || surface[0].sample_box(&point, 96, &mut dec));
+        assert!(matches!(late, Err(MappingError::Geometry(e)) if e.code == "numbers.deadline"));
+        clock.assert_expired();
+        assert_eq!((dec.stats().work, work.used), (0, 0));
+    }
+
+    #[test]
+    fn plane_only_charges_arithmetic_that_ran() {
+        use catallax_numbers::{TestDeadline, TestDeadlinePoint, with_operation_budget};
+
+        let surface = surfaces()
+            .surface_charts(
+                5,
+                &Rational::one(),
+                AngleUnit::Degrees,
+                &mut Decider::default(),
+            )
+            .unwrap();
+        let point = [
+            [Rational::zero(), Rational::zero()],
+            [Rational::one(), Rational::one()],
+        ];
+        // The two local products and eighteen frame operations fit in 20
+        // units, but their checkpoint does not. No arithmetic may be billed.
+        let mut dec = Decider::default();
+        let (short, work) =
+            with_operation_budget(20, || surface[0].sample_box(&point, 96, &mut dec));
+        assert!(
+            matches!(short, Err(MappingError::Geometry(e)) if e.code == "numbers.operation-budget")
+        );
+        assert!(work.exhausted);
+        assert_eq!((dec.stats().work, work.used), (0, 0));
+
+        // Warm the constants so the checkpoints are preflight, local, frame.
+        with_operation_budget(21, || surface[0].sample_box(&point, 96, &mut dec))
+            .0
+            .unwrap();
+        for (checkpoint, expected) in [(2, 2), (3, 20)] {
+            let mut dec = Decider::default();
+            let clock = TestDeadline::after(TestDeadlinePoint::Enclosure, checkpoint);
+            dec.set_deadline(Some(clock.instant()));
+            let (late, _) =
+                with_operation_budget(21, || surface[0].sample_box(&point, 96, &mut dec));
+            assert!(matches!(late, Err(MappingError::Geometry(e)) if e.code == "numbers.deadline"));
+            clock.assert_expired();
+            assert_eq!(dec.stats().work, expected);
+        }
+    }
+
+    #[test]
+    fn analytic_samples_keep_enclosures_and_invert_in_source_units() {
+        let mut dec = Decider::default();
+        let source = surfaces();
         let length = Rational::parse("1.25").unwrap();
         for (id, uv) in [
             (5, [0.125, -1.5]),

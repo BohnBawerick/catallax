@@ -145,11 +145,11 @@ pub struct OperationWork {
     /// exhausts a request. `used + refunded + uncharged` is the request's
     /// arithmetic counted once.
     ///
-    /// The number types count it themselves as they run, so no caller can
-    /// leave an operation out: every sum, difference, product, square,
-    /// reciprocal and square root of a [`Ball`], and every sum, difference,
-    /// product, quotient and decimal conversion of a [`crate::Rational`]. The
-    /// rules are at `count_arithmetic` in `operation.rs`.
+    /// Shared memo fills wrapped in [`uncounted_memo`] or [`uncharged_memo`]
+    /// are outside this count. The number types otherwise count each sum,
+    /// difference, product, square, reciprocal and square root of a [`Ball`],
+    /// and each sum, difference, product, quotient and decimal conversion of a
+    /// [`crate::Rational`]. See `count_arithmetic` for the pricing rules.
     ///
     /// The count is that of one thread. Arithmetic a helper thread did reaches
     /// it only with a record the request adopts ([`crate::Charges::adopt`]),
@@ -223,6 +223,15 @@ pub fn reuse_operation_enclosures() {
             state.reuse_enclosures = true;
         }
     });
+}
+
+/// Whether enclosing the same value at the same precision is charged the same
+/// every time on this thread, now. It is not while the operation reuses
+/// enclosure proofs ([`reuse_operation_enclosures`]), where a repeat is
+/// charged as a reuse, nor while decisions are recorded ahead or adopted,
+/// where a record stands in for the arithmetic.
+pub fn enclosure_price_is_fixed() -> bool {
+    !enclosure_reuse_active() && !crate::ahead::engaged()
 }
 
 pub(crate) fn enclosure_reuse_active() -> bool {
@@ -1132,12 +1141,7 @@ pub(crate) fn record_pi_proof(precision: u32, ball: &Ball) {
     }
 }
 
-pub(crate) fn charge(units: u64) -> bool {
-    RESERVATIONS.with(|slot| {
-        if let Some(reservations) = &mut *slot.borrow_mut() {
-            reservations.push(units);
-        }
-    });
+fn resolve_pending_cap(units: u64) {
     // A charge that would pass the first cap of an attempt whose cap was put
     // off asks for the cap, once, and is then made under it.
     let asks = ACTIVE.with(|slot| {
@@ -1151,6 +1155,26 @@ pub(crate) fn charge(units: u64) -> bool {
     if asks {
         ask_pending_cap();
     }
+}
+
+pub(crate) fn work_fits(units: u64) -> bool {
+    resolve_pending_cap(units);
+    ACTIVE.with(|slot| {
+        slot.borrow().as_ref().is_none_or(|state| {
+            !state.exhausted
+                && !state.aborted.load(AtomicOrdering::Acquire)
+                && units <= state.limit.saturating_sub(state.used)
+        })
+    })
+}
+
+pub(crate) fn charge(units: u64) -> bool {
+    RESERVATIONS.with(|slot| {
+        if let Some(reservations) = &mut *slot.borrow_mut() {
+            reservations.push(units);
+        }
+    });
+    resolve_pending_cap(units);
     #[cfg(feature = "work-span")]
     let mut advanced = false;
     let exhausted = ACTIVE.with(|slot| {
@@ -1280,6 +1304,20 @@ pub(crate) fn count_arithmetic(price: u64) {
     });
 }
 
+/// Counts `times` operations that cost `price` each, as that many calls of
+/// [`count_arithmetic`] do.
+pub(crate) fn count_arithmetic_times(price: u64, times: u64) {
+    ARITHMETIC.with(|count| {
+        let mut now = count.get();
+        if now.closed == 0 {
+            now.units = now
+                .units
+                .wrapping_add(price.saturating_add(1).wrapping_mul(times));
+            count.set(now);
+        }
+    });
+}
+
 /// Takes `units` off the count: the price a reservation charged for an
 /// operation that will count itself when it runs.
 pub(crate) fn reserved_arithmetic(units: u64) {
@@ -1339,6 +1377,123 @@ impl Drop for Uncounted {
 /// is charged.
 pub fn uncounted_memo<T>(fill: impl FnOnce() -> T) -> T {
     let _closed = Uncounted::enter();
+    fill()
+}
+
+/// Runs the fill of a memo that lives on a value shared between threads or
+/// requests, where the fill asks a [`crate::Decider`]. The request is charged
+/// nothing for it, and its arithmetic is not counted in
+/// [`OperationWork::uncharged`]. The request's work-span observer also skips
+/// the fill, including its proof-cache events.
+///
+/// Whichever request reads the value first fills it, once for the process. A
+/// charge for the fill would make that request's work differ from the next
+/// one's for the same question. So the fill runs with the allowance out of
+/// its way and from cold proof caches, and when it ends the request has what
+/// it had: `used` and `exhausted` as the fill found them, nothing moved to
+/// `refunded`, and its proof caches as they were, so a later decision is
+/// charged as if the fill had not run. A deadline the fill's decider has
+/// still stops the fill.
+///
+/// What a memo holds this way is paid for where it is read: a reader charges
+/// its own tally for the arithmetic it does with the value. Do not fill one
+/// while decisions are recorded ahead, where a record stands in for the
+/// arithmetic ([`enclosure_price_is_fixed`] is then false).
+pub fn uncharged_memo<T>(fill: impl FnOnce() -> T) -> T {
+    // What the fill found of the request's counter.
+    struct Counter {
+        request: u64,
+        used: u64,
+        exhausted: bool,
+        limit: u64,
+        attempt: Option<u64>,
+        soft: Option<u64>,
+    }
+    // What the fill found, put back when it leaves by any way.
+    struct Found {
+        state: Option<Counter>,
+        reservations: Option<usize>,
+        roots: RootProofs,
+        lists: RootListProofs,
+        enclosures: EnclosureProofs,
+        pi: BTreeMap<u32, Ball>,
+    }
+    impl Drop for Found {
+        fn drop(&mut self) {
+            if let Some(found) = self.state.take() {
+                let _ = ACTIVE.try_with(|slot| {
+                    if let Ok(mut active) = slot.try_borrow_mut()
+                        && let Some(state) = active.as_mut()
+                        && state.request == found.request
+                    {
+                        state.used = found.used;
+                        state.exhausted = found.exhausted;
+                        state.limit = found.limit;
+                        state.attempt = found.attempt;
+                        state.soft = found.soft;
+                    }
+                });
+            }
+            if let Some(length) = self.reservations {
+                let _ = RESERVATIONS.try_with(|slot| {
+                    if let Ok(mut slot) = slot.try_borrow_mut()
+                        && let Some(reservations) = slot.as_mut()
+                    {
+                        reservations.truncate(length);
+                    }
+                });
+            }
+            let _ = ROOT_PROOFS.try_with(|proofs| {
+                if let Ok(mut proofs) = proofs.try_borrow_mut() {
+                    *proofs = std::mem::take(&mut self.roots);
+                }
+            });
+            let _ = ROOT_LIST_PROOFS.try_with(|proofs| {
+                if let Ok(mut proofs) = proofs.try_borrow_mut() {
+                    *proofs = std::mem::take(&mut self.lists);
+                }
+            });
+            let _ = ENCLOSURE_PROOFS.try_with(|proofs| {
+                if let Ok(mut proofs) = proofs.try_borrow_mut() {
+                    *proofs = std::mem::take(&mut self.enclosures);
+                }
+            });
+            let _ = PI_PROOFS.try_with(|proofs| {
+                if let Ok(mut proofs) = proofs.try_borrow_mut() {
+                    *proofs = std::mem::take(&mut self.pi);
+                }
+            });
+        }
+    }
+    #[cfg(feature = "work-span")]
+    let _unobserved = crate::work_span::MemoFill::enter();
+    let _closed = Uncounted::enter();
+    // A tape of one decision cannot describe charges that are taken back.
+    crate::ahead::unrecordable();
+    let _found = Found {
+        state: ACTIVE.with(|slot| {
+            slot.borrow_mut().as_mut().map(|state| {
+                let found = Counter {
+                    request: state.request,
+                    used: state.used,
+                    exhausted: state.exhausted,
+                    limit: state.limit,
+                    attempt: state.attempt,
+                    soft: state.soft,
+                };
+                state.exhausted = false;
+                state.limit = u64::MAX;
+                state.attempt = None;
+                state.soft = None;
+                found
+            })
+        }),
+        reservations: RESERVATIONS.with(|slot| slot.borrow().as_ref().map(Vec::len)),
+        roots: ROOT_PROOFS.with(|proofs| std::mem::take(&mut *proofs.borrow_mut())),
+        lists: ROOT_LIST_PROOFS.with(|proofs| std::mem::take(&mut *proofs.borrow_mut())),
+        enclosures: ENCLOSURE_PROOFS.with(|proofs| std::mem::take(&mut *proofs.borrow_mut())),
+        pi: PI_PROOFS.with(|proofs| std::mem::take(&mut *proofs.borrow_mut())),
+    };
     fill()
 }
 

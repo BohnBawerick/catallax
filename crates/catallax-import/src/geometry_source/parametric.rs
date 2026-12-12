@@ -1,11 +1,12 @@
 //! Source parameter charts for numerical fitting, with interval enclosures.
 
 mod analytic;
+use super::enclosure::{EnclosingChart, Local};
 use super::expression::{self as ex, Expr, Triple};
 use super::*;
 pub(crate) use analytic::AnalyticProjection;
 use analytic::{AnalyticChart, Kind};
-use catallax_numbers::{Ball, Rational, Refusal};
+use catallax_numbers::{Ball, Interval, Rational, Refusal};
 use catallax_shapes::{Point3, Vector3};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -50,8 +51,38 @@ pub struct ParameterChart {
     coordinates: Triple,
     analytic: Option<Arc<AnalyticChart>>,
     coordinate_space: CoordinateSpace,
+    /// A parameter with no limit whose unit step adds one fixed vector to
+    /// the point, and that vector: an extrusion's sweep.
+    ruling: Option<(usize, Triple)>,
+    /// The coordinates as one program for [`Self::sample_box`], made at the
+    /// first sample.
+    compiled: std::sync::OnceLock<Arc<ex::Compiled>>,
 }
 impl ParameterChart {
+    /// This chart for a display carrier, which samples through
+    /// [`Self::evaluate_box`]. It leaves behind the analytic form, the ruling
+    /// and the program, which only [`Self::sample_box`] and a projection's
+    /// filters read, and with them the constants they keep.
+    pub(crate) fn for_display(&self) -> Self {
+        Self {
+            source: self.source,
+            dimension: self.dimension,
+            domain: self.domain.clone(),
+            wrappers: self.wrappers.clone(),
+            coordinates: self.coordinates.clone(),
+            analytic: None,
+            coordinate_space: self.coordinate_space,
+            ruling: None,
+            compiled: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Whether the chart holds what only native sampling reads.
+    #[cfg(test)]
+    pub(crate) fn holds_sampling_state(&self) -> bool {
+        self.analytic.is_some() || self.ruling.is_some() || self.compiled.get().is_some()
+    }
+
     /// Original geometry instance requested by the caller.
     pub fn source(&self) -> EntityId {
         self.source
@@ -120,11 +151,40 @@ impl ParameterChart {
         dec: &mut Decider,
     ) -> Result<[Ball; 3], MappingError> {
         let Some(chart) = &self.analytic else {
-            return self.evaluate_box(bounds, precision, dec);
+            return self.sample_coordinates(bounds, precision, dec);
         };
         self.validate_box(bounds, precision, dec)?;
         let parameters = std::array::from_fn(|i| parameter_ball(&bounds[i], precision));
         chart.sample(&parameters, precision, dec)
+    }
+
+    /// [`Self::evaluate_box`], from the chart's program: the same balls,
+    /// charged a unit for each of the program's steps. The walk answers
+    /// where the program declines.
+    fn sample_coordinates(
+        &self,
+        bounds: &[[Rational; 2]],
+        precision: u32,
+        dec: &mut Decider,
+    ) -> Result<[Ball; 3], MappingError> {
+        self.validate_box(bounds, precision, dec)?;
+        let compiled = if let Some(compiled) = self.compiled.get() {
+            compiled
+        } else {
+            // A sample costs at least a unit, and its own charge is known
+            // only once the program is.
+            dec.check_work_at_least(1)?;
+            self.compiled
+                .get_or_init(|| Arc::new(ex::Compiled::new(&self.coordinates)))
+        };
+        let parameters = bounds
+            .iter()
+            .map(|range| parameter_ball(range, precision))
+            .collect::<Vec<_>>();
+        if let Some(point) = compiled.evaluate(&parameters, precision, dec)? {
+            return Ok(point);
+        }
+        self.evaluate_expressions(&parameters, &[], precision, dec)
     }
 
     pub(crate) fn analytic_projection(
@@ -183,6 +243,116 @@ impl ParameterChart {
             }
         }
         Ok(())
+    }
+
+    /// Compile the chart for binary64 enclosures of its samples.
+    pub(crate) fn enclosing(&self, dec: &Decider) -> Result<EnclosingChart, MappingError> {
+        catallax_numbers::uncharged_memo(|| {
+            let mut own = Decider::new(*dec.policy());
+            own.set_deadline(dec.deadline());
+            self.enclose_chart(&mut own)
+        })
+    }
+
+    fn enclose_chart(&self, dec: &mut Decider) -> Result<EnclosingChart, MappingError> {
+        let ruling = match &self.ruling {
+            Some((axis, vector)) => {
+                let vector = ex::Enclosing::compile(vector, dec)?.over(&[]);
+                vector
+                    .iter()
+                    .all(Interval::is_finite)
+                    .then_some((*axis, vector))
+            }
+            None => None,
+        };
+        let program = ex::Enclosing::compile(&self.coordinates, dec)?;
+        let limits = self.domain.each_ref().map(|limits| {
+            limits
+                .each_ref()
+                .map(|limit| limit.as_ref().map(Interval::from_rational))
+        });
+        // Where the chart's samples can be, from the expressions in binary64.
+        // A sweep whose vector binary64 cannot hold is no ruling here: its
+        // parameter is one without limit like any other.
+        let ruled = ruling.as_ref().map(|(axis, _)| *axis);
+        let mut variables = [ex::Model::unknown(); 2];
+        let mut split = [false; 2];
+        for axis in 0..self.dimension.min(2) {
+            if ruled == Some(axis) {
+                variables[axis] =
+                    ex::Model::constant(Interval::point(0.0).unwrap_or(Interval::entire()));
+            } else if let [Some(low), Some(high)] = &limits[axis] {
+                variables[axis] = ex::Model::parameter(axis, low.lo(), high.hi());
+                split[axis] = low.lo() < high.hi();
+            }
+        }
+        let mut models = program.models(&variables[..self.dimension.min(2)]);
+        // A quarter of a coordinate's range unknown is a chart binary64 has
+        // lost to cancellation. Its exact reading takes rational arithmetic
+        // of about the size of the expressions again.
+        let poor = models.iter().any(|model| {
+            let range = model.range();
+            !range.is_finite() || model.slack() > 0.25 * range.width()
+        });
+        let mut local = None;
+        // A ruled chart's reading is its point before the sweep: without the
+        // sweep's vector it says nothing of the point.
+        if poor && (self.ruling.is_none() || ruling.is_some()) {
+            dec.charge_work(program.len() as u64)?;
+            local = self.local(ruled, dec)?;
+            if let Some(local) = &local {
+                models = local.models;
+                split = local.taken;
+            }
+        }
+        Ok(EnclosingChart {
+            local,
+            models,
+            split,
+            program,
+            dimension: self.dimension,
+            limits,
+            ruling,
+        })
+    }
+
+    /// The chart's coordinates as models read exactly about the middle of
+    /// its domain, where they are polynomials or quotients of polynomials
+    /// with rational coefficients: a spline span, or one swept along
+    /// `ruled`, whose parameter is held at zero.
+    fn local(&self, ruled: Option<usize>, dec: &Decider) -> Result<Option<Local>, Refusal> {
+        let mut taken = [false; 2];
+        let mut frames = [None, None];
+        for axis in 0..self.dimension.min(2) {
+            if ruled == Some(axis) {
+                frames[axis] = Some((Rational::zero(), Rational::zero()));
+            } else if let [Some(low), Some(high)] = &self.domain[axis] {
+                frames[axis] = Some(((low + high).mul_pow2(-1), (high - low).mul_pow2(-1)));
+                taken[axis] = true;
+            }
+        }
+        let Some(spans) = ex::spans(&self.coordinates, &frames, dec)? else {
+            return Ok(None);
+        };
+        let models = spans.map(|(terms, divisor)| {
+            let value = ex::Model::of_terms(&terms);
+            match divisor {
+                Some(divisor) => value.divided(&ex::Model::of_terms(&divisor)),
+                None => value,
+            }
+        });
+        let frame = |pick: fn(&(Rational, Rational)) -> &Rational, unused: f64| {
+            frames.each_ref().map(|frame| match frame {
+                Some(frame) => Interval::from_rational(pick(frame)),
+                None => Interval::point(unused).unwrap_or(Interval::entire()),
+            })
+        };
+        Ok(Some(Local {
+            models,
+            middle: frame(|frame| &frame.0, 0.0),
+            half: frame(|frame| &frame.1, 1.0),
+            taken,
+        }))
     }
 
     /// Compile the chart for binary64 sampling. The work is charged once,
@@ -291,6 +461,8 @@ fn chart(id: EntityId, dimension: usize, coordinates: Triple) -> ParameterChart 
         coordinates,
         analytic: None,
         coordinate_space: CoordinateSpace::Millimetres,
+        ruling: None,
+        compiled: std::sync::OnceLock::new(),
     }
 }
 fn frame_point(f: &Frame, local: &Triple) -> Triple {
@@ -421,6 +593,7 @@ impl Compiler<'_> {
                 length: self.length_mm.clone(),
                 angle,
                 kind,
+                kept: Default::default(),
             }));
         }
         Ok(result)
@@ -676,13 +849,10 @@ impl Compiler<'_> {
                     return Err(error("extrusion VECTOR is zero"));
                 }
                 let direction = self.direction(direction, dec)?;
-                let distance = v
-                    .mul(&Expr::rational(self.length_mm.clone()))
-                    .mul(&Expr::integer(if magnitude < Rational::zero() {
-                        -1
-                    } else {
-                        1
-                    }));
+                let sense = Expr::integer(if magnitude < Rational::zero() { -1 } else { 1 });
+                let distance = v.mul(&Expr::rational(self.length_mm.clone())).mul(&sense);
+                // The sweep one unit of `v` adds, for the binary64 enclosures.
+                let per_unit = Expr::rational(self.length_mm.clone()).mul(&sense);
                 let mut charts = self.curve(profile, 0, dec)?;
                 for c in &mut charts {
                     if c.coordinate_space != CoordinateSpace::Millimetres {
@@ -690,6 +860,7 @@ impl Compiler<'_> {
                     }
                     c.dimension = 2;
                     c.coordinates = ex::add(&c.coordinates, &ex::scale(&direction, &distance));
+                    c.ruling = Some((1, ex::scale(&direction, &per_unit)));
                 }
                 charts
             }
@@ -733,6 +904,7 @@ impl Compiler<'_> {
                 let mut charts = self.surface(parent, dec)?;
                 for c in &mut charts {
                     c.coordinates = self.transform(&c.coordinates, transform, dec)?;
+                    c.ruling = None;
                 }
                 charts
             }
@@ -763,6 +935,7 @@ impl Compiler<'_> {
                 } else {
                     let mut charts = self.surface(parent, dec)?;
                     for c in &mut charts {
+                        c.ruling = None;
                         let du = ex::derivative(&c.coordinates, 0, dec)?;
                         let dv = ex::derivative(&c.coordinates, 1, dec)?;
                         c.coordinates = ex::add(
@@ -859,4 +1032,54 @@ fn polynomials(
         Expr::polynomial(&p[1], vars, dec)?.div(&denominator),
         Expr::polynomial(&p[2], vars, dec)?.div(&denominator),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catallax_numbers::with_operation_budget;
+
+    #[test]
+    fn singular_offset_does_not_reserve_allowance_for_the_walk() {
+        let u = Expr::parameter(0);
+        let du = u.add(&u);
+        let offset = chart(
+            1,
+            2,
+            [u.mul(&u), Expr::parameter(1), du.div(&du.mul(&du).sqrt())],
+        );
+        let at = [
+            [Rational::zero(), Rational::zero()],
+            [Rational::one(), Rational::one()],
+        ];
+        let mut dec = Decider::default();
+        let (sample, work) = with_operation_budget(8, || offset.sample_box(&at, 96, &mut dec));
+        assert!(
+            matches!(sample, Err(MappingError::Geometry(e)) if e.code == "numbers.operation-budget")
+        );
+        // Seven attempted steps and their checkpoint fit. The tree walk
+        // then refuses its first debit; the compiled prefix did not refuse.
+        assert_eq!((dec.stats().work, work.used), (7, 8));
+        assert!(work.exhausted);
+    }
+
+    #[test]
+    fn partial_sample_allowance_still_reaches_the_tree_domain_refusal() {
+        let u = Expr::parameter(0);
+        let chart = chart(1, 1, [u.div(&u), u.sin(), u.cos()]);
+        let at = [[Rational::zero(), Rational::zero()]];
+        let (walk, walk_work) =
+            with_operation_budget(64, || chart.evaluate_box(&at, 96, &mut Decider::default()));
+        let (sample, sample_work) =
+            with_operation_budget(64, || chart.sample_box(&at, 96, &mut Decider::default()));
+        for result in [walk, sample] {
+            assert!(
+                matches!(result, Err(MappingError::Geometry(e)) if e.code == "import.geometry-parameter-domain")
+            );
+        }
+        // The compiled prefix attempted u and its reciprocal, then spent
+        // one checkpoint. Neither unattempted turn displaced the tree walk.
+        assert_eq!(sample_work.used, walk_work.used + 3);
+        assert!(!sample_work.exhausted);
+    }
 }

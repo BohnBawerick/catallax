@@ -1503,6 +1503,47 @@ impl Decider {
         self.check_deadline()
     }
 
+    /// Whether `charge_work(units)` fits, including its one operation
+    /// checkpoint. Does not debit the request or mark its budget exhausted.
+    pub fn can_charge_work(&self, units: u64) -> bool {
+        self.exact_work_remaining
+            .is_none_or(|remaining| units <= remaining)
+            && crate::operation::work_fits(units.saturating_add(1))
+    }
+
+    /// Checks a fixed-price operation and its checkpoint together. A
+    /// refused preflight marks the exhausted allowance but spends no work.
+    pub fn check_work(&mut self, units: u64) -> Result<(), Refusal> {
+        if self.exact_work_remaining.is_some_and(|left| units > left) {
+            return self.debit_work(units); // refuses without a debit
+        }
+        let required = units.saturating_add(1);
+        if !crate::operation::work_fits(required) {
+            // Record the *refused* reservation for replay. Reserving only
+            // `units` here could spend them without running the operation.
+            crate::operation::charge(required);
+            return Err(deadline());
+        }
+        self.check_deadline_if_set()
+    }
+
+    /// Checks that `units` fit what is left, and charges nothing. It is for
+    /// the least a step can cost, asked before a setup that has to run
+    /// before the step's own charge is known. Where the units do not fit,
+    /// the refusal is the one their charge makes, and that charge takes
+    /// nothing either. So the request has spent the same whether the setup
+    /// had been done before or not.
+    pub fn check_work_at_least(&mut self, units: u64) -> Result<(), Refusal> {
+        if self
+            .exact_work_remaining
+            .is_some_and(|remaining| units > remaining)
+            || !crate::operation::work_fits(units)
+        {
+            return self.charge_work(units);
+        }
+        self.check_deadline_if_set()
+    }
+
     /// Charges visited index cells or candidates. The allowance charge checks
     /// cancellation itself. Read the clock only when a deadline was set.
     pub fn charge_traversal(&mut self, visits: u64) -> Result<(), Refusal> {

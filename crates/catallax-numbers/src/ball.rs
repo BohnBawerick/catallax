@@ -8,11 +8,19 @@ use std::{borrow::Cow, cell::RefCell, collections::HashMap};
 
 mod binary;
 mod pi_constant;
+mod small;
 use binary::Binary;
+pub use small::{SmallBall, SmallBalls};
+
+struct SeriesReciprocals {
+    wide: Option<HashMap<(u32, u64), Ball>>,
+    small: Vec<(u32, Vec<Option<SmallBall>>)>,
+}
 
 thread_local! {
-    static SERIES_RECIPROCALS: RefCell<Option<HashMap<(u32, u64), Ball>>> =
-        const { RefCell::new(None) };
+    static SERIES_RECIPROCALS: RefCell<SeriesReciprocals> = const {
+        RefCell::new(SeriesReciprocals { wide: None, small: Vec::new() })
+    };
 }
 
 /// Binary midpoint-radius enclosure with a working precision in bits.
@@ -248,11 +256,11 @@ impl Ball {
     /// repeated trig evaluations on this thread. Each term still counts its
     /// reciprocal and its multiplication.
     pub fn with_series_reciprocals<T>(run: impl FnOnce() -> T) -> T {
-        let outermost = SERIES_RECIPROCALS.with_borrow_mut(|slot| {
-            if slot.is_some() {
+        let outermost = SERIES_RECIPROCALS.with_borrow_mut(|tables| {
+            if tables.wide.is_some() {
                 false
             } else {
-                *slot = Some(HashMap::new());
+                tables.wide = Some(HashMap::new());
                 true
             }
         });
@@ -260,7 +268,7 @@ impl Ball {
         impl Drop for Scope {
             fn drop(&mut self) {
                 if self.0 {
-                    SERIES_RECIPROCALS.with_borrow_mut(|slot| *slot = None);
+                    SERIES_RECIPROCALS.with_borrow_mut(|tables| tables.wide = None);
                 }
             }
         }
@@ -299,7 +307,7 @@ impl Ball {
             self * reciprocal
         };
         if reuse {
-            SERIES_RECIPROCALS.with_borrow_mut(|slot| multiply(slot.as_mut()))
+            SERIES_RECIPROCALS.with_borrow_mut(|tables| multiply(tables.wide.as_mut()))
         } else {
             multiply(None)
         }
@@ -567,7 +575,25 @@ impl Ball {
             precision: self.precision,
         }
     }
+    /// The series runs in machine words where it fits them
+    /// ([`small::series`]) and in big integers where it does not
+    /// ([`Self::series_wide`]), to the same ball.
     fn trig(&self, cosine: bool) -> Self {
+        let p = self.precision;
+        let Some((term, square, g)) = self.series_start(cosine) else {
+            return Self::bounds(Rational::from_i64(-1), Rational::one(), p);
+        };
+        let (sum, error) = match small::series(&term, &square, cosine, g) {
+            Some((sum, last)) => (sum, last.magnitude()),
+            None => Self::series_wide(term, &square, cosine, g),
+        };
+        sum.inflate(&error).with_precision(p)
+    }
+    /// The argument less its whole turns, as the series takes it: the first
+    /// term, what a term is multiplied by before its divisor, and the
+    /// working precision. `None` where the reduced argument is too wide to
+    /// sum.
+    fn series_start(&self, cosine: bool) -> Option<(Self, Self, u32)> {
         let p = self.precision;
         let extra = if self.mid.is_zero() {
             0
@@ -583,24 +609,26 @@ impl Ball {
         if reduced.magnitude() > Rational::from_i64(4)
             || reduced.rad() > Rational::from_ratio(1, 4).unwrap()
         {
-            return Self::bounds(Rational::from_i64(-1), Rational::one(), p);
+            return None;
         }
         let square = -reduced.square();
-        let mut term = if cosine {
-            scalar(1, g)
-        } else {
-            reduced.clone()
-        };
+        let term = if cosine { scalar(1, g) } else { reduced };
+        Some((term, square, g))
+    }
+    /// The series from [`Self::series_start`] summed in big integers: the
+    /// sum of the terms before the first one small enough to stop at, and
+    /// that term's size.
+    fn series_wide(mut term: Self, square: &Self, cosine: bool, g: u32) -> (Self, Rational) {
         let mut sum = term.clone();
         let mut k = 1u64;
         let eps = epsilon(g);
-        let reuse = SERIES_RECIPROCALS.with_borrow(Option::is_some);
+        let reuse = SERIES_RECIPROCALS.with_borrow(|tables| tables.wide.is_some());
         loop {
             let a = if cosine { 2 * k - 1 } else { 2 * k };
-            term = (&term * &square).divide_series_term(a * (a + 1), reuse);
+            term = (&term * square).divide_series_term(a * (a + 1), reuse);
             let error = term.magnitude();
             if a > 4 && error <= eps {
-                return sum.inflate(&error).with_precision(p);
+                return (sum, error);
             }
             sum = &sum + &term;
             k += 1;
@@ -723,7 +751,7 @@ fn atan_series(x: &Rational, p: u32, dec: Option<&Decider>) -> Result<Ball, Refu
     let mut sum = b;
     let mut k = 1u64;
     let threshold = epsilon(p);
-    let reuse = SERIES_RECIPROCALS.with_borrow(Option::is_some);
+    let reuse = SERIES_RECIPROCALS.with_borrow(|tables| tables.wide.is_some());
     loop {
         if let Some(dec) = dec {
             dec.check_deadline()?;

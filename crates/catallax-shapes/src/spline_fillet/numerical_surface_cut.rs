@@ -111,7 +111,10 @@ impl NumericalSplineFillet {
             && problem.morph(&seed[0]) == 0.0
             && matches!(&problem.guide, SpineGuide::Curve(guide) if affine_guide(guide))
         {
-            return self.translated_cut(cylinder, seed, dec);
+            match self.translated_cut(cylinder.clone(), seed.clone(), dec) {
+                Err(refusal) if refusal.code == "fillet.numerical-spine" => {}
+                other => return other,
+            }
         }
         let neighbour = Surface::Cylinder(cylinder);
         let refused = match self.surface_cut(neighbour.clone(), seed.clone(), dec) {
@@ -158,23 +161,75 @@ impl NumericalSplineFillet {
             std::array::from_fn(|i| v[i] - axis[i] * along)
         };
         let neighbour = Surface::Cylinder(wall);
-        let toward = if seed[0].is_zero() { 1.0 } else { -1.0 };
         let period = Ball::pi(128).mid().mul_pow2(1);
-        let node = |v: &Rational, dec: &mut Decider| -> Result<NumericalSpineNode, Refusal> {
+        let to_world = |xyz: &[Ball; 3]| xyz.each_ref().map(|x| x.mid().to_f64_nearest());
+        let seed_xyz = to_world(&neighbour.evaluate(
+            &Ball::from_rational(&seed[1], 128),
+            &Ball::from_rational(&seed[2], 128),
+            dec,
+        )?);
+        let roots = |v: &Rational, dec: &mut Decider| {
             let jet = strip.jet_box([&seed[0], &seed[0]], [v, v], 128, dec)?;
-            let p = radial(std::array::from_fn(|i| {
-                jet.value[i].mid().to_f64_nearest() - origin[i]
-            }));
-            let d = radial(jet.first[0].each_ref().map(|x| x.mid().to_f64_nearest()));
+            let base = to_world(&jet.value);
+            let direction = to_world(&jet.first[0]);
+            let p = radial(std::array::from_fn(|i| base[i] - origin[i]));
+            let d = radial(direction);
             let (a, b, c) = (dot(d, d), dot(p, d), dot(p, p) - radius_sq);
-            let discriminant = b * b - a * c;
-            let root = if (v.is_zero() || v == &Rational::one())
-                && c.abs() <= 64.0 * f64::EPSILON * radius_sq
-            {
-                0.0
+            let roundoff = 64.0 * f64::EPSILON * radius_sq;
+            let at_seed = (v.is_zero() || v == &Rational::one())
+                && c.abs() <= roundoff
+                && b * b <= a * roundoff;
+            let (middle, half) = if at_seed {
+                (0.0, 0.0)
             } else {
-                (-b + toward * discriminant.sqrt()) / a
+                (-b / a, (b * b - a * c).sqrt() / a)
             };
+            if !middle.is_finite() || !half.is_finite() || a <= 0.0 {
+                return Err(bad("the translated section has no real cylinder crossing"));
+            }
+            Ok((base, direction, middle, half, at_seed))
+        };
+        let one = Rational::one();
+        let zero = Rational::zero();
+        let rails = [roots(&zero, dec)?, roots(&one, dec)?];
+        let limit = self.spine().tolerance_mm().to_f64_nearest();
+        let rail = usize::from(rails[0].3 * norm(rails[0].1) <= limit);
+        let (base, direction, middle, half, _) = rails[rail];
+        let speed = norm(direction);
+        let offset = dot(
+            std::array::from_fn(|i| seed_xyz[i] - (base[i] + middle * direction[i])),
+            direction,
+        ) / speed;
+        let toward = if half * speed > limit && offset.abs() > limit {
+            offset.signum()
+        } else {
+            let at = seed[0].to_f64_nearest() + middle;
+            let touches = rails.iter().any(|(base, _, _, _, at_seed)| {
+                *at_seed && norm(radial(std::array::from_fn(|i| seed_xyz[i] - base[i]))) <= limit
+            });
+            match (
+                touches,
+                half * speed > limit,
+                [at - half, at + half].map(|u| (0.0..=1.0).contains(&u)),
+            ) {
+                (true, true, [false, true]) => 1.0,
+                (true, true, [true, false]) => -1.0,
+                _ => {
+                    return Err(bad(
+                        "the seed does not select a translated cylinder crossing",
+                    ));
+                }
+            }
+        };
+        let node = |v: &Rational, dec: &mut Decider| -> Result<NumericalSpineNode, Refusal> {
+            let (_, _, middle, half, _) = if v.is_zero() {
+                rails[0]
+            } else if v == &one {
+                rails[1]
+            } else {
+                roots(v, dec)?
+            };
+            let root = middle + toward * half;
             let u = &seed[0] + &rational(root)?;
             if self.spine().problem.morph(&u) != 0.0 {
                 return Err(bad("the tangent cut reaches the corner transition"));

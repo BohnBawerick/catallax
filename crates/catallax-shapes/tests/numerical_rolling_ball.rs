@@ -348,7 +348,12 @@ fn planar_tangent_cut_keeps_the_transverse_seed_branch() {
         flat: q("3/2"),
         setback: q("2"),
     };
-    for (heights, seed) in [(vec![-4, 4], "0.72"), (vec![0, 3, 8], "0")] {
+    for (heights, seed, wall_z, angle, sign) in [
+        (vec![-4, 4], "0.72", 0, "1.047", 1),
+        (vec![0, 3, 8], "0", 0, "1.047", 1),
+        (vec![0, 8], "0", 3, "-1.047", -1),
+        (vec![0, 8], "0", 3, "1.047", 1),
+    ] {
         let degree = heights.len() - 1;
         let first = Rational::from_i64(i64::from(heights[0]));
         let guide = BSplineCurve::new(
@@ -386,7 +391,7 @@ fn planar_tangent_cut_keeps_the_transverse_seed_branch() {
         )
         .unwrap();
         let wall = Cylinder::new(
-            point(0, -2, 0),
+            point(0, -2, wall_z),
             axis(1, 0, 0),
             Real::from_i64(2),
             axis(0, 1, 0),
@@ -394,7 +399,7 @@ fn planar_tangent_cut_keeps_the_transverse_seed_branch() {
         )
         .unwrap();
         let cut = strip
-            .tangent_cylinder_cut(wall, [q(seed), q("1.047"), q("0")], &mut dec)
+            .tangent_cylinder_cut(wall, [q(seed), q(angle), q("0")], &mut dec)
             .unwrap();
         let [x, y, z] = cut
             .curve()
@@ -402,8 +407,9 @@ fn planar_tangent_cut_keeps_the_transverse_seed_branch() {
             .unwrap();
         assert!(x.mid().abs() <= tolerance);
         assert!((y.mid() + q("1")).abs() <= tolerance);
-        let expected = Ball::from_rational(&q("3"), 128).sqrt().unwrap();
-        assert!((z.mid() - expected.mid()).abs() <= tolerance, "{z:?}");
+        let root = Ball::from_rational(&q("3"), 128).sqrt().unwrap().mid();
+        let expected = Rational::from_i64(wall_z) + root * Rational::from_i64(sign);
+        assert!((z.mid() - expected).abs() <= tolerance, "{z:?}");
     }
 }
 

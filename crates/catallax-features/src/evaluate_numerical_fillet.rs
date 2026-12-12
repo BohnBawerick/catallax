@@ -371,6 +371,12 @@ impl Context {
             height,
             dec,
         )?;
+        if drilled.walls.is_empty() {
+            return Err(Refusal::new(
+                "hole.numerical-crossings",
+                "the bore crosses no fitted faces",
+            ));
+        }
         let mut origins = source.origins.clone();
         for (key, _) in drilled.walls {
             origins.insert(key, model.face_origins(wall).to_vec());
@@ -403,6 +409,7 @@ impl Context {
         kind: catallax_recipe::BooleanKind,
         operation: &Step,
         recipe: &Recipe,
+        prove_separation: bool,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let source = Arc::clone(&self.bodies[target]);
@@ -415,6 +422,7 @@ impl Context {
             kind,
             step.as_str(),
             &|face| source.origins.get(face).cloned().unwrap_or_default(),
+            prove_separation,
             dec,
         )?;
         self.bodies.insert(

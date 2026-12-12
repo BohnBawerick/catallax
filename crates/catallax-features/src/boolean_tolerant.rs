@@ -335,6 +335,84 @@ fn contains(
     ))
 }
 
+fn separation_box(
+    definition: &NumericalDefinition,
+    native_trims: &[NumericalNativeTrim],
+    dec: &mut Decider,
+) -> Result<Option<[[Rational; 2]; 3]>, Refusal> {
+    use catallax_shapes::Curve;
+    for edge in &definition.edges {
+        dec.charge_work(1)?;
+        let rational = match &edge.curve {
+            Curve::Line(line) => {
+                line.origin.rational_components().is_some()
+                    && line.dir.rational_components().is_some()
+            }
+            Curve::Circle(circle) => circle.center.rational_components().is_some(),
+            Curve::BSpline(curve) => curve.controls().all(|p| p.rational_components().is_some()),
+            _ => false,
+        };
+        if !rational {
+            return Ok(None);
+        }
+    }
+    let frame = tolerance::BodyFrame::of(definition, dec)?;
+    let mut bounds = frame.centre.map(|centre| {
+        Ball::from_rational(&(&centre - &frame.coordinate_size_mm), 128).hull(&Ball::from_rational(
+            &(&centre + &frame.coordinate_size_mm),
+            128,
+        ))
+    });
+    let mut include = |point: [Ball; 3]| {
+        for (range, x) in bounds.iter_mut().zip(point) {
+            *range = range.hull(&x);
+        }
+    };
+    for face in &definition.faces {
+        dec.charge_work(1)?;
+        match &face.surface {
+            Surface::Plane(_) | Surface::Cylinder(_) => {
+                let mut chart: Option<[Ball; 2]> = None;
+                let mut include_uv = |uv: [Ball; 2]| {
+                    chart = Some(match chart.take() {
+                        Some([u, v]) => [u.hull(&uv[0]), v.hull(&uv[1])],
+                        None => uv,
+                    });
+                };
+                for trim in face.loops.iter().flatten() {
+                    dec.charge_work(1)?;
+                    for uv in &trim.uv {
+                        include_uv(uv.each_ref().map(|x| Ball::from_rational(x, 128)));
+                    }
+                }
+                for trim in native_trims.iter().filter(|trim| trim.face == face.key) {
+                    for point in trim.curve.controls() {
+                        dec.charge_work(1)?;
+                        include_uv([
+                            dec.enclose_budgeted_at(&point.x, 128)?,
+                            dec.enclose_budgeted_at(&point.y, 128)?,
+                        ]);
+                    }
+                }
+                let Some([u, v]) = chart else { return Ok(None) };
+                include(face.surface.evaluate(&u, &v, dec)?);
+            }
+            Surface::BSpline(spline) => {
+                for point in spline.carrier().controls() {
+                    dec.charge_work(1)?;
+                    include([
+                        dec.enclose_budgeted_at(&point.x, 128)?,
+                        dec.enclose_budgeted_at(&point.y, 128)?,
+                        dec.enclose_budgeted_at(&point.z, 128)?,
+                    ]);
+                }
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(bounds.map(|axis| [axis.lo(), axis.hi()])))
+}
+
 /// The Boolean of `source` with the tool's shells. `key` names the new
 /// entities, and `origins` gives the origins of a face of the source by its
 /// key.
@@ -344,10 +422,33 @@ pub(crate) fn boolean(
     kind: BooleanKind,
     key: &str,
     origins: &dyn Fn(&str) -> Vec<Origin>,
+    prove_separation: bool,
     dec: &mut Decider,
 ) -> Result<Built, Refusal> {
     for face in &source.definition().faces {
         check_carrier(&face.surface)?;
+    }
+    let unchanged = |body| Built {
+        body,
+        origins: source
+            .definition()
+            .faces
+            .iter()
+            .map(|face| (face.key.clone(), origins(&face.key)))
+            .collect(),
+    };
+    if prove_separation
+        && kind == BooleanKind::Subtract
+        && let [shell] = tool
+        && let Some(left) = separation_box(source.definition(), source.native_trims(), dec)?
+        && let Some(right) = separation_box(&shell.definition, &shell.native_trims, dec)?
+    {
+        let margin = source.tolerances().cap_mm.mul_pow2(1);
+        if (0..3)
+            .any(|i| left[i][0] > &right[i][1] + &margin || right[i][0] > &left[i][1] + &margin)
+        {
+            return Ok(unchanged(source.clone()));
+        }
     }
     // The tool's shells as one table.
     let mut tool_definition = NumericalDefinition {
@@ -723,19 +824,11 @@ pub(crate) fn boolean(
             .all(keep)
     {
         // The tool takes nothing away and adds nothing.
-        return Ok(Built {
-            body: admit(
-                source.definition().clone(),
-                source.native_trims().to_vec(),
-                dec,
-            )?,
-            origins: source
-                .definition()
-                .faces
-                .iter()
-                .map(|face| (face.key.clone(), origins(&face.key)))
-                .collect(),
-        });
+        return Ok(unchanged(admit(
+            source.definition().clone(),
+            source.native_trims().to_vec(),
+            dec,
+        )?));
     }
     if !kept.iter().any(|region| region.side == Side::Target) && kind == BooleanKind::Subtract {
         return Err(refuse(
@@ -1237,6 +1330,7 @@ mod tests {
             BooleanKind::Subtract,
             "clear",
             &|_| Vec::new(),
+            false,
             &mut dec,
         )
         .unwrap();

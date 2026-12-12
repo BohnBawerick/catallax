@@ -1263,7 +1263,10 @@ fn rolling_rounds_at_a_box_corner_close_on_a_curvature_patch() {
 fn exported_case(doc: Value, name: &str, patches: usize) -> Arc<NumericalFilletEvaluation> {
     let recipe = parse(&doc).unwrap();
     let (outcome, work) = build(&recipe);
-    println!("{name}: build work {}", work.used);
+    println!(
+        "{name}: build work {}, refunded {}",
+        work.used, work.refunded
+    );
     let EvaluationOutcome::Numerical(result) = outcome.unwrap_or_else(|e| panic!("{name}: {e:?}"))
     else {
         panic!("{name}: expected a fitted result");
@@ -1841,7 +1844,44 @@ fn bar_corner(rolling: bool, residue: bool, cut: bool) -> Value {
 
 #[test]
 fn rolling_bar_at_a_tangent_wall() {
-    exported_case(bar_corner(true, false, false), "rolling-bar", 1);
+    let control = exported_case(bar_corner(true, false, false), "rolling-bar", 1);
+    let mut doc = bar_corner(true, false, true);
+    doc["steps"][5]["pose"]["translation"][0] = json!("200");
+    let recipe = parse(&doc).unwrap();
+    let ((outcome, work), log) = catallax_numbers::with_operation_log(|| build(&recipe));
+    let EvaluationOutcome::Numerical(result) =
+        outcome.unwrap_or_else(|e| panic!("{e:?}, {work:?}"))
+    else {
+        panic!("expected the retained rolling bar");
+    };
+    assert!(!work.exhausted, "{work:?}");
+    let bore = log.iter().find(|entry| entry.id == "drilled").unwrap();
+    assert_eq!(bore.path, Some("boolean.tolerant"));
+    assert_eq!(result.face_origins(), control.face_origins());
+    let (before, after) = (control.body().definition(), result.body().definition());
+    assert_eq!(before.vertices.len(), after.vertices.len());
+    assert_eq!(before.edges.len(), after.edges.len());
+    assert_eq!(before.faces.len(), after.faces.len());
+    for (a, b) in before.vertices.iter().zip(&after.vertices) {
+        assert_eq!(a.position, b.position);
+    }
+    for (a, b) in before.edges.iter().zip(&after.edges) {
+        assert_eq!(a.vertices, b.vertices);
+        assert_eq!(a.parameters, b.parameters);
+        assert!(a.curve.same_definition(&b.curve));
+    }
+    for (a, b) in before.faces.iter().zip(&after.faces) {
+        assert_eq!(a.key, b.key);
+        assert_eq!(a.sense, b.sense);
+        assert!(a.surface.same_definition(&b.surface));
+        assert_eq!(a.loops.len(), b.loops.len());
+        for (a, b) in a.loops.iter().zip(&b.loops) {
+            assert_eq!(a.len(), b.len());
+            for (a, b) in a.iter().zip(b) {
+                assert_eq!((a.edge, a.sense, &a.uv), (b.edge, b.sense, &b.uv));
+            }
+        }
+    }
 }
 
 #[test]

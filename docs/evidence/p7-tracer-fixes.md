@@ -228,11 +228,11 @@ joins adjacent charts from the same span in both directions. The face is then
 its whole tensor rectangle, and all four borders are physical.
 
 The attempt reads each face's controls once, with charged reads, as the exact
-Bezier net of its one span. From that net it builds a root for the face, in
-the face's own frame: the exact controls, and the box, control boxes, normal
-direction and slab that exclusion by boxes and slabs reads. A root has no
-border boxes, no extent and no tangent or normal nets, and the attempt does
-not choose the search's rotation, because that exclusion reads none of them.
+Bezier net of its one span. It builds the control boxes and the enclosing
+box in the face's own frame. If the two enclosing boxes are disjoint, the
+attempt stops there. Only overlapping boxes need the slab directions, slab
+bounds and their binary64 estimates. Neither test needs border boxes, an
+extent, tangent or normal nets, or the search's rotation.
 
 The attempt asks the box and slab tests of the existing root exclusion about
 that one pair. It leaves out the touch rule, which drops a pair only when a
@@ -268,7 +268,7 @@ a later item.
 ### Final replay
 
 This replay compared release builds of `ssi_case` at main
-`39b4378047dd` and candidate `2c4841260d17`, on the same pinned corpus revision,
+`39b4378047dd` and candidate `300e680006c7`, on the same pinned corpus revision,
 scorer mode, tolerance and work allowance as the graph-gap replay. Each build
 ran all 119 pairs in all four poses. The comparison read the raw runner
 answers, drawings and refusal codes and the unmodified scorer's verdicts from
@@ -344,9 +344,10 @@ arguments reverses its direction.
 
 A second regression lifts one face three units in z, so the pair no longer
 meets. The attempt declines and the cell search returns no branch. The charged
-work is 25,763 units, the same as the cached-span search alone. The earlier
-implementation built both slabs before checking the boxes and refunded 4,476
-units. The box check now runs before slab preparation.
+work is 25,763 units, the same as the cached-span search alone. Checking the
+boxes before preparing the slabs reduced the attempt's refunded work from
+4,476 to 3,256 units. On this non-corpus fixture, charged plus refunded work
+is 29,019 units, **12.6% above** the search alone.
 
 A unit test of the attempt tells its two ways of declining apart. With the
 face lifted three units, root exclusion ends the attempt. Lifted one unit, the

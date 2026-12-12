@@ -187,7 +187,7 @@ impl AnalyticChart {
                     }
                 }
                 Ok(Constants { local, frame })
-            });
+            })?;
             if let Some(kept) = kept {
                 let local = kept.local.sample(parameters);
                 // If the wall clock expired during local sampling, only that
@@ -435,6 +435,32 @@ END-ISO-10303-21;
                 assert_eq!(work.used, operations + 64 * turns + 1, "surface #{id}");
             }
         }
+    }
+
+    #[test]
+    fn cold_plane_deadline_refuses_without_a_fallback_charge() {
+        use catallax_numbers::{TestDeadline, TestDeadlinePoint, with_operation_budget};
+
+        let surface = surfaces()
+            .surface_charts(
+                5,
+                &Rational::one(),
+                AngleUnit::Degrees,
+                &mut Decider::default(),
+            )
+            .unwrap();
+        let point = [
+            [Rational::zero(), Rational::zero()],
+            [Rational::one(), Rational::one()],
+        ];
+        let mut dec = Decider::default();
+        let clock = TestDeadline::after(TestDeadlinePoint::Enclosure, 5);
+        dec.set_deadline(Some(clock.instant()));
+        let (late, work) =
+            with_operation_budget(21, || surface[0].sample_box(&point, 96, &mut dec));
+        assert!(matches!(late, Err(MappingError::Geometry(e)) if e.code == "numbers.deadline"));
+        clock.assert_expired();
+        assert_eq!((dec.stats().work, work.used), (0, 0));
     }
 
     #[test]

@@ -16,7 +16,7 @@
 //! (`enclosure_price_is_fixed`).
 
 use super::{Expr, MappingError, Node, Triple};
-use catallax_numbers::{Ball, Decider, Rational, Real, SmallBall, SmallBalls};
+use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, SmallBall, SmallBalls};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -42,23 +42,32 @@ impl<T> Kept<T> {
         bits: u32,
         dec: &Decider,
         enclose: impl FnOnce(&mut Decider) -> Result<T, MappingError>,
-    ) -> Option<Arc<T>> {
+    ) -> Result<Option<Arc<T>>, MappingError> {
         if let Some(found) = self.0.lock().unwrap().get(&bits).cloned() {
-            return Some(found);
+            return Ok(Some(found));
         }
-        let found = catallax_numbers::uncharged_memo(|| {
+        let found = match catallax_numbers::uncharged_memo(|| {
             let mut own = Decider::new(*dec.policy());
             own.set_deadline(dec.deadline());
             enclose(&mut own)
-        })
-        .ok()?;
-        Some(Arc::clone(
+        }) {
+            Ok(found) => Some(found),
+            Err(MappingError::Geometry(refusal)) if refusal.code == "numbers.deadline" => {
+                return Err(refusal.into());
+            }
+            Err(_) => None,
+        };
+        dec.check_deadline_if_set()?;
+        let Some(found) = found else {
+            return Ok(None);
+        };
+        Ok(Some(Arc::clone(
             self.0
                 .lock()
                 .unwrap()
                 .entry(bits)
                 .or_insert_with(|| Arc::new(found)),
-        ))
+        )))
     }
 }
 
@@ -136,6 +145,12 @@ pub(in crate::geometry_source) struct Compiled {
 struct Constants {
     balls: Vec<Ball>,
     small: Option<Vec<SmallBall>>,
+}
+
+#[derive(Debug)]
+enum Stopped {
+    Incomplete(usize),
+    Deadline(usize, Refusal),
 }
 
 struct Compiler {
@@ -298,20 +313,28 @@ impl Compiled {
                 .map(|ball| SmallBall::of(ball).filter(|_| ball.precision() == bits))
                 .collect();
             Ok(Constants { balls, small })
-        });
+        })?;
         let Some(constants) = constants else {
             return Ok(None);
         };
         let point = match &constants.small {
-            Some(small) => self.run_small(parameters, &constants.balls, small, bits, steps),
-            None => self.run(parameters, &constants.balls, Vec::new(), steps),
+            Some(small) => self.run_small(parameters, &constants.balls, small, bits, steps, dec),
+            None => self.run(parameters, &constants.balls, Vec::new(), steps, dec),
         };
-        let charge = match &point {
-            Ok(_) => self.tally,
-            Err(attempted) => self.steps[..*attempted].iter().map(Step::price).sum(),
+        let (attempted, sample) = match point {
+            Ok(point) => (self.steps.len(), Ok(Some(point))),
+            Err(Stopped::Incomplete(attempted)) => (attempted, Ok(None)),
+            Err(Stopped::Deadline(attempted, refusal)) => (attempted, Err(refusal.into())),
         };
-        dec.charge_work(charge)?;
-        Ok(point.ok())
+        if attempted != 0 {
+            let charge = if attempted == self.steps.len() {
+                self.tally
+            } else {
+                steps[..attempted].iter().map(Step::price).sum()
+            };
+            dec.charge_work(charge)?;
+        }
+        sample
     }
 
     fn run_small(
@@ -321,17 +344,23 @@ impl Compiled {
         small: &[SmallBall],
         bits: u32,
         steps: &[Step],
-    ) -> Result<[Ball; 3], usize> {
+        dec: &Decider,
+    ) -> Result<[Ball; 3], Stopped> {
         let mut balls = SmallBalls::new(bits);
         let mut values: Vec<SmallBall> = Vec::with_capacity(steps.len());
+        let timed = dec.deadline().is_some();
         for &step in steps {
+            if timed && let Err(refusal) = dec.check_deadline_if_set() {
+                balls.counted();
+                return Err(Stopped::Deadline(values.len(), refusal));
+            }
             let mut completed = None;
             let value = match step {
                 Step::Constant(index) => Some(small[index]),
                 Step::Parameter(axis) => {
                     let Some(parameter) = parameters.get(axis) else {
                         balls.counted();
-                        return Err(values.len() + 1);
+                        return Err(Stopped::Incomplete(values.len() + 1));
                     };
                     SmallBall::of(parameter).filter(|_| parameter.precision() == bits)
                 }
@@ -344,7 +373,7 @@ impl Compiled {
                 | Step::Exp(a) => {
                     let Some(ball) = step.unary(&values[a].ball(bits)) else {
                         balls.counted();
-                        return Err(values.len() + 1);
+                        return Err(Stopped::Incomplete(values.len() + 1));
                     };
                     let value = SmallBall::of(&ball);
                     completed = Some(ball);
@@ -356,13 +385,21 @@ impl Compiled {
                 let mut wide = Vec::with_capacity(steps.len());
                 wide.extend(values.iter().map(|value| Cow::Owned(value.ball(bits))));
                 wide.extend(completed.map(Cow::Owned));
-                return self.run(parameters, constants, wide, steps);
+                let attempted = values.len() + 1;
+                return self.run(parameters, constants, wide, steps, dec).map_err(
+                    |stop| match stop {
+                        Stopped::Deadline(count, refusal) => {
+                            Stopped::Deadline(count.max(attempted), refusal)
+                        }
+                        stop => stop,
+                    },
+                );
             };
             values.push(value);
         }
         balls.counted();
         if values.len() != self.steps.len() {
-            return Err(values.len());
+            return Err(Stopped::Incomplete(values.len()));
         }
         Ok(self.outputs.map(|output| values[output].ball(bits)))
     }
@@ -373,26 +410,36 @@ impl Compiled {
         constants: &'a [Ball],
         mut values: Vec<Cow<'a, Ball>>,
         steps: &[Step],
-    ) -> Result<[Ball; 3], usize> {
+        dec: &Decider,
+    ) -> Result<[Ball; 3], Stopped> {
         values.reserve(steps.len() - values.len());
+        let timed = dec.deadline().is_some();
         for &step in &steps[values.len()..] {
+            if timed && let Err(refusal) = dec.check_deadline_if_set() {
+                return Err(Stopped::Deadline(values.len(), refusal));
+            }
             let value = match step {
                 Step::Constant(index) => Cow::Borrowed(&constants[index]),
-                Step::Parameter(axis) => {
-                    Cow::Borrowed(parameters.get(axis).ok_or(values.len() + 1)?)
-                }
+                Step::Parameter(axis) => Cow::Borrowed(
+                    parameters
+                        .get(axis)
+                        .ok_or(Stopped::Incomplete(values.len() + 1))?,
+                ),
                 Step::Add(a, b) => Cow::Owned(values[a].as_ref() + values[b].as_ref()),
                 Step::Mul(a, b) => Cow::Owned(values[a].as_ref() * values[b].as_ref()),
                 Step::Reciprocal(a)
                 | Step::Sqrt(a)
                 | Step::Sin(a)
                 | Step::Cos(a)
-                | Step::Exp(a) => Cow::Owned(step.unary(&values[a]).ok_or(values.len() + 1)?),
+                | Step::Exp(a) => Cow::Owned(
+                    step.unary(&values[a])
+                        .ok_or(Stopped::Incomplete(values.len() + 1))?,
+                ),
             };
             values.push(value);
         }
         if values.len() != self.steps.len() {
-            return Err(values.len());
+            return Err(Stopped::Incomplete(values.len()));
         }
         Ok(self.outputs.map(|output| values[output].as_ref().clone()))
     }
@@ -401,7 +448,7 @@ impl Compiled {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use catallax_numbers::with_operation_budget;
+    use catallax_numbers::{TestDeadline, TestDeadlinePoint, with_operation_budget};
 
     fn rational(text: &str) -> Expr {
         Expr::rational(Rational::parse(text).unwrap())
@@ -481,10 +528,23 @@ mod tests {
                 let constants = Arc::clone(&compiled.kept.0.lock().unwrap()[&96]);
                 let small = constants.small.as_deref().unwrap();
                 let words = compiled
-                    .run_small(&balls(place), &constants.balls, small, 96, &compiled.steps)
+                    .run_small(
+                        &balls(place),
+                        &constants.balls,
+                        small,
+                        96,
+                        &compiled.steps,
+                        &running,
+                    )
                     .unwrap();
                 let big = compiled
-                    .run(&balls(place), &constants.balls, Vec::new(), &compiled.steps)
+                    .run(
+                        &balls(place),
+                        &constants.balls,
+                        Vec::new(),
+                        &compiled.steps,
+                        &running,
+                    )
                     .unwrap();
                 assert_eq!(bits(&words), bits(&big), "{turned} {place:?}");
             }
@@ -524,6 +584,33 @@ mod tests {
         assert!(short.unwrap().is_none());
         assert_eq!(work.used, 3 + TURN + 1);
         assert!(!work.exhausted);
+    }
+
+    #[test]
+    fn compiled_deadline_charges_only_the_attempted_prefix() {
+        let u = Expr::parameter(0);
+        let compiled = Compiled::new(&[u.exp(), Expr::parameter(1).exp(), rational("1/3")]);
+        for (bits, input_bits, checkpoint, prefix) in
+            [(96, 96, 4, 2), (256, 256, 4, 2), (96, 128, 3, 1)]
+        {
+            let input =
+                [1, 2].map(|value| Ball::from_rational(&Rational::from_i64(value), input_bits));
+            compiled
+                .evaluate(&input, bits, &mut Decider::default())
+                .unwrap()
+                .unwrap();
+
+            let clock = TestDeadline::after(TestDeadlinePoint::Enclosure, checkpoint);
+            let mut dec = Decider::default();
+            dec.set_deadline(Some(clock.instant()));
+            let (result, work) =
+                with_operation_budget(u64::MAX, || compiled.evaluate(&input, bits, &mut dec));
+            assert!(
+                matches!(result, Err(MappingError::Geometry(e)) if e.code == "numbers.deadline")
+            );
+            clock.assert_expired();
+            assert_eq!((dec.stats().work, work.used), (prefix, prefix + 1));
+        }
     }
 
     #[test]

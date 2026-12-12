@@ -1,4 +1,5 @@
 //! Missing cylinder seams are explicit topology repairs, retaining source rims.
+mod common;
 #[path = "../../catallax-topology/tests/common/periodic.rs"]
 mod fixture;
 use catallax_import::{
@@ -158,13 +159,9 @@ fn missing_seam_joins_retained_rims_and_records_the_derived_edge() {
     .unwrap();
 }
 
-#[test]
-fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
-    use catallax_import::tolerant::opened::{self, BodyView};
-    use catallax_numbers::NumericalCheck;
-    use catallax_shapes::Surface;
-
-    let original = String::from_utf8(source("-1.99999999")).unwrap();
+// Replace the single cylindrical bore and its two rims. Leave a second hole
+// with different radii, including conical walls, exactly as authored.
+fn elliptic_bore(original: String) -> String {
     let max = original
         .lines()
         .filter_map(|line| {
@@ -186,8 +183,14 @@ fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
         .find(|line| line.starts_with(&format!("#{placement}=")))
         .unwrap();
     let direction = refs(axes)[1];
+    let radius =
+        |line: &str| fixture::q(line.strip_suffix(");").unwrap().rsplit_once(',').unwrap().1);
+    let major = radius(wall);
     let mut input = original.clone();
-    for rim in original.lines().filter(|line| line.contains("=CIRCLE(")) {
+    for rim in original
+        .lines()
+        .filter(|line| line.contains("=CIRCLE(") && radius(line) == major)
+    {
         let ellipse = rim
             .strip_suffix(");")
             .unwrap()
@@ -201,10 +204,20 @@ fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
         wall,
         &format!(
             "{wall_id}=SURFACE_OF_LINEAR_EXTRUSION('',#{profile},#{sweep});\n\
-         #{profile}=ELLIPSE('',#{placement},1.,0.5);\n\
+         #{profile}=ELLIPSE('',#{placement},{major},0.5);\n\
          #{sweep}=VECTOR('',#{direction},1.);"
         ),
     );
+    input
+}
+
+#[test]
+fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
+    use catallax_import::tolerant::opened::{self, BodyView};
+    use catallax_numbers::NumericalCheck;
+    use catallax_shapes::Surface;
+
+    let input = elliptic_bore(String::from_utf8(source("-1.99999999")).unwrap());
     let mut dec = Decider::default();
     let opened = opened::open_step(
         input.as_bytes(),
@@ -252,6 +265,49 @@ fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
         std::str::from_utf8(file.bytes())
             .unwrap()
             .contains("SURFACE_OF_LINEAR_EXTRUSION(")
+    );
+}
+
+#[test]
+fn cone_beside_elliptic_bore_keeps_its_native_body() {
+    use catallax_import::tolerant::opened::{self, BodyView};
+    use common::r;
+
+    let mut holes = std::collections::BTreeMap::new();
+    for (face, z, cone_radius, forward) in [(4, "0", "3", true), (5, "2", "4", false)] {
+        holes.insert(
+            face,
+            vec![
+                (["10", "10", z].map(r), 2, 0, r("1"), forward),
+                (["25", "10", z].map(r), 2, 0, r(cone_radius), forward),
+            ],
+        );
+    }
+    let mut stock = common::Soup::new();
+    stock.box_with_holes(["0", "0", "0"], ["40", "20", "2"], &holes);
+    stock.hole_wall(["10", "10", "0"], 2, "2", "1");
+    stock.hole_cone(
+        ["25", "10", "0"],
+        2,
+        "2",
+        ["3", "4"],
+        "0.4636476090008061",
+        true,
+    );
+    let input = elliptic_bore(stock.finish());
+    let mut dec = Decider::default();
+    let file = opened::open_step(
+        input.as_bytes(),
+        &sha256_hex(input.as_bytes()),
+        &StepId::new("mixed-bores").unwrap(),
+        Default::default(),
+        &mut dec,
+    )
+    .unwrap();
+    assert!(
+        matches!(file.body(0), Some(BodyView::Tolerant { .. })),
+        "{:?}",
+        file.bodies()[0]
     );
 }
 

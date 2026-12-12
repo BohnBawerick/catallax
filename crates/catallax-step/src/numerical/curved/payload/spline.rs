@@ -364,7 +364,8 @@ pub(super) fn atlas(
         }
         wanted.push(domain);
     }
-    for candidate in source.repartition(carrier, dec)? {
+    let mut candidates = source.repartition(carrier, dec)?;
+    for (index, candidate) in candidates.iter().enumerate() {
         dec.charge_work(1)?;
         if candidate
             .charts()
@@ -372,7 +373,51 @@ pub(super) fn atlas(
             .map(|chart| chart.patch().domain())
             .eq(wanted.iter())
         {
-            return Ok(candidate);
+            return Ok(candidates.swap_remove(index));
+        }
+    }
+
+    // STEP writes the knots, not the atlas's internal cuts. Repartition bisects
+    // the written spans exactly. Rounding a midpoint as if it were a STEP token
+    // need not give the midpoint of the rounded knots.
+    if let Some(candidate) = candidates.first() {
+        let written_knots = candidate.source().knots();
+        for (domain, chart) in wanted.iter_mut().zip(source.charts()) {
+            for axis in 0..2 {
+                let knots = basis.knots()[axis];
+                let written = written_knots[axis];
+                for (target, cut) in domain[axis].iter_mut().zip(&chart.patch().domain()[axis]) {
+                    dec.charge_work(1)?;
+                    let hi = knots.partition_point(|k| k < cut);
+                    if knots[hi] != *cut {
+                        let lo = hi - 1;
+                        let share = (cut - &knots[lo]) / (&knots[hi] - &knots[lo]);
+                        *target = &written[lo] + &((&written[hi] - &written[lo]) * share);
+                    }
+                }
+            }
+        }
+        use catallax_shapes::SplineBoundary::{UMax, UMin, VMax, VMin};
+        for (index, candidate) in candidates.iter().enumerate() {
+            if candidate.charts().len() != wanted.len() {
+                continue;
+            }
+            let mut same = true;
+            for ((old, new), domain) in source.charts().iter().zip(candidate.charts()).zip(&wanted)
+            {
+                dec.charge_work(1)?;
+                if new.patch().domain() != domain
+                    || [UMin, UMax, VMin, VMax]
+                        .into_iter()
+                        .any(|side| old.neighbor(side) != new.neighbor(side))
+                {
+                    same = false;
+                    break;
+                }
+            }
+            if same {
+                return Ok(candidates.swap_remove(index));
+            }
         }
     }
     Err(bad(

@@ -1180,27 +1180,41 @@ impl Carrier {
             let f = 27.0 * (dropped(2.0 / 3.0, dec)? - a) - 8.0 * (d - a);
             let b = a + (2.0 * e - f) / 18.0;
             let c = a + (2.0 * f - e) / 18.0;
-            let mut fits = if increasing {
+            let monotone = if increasing {
                 a <= b && b <= c && c <= d
             } else {
                 a >= b && b >= c && c >= d
             };
-            if fits {
+            let mut gap = None;
+            if monotone {
                 for s in [0.25, 0.5, 0.75] {
                     let r = 1.0 - s;
                     let u = r * r * r * a + 3.0 * r * s * (r * b + s * c) + s * s * s * d;
                     let p = edge_point(&edge.curve, None, parameter(s), dec)?;
-                    if distance(self.point(chart(u))?, p) > limit {
-                        fits = false;
+                    let distance = distance(self.point(chart(u))?, p);
+                    if distance > limit {
+                        gap = Some((s, u, distance));
                         break;
                     }
                 }
             }
-            if !fits {
+            if !monotone || gap.is_some() {
                 if j - i == 1 {
-                    return Err(unsupported(
-                        "a circular rim has no monotone lift within the fit tolerance",
-                    ));
+                    let failure = if let Some((s, u, distance)) = gap {
+                        format!(
+                            "metric error {distance:e} mm exceeds {limit:e} mm at t={}, uv={:?}",
+                            parameter(s),
+                            chart(u)
+                        )
+                    } else {
+                        format!("nonmonotone chart controls {a}, {b}, {c}, {d}")
+                    };
+                    return Err(unsupported(&format!(
+                        "circular edge {} span [{}, {}]: {failure}",
+                        edge.key,
+                        parameter(0.0),
+                        parameter(1.0)
+                    )));
                 }
                 let mid = (i + j) / 2;
                 let u = dropped(0.5, dec)?;

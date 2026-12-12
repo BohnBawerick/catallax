@@ -387,7 +387,8 @@ quartic contacts `c2n_quartic_circle` and `c3n_four_points`, the cusp
 `c6n_sphere_vs_nurbssphere`. These names describe the corpus inputs, not a
 proof of their nominal geometry from their written decimals.
 
-As-given baseline work profiles for the `1e-4` and `1e-7` loops each counted
+On the original baseline `e7cfc6d584ea`, as-given work profiles for the `1e-4`
+and `1e-7` loops each counted
 420 filtered signs (1,680 units) in `branch::uniform`, which tests all
 coefficients for the same strict sign. The cusp counted 450 there (1,800
 units). For `c3n_four_points`, six real-root calls alone cost 735,099 units.
@@ -445,16 +446,20 @@ $(1,0,0)$ within the same limit.
 
 ### Four-pose replay
 
-Base `e7cfc6d584ea`, kernel candidate `d882b26d866b`, public corpus
-`b04c8a6093a8b3505d865d1dd874ec3879ccb1f9`. Release `ssi_case`,
-119 pairs per pose, unmodified `gsi` scorer at `1e-6`, 100,000,000 work units
-per pair. Each cell below is before → after; a single count is unchanged.
+The tables compare main `7e8be9d97d0a` with rebased candidate `eafc9b0a9525`.
+Both revisions include the `span_polynomials` change in #843. Release
+`ssi_case` ran all 119 pairs on each revision in the as-given, moved, turned
+and scaled poses, using public corpus `b04c8a6093a8b3505d865d1dd874ec3879ccb1f9`
+and the unmodified `gsi` scorer at `1e-6`, with 100,000,000 work units per pair.
+Each cell gives the before and after values. A single count means it stayed
+the same.
 
 The first replay at `e47033170224` also applies to `22aeb5133611`, which
-changed only this evidence file. The final replay at `d882b26d866b` includes
+changed only this evidence file. The prior replay at `d882b26d866b` included
 the narrower trigger, the standalone limit, budgeted reads and literal-only
-reference reuse. Its 476 results, verdicts and work counts match `0f6175b62386`
-before the reference change. The tables compare the final kernel with the base.
+reference reuse. Its 476 results, verdicts and work counts matched `0f6175b62386`
+before the reference change. The rebased comparison matched the pre-rebase
+comparison in every recorded count, changed case and work delta.
 
 | `intersect.rational-patch-section` by cause | As given | Moved | Turned | Scaled |
 | --- | ---: | ---: | ---: | ---: |
@@ -499,6 +504,9 @@ geometry, charged and refunded work, and scorer verdict.
 No row exceeded the 10% threshold for charged work or charged plus refunded
 work. The largest increase was 9.51% on two turned loops. None of the 16
 newly answered runs refunded work. No untouched run increased.
+
+All 15 focused tests and six live scenarios passed on `eafc9b0a9525`, along
+with the format check and workspace Clippy across all targets.
 
 ## The tracer's candidates on the corpus
 

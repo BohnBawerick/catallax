@@ -1,5 +1,9 @@
 //! Finite analytic numerical admission. No exact incidence is inferred.
 
+use std::{cmp::Ordering, collections::BTreeMap};
+
+use catallax_numbers::count_uncharged_work;
+
 use super::*;
 
 mod periodic;
@@ -104,10 +108,15 @@ pub(super) fn projected_edge(face: &NumericalFace, edge: &NumericalEdge) -> bool
         && matches!(edge.curve, Curve::Circle(_) | Curve::BSpline(_))
 }
 
+/// Checks a face's boundaries. `tolerance` is the clearance a complete rim
+/// keeps from its neighbours. `ends` bounds each of the two gaps between an
+/// arc's own end and its trim's declared end: the tolerance a file recorded
+/// in recorded admission, the admission tolerance otherwise.
 pub(super) fn check_loops(
     face: &NumericalFace,
     edges: &[NumericalEdge],
     tolerance: &Rational,
+    ends: &Rational,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     if matches!(face.surface, Surface::Sphere(_) | Surface::Torus(_)) {
@@ -187,9 +196,28 @@ pub(super) fn check_loops(
             }
         }
     }
-    if complete && face.loops.len() > 1 {
-        circle_clearance(face, edges, tolerance, dec)?;
-    }
+    let enclosed = if complete && face.loops.len() > 1 {
+        circle_clearance(face, edges, tolerance, ends, dec)?
+    } else {
+        BTreeMap::new()
+    };
+    let sampled = sample_planar_loops(face, edges, dec)?;
+    super::check_loops(
+        &sampled,
+        Some(ClearedCircles {
+            face,
+            edges,
+            enclosed,
+        }),
+        dec,
+    )
+}
+
+fn sample_planar_loops(
+    face: &NumericalFace,
+    edges: &[NumericalEdge],
+    dec: &mut Decider,
+) -> Result<NumericalFace, Refusal> {
     let mut sampled = face.clone();
     sampled.loops.clear();
     for boundary in &face.loops {
@@ -226,7 +254,7 @@ pub(super) fn check_loops(
         }
         sampled.loops.push(polygon);
     }
-    super::check_loops(&sampled, Some((face, edges)), dec)
+    Ok(sampled)
 }
 
 fn period() -> Rational {
@@ -263,6 +291,10 @@ struct ProjectedCircle {
     center: [Ball; 2],
     enclosing_radius: Rational,
     interior_radius: Option<Rational>,
+    // With the interior radius: the circle's normal along the plane's, as
+    // their dot product and as the cosine of the angle between them. The dot
+    // product is not zero where that radius is positive.
+    along: Option<[Ball; 2]>,
 }
 
 fn projected_circle(
@@ -285,6 +317,7 @@ fn projected_circle(
         .enclose_budgeted_at(&circle.radius_sq, BITS)?
         .sqrt()
         .ok_or_else(|| bad("trim", "circular boundary radius is unresolved"))?;
+    let mut along = None;
     let interior_radius = if outer {
         let Surface::Plane(plane) = &face.surface else {
             return Err(bad("trim", "circular boundary needs a planar support"));
@@ -312,7 +345,9 @@ fn projected_circle(
             .ok_or_else(|| bad("trim", "circular outer projection is unresolved"))?;
         // A tilted circle projects to an ellipse. Its inscribed disk uses
         // r*|cos(angle)|, not the enclosing radius used for holes.
-        Some(&(&radius.lo() * &cosine.lo()) - tolerance)
+        let interior = &(&radius.lo() * &cosine.lo()) - tolerance;
+        along = Some([dot, cosine]);
+        Some(interior)
     } else {
         None
     };
@@ -320,7 +355,42 @@ fn projected_circle(
         center,
         enclosing_radius: &radius.hi() + tolerance,
         interior_radius,
+        along,
     })
+}
+
+// How far a circle leans out of its face's plane: (1 - c) / (1 + c) for the
+// least cosine c of the angle between the two normals, and zero for a circle
+// in the plane.
+//
+// The cosine's enclosure cannot say that a circle is in the plane: its lower
+// end stays under one. Rational normals are compared exactly. Others are
+// along the plane's when the enclosure reaches one.
+fn lean(face: &NumericalFace, circle: &catallax_shapes::Circle, cosine: &Ball) -> Rational {
+    let level = match &face.surface {
+        Surface::Plane(plane) => match (rationals(&circle.normal), rationals(&plane.normal)) {
+            (Some(own), Some(support)) => (0..3).all(|axis| {
+                let (next, last) = ((axis + 1) % 3, (axis + 2) % 3);
+                own[next] * support[last] == own[last] * support[next]
+            }),
+            _ => cosine.hi() >= Rational::one(),
+        },
+        _ => false,
+    };
+    if level {
+        Rational::zero()
+    } else {
+        (Rational::one() - cosine.lo()) / (Rational::one() + cosine.lo())
+    }
+}
+
+// A vector's components where all three are rational.
+fn rationals(vector: &catallax_shapes::Vector3) -> Option<[&Rational; 3]> {
+    Some([
+        vector.x.rational_ref()?,
+        vector.y.rational_ref()?,
+        vector.z.rational_ref()?,
+    ])
 }
 
 fn segment_distance_squared(
@@ -350,12 +420,333 @@ fn segment_distance_squared(
     Ok(residual[0].square() + residual[1].square())
 }
 
+/// A complete rim, by its loop and another boundary's, whose cleared disk
+/// lies in the carrier disk of at least one of that boundary's arcs.
+type EnclosedRims = BTreeMap<(usize, usize), EnclosedRim>;
+
+#[derive(Debug)]
+struct EnclosedRim {
+    // The rim's projected centre, a point of its cleared disk.
+    center: [Rational; 2],
+    // The arcs whose carrier disk holds that disk, by trim in the boundary.
+    arcs: BTreeMap<usize, HoldingArc>,
+}
+
+#[derive(Debug)]
+struct HoldingArc {
+    // The carrier's projected centre.
+    center: [Rational; 2],
+    // The way the trim turns round that centre in the face's parameters:
+    // positive is counter-clockwise.
+    turn: Sign,
+    // The size of the trim's parameter span, which is under a whole turn.
+    span: Rational,
+}
+
+impl HoldingArc {
+    /// Whether the region between this arc and the chord from `a` to `b`,
+    /// its trim's declared ends, holds `point`, a point of the carrier disk.
+    ///
+    /// The ray from `point` straight away from the carrier's centre leaves
+    /// the carrier once. It meets the arc when its direction lies in the
+    /// angle the arc turns through at that centre, from `a` to `b`. The
+    /// region holds the point when that ray meets exactly one of the arc
+    /// and the chord.
+    fn segment_holds(&self, a: &[Rational; 2], b: &[Rational; 2], point: &[Rational; 2]) -> bool {
+        let center = &self.center;
+        let from = side(center, a, point);
+        let to = side(center, b, point);
+        let against = opposite(self.turn);
+        // The wedge from `a` round to `b` the way the arc turns, as the two
+        // ends sit: under a half turn when `b` is on the turning side of
+        // `a`, over when it is on the other.
+        let [across, along] = self.about(a, b);
+        let wide = self.span > Ball::pi(BITS).mid();
+        let meets_arc = match (across.sign(), along.sign()) {
+            // Both ends on one ray from the centre: no turn or a whole one.
+            (Sign::Zero, Sign::Positive) => wide,
+            (Sign::Zero, _) => from == self.turn,
+            (sign, _) => {
+                let wedge = if sign == self.turn {
+                    from == self.turn && to == against
+                } else {
+                    !(to == self.turn && from == against)
+                };
+                wedge != self.passes_start(&across, &along, wide)
+            }
+        };
+        // The chord's ends lie either side of the ray's line, and the point
+        // moves towards the chord's line as it moves away from the centre.
+        let ahead = super::orient(a, b, point);
+        let nearing = moved(&(&ahead - &super::orient(a, b, center)), a, b);
+        let meets_chord = from != to && nearing == opposite(moved(&ahead, a, b));
+        meets_arc != meets_chord
+    }
+
+    // The cross and dot products of the two ends' offsets from the centre.
+    fn about(&self, a: &[Rational; 2], b: &[Rational; 2]) -> [Rational; 2] {
+        let center = &self.center;
+        let along = (0..2)
+            .map(|axis| (&a[axis] - &center[axis]) * (&b[axis] - &center[axis]))
+            .fold(Rational::zero(), |sum, product| sum + product);
+        [super::orient(center, a, b), along]
+    }
+
+    /// Whether the declared ends `a` and `b` settle how far the arc turns.
+    ///
+    /// `offset` bounds the sine of the angle at the centre between a
+    /// declared end and the arc's own end, and clearance keeps it under
+    /// one. `lean` bounds the sine of the angle by which a leaning circle's
+    /// image runs ahead of the circle or behind it. So the arc's turn is
+    /// within twice both angles of its span, and it ends at the second
+    /// declared end. The turns that end there are whole turns apart.
+    /// `passes_start` takes the one nearest the span, and that is the arc's
+    /// turn unless the next nearest is within those bounds too. Then two
+    /// turns fit, and the ends do not place the arc.
+    ///
+    /// A circle in the plane does not lean, and clearance kept both its
+    /// offsets under a quarter turn, so its ends always settle the turn.
+    fn placed(&self, [a, b]: &[[Rational; 2]; 2], lean: &Rational, offset: &Rational) -> bool {
+        let one = Rational::one();
+        let (lean_sq, offset_sq) = (lean * lean, offset * offset);
+        // Both angles together under a quarter turn: the next nearest turn
+        // is over a half turn from the span, beyond the bounds.
+        if lean.sign() == Sign::Zero || &lean_sq + &offset_sq < one {
+            return true;
+        }
+        let ball = |value: &Rational| Ball::from_rational(value, BITS);
+        // The cosine of twice both angles together.
+        let Some(root) = ball(&((&one - &lean_sq) * (&one - &offset_sq))).sqrt() else {
+            return false;
+        };
+        let two = Rational::from_i64(2);
+        let bound = &ball(&((&one - &(&two * &lean_sq)) * (&one - &(&two * &offset_sq))))
+            - &(&ball(&(&(lean * offset) * &Rational::from_i64(4))) * &root);
+        // The cosine of the short way from the first end, turned by the
+        // span, to the second end, times both ends' distances from the
+        // centre.
+        let [across, along] = self.about(a, b);
+        let span = ball(&self.span);
+        let sine = if self.turn == Sign::Positive {
+            span.sin()
+        } else {
+            -span.sin()
+        };
+        let short_way = &(&span.cos() * &ball(&along)) + &(&sine * &ball(&across));
+        let center = &self.center;
+        let far = [a, b]
+            .map(|end| {
+                let (x, y) = (&end[0] - &center[0], &end[1] - &center[1]);
+                &x * &x + &y * &y
+            })
+            .into_iter()
+            .fold(one, |product, length| product * length);
+        let Some(far) = ball(&far).sqrt() else {
+            return false;
+        };
+        // The next nearest turn is out of bounds when the short way is under
+        // a whole turn less twice both angles.
+        certain(&(&short_way - &(&bound * &far))) == Sign::Positive
+    }
+
+    /// Whether the arc's angle is a whole turn away from the wedge its ends
+    /// show. `across` and `along` are the cross and dot products of the
+    /// ends' offsets from the centre.
+    ///
+    /// The arc turns from the first end by its parameter span and then the
+    /// short way to the second end. A declared end can sit off the arc's own
+    /// end, and that short way makes up for both offsets. `placed` has
+    /// shown that no other turn fits them. The wedge is a whole turn out
+    /// when the short way passes the first end's direction.
+    fn passes_start(&self, across: &Rational, along: &Rational, wide: bool) -> bool {
+        let against = opposite(self.turn);
+        let span = Ball::from_rational(&self.span, BITS);
+        let sine = span.sin();
+        // The side of the turned end that holds the first end.
+        let back = match certain(&sine) {
+            Sign::Positive => against,
+            Sign::Negative => self.turn,
+            Sign::Zero => return false,
+        };
+        // The first end turned by the span, crossed with the second end.
+        let turned = if self.turn == Sign::Positive {
+            sine
+        } else {
+            -sine
+        };
+        let short_way = certain(
+            &(&(&span.cos() * &Ball::from_rational(across, BITS))
+                - &(&turned * &Ball::from_rational(along, BITS))),
+        );
+        match short_way {
+            // The turned end and the second end point the same way to
+            // within rounding. Only ends on almost one ray can then be a
+            // whole turn out, and their exact order says so.
+            Sign::Zero => along.sign() == Sign::Positive && (across.sign() == against) != wide,
+            sign => sign == back && sign == across.sign(),
+        }
+    }
+}
+
+/// The complete rims of a planar face and what their disk clearance found.
+pub(super) struct ClearedCircles<'a> {
+    face: &'a NumericalFace,
+    edges: &'a [NumericalEdge],
+    enclosed: EnclosedRims,
+}
+
+impl<'a> ClearedCircles<'a> {
+    /// Names the complete rims only. A native polygon keeps its sampled
+    /// witnesses, and the analytic pass before it has decided the arcs.
+    pub(super) fn for_native_polygon(face: &'a NumericalFace, edges: &'a [NumericalEdge]) -> Self {
+        Self {
+            face,
+            edges,
+            enclosed: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn is_complete(&self, index: usize) -> bool {
+        complete_circle(&self.face.loops[index], self.edges).is_some()
+    }
+
+    /// Whether the complete rim `circle` lies inside `boundary`, decided
+    /// against that boundary's lines and arcs. `witness` is the rim's point
+    /// that the polygon check tests, and `sampled` is the boundary's polygon
+    /// from that check, with `SUBDIVISIONS` chords for each trim. The answer
+    /// is `None` when no arc's carrier holds the rim, and the polygon witness
+    /// then stands.
+    ///
+    /// This is the polygon check with each arc's chords replaced by the arc.
+    /// A line keeps the witness, the sampled chords and the crossing rule of
+    /// `inside_loop`, so a line is judged exactly as there. Its first and
+    /// last chords run to the trim's declared ends and can pass through the
+    /// rim, which clearance does not rule out.
+    ///
+    /// An arc is judged at the rim's centre, because clearance left the
+    /// rim's whole disk on one side of it. The arc runs from one declared
+    /// end to the other, as its declared chord does, and it winds round the
+    /// centre once more than that chord when the region between arc and
+    /// chord holds the centre. A carrier clear of the rim holds its arc and
+    /// chord, so it adds nothing. `HoldingArc::segment_holds` decides the
+    /// others. The chord is counted as the witness sees it, so its count is
+    /// carried from the centre to the witness when the chord parts the two.
+    ///
+    /// No sampled point of an arc is read. An arc is placed by its trim's
+    /// declared ends, by its parameter span and by the way it turns.
+    /// `moved` settles exact orientation ties. The angular comparisons use
+    /// the same working precision as clearance. The chords this check reads
+    /// and its arithmetic count as uncharged work.
+    pub(super) fn inside(
+        &self,
+        circle: usize,
+        boundary: usize,
+        witness: &[Rational; 2],
+        sampled: &[NumericalTrim],
+    ) -> Option<bool> {
+        let rim = self.enclosed.get(&(circle, boundary))?;
+        let center = &rim.center;
+        let mut inside = false;
+        for (index, trim) in self.face.loops[boundary].iter().enumerate() {
+            let line = self
+                .edges
+                .get(trim.edge)
+                .is_some_and(|edge| matches!(edge.curve, Curve::Line(_)));
+            if line {
+                // The sampler gives each trim its chords, in order.
+                let first = index * SUBDIVISIONS as usize;
+                for chord in &sampled[first..first + SUBDIVISIONS as usize] {
+                    count_uncharged_work(1);
+                    let [a, b] = &chord.uv;
+                    inside ^= (a[1] > witness[1]) != (b[1] > witness[1])
+                        && (super::orient(a, b, witness).sign() == Sign::Positive) == (b[1] > a[1]);
+                }
+                continue;
+            }
+            count_uncharged_work(1);
+            let [a, b] = &trim.uv;
+            // The declared chord's crossing of the ray to the right of the
+            // witness, with ties broken as for the centre.
+            let crosses = (a[1] > witness[1]) != (b[1] > witness[1])
+                && (side(a, b, witness) == Sign::Positive) == (b[1] > a[1]);
+            inside ^= crosses != parts(a, b, witness, center);
+            if let Some(arc) = rim.arcs.get(&index) {
+                inside ^= arc.segment_holds(a, b, center);
+            }
+        }
+        Some(inside)
+    }
+}
+
+// Whether the chord from `a` to `b` parts `first` from `second`, with
+// both points moved by (e, e^2) for a small positive e.
+fn parts(
+    a: &[Rational; 2],
+    b: &[Rational; 2],
+    first: &[Rational; 2],
+    second: &[Rational; 2],
+) -> bool {
+    // The side of the line through the two moved points that holds an end
+    // of the chord.
+    let beside = |end: &[Rational; 2]| match super::orient(first, second, end).sign() {
+        Sign::Zero => opposite(moved(&Rational::zero(), first, second)),
+        sign => sign,
+    };
+    side(a, b, first) != side(a, b, second) && beside(a) != beside(b)
+}
+
+// The side of the line from `a` to `b` that holds `point` after a move by
+// (e, e^2), for every small enough positive e. The move keeps a point of an
+// open disk inside it and takes it off every line through two distinct
+// points, so a centre on a chord or in line with a trim's end has a side.
+fn side(a: &[Rational; 2], b: &[Rational; 2], point: &[Rational; 2]) -> Sign {
+    moved(&super::orient(a, b, point), a, b)
+}
+
+// The sign after that move of `value`, which is the orientation of `a`, `b`
+// and the point, or that orientation less a fixed one. Either gains
+// e^2 (b.x - a.x) - e (b.y - a.y).
+fn moved(value: &Rational, a: &[Rational; 2], b: &[Rational; 2]) -> Sign {
+    let sign = |order| match order {
+        Ordering::Less => Sign::Negative,
+        Ordering::Equal => Sign::Zero,
+        Ordering::Greater => Sign::Positive,
+    };
+    match value.sign() {
+        Sign::Zero => match a[1].cmp(&b[1]) {
+            Ordering::Equal => sign(b[0].cmp(&a[0])),
+            order => sign(order),
+        },
+        decided => decided,
+    }
+}
+
+// The sign every value in the ball has, or zero when they differ.
+fn certain(value: &Ball) -> Sign {
+    if value.lo().sign() == Sign::Positive {
+        Sign::Positive
+    } else if value.hi().sign() == Sign::Negative {
+        Sign::Negative
+    } else {
+        Sign::Zero
+    }
+}
+
+fn opposite(sign: Sign) -> Sign {
+    match sign {
+        Sign::Negative => Sign::Positive,
+        Sign::Zero => Sign::Zero,
+        Sign::Positive => Sign::Negative,
+    }
+}
+
 fn circle_clearance(
     face: &NumericalFace,
     edges: &[NumericalEdge],
     tolerance: &Rational,
+    ends: &Rational,
     dec: &mut Decider,
-) -> Result<(), Refusal> {
+) -> Result<EnclosedRims, Refusal> {
     let mut circles = Vec::with_capacity(face.loops.len());
     for (index, boundary) in face.loops.iter().enumerate() {
         circles.push(
@@ -364,6 +755,7 @@ fn circle_clearance(
                 .transpose()?,
         );
     }
+    let mut enclosed = BTreeMap::new();
     for (i, circle) in circles.iter().enumerate() {
         let Some(circle) = circle else { continue };
         for (j, boundary) in face.loops.iter().enumerate() {
@@ -402,7 +794,8 @@ fn circle_clearance(
                 }
                 continue;
             }
-            for trim in boundary {
+            let mut arcs = BTreeMap::new();
+            for (index, trim) in boundary.iter().enumerate() {
                 let edge = edges
                     .get(trim.edge)
                     .ok_or_else(|| bad("trim", "trim names an unknown edge"))?;
@@ -415,16 +808,43 @@ fn circle_clearance(
                         + (&circle.center[1] - &other.center[1]).square())
                     .sqrt()
                     .ok_or_else(|| bad("trim", "circle/arc separation is unresolved"))?;
+                    let holds_rim = circle.interior_radius.is_none()
+                        && other.interior_radius.as_ref().is_some_and(|radius| {
+                            &distance.hi() + &circle.enclosing_radius < *radius
+                        });
                     let clear = if let Some(radius) = &circle.interior_radius {
                         &distance.hi() + &other.enclosing_radius < *radius
                     } else {
-                        distance.lo() > &circle.enclosing_radius + &other.enclosing_radius
-                            || other.interior_radius.as_ref().is_some_and(|radius| {
-                                &distance.hi() + &circle.enclosing_radius < *radius
-                            })
+                        holds_rim
+                            || distance.lo() > &circle.enclosing_radius + &other.enclosing_radius
                     };
                     if !clear {
                         return Err(bad("trim", "circular arc lacks continuous rim clearance"));
+                    }
+                    if let (true, Some(radius), Some([dot, cosine])) =
+                        (holds_rim, &other.interior_radius, &other.along)
+                    {
+                        let span = &edge.parameters[1] - &edge.parameters[0];
+                        let forward =
+                            (span.sign() == Sign::Positive) == (trim.sense == Sense::Same);
+                        let facing = certain(dot);
+                        let holding = HoldingArc {
+                            center: other.center.each_ref().map(Ball::mid),
+                            turn: if forward { facing } else { opposite(facing) },
+                            span: span.abs(),
+                        };
+                        // The rim's side of this arc is read from the trim's
+                        // declared ends. Each may sit up to twice `ends`
+                        // from the arc's own end, which is no nearer to the
+                        // centre than the inscribed radius.
+                        let offset = ends.mul_pow2(1) / (radius + tolerance);
+                        if !holding.placed(&trim.uv, &lean(face, arc, cosine), &offset) {
+                            return Err(bad(
+                                "trim",
+                                "a leaning circular arc cannot place a complete rim at this tolerance",
+                            ));
+                        }
+                        arcs.insert(index, holding);
                     }
                     continue;
                 }
@@ -453,9 +873,13 @@ fn circle_clearance(
                     ));
                 }
             }
+            if !arcs.is_empty() {
+                let center = circle.center.each_ref().map(Ball::mid);
+                enclosed.insert((i, j), EnclosedRim { center, arcs });
+            }
         }
     }
-    Ok(())
+    Ok(enclosed)
 }
 
 // A regular longitude/latitude chart excludes both poles. SMLib's analytic

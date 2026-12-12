@@ -66,10 +66,12 @@ Tolerant STEP export keeps `FILE_DESCRIPTION` short and stores the complete evid
 The retained analytic admission path accepts multiple interior face boundaries
 through the shared numerical builder. Holes must be disjoint, strictly interior
 and not nested. Complete planar circular outer rims and holes receive continuous
-projected-disk clearance checks under the stated tolerance; general curved
-parameter walks retain their sampled checks.
-The [numerical trim contract](../archive/interface-changes/2026-11-14-numerical-trim-sewing.md)
-defines the scope, padding and evidence names.
+projected-disk clearance checks under the stated tolerance. For a cleared
+complete circular hole next to a boundary with circular arcs, see the
+[arc nesting check and refusal limits](../evidence/numerical-circular-hole-nesting.md#the-decision).
+General curved parameter walks retain their sampled checks.
+The [N02 interface note](../archive/interface-changes/2026-11-14-numerical-trim-sewing.md)
+records the original clearance rules and evidence names.
 
 ### Surface bodies
 

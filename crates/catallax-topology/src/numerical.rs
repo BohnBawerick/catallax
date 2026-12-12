@@ -1657,6 +1657,7 @@ fn build_inner_kind_on(
                 &definition.edges,
                 &native,
                 &options.tolerance_mm,
+                recorded.unwrap_or(&options.tolerance_mm),
                 dec,
             )?;
             check_distinct_boundary_vertices(face, &definition.edges, dec)?;
@@ -1781,6 +1782,7 @@ fn build_inner_kind_on(
                 &definition.edges,
                 &native,
                 &options.tolerance_mm,
+                recorded.unwrap_or(&options.tolerance_mm),
                 dec,
             )?;
         }
@@ -2487,7 +2489,7 @@ fn inside_loop(
 
 fn check_loops(
     face: &NumericalFace,
-    cleared_circles: Option<(&NumericalFace, &[NumericalEdge])>,
+    cleared_circles: Option<analytic::ClearedCircles<'_>>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     check_boundaries(face, &face.loops, cleared_circles, dec)
@@ -2496,20 +2498,20 @@ fn check_loops(
 fn check_boundaries(
     face: &NumericalFace,
     boundaries: &[Vec<NumericalTrim>],
-    cleared_circles: Option<(&NumericalFace, &[NumericalEdge])>,
+    cleared_circles: Option<analytic::ClearedCircles<'_>>,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     for (i, boundary) in boundaries.iter().enumerate() {
         check_loop(face, boundary, i != 0, dec)?;
     }
     for (i, hole) in boundaries.iter().enumerate().skip(1) {
-        let hole_circle = cleared_circles.is_some_and(|(source, edges)| {
-            analytic::complete_circle(&source.loops[i], edges).is_some()
-        });
+        let hole_circle = cleared_circles
+            .as_ref()
+            .is_some_and(|rims| rims.is_complete(i));
         for (j, other) in boundaries[..i].iter().enumerate() {
-            let other_circle = cleared_circles.is_some_and(|(source, edges)| {
-                analytic::complete_circle(&source.loops[j], edges).is_some()
-            });
+            let other_circle = cleared_circles
+                .as_ref()
+                .is_some_and(|rims| rims.is_complete(j));
             if !hole_circle && !other_circle {
                 for a in other {
                     for b in hole {
@@ -2527,11 +2529,22 @@ fn check_boundaries(
             }
             // Simple disjoint boundaries need one strict witness per component.
             let contained = inside_loop(&hole[0].uv[0], other, dec)?;
+            // A chord polygon misplaces a witness that lies between a chord
+            // and its arc. A cleared complete rim is also decided against
+            // the arcs themselves, from the same witness.
+            let rim_inside = || match &cleared_circles {
+                Some(rims) if hole_circle => rims.inside(i, j, &hole[0].uv[0], other),
+                Some(rims) if other_circle => rims.inside(j, i, &other[0].uv[0], hole),
+                _ => None,
+            };
             if j == 0 {
-                if !contained {
+                if !contained || rim_inside() == Some(false) {
                     return Err(bad("trim", "hole is not strictly inside the outer loop"));
                 }
-            } else if contained || inside_loop(&other[0].uv[0], hole, dec)? {
+            } else if contained
+                || inside_loop(&other[0].uv[0], hole, dec)?
+                || rim_inside() == Some(true)
+            {
                 return Err(bad("trim", "interior holes overlap or nest"));
             }
         }

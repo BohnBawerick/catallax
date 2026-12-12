@@ -259,6 +259,7 @@ pub(super) fn check_loops(
     edges: &[NumericalEdge],
     index: &Index<'_>,
     tolerance: &Rational,
+    ends: &Rational,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     if index.has_face(face_index) && matches!(face.surface, Surface::Sphere(_) | Surface::Torus(_))
@@ -277,7 +278,7 @@ pub(super) fn check_loops(
         return check_numerical_loops(face_index, face, edges, index, dec);
     }
     if !index.has_face(face_index) {
-        return analytic::check_loops(face, edges, tolerance, dec);
+        return analytic::check_loops(face, edges, tolerance, ends, dec);
     }
     let analytic_family = matches!(face.surface, Surface::Cylinder(_))
         || (matches!(face.surface, Surface::Plane(_))
@@ -287,7 +288,7 @@ pub(super) fn check_loops(
                     .is_some_and(|edge| matches!(edge.curve, Curve::Circle(_)))
             }));
     if analytic_family {
-        analytic::check_loops(face, edges, tolerance, dec)?;
+        analytic::check_loops(face, edges, tolerance, ends, dec)?;
     }
     let mut sampled = face.clone();
     sampled.loops.clear();
@@ -349,7 +350,11 @@ pub(super) fn check_loops(
         }
         sampled.loops.push(polygon);
     }
-    super::check_loops(&sampled, analytic_family.then_some((face, edges)), dec)
+    super::check_loops(
+        &sampled,
+        analytic_family.then(|| analytic::ClearedCircles::for_native_polygon(face, edges)),
+        dec,
+    )
 }
 
 // Face-local UV topology uses nine locations per coedge for a declared

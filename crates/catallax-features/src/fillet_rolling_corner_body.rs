@@ -173,7 +173,11 @@ pub(crate) fn build(
                     None => {
                         let id = d.vertices.len();
                         d.vertices.push(NumericalVertex {
-                            key: format!("{key}/vertex/{:?}/contact/{face:?}", corner.source),
+                            key: if corner.plane_edge.is_some() && index >= 2 {
+                                format!("{key}/vertex/{:?}/contact/{face:?}/{}", corner.source,index-2)
+                            } else {
+                                format!("{key}/vertex/{:?}/contact/{face:?}", corner.source)
+                            },
                             position: contact.xyz.clone(),
                         });
                         parameters.insert((face_index(face)?, id), corner.contact(index).1.clone());

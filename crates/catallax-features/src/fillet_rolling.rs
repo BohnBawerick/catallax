@@ -222,7 +222,13 @@ pub(crate) fn construct_profile(
         for source in chain.edges {
             dec.charge_work(1)?;
             let is_ring = model.edge(source.edge).start == model.edge(source.edge).end;
-            let guide = numerical_embedding::fillet_guide(model, source.edge, tolerance, dec)?;
+            let arc = profile.bounded_arcs && !is_ring
+                && matches!(model.geom().curve(model.edge(source.edge).curve),catallax_shapes::Curve::Circle(_));
+            let guide = if arc {
+                numerical_embedding::corner_arc_guide(model, source.edge, tolerance, dec)?
+            } else {
+                numerical_embedding::fillet_guide(model, source.edge, tolerance, dec)?
+            };
             let guide = match profile
                 .ring_starts
                 .and_then(|starts| starts.get(&source.edge))
@@ -294,10 +300,7 @@ pub(crate) fn construct_profile(
             // so the law stays near its end value beyond the edge.
             let margins = match &law {
                 None if is_ring => [Rational::zero(), Rational::zero()],
-                None if profile.bounded_arcs && matches!(
-                    model.geom().curve(model.edge(source.edge).curve),
-                    catallax_shapes::Curve::Circle(_)
-                ) => std::array::from_fn(|_| Rational::one().mul_pow2(-1)),
+                None if arc => [-guide.curve.domain()[0],guide.curve.domain()[1]-&Rational::one()],
                 None => {
                     let margin = radius.mul_pow2(1) / speed;
                     [margin.clone(), margin]

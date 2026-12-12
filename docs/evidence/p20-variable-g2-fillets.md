@@ -200,7 +200,9 @@ answer of `fillet`, `fillet_variable` and `fillet_g2`.
   meridian. So it also sees a rim that turns back and passes over the seam
   between two of its vertices, and a rim vertex on the same meridian beyond
   the seam's end leaves the body as it was. The arc to cut is chosen by the
-  same test: a seam down to it meets no other part of the rim. No edge the
+  same test: a seam down to it meets no other part of the rim. Starting
+  the rim at the cut must also keep every vertex inside the one-turn chart;
+  a clear segment alone does not prove this for an overhanging rim. No edge the
   fillet was asked to round is the arc that is cut. Unit tests pin each of
   these. A ring's strip starts
   at the vertex the embedding gives its ring, read from the embedding the
@@ -209,8 +211,10 @@ answer of `fillet`, `fillet_variable` and `fillet_g2`.
   takes the old path, in the old order.
 - **A tangent face that cuts the strip.** The peg's wall is tangent to the
   bar's front face along the line where the rolled edge ends, and no edge
-  runs on from there. The check of the second batch now refuses only where
-  an edge does run on (`runs_on` in `evaluate_numerical_fillet.rs`). The
+  runs on from there. At a tangent cylinder wall the check looks for an
+  edge that runs on (`runs_on` in `evaluate_numerical_fillet.rs`). Other
+  tangent ends keep the earlier refusal; the partial-chain case still uses
+  9,245 work units. The
   strip's rail on the front face touches the wall at one point, where the
   cut's first station is singular, so the cut is marched from that rail
   (`trace_touching`, `solve_touching` and `solve_leaving` in

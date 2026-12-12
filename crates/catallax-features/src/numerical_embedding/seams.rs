@@ -80,24 +80,32 @@ pub(super) fn plan(
     let u = |trim: &NumericalTrim, end: usize| trim.uv[end][0].to_f64_nearest();
     let mut arcs: Vec<_> = row
         .iter()
-        .filter(|trim| {
+        .enumerate()
+        .filter(|(_, trim)| {
             trim.edge < edge_ids.len()
                 && !keep.contains(&edge_ids[trim.edge])
                 && matches!(edges[trim.edge].curve, Curve::Circle(_))
         })
-        .map(|trim| ((u(trim, 1) - u(trim, 0)).abs(), trim))
+        .map(|(i, trim)| ((u(trim, 1) - u(trim, 0)).abs(), i))
         .collect();
     // A stable sort keeps the rim's order among equal turns.
     arcs.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for (turn, trim) in arcs {
+    let winding = u(row.last().expect("finite rim"), 1) - u(&row[0], 0);
+    for (turn, index) in arcs {
+        let trim = &row[index];
         dec.charge_work(1)?;
         if turn <= 4.0 * CLEAR {
             break;
         }
         let middle = 0.5 * (u(trim, 0) + u(trim, 1));
-        let clear = row
-            .iter()
-            .all(|other| (0..2).all(|end| rings::turn_gap(u(other, end) - middle) >= CLEAR));
+        // Rotating the rim to the cut lifts every preceding vertex one
+        // turn. Each must lie strictly inside the new seam pair, even
+        // when the rim overhangs beyond the seam's finite height.
+        let clear = row.iter().enumerate().all(|(i, other)| {
+            let lifted = u(other, 0) + if i <= index { winding } else { 0.0 };
+            let across = (lifted - middle) * winding.signum();
+            across >= CLEAR && across <= winding.abs() - CLEAR
+        });
         // An arc of a cylinder's rim is a level line: one height.
         if !clear || rings::seam_meets(row, middle, [&ring.uv[0][1], &trim.uv[0][1]]) {
             continue;

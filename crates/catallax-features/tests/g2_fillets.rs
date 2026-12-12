@@ -420,7 +420,7 @@ fn unsupported_and_invalid_g2_fillets_refuse_by_name() {
         {"id": "round", "op": "fillet_g2", "body": "front", "radius": "3",
          "edges": [{"between": [top(), side("x_max")]}]}]});
     let (outcome, work) = build(&parse(&after).unwrap());
-    assert!(!work.exhausted, "{work:?}");
+    assert_eq!(work.used, 9245, "{work:?}");
     let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
         panic!("expected a geometric refusal");
     };
@@ -1243,6 +1243,63 @@ fn a_curvature_corner_closes_three_edges_at_one_corner_in_an_operation() {
         refusal.detail.contains("2 corners of three edges"),
         "{refusal:?}"
     );
+}
+
+#[test]
+fn mixed_selections_only_promote_the_named_corner_verdicts() {
+    let mut doc = corner_rounds(["60", "40", "20"], json!({"op":"fillet_g2","radius":"2"}));
+    let steps = doc["steps"].as_array_mut().unwrap();
+    let mut round = steps.pop().unwrap();
+    steps.extend([
+        json!({"id":"bore","op":"cylinder","radius":"5","height":"22",
+               "pose":{"translation":["30","20","-1"],"rotation":["1","0","0","0"]}}),
+        json!({"id":"holed","op":"boolean","kind":"subtract","target":"b","tool":"bore"}),
+    ]);
+    round["body"] = json!("holed");
+    let wall = |s: &str| json!({"step":"b","role":{"side":{"segment":s}}});
+    round["edges"].as_array_mut().unwrap().extend([
+        json!({"between":[top(),wall("y_min")]}),
+        json!({"between":[wall("x_min"),wall("y_min")]}),
+    ]);
+    steps.push(round);
+    let check = |doc: &Value, code: &str, detail: &str| {
+        let (outcome, work) = build(&parse(doc).unwrap());
+        assert!(!work.exhausted);
+        let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
+            panic!("expected geometric refusal")
+        };
+        assert_eq!(refusal.code, code, "{refusal:?}");
+        assert!(refusal.detail.contains(detail), "{refusal:?}");
+    };
+    check(
+        &doc,
+        "fillet.unsupported-g2-contact",
+        "meet two at a vertex",
+    );
+    // Add the third edge at the second corner, and a separate closed rim.
+    doc["steps"][3]["edges"].as_array_mut().unwrap().extend([
+        json!({"between":[top(),wall("x_min")]}),
+        json!({"between":[top(),{"step":"bore","role":{"side":{"segment":"wall"}}}]}),
+    ]);
+    check(&doc, "fillet.unsupported-corner", "corners of three edges");
+}
+
+#[test]
+fn an_algebraic_edge_shorter_than_the_setback_refuses_before_rounding() {
+    let mut doc = block_into_cylinder();
+    doc["steps"][0]["size"][0] = json!("15");
+    let side = |s: &str| json!({"step":"block","role":{"side":{"segment":s}}});
+    doc["steps"][3] = json!({"id":"round","op":"fillet","body":"joined","radius":"2",
+        "corner":"curvature","setback":"6.339745962155613532362768292470638165285973731",
+        "edges":[{"between":[{"step":"block","role":"end"},side("y_max")]},
+                 {"between":[{"step":"block","role":"end"},side("x_max")]},
+                 {"between":[side("x_max"),side("y_max")]}]});
+    let (outcome, work) = build(&parse(&doc).unwrap());
+    assert!(!work.exhausted);
+    let BuildError::Geometry { refusal, .. } = outcome.unwrap_err() else {
+        panic!("expected geometric refusal")
+    };
+    assert_eq!(refusal.code, "fillet.setback-too-long", "{refusal:?}");
 }
 
 #[test]

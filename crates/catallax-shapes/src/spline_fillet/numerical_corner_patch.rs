@@ -299,7 +299,8 @@ impl NumericalCornerPatch {
         let centre = corner.centre().each_ref().map(Rational::to_f64_nearest);
         let mut axes = [[0.0; 3]; 3];
         for (axis, contact) in axes.iter_mut().zip(corner.contacts()) {
-            let reach: [f64; 3] = std::array::from_fn(|i| contact[i].to_f64_nearest() - centre[i]);
+            let reach: [f64; 3] =
+                std::array::from_fn(|i| (&contact[i] - &corner.centre()[i]).to_f64_nearest());
             let length = norm(reach);
             if !length.is_finite() || length <= 0.0 {
                 return Err(bad("a corner contact lies at the ball's centre"));
@@ -628,6 +629,53 @@ mod tests {
             dec,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn translating_square_contacts_translates_the_patch() {
+        let sample = |translation: i64| {
+            let mut dec = Decider::default();
+            let supports = [
+                ([3, 4, 0], [-4, 3, 0]),
+                ([-4, 3, 0], [0, 0, 5]),
+                ([0, 0, 5], [3, 4, 0]),
+            ]
+            .map(|(normal, reference)| {
+                let [x, y, z] = normal.map(|n| Rational::from_ratio(n, 5).unwrap());
+                let plane = Plane {
+                    origin: Point3::new(
+                        (&Rational::from_i64(translation) + &x).into(),
+                        y.into(),
+                        z.into(),
+                    ),
+                    normal: Vector3::new(q(normal[0]), q(normal[1]), q(normal[2])),
+                    ref_dir: Vector3::new(q(reference[0]), q(reference[1]), q(reference[2])),
+                };
+                NumericalFilletSupport::new(Surface::Plane(plane), Rational::from_i64(-1), &mut dec)
+                    .unwrap()
+            });
+            let corner = NumericalFilletCorner::solve(
+                &supports,
+                std::array::from_fn(|_| [Rational::zero(), Rational::zero()]),
+                Rational::parse("1e-6").unwrap(),
+                &mut dec,
+            )
+            .unwrap();
+            let patch = NumericalCornerPatch::fit(&corner, &Rational::one(), &mut dec).unwrap();
+            let surface = patch.surface().source();
+            let domain = surface.domain();
+            let uv = domain.map(|[a, b]| (a + b).mul_pow2(-1));
+            surface
+                .evaluate_box([&uv[0], &uv[0]], [&uv[1], &uv[1]], 128, &mut dec)
+                .unwrap()
+                .map(|p| p.mid().to_f64_nearest())
+        };
+        let local = sample(0);
+        let moved = sample(100_000_000);
+        for i in 0..3 {
+            let shift = if i == 0 { 100_000_000.0 } else { 0.0 };
+            assert!((moved[i] - shift - local[i]).abs() < 1e-6);
+        }
     }
 
     /// The section in the plane z = -2 from the contact (0, -2, -2) to the

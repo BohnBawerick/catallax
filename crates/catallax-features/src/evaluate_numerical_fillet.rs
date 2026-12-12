@@ -508,23 +508,14 @@ impl Context {
             };
             // Such strips may meet three at a corner of plane faces square
             // to each other, where the patch closes them.
-            let corner = if patch_fullness.is_some()
-                && !one_open_strip
-                && !grouped.iter().any(|chain| chain.closed)
-            {
-                corner_vertex(model, &grouped, dec).map_err(at_corner_gate)?
+            let corner = if patch_fullness.is_some() && !one_open_strip && !rings {
+                corner_vertex(model, &grouped, at_corner_gate, dec)?
             } else {
                 None
             };
-            // The ball's rounds pass into the corner's section within the
-            // setback. Curvature-continuous rounds have it already.
-            let runs = match (rounding, corner) {
-                (Rounding::Ball { setback, .. }, Some(corner)) => {
-                    Some(corner_runs(model, &grouped, corner, radius, setback, dec)?)
-                }
-                _ => None,
-            };
-            if !ball && !one_open_strip && !rings && corner.is_none() {
+            if !ball && !one_open_strip && !rings
+                && (corner.is_none() || grouped.iter().any(|chain| chain.closed))
+            {
                 return Err(if grouped.iter().any(|chain| chain.closed) {
                     Refusal::new(
                         "fillet.unsupported-topology",
@@ -537,6 +528,14 @@ impl Context {
                     )
                 });
             }
+            // The ball's rounds pass into the corner's section within the
+            // setback. Curvature-continuous rounds have it already.
+            let runs = match (rounding, corner) {
+                (Rounding::Ball { setback, .. }, Some(corner)) => {
+                    Some(corner_runs(model, &grouped, corner, radius, setback, dec)?)
+                }
+                _ => None,
+            };
             // Where a band's seam needs a vertex of its own, the embedding
             // cuts a rim arc for it. No selected edge is that arc: the strips
             // are published on the edges as they were selected.
@@ -1056,7 +1055,13 @@ fn continues_tangentially(
                         parallel = false;
                     }
                 }
-                if parallel && runs_on(model, source.edge, vertex, face, dec)? {
+                // A cylinder wall tangent to a support may cut the strip
+                // at a cusp of its rim. Other tangent ends keep the
+                // parallel-normal refusal without walking incident edges.
+                if parallel
+                    && (!matches!(surface(face), catallax_shapes::Surface::Cylinder(_))
+                        || runs_on(model, source.edge, vertex, face, dec)?)
+                {
                     let mut at = [0.0; 3];
                     for (slot, value) in at.iter_mut().zip([&point.x, &point.y, &point.z]) {
                         *slot = dec.enclose_budgeted_at(value, 64)?.mid().to_f64_nearest();
@@ -1113,13 +1118,18 @@ pub(super) fn closes_on_a_patch(
 fn corner_vertex(
     model: &Model,
     grouped: &[crate::fillet_build::chains::Chain],
+    at_gate: impl Fn(Refusal) -> Refusal,
     dec: &mut Decider,
 ) -> Result<Option<catallax_topology::VertexId>, Refusal> {
     let unsupported = |detail: &str| Refusal::new(crate::fillet::UNSUPPORTED_CORNER, detail);
     let mut at =
         BTreeMap::<catallax_topology::VertexId, Vec<&crate::fillet_build::chains::ChainEdge>>::new(
         );
-    for source in grouped.iter().flat_map(|chain| &chain.edges) {
+    for source in grouped
+        .iter()
+        .filter(|chain| !chain.closed)
+        .flat_map(|chain| &chain.edges)
+    {
         let edge = model.edge(source.edge);
         for vertex in [edge.start, edge.end].into_iter().flatten() {
             at.entry(vertex).or_default().push(source);
@@ -1129,29 +1139,18 @@ fn corner_vertex(
     if most < 3 {
         return Ok(None);
     }
-    curvature_corner(most)?;
+    curvature_corner(most).map_err(&at_gate)?;
     let corners = at.values().filter(|edges| edges.len() == 3).count();
     if corners > 1 {
-        return Err(unsupported(&format!(
+        return Err(at_gate(unsupported(&format!(
             "the selection has {corners} corners of three edges, and one curvature-continuous corner patch is built in an operation"
-        )));
-    }
-    if grouped.iter().any(|chain| chain.edges.len() != 1) {
-        return Err(unsupported(
-            "strips that run on into each other beside a curvature-continuous corner need a junction construction",
-        ));
+        ))));
     }
     let mut corner = None;
     for (vertex, edges) in &at {
         dec.charge_work(1)?;
-        match edges.len() {
-            1 => continue,
-            3 => (),
-            _ => {
-                return Err(unsupported(
-                    "strips meet two at a vertex beside a curvature-continuous corner, which needs a junction construction",
-                ));
-            }
+        if edges.len() != 3 {
+            continue;
         }
         let mut faces = std::collections::BTreeSet::new();
         for source in edges {
@@ -1169,18 +1168,33 @@ fn corner_vertex(
         // residues leave a corner that close, and the patch's own sections
         // take the faces as square.
         let mut square = faces.len() == 3 && normals.len() == 3;
-        for i in 0..normals.len() {
-            let (a, b) = (&normals[i], &normals[(i + 1) % 3]);
-            let cosine = &a.dot(b).square() / &(&a.norm_squared() * &b.norm_squared());
-            let bound = dec.enclose_budgeted_at(&cosine, 128)?;
-            square &= bound.hi() <= Rational::parse("1e-18").expect("a decimal");
+        if square {
+            for i in 0..3 {
+                let (a, b) = (&normals[i], &normals[(i + 1) % 3]);
+                let cosine = &a.dot(b).square() / &(&a.norm_squared() * &b.norm_squared());
+                let bound = dec.enclose_budgeted_at(&cosine, 128)?;
+                square &= bound.hi() <= Rational::parse("1e-18").expect("a decimal");
+            }
         }
         if !square {
-            return Err(unsupported(
+            return Err(at_gate(unsupported(
                 "a curvature-continuous corner patch needs three plane faces square to each other",
-            ));
+            )));
         }
         corner = Some(*vertex);
+    }
+    if grouped
+        .iter()
+        .any(|chain| !chain.closed && chain.edges.len() != 1)
+    {
+        return Err(unsupported(
+            "strips that run on into each other beside a curvature-continuous corner need a junction construction",
+        ));
+    }
+    if at.values().any(|edges| edges.len() == 2) {
+        return Err(unsupported(
+            "strips meet two at a vertex beside a curvature-continuous corner, which needs a junction construction",
+        ));
     }
     Ok(corner)
 }
@@ -1237,11 +1251,11 @@ fn corner_runs(
         // lies between two planes, so it is straight.
         let [from, to] =
             [start, end].map(|vertex| model.geom().position(model.vertex(vertex).point));
-        let spare =
-            &to.minus(&from).norm_squared() - &Real::from_rational(&run.setback * &run.setback);
-        if dec.enclose_budgeted_at(&spare, 128)?.hi().sign() == catallax_numbers::Sign::Negative {
+        let length_sq = to.minus(&from).norm_squared();
+        let spare = &length_sq - &Real::from_rational(&run.setback * &run.setback);
+        if crate::profile::sign(&spare, dec)? == catallax_numbers::Sign::Negative {
             let length = dec
-                .enclose_budgeted_at(&to.minus(&from).norm_squared(), 64)?
+                .enclose_budgeted_at(&length_sq, 64)?
                 .mid()
                 .to_f64_nearest()
                 .sqrt();
@@ -1522,7 +1536,10 @@ fn both_refusals(mut exact: Refusal, numerical: Refusal) -> Refusal {
     const TOO_LARGE: &str = "fillet.radius-too-large";
     // A setback the corner cannot take is the request's own fault, and the
     // exact builders have no say on a curvature corner.
-    if numerical.code == TOO_LARGE || numerical.code.starts_with("fillet.setback-") {
+    if matches!(
+        numerical.code,
+        TOO_LARGE | "fillet.setback-too-short" | "fillet.setback-too-long"
+    ) {
         return fitted_refusal(exact, numerical);
     }
     exact.detail = if exact.code == TOO_LARGE {

@@ -78,14 +78,15 @@ line against one.
 - [probe_path/chart.rs](../../crates/catallax-boolean/src/probe_path/chart.rs):
   an interior point of a cut wall patch is reached from its section arc by
   a straight step in the patch's own parameters, ending at a rational
-  point, with the same box proof in two dimensions. Where the chart
-  rejects its own step, or the caller declines its witness, the exact probe
-  takes that same step before any shorter step from that arc. This keeps
-  main's depth order within each arc. A section arc goes first only if it
-  belongs to this chart, visits only rational spans, and every barrier is a patch
-  boundary row, a recorded wall row or a section on the same chart. If the
-  endpoint grid has no point strictly inside the chart, the exact search
-  keeps its original boundary order too. On P8 the same-step retry
+  point, with the same box proof in two dimensions. If the chart cannot
+  supply an accepted witness, the exact probe tries its own path at the
+  same depth before the search takes a shorter step from that arc. This
+  keeps main's depth order within each arc. Priority requires a section on the
+  face's chart and rational coefficients in every knot span its branch
+  visits, including spans outside the clipped arc. Each barrier must be a
+  patch boundary row, a recorded wall row or a section on the same chart.
+  The search retains the original boundary order if the endpoint grid has
+  no point strictly inside the full patch domain. On P8 the same-step retry
   costs 7,176 work units on the part and 6,088 on its edit, under 0.01%.
 - [containment.rs](../../crates/catallax-boolean/src/containment.rs): a ray
   whose hit a face cannot place leaves that ray undecided, and another
@@ -175,8 +176,8 @@ query in two fresh processes on main (`7e8be9d97d0a`): both report
 `used: 100000000, exhausted: true`. On the measured candidate
 (`1886ea811fab`), `run5-restored-proof.log` records `used: 29639102,
 exhausted: false`. Two independent validation runs of the query returned
-the same charge and the expected enclosures. The earlier 20.0M figure
-was not the baseline for this comparison.
+the same charge and the expected enclosures. The roadmap's 20M figure
+predates this comparison. The two refusals above are the main baseline.
 
 The thread's volume encloses 46.08 pi^2, the closed form for a round
 section of radius 0.6 turned 16 pi at radius 8. The threaded boss's volume
@@ -222,7 +223,8 @@ encloses 10000 + 1282.304 pi + 23.04 pi^2.
   cancellation but charges no additional work. Its recorded work is not
   the cost of a fresh inversion.
 
-ROADMAP lists these as follow-ups of P15. The head-to-head harness
+ROADMAP tracks the property and display allowances and graph-pass bounds
+as P15 follow-ups. The head-to-head harness
 ([general_sweeps.rs](../../crates/catallax-cli/examples/head_to_head/general_sweeps.rs))
 asks display and properties of the built part at the default accuracy, each
 as its own request. Until the follow-up lands, its P8 row will report those

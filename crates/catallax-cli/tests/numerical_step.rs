@@ -949,6 +949,19 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
     assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
     assert_eq!(manifest["status"], "answered", "{manifest}");
     assert_eq!(manifest["result"]["faces"], 6);
+    // With the selected bend first the exact evaluation stops at it, so the
+    // request is a numerical one and reports the unread bend's own refusal.
+    let mut late = two_bends("-1");
+    late["steps"].as_array_mut().unwrap().swap(1, 2);
+    let response = answer_recipe(late, &dir, 20_000_000);
+    let manifest = &response["manifest"];
+    assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
+    assert_eq!(
+        manifest["refusal"]["code"], "deform.bend-axis",
+        "{manifest}"
+    );
+    assert_eq!(manifest["refusal"]["step"], "across");
+    assert!(!dir.join("answer.step").exists());
 
     // The same cut of a loft guided by a rail stops its exact prefix at the
     // loft, for want of the sweep evaluator, and goes on to sweep admission.

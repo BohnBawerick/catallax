@@ -19,8 +19,7 @@ mod numerical_fillet;
 #[path = "evaluate_step.rs"]
 mod step;
 pub use numerical_fillet::{
-    EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome,
-    fitted_fillet_eligible,
+    EvaluationOutcome, NumericalFilletEvaluation, evaluate_incremental_outcome, fitted_verdict,
 };
 
 /// Immutable STEP, IGES and mesh source bytes, keyed by the SHA-256 saved in the recipe.

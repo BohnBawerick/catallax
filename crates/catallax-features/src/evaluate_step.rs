@@ -262,7 +262,7 @@ pub(super) fn run(
 /// is no verdict on the fillet and returns what it charged, so the
 /// rolling-ball construction keeps the whole allowance it found. The one
 /// exception is a fillet that construction cannot build
-/// (`numerical_fillet::without_fitting`), whose verdict stands at once. With
+/// (`numerical_fillet::fitted_verdict`), whose verdict stands at once. With
 /// `capped`, the attempt runs under the cap of its tier, which the builders
 /// set once they have resolved their selection (`predictor.rs`): reaching it
 /// is a refusal of the attempt like any other. Without it, the attempt runs
@@ -312,9 +312,9 @@ fn exact_or_fitted<T>(
             let attempt = work().refunded - refunded;
             // Where the fitted construction cannot build the fillet, its
             // verdict stands without the allowance being spent on it again.
-            let built = match numerical_fillet::without_fitting(&step.op, refusal) {
-                Ok(refusal) => fitted(context, model, refusal, dec),
-                Err(verdict) => Err(verdict),
+            let built = match numerical_fillet::fitted_verdict(&step.op, &refusal) {
+                None => fitted(context, model, refusal, dec),
+                Some(verdict) => Err(verdict),
             };
             crate::predictor::record(
                 &step.id,

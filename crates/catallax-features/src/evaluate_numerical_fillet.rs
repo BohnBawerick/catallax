@@ -975,30 +975,28 @@ fn by_controls(op: &Operation) -> Result<(), Option<Refusal>> {
     }
 }
 
-/// Whether the fitted construction may still build a fillet the exact
-/// builders refused with `refusal`.
+/// The verdict on a fillet the exact builders refused with `exact`, where
+/// the fitted construction cannot build it either. `None` means the fitted
+/// construction may still build it.
 ///
-/// It cannot after a refusal both constructions share. It also cannot
-/// where it refuses the operation by its controls before it builds
-/// anything. Those are a radius that is not positive, station limits on
-/// the neighbours, a smooth corner, and a radius law without two positive
-/// ends.
-pub fn fitted_fillet_eligible(op: &Operation, refusal: &Refusal) -> bool {
-    !shared_refusal(refusal) && by_controls(op).is_ok()
-}
-
-/// The same decision where the exact builders hand a refusal over. `Ok`
-/// returns the refusal for the fitted construction to try. An error is the
-/// fillet's verdict without a fitted attempt: the exact refusal, with the
-/// refusal the fitted construction names by the controls after it.
-pub(super) fn without_fitting(op: &Operation, exact: Refusal) -> Result<Refusal, Refusal> {
-    if shared_refusal(&exact) {
-        return Err(exact);
+/// It cannot after a refusal both constructions share, and the verdict is
+/// that refusal. It also cannot where it refuses the operation by its
+/// controls before it builds anything: a radius that is not positive,
+/// station limits on the neighbours, a smooth corner, and a radius law
+/// without two positive ends. The verdict is then the exact refusal, with
+/// the refusal the fitted construction names for the controls after it.
+///
+/// This is the one eligibility decision. The evaluator asks it before it
+/// hands a refused fillet to the fitted construction, and a caller that
+/// would replay a recipe for that construction asks it first.
+pub fn fitted_verdict(op: &Operation, exact: &Refusal) -> Option<Refusal> {
+    if shared_refusal(exact) {
+        return Some(exact.clone());
     }
     match by_controls(op) {
-        Ok(()) => Ok(exact),
-        Err(None) => Err(exact),
-        Err(Some(numerical)) => Err(both_refusals(exact, numerical)),
+        Ok(()) => None,
+        Err(None) => Some(exact.clone()),
+        Err(Some(numerical)) => Some(both_refusals(exact.clone(), numerical)),
     }
 }
 
@@ -1023,7 +1021,7 @@ fn fitted_end_radii(law: &catallax_recipe::RadiusLaw) -> Result<[&Rational; 2], 
 #[derive(Clone, Copy)]
 pub(super) enum Rounding<'a> {
     /// The scalar fillet: one radius. Its overflow and corner options are
-    /// settled before the construction starts ([`without_fitting`]).
+    /// settled before the construction starts ([`fitted_verdict`]).
     Ball { radius: &'a Rational },
     /// A radius law along each selected edge (RECIPE.md section 4.5.2).
     Variable(&'a [catallax_recipe::VariableFilletEdge]),

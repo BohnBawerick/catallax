@@ -4,7 +4,7 @@ use std::{fs, io, path::Path, sync::Arc};
 
 use catallax_features::{
     BuildError, EvaluationOutcome, ImportFiles, NumericalFilletEvaluation, NumericalHoleBuilt,
-    StandIn, fitted_fillet_eligible,
+    StandIn, fitted_verdict,
 };
 use catallax_numbers::{Decider, OperationSpan, Rational, Refusal, Sign, current_operation_work};
 use catallax_recipe::{Operation, Recipe, StepId};
@@ -28,8 +28,9 @@ pub(crate) enum RecipeBuild<T> {
 enum Route {
     /// The kernel named the evaluator the refused step needs. The request
     /// is a numerical one, answered or refused by that evaluator. The
-    /// retained evaluator leaves one case to the exact verdict: a bend or
-    /// twist it refuses that the selected result does not read.
+    /// retained evaluator leaves one case to the exact verdict: the bend or
+    /// twist the exact evaluation stopped at, where the selected result
+    /// does not read it and the evaluator cannot build it either.
     Sweep,
     Retained,
     /// The exact builders gave a verdict of their own, and a construction
@@ -66,7 +67,7 @@ fn route(recipe: &Recipe, step: &StepId, refusal: &Refusal, plain: bool) -> Opti
     }
     // A fitted fillet over a field envelope always meets the export guard.
     if read.contains(step)
-        && fitted_fillet_eligible(&recipe.step(step)?.op, refusal)
+        && fitted_verdict(&recipe.step(step)?.op, refusal).is_none()
         && !StandIn::read_by_result(recipe)
     {
         return Some(Route::Fitted);
@@ -101,13 +102,14 @@ pub(crate) fn build_recipe<T>(
         Ok(built) => return RecipeBuild::Standard(Ok(built)),
         Err(error) => error,
     };
-    let opened = match &original {
+    let response = match &original {
         BuildError::Geometry { step, refusal } if !current_operation_work().exhausted => {
             route(recipe, step, refusal, export_tolerance.is_none())
+                .and_then(|route| follow(route, step, recipe, files, out, export_tolerance, dec))
         }
         _ => None,
     };
-    match opened.and_then(|route| follow(route, recipe, files, out, export_tolerance, dec)) {
+    match response {
         Some(response) => RecipeBuild::Numerical(response),
         None => RecipeBuild::Standard(Err(original)),
     }
@@ -130,13 +132,14 @@ pub(crate) fn after_loft_preflight(
     }
     let step = StepId::new(refusal["step"].as_str()?).ok()?;
     let opened = route(recipe, &step, &Refusal::new(code, ""), true)?;
-    follow(opened, recipe, &ImportFiles::new(), out, None, dec)
+    follow(opened, &step, recipe, &ImportFiles::new(), out, None, dec)
 }
 
-/// The response of the evaluator `route` chose, or `None` where the exact
-/// verdict stands.
+/// The response of the evaluator `route` chose after the exact evaluation
+/// stopped at `refused`, or `None` where the exact verdict stands.
 fn follow(
     route: Route,
+    refused: &StepId,
     recipe: &Recipe,
     files: &ImportFiles<'_>,
     out: &Path,
@@ -164,12 +167,12 @@ fn follow(
         )),
         Route::Retained => attempt(|| {
             let built = retained(dec);
-            // A bend or twist the selected result does not read is no part
-            // of the numerical request. One that refuses keeps the exact
-            // refusal.
+            // The exact evaluation may have stopped at a bend or twist the
+            // selected result does not read. Where the evaluator cannot
+            // build that step either, the exact refusal stands.
             if let Err(BuildError::Geometry { step, .. }) = &built
-                && deformations(recipe).any(|id| id == step)
-                && !catallax_features::result_ancestry(recipe).contains(step)
+                && step == refused
+                && !catallax_features::result_ancestry(recipe).contains(refused)
             {
                 return None;
             }

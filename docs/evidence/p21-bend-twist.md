@@ -204,10 +204,10 @@ cargo test -p catallax-cli --test numerical_step bend_recipe_builds_through_cata
 
 Every number in this section compares two source trees on one build host.
 The base is main at `fec6609e`, whose `crates/` tree is `dd8388bce08f`.
-The build host measured the candidate `crates/` tree `56d95a16c0ee`.
-The production source files in the review fix match the measured candidate.
-The integration test file differs from the supplied build-host blob, so the
-build-host test results apply to the measured tree.
+The candidate is the `crates/` tree `55006d023a27`, which
+`git rev-parse HEAD:crates` prints at the commit that recorded this section.
+A later commit that changes only documents keeps that tree, so the numbers
+still describe it.
 
 ### Builds through the verifier
 
@@ -240,7 +240,8 @@ requests and the loft cut preflight all ask it. A request main answered, or
 refused for a reason of its own, never reaches a numerical evaluator.
 
 A scratch test sent the same 45 requests through `verification::answer` on
-both trees: 42 verifier requests and three application sweep builds. For
+both trees, base `fec6609e` and candidate `crates/` tree `55006d023a27`: 42
+verifier requests and three application sweep builds. For
 each verifier request it recorded the following.
 
 - the manifest, with `kernel.commit` removed.
@@ -350,10 +351,12 @@ retry would spend that allowance and change the refusal.
   endpoint gets its fitted-control refusal before the fitter reads geometry.
 - A pocket rim the selected result does not read, and one rounded over a
   lattice envelope, keep `fillet.unsupported-topology` with nothing refunded.
-- An unread bend across its axis keeps the exact refusal, even with a later
-  bend selected. Two valid bends answer with the selected body. The loft
-  preflight still reports an unrelated bend in `catallax-manifest/5`, with
-  or without a later helix path.
+- An unread bend across its axis keeps the exact refusal when the exact
+  evaluation stops at it, even with a later bend selected. With the selected
+  bend first, the request is a numerical one and reports the unread bend's
+  `deform.bend-axis`. Two valid bends answer with the selected body. The
+  loft preflight still reports an unrelated bend in `catallax-manifest/5`,
+  with or without a later helix path.
 - A cut of a loft guided by a rail answers in all three forms.
 - The refused tolerance check of a fitted rim and the refused export of a
   bent lattice envelope are in the operation log.
@@ -363,8 +366,9 @@ retry would spend that allowance and change the refusal.
 
 ### Parts scoreboard at 1M
 
-Release builds of both trees ran the parts scoreboard at 1,000,000 units
-with the recipe, field and comparison columns:
+Release builds of the same two trees, base `fec6609e` and candidate
+`crates/` tree `55006d023a27`, ran the parts scoreboard at 1,000,000 units with
+the recipe, field and comparison columns:
 `control-catallax.py parts parts --max-work 1000000 --compare`. All 18 parts
 completed on both, with no crash and no comparison disagreement.
 

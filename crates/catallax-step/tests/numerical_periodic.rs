@@ -373,7 +373,7 @@ fn p22_proved_winding_exports_after_handover() {
     use catallax_shapes::{BSplineCurve, BSplineSurface, RationalAtlas, SplineSupport};
 
     let mut dec = Decider::default();
-    for axis in 0..2 {
+    for (axis, split) in [(0, false), (1, false), (0, true)] {
         let uv = |u: Rational, v: Rational| {
             if axis == 0 {
                 [u, v]
@@ -427,15 +427,22 @@ fn p22_proved_winding_exports_after_handover() {
                 .try_into()
                 .unwrap();
         let mut definition = fixture::bore();
+        let wall = definition.faces.len() - 1;
         let face = definition.faces.last_mut().unwrap();
         assert_eq!(face.key, "bore-wall");
         face.surface = Surface::BSpline(SplineSupport::RationalAtlas(atlas));
-        let mut bindings = Vec::new();
-        for (use_index, trim) in face.loops[0].iter_mut().enumerate() {
+        for trim in &mut face.loops[0] {
             for point in &mut trim.uv {
                 let u = if point[0].is_zero() { "0" } else { "4" };
                 *point = uv(fixture::q(u), point[1].clone());
             }
+        }
+        if split {
+            split_winding_rims(&mut definition, wall);
+        }
+        let face = &definition.faces[wall];
+        let mut bindings = Vec::new();
+        for (use_index, trim) in face.loops[0].iter().enumerate() {
             let edge = &definition.edges[trim.edge];
             let [lo, hi] = edge.parameters.clone();
             let mut ends = trim.uv.clone();
@@ -479,6 +486,16 @@ fn p22_proved_winding_exports_after_handover() {
         };
         let export = |body, dec: &mut Decider| output::build(body, &options, dec).unwrap();
         let before = export(&body, &mut dec);
+        if split {
+            if let Some(dir) = std::env::var_os("CATALLAX_ANALYTIC_EVIDENCE") {
+                std::fs::write(
+                    std::path::Path::new(&dir).join("split-winding-bore.step"),
+                    before.bytes(),
+                )
+                .unwrap();
+            }
+            continue;
+        }
         let encoded = transfer::encode(&body, &mut dec).unwrap();
         let restored: n::NumericalBody = transfer::decode(&encoded, &mut dec).unwrap();
         let after = export(&restored, &mut dec);
@@ -494,4 +511,47 @@ fn p22_proved_winding_exports_after_handover() {
             .unwrap();
         }
     }
+}
+
+fn split_winding_rims(definition: &mut n::NumericalDefinition, wall: usize) {
+    use fixture::q;
+
+    for height in (0..2).rev() {
+        let rim = 2 * height;
+        let edge_index = definition.faces[wall].loops[0][rim].edge;
+        let mut second_edge = definition.edges[edge_index].clone();
+        let half = &second_edge.parameters[1] / &q("2");
+        let opposite = definition.vertices.len();
+        let z = Rational::from_i64(height as i64);
+        definition.vertices.push(n::NumericalVertex {
+            key: format!("opposite-{height}"),
+            position: [q("-1"), q("0"), z.clone()],
+        });
+        definition.edges[edge_index].vertices[1] = opposite;
+        definition.edges[edge_index].parameters[1] = half.clone();
+        second_edge.key.push_str("-second");
+        second_edge.vertices[0] = opposite;
+        second_edge.parameters[0] = half;
+        let second_index = definition.edges.len();
+        definition.edges.push(second_edge);
+
+        for (face, row, slot, midpoint) in [
+            (wall, 0, rim, [q("2"), z]),
+            (height, 1, 0, [q("-1"), q("0")]),
+        ] {
+            let boundary = &mut definition.faces[face].loops[row];
+            let mut second = boundary[slot].clone();
+            second.edge = second_index;
+            if second.sense == Sense::Same {
+                boundary[slot].uv[1] = midpoint.clone();
+                second.uv[0] = midpoint;
+                boundary.insert(slot + 1, second);
+            } else {
+                boundary[slot].uv[0] = midpoint.clone();
+                second.uv[1] = midpoint;
+                boundary.insert(slot, second);
+            }
+        }
+    }
+    definition.faces[wall].loops[0].rotate_left(3);
 }

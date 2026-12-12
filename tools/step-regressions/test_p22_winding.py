@@ -13,6 +13,7 @@ from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_Reader
 from OCP.StepGeom import (StepGeom_BSplineSurface, StepGeom_Circle,
                           StepGeom_SurfaceCurve, StepGeom_TrimmedCurve)
+from OCP.StepShape import StepShape_AdvancedFace, StepShape_EdgeLoop
 from OCP.StepToGeom import StepToGeom
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID
 from OCP.TopoDS import TopoDS
@@ -86,6 +87,23 @@ class WindingRims(unittest.TestCase):
             self.assertGreater(points[0].Distance(points[16]), 1.9)
         self.assertEqual(sorted(heights), [0., 1.])
 
+    def check_split_bore_order(self, path):
+        reader = STEPControl_Reader()
+        self.assertEqual(reader.ReadFile(str(path)), IFSelect_RetDone)
+        model = reader.StepModel()
+        walls = [face for i in range(1, model.NbEntities() + 1)
+                 if isinstance(face := model.Value(i), StepShape_AdvancedFace)
+                 and face.Name().ToCString() == 'bore-wall']
+        self.assertEqual(len(walls), 1)
+        self.assertEqual(walls[0].NbBounds(), 1)
+        boundary = walls[0].BoundsValue(1).Bound()
+        self.assertIsInstance(boundary, StepShape_EdgeLoop)
+        uses = [boundary.EdgeListValue(i) for i in range(1, boundary.NbEdgeList() + 1)]
+        self.assertEqual(
+            [(use.EdgeElement().Name().ToCString(), use.Orientation()) for use in uses],
+            [('rim-1', True), ('rim-1-second', True), ('cylinder-u-seam', False),
+             ('rim-0-second', False), ('rim-0', False), ('cylinder-u-seam', True)])
+
     def test_both_winding_axes_after_handover(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as output:
             step_package = ROOT / 'crates' / 'catallax-step'
@@ -97,6 +115,7 @@ class WindingRims(unittest.TestCase):
             for axis in range(2):
                 with self.subTest(axis=axis):
                     self.check_bore(Path(output) / f'winding-bore-16-axis-{axis}.step', axis)
+            self.check_split_bore_order(Path(output) / 'split-winding-bore.step')
 
 
 if __name__ == '__main__':

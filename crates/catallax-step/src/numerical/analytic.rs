@@ -705,6 +705,7 @@ pub(super) fn seam_loop_start(
     boundary: &[n::NumericalTrim],
     edges: &[n::NumericalEdge],
     face_sense: Sense,
+    is_candidate: impl Fn(usize) -> bool,
     dec: &mut Decider,
 ) -> Result<usize, Refusal> {
     // OCCT TranslateEdgeLoop selects and installs both seam pcurves on each
@@ -720,6 +721,9 @@ pub(super) fn seam_loop_start(
     let mut last = std::collections::BTreeMap::new();
     for trim in boundary {
         dec.charge_work(1)?;
+        if !is_candidate(trim.edge) {
+            continue;
+        }
         let entry = last.entry(trim.edge).or_insert((0_usize, false));
         entry.0 += 1;
         entry.1 = forward(trim);
@@ -913,7 +917,7 @@ pub(super) fn build(
                 face.surface,
                 Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
             ) {
-                seam_loop_start(boundary, &d.edges, face.sense, w.dec)?
+                seam_loop_start(boundary, &d.edges, face.sense, |_| true, w.dec)?
             } else {
                 0
             };

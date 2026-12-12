@@ -12,6 +12,13 @@ mod payload;
 
 pub(super) type PcurveUse<'a> = (usize, &'a NumericalTrim, Option<&'a BSplineCurve>);
 
+fn seam_face(uses: &[PcurveUse<'_>]) -> Option<usize> {
+    match uses {
+        [first, second] if first.0 == second.0 => Some(first.0),
+        _ => None,
+    }
+}
+
 pub(super) fn pcurve_uses<'a>(
     faces: &'a [NumericalFace],
     native_trims: &'a [NumericalNativeTrim],
@@ -203,7 +210,7 @@ pub(super) fn build(
             curve
         } else {
             w.graph.add(
-                if uses[index].len() == 2 && uses[index][0].0 == uses[index][1].0 {
+                if seam_face(&uses[index]).is_some() {
                     "SEAM_CURVE"
                 } else {
                     "SURFACE_CURVE"
@@ -225,18 +232,8 @@ pub(super) fn build(
     let mut faces = Vec::new();
     for (index, face) in definition.faces.iter().enumerate() {
         let mut bounds = Vec::new();
+        let is_seam = |edge: usize| seam_face(&uses[edge]) == Some(index);
         for (number, boundary) in face.loops.iter().enumerate() {
-            // A closed spline face has a seam as a periodic analytic face
-            // has: a bent or twisted cylinder wall is one. Only a loop that
-            // uses an edge twice is read, so the work of every other spline
-            // face stays as it was.
-            let seam = || {
-                boundary.iter().enumerate().any(|(index, trim)| {
-                    boundary[..index]
-                        .iter()
-                        .any(|earlier| earlier.edge == trim.edge)
-                })
-            };
             let start = match face.surface {
                 Surface::Cylinder(_)
                 | Surface::EllipticCylinder(_)
@@ -245,14 +242,21 @@ pub(super) fn build(
                     boundary,
                     &definition.edges,
                     face.sense,
+                    |_| true,
                     w.dec,
                 )?,
-                Surface::BSpline(_) if seam() => super::analytic::seam_loop_start(
-                    boundary,
-                    &definition.edges,
-                    face.sense,
-                    w.dec,
-                )?,
+                Surface::BSpline(_)
+                    if payload.winding_faces.contains(&index)
+                        && boundary.iter().any(|trim| is_seam(trim.edge)) =>
+                {
+                    super::analytic::seam_loop_start(
+                        boundary,
+                        &definition.edges,
+                        face.sense,
+                        is_seam,
+                        w.dec,
+                    )?
+                }
                 _ => 0,
             };
             let uses = boundary

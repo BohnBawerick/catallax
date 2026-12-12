@@ -227,10 +227,10 @@ tensor span has a single atlas covering the whole chart grid, since admission
 joins adjacent charts from the same span in both directions. The face is then
 its whole tensor rectangle, and all four borders are physical.
 
-The attempt reads each face's controls once, with charged reads, as the exact
-Bezier net of its one span. It builds the control boxes and the enclosing
-box in the face's own frame. If the two enclosing boxes are disjoint, the
-attempt stops there. Only overlapping boxes need the slab directions, slab
+The attempt reads each face's controls and weights once, with charged reads,
+as the exact Bezier net of its one span. It builds the control boxes and the
+enclosing box in Cartesian coordinates. If the enclosing boxes are disjoint,
+the attempt stops there. Only overlapping boxes need the slab directions, slab
 bounds and their binary64 estimates. Neither test needs border boxes, an
 extent, tangent or normal nets, or the search's rotation.
 
@@ -326,8 +326,7 @@ before refuses, and no other scorer verdict or refusal code changed.
 
 Work is compared as charged plus refunded units. No untouched run rose by more
 than 10%. The other 472 runs have the same charged and refunded work on both
-builds. The quilt's totals include the whole attempt, because the attempt
-charges all of its arithmetic.
+builds. The quilt's totals include the proof and both blanket reservations.
 
 | Pose | Quilt charged work before | After | Of that, chart admission |
 | --- | ---: | ---: | ---: |
@@ -353,9 +352,9 @@ units on both.
 ### Atlas regression
 
 The atlas SDK regression builds the pair at the origin and shifted by
-(125.4, -80.2, 40.6). It checks that both poses return the same exact
-straight segment inside one 3,000,000-unit allowance, and that swapping the
-arguments reverses its direction.
+(125.4, -80.2, 40.6). It checks the exact segment endpoints in each pose with a
+3,000,000-unit allowance per intersection. Swapping the arguments reverses
+the segment's direction.
 
 A second regression lifts one face three units in z, so the pair no longer
 meets. The attempt declines and the cell search returns no branch. The charged

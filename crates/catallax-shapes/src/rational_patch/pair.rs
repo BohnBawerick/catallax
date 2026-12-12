@@ -2,8 +2,11 @@
 //! spline-with-spline stage, on the 2026 field method of Yang and Jia with an
 //! exact proof layer.
 //!
-//! The meeting is that of the closed patches, borders included. The search
-//! splits the first patch's parameter domain into cells. Each cell keeps a
+//! The meeting is that of the closed patches, borders included.
+//! [The atlas border entry point](RationalAtlas::patch_meeting_with_border)
+//! can certify a shared straight border before the cell search described here.
+//!
+//! The search splits the first patch's parameter domain into cells. Each cell keeps a
 //! cover: the second patch's cells, split to its size, that exclusion has not
 //! removed. A strictly signed height difference can exclude two polynomial
 //! graphs with a common affine projection. For individual cell pairs,

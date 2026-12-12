@@ -30,10 +30,10 @@ const END_REALS: u64 = 16;
 /// each, and reads no chart, so it does not depend on how many charts
 /// admission cut them into. It asks the box and slab tests of the existing
 /// root exclusion about that one pair first and proves the border only if the
-/// pair survives. It reads the controls once, with charged reads, and all its
-/// arithmetic is charged inside the cap by the size of its numbers. Every
-/// charge of a declined attempt goes back, and the caller's search starts
-/// with the allowance it had.
+/// pair survives. It reads the controls once, with charged reads. The cap
+/// includes the reservations in `Root::new` and `segment` for copies and
+/// binary64 conversions. A decline refunds the attempt's charges before
+/// the caller starts the cell search.
 pub(super) fn prove(atlases: [&RationalAtlas; 2], dec: &mut Decider) -> Option<BSplineCurve> {
     let sources = atlases.map(RationalAtlas::source);
     if !catallax_numbers::operation_budget_active()

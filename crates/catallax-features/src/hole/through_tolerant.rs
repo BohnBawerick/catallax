@@ -326,10 +326,13 @@ impl Reading<'_> {
     /// the squared distance over the box, in outward-rounded binary64
     /// intervals, less the squared reach. The axis is a unit vector.
     fn box_beyond(&self, enclosure: &[Ball; 3], reach: &Rational) -> bool {
+        self.intervals_beyond(enclosure.each_ref().map(Ball::to_interval), reach)
+    }
+
+    fn intervals_beyond(&self, enclosure: [Interval; 3], reach: &Rational) -> bool {
         let line = &self.frame.line;
-        let from: [Interval; 3] = std::array::from_fn(|i| {
-            enclosure[i].to_interval() - Interval::from_rational(&line.origin[i])
-        });
+        let from: [Interval; 3] =
+            std::array::from_fn(|i| enclosure[i] - Interval::from_rational(&line.origin[i]));
         let d: [Interval; 3] = std::array::from_fn(|i| Interval::from_rational(&line.direction[i]));
         let w = [
             from[1] * d[2] - from[2] * d[1],
@@ -339,6 +342,31 @@ impl Reading<'_> {
         let distance = w[0].square() + w[1].square() + w[2].square();
         let reach = Interval::from_rational(reach).square();
         (distance - reach).lo() > 0.0
+    }
+
+    // Positive spline weights put the entire curve or carrier in the
+    // control box. If that box misses the bore, so does every chord used
+    // for winding. Otherwise keep the existing adaptive interval proof.
+    fn controls_beyond<'a>(
+        &mut self,
+        controls: impl Iterator<Item = &'a Point3>,
+        reach: &Rational,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        let mut bounds: Option<[Interval; 3]> = None;
+        for point in controls {
+            dec.charge_work(1)?;
+            let Some(xyz) = point.rational_components() else {
+                return Ok(false);
+            };
+            let next = xyz.map(Interval::from_rational);
+            bounds = Some(match bounds {
+                None => next,
+                Some(old) => std::array::from_fn(|i| old[i].hull(&next[i])),
+            });
+        }
+        self.boxes += 1;
+        Ok(bounds.is_some_and(|b| self.intervals_beyond(b, reach)))
     }
 
     /// The parameters that cut `curve` between `from` and `to` into pieces
@@ -601,6 +629,16 @@ fn drill(
             nodes.push(ends.to_vec());
             continue;
         }
+        if height.is_some()
+            && let Curve::BSpline(curve) = &edge.curve
+            && reading.controls_beyond(curve.controls(), &reach, dec)?
+        {
+            nodes.push(vec![
+                Reading::at(&edge.curve, from, dec)?,
+                Reading::at(&edge.curve, to, dec)?,
+            ]);
+            continue;
+        }
         let cuts = reading.clear_pieces(
             &edge.curve,
             [from, to],
@@ -665,6 +703,12 @@ fn drill(
                 depth: dot(&from, frame.axis(), dec)?,
                 entry: outward.sign() == Sign::Negative,
             });
+            continue;
+        }
+        if height.is_some()
+            && let Surface::BSpline(surface) = &face.surface
+            && reading.controls_beyond(surface.carrier().controls().iter(), &frame.radius, dec)?
+        {
             continue;
         }
         // The parameter rectangle of the face: its trims' ends, and the

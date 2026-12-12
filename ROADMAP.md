@@ -229,5 +229,5 @@ An assembly interference command is out of scope unless the kernel clash work ma
 
 ## Kernel maintenance
 
-- **Run-ahead at one thread.** A request can finish when the thread count drops to one during a loop. The [run-ahead regression](crates/catallax-numbers/tests/run_ahead.rs) keeps the only worker busy while the writer takes back unclaimed work. The [region cache regression](crates/catallax-boolean/src/region.rs) compares exact answers and work at different thread counts in its own process.
+- **Run-ahead at one thread.** A request can finish when the thread count drops to one during a loop. The [run-ahead regression](crates/catallax-numbers/src/ahead.rs) keeps the only worker busy while the writer takes back unclaimed work. The [region cache regression](crates/catallax-boolean/src/region.rs) compares exact answers and work at different thread counts in its own process.
 - To stress the original hang, prebuild with `cargo test --release -p catallax-boolean --lib --no-run`, then run `CATALLAX_THREADS=1 timeout 40s cargo test --release -p catallax-boolean --lib` 120 times. Use plain Cargo so the Boolean tests share a process.

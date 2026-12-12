@@ -649,55 +649,6 @@ fn a_pool_larger_than_the_thread_count_still_serves_a_waiting_loop() {
     }
 }
 
-#[test]
-fn waiting_loops_leave_unclaimed_items_to_the_writer_at_one_thread() {
-    use std::{sync::mpsc, thread, time::Duration};
-
-    let _setting = SETTING.lock().unwrap_or_else(|e| e.into_inner());
-    for whole_items in [false, true] {
-        set_threads(NonZeroUsize::new(2));
-        set_run_ahead_wait(true);
-        let (entered, started) = mpsc::channel();
-        let (release, hold) = mpsc::channel::<()>();
-        let (done, finished) = mpsc::channel();
-        let writer = thread::spawn(move || {
-            static SITE: AheadSite = AheadSite::new();
-            let mut dec = Decider::default();
-            let hold = Mutex::new(hold);
-            let item = move |index, _: &mut Decider| {
-                if index == 1 {
-                    entered.send(()).unwrap();
-                    let _ = hold.lock().unwrap().recv();
-                }
-            };
-            if whole_items {
-                let mut ahead = ValuesAhead::new(&SITE, &dec, 3);
-                assert_eq!(ahead.take(0, &mut dec, || item), None);
-                assert_eq!(
-                    ahead.take(2, &mut dec, || |_, _| unreachable!("already handed over")),
-                    None
-                );
-            } else {
-                RunAhead::new(&SITE, &dec, 3).at(0, || item);
-            }
-            let _ = done.send(());
-        });
-        // One worker is inside item 1; no worker can finish or claim item 2
-        // until the writer returns and the test releases it.
-        let completed = started
-            .recv_timeout(Duration::from_secs(10))
-            .and_then(|()| {
-                set_threads(NonZeroUsize::new(1));
-                finished.recv_timeout(Duration::from_secs(10))
-            });
-        drop(release);
-        set_threads(None);
-        set_run_ahead_wait(false);
-        completed.unwrap_or_else(|err| panic!("whole_items={whole_items}: {err}"));
-        writer.join().unwrap();
-    }
-}
-
 // A pool worker works to the writer's deadline, and the writer waits for a
 // worker's item no longer than its own deadline.
 #[test]

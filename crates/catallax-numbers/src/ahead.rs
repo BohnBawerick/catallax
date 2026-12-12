@@ -1584,6 +1584,8 @@ impl Job {
     fn wait_for_workers(&self) {
         let mut finished = lock(&self.finished);
         while *finished < self.len && threads() > 1 {
+            #[cfg(test)]
+            tests::notify_waiting_writer();
             finished = self
                 .all_finished
                 .wait(finished)
@@ -2272,4 +2274,84 @@ macro_rules! values_ahead {
         static SITE: $crate::AheadSite = $crate::AheadSite::new();
         $crate::ValuesAhead::new(&SITE, $dec, $len)
     }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{process::Command, sync::mpsc, thread};
+
+    thread_local! {
+        static WAITING_WRITER: Cell<Option<mpsc::Sender<()>>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn notify_waiting_writer() {
+        if let Some(ready) = WAITING_WRITER.take() {
+            ready.send(()).unwrap();
+        }
+    }
+
+    #[test]
+    fn waiting_loops_leave_unclaimed_items_to_the_writer_at_one_thread() {
+        const CHILD: &str = "CATALLAX_WAITING_LOOPS_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "ahead::tests::waiting_loops_leave_unclaimed_items_to_the_writer_at_one_thread",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+
+        const TIMEOUT: Duration = Duration::from_secs(10);
+        set_run_ahead_wait(true);
+        for whole_items in [false, true] {
+            set_threads(NonZeroUsize::new(2));
+            let (entered, started) = mpsc::channel();
+            let (ready, waiting) = mpsc::channel();
+            let (release, hold) = mpsc::channel::<()>();
+            let (done, finished) = mpsc::channel();
+            let writer = thread::spawn(move || {
+                static SITE: AheadSite = AheadSite::new();
+                WAITING_WRITER.set(Some(ready));
+                let mut dec = Decider::default();
+                let hold = Mutex::new(hold);
+                let item = move |index, _: &mut Decider| {
+                    if index == 1 {
+                        entered.send(()).unwrap();
+                        let _ = hold.lock().unwrap().recv();
+                    }
+                };
+                if whole_items {
+                    let mut ahead = ValuesAhead::new(&SITE, &dec, 3);
+                    assert_eq!(ahead.take(0, &mut dec, || item), None);
+                    assert_eq!(
+                        ahead.take(2, &mut dec, || |_, _| unreachable!("already handed over")),
+                        None
+                    );
+                } else {
+                    RunAhead::new(&SITE, &dec, 3).at(0, || item);
+                }
+                done.send(()).unwrap();
+            });
+            started.recv_timeout(TIMEOUT).unwrap();
+            waiting.recv_timeout(TIMEOUT).unwrap();
+            set_threads(NonZeroUsize::new(1));
+            finished
+                .recv_timeout(TIMEOUT)
+                .unwrap_or_else(|err| panic!("whole_items={whole_items}: {err}"));
+            drop(release);
+            writer.join().unwrap();
+        }
+    }
 }

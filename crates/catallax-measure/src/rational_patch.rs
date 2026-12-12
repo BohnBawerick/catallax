@@ -1027,14 +1027,12 @@ impl Band {
                                 (Some(rule), Some(area)) if native => {
                                     area.integrate(u, v, rule, work)
                                 }
-                                // Only grouped walls keep their own error
-                                // account; any other band reports as before.
                                 (Some(rule), _) => program.parameter_tensor_panel(
                                     u,
                                     v,
                                     rule,
                                     self.fitted,
-                                    native && copies.is_some(),
+                                    native,
                                     work,
                                 ),
                                 (None, _) => program.parameter_tensor_rectangle(u, v, work),
@@ -1094,8 +1092,7 @@ fn accumulate(
 mod tests {
     use super::*;
 
-    #[test]
-    fn mixed_area_accounts_for_both_axes_and_reuses_paid_panels() {
+    fn mixed_band(copies: Option<Vec<u64>>) -> Band {
         fn power16(mut value: Expr<'_>) -> Expr<'_> {
             for _ in 0..4 {
                 value = value.square();
@@ -1104,18 +1101,36 @@ mod tests {
         }
         let k = Builder::default();
         let unit = RealPoly::constant(2, Real::one());
-        let mut band = Band {
+        Band {
             spans: vec![
                 PatchProgram::Tensor(k.finish(&[k.input(0)]), NativeArea::new(&unit, &unit)),
                 PatchProgram::Tensor(k.finish(&[power16(k.input(0)) * power16(k.input(1))]), None),
             ],
-            copies: Some(vec![1, 2]),
+            copies,
             kept: None,
             marginal: false,
             fitted: true,
             best: None,
             cache: None,
-        };
+        }
+    }
+
+    #[test]
+    fn an_ungrouped_ball_span_reports_to_the_grid_it_is_cut_on() {
+        let mut band = mixed_band(None);
+        let dec = Decider::default();
+        let mut work = Work::new(dec.policy(), 128, dec.policy().max_work, &dec).unwrap();
+        work.native_area = true;
+        work.tensor_depth = [1, 1];
+        band.integrate(&[], 0, false, &mut work, None).unwrap();
+        assert!(work.tensor_quadrature_dominates);
+        assert!(!work.quadrature_dominates);
+        assert!(work.tensor_error.into_iter().all(|error| error > 1e-20));
+    }
+
+    #[test]
+    fn mixed_area_accounts_for_both_axes_and_reuses_paid_panels() {
+        let mut band = mixed_band(Some(vec![1, 2]));
         let dec = Decider::default();
         let mut cold = Work::new(dec.policy(), 128, dec.policy().max_work, &dec).unwrap();
         cold.native_area = true;

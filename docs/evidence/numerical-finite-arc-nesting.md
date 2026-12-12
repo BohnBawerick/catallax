@@ -18,7 +18,7 @@ At a split arc, two joins to the same declared end cancel when they return to th
 
 Two complete recorded fixtures distinguish these cases:
 
-- Split the inner arc of radius 1.00001 at zero and reverse the normal and parameters of the next quarter. Move the shared declared join inward by 0.00098 mm. A tiny half-disk 0.001015 mm inward has a 0.001 mm witness disk that hits the cancelling joins but misses the true arcs.
+- Split the inner arc of radius 1.00001 at 0.000001 radians. Reverse the next arc's parameters and scale its normal by −√3 and its reference direction by √2. Its center and squared radius use the exact zero √(3 + 2√2) − (1 + √2). Move the shared declared join inward by 0.00098 mm. A tiny half-disk 0.001015 mm inward has a 0.001 mm witness disk that hits the cancelling joins but misses the true arcs. The exact predicate compares centers and squared radii, proves parallel axes by their cross product, and proves direction by the sign of their dot product. It runs only when an intervening join needs an identity certificate. If the required proof exhausts its budget, admission returns `numerical.invalid-trim` instead of assuming the joins are separate.
 - Route the outer loop through a radius-10,000,000 mm edge-on arc at the witness height. Its projected carrier spans the witness; its finite span from x = 2 to x ≈ 1.5 does not. When the carrier test ties, enclose the finite span as four rational quadratics. Their weights are positive, so the direction from the witness is that of the numerator. A subspan contracts to its chord only when its three Bernstein controls and the two endpoint representatives lie in the same open coordinate half-plane. A span that cannot be separated at clearance precision leaves the winding unresolved.
 
 ## Precision floor
@@ -35,17 +35,33 @@ The new checks keep the projected carrier coefficients from the frames already e
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Recorded half-disk in the bay, false admission removed | 11,830 | 11,710 | 324,889 | 378,738 | **16.57%** |
 | Distant edge-on span, false admission removed | 22,854 | 22,654 | 308,683 | 388,870 | **25.98%** |
-| Reversed circle at the join, false admission removed | 16,522 | 16,366 | 530,379 | 598,248 | **12.80%** |
+| Algebraically reparameterized circle at the join, false admission removed | 45,753 | 46,214 | 559,234 | 638,726 | **14.21%** |
 | Recorded half-disk with displaced UV end, still admitted | 11,830 | 11,830 | 322,704 | 414,943 | **28.58%** |
 | Disjoint tilted holes, private loop check, either order | 14,784 | 14,784 | 397,990 | 467,181 | **17.39%** |
 | Precision tie, witness inside the inner radius | 23,094 | 23,094 | 345,818 | 494,705 | **43.05%** |
 | Precision tie, witness outside the inner radius | 22,604 | 22,604 | 344,705 | 493,586 | **43.19%** |
 
-All seven synthetic comparisons exceed the 10% total-work threshold. None needs a larger allowance. Run `cargo test -p catallax-topology --lib numerical::analytic::`. For the totals, record `work.used + work.refunded + work.uncharged` from the operation budget around each call, using the same fixtures on main.
+All seven synthetic comparisons exceed the 10% total-work threshold. Every unchanged admission keeps its allowance. The uncapped exact proof for the algebraic split charges 461 units more than main's false admission. At main's 45,753-unit cap, the public call still returns `numerical.invalid-trim` without exhausting the request. Run `cargo test -p catallax-topology --lib numerical::analytic::`. For the totals, record `work.used + work.refunded + work.uncharged` from the operation budget around each call, using the same fixtures on main.
 
 ## Phase 6 census
 
-All 822 frozen passing controls produced identical observer responses on main (`e7cfc6d584eae2aac854a0177edc447393c3eafd`) and the measured kernel (`c334011088931ba1f0a37dbd2c38d58045a8f875`) at each allowance. That comparison includes admission, tier, proof, charged work and exported STEP hashes. The observer does not issue exact geometry queries. Total work includes refunded and uncharged work. The shipping rerun uses the same main revision and the full checkout including this evidence.
+**Final reviewed revision: 822/822 identical observer responses at each allowance; no new refusals.** The comparison covers admission, tier, proof, charged work and exported STEP hashes. The observer does not issue exact geometry queries. Total work includes refunded and uncharged work.
+
+Base: `e7cfc6d584eae2aac854a0177edc447393c3eafd`. The final target is the evidence commit itself, not its kernel-only parent `1a70e7bc5d79b5066d9414344249bf581c9f8eb1`. Resolve that exact commit in the reviewed branch's history with:
+
+```sh
+target=$(git rev-parse 'HEAD^{/^Record the 1a70e7bc finite-arc census at the reviewed head$}')
+test "$(git rev-parse "$target^")" = 1a70e7bc5d79b5066d9414344249bf581c9f8eb1
+```
+
+The pull request records the literal target SHA from the completed shipping run. Keeping that literal outside the commit avoids changing the target to insert its own hash.
+
+| Allowance | SHA-256, main report | SHA-256, final target report |
+| --- | --- | --- |
+| 20 million | `d67a5561343c18e9901e4082d1949b9d3eb9b65797c882e85989f43c71b3a632` | `7de1d63a26d85987b4e028413a7426555a93a08c0bac80bf0cce06aea20c60ca` |
+| Uncapped | `f3c51c40bb1599815686724d5c8990651390667168475c9d51eb775963e4b9a9` | `1be958477c43b59f4ad961d64ce5b359c408437fd2d3ef723610e5798814bc86` |
+
+Each report hashes 822 LF-terminated, compact JSON rows in model-ID order: `[id,[response_sha256,[[open_charged,open_total],[export_charged,export_total]]]]`. The response hash uses sorted JSON keys and ASCII escaping after removing only `work_refunded` and `work_uncharged`; an absent export stage contributes `[0,0]`. The report hashes differ because total work changed. The normalized response hashes match model by model.
 
 | Allowance | Stage | Charged, both | Total, main | Total, head |
 | --- | --- | ---: | ---: | ---: |

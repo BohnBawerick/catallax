@@ -270,9 +270,7 @@ fn axial_ellipse_extrusion_admits_with_retained_rims_and_exports() {
     );
 }
 
-#[test]
-fn cone_beside_elliptic_bore_keeps_its_native_body() {
-    use catallax_import::tolerant::opened::{self, BodyView};
+fn stock_with_conical_bore() -> String {
     use common::r;
 
     let mut holes = std::collections::BTreeMap::new();
@@ -296,7 +294,13 @@ fn cone_beside_elliptic_bore_keeps_its_native_body() {
         "0.4636476090008061",
         true,
     );
-    let input = elliptic_bore(stock.finish_product());
+    stock.finish_product()
+}
+
+#[test]
+fn cone_beside_elliptic_bore_keeps_its_native_body() {
+    use catallax_import::tolerant::opened::{self, BodyView};
+    let input = elliptic_bore(stock_with_conical_bore());
     let mut dec = Decider::default();
     let file = opened::open_step(
         input.as_bytes(),
@@ -318,6 +322,68 @@ fn cone_beside_elliptic_bore_keeps_its_native_body() {
     assert_eq!(body.tier, opened::Tier::TolerantSolid);
     assert_eq!(body.counts[0], 8, "six box faces and both bore walls");
     assert_eq!(body.roots.len(), 1);
+}
+
+#[test]
+fn conical_bore_beside_an_adaptive_spline_offset_keeps_its_numerical_body() {
+    use catallax_import::tolerant::opened::{self, BodyView};
+    use catallax_numbers::{Rational, with_operation_budget};
+
+    // Offset the x=0 face. Its trims stay on the flat part; the double
+    // interior knot and rising tail still require a whole-carrier certificate.
+    let stock = stock_with_conical_bore();
+    let plane = stock.lines().find(|l| l.contains("=PLANE(")).unwrap();
+    let mut points = String::new();
+    let rows: Vec<_> = [-6, 6, 18, 42, 54, 66]
+        .into_iter()
+        .zip([0., 0., 0., 0., 3., 9.])
+        .enumerate()
+        .map(|(i, (y, rise))| {
+            let first = 3000 + 2 * i;
+            for (j, z) in [-1, 3].into_iter().enumerate() {
+                points.push_str(&format!(
+                    "#{}=CARTESIAN_POINT('',({:.1},{y}.,{z}.));\n",
+                    first + j,
+                    rise - 4.5
+                ));
+            }
+            format!("(#{first},#{})", first + 1)
+        })
+        .collect();
+    let face = plane.split_once('=').unwrap().0;
+    let input = stock.replace(plane, &format!("{points}#3020=B_SPLINE_SURFACE_WITH_KNOTS('',3,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,(4,2,4),(2,2),(0.,0.5,1.),(0.,1.),.UNSPECIFIED.);\n{face}=OFFSET_SURFACE('',#3020,4.5,.F.);",rows.join(",")));
+    let (opened, _) = with_operation_budget(u64::MAX, || {
+        opened::open_step(
+            input.as_bytes(),
+            &sha256_hex(input.as_bytes()),
+            &StepId::new("offset-and-cone").unwrap(),
+            Default::default(),
+            &mut Decider::default(),
+        )
+    });
+    let opened = opened.unwrap();
+    let Some(BodyView::Numerical(body)) = opened.body(0) else {
+        panic!("{:?}", opened.bodies()[0]);
+    };
+    assert_eq!(body.counts().faces, 8);
+    let Some(StepImport::Numerical(product)) = opened.admission(0) else {
+        unreachable!()
+    };
+    let offset_face = stock
+        .lines()
+        .find(|l| l.contains("=ADVANCED_FACE("))
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .0;
+    assert!(
+        product
+            .record()
+            .face_tolerances
+            .iter()
+            .any(|t| t.face == offset_face
+                && Rational::parse(&t.deviation_upper_mm).unwrap() > Rational::zero())
+    );
 }
 
 #[test]

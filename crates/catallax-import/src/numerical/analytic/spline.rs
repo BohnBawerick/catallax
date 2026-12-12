@@ -142,9 +142,9 @@ pub(crate) struct OffsetFits {
     fits: Vec<CachedFit>,
     refused: Option<LegacyRefusal>,
     prepared: Option<(crate::geometry_source::RetainedGeometry, PreparedMeridian)>,
-    /// The first pass refused a closed edge on a closed carrier, which the
-    /// extended pass reads as a rim round it.
-    closed_rim: bool,
+    /// The first failed ordinary rim fit, retained until the extended pass
+    /// either finds a different lift or returns this same refusal.
+    closed_rim: Option<(String, usize, usize, ImportError)>,
 }
 
 struct LegacyRefusal {
@@ -222,11 +222,30 @@ impl OffsetFits {
     /// Whether the first pass left something for the extended pass: a
     /// refused offset fit it may retry, or a closed rim it reads.
     pub(crate) fn wants_retry(&self) -> bool {
-        self.refused.is_some() || self.closed_rim
+        self.refused.is_some() || self.closed_rim.is_some()
     }
 
-    pub(super) fn note_closed_rim(&mut self) {
-        self.closed_rim = true;
+    pub(super) fn record_rim(
+        &mut self,
+        face: &str,
+        boundary: usize,
+        use_index: usize,
+        error: &ImportError,
+    ) {
+        self.closed_rim = Some((face.to_owned(), boundary, use_index, error.clone()));
+    }
+
+    pub(super) fn failed_rim(
+        &self,
+        face: &str,
+        boundary: usize,
+        use_index: usize,
+    ) -> Option<&ImportError> {
+        self.closed_rim
+            .as_ref()
+            .and_then(|(key, row, slot, error)| {
+                (key == face && *row == boundary && *slot == use_index).then_some(error)
+            })
     }
 
     pub(super) fn prepare_retry(&mut self, dec: &mut Decider) -> Result<bool, ImportError> {
@@ -932,9 +951,10 @@ impl Carrier {
         sense: Sense,
         options: &n::NumericalOptions,
         extended: bool,
+        previous: Option<&ImportError>,
         native: &mut Vec<NumericalNativeTrim>,
         dec: &mut Decider,
-    ) -> Result<[[Rational; 2]; 2], ImportError> {
+    ) -> Result<([[Rational; 2]; 2], bool), ImportError> {
         let mut interval = edge.parameters.clone();
         interval.sort();
         // The u/v ends at the low and high parameter.
@@ -943,15 +963,27 @@ impl Carrier {
         } else {
             [vertex_uv[1], vertex_uv[0]]
         };
+        let seam_candidate = extended && self.winds(edge) && self.near_closed_seam(ends[0]);
+        if !seam_candidate && let Some(error) = previous {
+            return Err(error.clone());
+        }
         let range = interval.each_ref().map(f64_of);
         let binary64 = binary64_curve(&edge.curve)?;
-        let (ends, winding) = if extended && self.winds(edge) {
-            let lifted = self.rim_ends(face, edge, binary64.as_ref(), range, ends, dec)?;
+        let (ends, winding) = if seam_candidate {
+            let lifted = match self.rim_ends(face, edge, binary64.as_ref(), range, ends, dec) {
+                Ok(lifted) => lifted,
+                Err(error) => return Err(previous.cloned().unwrap_or(error)),
+            };
             let axis = (0..2).find(|&axis| lifted[0][axis].total_cmp(&lifted[1][axis]).is_ne());
             (lifted, axis)
         } else {
             (ends, None)
         };
+        if winding.is_none()
+            && let Some(error) = previous
+        {
+            return Err(error.clone());
+        }
         let tolerance = f64_of(&options.tolerance_mm);
         let drop_limit = tolerance / DROP_SHARE as f64;
         let fit_limit = tolerance / FIT_SHARE as f64;
@@ -984,8 +1016,9 @@ impl Carrier {
             }
         };
         if let Some(axis) = winding {
-            return Ok(bind(
-                self.rim_curve(edge, &interval, axis, ends, fit_limit, dec)?,
+            return Ok((
+                bind(self.rim_curve(edge, &interval, axis, ends, fit_limit, dec)?),
+                true,
             ));
         }
         let width = [
@@ -1068,7 +1101,7 @@ impl Carrier {
                 continue;
             };
             let curve = self.exact_uv(&fit.curve, &interval, dec)?;
-            return Ok(bind(curve));
+            return Ok((bind(curve), false));
         }
         Err(refused(face, failure))
     }
@@ -1079,6 +1112,15 @@ impl Carrier {
         edge.vertices[0] == edge.vertices[1]
             && matches!(edge.curve, Curve::Circle(_))
             && (self.closed[0] ^ self.closed[1])
+    }
+
+    fn near_closed_seam(&self, uv: [f64; 2]) -> bool {
+        let min = [self.domain.min.x, self.domain.min.y];
+        let max = [self.domain.max.x, self.domain.max.y];
+        (0..2).any(|axis| {
+            let near = 1e-6 * (max[axis] - min[axis]);
+            self.closed[axis] && (uv[axis] - min[axis] <= near || max[axis] - uv[axis] <= near)
+        })
     }
 
     /// The u/v ends of a closed edge whose vertex lies on the seam of a
@@ -1115,11 +1157,6 @@ impl Carrier {
         }
         for axis in 0..2 {
             if !self.closed[axis] {
-                continue;
-            }
-            let width = max[axis] - min[axis];
-            let near = 1e-6 * width;
-            if ends[0][axis] - min[axis] > near && max[axis] - ends[0][axis] > near {
                 continue;
             }
             for slot in 0..2 {
@@ -1786,6 +1823,113 @@ fn p22_offset_basis(
         OffsetBasis::Other => panic!("the fixture must have a spline offset basis"),
     };
     (decimal_parameters(basis, dec).unwrap(), distance)
+}
+
+#[cfg(test)]
+#[path = "../../../tests/common/elliptical_extrusion.rs"]
+mod elliptic_fixture;
+
+#[test]
+fn p22_staggered_complete_ellipses_refuse_the_derived_generator() {
+    let paired = elliptic_fixture::SOURCE
+        .replace(
+            "#33=EDGE_LOOP('',(#27,#28,#29,#30));",
+            "#33=EDGE_LOOP('',(#27));\n#60=EDGE_LOOP('',(#29));\n#61=FACE_BOUND('',#60,.T.);",
+        )
+        .replace("'curved side',(#36)", "'curved side',(#36,#61)");
+    let read_wall = |step: &str| {
+        let mut file = p22_offset_file(step);
+        let solid = &mut file.solids[0];
+        solid.faces.retain(|f| f.name == "#39");
+        assert_eq!(solid.faces.len(), 1);
+        definition(
+            solid,
+            &mut Vec::new(),
+            &mut SplineParts::default(),
+            &n::NumericalOptions::default(),
+            Some((SplineFamily::Extended, &mut OffsetFits::default())),
+            &mut Decider::default(),
+        )
+    };
+    assert_eq!(read_wall(&paired).unwrap().edges.len(), 3);
+    let staggered = paired.replace(
+        "#4=CARTESIAN_POINT('',(-2.,0.,3.));",
+        "#4=CARTESIAN_POINT('',(0.,1.,3.));",
+    );
+    let Err(ImportError::Numerical(error)) = read_wall(&staggered) else {
+        panic!("a straight seam cannot connect the two authored vertices");
+    };
+    assert_eq!(error.code, "import.numerical-unsupported-family");
+    assert!(error.detail.contains("share one generatrix"), "{error:?}");
+}
+
+#[test]
+fn p22_interior_anchor_hole_keeps_its_first_fit_refusal() {
+    let q = Rational::from_i64;
+    let mut dec = Decider::default();
+    // Four sides of a closed prism. A closed circular hole with a single
+    // vertex in the interior of the first chart is not a rim on its seam.
+    let ring = [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 0)];
+    let controls = ring
+        .into_iter()
+        .flat_map(|(x, y)| [0, 1].map(|z| [q(x), q(y), q(z)]))
+        .collect();
+    let source = RationalSplineSurface::new(
+        [1, 1],
+        [
+            [0, 0, 1, 2, 3, 4, 4].map(q).to_vec(),
+            [0, 0, 1, 1].map(q).to_vec(),
+        ],
+        [5, 2],
+        controls,
+        vec![q(1); 10],
+        &dec,
+    )
+    .unwrap();
+    let carrier = binary64_carrier(source, &mut dec).unwrap();
+    let f = p22_offset_file(include_str!(
+        "../../../tests/fixtures/offset-spline-ridge.step"
+    ));
+    let face = &f.solids[0].faces[0];
+    let half = Rational::from_ratio(1, 2).unwrap();
+    let hole = n::NumericalEdge {
+        key: "interior-hole".into(),
+        vertices: [0, 0],
+        parameters: [q(0), turn()],
+        curve: Curve::Circle(Circle {
+            center: point(&[-half.clone(), half.clone(), half]),
+            normal: vector(&[q(0), q(0), q(1)]),
+            ref_dir: vector(&[q(1), q(0), q(0)]),
+            radius_sq: q(1).into(),
+        }),
+    };
+    let fit = |extended, previous, dec: &mut Decider| {
+        carrier.trim(
+            face,
+            0,
+            0,
+            &hole,
+            [[0.5, 0.5]; 2],
+            Sense::Same,
+            &Default::default(),
+            extended,
+            previous,
+            &mut Vec::new(),
+            dec,
+        )
+    };
+    let first = fit(false, None, &mut dec).unwrap_err();
+    let mut cache = OffsetFits::default();
+    cache.record_rim(&face.name, 0, 0, &first);
+    let (retry, work) = catallax_numbers::with_operation_budget(1, || {
+        fit(true, cache.failed_rim(&face.name, 0, 0), &mut dec)
+    });
+    let (ImportError::Numerical(first), Err(ImportError::Numerical(retry))) = (first, retry) else {
+        panic!("expected the original geometric refusal");
+    };
+    assert!(first.detail.contains("interior-hole"), "{first:?}");
+    assert_eq!((retry.code, retry.detail), (first.code, first.detail));
+    assert_eq!(work.used, 0);
 }
 
 #[test]

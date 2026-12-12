@@ -1,5 +1,8 @@
 //! Cone chart constraints through the public native-trim build entry.
 #[allow(dead_code)]
+#[path = "common/periodic.rs"]
+mod cylinder;
+#[allow(dead_code)]
 #[path = "common/cones.rs"]
 mod fixture;
 
@@ -11,7 +14,7 @@ fn native_seam(d: &n::NumericalDefinition) -> n::NumericalNativeTrim {
     let face = d
         .faces
         .iter()
-        .find(|f| matches!(f.surface, Surface::Cone(_)))
+        .find(|f| matches!(f.surface, Surface::Cone(_) | Surface::Cylinder(_)))
         .unwrap();
     let (use_index, trim) = face.loops[0]
         .iter()
@@ -126,14 +129,28 @@ fn native_cone_trims_keep_complete_positive_height_and_periodic_domains() {
 }
 
 #[test]
-fn sloping_paired_cone_cells_bound_the_complete_native_hull_not_its_u_box() {
+fn sloping_paired_cells_bound_the_complete_native_hull_not_its_u_box() {
+    for (definition, error) in [
+        (
+            fixture::positive_bore(),
+            "numerical.native-cone-domain-unverified",
+        ),
+        (
+            cylinder::bore(),
+            "numerical.native-cylinder-domain-unverified",
+        ),
+    ] {
+        check_sloping_cell(definition, error);
+    }
+}
+
+fn check_sloping_cell(mut definition: n::NumericalDefinition, expected: &str) {
     use catallax_numbers::Rational;
-    let mut definition = fixture::positive_bore();
     let drift = Rational::parse("0.000000000001").unwrap();
     let face = definition
         .faces
         .iter_mut()
-        .find(|face| matches!(face.surface, Surface::Cone(_)))
+        .find(|face| matches!(face.surface, Surface::Cone(_) | Surface::Cylinder(_)))
         .unwrap();
     for uv in face
         .loops
@@ -172,7 +189,7 @@ fn sloping_paired_cone_cells_bound_the_complete_native_hull_not_its_u_box() {
     let face = definition
         .faces
         .iter()
-        .find(|face| matches!(face.surface, Surface::Cone(_)))
+        .find(|face| matches!(face.surface, Surface::Cone(_) | Surface::Cylinder(_)))
         .unwrap();
     let mut values = face
         .loops
@@ -210,5 +227,5 @@ fn sloping_paired_cone_cells_bound_the_complete_native_hull_not_its_u_box() {
     let error =
         n::build_with_native_trims(definition, vec![binding], options, &mut Decider::default())
             .unwrap_err();
-    assert_eq!(error.code, "numerical.native-cone-domain-unverified");
+    assert_eq!(error.code, expected);
 }

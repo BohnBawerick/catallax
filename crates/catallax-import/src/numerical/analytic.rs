@@ -276,6 +276,7 @@ fn definition(
     let mut built = Vec::with_capacity(solid.faces.len());
     let family = spline.as_ref().map(|(family, _)| *family);
     let extended = family == Some(SplineFamily::Extended);
+    let mut uses_new_writer = false;
     for face in &solid.faces {
         dec.charge_work(1)?;
         if let crate::Surface::Retained(source) = &face.surface {
@@ -286,6 +287,7 @@ fn definition(
         } else {
             None
         };
+        uses_new_writer |= elliptic.is_some();
         let spline_carrier = match spline.as_mut() {
             Some((_, offsets)) if elliptic.is_none() => spline::carrier(
                 solid,
@@ -397,19 +399,21 @@ fn definition(
                             sense,
                             options,
                             extended,
+                            spline.as_ref().and_then(|(_, offsets)| {
+                                offsets.failed_rim(&face.name, loops.len(), trims.len())
+                            }),
                             &mut parts.native,
                             dec,
                         );
-                        // The first pass reads no rim round a closed carrier.
-                        // It leaves a note, and the extended pass tries one.
-                        if fitted.is_err()
+                        if let Err(error) = &fitted
                             && !extended
                             && carrier.winds(&result.edges[index])
                             && let Some((_, offsets)) = spline.as_mut()
                         {
-                            offsets.note_closed_rim();
+                            offsets.record_rim(&face.name, loops.len(), trims.len(), error);
                         }
-                        let uv = fitted?;
+                        let (uv, lifted_rim) = fitted?;
+                        uses_new_writer |= lifted_rim;
                         trims.push(n::NumericalTrim {
                             tag: catallax_topology::numerical::CopyTag::Independent,
                             edge: index,
@@ -426,6 +430,7 @@ fn definition(
                         let mut start = parameters(a, face, dec)?;
                         start_u(&mut start, trims.last(), dec)?;
                         let end = parameters(b, face, dec)?;
+                        uses_new_writer = true;
                         let uv = spline::CylinderChart::new(frame, radius)?.trim(
                             face,
                             loops.len(),
@@ -543,6 +548,18 @@ fn definition(
         }
         let same_sense = face.same_sense ^ elliptic.is_some_and(|e| e.reversed);
         built.push((face, analytic, spline_carrier, loops, same_sense));
+    }
+    if uses_new_writer
+        && solid.faces.iter().any(|face| {
+            matches!(
+                face.surface,
+                crate::Surface::Cone(..) | crate::Surface::Cone45(..)
+            )
+        })
+    {
+        return Err(unsupported(
+            "cannot export an extended curved face beside a cone",
+        ));
     }
     // A spline face's exact carrier is built once every face's trims fit,
     // so a face that cannot be trimmed refuses before that work.
@@ -1075,20 +1092,6 @@ fn outside_family(
     dec: &mut Decider,
 ) -> Result<(), ImportError> {
     let extended = family == SplineFamily::Extended;
-    // Each new extended admission needs the curved writer, which cannot
-    // write cones. Existing cone admissions have already had their turn.
-    if extended
-        && file.solids.iter().flat_map(|s| &s.faces).any(|f| {
-            matches!(
-                f.surface,
-                crate::Surface::Cone(..) | crate::Surface::Cone45(..)
-            )
-        })
-    {
-        return Err(unsupported(
-            "cannot export an extended curved face beside a cone",
-        ));
-    }
     for face in file.solids.iter().flat_map(|solid| &solid.faces) {
         if matches!(
             face.surface,

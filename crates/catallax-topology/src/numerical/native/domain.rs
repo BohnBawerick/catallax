@@ -27,9 +27,13 @@ pub(super) fn check(
             }
         }
     }
-    let cone_turn =
-        matches!(face.surface, Surface::Cone(_)).then(|| Ball::pi(BITS).lo().mul_pow2(1));
-    let cell = if cone_turn
+    let angular_code = match face.surface {
+        Surface::Cone(_) => Some("numerical.native-cone-domain-unverified"),
+        Surface::Cylinder(_) => Some("numerical.native-cylinder-domain-unverified"),
+        _ => None,
+    };
+    let period = angular_code.map(|_| Ball::pi(BITS).lo().mul_pow2(1));
+    let cell = if period
         .as_ref()
         .is_some_and(|turn| &bounds[0][1] - &bounds[0][0] >= *turn)
     {
@@ -71,7 +75,7 @@ pub(super) fn check(
                         && !cell.contains_control(&control, dec)?
                     {
                         return Err(Refusal::new(
-                            "numerical.native-cone-domain-unverified",
+                            angular_code.expect("paired angular cell"),
                             format!(
                                 "face {} edge {}: the complete native-curve hull leaves its paired affine fundamental cell",
                                 face.key, edge.key
@@ -106,8 +110,8 @@ pub(super) fn check(
             }
         }
     }
-    if let Some(turn) = cone_turn {
-        if bounds[1][0].sign() != Sign::Positive {
+    if let Some(turn) = period {
+        if matches!(face.surface, Surface::Cone(_)) && bounds[1][0].sign() != Sign::Positive {
             return Err(Refusal::new(
                 "numerical.native-cone-domain-unverified",
                 "the complete native-curve hull must stay strictly above the cone apex",
@@ -116,7 +120,7 @@ pub(super) fn check(
         let width = &bounds[0][1] - &bounds[0][0];
         if width >= turn && cell.is_none() {
             return Err(Refusal::new(
-                "numerical.native-cone-domain-unverified",
+                angular_code.expect("periodic domain"),
                 "the complete native-curve hull needs a regular angular chart or one paired fundamental cell",
             ));
         }

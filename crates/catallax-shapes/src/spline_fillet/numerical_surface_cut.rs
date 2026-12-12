@@ -196,6 +196,8 @@ impl NumericalSplineFillet {
         let rail = usize::from(rails[0].3 * norm(rails[0].1) <= limit);
         let (base, direction, middle, half, _) = rails[rail];
         let speed = norm(direction);
+        let [lo, hi] = strip.domain()[0];
+        let in_domain = |u: &Rational| lo <= u && u <= hi;
         let offset = dot(
             std::array::from_fn(|i| seed_xyz[i] - (base[i] + middle * direction[i])),
             direction,
@@ -203,14 +205,15 @@ impl NumericalSplineFillet {
         let toward = if half * speed > limit && offset.abs() > limit {
             offset.signum()
         } else {
-            let at = seed[0].to_f64_nearest() + middle;
             let touches = rails.iter().any(|(base, _, _, _, at_seed)| {
                 *at_seed && norm(radial(std::array::from_fn(|i| seed_xyz[i] - base[i]))) <= limit
             });
+            let below = &seed[0] + &rational(middle - half)?;
+            let above = &seed[0] + &rational(middle + half)?;
             match (
                 touches,
                 half * speed > limit,
-                [at - half, at + half].map(|u| (0.0..=1.0).contains(&u)),
+                [in_domain(&below), in_domain(&above)],
             ) {
                 (true, true, [false, true]) => 1.0,
                 (true, true, [true, false]) => -1.0,
@@ -221,7 +224,6 @@ impl NumericalSplineFillet {
                 }
             }
         };
-        let [lo, hi] = strip.domain()[0];
         let on_wall = |u: &Rational, v: &Rational, dec: &mut Decider| {
             let xyz = strip.evaluate_box([u, u], [v, v], 128, dec)?;
             let mut uv = neighbour
@@ -237,9 +239,9 @@ impl NumericalSplineFillet {
         // Newton cannot reach it by stepping through the end of the chart.
         let (_, _, centre, span, _) = rails[0];
         let first = &seed[0] + &rational(centre + toward * span)?;
-        if &first < lo || &first > hi {
+        if !in_domain(&first) {
             let other = &seed[0] + &rational(centre - toward * span)?;
-            if lo <= &other && &other <= hi {
+            if in_domain(&other) {
                 let (_, [angle, height]) = on_wall(&other, &zero, dec)?;
                 *seed = [other, angle, height];
             }
@@ -255,7 +257,7 @@ impl NumericalSplineFillet {
             };
             let root = middle + toward * half;
             let u = &seed[0] + &rational(root)?;
-            if &u < lo || &u > hi {
+            if !in_domain(&u) {
                 return Err(bad("the seeded crossing is outside the translated strip"));
             }
             if self.spine().problem.morph(&u) != 0.0 {

@@ -335,12 +335,11 @@ impl Context {
         target: &StepId,
         tool: BodyId,
         kind: catallax_recipe::BooleanKind,
-        operation: &Step,
+        step: &StepId,
         recipe: &Recipe,
         dec: &mut Decider,
     ) -> Result<(), Refusal> {
         let source = Arc::clone(&self.bodies[target]);
-        let step = &operation.id;
         let fit = tolerance::own_fitted(&source.body.tolerances().floor_mm, None).target_mm;
         let shells = crate::boolean_tolerant::tool_shells(model, tool, &fit, dec)?;
         let built = crate::boolean_tolerant::boolean(
@@ -645,7 +644,9 @@ impl Context {
             // Walk first. A clear band keeps the same charged read of the
             // source ring vertices, including when the walk refuses.
             let ring_starts = if !ball && rings {
-                Some(crate::numerical_embedding::ring_vertex_positions(model, target.body, dec)?)
+                Some(crate::numerical_embedding::ring_vertex_positions(
+                    model, target.body, &keep, dec,
+                )?)
             } else {
                 None
             };

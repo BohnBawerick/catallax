@@ -348,17 +348,18 @@ fn planar_tangent_cut_keeps_the_transverse_seed_branch() {
         flat: q("3/2"),
         setback: q("2"),
     };
-    for (heights, seed, wall_z, angle, sign) in [
-        (vec![-4, 4], "0.72", 0, "1.047", 1),
-        (vec![0, 3, 8], "0", 0, "1.047", 1),
+    for (heights, start, seed, wall_z, angle, sign) in [
+        (vec![-4, 4], "0", "0.72", 0, "1.047", 1),
+        (vec![0, 3, 8], "0", "0", 0, "1.047", 1),
         // The lower crossing selected by the angle is off the strip.
         // The ordinary solver can still follow the positive crossing.
-        (vec![0, 8], "0", 0, "-1.047", 1),
-        (vec![0, 8], "0", 3, "-1.047", -1),
-        (vec![0, 8], "0", 3, "1.047", 1),
+        (vec![0, 8], "0", "0", 0, "-1.047", 1),
+        (vec![0, 8], "0", "0", 3, "-1.047", -1),
+        (vec![0, 8], "0", "0", 3, "1.047", 1),
+        (vec![0, 8], "-1/4", "0", 0, "0", 1),
     ] {
         let degree = heights.len() - 1;
-        let first = Rational::from_i64(i64::from(heights[0]));
+        let first = Rational::from_i64(i64::from(heights[0])) + q(start) * q("8");
         let guide = BSplineCurve::new(
             degree,
             [vec![q("0"); degree + 1], vec![q("1"); degree + 1]].concat(),
@@ -380,7 +381,7 @@ fn planar_tangent_cut_keeps_the_transverse_seed_branch() {
         let spine = NumericalFilletSpine::walk_with_law(
             supports,
             guide,
-            [q("0"), q("1")],
+            [q(start), q("1")],
             [[q("-1"), first.clone()], [q("-1"), -first]],
             tolerance.clone(),
             law,
@@ -401,9 +402,26 @@ fn planar_tangent_cut_keeps_the_transverse_seed_branch() {
             &mut dec,
         )
         .unwrap();
-        let cut = strip
-            .tangent_cylinder_cut(wall, [q(seed), q(angle), q("0")], &mut dec)
-            .unwrap();
+        let seed = [q(seed), q(angle), q("0")];
+        let cut = strip.tangent_cylinder_cut(wall.clone(), seed.clone(), &mut dec);
+        if start == "-1/4" {
+            let mut control_seed = seed;
+            control_seed[0] = q("1e-400");
+            let control = strip.tangent_cylinder_cut(wall, control_seed, &mut dec);
+            assert_eq!(
+                cut.as_ref()
+                    .map(|cut| cut.tau_ends())
+                    .map_err(|error| error.code),
+                control
+                    .as_ref()
+                    .map(|cut| cut.tau_ends())
+                    .map_err(|error| error.code),
+            );
+            if control.is_err() {
+                continue;
+            }
+        }
+        let cut = cut.unwrap();
         let [x, y, z] = cut
             .curve()
             .evaluate_box([&q("0"), &q("0")], 128, &dec)

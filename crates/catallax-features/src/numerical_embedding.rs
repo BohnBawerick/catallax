@@ -1206,7 +1206,7 @@ fn embed(
             position,
         });
     }
-    let (ring_vertices, _) = rings::vertices(model, body, &mut vertices, dec)?;
+    let (ring_vertices, _) = rings::vertices(model, body, &BTreeSet::new(), &mut vertices, dec)?;
     let edge_ends: BTreeMap<EdgeId, [usize; 2]> = model
         .edges_of_body(body)
         .into_iter()
@@ -2102,10 +2102,11 @@ pub(crate) struct RingStarts {
 pub(crate) fn ring_vertex_positions(
     model: &Model,
     body: BodyId,
+    selected: &BTreeSet<EdgeId>,
     dec: &mut Decider,
 ) -> Result<RingStarts, Refusal> {
     let mut vertices = Vec::new();
-    let (rings, inside_quadrant) = rings::vertices(model, body, &mut vertices, dec)?;
+    let (rings, inside_quadrant) = rings::vertices(model, body, selected, &mut vertices, dec)?;
     let positions = rings
         .into_iter()
         .map(|(edge, index)| (edge, vertices[index].position.clone()))

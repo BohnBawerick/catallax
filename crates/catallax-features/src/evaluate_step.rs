@@ -460,7 +460,7 @@ fn build(
                 if lumps == 1 || (*kind == BooleanKind::Subtract && lumps > 1) {
                     require_material(model, &[tool.body])?;
                     catallax_numbers::record_operation_path("boolean.tolerant");
-                    context.boolean(model, target, tool.body, *kind, step, recipe, dec)?;
+                    context.boolean(model, target, tool.body, *kind, &step.id, recipe, dec)?;
                     return Ok(Value::Numerical);
                 }
             }

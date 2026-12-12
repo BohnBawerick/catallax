@@ -99,6 +99,7 @@ fn meridians(
 pub(super) fn vertices(
     model: &Model,
     body: BodyId,
+    selected: &BTreeSet<EdgeId>,
     vertices: &mut Vec<NumericalVertex>,
     dec: &mut Decider,
 ) -> Result<(BTreeMap<EdgeId, usize>, bool), Refusal> {
@@ -138,7 +139,8 @@ pub(super) fn vertices(
         // An interior start requires splitting a native guide segment.
         // If a step hides the seam, defer that work until after embedding.
         let quarter = phase / std::f64::consts::FRAC_PI_2;
-        inside_quadrant |= (quarter - quarter.round()).abs() > SAME_MERIDIAN;
+        inside_quadrant |=
+            selected.contains(&id) && (quarter - quarter.round()).abs() > SAME_MERIDIAN;
         let point = frame.point(phase);
         let position = [exact(point[0])?, exact(point[1])?, exact(point[2])?];
         rings.insert(id, vertices.len());

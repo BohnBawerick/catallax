@@ -420,24 +420,34 @@ cross product sets its direction, which reverses when the surfaces swap.
 
 The attempt has a 32,000-unit local limit, even on a standalone call with
 no request budget. A cold call can therefore prove the same circle as a
-cached call. The proof charges rational reads by limb count and uses the
-decider's size-priced arithmetic and comparisons. Before
-building the circle, it reserves 16 units per limb of its center, normal,
-reference direction and squared radius for the real constructors. A decline
-refunds its charges and returns the **original** refusal. Neither the generic
-search limits nor the scorer changed.
+cached call. The proof reserves work before realizing each rational weight,
+control or plane coordinate, including divisions in an extracted Bézier
+span. It reads each control once. A center, normal or reference direction
+that matches the plane frame reuses the existing coordinates. For each new
+real coordinate and the squared radius it reserves 16 units per limb.
+A decline refunds its charges and returns the **original** refusal. Neither
+the generic search limits nor the scorer changed.
+
+The large-weight regression extracts a full span with constant weight
+$(2^{6400}+1)/2^{6400}$ and cuts it with a plane whose reference direction
+is $\sqrt{2}X$. The nonrational reference keeps the pair cache from realizing
+the Cartesian controls first. The circle attempt stops within its local
+limit, preserving the cell-search refusal and the outer request budget.
 
 ### Four-pose replay
 
-Base `e7cfc6d584ea`, kernel candidate `4dd28af457b5`, public corpus
+Base `e7cfc6d584ea`, kernel candidate `0f6175b62386`, public corpus
 `b04c8a6093a8b3505d865d1dd874ec3879ccb1f9`. Release `ssi_case`,
 119 pairs per pose, unmodified `gsi` scorer at `1e-6`, 100,000,000 work units
 per pair. Each cell below is before → after; a single count is unchanged.
 
 The first replay at `e47033170224` also applies to `22aeb5133611`, which
 changed only this evidence file. After narrowing the trigger and bounding
-standalone calls, we replayed all 476 pair/pose combinations at `4dd28af457b5`.
-The comparisons against the base were identical, including work.
+standalone calls, `4dd28af457b5` and its evidence-only successor `b285aa2872d2`
+gave the same comparisons. The final replay at `0f6175b62386` includes the
+budgeted rational reads. Relative to `b285aa2872d2`, all 476 pair/pose
+results and verdicts agree, and only the 16 new circles cost less work.
+The tables compare that final kernel with the base.
 
 | `intersect.rational-patch-section` by cause | As given | Moved | Turned | Scaled |
 | --- | ---: | ---: | ---: | ---: |
@@ -475,12 +485,13 @@ geometry, charged and refunded work, and scorer verdict.
 
 | Tiny loop radius | As given | Moved | Turned | Scaled |
 | --- | ---: | ---: | ---: | ---: |
-| `1e-4`, `1e-6` (each) | **7,211 → 7,986** | **7,211 → 8,014** | **7,686 → 8,714** | **7,211 → 8,013** |
-| `1e-5` | 9,531 → 10,350 | 9,531 → 10,398 | **10,006 → 11,105** | 9,560 → 10,425 |
-| `1e-7` | 9,560 → 10,379 | 9,860 → 10,727 | **10,035 → 11,134** | 9,560 → 10,425 |
+| `1e-4`, `1e-6` (each) | 7,211 → 7,662 | 7,211 → 7,720 | 7,686 → 8,417 | 7,211 → 7,873 |
+| `1e-5` | 9,531 → 10,013 | 9,531 → 10,078 | 10,006 → 10,782 | 9,560 → 10,272 |
+| `1e-7` | 9,560 → 10,042 | 9,860 → 10,407 | 10,035 → 10,811 | 9,560 → 10,272 |
 
-Bold flags a work increase over 10% (charged plus refunded). All ten flags
-are newly answered loops, with no refunded work. No untouched run increased.
+No row exceeded the 10% threshold for charged work or charged plus refunded
+work. The largest increase was 9.51% on two turned loops. None of the 16
+newly answered runs refunded work. No untouched run increased.
 
 ## The tracer's candidates on the corpus
 

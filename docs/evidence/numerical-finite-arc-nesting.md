@@ -35,6 +35,8 @@ The point test first asks whether cancelling every candidate through the point c
 
 **Open efficiency cases:** A circle normal `(0, 2^-100, −√3)` can leave the projected boxes overlapping even though a rational component disproves parallelism. A zero reference component can also hide a rational center mismatch inside `0 * sqrt(...)`. Either form may spend unnecessary proof work; neither justifies changing the polygon verdict without proof.
 
+Two review limits remain open. If the deadline passes during the cheap arc proof, a proven bad trim can be reported before the next deadline check. The zero-allowance fixtures establish the admission verdict, but do not independently measure whether an implementation tried an identity before falling back. Neither case demonstrates a new false admission or a refusal of a valid face.
+
 ## Precision floor
 
 The guarantee stops where comparisons tie at the 128-bit precision of clearance. An unresolved winding keeps main's polygon verdict, not a new refusal. `main_admission_of_a_strict_gap_that_ties_at_clearance_precision` exercises recorded admission on both sides of the inner arc of a half-annulus. The inner radius is the fourth root of 1.0002. A half-disk's nearest point lies on the unit direction `(9999,200)/10001`, just outside or just inside that radius. A 512-bit enclosure **in the test only** separates both points from the arc by at least `2^-160`, more than the recorded tolerance of `2^-180`. Both distances lie strictly inside the same 128-bit radius enclosure. Main admitted both. Refusing the tie would lose the disjoint face; retaining main also retains the unresolved overlap.

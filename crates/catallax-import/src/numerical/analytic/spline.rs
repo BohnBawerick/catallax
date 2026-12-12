@@ -590,7 +590,8 @@ fn atlas(
     Ok(Surface::BSpline(SplineSupport::RationalAtlas(atlas)))
 }
 
-/// Whether the first and last control rows of each parameter coincide.
+/// Called after exact extraction at the active knots: the outer rows of
+/// this clamped net are its boundary curves, not the STEP net's raw rows.
 fn closed_axes(source: &RationalSplineSurface) -> [bool; 2] {
     let [nu, nv] = source.control_count();
     let controls = source.controls();
@@ -1785,6 +1786,42 @@ fn p22_offset_basis(
         OffsetBasis::Other => panic!("the fixture must have a spline offset basis"),
     };
     (decimal_parameters(basis, dec).unwrap(), distance)
+}
+
+#[test]
+fn p22_unclamped_equal_rows_do_not_close_the_active_boundaries() {
+    for axis in 0..2 {
+        let mut dec = Decider::default();
+        let q = Rational::from_i64;
+        let uniform = (0..7).map(q).collect();
+        let linear = vec![q(0), q(0), q(1), q(1)];
+        let (degrees, knots, count) = if axis == 0 {
+            ([2, 1], [uniform, linear], [4, 2])
+        } else {
+            ([1, 2], [linear, uniform], [2, 4])
+        };
+        let mut points = Vec::new();
+        for u in 0..count[0] {
+            for v in 0..count[1] {
+                let ij = [u, v];
+                points.push([q([0, 1, -1, 0][ij[axis]]), q(0), q(ij[1 - axis] as i64)]);
+            }
+        }
+        let net =
+            RationalSplineSurface::new(degrees, knots, count, points, vec![q(1); 8], &dec).unwrap();
+        let carrier = binary64_carrier(net, &mut dec).unwrap();
+        let controls = carrier.source.controls();
+        let last = if axis == 0 {
+            (count[0] - 1) * count[1]
+        } else {
+            count[1] - 1
+        };
+        assert_eq!(&controls[0][0] - &controls[last][0], q(1));
+        assert!(
+            !carrier.closed[axis],
+            "distinct active boundaries cannot support a periodic seam"
+        );
+    }
 }
 
 #[cfg(test)]

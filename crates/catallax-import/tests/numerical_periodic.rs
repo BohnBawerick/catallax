@@ -296,7 +296,7 @@ fn cone_beside_elliptic_bore_keeps_its_native_body() {
         "0.4636476090008061",
         true,
     );
-    let input = elliptic_bore(stock.finish());
+    let input = elliptic_bore(stock.finish_product());
     let mut dec = Decider::default();
     let file = opened::open_step(
         input.as_bytes(),
@@ -311,6 +311,13 @@ fn cone_beside_elliptic_bore_keeps_its_native_body() {
         "{:?}",
         file.bodies()[0]
     );
+    let selected = file.export_step_document(&mut dec).unwrap();
+    let [body] = selected.bodies() else {
+        panic!("expected the stock as one exported prototype");
+    };
+    assert_eq!(body.tier, opened::Tier::TolerantSolid);
+    assert_eq!(body.counts[0], 8, "six box faces and both bore walls");
+    assert_eq!(body.roots.len(), 1);
 }
 
 #[test]

@@ -1075,10 +1075,9 @@ fn outside_family(
     dec: &mut Decider,
 ) -> Result<(), ImportError> {
     let extended = family == SplineFamily::Extended;
-    // The curved writer handles elliptic extrusions, but cannot write a cone.
-    // Leave mixed bodies at the tier reached by the established passes.
+    // Each new extended admission needs the curved writer, which cannot
+    // write cones. Existing cone admissions have already had their turn.
     if extended
-        && has_ellipse_extrusion_declaration(file)
         && file.solids.iter().flat_map(|s| &s.faces).any(|f| {
             matches!(
                 f.surface,
@@ -1087,7 +1086,7 @@ fn outside_family(
         })
     {
         return Err(unsupported(
-            "cannot export an elliptic extrusion beside a cone",
+            "cannot export an extended curved face beside a cone",
         ));
     }
     for face in file.solids.iter().flat_map(|solid| &solid.faces) {

@@ -109,9 +109,8 @@ fn finite_curve(
 
 /// The written u/v curve of an edge use over the edge's written parameters.
 ///
-/// A closed circle's written parameters end at one whole turn, which no
-/// decimal holds. With `cover` the last written knot is the next decimal at
-/// or above that end, so the written curve spans the whole edge.
+/// For a full circular rim on a rational carrier, both written end knots
+/// must cover the target interval even if rounding would move one inward.
 pub(super) fn uv_curve(
     source: &BSplineCurve,
     parameters: &[Rational; 2],
@@ -146,28 +145,30 @@ pub(super) fn uv_curve(
         }
         knots
     };
-    let end = target_parameters[0]
-        .clone()
-        .max(target_parameters[1].clone());
-    if cover && knots.last().is_some_and(|last| last < &end) {
-        // One unit of the last written digit is at most this step, and the
-        // nearest decimal to a value lies within half a unit of it.
-        let mut step = end.abs();
-        for _ in 1..options.significant_digits {
-            step = &step / &Rational::from_i64(10);
-        }
-        let raised = written(&(&end + &step), options)?;
-        errors.spline.max_parameter_error = errors
-            .spline
-            .max_parameter_error
-            .clone()
-            .max(&raised - &end);
-        let last = knots.last().expect("a spline has knots").clone();
-        for knot in knots.iter_mut().rev() {
-            if *knot != last {
-                break;
+    if cover {
+        for (side, end) in target_parameters.iter().enumerate() {
+            let last = knots.len() - 1;
+            let old = &knots[if side == 0 { 0 } else { last }];
+            if (side == 0 && old <= end) || (side == 1 && old >= end) {
+                continue;
             }
-            *knot = raised.clone();
+            // A step at least one unit of the last written digit, outward.
+            let mut step = end.abs();
+            for _ in 1..options.significant_digits {
+                step = &step / &Rational::from_i64(10);
+            }
+            let outward = written(&if side == 0 { end - &step } else { end + &step }, options)?;
+            let error = (&outward - end).abs();
+            errors.spline.max_parameter_error =
+                errors.spline.max_parameter_error.clone().max(error);
+            let old = old.clone();
+            for offset in 0..knots.len() {
+                let knot = &mut knots[if side == 0 { offset } else { last - offset }];
+                if *knot != old {
+                    break;
+                }
+                *knot = outward.clone();
+            }
         }
     }
     let controls = source

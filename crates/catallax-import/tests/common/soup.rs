@@ -806,7 +806,15 @@ impl Soup {
         }
     }
 
-    pub fn finish(mut self) -> String {
+    pub fn finish(self) -> String {
+        self.document(false)
+    }
+
+    pub fn finish_product(self) -> String {
+        self.document(true)
+    }
+
+    fn document(mut self, product: bool) -> String {
         let list = self
             .faces
             .iter()
@@ -814,18 +822,40 @@ impl Soup {
             .collect::<Vec<_>>()
             .join(",");
         let shell = self.w.add(format!("CLOSED_SHELL('',({list}))"));
-        self.w.add(format!("MANIFOLD_SOLID_BREP('soup',#{shell})"));
+        let solid = self.w.add(format!("MANIFOLD_SOLID_BREP('soup',#{shell})"));
+        let unit = solid + 2;
+        let context = self.w.add(format!("( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{unit})) REPRESENTATION_CONTEXT('',''))"));
+        self.w
+            .add("( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )".into());
+        if product {
+            let rep = self.w.add(format!(
+                "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#{solid}),#{context})"
+            ));
+            let app = self.w.add("APPLICATION_CONTEXT('mechanical')".into());
+            let pc = self
+                .w
+                .add(format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
+            let product = self.w.add(format!("PRODUCT('stock','stock','',(#{pc}))"));
+            let formation = self
+                .w
+                .add(format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
+            let dc = self
+                .w
+                .add(format!("PRODUCT_DEFINITION_CONTEXT('',#{app},'design')"));
+            let definition = self.w.add(format!(
+                "PRODUCT_DEFINITION('design','',#{formation},#{dc})"
+            ));
+            let shape = self
+                .w
+                .add(format!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"));
+            self.w
+                .add(format!("SHAPE_DEFINITION_REPRESENTATION(#{shape},#{rep})"));
+        }
         let mut out = String::from("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n");
         for (i, line) in self.w.lines.iter().enumerate() {
             out.push_str(&format!("#{}={};\n", i + 1, line));
         }
-        let base = self.w.lines.len() as u64;
-        out.push_str(&format!(
-            "#{}=( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{})) REPRESENTATION_CONTEXT('',''));\n#{}=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );\nENDSEC;\nEND-ISO-10303-21;\n",
-            base + 1,
-            base + 2,
-            base + 2
-        ));
+        out.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
         out
     }
 }

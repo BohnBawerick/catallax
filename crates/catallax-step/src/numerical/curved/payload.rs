@@ -356,18 +356,49 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
             w.dec.charge_work(1)?;
             intervals.insert(source.key.as_str(), (&source.parameters, edge));
         }
+        let mut rational_faces = None;
         for trim in &mut native_trims {
-            let (parameters, edge) = intervals
+            let &(parameters, edge) = intervals
                 .get(trim.edge.as_str())
                 .ok_or_else(|| bad("rounding-topology", "native trim lost its stable edge"))?;
             // A closed circle is written from zero up one whole turn, in
             // whichever direction the body ran it.
             let whole_turn =
                 matches!(edge.curve, Curve::Circle(_)) && edge.vertices[0] == edge.vertices[1];
-            let mut source = (*parameters).clone();
-            if whole_turn {
+            let (mut source, mut target);
+            let (from, to) = if whole_turn {
+                let faces = rational_faces.get_or_insert_with(|| {
+                    definition
+                        .faces
+                        .iter()
+                        .filter_map(|face| {
+                            matches!(
+                                face.surface,
+                                Surface::BSpline(
+                                    SplineSupport::RationalPatch(_)
+                                        | SplineSupport::RationalAtlas(_)
+                                )
+                            )
+                            .then_some(face.key.as_str())
+                        })
+                        .collect::<std::collections::BTreeSet<_>>()
+                });
+                if !faces.contains(trim.face.as_str()) {
+                    return Err(bad(
+                        "unsupported",
+                        "a fitted full-circle pcurve requires a rational spline carrier",
+                    ));
+                }
+                // Increasing curve parameter describes the same oriented circle
+                // on both carriers. closed_circle_parameters handles coedge sense.
+                source = parameters.clone();
+                target = edge.parameters.clone();
                 source.sort();
-            }
+                target.sort();
+                (&source, &target)
+            } else {
+                (parameters, &edge.parameters)
+            };
             if matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1] {
                 return Err(bad(
                     "unsupported",
@@ -376,8 +407,8 @@ pub(super) fn build(body: &NumericalBody, w: &mut Writer<'_>) -> Result<Payload,
             }
             trim.curve = spline::uv_curve(
                 &trim.curve,
-                &source,
-                &edge.parameters,
+                from,
+                to,
                 whole_turn,
                 &mut errors,
                 options,

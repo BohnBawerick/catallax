@@ -121,9 +121,9 @@ boss's root.
   has one loop: the two rails and its first section, used at both ends of the
   strip. See `crates/catallax-features/src/fillet_rolling_ring.rs`.
 
-A G2 strip whose edge runs on tangentially at an end into an edge it is not
-blended with now refuses before the walk, because no face cuts the strip off
-there.
+The second batch added a check for tangential strip ends before the walk.
+See the [recipe reference](../RECIPE.md#453-curvature-continuous-fillets)
+for the current rule.
 
 ### Checks
 

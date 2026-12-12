@@ -976,10 +976,9 @@ fn runs_on(
     Ok(false)
 }
 
-/// Refuses a strip whose edge runs on tangentially at an end into an edge it
-/// is not blended with: a face there is tangent to one of the strip's
-/// supports and holds the edge's continuation, so it cannot cut the strip
-/// off.
+/// Checks for end faces tangent to a strip support before the walk. A
+/// cylinder with a closed rim can cut at a cusp of its rim if it holds no
+/// tangent continuation of the selected edge.
 fn check_ends(
     model: &Model,
     body: BodyId,
@@ -1498,14 +1497,6 @@ impl Rounding<'_> {
     }
 }
 
-/// Reports a fillet neither construction built.
-///
-/// The exact builders' refusal is the one callers already read, so its code
-/// stays the outward one and its text comes first, with the rolling ball's
-/// cause after it. A radius limit is the exception, because it is the refusal
-/// the user can act on: one the rolling ball proved is reported as such, and
-/// one only the exact builders proved keeps its code, and either goes last so
-/// that a terminal `; radius limit` stays terminal.
 /// The fitted route's refusal under its own code, with the exact builders'
 /// refusal before it in the detail.
 fn fitted_refusal(exact: Refusal, mut numerical: Refusal) -> Refusal {
@@ -1516,6 +1507,9 @@ fn fitted_refusal(exact: Refusal, mut numerical: Refusal) -> Refusal {
     numerical
 }
 
+/// Keep the exact refusal code unless the fitted path proves a radius limit
+/// or rejects the corner setback. Put a reported radius limit last so callers
+/// can still parse it.
 fn both_refusals(mut exact: Refusal, numerical: Refusal) -> Refusal {
     const TOO_LARGE: &str = "fillet.radius-too-large";
     // A setback the corner cannot take is the request's own fault, and the

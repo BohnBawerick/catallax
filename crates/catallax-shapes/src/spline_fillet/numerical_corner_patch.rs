@@ -280,8 +280,8 @@ pub struct NumericalCornerPatch {
 
 impl NumericalCornerPatch {
     /// Fits the patch that closes three strips of `corner`'s radius and the
-    /// given section fullness. The three supports must be planes with
-    /// mutually perpendicular normals.
+    /// given section fullness. The plane supports must pass the squareness
+    /// check in RECIPE.md section 4.5.3.
     pub fn fit(
         corner: &NumericalFilletCorner,
         fullness: &Rational,

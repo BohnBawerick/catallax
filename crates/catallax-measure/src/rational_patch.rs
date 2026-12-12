@@ -794,6 +794,7 @@ impl Band {
             }
             return Ok(kept.values.clone());
         }
+        self.affordable(&plan, work)?;
         let depths = plan.depths;
         let rule = if rectangle || self.marginal {
             None
@@ -904,6 +905,7 @@ impl Band {
     ) -> Option<RecordedPanels> {
         let mut work = seed.panel_worker(dec);
         let plan = self.panel_plan(depth, rectangle, &work).ok()?;
+        self.affordable(&plan, &work).ok()?;
         let (values, charges) = catallax_numbers::record(|| {
             let rule = if rectangle || self.marginal {
                 None
@@ -918,6 +920,17 @@ impl Band {
             quadrature_dominates: work.quadrature_dominates,
             charges: charges?,
         })
+    }
+
+    fn affordable(&self, plan: &Panels, work: &Work) -> Result<(), Stop> {
+        if plan.counts[0]
+            .checked_mul(plan.counts[1])
+            .and_then(|cells| cells.checked_mul(self.spans.len()))
+            .is_none_or(|cells| cells as u64 > work.remaining())
+        {
+            return Err(Stop::Budget);
+        }
+        Ok(())
     }
 
     fn panel_plan(&self, depth: u32, rectangle: bool, work: &Work) -> Result<Panels, Stop> {
@@ -956,13 +969,6 @@ impl Band {
             counts,
             native,
         } = plan;
-        if counts[0]
-            .checked_mul(counts[1])
-            .and_then(|cells| cells.checked_mul(self.spans.len()))
-            .is_none_or(|cells| cells as u64 > work.remaining())
-        {
-            return Err(Stop::Budget);
-        }
         let axis = |index| -> Vec<_> {
             (0..=counts[index])
                 .map(|i| {
@@ -1129,6 +1135,20 @@ mod tests {
     }
 
     #[test]
+    fn a_grid_out_of_reach_is_refused_before_the_gauss_rule() {
+        let mut band = mixed_band(None);
+        let dec = Decider::default();
+        let mut work = Work::new(dec.policy(), 128, 100_000, &dec).unwrap();
+        work.native_area = true;
+        work.tensor_depth = [8, 8];
+        let before = work.remaining();
+        let refused = band.integrate(&[], 0, false, &mut work, None);
+        assert!(matches!(refused, Err(Stop::Budget)));
+        assert_eq!(work.remaining(), before);
+        assert!(!work.has_gauss_rule());
+    }
+
+    #[test]
     fn mixed_area_accounts_for_both_axes_and_reuses_paid_panels() {
         let mut band = mixed_band(Some(vec![1, 2]));
         let dec = Decider::default();
@@ -1173,12 +1193,20 @@ mod tests {
             for native_supported in order {
                 assert!(marginals.add_area(&weight, &unit, native_supported));
             }
-            let bands = marginals.finish();
-            let [band] = bands.as_slice() else {
+            let mut bands = marginals.finish();
+            let [band] = bands.as_mut_slice() else {
                 panic!("expected one congruent band for {order:?}");
             };
             assert_eq!(band.copies, Some(vec![2]));
-            assert!(band.has_native_area(), "{order:?}");
+            let dec = Decider::default();
+            let mut work = Work::new(dec.policy(), 64, dec.policy().max_work, &dec).unwrap();
+            work.native_area = true;
+            let area = band.integrate(&[], 0, false, &mut work, None).unwrap();
+            assert!(
+                area[0].contains(&Rational::from_ratio(64, 225).unwrap()),
+                "{order:?}: {area:?}"
+            );
+            assert!(work.native_quadrature_dominates, "{order:?}");
         }
     }
 

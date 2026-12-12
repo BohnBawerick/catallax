@@ -18,6 +18,11 @@ recipe up to that step, built from nothing.
 | part = threaded and spring | refuses `boolean.sampling-budget` at 155M work | 80,052,506 work, 341 faces |
 | part after the edit, spring rise 17.5 | not reached | 85,545,272 work, 343 faces |
 
+The committed first-step test uses the 100M application allowance. On
+main it reproduces the application-budget failure. A separate run observed
+`boolean.sampling-budget` at 155M work. The 100M test pins the application
+allowance.
+
 The [roadmap](../../ROADMAP.md) records the earlier run: 82,149,576 work
 for the part and 87,194,320 for the edit. The table measures the same
 recipes after the section enclosure stopped contracting the same root twice.

@@ -102,8 +102,8 @@ writer, not to this change.
 - Fixed-orientation arcs: the translated profile's exact net
   `P(u) + C(v) - C(0)`.
 - Curved profiles along spline paths and chains with a spline.
-- The screw sweep for the P8 spring and threaded boss, with spans of at
-  most an eighth of a turn as exact arcs and a proved bound on the axial
-  lift. This is P15 batch 2, a separate change.
+- The [second batch](p15-screw-sweep.md) added the screw sweep for the P8
+  spring and threaded boss. The [third batch](p15-spring-junction.md)
+  completed the P8 kernel build.
 - STEP export of a torus band bounded by tube circles, which the pipe bend
   needs, with a chart cut through the band rather than the legacy encoding.

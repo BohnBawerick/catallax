@@ -346,15 +346,16 @@ impl TracePiece {
         }
     }
 
-    /// Whether [`Self::enclose`] can give a tighter box than
-    /// [`Self::evaluate`] over a range, at the price of more arithmetic.
+    /// Whether this is a section piece for which [`Self::enclose`] tries
+    /// an additional derivative bound over a range.
     pub fn encloses_tighter(&self) -> bool {
         matches!(self.coords, TraceCoordinates::Section(_))
     }
 
-    /// The parameter of a section piece at a point of its branch in the
-    /// piece's cell; see [`catallax_shapes::SectionTracePiece::parameter_of`].
-    /// `None` for any other piece.
+    /// The exact parameter of a point on the section branch in this piece's
+    /// cell. A point beyond a clipped end can have a parameter outside
+    /// `[0, 1]`. Returns `None` for other trace types or points outside the
+    /// cell's part of the branch.
     pub fn section_parameter_of(
         &self,
         point: &Point3,
@@ -374,6 +375,7 @@ impl TracePiece {
     /// A proven box round the piece over all of `t`. Where [`Self::evaluate`]
     /// reads a spline span's polynomial, which can overstate a wide `t` by orders
     /// of magnitude, this cuts down its controls, so the box follows the curve.
+    /// A section piece can tighten its box with a midpoint and derivative bound.
     pub fn enclose(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 3], Refusal> {
         if let TraceCoordinates::Explicit(ExplicitTrace {
             span: Some(span), ..

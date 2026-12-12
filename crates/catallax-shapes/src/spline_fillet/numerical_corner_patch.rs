@@ -281,18 +281,18 @@ pub struct NumericalCornerPatch {
 impl NumericalCornerPatch {
     /// Fits the patch that closes three strips of `corner`'s radius and the
     /// given section fullness. The three supports must be planes with
-    /// mutually perpendicular contact directions.
+    /// mutually perpendicular normals.
     pub fn fit(
         corner: &NumericalFilletCorner,
         fullness: &Rational,
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        if !corner.plane_supported {
+        let Some(plane_axes) = &corner.plane_axes else {
             return Err(Refusal::new(
                 "fillet.unsupported-corner",
                 "a curvature-continuous corner patch needs three plane supports",
             ));
-        }
+        };
         let tolerance = corner.tolerance_mm().to_f64_nearest();
         let radius = corner.radius().to_f64_nearest();
         let fullness = fullness.to_f64_nearest();
@@ -302,24 +302,22 @@ impl NumericalCornerPatch {
                 "a corner patch needs a positive radius and a fullness in (0, 5/4]",
             ));
         }
-        let mut axes = [[0.0; 3]; 3];
-        for (axis, contact) in axes.iter_mut().zip(corner.contacts()) {
-            let reach: [f64; 3] =
-                std::array::from_fn(|i| (&contact[i] - &corner.centre()[i]).to_f64_nearest());
-            let length = norm(reach);
-            if !length.is_finite() || length <= 0.0 {
-                return Err(bad("a corner contact lies at the ball's centre"));
-            }
-            *axis = reach.map(|v| v / length);
-        }
+        let max_cosine_squared = Rational::parse("1e-18").expect("a decimal");
         for i in 0..3 {
-            if dot3(axes[i], axes[(i + 1) % 3]).abs() > 1e-9 {
+            let a = &plane_axes[i];
+            let b = &plane_axes[(i + 1) % 3];
+            let [x, y, z] = std::array::from_fn(|j| &a[j] * &b[j]);
+            if (x + y + z).square().hi() > max_cosine_squared {
                 return Err(Refusal::new(
                     "fillet.unsupported-corner",
                     "a curvature-continuous corner patch needs three faces square to each other",
                 ));
             }
         }
+        let axes = plane_axes.each_ref().map(|axis| {
+            axis.each_ref()
+                .map(|component| component.mid().to_f64_nearest())
+        });
         // The section between planes at a right angle: 6 w sin(45) over
         // 5 (1 + 2 sin(45)) of the contact distance to each next control.
         let sine = 0.5f64.sqrt();
@@ -675,6 +673,64 @@ mod tests {
         let refusal = NumericalCornerPatch::fit(&corner, &Rational::one(), &mut dec).unwrap_err();
         assert_eq!(refusal.code, "fillet.unsupported-corner");
         assert!(refusal.detail.contains("three plane supports"));
+    }
+
+    #[test]
+    fn the_patch_uses_support_planes_despite_contact_seed_residuals() {
+        let solve = |tilt: Rational, seed_shift: Rational, dec: &mut Decider| {
+            let supports = [
+                Plane {
+                    origin: Point3::new(q(0), q(-2), q(-2)),
+                    normal: Vector3::new(q(1), q(0), q(0)),
+                    ref_dir: Vector3::new(q(0), q(1), q(0)),
+                },
+                Plane {
+                    origin: Point3::new(q(-2), q(0), q(-2)),
+                    normal: Vector3::new(q(0), q(1), tilt.into()),
+                    ref_dir: Vector3::new(q(1), q(0), q(0)),
+                },
+                Plane {
+                    origin: Point3::new(q(-2), q(-2), q(0)),
+                    normal: Vector3::new(q(0), q(0), q(1)),
+                    ref_dir: Vector3::new(q(1), q(0), q(0)),
+                },
+            ]
+            .map(|plane| {
+                NumericalFilletSupport::new(Surface::Plane(plane), Rational::from_i64(-2), dec)
+                    .unwrap()
+            });
+            let zero = Rational::zero;
+            NumericalFilletCorner::solve(
+                &supports,
+                [[zero(), zero()], [seed_shift, zero()], [zero(), zero()]],
+                Rational::parse("1e-6").unwrap(),
+                dec,
+            )
+            .unwrap()
+        };
+        let mut dec = Decider::default();
+        let tilted = solve(Rational::parse("5e-9").unwrap(), Rational::zero(), &mut dec);
+        let Err(refusal) = NumericalCornerPatch::fit(&tilted, &Rational::one(), &mut dec) else {
+            panic!("a tilted support must refuse");
+        };
+        assert_eq!(refusal.code, "fillet.unsupported-corner");
+        let square = solve(Rational::zero(), Rational::parse("1e-8").unwrap(), &mut dec);
+        let patch = NumericalCornerPatch::fit(&square, &Rational::one(), &mut dec).unwrap();
+        let point = [
+            Rational::zero(),
+            Rational::from_i64(-2),
+            Rational::from_i64(-2),
+        ];
+        let [u, v] = patch.parameters(&point);
+        let fitted = patch
+            .surface()
+            .source()
+            .evaluate_box([&u, &u], [&v, &v], 128, &dec)
+            .unwrap();
+        for (coordinate, expected) in fitted.iter().zip(&point) {
+            let error = (&coordinate.mid() - expected).abs();
+            assert!(error <= Rational::parse("5e-7").unwrap(), "{error}");
+        }
     }
 
     #[test]

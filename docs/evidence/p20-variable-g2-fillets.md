@@ -352,4 +352,6 @@ work to the unit: the box edge 8,371, two edges 14,578, the pipe root
 - Two refactors remain open: discard guide-length measurements after placing
   a corner run, and share the guide-end comparison used by both radius-law
   paths. Neither changes a result, refusal code or recorded work.
-
+- The fitted rolling-ball path still counts selected edge ends before it
+  checks the same incidence for patch eligibility. Combining those scans
+  remains open.

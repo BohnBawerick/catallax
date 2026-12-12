@@ -175,48 +175,49 @@ impl NumericalRadiusLaw {
         };
         let [at_corner, at_flat, at_setback] =
             [at(corner, dec)?, at(flat, dec)?, at(setback, dec)?];
+        let transition = (&at_setback - &at_flat).abs().to_f64_nearest();
         let mut grid = 1.0f64;
-        while grid > (at_setback - at_flat).abs() / 32.0 {
+        while grid > transition / 32.0 {
             grid *= 0.5;
         }
         if grid <= 0.0 {
             return Err(bad("a corner's run is too short for the guide"));
         }
-        let outer = if from_start {
-            (at_setback / grid).floor() * grid
-        } else {
-            (at_setback / grid).ceil() * grid
-        };
-        let sixteenth = grid * ((outer - at_flat).abs() / (16.0 * grid)).round().max(1.0);
-        let inner = outer - away * 16.0 * sixteenth;
-        if (inner - at_corner) * away <= 0.0 {
+        let spacing = rational(grid)?;
+        let tick = &at_setback / &spacing;
+        let tick = if from_start { tick.floor() } else { tick.ceil() };
+        let outer = &Rational::from_integer(tick) * &spacing;
+        let flat_gap = (&outer - &at_flat).abs().to_f64_nearest();
+        let steps = (flat_gap / (16.0 * grid)).round().max(1.0);
+        let stride = &spacing * &rational(away * steps)?;
+        let inner = &outer - &stride.mul_pow2(4);
+        if (from_start && inner <= at_corner) || (!from_start && inner >= at_corner) {
             return Err(bad("a corner's run is too short for the guide"));
         }
-        let station = |k: i64| -> Result<Rational, Refusal> {
-            Ok(&rational(inner)? + &(&rational(away * sixteenth)? * &Rational::from_i64(k)))
-        };
-        law.marks = ZONE_STATIONS
-            .into_iter()
-            .map(station)
-            .collect::<Result<_, _>>()?;
+        let station = |k: i64| &inner + &(&stride * &Rational::from_i64(k));
+        law.marks = ZONE_STATIONS.into_iter().map(station).collect();
         law.marks.sort();
-        law.joints = ZONE_BREAKS
-            .into_iter()
-            .map(station)
-            .collect::<Result<_, _>>()?;
+        law.joints = ZONE_BREAKS.into_iter().map(station).collect();
         law.joints.sort();
         law.shape = Shape::Constant(Some(Zone {
-            corner: rational(at_corner)?,
-            flat: inner,
-            setback: outer,
+            corner: at_corner,
+            flat: inner.to_f64_nearest(),
+            setback: outer.to_f64_nearest(),
         }));
         Ok(law)
     }
 
     /// The guide parameter at an arc length from the guide's start: the
     /// share of arc length grows with the parameter.
-    fn parameter(&self, length: f64, dec: &mut Decider) -> Result<f64, Refusal> {
+    fn parameter(&self, length: f64, dec: &mut Decider) -> Result<Rational, Refusal> {
         let total = *self.lengths.last().expect("an end");
+        let [start, end] = self.guide.domain();
+        if length == 0.0 {
+            return Ok(start.clone());
+        }
+        if length == total {
+            return Ok(end.clone());
+        }
         let [first, last] = [self.breaks[0], *self.breaks.last().expect("an end")];
         let (mut low, mut high) = (
             first - 2.0 * total / self.speeds[0],
@@ -230,7 +231,7 @@ impl NumericalRadiusLaw {
                 high = middle;
             }
         }
-        Ok(0.5 * (low + high))
+        rational(0.5 * (low + high))
     }
 
     fn measured(
@@ -404,7 +405,7 @@ mod tests {
         )
         .unwrap();
         let run = NumericalCornerRun {
-            corner: Rational::from_i64(1),
+            corner: Rational::zero(),
             flat: Rational::from_i64(2),
             setback: Rational::from_i64(6),
         };
@@ -424,6 +425,13 @@ mod tests {
                     "end {end}: {station}"
                 );
             }
+            assert!(law.corner_run_in(&ends[0], &ends[1]));
+            let setback = if end == 0 {
+                law.marks().last()
+            } else {
+                law.marks().first()
+            };
+            assert_eq!(setback, Some(&ends[1 - end]));
             assert_eq!(law.morph(&ends[end]), 1.0, "end {end}");
             assert_eq!(law.morph(&ends[1 - end]), 0.0, "end {end}");
         }

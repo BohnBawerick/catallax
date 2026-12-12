@@ -158,6 +158,15 @@ fn saddle(weighted: bool, dec: &mut Decider) -> RationalPatch {
     .unwrap()
 }
 
+fn assert_parameters(at: [Real; 2], expected: &[Rational; 2]) {
+    for (value, coordinate) in at.into_iter().zip(expected) {
+        assert!(matches!(
+            Decider::default().sign(&(&value - &Real::from_rational(coordinate.clone()))),
+            catallax_numbers::Outcome::ProvenCoincident(_)
+        ));
+    }
+}
+
 #[test]
 fn another_requests_placement_cannot_override_its_limits() {
     use catallax_numbers::with_operation_budget;
@@ -170,6 +179,19 @@ fn another_requests_placement_cannot_override_its_limits() {
         warm.point_kept([1, 1], &uv, &mut Decider::default())
             .unwrap()
     });
+    let solve_work = [&cold, &warm].map(|patch| {
+        let (at, work) = with_operation_budget(1_000_000, || {
+            patch
+                .parameters_at(&point, &mut Decider::default())
+                .unwrap()
+                .unwrap()
+        });
+        assert_parameters(at, &uv);
+        work.used
+    });
+    assert!(solve_work[0] > 0);
+    assert_eq!(solve_work[0], solve_work[1]);
+
     for patch in [&cold, &warm] {
         for (limit, expired, expected) in [
             (0, false, "numbers.operation-budget"),
@@ -185,6 +207,41 @@ fn another_requests_placement_cannot_override_its_limits() {
             assert_eq!(refusal.code, expected);
         }
     }
+}
+
+#[test]
+fn reusing_a_standalone_decider_does_not_reuse_a_placement() {
+    let mut dec = Decider::default();
+    let patch = saddle(false, &mut dec);
+    let uv = [r("1/2"), r("1/2")];
+    let point = patch.point_kept([1, 1], &uv, &mut dec).unwrap();
+    let before = dec.stats().work;
+    let at = patch.parameters_at(&point, &mut dec).unwrap().unwrap();
+    assert!(dec.stats().work > before);
+    assert_parameters(at, &uv);
+}
+
+#[test]
+fn a_discarded_task_cannot_place_a_point_for_its_writer() {
+    use catallax_numbers::{OperationTask, operation_work_left, with_operation_budget};
+
+    let patch = saddle(false, &mut Decider::default());
+    let uv = [r("1/2"), r("1/2")];
+    let midpoint = p("1/2", "1/2", "1/4");
+    let (refusal, work) = with_operation_budget(1_000_000, || {
+        drop(OperationTask::capture().run(|| {
+            patch
+                .point_kept([1, 1], &uv, &mut Decider::default())
+                .unwrap()
+        }));
+        let mut writer = Decider::default();
+        writer
+            .charge_traversal(operation_work_left().unwrap() - 1)
+            .unwrap();
+        patch.parameters_at(&midpoint, &mut writer).unwrap_err()
+    });
+    assert_eq!(refusal.code, "numbers.operation-budget");
+    assert!(work.exhausted);
 }
 
 #[test]

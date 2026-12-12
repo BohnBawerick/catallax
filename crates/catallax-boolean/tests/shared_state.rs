@@ -38,16 +38,10 @@ const CRATES: [&str; 7] = [
 const MACHINERY: [&str; 2] = ["catallax-numbers/src/ahead.rs", "catallax-step/src/uv.rs"];
 
 const KNOWN: &[(&str, &str, Kind)] = &[
-    // These identify a proof's owner without storing proof data. An operation
-    // already owns its token; an unbudgeted decider creates its own on demand.
+    // The weak token identifies a budgeted writer and stores no proof.
     (
         "catallax-numbers/src/decider.rs",
         "request",
-        Kind::Uncharged,
-    ),
-    (
-        "catallax-numbers/src/decider.rs",
-        "standalone_proofs",
         Kind::Uncharged,
     ),
     // The thread-local scope drops its reciprocals on exit. Each logical

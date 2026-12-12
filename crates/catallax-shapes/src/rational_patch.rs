@@ -146,12 +146,18 @@ impl<T> Default for Placed<T> {
 }
 
 impl<T: Clone> Placed<T> {
-    fn list(&self) -> Option<std::sync::MutexGuard<'_, RequestPlaces<T>>> {
-        catallax_numbers::shared_caches().then(|| {
-            self.writer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        })
+    fn list(
+        &self,
+    ) -> Option<(
+        catallax_numbers::ProofOwner,
+        std::sync::MutexGuard<'_, RequestPlaces<T>>,
+    )> {
+        let owner = catallax_numbers::ProofOwner::current()?;
+        let lists = self
+            .writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some((owner, lists))
     }
     fn same(kept: &[Real; 3], point: &Point3) -> bool {
         kept.iter()
@@ -165,13 +171,9 @@ impl<T: Clone> Placed<T> {
             })
     }
     pub(crate) fn get(&self, point: &Point3, dec: &mut Decider) -> Result<Option<T>, Refusal> {
-        let Some(lists) = self.list() else {
+        let Some((owner, lists)) = self.list() else {
             return Ok(None);
         };
-        if lists.is_empty() {
-            return Ok(None);
-        }
-        let owner = dec.proof_owner();
         let found = lists
             .iter()
             .find(|(key, _)| *key == owner)
@@ -186,11 +188,10 @@ impl<T: Clone> Placed<T> {
             Ok(None)
         }
     }
-    pub(crate) fn keep(&self, point: &Point3, place: &T, dec: &mut Decider) {
-        let Some(mut lists) = self.list() else {
+    pub(crate) fn keep(&self, point: &Point3, place: &T, dec: &Decider) {
+        let Some((owner, mut lists)) = self.list() else {
             return;
         };
-        let owner = dec.proof_owner();
         let list = if let Some(index) = lists.iter().position(|(key, _)| *key == owner) {
             &mut lists[index].1
         } else {

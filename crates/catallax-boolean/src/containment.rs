@@ -232,11 +232,11 @@ fn wall_parity(
                 )
         })
     };
-    let ray = |model: &mut Model, direction, dec: &mut Decider| {
-        match ray_parity_owned(model, &others, point, direction, dec) {
-            Err(refusal) if !refusal.code.starts_with("numbers.") => Ok(None),
-            result => result,
-        }
+    let ray = |model: &mut Model, direction, dec: &mut Decider| match ray_parity_owned(
+        model, &others, point, direction, dec,
+    ) {
+        Err(refusal) if !refusal.code.starts_with("numbers.") => Ok(None),
+        result => result,
     };
     for direction in clear_directions() {
         let direction = direction.to_real();

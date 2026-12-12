@@ -76,7 +76,16 @@ impl RecipeCandidate {
 
 /// Whether the exact evaluator must not claim authority for this recipe.
 pub fn requires_numerical(recipe: &Recipe) -> bool {
-    recipe.steps.iter().any(|step| match &step.op {
+    recipe
+        .steps
+        .iter()
+        .any(|step| step_requires_numerical(&step.op))
+}
+
+/// Whether the exact evaluator stops at this operation for want of the
+/// sweep evaluator.
+pub fn step_requires_numerical(op: &Operation) -> bool {
+    match op {
         Operation::Path { segments, .. } => segments
             .iter()
             .any(|s| matches!(s, PathSegment::Helix { .. })),
@@ -85,7 +94,7 @@ pub fn requires_numerical(recipe: &Recipe) -> bool {
         }
         Operation::Loft { rails, .. } => !rails.is_empty(),
         _ => false,
-    })
+    }
 }
 
 pub(crate) fn path_needs_numerical(recipe: &Recipe, path: &StepId) -> bool {

@@ -204,7 +204,7 @@ cargo test -p catallax-cli --test numerical_step bend_recipe_builds_through_cata
 
 Every number in this section compares two source trees on one build host.
 The base is main at `fec6609e`, whose `crates/` tree is `dd8388bce08f`.
-The candidate is the `crates/` tree `d0fead9f7cc6`, which
+The candidate is the `crates/` tree `78f378bb3813`, which
 `git rev-parse HEAD:crates` prints at the commit that recorded this section.
 A later commit that changes only documents keeps that tree, so the numbers
 still describe it.
@@ -240,7 +240,7 @@ requests and the loft cut preflight all ask it. A request main answered, or
 refused for a reason of its own, never reaches a numerical evaluator.
 
 A scratch test sent the same 45 requests through `verification::answer` on
-both trees, base `fec6609e` and candidate `crates/` tree `d0fead9f7cc6`: 42
+both trees, base `fec6609e` and candidate `crates/` tree `78f378bb3813`: 42
 verifier requests and three application sweep builds. For
 each verifier request it recorded the following.
 
@@ -364,7 +364,9 @@ retry would spend that allowance and change the refusal.
 - A helix path after the selected bend gets the same
   `sweep.requires-numerical-evaluation` refusal in all three forms. A sweep
   ahead of the selected bend gets sweep preparation's
-  `deform.requires-numerical-evaluation` at the bend in all three.
+  `deform.requires-numerical-evaluation` at the bend in all three. The
+  explicit form starts no replay for it: the refusal is the same at the
+  allowance preparation used, with nothing refunded.
 - A sweep in a recipe that reads an embedded source keeps its refusal, in the
   numerical manifest, in all three forms.
 - A cut of a loft guided by a rail answers in all three forms with the
@@ -378,7 +380,7 @@ retry would spend that allowance and change the refusal.
 ### Parts scoreboard at 1M
 
 Release builds of the same two trees, base `fec6609e` and candidate
-`crates/` tree `d0fead9f7cc6`, ran the parts scoreboard at 1,000,000 units with
+`crates/` tree `78f378bb3813`, ran the parts scoreboard at 1,000,000 units with
 the recipe, field and comparison columns:
 `control-catallax.py parts parts --max-work 1000000 --compare`. All 18 parts
 completed on both, with no crash and no comparison disagreement.

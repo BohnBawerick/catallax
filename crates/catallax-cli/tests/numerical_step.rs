@@ -1074,6 +1074,19 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
         );
         assert_eq!(manifest["refusal"]["step"], "bent");
     }
+    // The explicit form starts no replay there. Its refusal is the same at
+    // the allowance preparation used, with nothing refunded.
+    let explicit =
+        json!({"format":"catallax-numerical-step/1","recipe":swept,"tolerance_mm":"0.01"});
+    let used = answer_recipe(explicit.clone(), &dir, 100_000_000)["work"]["used"]
+        .as_u64()
+        .unwrap();
+    let response = answer_recipe(explicit, &dir, used);
+    assert_eq!(
+        response["manifest"]["refusal"]["code"], "deform.requires-numerical-evaluation",
+        "{response}"
+    );
+    assert_eq!(response["work"]["refunded"], 0);
 
     // The same cut of a loft guided by a rail stops its exact prefix at the
     // loft, for want of the sweep evaluator, and goes on to sweep admission.

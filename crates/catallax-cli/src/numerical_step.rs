@@ -80,6 +80,16 @@ fn route(recipe: &Recipe, step: &StepId, refusal: &Refusal, plain: bool) -> Opti
     .then_some(Route::Hole)
 }
 
+/// Whether a step ahead of `step` needs the sweep evaluator, which is
+/// where the exact evaluation stops first.
+fn swept_before(recipe: &Recipe, step: &StepId) -> bool {
+    recipe
+        .steps
+        .iter()
+        .take_while(|entry| entry.id != *step)
+        .any(|entry| catallax_features::general_sweep::step_requires_numerical(&entry.op))
+}
+
 /// The bends and twists of a recipe.
 fn deformations(recipe: &Recipe) -> impl Iterator<Item = &StepId> {
     recipe
@@ -196,19 +206,14 @@ fn follow(
         )),
         Route::Retained => attempt(|| {
             let built = retained(dec);
-            // The verdict that opened this route stands in two cases. The
-            // evaluator stops at the same bend or twist, and the selected
-            // result does not read it. Or it stops at an earlier step for
-            // want of the sweep evaluator, whose preparation gave that
-            // verdict.
-            if let Err(BuildError::Geometry { step, refusal }) = &built {
-                let at = |id: &StepId| recipe.steps.iter().position(|entry| entry.id == *id);
-                let unread = step == stopped
-                    && !catallax_features::result_ancestry(recipe).contains(stopped);
-                let swept = SWEEP_REFUSALS.contains(&refusal.code) && at(step) < at(stopped);
-                if unread || swept {
-                    return None;
-                }
+            // The route may have opened at a bend or twist the selected
+            // result does not read. Where the evaluator cannot build that
+            // step either, the verdict that opened the route stands.
+            if let Err(BuildError::Geometry { step, .. }) = &built
+                && step == stopped
+                && !catallax_features::result_ancestry(recipe).contains(stopped)
+            {
+                return None;
             }
             Some(publish_recipe(built, recipe, out, export_tolerance, dec))
         }),
@@ -870,12 +875,14 @@ fn publish_explicit_recipe(
     // sweep admission by its text, before any exact evaluation.
     if files.is_empty() && catallax_features::general_sweep::requires_numerical(recipe) {
         let prepared = prepare_sweep(recipe, tolerance, dec);
-        // So no exact refusal has chosen a route here. Where preparation
-        // stops at a bend or twist, the retained evaluator is asked, as it
-        // is in the other request forms.
+        // So no exact refusal has chosen a route here. Preparation may
+        // stop at a bend or twist with no sweep step ahead of it. The
+        // exact evaluation would have stopped there too, so the retained
+        // evaluator is asked, as it is in the other request forms.
         if let Err(BuildError::Geometry { step, refusal }) = &prepared
             && !current_operation_work().exhausted
             && let Some(Route::Retained) = route(recipe, step, refusal, false)
+            && !swept_before(recipe, step)
             && let Some(response) = follow(
                 Route::Retained,
                 step,

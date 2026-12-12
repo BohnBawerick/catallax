@@ -108,7 +108,7 @@ For a vector `v`, `|v|` means `sqrt(v . v)` as a `Real`, and `v^` means `v / |v|
 
 ## Coverage
 
-`supports(a, b)` is true when both kinds are among `Plane`, `Cylinder`, `Cone`, `Sphere` and `Torus`, and for plane/elliptic-cylinder pairs. Plane/cylinder/sphere paths retain their existing coverage. Cone/torus paths cover the closed-form configurations below, not arbitrary intersecting poses.
+For current pair coverage, including rational patch sections, see [`supports`](../../crates/catallax-intersect/src/lib.rs). Individual poses can still return a refusal. The table describes the closed-form cone and torus configurations.
 
 | Pair | Current cone/torus coverage |
 | --- | --- |

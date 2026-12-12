@@ -165,7 +165,7 @@ CORNERS = {
     'g2-bar-corner.step': (11, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1)),
     'rolling-corner-curvature.step': (10, 5.0, 48000 - 120 * BALL * 25),
     'rolling-corner-tight.step': (10, 3.0, 24000 - 90 * BALL * 9),
-    'rolling-box-cut.step': (12, 3.0, 24000 - 90 * BALL * 9 - 80 * math.pi),
+    'rolling-box-cut.step': (14, 3.0, 24000 - 90 * BALL * 9 - 80 * math.pi),
     'rolling-reduce.step': (10, 2.0, 12000 - 105 * BALL * 4),
     'rolling-taper.step': (10, 2.0, 12000 - 105 * BALL * 4),
     'g2-residue.step': (11, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1)),

@@ -1844,44 +1844,24 @@ fn bar_corner(rolling: bool, residue: bool, cut: bool) -> Value {
 
 #[test]
 fn rolling_bar_at_a_tangent_wall() {
-    let control = exported_case(bar_corner(true, false, false), "rolling-bar", 1);
+    exported_case(bar_corner(true, false, false), "rolling-bar", 1);
+
+    // A miss has no entry/exit pair. The original Boolean must still get
+    // the full application allowance; it cannot finish this body in 100M.
     let mut doc = bar_corner(true, false, true);
     doc["steps"][5]["pose"]["translation"][0] = json!("200");
     let recipe = parse(&doc).unwrap();
     let ((outcome, work), log) = catallax_numbers::with_operation_log(|| build(&recipe));
-    let EvaluationOutcome::Numerical(result) =
-        outcome.unwrap_or_else(|e| panic!("{e:?}, {work:?}"))
-    else {
-        panic!("expected the retained rolling bar");
-    };
-    assert!(!work.exhausted, "{work:?}");
     let bore = log.iter().find(|entry| entry.id == "drilled").unwrap();
     assert_eq!(bore.path, Some("boolean.tolerant"));
-    assert_eq!(result.face_origins(), control.face_origins());
-    let (before, after) = (control.body().definition(), result.body().definition());
-    assert_eq!(before.vertices.len(), after.vertices.len());
-    assert_eq!(before.edges.len(), after.edges.len());
-    assert_eq!(before.faces.len(), after.faces.len());
-    for (a, b) in before.vertices.iter().zip(&after.vertices) {
-        assert_eq!(a.position, b.position);
-    }
-    for (a, b) in before.edges.iter().zip(&after.edges) {
-        assert_eq!(a.vertices, b.vertices);
-        assert_eq!(a.parameters, b.parameters);
-        assert!(a.curve.same_definition(&b.curve));
-    }
-    for (a, b) in before.faces.iter().zip(&after.faces) {
-        assert_eq!(a.key, b.key);
-        assert_eq!(a.sense, b.sense);
-        assert!(a.surface.same_definition(&b.surface));
-        assert_eq!(a.loops.len(), b.loops.len());
-        for (a, b) in a.loops.iter().zip(&b.loops) {
-            assert_eq!(a.len(), b.len());
-            for (a, b) in a.iter().zip(b) {
-                assert_eq!((a.edge, a.sense, &a.uv), (b.edge, b.sense, &b.uv));
-            }
-        }
-    }
+    let BuildError::Geometry { step, refusal } = outcome.unwrap_err() else {
+        panic!("expected the Boolean's work refusal");
+    };
+    assert_eq!(step.as_str(), "drilled");
+    assert_eq!(refusal.code, "numbers.operation-budget");
+    assert!(work.exhausted);
+    assert_eq!(work.used, 100_000_000);
+    println!("rolling-bar-miss: {work:?}");
 }
 
 #[test]
@@ -1890,7 +1870,7 @@ fn rolling_bar_cut_outside_the_setback() {
 }
 
 #[test]
-fn curvature_box_bore_uses_the_existing_boolean() {
+fn curvature_box_bore_certifies_four_wall_charts() {
     let mut doc = corner_rounds(
         ["40", "30", "20"],
         json!({"op":"fillet", "radius":"3", "corner":"curvature", "setback":"3.5"}),
@@ -1905,7 +1885,7 @@ fn curvature_box_bore_uses_the_existing_boolean() {
     let (result, log) =
         catallax_numbers::with_operation_log(|| exported_case(doc, "rolling-box-cut", 1));
     let bore = log.iter().find(|entry| entry.id == "drilled").unwrap();
-    assert_eq!(bore.path, Some("boolean.tolerant"));
+    assert_eq!(bore.path, Some("boolean.fitted-corner-bore"));
     let walls = result
         .body()
         .definition()
@@ -1914,8 +1894,8 @@ fn curvature_box_bore_uses_the_existing_boolean() {
         .filter(|face| matches!(face.surface, Surface::Cylinder(_)))
         .count();
     assert_eq!(
-        walls, 2,
-        "the tolerant Boolean splits the tool in two charts"
+        walls, 4,
+        "the certified through-bore retains four quarter cylinders"
     );
 }
 

@@ -425,48 +425,27 @@ fn build(
             && matches!(kind, BooleanKind::Subtract | BooleanKind::Union)
             && !context.has(tool)
         {
-            let continues = context.continues_fillet(target, recipe);
-            let mut refused = None;
-            if continues {
-                let tool = &bodies[tool];
-                let lumps = model.body(tool.body).lumps.len();
-                if lumps == 1 || (*kind == BooleanKind::Subtract && lumps > 1) {
-                    require_material(model, &[tool.body])?;
-                    catallax_numbers::record_operation_path("boolean.tolerant");
-                    match context.boolean(model, target, tool.body, *kind, step, recipe, dec) {
-                        Ok(()) => return Ok(Value::Numerical),
-                        Err(error)
-                            if matches!(
-                                error.code,
-                                "numbers.deadline" | "numbers.operation-budget"
-                            ) =>
-                        {
-                            return Err(error);
-                        }
-                        Err(error) => refused = Some(error),
-                    }
-                }
-            }
-
-            // Both attempts spend the same operation allowance. A failed bore
-            // leaves the original refusal intact unless the deadline expired.
+            // Certify a clear through-bore before paying for whole-edge
+            // intersection. A miss, a partial cut or an inconclusive proof
+            // leaves the original Boolean its full allowance and deadline.
             if *kind == BooleanKind::Subtract
+                && context.has_fitted_corner(target)
                 && let Some(Operation::Cylinder { height, .. }) =
                     recipe.steps.iter().find(|s| s.id == *tool).map(|s| &s.op)
-                && context.has_fitted_corner(target)
-                && (!continues || (refused.is_some() && context.has_tangent_corner_strip(target)))
             {
                 let cylinder = bodies[tool].body;
                 require_material(model, &[cylinder])?;
-                match context.cut_corner_cylinder(
-                    model,
-                    target,
-                    cylinder,
-                    height.value(),
-                    &step.id,
-                    recipe,
-                    dec,
-                ) {
+                match catallax_numbers::refund_on_refusal(|| {
+                    context.cut_corner_cylinder(
+                        model,
+                        target,
+                        cylinder,
+                        height.value(),
+                        &step.id,
+                        recipe,
+                        dec,
+                    )
+                }) {
                     Ok(()) => {
                         catallax_numbers::record_operation_path("boolean.fitted-corner-bore");
                         return Ok(Value::Numerical);
@@ -475,8 +454,15 @@ fn build(
                     Err(_) => {}
                 }
             }
-            if let Some(error) = refused {
-                return Err(error);
+            if context.continues_fillet(target, recipe) {
+                let tool = &bodies[tool];
+                let lumps = model.body(tool.body).lumps.len();
+                if lumps == 1 || (*kind == BooleanKind::Subtract && lumps > 1) {
+                    require_material(model, &[tool.body])?;
+                    catallax_numbers::record_operation_path("boolean.tolerant");
+                    context.boolean(model, target, tool.body, *kind, step, recipe, dec)?;
+                    return Ok(Value::Numerical);
+                }
             }
         }
         // So do a fillet and a chamfer of its edges.

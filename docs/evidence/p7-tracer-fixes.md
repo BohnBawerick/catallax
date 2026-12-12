@@ -256,6 +256,11 @@ one by one: the two reservations stand for them. A declined attempt returns
 every charge, and the cached-span cell search then runs exactly as on main.
 The search's own preparation and exclusion charge what they did.
 
+One cleanup remains open: `Cell::clearly_meets` still accepts a whole cell,
+but its only caller supplies an edge. Whole-cell estimates use
+`Hull::clearly_meets`. Removing the unused mode would change neither an
+answer nor a charge.
+
 Chart admission is unchanged, so the moved pose still pays for its charts.
 Scratch builds that bounded a failing atlas cell a second time, from the
 cell's own first control, gave the moved faces 2 charts each and the moved
@@ -268,7 +273,7 @@ a later item.
 ### Final replay
 
 This replay compared release builds of `ssi_case` at main
-`39b4378047dd` and candidate `300e680006c7`, on the same pinned corpus revision,
+`c23055a41904` and candidate `1dd9b08b886c`, on the same pinned corpus revision,
 scorer mode, tolerance and work allowance as the graph-gap replay. Each build
 ran all 119 pairs in all four poses. The comparison read the raw runner
 answers, drawings and refusal codes and the unmodified scorer's verdicts from

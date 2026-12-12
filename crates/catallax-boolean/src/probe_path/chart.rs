@@ -30,24 +30,29 @@ fn on_patch(branch: &catallax_shapes::PatchSectionBranch, patch: &RationalPatch)
     matches!(branch.charts(), [chart] if chart.shares_definition_nodes(patch))
 }
 
-/// Prefer section starts only where a chart step can clear every barrier.
+/// Put eligible starts first and return their count. Every remaining start
+/// goes straight to the exact probe, including on faces with a chart start.
 pub(crate) fn order_starts(
     model: &Model,
     (surface_id, surface): (SurfaceId, &Surface),
     coedges: &mut [CoedgeId],
     barriers: &[EdgeId],
     dec: &Decider,
-) -> bool {
+) -> usize {
     let Surface::BSpline(SplineSupport::RationalPatch(patch)) = surface else {
-        return false;
+        return 0;
     };
+    if dec.policy().max_precision_bits == 0 {
+        return 0;
+    }
     let source = |coedge: &CoedgeId| {
         let curve = model.edge(model.coedge(*coedge).edge).curve;
         matches!(model.geom().curve(curve), Curve::PatchSection(branch)
             if on_patch(branch, patch) && branch.spans_are_rational())
     };
-    if dec.policy().max_precision_bits == 0 || !coedges.iter().any(source) {
-        return false;
+    let count = coedges.iter().filter(|coedge| source(coedge)).count();
+    if count == 0 {
+        return 0;
     }
     let carrier = patch.carrier();
     if !barriers.iter().all(|&edge| {
@@ -68,10 +73,12 @@ pub(crate) fn order_starts(
             _ => false,
         }
     }) {
-        return false;
+        return 0;
     }
-    coedges.sort_by_key(|coedge| !source(coedge));
-    true
+    if count != coedges.len() {
+        coedges.sort_by_key(|coedge| !source(coedge));
+    }
+    count
 }
 
 /// A rational point of the patch reached from `p` on the source arc by a
@@ -425,19 +432,16 @@ mod tests {
             let mut starts = original;
             assert_eq!(
                 order_starts(&model, (id, &surface), &mut starts, &boundary, &dec),
-                preferred
+                usize::from(preferred)
             );
             assert_eq!(starts, if preferred { [section, row] } else { original });
             if preferred {
                 let mut starts = original;
                 let barriers = [boundary[0], boundary[1], model.coedge(interior_trim).edge];
-                assert!(!order_starts(
-                    &model,
-                    (id, &surface),
-                    &mut starts,
-                    &barriers,
-                    &dec
-                ));
+                assert_eq!(
+                    order_starts(&model, (id, &surface), &mut starts, &barriers, &dec),
+                    0
+                );
                 assert_eq!(starts, original);
             }
         }

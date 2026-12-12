@@ -4,7 +4,9 @@ use common::*;
 
 #[test]
 fn a_closed_patch_section_trims_the_bowl_with_the_same_work_on_workers() {
-    use catallax_numbers::{set_run_ahead_wait, set_threads, with_operation_budget};
+    use catallax_numbers::{
+        run_ahead_adopted, set_run_ahead_wait, set_threads, with_operation_budget,
+    };
     use std::num::NonZeroUsize;
 
     let mut baseline = None;
@@ -85,6 +87,7 @@ fn a_closed_patch_section_trims_the_bowl_with_the_same_work_on_workers() {
 
         set_threads(NonZeroUsize::new(threads));
         set_run_ahead_wait(threads > 1);
+        let adopted_before = run_ahead_adopted();
         let (answer, work) = with_operation_budget(20_000_000, || {
             trim_patch(
                 &mut m,
@@ -110,6 +113,12 @@ fn a_closed_patch_section_trims_the_bowl_with_the_same_work_on_workers() {
                 &mut dec,
             )
         });
+        if threads > 1 {
+            assert!(
+                run_ahead_adopted() > adopted_before,
+                "no worker decision adopted"
+            );
+        }
         set_run_ahead_wait(false);
         set_threads(None);
         let answer = answer.unwrap_or_else(|error| {

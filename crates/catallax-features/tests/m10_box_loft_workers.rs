@@ -1,7 +1,9 @@
 //! Box-loft Booleans with each kernel worker count, isolated from other tests.
 #[path = "m10_box_loft/support.rs"]
 mod support;
-use catallax_numbers::{Decider, set_run_ahead_wait, set_threads, with_operation_budget};
+use catallax_numbers::{
+    Decider, run_ahead_adopted, set_run_ahead_wait, set_threads, with_operation_budget,
+};
 use catallax_shapes::RPoint3;
 use serde_json::json;
 use std::{collections::BTreeSet, num::NonZeroUsize};
@@ -81,12 +83,19 @@ fn box_loft_booleans_build_with_same_answers_on_every_worker_count() {
     for workers in [1, 2, 4] {
         set_threads(NonZeroUsize::new(workers));
         set_run_ahead_wait(workers > 1);
+        let adopted_before = run_ahead_adopted();
         let answers = jobs.map(|(kind, case, expected)| {
             let (answer, work) = boolean(kind, case);
             println!("WORK boolean workers={workers} {kind} {case}: {work} units; {answer:?}");
             assert_eq!(answer, expected, "{kind} {case}");
             (answer, work)
         });
+        if workers > 1 {
+            assert!(
+                run_ahead_adopted() > adopted_before,
+                "no worker decision adopted at {workers} threads"
+            );
+        }
         if let Some(baseline) = serial {
             assert_eq!(answers, baseline, "kernel workers={workers}");
         } else {

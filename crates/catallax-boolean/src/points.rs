@@ -783,16 +783,14 @@ fn search<T>(
         })
         .flatten()
         .collect();
-    let primary = if crate::probe_path::order_starts(
-        model,
-        (f.surface, &surface),
-        &mut coedges,
-        barriers,
-        dec,
-    ) {
-        Step::Chart
-    } else {
-        Step::Exact
+    let chart_starts =
+        crate::probe_path::order_starts(model, (f.surface, &surface), &mut coedges, barriers, dec);
+    let primary_for = move |index: usize| {
+        if index < chart_starts {
+            Step::Chart
+        } else {
+            Step::Exact
+        }
     };
     // The first certified probe that settles the query ends the search.
     // Workers certify probes from later boundary arcs and at later depths
@@ -818,7 +816,7 @@ fn search<T>(
                     return;
                 };
                 for depth in 0..crate::geometry::PROBE_DEPTHS {
-                    let step = (depth, primary);
+                    let step = (depth, primary_for(index));
                     if probe_at(&mut model, &f, &surface, &start, step, &mut order, dec).is_err() {
                         return;
                     }
@@ -828,6 +826,7 @@ fn search<T>(
         let Some(start) = probe_start(model, &f, &surface, coedge_id, dec)? else {
             continue;
         };
+        let primary = primary_for(index);
         let depths = crate::geometry::PROBE_DEPTHS;
         #[cfg(feature = "work-span")]
         let span_tasks = catallax_numbers::work_span::search("probe depths");

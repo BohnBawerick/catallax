@@ -422,9 +422,11 @@ The attempt has a 32,000-unit local limit, even on a standalone call with
 no request budget. A cold call can therefore prove the same circle as a
 cached call. The proof reserves work before realizing each rational weight,
 control or plane coordinate, including divisions in an extracted Bézier
-span. It reads each control once. A center, normal or reference direction
-that matches the plane frame reuses the existing coordinates. For each new
-real coordinate and the squared radius it reserves 16 units per limb.
+span. It reads each control once. A center or normal that matches the plane
+frame reuses the existing coordinates. The optional plane reference must
+match $A$ in literal rational coordinates. Otherwise the proof uses $A$
+without evaluating the reference. For each new real coordinate and the
+squared radius it reserves 16 units per limb.
 A decline refunds its charges and returns the **original** refusal. Neither
 the generic search limits nor the scorer changed.
 
@@ -433,21 +435,22 @@ $(2^{6400}+1)/2^{6400}$ and cuts it with a plane whose reference direction
 is $\sqrt{2}X$. The nonrational reference keeps the pair cache from realizing
 the Cartesian controls first. The circle attempt stops within its local
 limit, preserving the cell-search refusal and the outer request budget.
+Conversely, a lazy quotient in the reference alone cannot block a circle:
+the cut at $10^{-12}$ with reference $(1,(2^{12800}+1)/(2^{12800}-1),0)$
+returns the exact circle with reference $(1,0,0)$ within the same limit.
 
 ### Four-pose replay
 
-Base `e7cfc6d584ea`, kernel candidate `0f6175b62386`, public corpus
+Base `e7cfc6d584ea`, kernel candidate `d882b26d866b`, public corpus
 `b04c8a6093a8b3505d865d1dd874ec3879ccb1f9`. Release `ssi_case`,
 119 pairs per pose, unmodified `gsi` scorer at `1e-6`, 100,000,000 work units
 per pair. Each cell below is before → after; a single count is unchanged.
 
 The first replay at `e47033170224` also applies to `22aeb5133611`, which
-changed only this evidence file. After narrowing the trigger and bounding
-standalone calls, `4dd28af457b5` and its evidence-only successor `b285aa2872d2`
-gave the same comparisons. The final replay at `0f6175b62386` includes the
-budgeted rational reads. Relative to `b285aa2872d2`, all 476 pair/pose
-results and verdicts agree, and only the 16 new circles cost less work.
-The tables compare that final kernel with the base.
+changed only this evidence file. The final replay at `d882b26d866b` includes
+the narrower trigger, the standalone limit, budgeted reads and literal-only
+reference reuse. Its 476 results, verdicts and work counts match `0f6175b62386`
+before the reference change. The tables compare the final kernel with the base.
 
 | `intersect.rational-patch-section` by cause | As given | Moved | Turned | Scaled |
 | --- | ---: | ---: | ---: | ---: |

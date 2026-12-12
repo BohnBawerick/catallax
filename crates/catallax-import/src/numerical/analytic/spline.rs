@@ -1842,13 +1842,9 @@ fn p22_offset_basis(
     (decimal_parameters(basis, dec).unwrap(), distance)
 }
 
-#[cfg(test)]
-#[path = "../../../tests/common/elliptical_extrusion.rs"]
-mod elliptic_fixture;
-
 #[test]
 fn p22_staggered_complete_ellipses_refuse_the_derived_generator() {
-    let paired = elliptic_fixture::SOURCE
+    let paired = fixtures::elliptical_extrusion::SOURCE
         .replace(
             "#33=EDGE_LOOP('',(#27,#28,#29,#30));",
             "#33=EDGE_LOOP('',(#27));\n#60=EDGE_LOOP('',(#29));\n#61=FACE_BOUND('',#60,.T.);",

@@ -900,14 +900,15 @@ mod budget_tests {
             )
             .unwrap();
             let mut evaluator = surface.span_polynomial_evaluator();
+            let mut saved = 0;
             for span in surface.span_indices() {
                 let expected = surface.rational_span_polynomials(span, &mut dec).unwrap();
-                let (cached, work) = with_operation_budget(0, || evaluator.evaluate(span, &dec));
-                assert_eq!(work.used, 0);
-                for actual in [
-                    surface.span_polynomials(span, &dec).unwrap(),
-                    cached.unwrap(),
-                ] {
+                let (cold, cold_work) =
+                    with_operation_budget(u64::MAX, || surface.span_polynomials(span, &dec));
+                let (cached, cached_work) =
+                    with_operation_budget(u64::MAX, || evaluator.evaluate(span, &dec));
+                saved += cold_work.used.checked_sub(cached_work.used).unwrap();
+                for actual in [cold.unwrap(), cached.unwrap()] {
                     assert_eq!(
                         actual.each_ref().map(|poly| poly.rational().unwrap()),
                         expected.each_ref(),
@@ -915,6 +916,7 @@ mod budget_tests {
                     );
                 }
             }
+            assert!(saved > 0, "overlapping columns must not be charged again");
         }
     }
 

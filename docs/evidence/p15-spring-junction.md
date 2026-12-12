@@ -192,6 +192,11 @@ encloses 10000 + 1282.304 pi + 23.04 pi^2.
 - The box filters that prune section arcs and face pairs compute the
   bounds of unchanged curves and faces again in every search, outside the
   charged work. That costs wall time, not answers.
+- On a multi-span patch, a section can lie wholly in a knot span too narrow
+  to contain a point of the finest chart grid (spacing 2^-128). The whole
+  patch can still pass the grid check, so the section may be tried before a
+  boundary row. The chart declines and the exact probe still decides the
+  step.
 
 ROADMAP lists these as follow-ups of P15. The head-to-head harness
 ([general_sweeps.rs](../../crates/catallax-cli/examples/head_to_head/general_sweeps.rs))

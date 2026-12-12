@@ -16,7 +16,7 @@ P12's edge-sample fix keeps the last sample of an edge on the edge's range. With
 
 Tests hold the projections to the old bits and the charges to one rule. The filtered scan is compared with the scan of every chart on polynomial, rational, extruded, revolved and offset surfaces and on a curve. The program is compared with the tree walk, ball for ball. The machine-word arithmetic is compared with the big-integer arithmetic on over 10,000 sums and products and on 800 sines and cosines, with the same count of uncharged work. A carrier that was never sampled is compared with one that was, at every small allowance: both spend the same and stop at the same point.
 
-On the census controls, an earlier build of this change with every part except the charge wrote each export byte for byte as the fix alone does. The measured revision has the charge, and the [controls](#census-controls) section lists what it changes.
+On the census controls, an earlier build of this change without the new charge wrote the same export bytes as sharing plus the clamp without the speedup. The [controls](#census-controls) section lists the changes under the new charge.
 
 ## Measurements
 
@@ -36,7 +36,7 @@ The observer used `u64::MAX`, stopped after opening, and allowed 300 s per file.
 
 - In the 389 files recorded at both revisions, no previously built body was refused or changed tier or proof. Head gained 282 bodies in 220 files. Broken-geometry first blockers at the curve fit fell from 286 to zero. The common files took 14,819 s on main and 7,133 s on head; 228 were faster.
 - Head recorded 17 files main did not. Four files went the other way, leaving no head observation for seven bodies that built on main. They are listed below; a missing observation is not a body-level refusal.
-- Of the 74 files the fix alone moved past the deadline, main recorded 71 in this run. Head recorded all of those except 00007512 and 00009206.
+- The [sharing-plus-clamp run](p12-curve-fit.md#no-work-cap) identified 74 files newly past 300 s. Main recorded 71 of that cohort here. Head recorded all of those except 00007512 and 00009206. The earlier parked-clamp run counted 80 files without an opening record, not 80 newly past the deadline.
 - **00006985:** in the initial profile it went from 0.5 s on main to over 300 s with sharing plus the clamp; 97% of samples were in the all-charts scan. Reviewed head built both bodies in 7.30 s; main built one in 0.75 s.
 - **Work flag:** 00002912 built the same numerical repaired solid with the same topology, but its opening work rose 40%, from 355,916,396 to 499,636,895 units. At 20M, both spent 11,807,727 opening units. No control had a work increase over main.
 
@@ -102,7 +102,7 @@ The other 813 read the same and write the same export bytes as sharing plus the 
 
 ## Open review items
 
-The scan still checks the whole-patch distance bound after its caller has checked it. Removing the second check would change pinned work. The `at_most` and `above` helpers remain aliases for the corresponding comparisons. Neither refactor changes a projection result.
+The scan still checks the whole-patch distance bound after its caller has checked it. The repeated binary64 comparison makes no allowance debit; subdivision is charged separately. The `at_most` and `above` helpers remain aliases for the corresponding comparisons. Neither refactor changes a projection result.
 
 ## Rerunning
 

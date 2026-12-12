@@ -197,6 +197,7 @@ impl Carrier {
             patches.push(enclosing.patch());
             compiled.push(Some(enclosing));
         }
+        dec.check_deadline_if_set()?;
         Ok((self.filters.patches.get_or_init(|| patches), compiled))
     }
 
@@ -205,12 +206,18 @@ impl Carrier {
             return Ok(enclosing);
         }
         let enclosing = self.charts[chart].enclosing(dec).map_err(mapped)?;
-        Ok(self.keep(chart, enclosing))
+        self.keep(chart, enclosing, dec)
     }
 
     /// Keeps a chart's enclosure for the scans to come.
-    fn keep(&self, chart: usize, enclosing: EnclosingChart) -> &EnclosingChart {
-        self.filters.charts[chart].get_or_init(|| Box::new(enclosing))
+    fn keep(
+        &self,
+        chart: usize,
+        enclosing: EnclosingChart,
+        dec: &Decider,
+    ) -> Result<&EnclosingChart, Error> {
+        dec.check_deadline_if_set()?;
+        Ok(self.filters.charts[chart].get_or_init(|| Box::new(enclosing)))
     }
 
     /// This carrier with its samples evaluated in binary64 where that
@@ -751,7 +758,7 @@ impl Carrier {
                 // The scan that built the patches has compiled this chart
                 // already.
                 Some(match compiled.get_mut(chart).and_then(Option::take) {
-                    Some(enclosing) => self.keep(chart, enclosing),
+                    Some(enclosing) => self.keep(chart, enclosing, dec)?,
                     None => self.enclosing(chart, dec)?,
                 })
             } else {
@@ -772,6 +779,7 @@ impl Carrier {
                 best = Some((candidate, place));
             }
         }
+        dec.check_deadline_if_set()?;
         Ok(best.map(|(projection, _)| projection))
     }
 
@@ -1785,6 +1793,18 @@ mod tests {
         assert_eq!(bits(&actual.unwrap()), bits(&expected.unwrap()));
         assert_eq!(cold_work.used, warm_work.used);
         assert!(!cold_work.exhausted);
+    }
+
+    #[test]
+    fn a_deadline_between_compilation_and_publication_leaves_the_chart_cold() {
+        let surface = surface(&spans(), 2);
+        let mut dec = Decider::default();
+        let chart = surface.0.charts[0].enclosing(&dec).unwrap();
+        dec.set_deadline(Some(std::time::Instant::now()));
+        assert!(
+            matches!(surface.0.keep(0, chart, &dec), Err(Error::Numerical(e)) if e.code == "numbers.deadline")
+        );
+        assert!(surface.0.filters.charts[0].get().is_none());
     }
 
     #[test]

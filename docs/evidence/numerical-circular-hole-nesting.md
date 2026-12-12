@@ -19,7 +19,9 @@ An arc enters the decision through its trim's two declared ends, its carrier's c
 
 **The decision is exact for declared ends within twice the recorded tolerance of the arc's own ends, on a carrier in the face's plane.** The recorded tolerance is the one a file recorded at export, which recorded admission takes for every distance. Where admission measures the distances itself, the admission tolerance takes its place. A declared end may sit off the arc's own end by two gaps, each within that tolerance: from the curve to its parameter curve, and from there to the declared end. The join between the two ends is short and lies beyond the rim, so the ray crosses it exactly when its direction lies between the directions of those two ends. The short way to the second declared end makes up for both joins. Their turn at the centre stays under a half turn together while each declared end is nearer to the arc's own end than that end is to the centre. Clearance gives that. It holds the rim inside the carrier with its limit to spare on both sides, so twice that limit is under the carrier's radius, and the limit is never below the tolerance that bounds the ends. An arc shorter than those offsets, with its declared ends the other way round or a quarter turn apart, is still the short arc between them.
 
-A carrier that leans out of the plane adds the angle by which its image departs from a turn of the circle. Where two offsets of twice the recorded tolerance and that angle could reach a half turn together, the ends do not place the arc, and the face refuses with `numerical.invalid-trim` as an ambiguity. That takes a lean together with a recorded tolerance near half the carrier's radius. The clearance limit plays no part in it: a caller's limit above the recorded tolerance widens the clearance and leaves this bound alone. A circle in the plane is never read as leaning. Rational normals are compared exactly, and a normal that is not rational counts as along the plane's when its 128-bit enclosure reaches a cosine of one. Evaluating the arc's own ends would decide the refused faces too. It is a follow-up in the [roadmap](../../ROADMAP.md).
+A carrier that leans out of the plane projects to an ellipse, and its image runs ahead of the circle or behind it by a bounded angle. A declared end sits round the centre from the arc's own end by another bounded angle, which twice the recorded tolerance gives. So the arc's turn is within twice both angles of its span. It also ends at the second declared end, and the turns that end there are whole turns apart. The rule takes the one nearest the span. The face refuses with `numerical.invalid-trim` only when the next nearest is within those bounds too. Then two windings fit the declared ends, the span and the bounds, and that is the ambiguity. It takes a lean, a recorded tolerance near half the carrier's radius and declared ends almost a half turn from where the span ends. The clearance limit plays no part in it: a caller's limit above the recorded tolerance widens the clearance and leaves these bounds alone. A circle in the plane is never read as leaning. Rational normals are compared exactly, and a normal that is not rational counts as along the plane's when its 128-bit enclosure reaches a cosine of one.
+
+The refusal stops there. Its bounds hold for every arc of the carrier at that tolerance, so they are wider than one arc needs. A narrower refusal needs the arc's own ends evaluated. That is a follow-up in the [roadmap](../../ROADMAP.md) and not part of this change.
 
 - **No sampled point of an arc.** The decision reads no sampled point of an arc and evaluates no arc. It reads an arc's parameters only as their difference, so adding the same amount to both, whole turns or not, cannot change it. The chord polygon has no such guarantee, and its checks still run first as they did.
 - **Ties.** An orientation of zero takes the sign it has after the centre moves by (e, e^2) for small positive e. The moved point is still in the disk and on no line through two distinct points, so its answer is the disk's answer.
@@ -46,12 +48,14 @@ The tests are in [`analytic/tests.rs`](../../crates/catallax-topology/src/numeri
 | Recorded rim beside a hole with an arc of 0.0002 radians whose declared ends sit the other way round, within a tolerance of 0.001, both hole orders | `admit_recorded` | admits, 16,828 work | admits, 16,828 work |
 | Recorded rim at the carrier's centre of an arc of 0.0002 radians whose declared ends sit 0.75 and 0.85 from its own, 94 degrees apart and the other way round, tolerance 0.48, both hole orders | `admit_recorded` | admits, 7,836 work | admits, 7,836 work |
 | Recorded rim at the carrier's centre of an arc of 0.0002 radians that leans 37 degrees out of the plane, declared ends at the ends of its image, recorded tolerance 0.001, caller's limit 0.399, both hole orders | `admit_recorded` | admits, 7,836 work | admits, 7,836 work |
-| Rim at the centre of a split hole whose arcs lean 37 degrees out of the plane, clearance 0.399, ends bounded by 0.001 or by 0.39 | `circle_clearance` | passes | passes |
+| The same with a recorded tolerance of 0.399, both hole orders | `admit_recorded` | admits, 7,836 work | admits, 7,836 work |
+| Rim at the centre of a split hole whose two half-turn arcs lean 37 degrees out of the plane, clearance 0.399, ends bounded by 0.001, 0.39 or 0.399 | `circle_clearance` | passes | passes |
+| The same with one arc's second end declared two degrees from its first, ends bounded by 0.39 | `circle_clearance` | passes | passes |
 | The same with ends bounded by 0.399 | `circle_clearance` | passes | refuses, a leaning circular arc cannot place a complete rim at this tolerance |
 
 `a_rim_centre_on_a_chord_or_at_a_carrier_centre_is_still_decided` runs the decision on trims with exact rational ends: a circle in two halves, a half-annulus, an arc of more than a half turn closed by its chord, and the two short arcs with their declared ends off their own. A centre that lies on a chord or at the carrier's centre gets the answer of the points beside it. One case is a semicircle whose carrier's centre is rounded a hair off its chord, as at the end of a slot. Census controls 00002014 and 00005343 have that shape, and a draft that took the arc's angle from its parameter span alone changed both. The same test runs the decision under an allowance of zero. It still answers, charges nothing and reports the chords it read as uncharged work.
 
-The base has one tolerance for clearance and no bound for the ends, so its rows for the split hole give clearance at 0.399. `a_leaning_arc_that_cannot_place_a_rim_at_its_centre_refuses` also gives the arcs of that hole the in-plane normals (0, 0, 1), (0, 0, -1/3) and (0, 0, 7). Each reads as a lean of exactly zero, and clearance passes with 0.499 for both tolerances. A normal of (0, 2^-70, 1) still reads as a lean.
+The base has one tolerance for clearance and no bound for the ends, so its rows for the split hole give clearance at 0.399. `a_leaning_arc_refuses_only_where_two_turns_fit_its_declared_ends` also gives the arcs of that hole the in-plane normals (0, 0, 1), (0, 0, -1/3) and (0, 0, 7). Each reads as a lean of exactly zero, and clearance passes with 0.499 for both tolerances wherever the second end is declared. A normal of (0, 2^-70, 1) still reads as a lean.
 
 At the head, `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean and the `catallax-numbers`, `catallax-topology`, `catallax-import` and `catallax-step` suites pass in a release build.
 
@@ -61,17 +65,17 @@ All 822 published Phase 6 passes ran on base `fec6609e0675f531935dddd1c4d94acf46
 
 | Work allowance | Identical responses | Controls with different total work | Controls with over 10% more total work |
 | --- | ---: | ---: | ---: |
-| Default (20 million) | 822 / 822 | 188 | 0 |
-| Uncapped (`u64::MAX`) | 822 / 822 | 204 | 0 |
+| Default (20 million) | 822 / 822 | 124 | 0 |
+| Uncapped (`u64::MAX`) | 822 / 822 | 137 | 0 |
 
 | Work allowance | Stage | Charged work, base | Charged work, head | Total work, base | Total work, head |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Default | Open | 2,601,051,195 | 2,601,051,195 | 13,651,735,965 | 13,663,391,911 |
+| Default | Open | 2,601,051,195 | 2,601,051,195 | 13,651,735,965 | 13,662,269,713 |
 | Default | Export | 445,324,426 | 445,324,426 | 4,393,984,656 | 4,393,984,656 |
-| Uncapped | Open | 2,926,612,703,482 | 2,926,612,703,482 | 4,566,434,449,160 | 4,566,457,475,206 |
+| Uncapped | Open | 2,926,612,703,482 | 2,926,612,703,482 | 4,566,434,449,160 | 4,566,453,815,377 |
 | Uncapped | Export | 891,755,478 | 891,755,478 | 6,936,688,310 | 6,936,688,310 |
 
-Total work adds refunded and uncharged work to charged work. The compared responses leave those two counters out, because the scratch observer adds them. Opening total work rose by 0.085% at the default allowance and by 0.0005% uncapped. No control's total fell, and the largest rise is 1.74%, on model 00004869.
+Total work adds refunded and uncharged work to charged work. The compared responses leave those two counters out, because the scratch observer adds them. Opening total work rose by 0.077% at the default allowance and by 0.0004% uncapped. No control's total fell, and the largest rise is 1.73%, on model 00004869.
 
 The [per-model work changes](numerical-circular-hole-nesting-work.csv) give the base and head totals across opening and export for every changed control at each allowance. The rerun writes the same report to `$lane/work-changes.csv`.
 

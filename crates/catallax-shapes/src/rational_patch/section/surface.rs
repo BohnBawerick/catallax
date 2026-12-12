@@ -98,10 +98,22 @@ impl SectionSurface {
             match self {
                 Self::Cone(_) => "intersect.patch-cone-nonregular",
                 Self::Torus(_) => "intersect.patch-torus-nonregular",
-                _ => "intersect.rational-patch-section",
+                _ => SECTION_REFUSAL,
             },
             detail,
         )
+    }
+    /// The cutting plane if its section search stopped at the cell or depth limit.
+    pub fn plane_at_cell_search_limit(&self, refusal: &Refusal) -> Option<&Plane> {
+        match self {
+            Self::Plane(plane)
+                if refusal.code == SECTION_REFUSAL
+                    && refusal.detail == branch::CELL_SEARCH_LIMIT =>
+            {
+                Some(plane)
+            }
+            _ => None,
+        }
     }
     pub(crate) fn validate(&self, dec: &mut Decider) -> Result<(), Refusal> {
         let positive = |value: &Real, detail: &str, dec: &mut Decider| {

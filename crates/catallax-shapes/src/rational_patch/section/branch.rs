@@ -606,6 +606,9 @@ pub(crate) struct CoverSection {
     pub search: SectionSearch,
 }
 
+pub(super) const CELL_SEARCH_LIMIT: &str =
+    "the complete section cell search reached its unchanged proof allowance";
+
 /// Complete regular arcs and certified isolated contacts over a chart cover.
 /// Arc ends join exactly; an open end must lie on a physical border.
 pub(crate) fn search_cover(
@@ -793,9 +796,7 @@ pub(crate) fn search_cover(
                         + 2
                         > MAX_PROOF_CELLS
                 {
-                    return Err(surface.unresolved(
-                        "the complete section cell search reached its unchanged proof allowance",
-                    ));
+                    return Err(surface.unresolved(CELL_SEARCH_LIMIT));
                 }
                 let [left, right] = net.halves(dec)?;
                 pending.push(right);

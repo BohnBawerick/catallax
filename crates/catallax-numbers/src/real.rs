@@ -578,6 +578,14 @@ impl Real {
         Ok(values.remove(&std::ptr::from_ref(root)).unwrap())
     }
 
+    /// Borrows a literal rational without evaluating expressions or consulting their caches.
+    pub fn rational_leaf_ref(&self) -> Option<&Rational> {
+        match &self.node.expr {
+            Expr::Rational(value) => Some(value),
+            _ => None,
+        }
+    }
+
     /// Borrows a syntactically rational value, computing exact metadata without refinement.
     pub fn rational_ref(&self) -> Option<&Rational> {
         self.node.rational_ref()

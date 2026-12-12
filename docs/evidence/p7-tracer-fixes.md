@@ -111,10 +111,10 @@ tracer fault, and the corpus has none of the other two.
 The refusals that the fixes speak to are the contact ones: the 11
 `intersect.rational-patch-section` pairs and the 2
 `intersect.spline-pair-tangent` pairs include the touch points, tiny loops and
-tangent curves that WR-74, WR-79 and WR-75 now find as candidates. Turning
-those candidates into answers needs an exact contact proof in the cell
-search, which is the later roadmap item on exact contact proof. A candidate
-cannot replace it.
+tangent curves that WR-74, WR-79 and WR-75 find as candidates. The kernel
+still needs an exact proof to answer these cases. See the
+[circular section follow-up](#tiny-circular-section-follow-up) for the tiny
+loops settled by a separate proof after cell search.
 
 ## Exact contact proof follow-up
 
@@ -373,6 +373,140 @@ numerator and denominator have three limbs each. The border is still certified
 and the segment keeps that exact coordinate. The test also checks the segment
 reservation alone: it counts all six end coordinates, and with one unit less
 than it in the allowance nothing is built.
+
+## Tiny circular section follow-up
+
+### Where the eleven refusals stopped
+
+Nine hit the complete section cell search's depth or cell limit. Four of
+those nine are the same cut at different heights: `c7_tiny_loop_parab_1e-4`
+through `c7_tiny_loop_parab_1e-7`. The cut is regular, but the search does
+not isolate the small closed loop within its limit. The other five are the
+quartic contacts `c2n_quartic_circle` and `c3n_four_points`, the cusp
+`c4n_cusp`, the boundary curve `c5n_curve_on_edge`, and the sphere cut
+`c6n_sphere_vs_nurbssphere`. These names describe the corpus inputs, not a
+proof of their nominal geometry from their written decimals.
+
+On the original baseline `e7cfc6d584ea`, as-given work profiles for the `1e-4`
+and `1e-7` loops each counted
+420 filtered signs (1,680 units) in `branch::uniform`, which tests all
+coefficients for the same strict sign. The cusp counted 450 there (1,800
+units). For `c3n_four_points`, six real-root calls alone cost 735,099 units.
+The full runner charged 7,211, 9,560, 19,110 and 785,092 units respectively.
+These refusals reached a cell-search limit, not the 100,000,000-unit request
+limit.
+
+The other two refused before the cell search. In `c4n_saddle_tangent_plane`
+the rational graph reduction finds a whole parameter row where both its
+numerator and denominator vanish. In `c6n_plane_vs_nurbsplane` the cut
+equation vanishes on the entire span.
+
+### The circle proof
+
+Only a plane cutting one complete, clamped, polynomial biquadratic span is
+eligible. The circle proof runs only when the complete cell search reaches
+its depth or cell limit, after the cheap exclusion. An exact answer, a whole
+span in the plane or a failed graph reduction bypasses it.
+The proof checks the span's nine Cartesian control points for the identity
+$P(s,t)=V+As+Bt+H(s^2+t^2)$ on the normalized square $[-1,1]^2$.
+It requires equal positive weights, equal nonzero lengths for $A$ and $B$,
+and $A$, $B$ and the plane normal $n$ pairwise perpendicular.
+
+For a point $O$ on the plane, its equation on the patch reduces to
+$s^2+t^2=L$, where $L=n\cdot(O-V)/(n\cdot H)$. A zero divisor or any
+level outside $0<L<1$ declines. The entire circle therefore lies strictly
+inside the retained rectangle. Its center is $V+HL$ and its squared radius
+is $L(A\cdot A)$. Along the circle the two normals are independent; their
+cross product sets its direction, which reverses when the surfaces swap.
+
+The circle proof has a 32,000-unit local limit, even without a request budget.
+The proof reserves work before realizing each rational weight,
+control or plane coordinate, including divisions in an extracted Bézier
+span. It reads each control once. A center or normal that matches the plane
+frame reuses the existing coordinates. The optional plane reference must
+match $A$ in literal rational coordinates. Otherwise the proof uses $A$
+without evaluating the reference. For each new real coordinate and the
+squared radius it reserves 16 units per limb.
+A decline returns the **original** refusal and refunds the proof's charges
+to any caller budget. The generic search limits and scorer stay the same.
+The lazy-reference regression calls the internal section routine directly.
+On a cold public `intersect_surfaces` call, the existing shared cache-eligibility
+check can realize a lazy plane reference before dispatch, outside the proof's
+limit. That behavior remains an open follow-up. See `pair.rs:837` and
+`surface.rs:462`.
+
+The large-weight regression extracts a full span with constant weight
+$(2^{6400}+1)/2^{6400}$ and cuts it with a plane whose reference direction
+is $\sqrt{2}X$. The nonrational reference keeps the pair cache from realizing
+the Cartesian controls first. The circle attempt stops within its local
+limit, preserving the cell-search refusal and the outer request budget.
+In the internal section regression, the cut at $10^{-12}$ with reference
+$(1,(2^{12800}+1)/(2^{12800}-1),0)$ returns the exact circle with reference
+$(1,0,0)$ within the same limit.
+
+### Four-pose replay
+
+The tables compare main `7e8be9d97d0a` with rebased candidate `eafc9b0a9525`.
+Both revisions include the `span_polynomials` change in #843. Release
+`ssi_case` ran all 119 pairs on each revision in the as-given, moved, turned
+and scaled poses, using public corpus `b04c8a6093a8b3505d865d1dd874ec3879ccb1f9`
+and the unmodified `gsi` scorer at `1e-6`, with 100,000,000 work units per pair.
+Each cell gives the before and after values. A single count means it stayed
+the same.
+
+The first replay at `e47033170224` also applies to `22aeb5133611`, which
+changed only this evidence file. The prior replay at `d882b26d866b` included
+the narrower trigger, the standalone limit, budgeted reads and literal-only
+reference reuse. Its 476 results, verdicts and work counts matched `0f6175b62386`
+before the reference change. The rebased comparison matched the pre-rebase
+comparison in every recorded count, changed case and work delta.
+
+| `intersect.rational-patch-section` by cause | As given | Moved | Turned | Scaled |
+| --- | ---: | ---: | ---: | ---: |
+| Search limit: tiny circular cuts | 4 → 0 | 4 → 0 | 4 → 0 | 4 → 0 |
+| Search limit: quartic contacts | 2 | 2 | 0 | 2 |
+| Search limit: cusp | 1 | 1 | 1 | 1 |
+| Search limit: boundary curve | 1 | 1 | 1 | 1 |
+| Search limit: sphere cut | 1 | 1 | 1 | 1 |
+| Graph reduction: whole row | 1 | 1 | 1 | 1 |
+| Identically zero span | 1 | 1 | 1 | 1 |
+| Total section refusals | 11 → 7 | 11 → 7 | 9 → 5 | 11 → 7 |
+
+Both turned quartic contacts still refuse with `work-limit`. Counts for
+the remaining refusal codes and the original scorer:
+
+| Measure | As given | Moved | Turned | Scaled |
+| --- | ---: | ---: | ---: | ---: |
+| `work-limit` | 13 | 13 | 17 | 13 |
+| `intersect.traced-pair-required` | 2 | 2 | 2 | 2 |
+| `intersect.spline-pair-tangent` | 2 | 2 | 2 | 2 |
+| `shapes.rational-atlas-unproven` | 2 | 3 | 2 | 2 |
+| All refused | 30 → 26 | 31 → 27 | 32 → 28 | 30 → 26 |
+| Exact kernel answers | 66 → 70 | 65 → 69 | 64 → 68 | 66 → 70 |
+| Answered / scorer `PASS` | 64 → 68 | 63 → 67 | 62 → 66 | 64 → 68 |
+| Wrong | 1 | 1 | 1 | 1 |
+| Runner error | 24 | 24 | 24 | 24 |
+| Crashed | 0 | 0 | 0 | 0 |
+| Scorer `ERROR` | 53 → 49 | 54 → 50 | 55 → 51 | 53 → 49 |
+| Scorer `INCOMPLETE` | 2 | 2 | 2 | 2 |
+
+All 16 new exact intersections score `PASS`. The 261 previously delivered
+exact answers kept their exactness, answer kind and drawing. No prior answer
+refused. The other 460 pair/pose runs kept their raw status, diagnostic,
+geometry, charged and refunded work, and scorer verdict.
+
+| Tiny loop radius | As given | Moved | Turned | Scaled |
+| --- | ---: | ---: | ---: | ---: |
+| `1e-4`, `1e-6` (each) | 7,211 → 7,662 | 7,211 → 7,720 | 7,686 → 8,417 | 7,211 → 7,873 |
+| `1e-5` | 9,531 → 10,013 | 9,531 → 10,078 | 10,006 → 10,782 | 9,560 → 10,272 |
+| `1e-7` | 9,560 → 10,042 | 9,860 → 10,407 | 10,035 → 10,811 | 9,560 → 10,272 |
+
+No row exceeded the 10% threshold for charged work or charged plus refunded
+work. The largest increase was 9.51% on two turned loops. None of the 16
+newly answered runs refunded work. No untouched run increased.
+
+All 15 focused tests and six live scenarios passed on `eafc9b0a9525`, along
+with the format check and workspace Clippy across all targets.
 
 ## The tracer's candidates on the corpus
 

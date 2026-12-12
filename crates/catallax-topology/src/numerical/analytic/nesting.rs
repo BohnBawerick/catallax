@@ -568,12 +568,12 @@ impl<'a> Arcs<'a> {
         self.clears_joins(boundary, p, dec)
     }
 
-    fn inside<'a>(
-        &'a self,
+    fn inside<'walk>(
+        &'walk self,
         boundary: usize,
         p: &Point,
         sampled: &[NumericalTrim],
-        mut common: impl FnMut(usize, usize) -> Result<Option<&'a Box2>, UndecidedJoin>,
+        mut common: impl FnMut(usize, usize) -> Result<Option<&'walk Box2>, UndecidedJoin>,
     ) -> Result<Option<bool>, UndecidedJoin> {
         let trims = &self.face.loops[boundary];
         if self

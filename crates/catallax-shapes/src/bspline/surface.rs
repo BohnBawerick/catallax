@@ -2,15 +2,19 @@
 
 use super::*;
 use catallax_numbers::{MPoly, RealPoly};
+use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::rc::Rc;
 
+type HomogeneousPolynomials = [RealPoly; 4];
+
 fn symbolic_de_boor(
-    mut values: Vec<[RealPoly; 4]>,
+    mut values: Vec<Cow<'_, HomogeneousPolynomials>>,
     knots: &[Rational],
     span: usize,
     axis: usize,
     dec: &Decider,
-) -> Result<[RealPoly; 4], Refusal> {
+) -> Result<HomogeneousPolynomials, Refusal> {
     let degree = values.len() - 1;
     let variable = RealPoly::var(2, axis);
     let one = RealPoly::constant(2, Real::one());
@@ -26,13 +30,12 @@ fn symbolic_de_boor(
                 &Real::from_rational(width.recip().expect("positive knot width")),
             );
             let complement = &one - &alpha;
-            let (before, current) = values.split_at_mut(j);
-            for (value, previous) in current[0].iter_mut().zip(&before[j - 1]) {
-                *value = &complement * previous + &alpha * &*value;
-            }
+            values[j] = Cow::Owned(std::array::from_fn(|coordinate| {
+                &complement * &values[j - 1][coordinate] + &alpha * &values[j][coordinate]
+            }));
         }
     }
-    Ok(values.pop().expect("nonempty symbolic basis"))
+    Ok(values.pop().expect("nonempty symbolic basis").into_owned())
 }
 
 pub(super) fn blossom(
@@ -70,12 +73,60 @@ pub(super) fn blossom(
     Ok(())
 }
 
+/// Reuses the first de Boor pass across adjacent spans of one surface.
+pub struct SpanPolynomialEvaluator<'a> {
+    surface: &'a BSplineSurface,
+    // Columns are consecutive from `first[1]` and all use span `first[0]`.
+    first: [usize; 2],
+    columns: VecDeque<HomogeneousPolynomials>,
+}
+
+impl SpanPolynomialEvaluator<'_> {
+    /// Evaluates the same global homogeneous polynomials as
+    /// [`BSplineSurface::span_polynomials`]. Spans must advance in u-major
+    /// order. Spans can be skipped; only one knot window is retained.
+    pub fn evaluate(&mut self, span: [usize; 2], dec: &Decider) -> Result<[RealPoly; 4], Refusal> {
+        dec.check_deadline()?;
+        self.surface.span_domain(span)?;
+        let [u, v] = span;
+        let first_v = v - self.surface.data.degrees[1];
+        if [u, first_v] <= self.first {
+            return Err(Refusal::new(
+                "shapes.bspline-span-order",
+                "span polynomial queries must advance in u-major order",
+            ));
+        }
+        if u != self.first[0] {
+            self.columns.clear();
+        } else {
+            let discard = (first_v - self.first[1]).min(self.columns.len());
+            self.columns.drain(..discard);
+        }
+        self.first = [u, first_v];
+        for column in first_v + self.columns.len()..=v {
+            self.columns
+                .push_back(self.surface.span_u_column(u, column, dec)?);
+        }
+        self.surface
+            .finish_symbolic_span(self.columns.iter().map(Cow::Borrowed).collect(), v, dec)
+    }
+}
+
 impl BSplineSurface {
     /// Expanded-knot indices of every nonzero tensor span, in u-major order.
     pub fn span_indices(&self) -> impl Iterator<Item = [usize; 2]> + '_ {
         let net = self.data.jets[0].as_ref().expect("surface value net");
         net.spans(0)
             .flat_map(move |u| net.spans(1).map(move |v| [u, v]))
+    }
+
+    /// Creates a local evaluator for a forward traversal of the knot spans.
+    pub fn span_polynomial_evaluator(&self) -> SpanPolynomialEvaluator<'_> {
+        SpanPolynomialEvaluator {
+            surface: self,
+            first: [0; 2],
+            columns: VecDeque::new(),
+        }
     }
 
     /// Homogeneous [X,Y,Z,W] polynomials in the original global parameters.
@@ -88,25 +139,38 @@ impl BSplineSurface {
     ) -> Result<[RealPoly; 4], Refusal> {
         dec.check_deadline()?;
         self.span_domain(span)?;
-        let net = self.data.jets[0].as_ref().expect("surface value net");
-        let mut columns = Vec::with_capacity(self.data.degrees[1] + 1);
-        for v in span[1] - self.data.degrees[1]..=span[1] {
-            let controls = (span[0] - self.data.degrees[0]..=span[0])
-                .map(|u| {
-                    net.controls[u * self.data.count[1] + v]
+        let columns = (span[1] - self.data.degrees[1]..=span[1])
+            .map(|v| self.span_u_column(span[0], v, dec).map(Cow::Owned))
+            .collect::<Result<_, _>>()?;
+        self.finish_symbolic_span(columns, span[1], dec)
+    }
+
+    fn span_u_column(
+        &self,
+        u_span: usize,
+        v_control: usize,
+        dec: &Decider,
+    ) -> Result<HomogeneousPolynomials, Refusal> {
+        let net = self.value_net();
+        let controls = (u_span - net.degrees[0]..=u_span)
+            .map(|u| {
+                Cow::Owned(
+                    net.controls[u * net.count[1] + v_control]
                         .each_ref()
-                        .map(|value| RealPoly::constant(2, value.clone()))
-                })
-                .collect();
-            columns.push(symbolic_de_boor(
-                controls,
-                &self.data.knots[0],
-                span[0],
-                0,
-                dec,
-            )?);
-        }
-        let mut value = symbolic_de_boor(columns, &self.data.knots[1], span[1], 1, dec)?;
+                        .map(|value| RealPoly::constant(2, value.clone())),
+                )
+            })
+            .collect();
+        symbolic_de_boor(controls, &net.knots[0], u_span, 0, dec)
+    }
+
+    fn finish_symbolic_span(
+        &self,
+        columns: Vec<Cow<'_, HomogeneousPolynomials>>,
+        v_span: usize,
+        dec: &Decider,
+    ) -> Result<HomogeneousPolynomials, Refusal> {
+        let mut value = symbolic_de_boor(columns, &self.data.knots[1], v_span, 1, dec)?;
         if self.data.constant_weight {
             value[3] = RealPoly::constant(2, self.data.weights[0].clone());
         }
@@ -803,6 +867,108 @@ impl<C, const N: usize> Net<[C; N]> {
 mod budget_tests {
     use super::*;
     use catallax_numbers::with_operation_budget;
+
+    #[test]
+    fn span_coefficients_match_exact_tensor_de_boor() {
+        let knots: [Vec<Rational>; 2] = [
+            [-2, -2, -2, -1, -1, 1, 3, 3, 3].as_slice(),
+            [-3, -3, -3, -3, 0, 1, 1, 4, 4, 4, 4].as_slice(),
+        ]
+        .map(|axis| axis.iter().copied().map(Rational::from_i64).collect());
+        let count = [6, 7];
+        let controls: Vec<_> = (0..42)
+            .map(|i| {
+                Point3::new(
+                    Real::from_i64(i % 6 - 2),
+                    Real::from_i64(i * i % 17 - 8),
+                    Real::from_i64(i % 3 - 1),
+                )
+            })
+            .collect();
+        let mut dec = Decider::default();
+        for rational in [false, true] {
+            let weights = (0..42)
+                .map(|i| {
+                    if rational {
+                        Real::from(&Rational::from_i64(2 + i % 5) / &Rational::from_i64(3))
+                    } else {
+                        Real::one()
+                    }
+                })
+                .collect();
+            let surface = BSplineSurface::new(
+                [2, 3],
+                knots.clone(),
+                count,
+                controls.clone(),
+                weights,
+                &mut dec,
+            )
+            .unwrap();
+            let mut evaluator = surface.span_polynomial_evaluator();
+            let mut saved = 0;
+            for span in surface.span_indices() {
+                let expected = surface.rational_span_polynomials(span, &mut dec).unwrap();
+                let (cold, cold_work) =
+                    with_operation_budget(u64::MAX, || surface.span_polynomials(span, &dec));
+                let (cached, cached_work) =
+                    with_operation_budget(u64::MAX, || evaluator.evaluate(span, &dec));
+                saved += cold_work.used.checked_sub(cached_work.used).unwrap();
+                for actual in [cold.unwrap(), cached.unwrap()] {
+                    assert_eq!(
+                        actual.each_ref().map(|poly| poly.rational().unwrap()),
+                        expected.each_ref(),
+                        "rational weights: {rational}; span: {span:?}"
+                    );
+                }
+            }
+            assert!(saved > 0, "overlapping columns must not be charged again");
+        }
+    }
+
+    #[test]
+    fn sparse_span_scan_preserves_exact_algebraic_coefficients() {
+        let root = Real::from_i64(2).sqrt();
+        let controls = (0..=1)
+            .flat_map(|u| {
+                let x = if u == 0 { Real::zero() } else { root.clone() };
+                (0..=4)
+                    .map(move |v| Point3::new(x.clone(), Real::from_i64(v), Real::from_i64(u * v)))
+            })
+            .collect();
+        let knots = [[0, 0, 1, 1].as_slice(), [0, 0, 1, 2, 3, 4, 4].as_slice()]
+            .map(|axis| axis.iter().copied().map(Rational::from_i64).collect());
+        let mut dec = Decider::default();
+        let surface = BSplineSurface::new(
+            [1, 1],
+            knots,
+            [2, 5],
+            controls,
+            vec![Real::one(); 10],
+            &mut dec,
+        )
+        .unwrap();
+        // Each patch is the bilinear interpolation of (sqrt(2)u, v, uv).
+        let u = RealPoly::var(2, 0);
+        let v = RealPoly::var(2, 1);
+        let expected = [
+            u.scale(&root),
+            v.clone(),
+            &u * &v,
+            RealPoly::constant(2, Real::one()),
+        ];
+        let mut evaluator = surface.span_polynomial_evaluator();
+        for span in [[1, 1], [1, 2], [1, 4]] {
+            let actual = evaluator.evaluate(span, &dec).unwrap();
+            for (actual, expected) in actual.iter().zip(&expected) {
+                assert!(actual.equals(expected, &mut dec).unwrap(), "span {span:?}");
+            }
+        }
+        assert_eq!(
+            evaluator.evaluate([1, 3], &dec).unwrap_err().code,
+            "shapes.bspline-span-order"
+        );
+    }
 
     #[test]
     fn endpoint_blossom_reserves_the_traversal_before_moving_controls() {

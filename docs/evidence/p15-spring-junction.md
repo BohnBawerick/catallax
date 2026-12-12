@@ -78,8 +78,9 @@ line against one.
   takes that same step before any shorter step from that arc. This keeps
   main's depth order within each arc. A section arc goes first only if it
   belongs to this chart, visits only rational spans, and every barrier is a patch
-  boundary row, a recorded wall row or a section on the same chart.
-  Exact-only searches keep their boundary order. On P8 the same-step retry
+  boundary row, a recorded wall row or a section on the same chart. If the
+  endpoint grid has no point strictly inside the chart, the exact search
+  keeps its original boundary order too. On P8 the same-step retry
   costs 7,176 work units on the part and 6,088 on its edit, under 0.01%.
 - [containment.rs](../../crates/catallax-boolean/src/containment.rs): a ray
   whose hit a face cannot place leaves that ray undecided, and another
@@ -143,7 +144,8 @@ integrals, and a screw wall fell to two-variable panels in ball arithmetic.
   two factors are summed before any quadrature.
 - The area form is no such sum. A rigid motion keeps the squared normal and
   the weight as polynomials, so the congruent spans of a sweep share one
-  area integral.
+  area integral. A form that occurs once and has no reusable binary64
+  panel stays on the ordinary tensor grid, even beside a grouped wall.
 - When the binary64 panels of those areas ask for a finer split, only they
   are split, and they keep their panels while another face limits the
   width. On main every such round also doubled the panels of every other

@@ -595,8 +595,9 @@ impl NumericalSplineFillet {
                 if closed
                     || !law.is_some_and(|law| law.corner_run_in(&first.tau, &last.tau))
                     || (0..3).fold(Rational::zero(), |sum, i| {
-                        sum + (&last.centre[i] - &first.centre[i]).square()
-                    }) <= spine.tolerance_mm.square()
+                        let delta = &last.centre[i] - &first.centre[i];
+                        sum + &delta * &delta
+                    }) <= &spine.tolerance_mm * &spine.tolerance_mm
                 {
                     return Err(bad(
                         "an into-corner section requires an open strip with a corner run",

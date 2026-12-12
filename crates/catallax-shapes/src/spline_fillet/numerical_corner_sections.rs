@@ -167,7 +167,7 @@ impl NumericalCornerPatch {
         let radius = corner.radius().to_f64_nearest();
         let centre = corner.centre();
         let point = |p: &[Ball; 3]| -> V {
-            std::array::from_fn(|i| (p[i].mid() - &centre[i]).to_f64_nearest() / radius)
+            std::array::from_fn(|i| (&p[i].mid() - &centre[i]).to_f64_nearest() / radius)
         };
         let mut sum = [0.0; 3];
         let mut first = [0.0; 3];

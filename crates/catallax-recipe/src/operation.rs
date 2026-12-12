@@ -301,6 +301,7 @@ pub enum Operation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         setback: Option<Number>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// How to fit a curvature transition on an edge shorter than its setback.
         fit: Option<FilletFit>,
     },
     /// Edges rounded by explicitly oriented radius laws.

@@ -716,6 +716,41 @@ fn a_complete_rim_in_the_bay_of_a_concave_outer_arc_is_outside_the_face() {
 }
 
 #[test]
+fn a_half_disk_in_the_bay_of_a_concave_arc_is_not_a_hole_of_the_face() {
+    let tolerance = q("0.0005");
+    let (mut face, mut edges) = rim_in_outer_half_annulus([q("0.9641"), q("0.1918")]);
+    // Close the top half of the small rim by its diameter. Both boundaries
+    // now contain lines and finite arcs, and neither is a complete circle.
+    let arc = &mut face.loops[1][0];
+    arc.uv[1][0] = &arc.uv[0][0] - &q("0.002");
+    edges[arc.edge].parameters[1] = period().mul_pow2(-1);
+    edges[arc.edge].vertices[1] = 6;
+    let [left, y] = &arc.uv[1];
+    edges.push(NumericalEdge {
+        key: "diameter".into(),
+        curve: Curve::Line(catallax_shapes::Line {
+            origin: RPoint3::new(left.clone(), y.clone(), q("0")).to_real(),
+            dir: RVector3::new(q("1"), q("0"), q("0")).to_real(),
+        }),
+        parameters: [q("0"), q("0.002")],
+        vertices: [6, 1],
+    });
+    let uv = [arc.uv[1].clone(), arc.uv[0].clone()];
+    face.loops[1].push(NumericalTrim {
+        edge: edges.len() - 1,
+        tag: CopyTag::Independent,
+        sense: Sense::Same,
+        uv,
+    });
+
+    polygon_check(&face, &edges).unwrap();
+    let err = check_loops(&face, &edges, &tolerance, &tolerance, &mut Decider::default())
+        .unwrap_err();
+    assert_eq!(err.code, "numerical.invalid-trim");
+    assert!(err.to_string().contains("hole is not strictly inside the outer loop"));
+}
+
+#[test]
 fn a_rim_in_the_bay_of_a_half_annular_hole_admits_within_the_base_allowance() {
     // The rim is outside the hole's sampled polygon and between a chord and
     // the arc of both of its arcs.

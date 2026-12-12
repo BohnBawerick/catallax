@@ -407,7 +407,7 @@ Only a plane cutting one complete, clamped, polynomial biquadratic span is
 eligible. The circle proof runs only when the complete cell search reaches
 its depth or cell limit, after the cheap exclusion. An exact answer, a whole
 span in the plane or a failed graph reduction bypasses it.
-The proof checks all nine written controls for the identity
+The proof checks the span's nine Cartesian control points for the identity
 $P(s,t)=V+As+Bt+H(s^2+t^2)$ on the normalized square $[-1,1]^2$.
 It requires equal positive weights, equal nonzero lengths for $A$ and $B$,
 and $A$, $B$ and the plane normal $n$ pairwise perpendicular.

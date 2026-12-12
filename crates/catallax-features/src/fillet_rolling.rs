@@ -223,14 +223,16 @@ pub(crate) fn construct_profile(
             let edge = model.edge(source.edge);
             let is_ring = edge.start == edge.end;
             let arc = !is_ring
-                && profile.square_corners.is_some_and(|corners| {
-                    corners.get(&edge.start) == Some(&false)
-                        || corners.get(&edge.end) == Some(&false)
-                })
                 && matches!(
-                    model.geom().curve(model.edge(source.edge).curve),
+                    model.geom().curve(edge.curve),
                     catallax_shapes::Curve::Circle(_)
-                );
+                )
+                && profile.square_corners.is_some_and(|corners| {
+                    [edge.start, edge.end]
+                        .into_iter()
+                        .flatten()
+                        .any(|vertex| corners.get(&vertex) == Some(&false))
+                });
             let guide = if arc {
                 numerical_embedding::corner_arc_guide(model, source.edge, tolerance, dec)?
             } else {

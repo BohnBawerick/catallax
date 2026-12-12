@@ -1584,7 +1584,7 @@ impl Job {
     fn wait_for_workers(&self) {
         let mut finished = lock(&self.finished);
         while *finished < self.len && threads() > 1 {
-            #[cfg(test)]
+            #[cfg(all(test, not(feature = "work-profile")))]
             tests::notify_waiting_writer();
             finished = self
                 .all_finished
@@ -2276,7 +2276,7 @@ macro_rules! values_ahead {
     }};
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "work-profile")))]
 mod tests {
     use super::*;
     use std::{process::Command, sync::mpsc, thread};

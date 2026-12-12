@@ -442,24 +442,38 @@ END-ISO-10303-21;
         use catallax_numbers::{TestDeadline, TestDeadlinePoint, with_operation_budget};
 
         let surface = surfaces()
-            .surface_charts(5, &Rational::one(), AngleUnit::Degrees, &mut Decider::default())
+            .surface_charts(
+                5,
+                &Rational::one(),
+                AngleUnit::Degrees,
+                &mut Decider::default(),
+            )
             .unwrap();
-        let point = [[Rational::zero(), Rational::zero()], [Rational::one(), Rational::one()]];
+        let point = [
+            [Rational::zero(), Rational::zero()],
+            [Rational::one(), Rational::one()],
+        ];
         // The two local products and eighteen frame operations fit in 20
         // units, but their checkpoint does not. No arithmetic may be billed.
         let mut dec = Decider::default();
-        let (short, work) = with_operation_budget(20, || surface[0].sample_box(&point, 96, &mut dec));
-        assert!(matches!(short, Err(MappingError::Geometry(e)) if e.code == "numbers.operation-budget"));
+        let (short, work) =
+            with_operation_budget(20, || surface[0].sample_box(&point, 96, &mut dec));
+        assert!(
+            matches!(short, Err(MappingError::Geometry(e)) if e.code == "numbers.operation-budget")
+        );
         assert!(work.exhausted);
         assert_eq!((dec.stats().work, work.used), (0, 0));
 
         // Warm the constants so the checkpoints are preflight, local, frame.
-        with_operation_budget(21, || surface[0].sample_box(&point, 96, &mut dec)).0.unwrap();
+        with_operation_budget(21, || surface[0].sample_box(&point, 96, &mut dec))
+            .0
+            .unwrap();
         for (checkpoint, expected) in [(2, 2), (3, 20)] {
             let mut dec = Decider::default();
             let clock = TestDeadline::after(TestDeadlinePoint::Enclosure, checkpoint);
             dec.set_deadline(Some(clock.instant()));
-            let (late, _) = with_operation_budget(21, || surface[0].sample_box(&point, 96, &mut dec));
+            let (late, _) =
+                with_operation_budget(21, || surface[0].sample_box(&point, 96, &mut dec));
             assert!(matches!(late, Err(MappingError::Geometry(e)) if e.code == "numbers.deadline"));
             clock.assert_expired();
             assert_eq!(dec.stats().work, expected);

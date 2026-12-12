@@ -274,11 +274,21 @@ ran all 119 pairs in all four poses. The comparison read the raw runner
 answers, drawings and refusal codes and the unmodified scorer's verdicts from
 all 476 runs per build.
 
-| As-given work-limit subgroup | Before | After |
-| --- | ---: | ---: |
-| Pair cell search | 8 | 7 |
-| Exact proof arithmetic | 3 | 3 |
-| High degree | 3 | 3 |
+| Work-limit subgroup | As given | Moved | Turned | Scaled |
+| --- | ---: | ---: | ---: | ---: |
+| Pair cell search | 8 → 7 | 7 → 6 | 9 → 8 | 8 → 7 |
+| Exact proof arithmetic | 3 → 3 | 2 → 2 | 3 → 3 | 3 → 3 |
+| High degree | 3 → 3 | 4 → 4 | 4 → 4 | 3 → 3 |
+| Stage not reported (other cases) | 0 → 0 | 1 → 1 | 2 → 2 | 0 → 0 |
+| Total | 14 → 13 | 14 → 13 | 18 → 17 | 14 → 13 |
+
+A diagnostic that names a pair cell counts as cell search. The bare diagnostic
+"exact geometric proof arithmetic stopped" counts as exact proof arithmetic.
+Refusals in the high-degree corpus family with no named cell count as high
+degree. The remaining generic budget refusals report no stage. They are
+`y23_appendix_ex2` in the moved pose and `c2n_quartic_circle` and
+`c3n_four_points` in the turned pose. The as-given diagnostic for
+`y23_appendix_ex2` names exact proof arithmetic.
 
 | Refusal code | As given | Moved | Turned | Scaled |
 | --- | ---: | ---: | ---: | ---: |

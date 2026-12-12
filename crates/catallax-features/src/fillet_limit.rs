@@ -904,8 +904,9 @@ pub(crate) fn width(
     if refusal.code == RADIUS_TOO_LARGE {
         return refusal;
     }
-    let proof = (|| -> Result<Option<(Option<Real>, FaceId)>, Refusal> {
+    let proof = (|| -> Result<_, Refusal> {
         let mut found: Option<(Option<Real>, FaceId)> = None;
+        let mut cylinder_rail_misses = false;
         for (edge, faces, definition) in strips {
             if !uses.contains_key(edge) {
                 continue;
@@ -914,6 +915,12 @@ pub(crate) fn width(
                 let Some(limit) = misses(model, uses, *edge, *face, index, definition, dec)? else {
                     continue;
                 };
+                // The fitted round needs the same circular rail on the
+                // cylinder where a plane meets it.
+                cylinder_rail_misses |= matches!(
+                    (&definition.supports[index], &definition.supports[1 - index]),
+                    (Surface::Cylinder(_), Surface::Plane(_))
+                );
                 found = Some(match (found, limit) {
                     (Some((Some(a), old_face)), Some(b)) => {
                         if sign(&(&b - &a), dec)? == Sign::Negative {
@@ -927,15 +934,20 @@ pub(crate) fn width(
                 });
             }
         }
-        Ok(found)
+        Ok(found.map(|(limit, face)| (limit, face, cylinder_rail_misses)))
     })();
     match proof {
-        Ok(Some((limit, face))) => {
+        Ok(Some((limit, face, cylinder_rail_misses))) => {
             let reason = format!(
                 "{NO_CONTACT}; contact leaves face {}; proof: the whole contact lies outside the closed trim bound",
                 serde_json::to_string(model.face_origins(face)).expect("face origins serialize")
             );
-            too_large(&reason, limit.as_ref(), dec)
+            let refusal = too_large(&reason, limit.as_ref(), dec);
+            if cylinder_rail_misses {
+                refusal.without_fitted_continuation()
+            } else {
+                refusal
+            }
         }
         _ => refusal,
     }

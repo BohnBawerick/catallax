@@ -919,16 +919,20 @@ pub(super) fn closure_refusal() -> Refusal {
 /// reference that names no edge or no single nearest one, a law that names
 /// several edges or neither end of its edge, and laws that share an edge
 /// or disagree at a shared end.
+/// The fitted strip also cannot replace a failed rolling envelope at a
+/// countersink mouth or land a proved off-face cylinder rail.
 fn shared_refusal(refusal: &Refusal) -> bool {
-    matches!(
-        refusal.code,
-        "fillet.lost-edge"
-            | "recipe.ambiguous-reference"
-            | "fillet.ambiguous-edge"
-            | "fillet.invalid-law-endpoint"
-            | "fillet.conflicting-radius-laws"
-            | "fillet.incompatible-radius-laws"
-    )
+    refusal.blocks_fitted_continuation()
+        || matches!(
+            refusal.code,
+            "fillet.lost-edge"
+                | "recipe.ambiguous-reference"
+                | "fillet.ambiguous-edge"
+                | "fillet.invalid-law-endpoint"
+                | "fillet.conflicting-radius-laws"
+                | "fillet.incompatible-radius-laws"
+                | "shapes.rolling-envelope"
+        )
 }
 
 /// What the fitted construction says of a fillet by its controls alone,

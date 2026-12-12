@@ -183,8 +183,10 @@ fn elliptic_bore(original: String) -> String {
         .find(|line| line.starts_with(&format!("#{placement}=")))
         .unwrap();
     let direction = refs(axes)[1];
-    let radius =
-        |line: &str| fixture::q(line.strip_suffix(");").unwrap().rsplit_once(',').unwrap().1);
+    // Each fixture writes the same radius token on the wall and its rims.
+    fn radius(line: &str) -> &str {
+        line.strip_suffix(");").unwrap().rsplit_once(',').unwrap().1
+    }
     let major = radius(wall);
     let mut input = original.clone();
     for rim in original

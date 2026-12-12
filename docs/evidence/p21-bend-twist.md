@@ -385,14 +385,22 @@ retry would spend that allowance and change the refusal.
   `numbers.operation-budget` as before. So the budget refusal of a Hole
   retry now needs a stock the construction has taken.
 
-### Recorded review decisions
+### Open
 
-The owner kept the [documented tolerance and Hole retry rules](../VERIFY-INTERFACE.md#numerical-step-output).
-The owner also kept the existing work accounting for the explicit wrapper's
-check of paths skipped during sweep preparation. When the check keeps
-preparation's refusal, the verdict, step, format, charged and refunded work
-and operation log match main. The check's rational arithmetic increases
-`work.uncharged`.
+Review declined two warnings that remain open for the owner to decide.
+
+- Retained STEP exports use the body's T2 tolerance, which an explicit
+  wrapper tolerance can tighten. The warning asked to use 0.01 mm when the
+  recipe declares no tolerance and keep T2 in the source evidence. That
+  would loosen the export tolerance for bends and twists and change the
+  STEP files and measurements recorded above. The interface documents the
+  current rule. [Numerical STEP output](../VERIFY-INTERFACE.md#numerical-step-output)
+- The explicit sweep wrapper checks paths skipped during preparation before
+  trying the retained evaluator. When the check keeps preparation's refusal,
+  the verdict, step, format, charged and refunded work, and operation log
+  match main. The path check's rational arithmetic increases
+  `work.uncharged`. The warning asked to preserve main's whole work record.
+  The meter counts that arithmetic by design.
 
 See the [P21 follow-up](../../ROADMAP.md) for
 sweeps beside embedded sources.

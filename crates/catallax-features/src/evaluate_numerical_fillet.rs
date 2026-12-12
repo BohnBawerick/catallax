@@ -133,24 +133,29 @@ impl Context {
                     catallax_shapes::Surface::BSpline(
                         catallax_shapes::SplineSupport::RationalAtlas(_)
                     )
-                ) && source.origins.get(&face.key).into_iter().flatten().any(|origin| {
-                    matches!(origin.role, Role::Corner { .. })
-                        && face
-                            .key
-                            .strip_prefix(origin.step.as_str())
-                            .is_some_and(|suffix| suffix.starts_with("/corner/"))
-                        && source.recipe.steps.iter().any(|step| {
-                            step.id == origin.step
-                                && matches!(
-                                    step.op,
-                                    Operation::FilletG2 { .. }
-                                        | Operation::Fillet {
-                                            corner: Some(FilletCorner::Curvature),
-                                            ..
-                                        }
-                                )
-                        })
-                })
+                ) && source
+                    .origins
+                    .get(&face.key)
+                    .into_iter()
+                    .flatten()
+                    .any(|origin| {
+                        matches!(origin.role, Role::Corner { .. })
+                            && face
+                                .key
+                                .strip_prefix(origin.step.as_str())
+                                .is_some_and(|suffix| suffix.starts_with("/corner/"))
+                            && source.recipe.steps.iter().any(|step| {
+                                step.id == origin.step
+                                    && matches!(
+                                        step.op,
+                                        Operation::FilletG2 { .. }
+                                            | Operation::Fillet {
+                                                corner: Some(FilletCorner::Curvature),
+                                                ..
+                                            }
+                                    )
+                            })
+                    })
             })
         })
     }

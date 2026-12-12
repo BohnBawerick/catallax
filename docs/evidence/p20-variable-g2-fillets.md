@@ -195,10 +195,14 @@ answer of `fillet`, `fillet_variable` and `fillet_g2`.
   middle in a scratch copy of the model, and embeds that copy
   (`crates/catallax-features/src/numerical_embedding/seams.rs`). The faces
   keep their keys, and the new vertex is keyed `<edge>:seam-vertex`. The
-  check looks at cylinders only, and only at the seam's own segment: a rim
-  vertex on the same meridian beyond the seam's end leaves the body as it
-  was, and a unit test pins both. No edge the fillet was asked to round is
-  the arc that is cut, which a second unit test pins. A ring's strip starts
+  check looks at cylinders only, and tests the seam's own segment against
+  each edge of the rim, an arc as a level line and an axial edge as a
+  meridian. So it also sees a rim that turns back and passes over the seam
+  between two of its vertices, and a rim vertex on the same meridian beyond
+  the seam's end leaves the body as it was. The arc to cut is chosen by the
+  same test: a seam down to it meets no other part of the rim. No edge the
+  fillet was asked to round is the arc that is cut. Unit tests pin each of
+  these. A ring's strip starts
   at the vertex the embedding gives its ring, read from the embedding the
   strips are published on, and the body is embedded before the walk only
   where some band could need a seam vertex. A body whose seam is clear
@@ -226,7 +230,10 @@ answer of `fillet`, `fillet_variable` and `fillet_g2`.
   three selected edges at one vertex. The same rule is read from the
   selected edges by the exact builders, the fitted route and the edit of
   a body with tolerant entities: where no vertex has three, a curvature
-  corner changes nothing.
+  corner changes nothing. A refusal of these corner gates, for faces not
+  square, for the count of edges at a vertex or for a second corner, is
+  the step's refusal under `fillet.unsupported-corner`, whatever the
+  exact builders refused first.
 - **Rounds that pass into the corner.** With `"corner": "curvature"` the
   rolling ball's rounds pass from their arc to the corner's section within
   the setback (`NumericalRadiusLaw::into_corner`,

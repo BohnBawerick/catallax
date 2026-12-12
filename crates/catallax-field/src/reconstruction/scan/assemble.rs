@@ -821,6 +821,7 @@ pub(super) fn assemble(
                 overflow: None,
                 corner: None,
                 setback: None,
+                fit: None,
             },
         });
         current = step;

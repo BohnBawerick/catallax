@@ -99,10 +99,12 @@ fn meridians(
 pub(super) fn vertices(
     model: &Model,
     body: BodyId,
+    selected: &BTreeSet<EdgeId>,
     vertices: &mut Vec<NumericalVertex>,
     dec: &mut Decider,
-) -> Result<BTreeMap<EdgeId, usize>, Refusal> {
+) -> Result<(BTreeMap<EdgeId, usize>, bool), Refusal> {
     let mut rings = BTreeMap::new();
+    let mut inside_quadrant = false;
     let meridians = meridians(model, body, dec)?;
     for id in model.edges_of_body(body) {
         if !is_ring(model, id) {
@@ -134,6 +136,11 @@ pub(super) fn vertices(
         let axial = dot(delta, n);
         let radial = std::array::from_fn(|i| delta[i] - axial * n[i]);
         let phase = libm::atan2(dot(radial, frame.y), dot(radial, frame.x));
+        // An interior start requires splitting a native guide segment.
+        // If a step hides the seam, defer that work until after embedding.
+        let quarter = phase / std::f64::consts::FRAC_PI_2;
+        inside_quadrant |=
+            selected.contains(&id) && (quarter - quarter.round()).abs() > SAME_MERIDIAN;
         let point = frame.point(phase);
         let position = [exact(point[0])?, exact(point[1])?, exact(point[2])?];
         rings.insert(id, vertices.len());
@@ -142,7 +149,7 @@ pub(super) fn vertices(
             position,
         });
     }
-    Ok(rings)
+    Ok((rings, inside_quadrant))
 }
 
 fn position(vertex: &NumericalVertex) -> Point3 {
@@ -435,19 +442,29 @@ mod tests {
                 Some(next) => *next,
                 None => (legs[0].0 + TAU, legs[0].1),
             };
+            let arc = leg.1 == next.1;
+            let reversed = arc && leg.0 > next.0;
             edges.push(NumericalEdge {
                 key: String::new(),
-                curve: if leg.1 == next.1 {
-                    circle(leg.1)
+                curve: if arc { circle(leg.1) } else { line.clone() },
+                vertices: if reversed {
+                    [(index + 1) % count, index]
                 } else {
-                    line.clone()
+                    [index, (index + 1) % count]
                 },
-                vertices: [index, (index + 1) % count],
-                parameters: [Rational::zero(), Rational::one()],
+                parameters: if arc {
+                    [leg.0.min(next.0), leg.0.max(next.0)].map(|u| exact(u).unwrap())
+                } else {
+                    [leg.1, next.1].map(Rational::from_i64)
+                },
             });
             rim.push(NumericalTrim {
                 edge: index,
-                sense: Sense::Same,
+                sense: if reversed {
+                    Sense::Reversed
+                } else {
+                    Sense::Same
+                },
                 uv: [at(*leg), at(next)],
                 tag: CopyTag::Independent,
             });
@@ -456,7 +473,7 @@ mod tests {
             key: String::new(),
             curve: circle(30),
             vertices: [count, count],
-            parameters: [Rational::zero(), Rational::one()],
+            parameters: [Rational::zero(), exact(TAU).unwrap()],
         });
         let ring = NumericalTrim {
             edge: count,
@@ -509,7 +526,11 @@ mod tests {
 
     /// The edge [`super::super::seams::plan`] cuts for the band's seam, with
     /// `kept` edges left whole.
-    fn cut(face: &NumericalFace, edges: &[NumericalEdge], kept: &[usize]) -> Option<usize> {
+    fn cut(
+        face: &NumericalFace,
+        edges: &[NumericalEdge],
+        kept: &[usize],
+    ) -> Option<(usize, [f64; 3])> {
         // Handles for the band's edges and its face, from a model that
         // holds nothing else.
         let mut model = Model::new();
@@ -536,7 +557,12 @@ mod tests {
         let keep = kept.iter().map(|index| ids[*index]).collect();
         super::super::seams::plan(id, face, 1, edges, &ids, &keep, &mut Decider::default())
             .unwrap()
-            .map(|cut| ids.iter().position(|id| *id == cut.edge()).unwrap())
+            .map(|cut| {
+                (
+                    ids.iter().position(|id| *id == cut.edge()).unwrap(),
+                    cut.point(),
+                )
+            })
     }
 
     #[test]
@@ -571,9 +597,12 @@ mod tests {
         // ring and the rim's start, but two of its arcs pass over it.
         let (face, edges) = band(cylinder(), &OVERHUNG);
         assert_eq!(seam_meets_rim(&face, &edges), Some(1));
-        // The widest arc is covered, and cutting the upper arc that runs
-        // backwards would put vertices outside the one-turn chart.
-        assert_eq!(cut(&face, &edges, &[]), None);
+        // Only the interval from 3 to 5 of the widest arc clears both
+        // the upper arc and the rotated chart. Its midpoint at 2 does not.
+        let (edge, [x, y, z]) = cut(&face, &edges, &[]).unwrap();
+        assert_eq!(edge, 4);
+        assert_eq!(z, 10.0);
+        assert!((3.0..5.0).contains(&y.atan2(x).rem_euclid(TAU)));
 
         // Here the widest arc's middle is clear at its own height, but
         // the rim at height zero would leave the rotated chart. The last
@@ -589,16 +618,19 @@ mod tests {
         ];
         let (face, edges) = band(cylinder(), &legs);
         assert_eq!(seam_meets_rim(&face, &edges), Some(1));
-        assert_eq!(cut(&face, &edges, &[]), Some(6));
+        let (edge, [x, y, z]) = cut(&face, &edges, &[]).unwrap();
+        assert_eq!(edge, 6);
+        assert_eq!(z, 0.0);
+        assert!((y.atan2(x).rem_euclid(TAU) - (3.0 + TAU) / 2.0).abs() < 1e-12);
     }
 
     #[test]
     fn the_seam_cut_spares_an_edge_the_caller_keeps_whole() {
         let (face, edges) = band(cylinder(), &stepped(0));
         // The rim's two arcs turn equally far, so the cut goes on the first.
-        assert_eq!(cut(&face, &edges, &[]), Some(0));
+        assert_eq!(cut(&face, &edges, &[]).map(|(edge, _)| edge), Some(0));
         // Kept whole, that arc is passed over for the other.
-        assert_eq!(cut(&face, &edges, &[0]), Some(2));
+        assert_eq!(cut(&face, &edges, &[0]).map(|(edge, _)| edge), Some(2));
         // With both kept there is no arc to cut.
         assert_eq!(cut(&face, &edges, &[0, 2]), None);
     }

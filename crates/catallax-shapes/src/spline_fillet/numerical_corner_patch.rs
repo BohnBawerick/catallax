@@ -42,6 +42,9 @@
 use super::*;
 use crate::BSplineSurface;
 
+#[path = "numerical_corner_sections.rs"]
+mod sections;
+
 const DEGREE: usize = 5;
 /// Spans along each side of the carrier, tried in turn until the fit meets
 /// its two limits.
@@ -278,6 +281,11 @@ pub struct NumericalCornerPatch {
     rows: [[Rational; 4]; 2],
 }
 
+enum PatchGrid {
+    Uniform(usize),
+    Contacts([Vec<f64>; 2]),
+}
+
 impl NumericalCornerPatch {
     /// Fits the patch that closes three strips of `corner`'s radius and the
     /// given section fullness. The plane supports must pass the squareness
@@ -502,9 +510,10 @@ impl NumericalCornerPatch {
             }
             return Self::admitted(
                 corner.centre(),
-                shape,
+                shape.radius,
+                [shape.world(0), shape.world(1), shape.world(2)],
                 [across, upright],
-                spans,
+                PatchGrid::Uniform(spans),
                 &heights,
                 dec,
             );
@@ -520,35 +529,40 @@ impl NumericalCornerPatch {
     /// stand over the Greville points of the rectangle at those heights.
     fn admitted(
         centre: &[Rational; 3],
-        shape: Shape,
+        radius: f64,
+        directions: [[f64; 3]; 3],
         ranges: [[f64; 2]; 2],
-        spans: usize,
+        grid: PatchGrid,
         heights: &[f64],
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
-        let count = spans + DEGREE;
-        let knots: Vec<Rational> = std::iter::repeat_n(0, DEGREE)
-            .chain(0..=spans as i64)
-            .chain(std::iter::repeat_n(spans as i64, DEGREE))
-            .map(Rational::from_i64)
-            .collect();
-        // A spline with its Greville points for controls is the identity.
-        let greville = |range: [f64; 2], index: usize| {
-            let sum: usize = (index + 1..=index + DEGREE)
-                .map(|knot| (knot.max(DEGREE) - DEGREE).min(spans))
-                .sum();
-            range[0] + (range[1] - range[0]) * sum as f64 / (DEGREE * spans) as f64
+        let use_projection = matches!(grid, PatchGrid::Contacts(_));
+        let knots = match grid {
+            PatchGrid::Uniform(spans) => std::array::from_fn(|_| {
+                (0..=spans + 2 * DEGREE)
+                    .map(|i| i.saturating_sub(DEGREE).min(spans) as f64)
+                    .collect()
+            }),
+            PatchGrid::Contacts(knots) => knots,
         };
-        let directions = [shape.world(0), shape.world(1), shape.world(2)];
-        let mut controls = Vec::with_capacity(count * count);
-        for i in 0..count {
-            dec.charge_work(count as u64)?;
-            let u = greville(ranges[0], i);
-            for j in 0..count {
-                let v = greville(ranges[1], j);
-                let h = heights[i * count + j];
+        let [nu, nv] = knots.each_ref().map(|axis| axis.len() - DEGREE - 1);
+        let spans = *knots[0].last().expect("carrier knots");
+        // A spline with its Greville points for controls is the identity,
+        // including across the triple knots at a fan's contacts.
+        let greville = |axis: usize, index: usize| {
+            let range = ranges[axis];
+            let sum: f64 = knots[axis][index + 1..=index + DEGREE].iter().sum();
+            range[0] + (range[1] - range[0]) * sum / (DEGREE as f64 * spans)
+        };
+        let mut controls = Vec::with_capacity(nu * nv);
+        for i in 0..nu {
+            dec.charge_work(nv as u64)?;
+            let u = greville(0, i);
+            for j in 0..nv {
+                let v = greville(1, j);
+                let h = heights[i * nv + j];
                 let coordinate = |axis: usize| -> Result<Real, Refusal> {
-                    let offset = shape.radius
+                    let offset = radius
                         * (u * directions[0][axis]
                             + v * directions[1][axis]
                             + h * directions[2][axis]);
@@ -558,20 +572,19 @@ impl NumericalCornerPatch {
                 controls.push(Point3::new(coordinate(0)?, coordinate(1)?, coordinate(2)?));
             }
         }
+        let [u, v] = knots.map(|axis| {
+            axis.into_iter()
+                .map(rational)
+                .collect::<Result<Vec<_>, _>>()
+        });
         let carrier = BSplineSurface::new(
             [DEGREE, DEGREE],
-            [knots.clone(), knots],
-            [count, count],
+            [u?, v?],
+            [nu, nv],
             controls,
-            vec![Real::one(); count * count],
+            vec![Real::one(); nu * nv],
             dec,
         )?;
-        let [surface] = <[_; 1]>::try_from(RationalAtlas::partition_with_polynomial_bounds(
-            carrier,
-            [false, false],
-            dec,
-        )?)
-        .map_err(|_| bad("corner patch carrier does not form one regular logical face"))?;
         let vector = |[x, y, z]: [f64; 3]| -> Result<crate::RVector3, Refusal> {
             Ok(crate::RVector3::new(
                 rational(x)?,
@@ -586,21 +599,29 @@ impl NumericalCornerPatch {
         let determinant = u.dot(&dual_u);
         let mut rows = Vec::with_capacity(2);
         for (dual, range) in [dual_u, dual_v].into_iter().zip(ranges) {
-            let per = spans as f64 / ((range[1] - range[0]) * shape.radius);
+            let per = spans / ((range[1] - range[0]) * radius);
             let scale = &rational(per)? / &determinant;
             let crate::RVector3 { x, y, z } = dual.scaled(&scale);
             let row = [x, y, z];
             let origin = row.iter().zip(centre).fold(
-                rational(range[0] * shape.radius * per)?,
+                rational(range[0] * radius * per)?,
                 |sum, (coefficient, coordinate)| sum + coefficient * coordinate,
             );
             let [x, y, z] = row;
             rows.push([x, y, z, origin]);
         }
-        Ok(Self {
-            surface,
-            rows: rows.try_into().expect("two parameter rows"),
-        })
+        let rows: [[Rational; 4]; 2] = rows.try_into().expect("two parameter rows");
+        let patches = if use_projection {
+            let frame = rows.each_ref().map(|[x, y, z, _]| {
+                crate::Vector3::new(x.clone().into(), y.clone().into(), z.clone().into())
+            });
+            RationalAtlas::partition_graph(carrier, &frame, dec)?
+        } else {
+            RationalAtlas::partition_with_polynomial_bounds(carrier, [false, false], dec)?
+        };
+        let [surface] = <[_; 1]>::try_from(patches)
+            .map_err(|_| bad("corner patch carrier does not form one regular logical face"))?;
+        Ok(Self { surface, rows })
     }
 
     /// Exact regular atlas of the fitted carrier.

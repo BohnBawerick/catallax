@@ -2531,8 +2531,8 @@ fn check_boundaries(
             // and its arc. A cleared complete rim is also decided against
             // the arcs themselves.
             let rim_inside = || match &cleared_circles {
-                Some(rims) if hole_circle => rims.inside(i, j),
-                Some(rims) if other_circle => rims.inside(j, i),
+                Some(rims) if hole_circle => rims.inside(i, j, other),
+                Some(rims) if other_circle => rims.inside(j, i, hole),
                 _ => None,
             };
             if j == 0 {

@@ -1674,7 +1674,7 @@ fn build_inner_kind_on(
             native::check_loops(
                 face_index,
                 face,
-                &definition.edges,
+                &definition,
                 &native,
                 &options.tolerance_mm,
                 recorded.unwrap_or(&options.tolerance_mm),
@@ -1819,7 +1819,7 @@ fn build_inner_kind_on(
             native::check_loops(
                 face_index,
                 face,
-                &definition.edges,
+                &definition,
                 &native,
                 &options.tolerance_mm,
                 recorded.unwrap_or(&options.tolerance_mm),

@@ -92,7 +92,7 @@ impl Extrusion {
         self.profile.parameters(p, dec)
     }
 
-    pub(super) fn frame(&self) -> &crate::Placement {
+    fn frame(&self) -> &crate::Placement {
         &self.profile.frame
     }
 

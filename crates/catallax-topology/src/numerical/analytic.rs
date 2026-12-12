@@ -5,7 +5,8 @@ use std::{cmp::Ordering, collections::BTreeMap};
 use catallax_numbers::count_uncharged_work;
 
 use super::*;
-use catallax_numbers::Real;
+use catallax_numbers::{Outcome, Real};
+use catallax_shapes::EllipticCylinder;
 
 mod nesting;
 mod periodic;
@@ -158,6 +159,7 @@ pub(super) fn projected_edge(face: &NumericalFace, edge: &NumericalEdge) -> bool
 pub(super) fn check_loops(
     face: &NumericalFace,
     edges: &[NumericalEdge],
+    vertices: &[NumericalVertex],
     tolerance: &Rational,
     ends: &Rational,
     dec: &mut Decider,
@@ -177,19 +179,14 @@ pub(super) fn check_loops(
             }
         }
     }
-    if matches!(
-        face.surface,
-        Surface::Cylinder(_) | Surface::EllipticCylinder(_) | Surface::Cone(_)
-    ) {
+    if let Surface::EllipticCylinder(cylinder) = &face.surface {
+        check_elliptic_wall(face, cylinder, edges, vertices, dec)?;
+        return super::check_loops(face, None, dec);
+    }
+    if matches!(face.surface, Surface::Cylinder(_) | Surface::Cone(_)) {
         // Ordinary contractible charts remain below one turn. A full band
         // must instead provide one shared seam with two translated UV uses.
         if periodic_cell(face, edges, dec)?.is_none() {
-            if matches!(face.surface, Surface::EllipticCylinder(_)) {
-                return Err(bad(
-                    "trim",
-                    "an elliptic wall requires two complete rims and a paired seam",
-                ));
-            }
             let mut seen = BTreeSet::new();
             for trim in face.loops.iter().flatten() {
                 dec.charge_work(1)?;
@@ -327,26 +324,55 @@ pub(super) fn periodic_cell(
     edges: &[NumericalEdge],
     dec: &mut Decider,
 ) -> Result<Option<periodic::Cell>, Refusal> {
-    if matches!(face.surface, Surface::EllipticCylinder(_)) {
-        let [boundary] = face.loops.as_slice() else {
-            return Ok(None);
-        };
-        if boundary.len() != 4 {
-            return Ok(None);
-        }
-        let mut rims = boundary.iter().filter(|trim| {
-            edges.get(trim.edge).is_some_and(|edge| {
-                matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1]
-            })
-        });
-        if !matches!(
-            (rims.next(), rims.next(), rims.next()),
-            (Some(first), Some(second), None) if first.edge != second.edge
-        ) {
-            return Ok(None);
-        }
-    }
     periodic::paired_seam(face, edges, 0, dec)
+}
+
+fn check_elliptic_wall(
+    face: &NumericalFace,
+    cylinder: &EllipticCylinder,
+    edges: &[NumericalEdge],
+    vertices: &[NumericalVertex],
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let incomplete = || {
+        bad(
+            "trim",
+            "an elliptic wall requires two complete rims and a paired seam",
+        )
+    };
+    let [boundary] = face.loops.as_slice() else {
+        return Err(incomplete());
+    };
+    if boundary.len() != 4 {
+        return Err(incomplete());
+    }
+    let mut rims = boundary.iter().filter(|trim| {
+        edges.get(trim.edge).is_some_and(|edge| {
+            matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1]
+        })
+    });
+    let (Some(first), Some(second), None) = (rims.next(), rims.next(), rims.next()) else {
+        return Err(incomplete());
+    };
+    if first.edge == second.edge || periodic_cell(face, edges, dec)?.is_none() {
+        return Err(incomplete());
+    }
+
+    let [start, end] = [first, second].map(|rim| &vertices[edges[rim.edge].vertices[0]].position);
+    let delta = catallax_shapes::Vector3::new(
+        (&end[0] - &start[0]).into(),
+        (&end[1] - &start[1]).into(),
+        (&end[2] - &start[2]).into(),
+    );
+    let cross = delta.cross(&cylinder.axis);
+    match dec.sign(&cross.dot(&cross)) {
+        Outcome::ProvenCoincident(_) if start != end => Ok(()),
+        Outcome::Refused(refusal) => Err(refusal),
+        _ => Err(bad(
+            "trim",
+            "elliptic rim anchors must share one generatrix",
+        )),
+    }
 }
 
 pub(super) fn is_conic(curve: &Curve) -> bool {

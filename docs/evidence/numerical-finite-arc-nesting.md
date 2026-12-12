@@ -14,6 +14,8 @@ A declared UV end can differ from its geometric end by two admitted gaps. A cont
 
 That control uses `admit_recorded` at 0.0005 mm. Recorded admission trusts the file's tolerances and does not remeasure T5 pair distances. Measured admission refused this fixture under T5; the recorded result is not evidence that it passes measured admission. No T5 rule changed.
 
+A U-shaped face tests displacement of the opposite line wall. Its sampled bay chord lies at x ≈ 0.000178 mm. The half-disk’s physical tip `(0.00008, 0)` lies to the right of the true wall, but its declared witness `(-0.00075, 0)` lies in the bay. Main builds the face; checking only clearance from the line chords refused it. The corrected public build admits it at the same recorded tolerance of 0.0005 mm. The crossing rule still uses those chords. A refusal now also requires a separating line that accounts for both the witness disk and displacement of the wall. This applies to the outer boundary and either hole order. When the cutoff is inconclusive, main’s verdict stands. Certified physical endpoints could establish more refusals; that refinement remains open.
+
 At a split arc, two joins to the same declared end cancel when they return to the same geometric endpoint. Equal enclosure midpoints alone do not establish identity. A circle's cosine axis does not depend on its normal; reversing both normal and parameter preserves its sine term. Equivalent ends share a representative in the intersection of their enclosures. At declared radius 0.9998 the split unit semicircle puts the point in the bay even though both joins pass through it. That point winding does not establish clearance of its entire displacement disk.
 
 The complete recorded fixtures distinguish seven cases:
@@ -70,14 +72,14 @@ All twelve synthetic comparisons exceed the 10% total-work threshold. Every unch
 
 ### Measurement receipts
 
-Each observer is built from a separate `git archive` of a full commit SHA, with that SHA compiled into the observer. Each of its 822 responses emits `measured_commit`. The collector rejects a row from any other revision. The [machine-readable comparison](numerical-finite-arc-nesting-receipts.json) records the receipts for the rebased implementation and its exact main base. `report_sha256` lists the base first and the target second. `main` and `head` each list open charged, open total, export charged, and export total work.
+Each observer is built from a separate `git archive` of a full commit SHA, with that SHA compiled into the observer. Each of its 822 responses emits `measured_commit`. The collector rejects a row from any other revision. The [machine-readable comparison](numerical-finite-arc-nesting-receipts.json) records the implementation **after** the line-displacement fix and its U-shaped regression, against its exact main base. `report_sha256` lists the base first and the target second. `main` and `head` each list open charged, open total, export charged, and export total work.
 
 | Commit emitted by the observer | Allowance | Report SHA-256 |
 | --- | --- | --- |
-| `809c5e4b36c06e24fcdcbfdf486eb9f8946d1564` | 20 million | `5e49bc0783ccbb4c51c7bd85b0e917daece15ee690b49b49e7addedc850f60de` |
-| `809c5e4b36c06e24fcdcbfdf486eb9f8946d1564` | Uncapped | `0ce95de08cf3b822ded0eba7a2055b41d313ffba0eb3c3d16f9e1a300faf1b66` |
-| `171008f31ff7c30c4a0c4a7937ac8e540009198f` | 20 million | `fbd950fff083e4919f6208fb52fbd451909d03c0de27785caaae72a5ee01e25f` |
-| `171008f31ff7c30c4a0c4a7937ac8e540009198f` | Uncapped | `e2cc8484f19180fe6c2e8fc9b06e4165f18aa1252a6f644b1d3894418027012f` |
+| `0d6795408682971a92db04d16463c818831ea584` | 20 million | `1743934ae0cc60835762bafe4e8001fb7bf30921658c4a8814d80d4313451425` |
+| `0d6795408682971a92db04d16463c818831ea584` | Uncapped | `64d5e1d8df99c3ede732798b11b9349ce7da059f27ee7ec101fd76a83e48cb01` |
+| `4a59183aca2eb94f83b22d21a76f7cdef42e10a0` | 20 million | `349b8bc74777ff8b0b7921cc002e9c6b9baced91cf84bf8852ac1574fb1a60d5` |
+| `4a59183aca2eb94f83b22d21a76f7cdef42e10a0` | Uncapped | `1cf8bfa0f34b3ec23a72c127dc3050bcacd3d5d0be45bd031b214711ca3059a5` |
 
 These hashes identify only the commits in the table. To verify a shipping revision, use the literal target SHA and both hashes in the verification record and PR body. A rebase changes every row’s commit stamp and invalidates earlier receipts, even when the totals stay the same.
 

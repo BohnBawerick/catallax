@@ -325,6 +325,14 @@ impl Context {
     ) -> Result<(), Refusal> {
         let radius = &rounding.radius();
         let ball = matches!(rounding, Rounding::Ball { .. });
+        // A refusal of the corner gates keeps its own code past the exact
+        // builders' refusal: they know no curvature-continuous corner, so
+        // what they refused first says nothing about it.
+        let corner_gate = std::cell::Cell::new(false);
+        let at_corner_gate = |refusal: Refusal| {
+            corner_gate.set(true);
+            refusal
+        };
         let result = (|| {
             let legacy = recipe.format != catallax_recipe::FORMAT;
             let selected =
@@ -343,7 +351,8 @@ impl Context {
                 Rounding::Ball {
                     corner: Some(FilletCorner::Curvature),
                     ..
-                } => curvature_corner(crate::fillet_build::most_at_a_vertex(model, &selected))?,
+                } => curvature_corner(crate::fillet_build::most_at_a_vertex(model, &selected))
+                    .map_err(at_corner_gate)?,
                 _ => false,
             };
             let ball = ball && !curved;
@@ -499,23 +508,23 @@ impl Context {
             };
             // Such strips may meet three at a corner of plane faces square
             // to each other, where the patch closes them.
-            let corners = if patch_fullness.is_some()
+            let corner = if patch_fullness.is_some()
                 && !one_open_strip
                 && !grouped.iter().any(|chain| chain.closed)
             {
-                corner_vertices(model, &grouped, dec)?
+                corner_vertex(model, &grouped, dec).map_err(at_corner_gate)?
             } else {
                 None
             };
             // The ball's rounds pass into the corner's section within the
             // setback. Curvature-continuous rounds have it already.
-            let runs = match (rounding, &corners) {
-                (Rounding::Ball { setback, .. }, Some(corners)) => {
-                    Some(corner_runs(model, &grouped, corners, radius, setback, dec)?)
+            let runs = match (rounding, corner) {
+                (Rounding::Ball { setback, .. }, Some(corner)) => {
+                    Some(corner_runs(model, &grouped, corner, radius, setback, dec)?)
                 }
                 _ => None,
             };
-            if !ball && !one_open_strip && !rings && corners.is_none() {
+            if !ball && !one_open_strip && !rings && corner.is_none() {
                 return Err(if grouped.iter().any(|chain| chain.closed) {
                     Refusal::new(
                         "fillet.unsupported-topology",
@@ -581,7 +590,7 @@ impl Context {
             if !ball && one_open_strip {
                 continues_tangentially(model, target.body, &grouped[0].edges[0], dec)?;
             }
-            if corners.is_some() {
+            if corner.is_some() {
                 for source in grouped.iter().flat_map(|chain| &chain.edges) {
                     continues_tangentially(model, target.body, source, dec)?;
                 }
@@ -649,35 +658,27 @@ impl Context {
                     &tolerance,
                     dec,
                 )?
-            } else if let (Some(corners), Some(fullness)) = (&corners, &patch_fullness) {
-                let blends = crate::fillet::numerical::vertex::construct_patches(
-                    model, &chains, corners, radius, fullness, &tolerance, dec,
+            } else if let (Some(corner), Some(fullness)) = (corner, &patch_fullness) {
+                let blend = crate::fillet::numerical::vertex::construct_patch(
+                    model, &chains, corner, radius, fullness, &tolerance, dec,
                 )?;
-                for corner in &blends {
-                    let vertex =
-                        model
-                            .vertex_name(target.body, corner.source)
-                            .ok_or_else(|| {
-                                Refusal::new(
-                                    "features.numerical-fillet-name",
-                                    format!(
-                                        "corner {:?} has no canonical recipe name",
-                                        corner.source
-                                    ),
-                                )
-                            })?;
-                    source_origins.insert(
-                        format!("{step}/corner/{:?}", corner.source),
-                        vec![Origin {
-                            step: step.clone(),
-                            role: Role::Corner { vertex },
-                        }],
-                    );
-                }
+                let vertex = model.vertex_name(target.body, corner).ok_or_else(|| {
+                    Refusal::new(
+                        "features.numerical-fillet-name",
+                        format!("corner {corner:?} has no canonical recipe name"),
+                    )
+                })?;
+                source_origins.insert(
+                    format!("{step}/corner/{corner:?}"),
+                    vec![Origin {
+                        step: step.clone(),
+                        role: Role::Corner { vertex },
+                    }],
+                );
                 crate::fillet::numerical::corner_body::build(
                     &source,
                     &chains,
-                    &blends,
+                    &blend,
                     step.as_str(),
                     &tolerance,
                     dec,
@@ -742,7 +743,13 @@ impl Context {
                 deformation: None,
             })
         })()
-        .map_err(|refusal: Refusal| both_refusals(exact_refusal, refusal))?;
+        .map_err(|refusal: Refusal| {
+            if corner_gate.get() {
+                fitted_refusal(exact_refusal, refusal)
+            } else {
+                both_refusals(exact_refusal, refusal)
+            }
+        })?;
         self.bodies.insert(step.clone(), Arc::new(result));
         Ok(())
     }
@@ -1098,15 +1105,16 @@ pub(super) fn closes_on_a_patch(
     curvature_corner(crate::fillet_build::most_at_a_vertex(model, &selected))
 }
 
-/// The corners a patch closes (RECIPE.md section 4.5.3): the vertices where
+/// The corner a patch closes (RECIPE.md section 4.5.3): the vertex where
 /// three selected edges, each a strip of its own, meet between three plane
 /// faces square to each other. `None` when no three selected edges share a
-/// vertex.
-fn corner_vertices(
+/// vertex. One patch is built in an operation: a second such vertex, and
+/// more than three selected edges at one, refuse.
+fn corner_vertex(
     model: &Model,
     grouped: &[crate::fillet_build::chains::Chain],
     dec: &mut Decider,
-) -> Result<Option<std::collections::BTreeSet<catallax_topology::VertexId>>, Refusal> {
+) -> Result<Option<catallax_topology::VertexId>, Refusal> {
     let unsupported = |detail: &str| Refusal::new(crate::fillet::UNSUPPORTED_CORNER, detail);
     let mut at =
         BTreeMap::<catallax_topology::VertexId, Vec<&crate::fillet_build::chains::ChainEdge>>::new(
@@ -1117,15 +1125,23 @@ fn corner_vertices(
             at.entry(vertex).or_default().push(source);
         }
     }
-    if !at.values().any(|edges| edges.len() == 3) {
+    let most = at.values().map(Vec::len).max().unwrap_or(0);
+    if most < 3 {
         return Ok(None);
+    }
+    curvature_corner(most)?;
+    let corners = at.values().filter(|edges| edges.len() == 3).count();
+    if corners > 1 {
+        return Err(unsupported(&format!(
+            "the selection has {corners} corners of three edges, and one curvature-continuous corner patch is built in an operation"
+        )));
     }
     if grouped.iter().any(|chain| chain.edges.len() != 1) {
         return Err(unsupported(
             "strips that run on into each other beside a curvature-continuous corner need a junction construction",
         ));
     }
-    let mut corners = std::collections::BTreeSet::new();
+    let mut corner = None;
     for (vertex, edges) in &at {
         dec.charge_work(1)?;
         match edges.len() {
@@ -1133,7 +1149,7 @@ fn corner_vertices(
             3 => (),
             _ => {
                 return Err(unsupported(
-                    "strips meet two or more than three at a vertex beside a curvature-continuous corner, which needs a junction construction",
+                    "strips meet two at a vertex beside a curvature-continuous corner, which needs a junction construction",
                 ));
             }
         }
@@ -1164,20 +1180,12 @@ fn corner_vertices(
                 "a curvature-continuous corner patch needs three plane faces square to each other",
             ));
         }
-        corners.insert(*vertex);
+        corner = Some(*vertex);
     }
-    // One patch in an operation: several, and a strip that runs into a
-    // patch at both ends, are not built yet.
-    if corners.len() > 1 {
-        return Err(unsupported(&format!(
-            "the selection has {} corners of three edges, and one curvature-continuous corner patch is built in an operation",
-            corners.len()
-        )));
-    }
-    Ok(Some(corners))
+    Ok(corner)
 }
 
-/// Where the ball's rounds run into the corner of `corners`: the corner's
+/// Where the ball's rounds run into the corner at `corner`: the corner's
 /// patch starts where its ball touches the faces, the radius from the vertex
 /// along each edge between faces square to each other. Each round keeps the
 /// corner's section a third of the way on to the setback and is the ball's
@@ -1186,7 +1194,7 @@ fn corner_vertices(
 fn corner_runs(
     model: &Model,
     grouped: &[crate::fillet_build::chains::Chain],
-    corners: &std::collections::BTreeSet<catallax_topology::VertexId>,
+    corner: catallax_topology::VertexId,
     radius: &Rational,
     setback: Option<&Rational>,
     dec: &mut Decider,
@@ -1195,8 +1203,7 @@ fn corner_runs(
         .cloned()
         .unwrap_or_else(|| radius * &Rational::from_ratio(3, 2).expect("nonzero"));
     if setback <= *radius {
-        let vertex = corners.first().expect("a corner");
-        let point = model.geom().position(model.vertex(*vertex).point);
+        let point = model.geom().position(model.vertex(corner).point);
         let mut xyz = [0.0; 3];
         for (slot, value) in xyz.iter_mut().zip([&point.x, &point.y, &point.z]) {
             *slot = dec.enclose_budgeted_at(value, 64)?.mid().to_f64_nearest();
@@ -1222,10 +1229,7 @@ fn corner_runs(
             continue;
         };
         // One corner in an operation, so an edge runs into it at one end.
-        let Some(at) = [start, end]
-            .iter()
-            .position(|vertex| corners.contains(vertex))
-        else {
+        let Some(at) = [start, end].iter().position(|vertex| *vertex == corner) else {
             continue;
         };
         runs.insert(source.edge, (at, run.clone()));
@@ -1504,16 +1508,22 @@ impl Rounding<'_> {
 /// the user can act on: one the rolling ball proved is reported as such, and
 /// one only the exact builders proved keeps its code, and either goes last so
 /// that a terminal `; radius limit` stays terminal.
-fn both_refusals(mut exact: Refusal, mut numerical: Refusal) -> Refusal {
+/// The fitted route's refusal under its own code, with the exact builders'
+/// refusal before it in the detail.
+fn fitted_refusal(exact: Refusal, mut numerical: Refusal) -> Refusal {
+    numerical.detail = format!(
+        "exact path refused {}: {}; numerical continuation refused {}: {}",
+        exact.code, exact.detail, numerical.code, numerical.detail
+    );
+    numerical
+}
+
+fn both_refusals(mut exact: Refusal, numerical: Refusal) -> Refusal {
     const TOO_LARGE: &str = "fillet.radius-too-large";
     // A setback the corner cannot take is the request's own fault, and the
     // exact builders have no say on a curvature corner.
     if numerical.code == TOO_LARGE || numerical.code.starts_with("fillet.setback-") {
-        numerical.detail = format!(
-            "exact path refused {}: {}; numerical continuation refused {}: {}",
-            exact.code, exact.detail, numerical.code, numerical.detail
-        );
-        return numerical;
+        return fitted_refusal(exact, numerical);
     }
     exact.detail = if exact.code == TOO_LARGE {
         format!(

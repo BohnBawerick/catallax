@@ -10,7 +10,6 @@ use catallax_shapes::{
     SplineSupport, Surface,
 };
 use catallax_topology::{FaceId, Model, Sense, VertexId};
-use std::collections::BTreeSet;
 
 use super::rolling::{RolledChain, RolledStrip};
 
@@ -505,18 +504,18 @@ pub(crate) fn construct(
     Ok(result)
 }
 
-/// The patches that close strips of curvature-continuous end sections at
-/// the vertices of `corners` (RECIPE.md section 4.5.3). Every other strip
-/// end must be alone at its vertex.
-pub(crate) fn construct_patches(
+/// The patch that closes three strips of curvature-continuous end sections
+/// at the vertex `at` (RECIPE.md section 4.5.3). Every other strip end must
+/// be alone at its vertex.
+pub(crate) fn construct_patch(
     model: &Model,
     chains: &[RolledChain],
-    corners: &BTreeSet<VertexId>,
+    at: VertexId,
     radius: &Rational,
     fullness: &Rational,
     tolerance: &Rational,
     dec: &mut Decider,
-) -> Result<Vec<VertexBlend>, Refusal> {
+) -> Result<VertexBlend, Refusal> {
     let mut ends = Vec::new();
     for (chain, group) in chains.iter().enumerate() {
         for (index, source) in group.strips.iter().enumerate() {
@@ -536,16 +535,16 @@ pub(crate) fn construct_patches(
         }
     }
     ends.sort_unstable_by_key(|&(vertex, end)| (vertex, end.chain, end.strip, end.source_end));
-    let mut result = Vec::with_capacity(corners.len());
+    let mut result = None;
     for group in ends.chunk_by(|a, b| a.0 == b.0) {
         dec.charge_work(1)?;
-        match (group.len(), corners.contains(&group[0].0)) {
+        match (group.len(), group[0].0 == at) {
             (3, true) => {
                 let sections = [group[0].1, group[1].1, group[2].1];
-                result.push(corner(
+                result = Some(corner(
                     model,
                     chains,
-                    group[0].0,
+                    at,
                     &sections,
                     radius,
                     Some(fullness),
@@ -561,7 +560,7 @@ pub(crate) fn construct_patches(
             }
         }
     }
-    Ok(result)
+    result.ok_or_else(|| bad("no three strips end at the corner's vertex"))
 }
 
 #[cfg(test)]

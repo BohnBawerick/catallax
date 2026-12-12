@@ -954,6 +954,20 @@ pub fn definition_from_exact_model(
     tolerance_mm: &Rational,
     dec: &mut Decider,
 ) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
+    definition_keeping_edges(model, body, name, tolerance_mm, &BTreeSet::new(), dec)
+}
+
+/// [`definition_from_exact_model`] for an operation that builds on the edges
+/// `keep` of the body: where a band's seam needs a rim arc cut, none of
+/// those edges is the one cut.
+pub(crate) fn definition_keeping_edges(
+    model: &Model,
+    body: BodyId,
+    name: String,
+    tolerance_mm: &Rational,
+    keep: &BTreeSet<EdgeId>,
+    dec: &mut Decider,
+) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
     // A band whose usual seam would meet its rim again is embedded from a
     // scratch copy of the body, with one rim arc cut where the seam ends
     // ([`seams`]). Each pass cuts one band.
@@ -971,7 +985,7 @@ pub fn definition_from_exact_model(
             &BTreeMap::new(),
             &BTreeMap::new(),
             None,
-            true,
+            Some(keep),
             dec,
         )? {
             Embedded::Whole(mut definition, mut trims) => {
@@ -1087,7 +1101,7 @@ pub(crate) fn definition_from_handover(
         &handover.parameters,
         &BTreeMap::new(),
         Some(handover),
-        false,
+        None,
         dec,
     )
     .map(Embedded::whole)
@@ -1124,7 +1138,7 @@ pub(crate) fn definition_from_exact_model_with(
         known,
         kept,
         None,
-        false,
+        None,
         dec,
     )
     .map(Embedded::whole)
@@ -1139,8 +1153,9 @@ fn embed(
     known: &BTreeMap<EdgeId, [Rational; 2]>,
     kept: &BTreeMap<(catallax_topology::FaceId, EdgeId), BSplineCurve>,
     handover: Option<&Handover>,
-    // Whether to stop at a band whose seam needs a rim arc cut first.
-    cut_seams: bool,
+    // Whether to stop at a band whose seam needs a rim arc cut first, and
+    // then the edges that must stay whole.
+    cut_seams: Option<&BTreeSet<EdgeId>>,
     dec: &mut Decider,
 ) -> Result<Embedded, Refusal> {
     let whole = handover.map_or_else(BTreeSet::new, |handover| handover.whole(model, body));
@@ -1677,9 +1692,10 @@ fn embed(
         // has.
         if !copied {
             planar::outer_first(&mut numerical_face, &edges, dec)?;
-            if cut_seams
+            if let Some(keep) = cut_seams
                 && let Some(rim) = rings::seam_meets_rim(&numerical_face, &edges)
-                && let Some(cut) = seams::plan(*id, &numerical_face, rim, &edges, &edge_ids, dec)?
+                && let Some(cut) =
+                    seams::plan(*id, &numerical_face, rim, &edges, &edge_ids, keep, dec)?
             {
                 return Ok(Embedded::Blocked(cut));
             }
@@ -1990,6 +2006,26 @@ pub(crate) fn ring_vertex_positions(
         .into_iter()
         .map(|(edge, index)| (edge, vertices[index].position.clone()))
         .collect())
+}
+
+/// Where an embedded body has the one vertex of each circular ring among
+/// `edges`: where the periodic faces beside the ring have their seams, a seam
+/// that was moved to a vertex of its own included ([`seams`]).
+pub(crate) fn ring_vertices_in(
+    definition: &NumericalDefinition,
+    edges: &[EdgeId],
+) -> BTreeMap<EdgeId, [Rational; 3]> {
+    edges
+        .iter()
+        .filter_map(|edge| {
+            let key = format!("{edge:?}:ring-vertex");
+            definition
+                .vertices
+                .iter()
+                .find(|vertex| vertex.key == key)
+                .map(|vertex| (*edge, vertex.position.clone()))
+        })
+        .collect()
 }
 
 /// The guide of a closed edge, started at `start`, the edge's vertex in the

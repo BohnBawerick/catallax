@@ -180,16 +180,18 @@ fn angular_direction(
 /// The rim of a band whose usual seam would meet that rim again, if there
 /// is one: the index of the rim's loop.
 ///
-/// [`close_band`] runs the seam of a band with one complete ring down the
-/// meridian of the rim's first vertex. Admission lets the rim meet that
-/// meridian only where the seam ends. A rim edge along the axis, such as the
-/// line where a block's side meets a cylinder's wall, puts a second rim
-/// vertex on it, and then the seam would run along that edge or through that
-/// vertex. Two u values count as one meridian within 2^-40 of a turn's
-/// angle: rule T1's floor is 1e-11 of the body's size at least, so admission
-/// refuses a seam that passes a vertex that closely.
+/// [`close_band`] runs the seam of a cylinder band with one complete ring
+/// from the ring down the meridian of the rim's first vertex, and ends it
+/// there. A rim edge along the axis, such as the line where a block's side
+/// meets a cylinder's wall, can put a second rim vertex on that segment, and
+/// then the seam would run through that vertex and along that edge. Admission
+/// refuses such a seam. A rim vertex on the same meridian beyond the seam's
+/// end does not count: the seam does not reach it, and the body is left as
+/// it is. Two u values count as one meridian within 2^-40 of a turn's angle:
+/// rule T1's floor is 1e-11 of the body's size at least, so admission refuses
+/// a seam that passes a vertex that closely.
 pub(super) fn seam_meets_rim(face: &NumericalFace, edges: &[NumericalEdge]) -> Option<usize> {
-    if !matches!(face.surface, Surface::Cylinder(_) | Surface::Cone(_)) {
+    if !matches!(face.surface, Surface::Cylinder(_)) {
         return None;
     }
     let closed = |trim: &NumericalTrim| {
@@ -205,17 +207,14 @@ pub(super) fn seam_meets_rim(face: &NumericalFace, edges: &[NumericalEdge]) -> O
         _ => return None,
     };
     let row = &face.loops[rim];
-    let seam = &row.first()?.uv[0][0];
-    let last = row.len() - 1;
+    // The seam's segment: from the ring's height to the rim's first vertex.
+    let [seam, end] = &row.first()?.uv[0];
+    let ring = &face.loops[1 - rim].first()?.uv[0][1];
+    let (low, high) = if ring < end { (ring, end) } else { (end, ring) };
     row.iter()
-        .enumerate()
-        .any(|(index, trim)| {
-            (0..2).any(|end| {
-                // The seam itself ends at the rim's first and last points.
-                if (index, end) == (0, 0) || (index, end) == (last, 1) {
-                    return false;
-                }
-                turn_gap((&trim.uv[end][0] - seam).to_f64_nearest()) <= SAME_MERIDIAN
+        .any(|trim| {
+            trim.uv.iter().any(|[u, v]| {
+                v > low && v < high && turn_gap((u - seam).to_f64_nearest()) <= SAME_MERIDIAN
             })
         })
         .then_some(rim)

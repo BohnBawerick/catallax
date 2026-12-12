@@ -1,12 +1,12 @@
 //! A seam vertex on a rim arc, for a band whose rim leaves the usual seam
 //! no room.
 //!
-//! [`rings::close_band`] ends a band's seam at the rim's first vertex. Where
-//! every rim vertex lies on a rim edge along the axis, that seam meets the
-//! rim again ([`rings::seam_meets_rim`]) and admission refuses the body. Such
-//! a body is embedded from a scratch copy in which one rim arc is cut in two
-//! at a new vertex and the rim starts there. The cut changes no surface and
-//! no curve. A body whose seam is clear is embedded as it is.
+//! [`rings::close_band`] ends a cylinder band's seam at the rim's first
+//! vertex. Where another rim vertex lies on the seam before its end
+//! ([`rings::seam_meets_rim`]), admission refuses the body. Such a body is
+//! embedded from a scratch copy in which one rim arc is cut in two at a new
+//! vertex and the rim starts there. The cut changes no surface and no curve.
+//! A body whose seam is clear is embedded as it is.
 
 use super::*;
 use catallax_shapes::PointDef;
@@ -25,13 +25,15 @@ pub(super) struct Cut {
 /// The cut for the band `face`, whose rim is its loop `rim`: the middle of
 /// the rim arc that turns furthest round the axis, among the arcs whose
 /// middle meridian meets no rim vertex. Arcs that turn equally far are taken
-/// in the rim's order.
+/// in the rim's order. No edge of `keep` is cut: an operation that builds on
+/// an edge of the body finds it whole in the embedding.
 pub(super) fn plan(
     id: FaceId,
     face: &NumericalFace,
     rim: usize,
     edges: &[NumericalEdge],
     edge_ids: &[EdgeId],
+    keep: &BTreeSet<EdgeId>,
     dec: &mut Decider,
 ) -> Result<Option<Cut>, Refusal> {
     let row = &face.loops[rim];
@@ -39,7 +41,9 @@ pub(super) fn plan(
     let mut arcs: Vec<_> = row
         .iter()
         .filter(|trim| {
-            trim.edge < edge_ids.len() && matches!(edges[trim.edge].curve, Curve::Circle(_))
+            trim.edge < edge_ids.len()
+                && !keep.contains(&edge_ids[trim.edge])
+                && matches!(edges[trim.edge].curve, Curve::Circle(_))
         })
         .map(|trim| ((u(trim, 1) - u(trim, 0)).abs(), trim))
         .collect();

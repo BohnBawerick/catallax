@@ -372,11 +372,12 @@ impl Context {
                         format!("selected edge {edge:?} has no canonical recipe name"),
                     )
                 })?;
-                let (definition, trims) = crate::numerical_embedding::definition_from_exact_model(
+                let (definition, trims) = crate::numerical_embedding::definition_keeping_edges(
                     model,
                     target.body,
                     recipe.name.clone(),
                     &tolerance,
+                    &BTreeSet::from([*edge]),
                     dec,
                 )?;
                 let source = catallax_topology::numerical::build_with_native_trims(
@@ -522,14 +523,40 @@ impl Context {
                     )
                 });
             }
-            // Each ring's strip starts at the ring's vertex in the embedded
-            // body, where the periodic faces beside it have their seams.
-            let ring_starts = if !ball && rings {
-                Some(crate::numerical_embedding::ring_vertex_positions(
+            // Where a band's seam needs a vertex of its own, the embedding
+            // cuts a rim arc for it. No selected edge is that arc: the strips
+            // are published on the edges as they were selected.
+            let keep: BTreeSet<_> = selected.iter().copied().collect();
+            let embed = |dec: &mut Decider| {
+                crate::numerical_embedding::definition_keeping_edges(
                     model,
                     target.body,
+                    recipe.name.clone(),
+                    &tolerance,
+                    &keep,
                     dec,
-                )?)
+                )
+            };
+            // Each ring's strip starts at the ring's vertex in the embedded
+            // body, where the periodic faces beside it have their seams. A
+            // seam cut moves that vertex, so the starts are read from the
+            // embedding the strips are published on. Where the body does not
+            // embed, the walk still speaks first, from the starts its own
+            // rims give.
+            let mut embedded = None;
+            let ring_starts = if !ball && rings {
+                Some(match embed(dec) {
+                    Ok((definition, trims)) => {
+                        let starts =
+                            crate::numerical_embedding::ring_vertices_in(&definition, &selected);
+                        embedded = Some(Ok((definition, trims)));
+                        starts
+                    }
+                    Err(refusal) => {
+                        embedded = Some(Err(refusal));
+                        crate::numerical_embedding::ring_vertex_positions(model, target.body, dec)?
+                    }
+                })
             } else {
                 None
             };
@@ -563,13 +590,10 @@ impl Context {
                 &tolerance,
                 dec,
             )?;
-            let (definition, trims) = crate::numerical_embedding::definition_from_exact_model(
-                model,
-                target.body,
-                recipe.name.clone(),
-                &tolerance,
-                dec,
-            )?;
+            let (definition, trims) = match embedded {
+                Some(embedded) => embedded?,
+                None => embed(dec)?,
+            };
             let source =
                 catallax_topology::numerical::build_with_native_trims(definition, trims, cap, dec)?;
 
@@ -1173,10 +1197,43 @@ fn corner_runs(
     let mut runs = crate::fillet::numerical::rolling::Runs::new();
     for source in grouped.iter().flat_map(|chain| &chain.edges) {
         let edge = model.edge(source.edge);
+        let mut ends = 0;
         for (end, vertex) in [edge.start, edge.end].into_iter().enumerate() {
             if vertex.is_some_and(|vertex| corners.contains(&vertex)) {
                 runs.entry(source.edge).or_insert([None, None])[end] = Some(run.clone());
+                ends += 1;
             }
+        }
+        // The runs from an edge's corners must fit between its ends. An
+        // edge of a corner lies between two planes, so it is straight.
+        let (Some(start), Some(end)) = (edge.start, edge.end) else {
+            continue;
+        };
+        if ends == 0 {
+            continue;
+        }
+        let [from, to] =
+            [start, end].map(|vertex| model.geom().position(model.vertex(vertex).point));
+        let reach = &run.setback * &Rational::from_i64(ends);
+        let spare = &to.minus(&from).norm_squared() - &Real::from_rational(&reach * &reach);
+        if dec.enclose_budgeted_at(&spare, 128)?.hi().sign() == catallax_numbers::Sign::Negative {
+            let length = dec
+                .enclose_budgeted_at(&to.minus(&from).norm_squared(), 64)?
+                .mid()
+                .to_f64_nearest()
+                .sqrt();
+            return Err(Refusal::new(
+                "fillet.setback-too-long",
+                format!(
+                    "the setback ({} mm) from {} does not fit an edge {length:.6} mm long",
+                    run.setback.to_f64_nearest(),
+                    if ends == 2 {
+                        "each of its two corners"
+                    } else {
+                        "its corner"
+                    }
+                ),
+            ));
         }
     }
     Ok(runs)
@@ -1435,7 +1492,9 @@ impl Rounding<'_> {
 /// that a terminal `; radius limit` stays terminal.
 fn both_refusals(mut exact: Refusal, mut numerical: Refusal) -> Refusal {
     const TOO_LARGE: &str = "fillet.radius-too-large";
-    if numerical.code == TOO_LARGE {
+    // A setback the corner cannot take is the request's own fault, and the
+    // exact builders have no say on a curvature corner.
+    if numerical.code == TOO_LARGE || numerical.code.starts_with("fillet.setback-") {
         numerical.detail = format!(
             "exact path refused {}: {}; numerical continuation refused {}: {}",
             exact.code, exact.detail, numerical.code, numerical.detail

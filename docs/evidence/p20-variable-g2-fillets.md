@@ -179,20 +179,31 @@ fillet, and the corner and setback cases remain.
 ## Third batch: seams, tangent ends and corners
 
 This batch builds the two source bodies the embedding refused and adds
-corner patches. The exact builders are unchanged, and so is every exact
+corner patches for plane faces square to each other. It does not finish P20:
+the table under "Agreed cases" names each case it covers and each it leaves
+for the next batch. The exact builders are unchanged, and so is every exact
 answer of `fillet`, `fillet_variable` and `fillet_g2`.
 
 ### Construction
 
-- **A seam vertex on a rim arc.** A cylinder or cone face with one closed
-  rim gets its seam from that rim's vertex down the meridian of the other
-  rim's first vertex. Where that meridian holds another vertex of the rim,
-  admission refuses the seam. The embedding now sees this before it draws
-  the seam (`rings::seam_meets_rim`), cuts the rim's longest clear circle
-  arc at its middle in a scratch copy of the model, and embeds that copy
+- **A seam vertex on a rim arc.** A cylinder face with one closed rim gets
+  its seam from that rim down the meridian of the other rim's first vertex,
+  and the seam ends at that vertex. In both bodies the seam passes another
+  vertex of the rim on the way and runs along the line below it, and
+  admission refuses it. The embedding now sees this before it draws the seam
+  (`rings::seam_meets_rim`), cuts the rim's longest clear circle arc at its
+  middle in a scratch copy of the model, and embeds that copy
   (`crates/catallax-features/src/numerical_embedding/seams.rs`). The faces
-  keep their keys, and the new vertex is keyed `<edge>:seam-vertex`. A body
-  whose seam was admitted before takes the old path, with no added work.
+  keep their keys, and the new vertex is keyed `<edge>:seam-vertex`. The
+  check looks at cylinders only, and only at the seam's own segment: a rim
+  vertex on the same meridian beyond the seam's end leaves the body as it
+  was, and a unit test pins both. No edge the fillet was asked to round is
+  the arc that is cut. Where the ring above the seam is itself rounded, its
+  strip is walked from where the ring's circle starts, so the seam ends
+  under that point if a rim arc passes clear below it, and the strip's
+  start is read from the embedding the strips are published on. The body
+  is embedded before the walk only where some band could need such a
+  vertex. A body whose seam is clear takes the old path, in the old order.
 - **A tangent face that cuts the strip.** The peg's wall is tangent to the
   bar's front face along the line where the rolled edge ends, and no edge
   runs on from there. The check of the second batch now refuses only where
@@ -222,21 +233,36 @@ answer of `fillet`, `fillet_variable` and `fillet_g2`.
 
 ### Agreed cases
 
-| Case | Result |
+The agreed curvature list holds the two seam cases and 18 corner and setback
+cases. This batch covers nine of the twenty:
+
+| Case | Result in this batch |
 | --- | --- |
 | `every-block-cylinder-crease-block-top-edge-r2-curvature` | builds |
 | `report-peg-front-curvature-round-r2` | builds |
-| `report-fillet-curvature-three-edges-at-bar-corner` and its two `solver-residues` variants' corner | builds: the bar corner beside its peg |
+| `report-fillet-curvature-three-edges-at-bar-corner` | builds: the bar corner beside its peg |
 | `cov-fillet-g2-pocket-corner` | builds |
 | `9-fillet-corner-r5-curvature-default-setback` | builds |
 | `every-box-corner-three-edges-r3-curvature-setback-3-5` | builds |
-| `9-fillet-corner-curvature-with-reduce-fit`, `-with-taper-fit` | the same corner at radius 2; the fit options are SolidCraft's and have no recipe field |
-| `9-fillet-corner-setback-1-5-not-past-r2-curvature`, `-setback-2-`, `every-box-corner-three-edges-r3-curvature-setback-3-refused` | refuse, naming the radius and the corner |
-| `cov-fillet-g2-corner-beside-a-cylinder`, `cov-fillet-g2-oblique-three-edge-corner` | refuse: the corner's faces are not three planes square to each other |
-| `cov-fillet-g2-four-edge-apex-corner`, `cov-fillet-g2-five-edge-apex-corner` | refuse: more than three edges at the vertex |
-| `cov-fillet-g2-mixed-corner` | refuses: convex and concave edges at one vertex |
-| `report-fillet-g2-corner-of-bar-running-into-cylinder` | refuses: the cut of a rolling-ball round by the tangent wall is not built |
-| the two `outside-setback` cases | refuse: a Boolean after a fitted corner has no construction |
+| `9-fillet-corner-setback-1-5-not-past-r2-curvature` | refuses as agreed, `fillet.setback-too-short` |
+| `9-fillet-corner-setback-2-not-past-r2-curvature` | refuses as agreed, `fillet.setback-too-short` |
+| `every-box-corner-three-edges-r3-curvature-setback-3-refused` | refuses as agreed, `fillet.setback-too-short` |
+
+Eleven are left for the next batch, so P20's done-when line is not yet met:
+
+| Case | State after this batch | What it needs |
+| --- | --- | --- |
+| `cov-fillet-g2-corner-beside-a-cylinder` | refuses, `fillet.unsupported-corner` | a patch between a curved face and two planes |
+| `cov-fillet-g2-oblique-three-edge-corner` | refuses, `fillet.unsupported-corner` | a patch for faces not square to each other |
+| `cov-fillet-g2-four-edge-apex-corner` | refuses, `fillet.unsupported-corner` | a patch of four sections |
+| `cov-fillet-g2-five-edge-apex-corner` | refuses, `fillet.unsupported-corner` | a patch of five sections |
+| `cov-fillet-g2-mixed-corner` | refuses, `fillet.unsupported-corner` | a patch between convex and concave strips |
+| `report-fillet-g2-corner-of-bar-running-into-cylinder` | refuses, `fillet.numerical-spine` | the cut of a rolling-ball round by a tangent wall |
+| `report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback` | refuses | that cut, then a Boolean after a fitted corner |
+| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback` | refuses, `features.tolerant-input` | a Boolean after a fitted corner |
+| `report-fillet-curvature-three-edges-at-bar-corner-solver-residues` | its corner builds from exact input; no test has faces off square by solver residues | a fixture whose faces are square only within the `10^-9` rule |
+| `9-fillet-corner-curvature-with-reduce-fit` | the plain corner at radius 2 builds; the fit option is SolidCraft's and has no recipe field | a recipe option for the fit |
+| `9-fillet-corner-curvature-with-taper-fit` | the same | the same |
 
 ### Checks
 
@@ -250,27 +276,36 @@ were read with OpenCASCADE through cadquery-ocp 8.0.1.1
 | --- | --- | --- | --- | --- | --- |
 | Block into a cylinder, G2 2 | 8 | 13972.999521 | 13972.999529 | 10.1M | 0.6M |
 | Peg front, G2 2 | 8 | 9395.419890 | 9395.419890 | 36.6M | 0.8M |
+| Block and rod, the rod's top rim, G2 2 | 8 | 13957.076905 | 13957.076908 | 38.1M | 12.5M |
 | Box corner, G2 3 | 10 | 23892.808994 | none | 8.4M | 8.1M |
 | Pocket corner, G2 2 | 15 | 21029.053701 | none | 8.4M | 8.4M |
 | Bar corner beside its peg, G2 2 | 11 | 9382.064450 | none | 39.1M | 10.1M |
 | Box corner, ball 5, curvature corner | 10 | 47406.635213 | none | 50.0M | 65.4M |
 | Box corner, ball 3, setback 3.5 | 10 | 23835.743395 | none | 49.8M | 63.9M |
 
-The closed forms integrate the section over the strip's length to the wall.
-A corner has none. The box corner leaves 2.43 mm³ more than three rounds
+The closed forms integrate the section over the strip's length to the wall,
+or round the rim's axis. The rim's body is no agreed case: it shows a ring
+rounded over a band that needed a seam vertex, which ends at (10, 0, 15)
+under the ring's start. A corner has no closed form. The box corner leaves 2.43 mm³ more than three rounds
 run whole to the vertex would, and the pocket corner 0.72 mm³ less, both
 inside the cube of side `r` at the vertex.
 
-OpenCASCADE's surface normals and normal curvatures were compared across
-every seam between a patch and its strips, at 40 stations a seam:
+OpenCASCADE's surface normals and second fundamental forms were compared
+across every seam between a patch and its strips, at 23 stations a seam. Both
+forms are taken on one frame, the seam's tangent and the direction across it
+in the patch's tangent plane, with the strip's normal turned to the patch's
+side. The step is the largest difference of the three signed terms: the
+normal curvature along the seam, the one across it and the mixed term. A
+strip that bent the other way, or twisted differently along the seam, would
+step by the whole difference.
 
-| Body | Largest angle between normals (rad) | Largest curvature step across the seam (1/mm) | Agreed bound, 0.5% of 1/r |
+| Body | Largest angle between normals (rad) | Largest step in the second form across the seam (1/mm) | Agreed bound, 0.5% of 1/r |
 | --- | --- | --- | --- |
-| Box corner, G2 3 | 9.6e-6 | 2.5e-4 | 1.7e-3 |
-| Pocket corner, G2 2 | 9.6e-6 | 3.8e-4 | 2.5e-3 |
-| Bar corner, G2 2 | 9.3e-6 | 3.7e-4 | 2.5e-3 |
-| Box corner, ball 5 | 3.0e-6 | 5.0e-5 | 1.0e-3 |
-| Box corner, ball 3, setback 3.5 | 9.6e-6 | 2.5e-4 | 1.7e-3 |
+| Box corner, G2 3 | 9.2e-6 | 2.3e-4 | 1.7e-3 |
+| Pocket corner, G2 2 | 9.2e-6 | 3.5e-4 | 2.5e-3 |
+| Bar corner, G2 2 | 9.2e-6 | 3.5e-4 | 2.5e-3 |
+| Box corner, ball 5 | 3.0e-6 | 4.9e-5 | 1.0e-3 |
+| Box corner, ball 3, setback 3.5 | 9.2e-6 | 2.3e-4 | 1.7e-3 |
 
 ### Work
 
@@ -288,6 +323,11 @@ work to the unit: the box edge 8,371, two edges 14,578, the pipe root
   2% of the radius. The face is trimmed to the patch, but a bounding box
   taken from the carrier's parameter rectangle, as OpenCASCADE's is, is that
   much too large.
+- A ring's strip fits only when it starts where the ring's own curve starts.
+  A ring on a band that needs a seam vertex therefore builds where a rim arc
+  passes clear below that start. Elsewhere, and on a cylinder whose frame is
+  turned away from the world axis the rings share, the strip refuses by
+  name, as it did before this batch.
 - A corner of rolling-ball rounds costs 50M to build and 65M to export, most
   of it in the three rounds' strips, whose sections are rational and whose
   stations are many. Two such corners in one step would pass the 100M

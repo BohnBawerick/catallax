@@ -243,6 +243,53 @@ impl Context {
         Ok(())
     }
 
+    /// A fitted corner alone admits only this finite through cut. The
+    /// general intersector still requires a rolling-fillet ancestor.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn cut_corner_cylinder(
+        &mut self,
+        model: &Model,
+        target: &StepId,
+        tool: BodyId,
+        height: &Rational,
+        step: &StepId,
+        recipe: &Recipe,
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        let source = &self.bodies[target];
+        let (wall, cylinder) = model
+            .faces_of_body(tool)
+            .into_iter()
+            .find_map(
+                |face| match model.geom().surface(model.face(face).surface) {
+                    catallax_shapes::Surface::Cylinder(c) => Some((face, c)),
+                    _ => None,
+                },
+            )
+            .expect("a primitive cylinder has a cylindrical wall");
+        let drilled = crate::hole::through_tolerant::subtract_cylinder(
+            &source.body,
+            step.as_str(),
+            cylinder,
+            height,
+            dec,
+        )?;
+        let mut origins = source.origins.clone();
+        for (key, _) in drilled.walls {
+            origins.insert(key, model.face_origins(wall).to_vec());
+        }
+        self.bodies.insert(
+            step.clone(),
+            Arc::new(NumericalFilletEvaluation {
+                recipe: Arc::new(recipe.clone()),
+                body: drilled.body,
+                origins,
+                deformation: None,
+            }),
+        );
+        Ok(())
+    }
+
     /// Subtracts an exact tool from a body with tolerant entities, or unites
     /// the two (Checkpoint 2 decisions, section 4.5: tolerant entities never
     /// reach the exact intersector).
@@ -263,45 +310,6 @@ impl Context {
     ) -> Result<(), Refusal> {
         let source = Arc::clone(&self.bodies[target]);
         let step = &operation.id;
-        if kind == catallax_recipe::BooleanKind::Subtract
-            && self.has_corner(target)
-            && let Operation::Boolean { tool: id, .. } = &operation.op
-            && let Some(Operation::Cylinder { height, .. }) =
-                recipe.steps.iter().find(|s| s.id == *id).map(|s| &s.op)
-            && let Some((wall, cylinder)) = model.faces_of_body(tool).into_iter().find_map(|face| {
-                match model.geom().surface(model.face(face).surface) {
-                    catallax_shapes::Surface::Cylinder(c) => Some((face, c)),
-                    _ => None,
-                }
-            })
-        {
-            match crate::hole::through_tolerant::subtract_cylinder(
-                &source.body,
-                step.as_str(),
-                cylinder,
-                height.value(),
-                dec,
-            ) {
-                Ok(drilled) => {
-                    let mut origins = source.origins.clone();
-                    for (key, _) in drilled.walls {
-                        origins.insert(key, model.face_origins(wall).to_vec());
-                    }
-                    self.bodies.insert(
-                        step.clone(),
-                        Arc::new(NumericalFilletEvaluation {
-                            recipe: Arc::new(recipe.clone()),
-                            body: drilled.body,
-                            origins,
-                            deformation: None,
-                        }),
-                    );
-                    return Ok(());
-                }
-                Err(error) if error.code.starts_with("hole.") => (),
-                Err(error) => return Err(error),
-            }
-        }
         let fit = tolerance::own_fitted(&source.body.tolerances().floor_mm, None).target_mm;
         let shells = crate::boolean_tolerant::tool_shells(model, tool, &fit, dec)?;
         let built = crate::boolean_tolerant::boolean(
@@ -627,7 +635,7 @@ impl Context {
                 radius: radius.clone(),
                 laws: laws.as_ref(),
                 runs: runs.as_ref(),
-                bounded_arcs: corners.as_ref().is_some_and(|map| map.values().any(|square| !square)),
+                square_corners: corners.as_ref(),
                 section: rounding.section(),
                 ring_starts: ring_starts.as_ref().map(|r| &r.positions),
             };

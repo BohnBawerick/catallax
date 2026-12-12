@@ -423,15 +423,38 @@ fn build(
         // subtracted once (RECIPE.md section 4.13).
         if let Operation::Boolean { kind, target, tool } = &step.op
             && matches!(kind, BooleanKind::Subtract | BooleanKind::Union)
-            && (context.continues_fillet(target, recipe) || context.has_corner(target))
             && !context.has(tool)
         {
-            let tool = &bodies[tool];
-            let lumps = model.body(tool.body).lumps.len();
-            if lumps == 1 || (*kind == BooleanKind::Subtract && lumps > 1) {
-                require_material(model, &[tool.body])?;
-                context.boolean(model, target, tool.body, *kind, step, recipe, dec)?;
-                return Ok(Value::Numerical);
+            let continues = context.continues_fillet(target, recipe);
+            if *kind == BooleanKind::Subtract
+                && context.has_corner(target)
+                && let Some(Operation::Cylinder { height, .. }) =
+                    recipe.steps.iter().find(|s| s.id == *tool).map(|s| &s.op)
+            {
+                let cylinder = bodies[tool].body;
+                require_material(model, &[cylinder])?;
+                match context.cut_corner_cylinder(
+                    model,
+                    target,
+                    cylinder,
+                    height.value(),
+                    &step.id,
+                    recipe,
+                    dec,
+                ) {
+                    Ok(()) => return Ok(Value::Numerical),
+                    Err(error) if continues && error.code.starts_with("hole.") => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            if continues {
+                let tool = &bodies[tool];
+                let lumps = model.body(tool.body).lumps.len();
+                if lumps == 1 || (*kind == BooleanKind::Subtract && lumps > 1) {
+                    require_material(model, &[tool.body])?;
+                    context.boolean(model, target, tool.body, *kind, step, recipe, dec)?;
+                    return Ok(Value::Numerical);
+                }
             }
         }
         // So do a fillet and a chamfer of its edges.

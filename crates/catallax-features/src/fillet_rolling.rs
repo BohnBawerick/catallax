@@ -126,8 +126,8 @@ pub(crate) struct Profile<'a> {
     pub laws: Option<&'a Laws>,
     /// The corner the strips of one radius run into, where laws are absent.
     pub runs: Option<&'a Runs>,
-    /// Continue circular corner guides through their oblique end planes.
-    pub bounded_arcs: bool,
+    /// Only strips incident to a non-square corner need continued guides.
+    pub square_corners: Option<&'a BTreeMap<VertexId, bool>>,
     /// The strips' cross-section. A strip with a run passes from it to the
     /// corner's section instead.
     pub section: NumericalFilletSection,
@@ -152,7 +152,7 @@ pub(crate) fn construct(
         radius: radius.clone(),
         laws: None,
         runs: None,
-        bounded_arcs: false,
+        square_corners: None,
         section: NumericalFilletSection::Circular,
         ring_starts: None,
     };
@@ -220,9 +220,13 @@ pub(crate) fn construct_profile(
         };
         for source in chain.edges {
             dec.charge_work(1)?;
-            let is_ring = model.edge(source.edge).start == model.edge(source.edge).end;
-            let arc = profile.bounded_arcs
-                && !is_ring
+            let edge = model.edge(source.edge);
+            let is_ring = edge.start == edge.end;
+            let arc = !is_ring
+                && profile.square_corners.is_some_and(|corners| {
+                    corners.get(&edge.start) == Some(&false)
+                        || corners.get(&edge.end) == Some(&false)
+                })
                 && matches!(
                     model.geom().curve(model.edge(source.edge).curve),
                     catallax_shapes::Curve::Circle(_)

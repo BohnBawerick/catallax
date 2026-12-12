@@ -125,10 +125,15 @@ that built before:
   fits its 20M allowance: 16.5M to 17.6M work, where main refuses at 20M
   and needs 24.4M to 25.7M. The side cut takes 1.8M against 4.0M. The
   face, edge and vertex counts of all six Booleans are those main builds
-  with a larger allowance. The test that waited for the top cut,
-  `box_loft_booleans_build_with_same_answers_on_every_worker_count`, now
-  runs. Its adoption assertion uses one count for the entire batch,
-  pooling decisions from all Boolean builds and side-case point classification.
+  with a larger allowance. The default tests compare topology and charged
+  work for the side cuts at 1/2/4 kernel threads and the top cuts at 1/4.
+  The [slow STEP job](../../tools/step-regressions/slow_m10_top_refusals.py)
+  also waits for worker replay at 2/4 threads and checks that each group
+  adopted worker decisions. Run that kernel test directly with
+  `cargo test --release --locked -p catallax-features --test m10_box_loft_workers top_cuts_match_the_serial_answers_with_forced_replay -- --exact --ignored`.
+  The six forced top replays took 771 s of the combined test's 811 s:
+  subtraction 157.5/97.6 s, union 157.6/107.0 s, intersection 152.6/98.4 s
+  (2/4 threads). Main's enabled matrix took 6.14 s and refused the top cuts.
 - A changed export of an existing part. STEP export of the partial oblique
   rim
   ([partial_oblique.rs](../../crates/catallax-features/tests/partial_oblique.rs)),
@@ -144,6 +149,27 @@ that built before:
   arrangement. Every other face still goes through it. Its probe adds a
   temporary face to the model, which numbers every later face, so other
   parts keep main's numbering, display digests and STEP bytes.
+
+### CLI retry work at unchanged allowances
+
+All seven paired requests kept their final refusal: `fillet.unsupported-topology`
+for the strict fillet, `intersect.trace-native-cover` for the others.
+The final manifests differed only in the kernel commit. `work.exhausted`
+was false in every row. Work below is **used / refunded**; the last column
+is the last operation that recorded a refusal, not the top-level answer.
+
+| Request | Allowance | Main | Junction | Last logged refusal (main → junction) |
+|---|---:|---:|---:|---|
+| Strict fillet, tolerance 1e-30 | 100,000,000 | 281,146 / 2,442,082 | 279,806 / 2,440,742 | `rim`: `numbers.numerical-tolerance-exceeded`, unchanged |
+| Trace with lattice | 60,089 | 60,089 / 0 | 55,694 / 0 | `hole`: `intersect.trace-native-cover`, unchanged |
+| Trace with lattice, seamed | 60,089 | 60,089 / 0 | 55,694 / 0 | `hole`: `intersect.trace-native-cover`, unchanged |
+| Two-bevel trace | 61,000 | 60,089 / 881 | 55,694 / 5,306 | `numbers.operation-budget` moves from `collar` to `hole` (7 → 8 operations) |
+| One-bevel trace | 100,000,000 | 59,597 / 825 | 55,202 / 825 | `hole`: `hole.numerical-stock`, unchanged |
+| One-bevel trace, seamed | 100,000,000 | 59,597 / 825 | 55,202 / 825 | `hole`: `hole.numerical-stock`, unchanged |
+| One-bevel trace | 59,597 | 59,597 / 0 | 55,202 / 825 | `section`: `numbers.operation-budget` → `hole`: `hole.numerical-stock` (5 → 8 operations) |
+
+At the new one-bevel exact cost of 55,202, no retry is funded. The CLI test
+uses that limit to preserve the zero-refund check in both request forms.
 
 ## Properties of screw walls
 

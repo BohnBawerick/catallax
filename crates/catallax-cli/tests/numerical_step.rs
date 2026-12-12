@@ -788,13 +788,14 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
         steps.len() - 1..steps.len() - 1,
         [block("stock"), lattice("stock")],
     );
+    let trace_work = 55_694;
     for problem in [with_lattice.clone(), seamed(&with_lattice)] {
-        let response = answer_recipe(problem, &dir, 60_089);
+        let response = answer_recipe(problem, &dir, trace_work);
         assert_eq!(
             response["manifest"]["refusal"]["code"], "intersect.trace-native-cover",
             "{response}"
         );
-        assert_eq!(response["work"]["used"], 60_089);
+        assert_eq!(response["work"]["used"], trace_work);
         assert_eq!(response["work"]["refunded"], 0);
         assert_eq!(response["work"]["exhausted"], false);
         assert!(!dir.join("answer.step").exists());
@@ -812,28 +813,28 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
         assert_eq!(response["work"]["exhausted"], true);
         assert!(!dir.join("answer.step").exists());
     }
-    // Short of the work to build the stock again and have the construction
-    // take it, the retry leaves the exact refusal standing.
+    // The retry can build the stock but still cannot finish the hole.
     let response = answer_recipe(skew.clone(), &dir, 61_000);
     assert_eq!(response["manifest"]["format"], "catallax-manifest/3");
     assert_eq!(
         response["manifest"]["refusal"]["code"], "intersect.trace-native-cover",
         "{response}"
     );
-    assert_eq!(response["work"]["used"], 60_089);
+    assert_eq!(response["work"]["used"], trace_work);
     assert_eq!(response["work"]["exhausted"], false);
     // A collar without its lower bevel is stock the numerical Hole does not
     // build. The retry says so in the log and the exact refusal stands. It
-    // also stands at the 59,597 units the exact evaluation charges, where
+    // also stands at the exact evaluation's work limit, where
     // the retry cannot start on the stock.
     let mut one_bevel = skew.clone();
     one_bevel["steps"][2]["edges"]
         .as_array_mut()
         .unwrap()
         .remove(0);
+    let one_bevel_work = 55_202;
     for (allowance, refunded, last) in [
         (100_000_000, 825, "hole.numerical-stock"),
-        (59_597, 0, "numbers.operation-budget"),
+        (one_bevel_work, 0, "numbers.operation-budget"),
     ] {
         for problem in [one_bevel.clone(), seamed(&one_bevel)] {
             let response = answer_recipe(problem, &dir, allowance);
@@ -842,7 +843,7 @@ fn numerical_routes_preserve_exact_refusals_and_app_sweeps() {
                 response["manifest"]["refusal"]["code"], "intersect.trace-native-cover",
                 "{response}"
             );
-            assert_eq!(response["work"]["used"], 59_597);
+            assert_eq!(response["work"]["used"], one_bevel_work);
             assert_eq!(response["work"]["refunded"], refunded);
             assert_eq!(response["work"]["exhausted"], false);
             let operations = response["operation_log"]["operations"].as_array().unwrap();
@@ -907,7 +908,7 @@ fn optional_fillet_preserves_work_and_refusal_until_step_answers() {
         "fillet.unsupported-topology"
     );
     assert_eq!(strict["manifest"]["refusal"]["step"], "rim");
-    assert_eq!(strict["work"]["used"], 281_146);
+    assert_eq!(strict["work"]["used"], 279_806);
     assert!(strict["work"]["refunded"].as_u64().unwrap() > 0);
     assert!(
         strict["operation_log"]["operations"]

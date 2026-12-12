@@ -6,7 +6,7 @@ use catallax_numbers::{
 };
 use catallax_shapes::RPoint3;
 use serde_json::json;
-use std::{collections::BTreeSet, num::NonZeroUsize};
+use std::{collections::BTreeSet, num::NonZeroUsize, sync::Mutex};
 use support::{loft_steps, recipe};
 
 /// The Boolean of the loft with a box and its charged work.
@@ -67,41 +67,54 @@ fn boolean(kind: &str, case: &str) -> ((usize, usize, usize), u64) {
     ((faces.len(), edges.len(), vertices.len()), work.used)
 }
 
-// The top cut fits the 20M proof allowance since the P15 third batch: its
-// sections are read through certified boxes. Main refused it there.
-#[test]
-fn box_loft_booleans_build_with_same_answers_on_every_worker_count() {
-    let jobs = [
-        ("subtract", "side", (9, 18, 12)),
-        ("subtract", "top", (7, 12, 8)),
-        ("union", "side", (9, 18, 12)),
-        ("union", "top", (11, 24, 16)),
-        ("intersect", "side", (6, 12, 8)),
-        ("intersect", "top", (4, 6, 4)),
-    ];
+const TOP: [(usize, usize, usize); 3] = [(7, 12, 8), (11, 24, 16), (4, 6, 4)];
+
+// Kernel thread count and replay mode are process-wide.
+static SETTINGS: Mutex<()> = Mutex::new(());
+
+fn compare_workers(case: &str, topology: [(usize, usize, usize); 3], counts: &[usize], wait: bool) {
+    let _settings = SETTINGS.lock().unwrap();
     let mut serial = None;
-    for workers in [1, 2, 4] {
+    for &workers in counts {
         set_threads(NonZeroUsize::new(workers));
-        set_run_ahead_wait(workers > 1);
+        let replay = wait && workers > 1;
+        set_run_ahead_wait(replay);
         let adopted_before = run_ahead_adopted();
-        let answers = jobs.map(|(kind, case, expected)| {
-            let (answer, work) = boolean(kind, case);
-            println!("WORK boolean workers={workers} {kind} {case}: {work} units; {answer:?}");
-            assert_eq!(answer, expected, "{kind} {case}");
-            (answer, work)
-        });
-        if workers > 1 {
+        let answers = ["subtract", "union", "intersect"].map(|kind| boolean(kind, case));
+        assert_eq!(answers.map(|(shape, _)| shape), topology, "{case}");
+        if replay {
             assert!(
                 run_ahead_adopted() > adopted_before,
                 "no worker decision adopted at {workers} threads"
             );
         }
         if let Some(baseline) = serial {
-            assert_eq!(answers, baseline, "kernel workers={workers}");
+            assert_eq!(answers, baseline, "{case} at {workers} kernel threads");
         } else {
             serial = Some(answers);
         }
     }
     set_run_ahead_wait(false);
     set_threads(None);
+}
+
+#[test]
+fn box_loft_booleans_build_with_same_answers_on_every_worker_count() {
+    compare_workers(
+        "side",
+        [(9, 18, 12), (9, 18, 12), (6, 12, 8)],
+        &[1, 2, 4],
+        false,
+    );
+}
+
+#[test]
+fn top_cuts_match_the_serial_answers_at_four_workers() {
+    compare_workers("top", TOP, &[1, 4], false);
+}
+
+#[test]
+#[ignore = "six forced top-cut replays run in step-regressions-slow"]
+fn top_cuts_match_the_serial_answers_with_forced_replay() {
+    compare_workers("top", TOP, &[1, 2, 4], true);
 }

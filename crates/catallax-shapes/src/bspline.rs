@@ -13,6 +13,7 @@ mod area;
 mod curve;
 mod surface;
 pub use curve::{BSplineCurve, BSplineCurveJet, SplineBoundary, SplineCurveParameter};
+pub use surface::SpanPolynomialEvaluator;
 
 fn validate_axis(
     degree: usize,

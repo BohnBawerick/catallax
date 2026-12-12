@@ -61,6 +61,7 @@ impl OriginalAtlas {
             covers.entry(indices).or_default().push(index);
         }
         let mut units = Vec::with_capacity(covers.len());
+        let mut spans = source.span_polynomial_evaluator();
         for (indices, charts) in covers {
             dec.check_deadline()?;
             let domain: Domain = std::array::from_fn(|axis| {
@@ -103,7 +104,7 @@ impl OriginalAtlas {
                     "the complete original-span cover has no proved edge ownership",
                 ));
             };
-            let coordinates = source.span_polynomials(indices, dec)?;
+            let coordinates = spans.evaluate(indices, dec)?;
             units.push(OriginalUnit {
                 span: Span::new(indices, domain, coordinates),
                 physical: [a, b, c, d],

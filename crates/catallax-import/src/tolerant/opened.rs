@@ -1330,7 +1330,7 @@ pub(crate) fn assert_two_body_spline_pass(
         native_admission_work_used: 0,
         checked_upgrade_work_used: 0,
     };
-    let mut candidates = files
+    let checked = files
         .into_iter()
         .enumerate()
         .map(|(index, definition)| {
@@ -1347,6 +1347,10 @@ pub(crate) fn assert_two_body_spline_pass(
             )
         })
         .collect();
+    let mut candidates = PendingSplines {
+        checked,
+        original: BTreeMap::new(),
+    };
     let ((), work) = with_operation_budget(work_left, || {
         admit_spline_candidates(&parsed, &mut opened, &mut candidates, &mut [], &mut dec);
     });

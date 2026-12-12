@@ -432,6 +432,7 @@ impl RationalPatch {
                 lower,
                 beziers: OnceLock::new(),
                 ahead_beziers: OnceLock::new(),
+                placed: Placed::default(),
             }),
         })
     }

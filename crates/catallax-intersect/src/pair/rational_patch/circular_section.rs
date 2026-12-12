@@ -1,9 +1,13 @@
 //! A complete circular cut of a single biquadratic Bezier patch, after the
-//! usual section search has refused. No tracer samples enter this proof.
+//! cell search reaches its allowance. No tracer samples enter this proof.
 
 use super::*;
-use catallax_numbers::{Rational, cap_attempt, capped_attempt, operation_budget_active};
+use catallax_numbers::{
+    Rational, cap_attempt, capped_attempt, operation_budget_active, with_operation_budget,
+};
 use catallax_shapes::{Plane, Point3, Vector3};
+
+const CIRCLE_WORK: u64 = 32_000;
 
 fn decline() -> Refusal {
     Refusal::new(
@@ -19,11 +23,11 @@ pub(super) fn prove(
     dec: &mut Decider,
 ) -> Option<CurveForm> {
     let net = patch.carrier();
-    if !operation_budget_active() || net.degrees() != [2, 2] || net.control_count() != [3, 3] {
+    if net.degrees() != [2, 2] || net.control_count() != [3, 3] {
         return None;
     }
-    capped_attempt(|| {
-        cap_attempt(32_000);
+    let attempt = || {
+        cap_attempt(CIRCLE_WORK);
         for (retained, full) in patch
             .domain()
             .iter()
@@ -44,8 +48,14 @@ pub(super) fn prove(
             }
         }
         circle(net.controls(), plane, swap, dec)
-    })
-    .ok()
+    };
+    if operation_budget_active() {
+        return capped_attempt(attempt).ok();
+    }
+    // Standalone calls can share plans with metered calls. Give a cold
+    // standalone proof the same limit, without replacing a caller's budget.
+    let (circle, work) = with_operation_budget(CIRCLE_WORK, attempt);
+    if work.exhausted { None } else { circle.ok() }
 }
 
 fn dot(a: [&Rational; 3], b: [&Rational; 3], dec: &mut Decider) -> Result<Rational, Refusal> {
@@ -184,47 +194,93 @@ fn circle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use catallax_numbers::with_operation_budget;
-    use catallax_shapes::BSplineSurface;
+    use crate::{Component, SurfacePair, curve_form, intersect_surfaces};
+    use catallax_shapes::{BSplineSurface, GeomStore};
+
+    fn patch(height: impl Fn(i64, i64, i64) -> i64, dec: &mut Decider) -> RationalPatch {
+        let basis = [(-1, 1), (0, -1), (1, 1)];
+        let points = basis
+            .into_iter()
+            .flat_map(|(x, xx)| {
+                basis.map(|(y, yy)| {
+                    Point3::new(
+                        Real::from_i64(x),
+                        Real::from_i64(y),
+                        Real::from_i64(height(x, y, xx + yy)),
+                    )
+                })
+            })
+            .collect();
+        let knots = [0, 0, 0, 1, 1, 1].map(Rational::from_i64).to_vec();
+        let net = BSplineSurface::new(
+            [2, 2],
+            [knots.clone(), knots],
+            [3, 3],
+            points,
+            vec![Real::one(); 9],
+            dec,
+        )
+        .unwrap();
+        RationalPatch::new(net, dec).unwrap()
+    }
+
+    fn plane(height: Rational) -> Plane {
+        Plane {
+            origin: Point3::new(Real::zero(), Real::zero(), height.into()),
+            normal: Vector3::new(Real::zero(), Real::zero(), Real::one()),
+            ref_dir: Vector3::new(Real::one(), Real::zero(), Real::zero()),
+        }
+    }
+
+    #[test]
+    fn whole_span_refusal_spends_no_work_on_a_circle() {
+        let mut dec = Decider::default();
+        let patch = patch(|_, _, _| 0, &mut dec);
+        let cut = SectionSurface::Plane(plane(Rational::zero()));
+        let (result, work) = with_operation_budget(1_000_000, || {
+            super::super::section(&cut, &patch, false, &mut dec)
+        });
+        assert_eq!(
+            result.unwrap_err().detail,
+            "the cutting surface contains an entire finite patch span"
+        );
+        assert_eq!(work.refunded, 0);
+    }
+
+    #[test]
+    fn standalone_tiny_circle_is_exact_without_a_cached_plan() {
+        let mut geom = GeomStore::new();
+        let mut dec = Decider::default();
+        let patch = patch(|_, _, z| z, &mut dec);
+        let level = Rational::from_ratio(1, 1_000_000_000_000).unwrap();
+        let plane = geom.add_surface(Surface::Plane(plane(level.clone())));
+        let patch = geom.add_surface(Surface::BSpline(patch.into()));
+        let answer = intersect_surfaces(&mut geom, plane, patch, &mut dec).unwrap();
+        assert!(answer.is_exact());
+        let SurfacePair::Meets(components) = answer.value else {
+            panic!("missing circle")
+        };
+        let [Component::Curve { curve, .. }] = components.as_slice() else {
+            panic!("expected one curve")
+        };
+        let CurveForm::Circle { radius_sq, .. } = curve_form(&geom, *curve, &mut dec).unwrap()
+        else {
+            panic!("expected a circle")
+        };
+        assert_eq!(radius_sq.rational_ref(), Some(&level));
+    }
 
     #[test]
     fn whole_circle_reverses_with_support_order_and_excludes_clipping_and_mixed_terms() {
         let ((), work) = with_operation_budget(1_000_000, || {
             let mut dec = Decider::default();
             for bulge in [false, true] {
-                let basis = [(-1, 1), (0, -1), (1, 1)];
-                let points = basis
-                    .into_iter()
-                    .flat_map(|(x, xx)| {
-                        basis.map(|(y, yy)| {
-                            Point3::new(
-                                Real::from_i64(x),
-                                Real::from_i64(y),
-                                Real::from_i64(xx + yy + i64::from(bulge && x == 0 && y == 0)),
-                            )
-                        })
-                    })
-                    .collect();
-                let knots = [0, 0, 0, 1, 1, 1].map(Rational::from_i64).to_vec();
-                let net = BSplineSurface::new(
-                    [2, 2],
-                    [knots.clone(), knots],
-                    [3, 3],
-                    points,
-                    vec![Real::one(); 9],
-                    &mut dec,
-                )
-                .unwrap();
-                let patch = RationalPatch::new(net, &mut dec).unwrap();
+                let patch = patch(|x, y, z| z + i64::from(bulge && x == 0 && y == 0), &mut dec);
                 for height in [
                     Rational::from_ratio(1, 10000).unwrap(),
                     Rational::from_i64(2),
                 ] {
-                    let plane = Plane {
-                        origin: Point3::new(Real::zero(), Real::zero(), height.clone().into()),
-                        normal: Vector3::new(Real::zero(), Real::zero(), Real::one()),
-                        ref_dir: Vector3::new(Real::one(), Real::zero(), Real::zero()),
-                    };
+                    let plane = plane(height.clone());
                     for swap in [false, true] {
                         let circle = prove(&plane, &patch, swap, &mut dec);
                         if bulge || height == Rational::from_i64(2) {

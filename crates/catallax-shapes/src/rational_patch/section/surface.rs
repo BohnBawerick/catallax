@@ -93,15 +93,19 @@ impl SectionSurface {
             _ => None,
         }
     }
+    fn unresolved_code(&self) -> &'static str {
+        match self {
+            Self::Cone(_) => "intersect.patch-cone-nonregular",
+            Self::Torus(_) => "intersect.patch-torus-nonregular",
+            _ => SECTION_REFUSAL,
+        }
+    }
     pub(super) fn unresolved(&self, detail: &str) -> Refusal {
-        Refusal::new(
-            match self {
-                Self::Cone(_) => "intersect.patch-cone-nonregular",
-                Self::Torus(_) => "intersect.patch-torus-nonregular",
-                _ => "intersect.rational-patch-section",
-            },
-            detail,
-        )
+        Refusal::new(self.unresolved_code(), detail)
+    }
+    /// Whether the complete section search stopped at its cell or depth limit.
+    pub fn reached_cell_search_limit(&self, refusal: &Refusal) -> bool {
+        refusal.code == self.unresolved_code() && refusal.detail == branch::CELL_SEARCH_LIMIT
     }
     pub(crate) fn validate(&self, dec: &mut Decider) -> Result<(), Refusal> {
         let positive = |value: &Real, detail: &str, dec: &mut Decider| {

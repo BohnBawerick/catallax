@@ -32,8 +32,8 @@ pub(super) fn section(
     let section = match patch.sections(surface, dec) {
         Ok(section) => section,
         Err(reason) => {
-            if reason.code == "intersect.rational-patch-section"
-                && let SectionSurface::Plane(plane) = surface
+            if let SectionSurface::Plane(plane) = surface
+                && surface.reached_cell_search_limit(&reason)
                 && let Some(circle) = circular_section::prove(plane, patch, swap, dec)
             {
                 return Ok(Plan::form(circle, Contact::Crossing));

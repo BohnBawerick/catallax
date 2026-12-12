@@ -114,6 +114,13 @@ that built before:
   [end-condition-baseline.txt](../../crates/catallax-features/tests/fixtures/end-condition-baseline.txt)
   fall by 512 to 6,788. The answers, face signatures and STEP bytes are
   main's.
+- Both [stepped-ring G2 cases](../../crates/catallax-features/tests/g2_fillets.rs)
+  save 246 units: the clear ring builds in 34,001,558, and the rotated ring
+  gives the same `shapes.rational-atlas-unproven` refusal at 71,030,043.
+  Restoring the old imprint walk adds 234 units; restoring carrier comparisons
+  for disjoint boxes adds 12. The clear ring keeps the same vertices, edge
+  walks, face origins and 548,260 STEP bytes (SHA-256
+  `a1b0910d8b5266443b360fae4cac8abe00f1bc1c7b6015560e4de2501331f6ae`).
 - The top cut of the box loft
   ([worker-count test](../../crates/catallax-features/tests/m10_box_loft_workers.rs))
   fits its 20M allowance: 16.5M to 17.6M work, where main refuses at 20M

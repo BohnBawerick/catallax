@@ -20,9 +20,9 @@ On the census controls, an earlier build of this change without the new charge w
 
 ## Measurements
 
-The current integration compares main `e7cfc6d58` with head `9be458028`. Both ran the 413-file 20M survey, all 822 controls at 20M, and the six no-cap cases listed below. The 20M opening records, work counts and export hashes matched `c23055a41` / `a15057f7c` on their respective sides. The independent builder accepted all 13 changed control exports again: 17 valid solids.
+The current integration compares main `e7cfc6d58` with head `a230d7bea`. Both ran the 413-file 20M survey, all 822 controls at 20M, and the six no-cap cases listed below. The singular-sample debit changed no recorded charge, body outcome or export in the 20M survey or controls compared with `9be458028`. The independent builder accepted all 13 control exports that differ from main: 17 valid solids.
 
-The **full no-cap survey and no-cap controls** compare main `39b437804` and head `cf3f42d20`. Those totals are not a full no-cap survey of the current integration. `39b437804..c23055a41` changed `catallax-numbers` and `catallax-shapes`; `2a0b0d87..e7cfc6d58` changed rational-patch borders in `catallax-shapes`. We repeated the 20M survey, controls, builder checks and six uncapped cases after each of those changes. Each survey used the same shared machine with 12 observers unless noted. Times vary with load.
+The **full no-cap survey and controls** use the recorded main baseline `39b437804` and a complete head run at `a230d7bea`. These are not simultaneous timings. The earlier paired head `cf3f42d20` had the same 406 survey records, body outcomes and 822 control records. `39b437804..c23055a41` changed `catallax-numbers` and `catallax-shapes`; `2a0b0d87..e7cfc6d58` changed rational-patch borders in `catallax-shapes`. We repeated the 20M survey, controls, builder checks and six uncapped cases after each of those changes. Each survey used the same shared machine with 12 observers unless noted.
 
 The measurements on `c23055a41` / `a15057f7c` are accepted for the subsequent run-ahead change `2a0b0d87`. That change affects only the wait loop when the thread count drops to one. At 20M, `ad14d6f46` matched `a15057f7c` on the first 40 P1 checked passes by model ID and on 00006985 and 00007512. All 42 observations completed. Their 153 body records, tiers, proofs, refusal details, topology counts, charged opening and export work, and 37 exported file digests were identical.
 
@@ -36,35 +36,42 @@ The observer used `u64::MAX`, stopped after opening, and allowed 300 s per file.
 | --- | ---: | ---: |
 | Files recorded | 393 | 406 |
 | Bodies that build in recorded files | 2,080 | 2,727 |
-| Seconds, all files | 20,551 | 9,838 |
+| Seconds, all files | 20,551 | 9,886 |
 
-- In the 389 files recorded at both revisions, no previously built body was refused or changed tier or proof. Head gained 282 bodies in 220 files. Broken-geometry first blockers at the curve fit fell from 286 to zero. The common files took 14,819 s on main and 7,133 s on head; 228 were faster.
+- In the 389 files recorded at both revisions, no previously built body was refused or changed tier or proof. Head gained 282 bodies in 220 files. Broken-geometry first blockers at the curve fit fell from 286 to zero. The common files took 14,819 s on main and 7,166 s on head; 226 were faster.
 - Head recorded 17 files main did not. Four files went the other way, leaving no head observation for seven bodies that built on main. They are listed below; a missing observation is not a body-level refusal.
 - The [sharing-plus-clamp run](p12-curve-fit.md#no-work-cap) identified 74 files newly past 300 s. Main recorded 71 of that cohort here. Head recorded all of those except 00007512 and 00009206. The earlier parked-clamp run counted 80 files without an opening record, not 80 newly past the deadline.
-- **00006985:** in the initial profile it went from 0.5 s on main to over 300 s with sharing plus the clamp; 97% of samples were in the all-charts scan. Reviewed head built both bodies in 7.30 s; main built one in 0.75 s.
+- **00006985:** in the initial profile it went from 0.5 s on main to over 300 s with sharing plus the clamp; 97% of samples were in the all-charts scan. Head built both bodies in 7.22 s; main built one in 0.75 s.
 - **Work flag:** 00002912 built the same numerical repaired solid with the same topology, but its opening work rose 40%, from 355,916,396 to 499,636,895 units. At 20M, both spent 11,807,727 opening units. No control had a work increase over main.
+
+The singular-prefix debit changed two uncapped survey charges. The two files were also run on the direct parent (`b70bf0e4b`) to isolate the change. Neither changed its body outcomes, tiers or proofs. All other recorded survey charges and all 822 uncapped control charges matched the preceding full run.
+
+| File | Before | After | Increase |
+| --- | ---: | ---: | ---: |
+| 00001945 | 743,367,830 | 743,493,967 | 0.0170% |
+| 00009391 | 74,016,919 | 74,021,831 | 0.0066% |
 
 ### Files not recorded with no work cap
 
-The four files missing only at head in the full no-cap comparison were rerun on `e7cfc6d58` / `9be458028`, six observers at a time. All four still missed the guard at head. At 20M their opening outcomes matched main.
+The four files missing only at head in the full no-cap comparison were rerun on `e7cfc6d58` / `a230d7bea`, six observers at a time. All four still missed the guard at head. At 20M their opening outcomes matched main.
 
 | File | Main, no cap | Head, no cap | Default 20M allowance |
 | --- | --- | --- | --- |
 | 00007512 | 0.26 s, 21 MiB; one body refused at curve fit | stopped at 300 s, 51 MiB | same one surface body; 0.17 s on main, 4.27 s on head |
-| 00009206 | 111 s, 539 MiB; 3 of 13 bodies build | stopped at 300 s, 3,755 MiB | both refused at reading with `resource_limit`, 0.03 s |
-| 00000623 | 49 s, 807 MiB; 2 of 898 build | address-space limit at 76 s, 4,378 MiB | both refused at reading with `resource_limit` in under 0.04 s |
-| 00004332 | 49 s, 808 MiB; 2 of 898 build | address-space limit at 75 s, 4,378 MiB | both refused at reading with `resource_limit` in under 0.04 s |
+| 00009206 | 111 s, 539 MiB; 3 of 13 bodies build | stopped at 300 s, 3,752 MiB | both refused at reading with `resource_limit`, 0.03 s |
+| 00000623 | 49 s, 807 MiB; 2 of 898 build | address-space limit at 76 s, 4,379 MiB | both refused at reading with `resource_limit` in under 0.04 s |
+| 00004332 | 49 s, 808 MiB; 2 of 898 build | address-space limit at 75 s, 4,379 MiB | both refused at reading with `resource_limit` in under 0.04 s |
 
 **Off-surface projection.** In 00007512 and 00009206, hundreds of thousands of edge samples lie farther from their surface than the projection tolerance. A Newton run starts at the seed and a second at the scan result. Together they take 56 to 70 enclosing samples and can differ in their last digits. In earlier runs alone on another machine, main took 0.19 s at 21 MiB on 00007512 and 78 s at 544 MiB on 00009206. With the fix, 00007512 took 1,509 s at 83 MiB; 00009206 ran past 3,600 s.
 
-**Late admission memory.** The job's address-space limit is tighter than the P1 protocol's guard of 6,144 MiB resident. With 12,000,000 KiB address space and two observers, head built 9 bodies each on 00000623 (203 s, 5,656 MiB) and 00004332 (202 s, 5,654 MiB); main built 2 each in 48 s at 807 and 808 MiB. Sharing plus the clamp also hits the tighter limit. In the full comparison, 00003986 and 00004485 hit that limit at both revisions; with more room both finished, and head built all their bodies where main built one of each.
+**Late admission memory.** The job's address-space limit is tighter than the P1 protocol's guard of 6,144 MiB resident. With 12,000,000 KiB address space and two observers, head built 9 bodies each on 00000623 (205 s, 5,656 MiB) and 00004332 (206 s, 5,655 MiB); main built 2 each in 48 s at 807 and 808 MiB. Sharing plus the clamp also hits the tighter limit. In the full comparison, 00003986 and 00004485 hit that limit at both revisions; with more room both finished, and head built all their bodies where main built one of each.
 
-**Two load-sensitive files.** In the six-file rerun 00002175 built at head. For 00001125, main missed 300 s and head finished; on `c23055a41` / `a15057f7c` the result was reversed (297 s on main, timeout on head). Neither was newly missing in the full no-cap survey.
+**Two load-sensitive files.** In the six-file rerun 00002175 built at head. 00001125 missed 300 s on both sides. It finished in 299 s on `9be458028` and in 297 s on main `c23055a41`. Neither was newly missing in the full no-cap survey.
 
 | File | Current main, no cap | Current head, no cap | Default 20M allowance |
 | --- | --- | --- | --- |
-| 00002175 | 2.90 s, 291 MiB; one body refused | 254 s, 1,704 MiB; body builds | both retain one surface body; 0.23 s on main, 0.27 s on head |
-| 00001125 | stopped at 300 s, 249 MiB | 299 s, 259 MiB; 2 of 933 bodies build | same bodies, one builds; about 0.4 s each |
+| 00002175 | 2.90 s, 291 MiB; one body refused | 259 s, 1,701 MiB; body builds | both retain one surface body; 0.23 s on main, 0.22 s on head |
+| 00001125 | stopped at 300 s, 249 MiB | stopped at 300 s, 260 MiB | same bodies, one builds; about 0.4 s each |
 
 00001125 has missed 300 s even on main. An earlier integrated head (`ee3b68d6e`) recorded it in 299.61 s with two exportable bodies. This file accounts for the change from 407 to 406 records and from 2,729 to 2,727 bodies in the subsequent full comparison.
 
@@ -79,9 +86,9 @@ The observer ran unchanged with 600 s per file. Neither main nor head reached th
 | Bodies that build | 265 | 267 | 531 |
 | Main-built bodies refused | | 1 | 0 |
 | Files with a body that builds | 113 | 114 | 225 |
-| Seconds, all files | 438 | 470 | 743 |
+| Seconds, all files | 438 | 470 | 718 |
 
-With sharing and the clamp but no surface-fit speedup, 00006407 body 1 is refused: other bodies get past the curve fit and spend the allowance first. At head all six build. Against main, 266 bodies are gained in 167 files. In 00001085 two certified surface bodies become tolerant solids, as they do at main with no cap. The slowest file took 12.4 s on head against 6.8 s on main.
+With sharing and the clamp but no surface-fit speedup, 00006407 body 1 is refused: other bodies get past the curve fit and spend the allowance first. At head all six build. Against main, 266 bodies are gained in 167 files. In 00001085 two certified surface bodies become tolerant solids, as they do at main with no cap. The slowest file took 11.6 s on head against 6.8 s on main.
 
 00007505 body 6 built under the previous flat analytic charge at `cc39aca57`. The per-kind charge uses up its allowance at surface fit. It was already refused at curve fit on main and with sharing plus the clamp. This accounts for the change from 532 bodies to 531 since the flat-charge measurement.
 

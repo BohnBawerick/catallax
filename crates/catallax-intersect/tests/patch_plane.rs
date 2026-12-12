@@ -5,7 +5,8 @@ use catallax_intersect::{
 };
 use catallax_numbers::{Decider, Outcome, Rational, Real, StrictOrder, with_operation_budget};
 use catallax_shapes::{
-    Curve, GeomStore, Plane, Point3, PointDef, RationalPatch, SectionSurface, Surface, Vector3,
+    BSplineSurface, Curve, GeomStore, Plane, Point3, PointDef, RationalPatch, SectionSurface,
+    Surface, Vector3,
 };
 
 #[allow(dead_code)]
@@ -15,6 +16,85 @@ use patch_fixtures::{candidates, equal, height_patch, loft_like, p, r};
 #[allow(dead_code)]
 #[path = "../examples/tangent_touch/fixtures.rs"]
 mod contact_fixtures;
+
+#[test]
+fn algebraic_patch_plane_sections_keep_their_exact_curves() {
+    let root = Real::from_i64(2).sqrt();
+    let half = Real::from(r("1/2"));
+    let int = Real::from_i64;
+    for (case, oblique, quartic) in [
+        ("quadratic iso", false, false),
+        ("quadratic graph", true, false),
+        ("quartic graph", true, true),
+    ] {
+        let mut dec = Decider::default();
+        let basis = [(-1, 1), (0, -1), (1, 1)];
+        let controls = basis
+            .into_iter()
+            .flat_map(|(x, xx)| {
+                basis.map(|(y, yy)| {
+                    Point3::new(
+                        int(x),
+                        int(y),
+                        &root * &int(if quartic { xx * yy } else { xx }),
+                    )
+                })
+            })
+            .collect();
+        let knots = vec![r("-1"), r("-1"), r("-1"), r("1"), r("1"), r("1")];
+        let surface = BSplineSurface::new(
+            [2, 2],
+            [knots.clone(), knots],
+            [3, 3],
+            controls,
+            vec![Real::one(); 9],
+            &mut dec,
+        )
+        .unwrap();
+        let patch = RationalPatch::new(surface, &mut dec).unwrap();
+        let plane = Plane {
+            origin: Point3::new(half.clone(), int(0), int(0)),
+            normal: Vector3::new(int(1), int(i64::from(oblique)), int(0)),
+            ref_dir: Vector3::new(int(0), int(0), int(1)),
+        };
+        let mut geom = GeomStore::new();
+        let plane = geom.add_surface(Surface::Plane(plane));
+        let patch = geom.add_surface(Surface::BSpline(patch.into()));
+        let answer = intersect_surfaces(&mut geom, plane, patch, &mut dec)
+            .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+        assert!(answer.is_exact(), "{case}");
+        let SurfacePair::Meets(components) = answer.value else {
+            panic!("{case}: expected an intersection");
+        };
+        let [Component::Curve { curve, .. }] = components.as_slice() else {
+            panic!("{case}: expected one curve");
+        };
+        let CurveForm::BSpline(curve) = curve_form(&geom, *curve, &mut dec).unwrap() else {
+            panic!("{case}: expected an exact spline");
+        };
+
+        let ys = if oblique {
+            ["-1/2", "1/4", "1"]
+        } else {
+            ["-1", "0", "1"]
+        };
+        let expected = ys.map(|y| {
+            let y = Real::from(r(y));
+            let x = if oblique { &half - &y } else { half.clone() };
+            let z = &root * &x.square();
+            let z = if quartic { &z * &y.square() } else { z };
+            Point3::new(x, y, z)
+        });
+        let mut actual =
+            ["0", "1/2", "1"].map(|t| curve.point_at(&Real::from(r(t)), &mut dec).unwrap());
+        if !dec.sign(&(&actual[0].y - &expected[0].y)).is_coincident() {
+            actual.reverse();
+        }
+        for (actual, expected) in actual.iter().zip(&expected) {
+            equal(actual, expected, &mut dec);
+        }
+    }
+}
 
 #[test]
 fn isolated_interior_and_border_contacts_survive_exact_transforms() {

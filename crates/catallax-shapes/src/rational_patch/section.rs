@@ -200,7 +200,11 @@ fn parameter_curve(
     let mut powers = vec![std::array::from_fn::<_, 4, _>(|_| Real::zero()); degree + 1];
     for (axis, polynomial) in coordinates.iter().enumerate() {
         for (monomial, coefficient) in polynomial.terms() {
-            powers[monomial.exponents()[0] as usize][axis] = coefficient;
+            let power = monomial.exponents()[0] as usize;
+            // Algebraic coefficients can retain terms proved zero by total_degree.
+            if power <= degree {
+                powers[power][axis] = coefficient;
+            }
         }
     }
     // A strictly positive polynomial has positive Bernstein coefficients after

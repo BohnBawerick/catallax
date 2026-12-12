@@ -1051,6 +1051,29 @@ fn legacy_loft_refuses_an_unrelated_earlier_deformation() {
         );
         assert_eq!(manifest["refusal"]["step"], path["id"]);
     }
+    // A sweep ahead of the selected bend needs the sweep evaluator first.
+    // Its preparation stops at the bend, and every form reports that.
+    let mut swept = sweep["recipe"].clone();
+    swept["format"] = json!("catallax-recipe/5");
+    swept["result"] = json!("bent");
+    let bends = two_bends("1");
+    swept["steps"]
+        .as_array_mut()
+        .unwrap()
+        .extend([bends["steps"][0].clone(), bends["steps"][2].clone()]);
+    for problem in [
+        swept.clone(),
+        json!({"format":"catallax-step/1","recipe":swept}),
+        json!({"format":"catallax-numerical-step/1","recipe":swept,"tolerance_mm":"0.01"}),
+    ] {
+        let manifest = &answer_recipe(problem, &dir, 100_000_000)["manifest"];
+        assert_eq!(manifest["format"], "catallax-numerical-manifest/1");
+        assert_eq!(
+            manifest["refusal"]["code"], "deform.requires-numerical-evaluation",
+            "{manifest}"
+        );
+        assert_eq!(manifest["refusal"]["step"], "bent");
+    }
 
     // The same cut of a loft guided by a rail stops its exact prefix at the
     // loft, for want of the sweep evaluator, and goes on to sweep admission.

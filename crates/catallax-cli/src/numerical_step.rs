@@ -189,7 +189,6 @@ fn follow(
         }
         Route::Sweep => Some(publish_sweep(
             recipe,
-            files,
             export_tolerance,
             out,
             dec,
@@ -197,14 +196,19 @@ fn follow(
         )),
         Route::Retained => attempt(|| {
             let built = retained(dec);
-            // The exact evaluation may have stopped at a bend or twist the
-            // selected result does not read. Where the evaluator cannot
-            // build that step either, the exact refusal stands.
-            if let Err(BuildError::Geometry { step, .. }) = &built
-                && step == stopped
-                && !catallax_features::result_ancestry(recipe).contains(stopped)
-            {
-                return None;
+            // The verdict that opened this route stands in two cases. The
+            // evaluator stops at the same bend or twist, and the selected
+            // result does not read it. Or it stops at an earlier step for
+            // want of the sweep evaluator, whose preparation gave that
+            // verdict.
+            if let Err(BuildError::Geometry { step, refusal }) = &built {
+                let at = |id: &StepId| recipe.steps.iter().position(|entry| entry.id == *id);
+                let unread = step == stopped
+                    && !catallax_features::result_ancestry(recipe).contains(stopped);
+                let swept = SWEEP_REFUSALS.contains(&refusal.code) && at(step) < at(stopped);
+                if unread || swept {
+                    return None;
+                }
             }
             Some(publish_recipe(built, recipe, out, export_tolerance, dec))
         }),
@@ -764,49 +768,52 @@ fn stand_in_refusal() -> Refusal {
 }
 
 /// Sweep admission of a recipe at the stated tolerance, or at the numerical
-/// default where the request states none. A refusal of its preparation
-/// goes to the shared decision once more, because the refused step may
-/// need the retained evaluator instead.
+/// default where the request states none.
 fn publish_sweep(
     recipe: &Recipe,
-    files: &ImportFiles<'_>,
-    stated: Option<&Rational>,
+    tolerance: Option<&Rational>,
     out: &Path,
     dec: &mut Decider,
     publication: Publication,
 ) -> io::Result<Value> {
-    let tolerance = stated
+    let tolerance = tolerance
         .cloned()
         .unwrap_or_else(|| NumericalOptions::default().tolerance_mm);
-    let prepared = catallax_features::general_sweep::prepare_recipe(
+    let prepared = prepare_sweep(recipe, &tolerance, dec);
+    publish_swept(prepared, recipe, &tolerance, out, dec, publication)
+}
+
+type Swept = Result<catallax_features::general_sweep::RecipeCandidate, BuildError>;
+
+fn prepare_sweep(recipe: &Recipe, tolerance: &Rational, dec: &mut Decider) -> Swept {
+    catallax_features::general_sweep::prepare_recipe(
         recipe,
         NumericalOptions {
             tolerance_mm: tolerance.clone(),
             vertex_tolerance_mm: None,
         },
         dec,
-    );
-    let candidate = match prepared {
-        Ok(candidate) => candidate,
-        Err(error) => {
-            let rerouted = match &error {
-                BuildError::Geometry { step, refusal } if !current_operation_work().exhausted => {
-                    route(recipe, step, refusal, stated.is_none())
-                        .filter(|next| !matches!(next, Route::Sweep))
-                        .and_then(|next| {
-                            follow(next, step, refusal, recipe, files, out, stated, dec)
-                        })
-                }
-                _ => None,
-            };
-            return rerouted.unwrap_or_else(|| Ok(build_refusal(error)));
-        }
-    };
-    match admit_sweep(recipe, candidate, dec) {
+    )
+}
+
+/// Admits and publishes a prepared sweep, or reports the refusal of its
+/// preparation.
+fn publish_swept(
+    prepared: Swept,
+    recipe: &Recipe,
+    tolerance: &Rational,
+    out: &Path,
+    dec: &mut Decider,
+    publication: Publication,
+) -> io::Result<Value> {
+    let admitted = prepared
+        .map_err(build_refusal)
+        .and_then(|candidate| admit_sweep(recipe, candidate, dec));
+    match admitted {
         Ok(admitted) => publish(
             admitted,
             recipe.result.as_str(),
-            &tolerance,
+            tolerance,
             out,
             dec,
             publication,
@@ -862,14 +869,27 @@ fn publish_explicit_recipe(
     // The wrapper has always sent a sweep recipe with no attachment to
     // sweep admission by its text, before any exact evaluation.
     if files.is_empty() && catallax_features::general_sweep::requires_numerical(recipe) {
-        return publish_sweep(
-            recipe,
-            files,
-            Some(tolerance),
-            out,
-            dec,
-            Publication::Legacy,
-        );
+        let prepared = prepare_sweep(recipe, tolerance, dec);
+        // So no exact refusal has chosen a route here. Where preparation
+        // stops at a bend or twist, the retained evaluator is asked, as it
+        // is in the other request forms.
+        if let Err(BuildError::Geometry { step, refusal }) = &prepared
+            && !current_operation_work().exhausted
+            && let Some(Route::Retained) = route(recipe, step, refusal, false)
+            && let Some(response) = follow(
+                Route::Retained,
+                step,
+                refusal,
+                recipe,
+                files,
+                out,
+                Some(tolerance),
+                dec,
+            )
+        {
+            return response;
+        }
+        return publish_swept(prepared, recipe, tolerance, out, dec, Publication::Legacy);
     }
     use catallax_features::HoleEvaluation;
     let built = match build_recipe(recipe, files, dec, out, Some(tolerance), |dec| {

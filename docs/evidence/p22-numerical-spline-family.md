@@ -250,6 +250,15 @@ Across the 1,714 comparisons against main, no previously built body lost its tie
 
 **Final compatibility check.** For the narrowing to fitted cylinder trims and atlas-only full-turn export, a targeted rerun was accepted in place of repeating the full census. Kernel `60b1c0859ef171907cdb81e0ec44255b016a302a` ran all 35 P8 files and 586 controls at both allowances. The selection included the first 40 controls by ID; it excluded only 236 other controls whose face carriers all resolved directly to planes and whose STEP contained no curved-surface or pcurve candidate. All 1,242 observations matched full-census kernel `5536c97dc2b60caa5c16df75b4d782f8327d9605` on body tiers and proofs, export bytes and validity, charged work, and deadline status. No new deadline or charged-work increase over 10% appeared against integrated main.
 
+The documentation-only delivery head `2dcaebbfe451f8ea97bbbc1b0826f17678d40029` matched on 1,241 of those 1,242 observations. Uncapped `00001881` timed out during open at 600.022 seconds; the integrated main run completed in 588.553 seconds. We kept the timeout and reran that input four times on the same host in head–main–head–main order, with one observer and a 1,200-second limit.
+
+| Revision | First run (s) | Second run (s) | Median (s) |
+| --- | ---: | ---: | ---: |
+| Delivery head | 531.303 | 529.387 | 530.345 |
+| Integrated main | 528.524 | 586.892 | 557.708 |
+
+All four runs used 71,159,753,941 open units and 166,313,516 export units and produced the same invalid raw export. The head median was 4.91% lower than main's, within the 5% acceptance band. The delivery replay therefore had one extra observed timeout, classified as near-limit timing noise rather than a reproducible slowdown.
+
 **Review integration.** Main `2a0b0d87e9ffb8523d40bb24a35d73de3c4e1eea` changed the run-ahead wait loop when the solver drops to one thread. On the reviewed integration `061f180666d7c4586562f4fc96f7bb48b556e984`, the first 40 P1 controls by ID plus `00004060` and `00008292` ran again at 20M. All 42 matched the measured kernel `d69d70f0ab6c3691445ff25469ba68d87480de76` on bodies, tiers, proofs, selected STEP digests, raw-builder results, and charged open and export work. The earlier full measurements were accepted for that integration only. The table and CSV above use the later full paired run, not this spot check.
 
 The 42-file check also matched on `6c605082eb17c977db669ad1d2ce4e859cf71777` after the writer scope and cone fallback changes. The raw builder accepted face `#61` again with both rims using descending `EDGE_CURVE` parameters and the coedges preserving the physical traversal. An unclamped quadratic regression on each parameter axis has equal source end controls but distinct active boundaries; the extracted carrier correctly refuses their identification as a seam.

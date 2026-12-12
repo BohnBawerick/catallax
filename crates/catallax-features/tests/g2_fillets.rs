@@ -1857,7 +1857,10 @@ fn square_within_solver_residue() {
             .map(|i| (actual[i] - expected[i]).powi(2))
             .sum::<f64>()
             .sqrt();
-        assert!(error <= 5e-6, "{actual:?} is {error:e} mm from {expected:?}");
+        assert!(
+            error <= 5e-6,
+            "{actual:?} is {error:e} mm from {expected:?}"
+        );
     }
 
     let mut oblique = bar_corner(true, false, false);
@@ -1869,7 +1872,23 @@ fn square_within_solver_residue() {
         panic!("expected an oblique corner refusal");
     };
     assert_eq!(refusal.code, "fillet.unsupported-corner", "{refusal:?}");
+    assert!(
+        refusal
+            .detail
+            .contains("three plane faces square to each other"),
+        "{refusal:?}"
+    );
     assert!(work.used < 100_000, "{work:?}");
+}
+
+#[test]
+fn scalar_corner_with_solver_residue() {
+    exported_case(bar_corner(true, true, false), "rolling-residue", 1);
+}
+
+#[test]
+fn scalar_corner_with_solver_residue_cut_outside_the_setback() {
+    exported_case(bar_corner(true, true, true), "rolling-residue-cut", 1);
 }
 
 #[test]

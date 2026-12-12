@@ -171,6 +171,8 @@ CORNERS = {
     'g2-residue-cut.step': (15, 2.0, BAR_AND_PEG - TO_THE_PEG - 26 * removed_area(2, 1) - 40 * math.pi),
     'rolling-bar.step': (11, 2.0, BAR_AND_PEG - 66 * BALL * 4),
     'rolling-bar-cut.step': (15, 2.0, BAR_AND_PEG - 66 * BALL * 4 - 40 * math.pi),
+    'rolling-residue.step': (11, 2.0, BAR_AND_PEG - 66 * BALL * 4),
+    'rolling-residue-cut.step': (15, 2.0, BAR_AND_PEG - 66 * BALL * 4 - 40 * math.pi),
 }
 
 
@@ -441,7 +443,7 @@ class G2FilletOracles(unittest.TestCase):
                 volumes[name] = check_corner(self, self.proof / name, faces, radius, whole)
         # Only taper preserves the longer transitions, removing less stock.
         self.assertGreater(volumes['rolling-taper.step'], volumes['rolling-reduce.step'])
-        for case in ('rolling-bar', 'g2-residue'):
+        for case in ('rolling-bar', 'rolling-residue', 'g2-residue'):
             with self.subTest(bore=case):
                 removed = volumes[f'{case}.step'] - volumes[f'{case}-cut.step']
                 self.assertAlmostEqual(removed, 40 * math.pi, delta=1e-5)

@@ -3,7 +3,9 @@
 use crate::curve_pair::{Meetings, meetings};
 use crate::geometry::{natural_ends, on_arc};
 use catallax_intersect::{is_bezier_extrusion_section, on_curve, same_curve, tangent_at};
-use catallax_numbers::{Decider, Outcome, Real, Refusal, Sign, StrictSign, ZeroProof};
+use catallax_numbers::{
+    Ball, Decider, Outcome, Rational, Real, Refusal, Sign, StrictSign, ZeroProof,
+};
 use catallax_shapes::{Curve, CurveId, Line, Point3, PointId, Surface, SurfaceId, Vector3};
 use catallax_topology::{EdgeId, Model};
 
@@ -19,6 +21,253 @@ fn sign(value: &Real, dec: &mut Decider) -> Result<Sign, Refusal> {
         Outcome::NotExact(error) => Err(Refusal::from(error)),
         Outcome::Refused(error) => Err(error),
     }
+}
+
+/// The most trace boxes one barrier arc may take.
+const BARRIER_BOXES: usize = 256;
+
+/// A straight path in enclosures: its start, its step, and a direction
+/// across it. The start is left out of the path and the end kept.
+pub(super) struct Straight<const N: usize> {
+    pub(super) origin: [Ball; N],
+    pub(super) along: [Ball; N],
+    pub(super) across: [Ball; N],
+}
+
+fn dot<const N: usize>(a: &[Ball; N], b: &[Ball; N]) -> Ball {
+    let mut sum = &a[0] * &b[0];
+    for axis in 1..N {
+        sum = &sum + &(&a[axis] * &b[axis]);
+    }
+    sum
+}
+
+impl<const N: usize> Straight<N> {
+    fn offset(&self, at: &[Ball; N]) -> [Ball; N] {
+        std::array::from_fn(|axis| &at[axis] - &self.origin[axis])
+    }
+    /// Which side of the path's line a box lies on, when it is one side.
+    fn side(&self, at: &[Ball; N]) -> Option<StrictSign> {
+        dot(&self.offset(at), &self.across).sign()
+    }
+    /// Whether a box lies strictly before the path's start or after its
+    /// end, and whether strictly within it.
+    fn station(&self, at: &[Ball; N]) -> (bool, bool) {
+        match dot(&self.offset(at), &self.along).checked_div(&dot(&self.along, &self.along)) {
+            Some(station) => (
+                station.hi() < Rational::zero() || station.lo() > Rational::one(),
+                station.lo() > Rational::zero() && station.hi() < Rational::one(),
+            ),
+            None => (false, false),
+        }
+    }
+}
+
+/// What certified boxes prove about one barrier arc and a straight path:
+/// `Some(false)` when the arc never meets the path, `Some(true)` when it
+/// crosses it, `None` when the boxes settle neither. No equation of the
+/// barrier is solved.
+///
+/// `jets` gives a piece's Taylor coefficients over a parameter range, in the
+/// path's coordinates, or `None` where it cannot enclose them. `own` gives
+/// the parameter of the path's start on a piece of its own branch, which is
+/// outside `[0, 1]` where the start lies past a clipped end. The start
+/// counts as the piece's own only where its enclosure lies inside `[0, 1]`.
+///
+/// An arc is clear of the path where its box lies strictly to one side of
+/// the path's line, or strictly before its start or after its end. Where the
+/// arc's derivative keeps one strict sign across the line, the arc meets the
+/// line at most once: at the path's start when it holds it, at a crossing
+/// when its ends lie on opposite sides, and nowhere otherwise.
+pub(super) fn swept<P, const N: usize>(
+    pieces: &[P],
+    path: &Straight<N>,
+    bits: u32,
+    mut own: impl FnMut(&P, &mut Decider) -> Result<Option<Real>, Refusal>,
+    jets: impl Fn(&P, &Ball, usize, &Decider) -> Result<Option<Vec<[Ball; N]>>, Refusal>,
+    dec: &mut Decider,
+) -> Result<Option<bool>, Refusal> {
+    let range = |lo: &Rational, hi: &Rational| {
+        Ball::from_rational(lo, bits).hull(&Ball::from_rational(hi, bits))
+    };
+    let one_way = |piece: &P, t: &Ball, dec: &Decider| {
+        jets(piece, t, 1, dec)
+            .map(|jets| jets.is_some_and(|jets| dot(&jets[1], &path.across).sign().is_some()))
+    };
+    let mut boxes = BARRIER_BOXES;
+    for piece in pieces {
+        let mut pending = Vec::new();
+        let own = match own(piece, dec)? {
+            Some(at) => {
+                let at = dec.enclose_budgeted_at(&at, bits)?;
+                if at.hi() < Rational::zero() || at.lo() > Rational::one() {
+                    // The start lies on the branch past this piece's end.
+                    None
+                } else if at.lo() >= Rational::zero() && at.hi() <= Rational::one() {
+                    Some(at)
+                } else {
+                    // The start is on this piece or just past its end, and
+                    // the enclosure cannot say which. Only a start proved on
+                    // the piece accounts for the arc meeting the line there.
+                    return Ok(None);
+                }
+            }
+            None => None,
+        };
+        if let Some(at) = own {
+            // The start's own stretch of the arc: one way across the line
+            // and zero at the start, so the start is all it shares.
+            let mut stretch = None;
+            for shrink in 2..=16_i64 {
+                dec.check_deadline()?;
+                let width = Rational::one().mul_pow2(-shrink);
+                let lo = (at.lo() - width.clone()).max(Rational::zero());
+                let hi = (at.hi() + width).min(Rational::one());
+                if one_way(piece, &range(&lo, &hi), dec)? {
+                    stretch = Some((lo, hi));
+                    break;
+                }
+            }
+            let Some((lo, hi)) = stretch else {
+                return Ok(None);
+            };
+            if hi < Rational::one() {
+                pending.push((hi, Rational::one()));
+            }
+            if lo > Rational::zero() {
+                pending.push((Rational::zero(), lo));
+            }
+        } else {
+            pending.push((Rational::zero(), Rational::one()));
+        }
+        while let Some((lo, hi)) = pending.pop() {
+            dec.check_deadline()?;
+            if boxes == 0 {
+                return Ok(None);
+            }
+            boxes -= 1;
+            let t = range(&lo, &hi);
+            let Some(at) = jets(piece, &t, 0, dec)? else {
+                return Ok(None);
+            };
+            if path.side(&at[0]).is_some() {
+                continue;
+            }
+            let (outside, within) = path.station(&at[0]);
+            if outside {
+                continue;
+            }
+            if let Some(slopes) = jets(piece, &t, 1, dec)? {
+                // The value at the middle plus the derivative over the range
+                // times the distance is a tighter box than the range's own.
+                let middle = (&lo + &hi).mul_pow2(-1);
+                let radius = (&hi - &lo).mul_pow2(-1);
+                if let Some(centre) = jets(piece, &Ball::from_rational(&middle, bits), 0, dec)? {
+                    let slanted: [Ball; N] = std::array::from_fn(|axis| {
+                        catallax_shapes::SectionTracePiece::about_middle(
+                            &centre[0][axis],
+                            &slopes[1][axis],
+                            &radius,
+                            bits,
+                        )
+                    });
+                    if path.side(&slanted).is_some() || path.station(&slanted).0 {
+                        continue;
+                    }
+                }
+                if dot(&slopes[1], &path.across).sign().is_some() {
+                    let end = |at: &Rational, dec: &Decider| {
+                        jets(piece, &Ball::from_rational(at, bits), 0, dec)
+                            .map(|jets| jets.and_then(|jets| path.side(&jets[0])))
+                    };
+                    match (end(&lo, dec)?, end(&hi, dec)?) {
+                        (Some(first), Some(last)) if first == last => continue,
+                        (Some(_), Some(_)) if within => return Ok(Some(true)),
+                        _ => {}
+                    }
+                }
+            }
+            if &hi - &lo < Rational::one().mul_pow2(-24) {
+                return Ok(None);
+            }
+            let middle = (&lo + &hi).mul_pow2(-1);
+            pending.push((middle.clone(), hi));
+            pending.push((lo, middle));
+        }
+    }
+    Ok(Some(false))
+}
+
+/// A refusal that ends a search, as against one that only says a piece
+/// cannot enclose what was asked over so wide a range.
+pub(crate) fn ends_search(refusal: &Refusal) -> bool {
+    matches!(
+        refusal.code,
+        "numbers.deadline"
+            | "numbers.operation-budget"
+            | "numbers.attempt-cap"
+            | "numbers.budget-exhausted"
+            | "numbers.precision-limit"
+    )
+}
+
+/// [`swept`] for a section barrier on a plane face, in space coordinates.
+fn enclosed(
+    model: &Model,
+    normal: &Vector3,
+    p: &Point3,
+    delta: &Vector3,
+    edge_id: EdgeId,
+    on_source: bool,
+    dec: &mut Decider,
+) -> Result<Option<bool>, Refusal> {
+    let bits = dec.policy().max_precision_bits.min(128);
+    if bits == 0 {
+        return Ok(None);
+    }
+    let (from, to) = natural_ends(model, edge_id);
+    let traced = catallax_intersect::trace(model.geom(), model.edge(edge_id).curve, from, to, dec)?;
+    if !traced.marks.is_empty() {
+        return Ok(None);
+    }
+    let across = normal.cross(delta);
+    let mut balls = |v: [&Real; 3]| -> Result<[Ball; 3], Refusal> {
+        Ok([
+            dec.enclose_budgeted_at(v[0], bits)?,
+            dec.enclose_budgeted_at(v[1], bits)?,
+            dec.enclose_budgeted_at(v[2], bits)?,
+        ])
+    };
+    let path = Straight {
+        origin: balls([&p.x, &p.y, &p.z])?,
+        along: balls([&delta.x, &delta.y, &delta.z])?,
+        across: balls([&across.x, &across.y, &across.z])?,
+    };
+    swept(
+        traced.value.pieces(),
+        &path,
+        bits,
+        |piece, dec| {
+            if on_source {
+                piece.section_parameter_of(p, dec)
+            } else {
+                Ok(None)
+            }
+        },
+        |piece, t, order, dec| {
+            let jets = if order == 0 {
+                piece.evaluate(t, dec).map(|at| vec![at])
+            } else {
+                piece.taylor(t, order, dec)
+            };
+            match jets {
+                Ok(jets) => Ok(Some(jets)),
+                Err(refusal) if ends_search(&refusal) => Err(refusal),
+                Err(_) => Ok(None),
+            }
+        },
+        dec,
+    )
 }
 
 pub(super) fn adjacent(
@@ -102,6 +351,37 @@ pub(super) fn adjacent(
     for (index, &edge_id) in barriers.iter().enumerate() {
         let edge = fork.edge(edge_id).clone();
         let (from, to) = natural_ends(&fork, edge_id);
+        // A section barrier is settled by its trace boxes where they can
+        // settle it. Its complete meeting with the path's line is a pair of
+        // equations in the patch's parameters, at algebraic coefficients.
+        let barrier = fork.geom().curve(edge.curve);
+        if matches!(barrier, Curve::PatchSection(_)) {
+            // The barrier lies in the hull of its patch's controls. A path
+            // whose own box is clear of that hull never meets it. These are
+            // hardware intervals and cost no work.
+            if let Some(hull) = crate::carrier_bounds::enclosure(fork.geom(), edge.curve)
+                && [(&p.x, &q.x), (&p.y, &q.y), (&p.z, &q.z)]
+                    .into_iter()
+                    .zip(&hull)
+                    .any(|((from, to), hull)| {
+                        let path = from.approx().hull(&to.approx());
+                        path.hi() < hull.lo() || hull.hi() < path.lo()
+                    })
+            {
+                continue;
+            }
+            let on_source = edge.curve == source_curve
+                || barrier.same_definition(fork.geom().curve(source_curve));
+            match enclosed(&fork, &plane.normal, p, &delta, edge_id, on_source, dec) {
+                Ok(Some(false)) => continue,
+                Ok(Some(true)) => {
+                    blocked_index = Some(index);
+                    break;
+                }
+                Err(refusal) if ends_search(&refusal) => return Err(refusal),
+                Ok(None) | Err(_) => {}
+            }
+        }
         let station = |point: &Point3| point.minus(p).dot(&delta) / squared.clone();
         let blocked = match meetings(&mut fork, path, edge.curve, dec)? {
             Meetings::Coincident | Meetings::Covered(_) => {
@@ -485,5 +765,49 @@ mod tests {
                 Some(clear)
             );
         }
+    }
+    /// A steep parabola `y = K (x - d/4)^2` cut at `x = 0`, with the probe
+    /// starting on the far arc at `x = d`. Its inward path meets the kept arc
+    /// `x <= 0` at `x = -d/2`. The start's parameter on that arc is `1 + d`,
+    /// which an enclosure at this precision cannot tell from the arc's end,
+    /// while the arc runs one way across the path's line all along its last
+    /// stretch. The start is not proved on the arc, so nothing excuses the
+    /// stretch and the boxes must not call the path clear.
+    #[test]
+    fn a_start_past_a_clipped_end_does_not_excuse_the_end_stretch() {
+        let bits = 128;
+        let pow = |exponent: i64| Rational::one().mul_pow2(exponent);
+        let ball = |value: &Rational| Ball::from_rational(value, bits);
+        let (d, k) = (pow(-135), pow(145));
+        let turn = d.mul_pow2(-2);
+        let slope = Rational::from_ratio(1, 1536).unwrap();
+        let length = pow(-130);
+        let start_height = &k * &(Rational::from_i64(9) * (&d * &d)).mul_pow2(-4);
+        let path = Straight {
+            origin: [ball(&d), ball(&start_height)],
+            along: [ball(&-length.clone()), ball(&(&length * &slope))],
+            across: [ball(&slope), ball(&Rational::one())],
+        };
+        let own = Real::from(Rational::one() + d.clone());
+        let jets = |_: &(), t: &Ball, order: usize, _: &Decider| {
+            let x = t - &ball(&Rational::one());
+            let u = &x - &ball(&turn);
+            let y = &ball(&k) * &(&u * &u);
+            let mut jets = vec![[x, y]];
+            if order > 0 {
+                jets.push([ball(&Rational::one()), &ball(&k.mul_pow2(1)) * &u]);
+            }
+            Ok(Some(jets))
+        };
+        let clear = swept(
+            &[()],
+            &path,
+            bits,
+            |_, _| Ok(Some(own.clone())),
+            jets,
+            &mut Decider::default(),
+        )
+        .unwrap();
+        assert_ne!(clear, Some(false));
     }
 }

@@ -219,6 +219,34 @@ pub(crate) struct CachedRoots {
     work: u64,
 }
 
+/// Identifies the request that paid for a cached geometric proof.
+/// A cache holding this key does not keep the request alive.
+#[derive(Debug)]
+pub struct ProofOwner {
+    request: std::sync::Weak<std::sync::atomic::AtomicBool>,
+}
+
+impl ProofOwner {
+    /// The request whose writer may reuse a proof. Standalone calls and
+    /// speculative tasks have no owner: their work is not paid by a writer.
+    pub fn current() -> Option<Self> {
+        crate::operation::proof_owner().map(|request| Self { request })
+    }
+
+    /// Whether this request still exists.
+    pub fn is_live(&self) -> bool {
+        self.request.strong_count() != 0
+    }
+}
+
+impl PartialEq for ProofOwner {
+    fn eq(&self, other: &Self) -> bool {
+        self.request.ptr_eq(&other.request)
+    }
+}
+
+impl Eq for ProofOwner {}
+
 /// Certified decisions with fresh per-call budgets and cumulative statistics.
 #[derive(Debug)]
 pub struct Decider {
@@ -359,6 +387,14 @@ impl Decider {
             root_cache_order: VecDeque::new(),
         }
     }
+    /// A hit performs no proof arithmetic, but cannot revive a cancelled
+    /// request or an exact-work scope with no allowance left.
+    pub fn check_proof_reuse(&mut self) -> Result<(), Refusal> {
+        let spent = self.exact_work_remaining == Some(0)
+            || crate::operation::operation_work_left() == Some(0);
+        self.charge_traversal(u64::from(spent))
+    }
+
     /// Current policy.
     pub fn policy(&self) -> &BudgetPolicy {
         &self.policy

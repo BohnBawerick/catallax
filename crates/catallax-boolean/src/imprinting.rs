@@ -277,12 +277,44 @@ fn walks(
         }
     }
     let mut successors = Vec::with_capacity(halfedges.len());
+    let mut cycles: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
     for (index, &(edge, sense)) in halfedges.iter().enumerate() {
         let Some(end) = ends(model, edge, sense).1 else {
             successors.push(index);
             continue;
         };
         let point = model.vertex(end).point;
+        let candidates = outgoing
+            .get(&end)
+            .ok_or_else(|| refusal(context.code, "imprint has an open face boundary"))?;
+        // Where two halfedges leave a vertex, one is the way back and the
+        // other the way on, whatever their directions.
+        if let [first, second] = candidates.as_slice()
+            && first != second
+            && let Some(&back) = [first, second]
+                .into_iter()
+                .find(|&&i| halfedges[i] == (edge, reverse(sense)))
+            && context.fitted_operands.is_none()
+        {
+            successors.push(if *first == back { *second } else { *first });
+            continue;
+        }
+        let reference = candidates
+            .iter()
+            .copied()
+            .find(|&i| halfedges[i] == (edge, reverse(sense)));
+        // The radial order round a vertex is one cycle whichever halfedge
+        // arrives, so it is found once where the way back is among them.
+        if let Some(back) = reference
+            && let Some(cycle) = cycles.get(&end)
+        {
+            let at = cycle
+                .iter()
+                .position(|&key| key == back)
+                .expect("the way back leaves this vertex");
+            successors.push(cycle[(at + cycle.len() - 1) % cycle.len()]);
+            continue;
+        }
         let cone_axis = if let Surface::Cone(cone) = model.geom().surface(f.surface) {
             let displacement = model.geom().position(point).minus(&cone.apex);
             if sign(&displacement.norm_squared(), dec, context.code)? == Sign::Zero {
@@ -299,27 +331,29 @@ fn walks(
         } else {
             oriented(&model.geom().normal(f.surface, point, dec)?, f.sense)
         };
-        let candidates = outgoing
-            .get(&end)
-            .ok_or_else(|| refusal(context.code, "imprint has an open face boundary"))?;
+        // A curvature orders two germs only where their tangents agree, so
+        // it waits until an order asks for it. A fitted operand keeps its
+        // germs whole: its curvature query can prove the bodies apart.
+        let lazy = context.fitted_operands.is_none() && cone_axis.is_none();
+        let germ: crate::germ::Outgoing = if lazy {
+            crate::germ::outgoing_tangent
+        } else {
+            crate::germ::outgoing
+        };
         let mut germs = Vec::new();
         for &candidate in candidates {
             let (e, s) = halfedges[candidate];
             germs.push(
-                crate::germ::outgoing(model, e, s, point, candidate, dec, context)
+                germ(model, e, s, point, candidate, dec, context)
                     .map_err(|refusal| named_germ(model, e, refusal))?,
             );
         }
-        let reference = candidates
-            .iter()
-            .copied()
-            .find(|&i| halfedges[i] == (edge, reverse(sense)));
         let reference = if let Some(i) = reference {
             i
         } else {
             let key = halfedges.len();
             germs.push(
-                crate::germ::outgoing(model, edge, reverse(sense), point, key, dec, context)
+                germ(model, edge, reverse(sense), point, key, dec, context)
                     .map_err(|refusal| named_germ(model, edge, refusal))?,
             );
             key
@@ -335,7 +369,21 @@ fn walks(
                     .minus(&axis.scaled(&(&germ.curvature.dot(axis) * &inverse)));
             }
         }
-        crate::germ::sort(model, &mut germs, &normal, dec, "boolean.imprint-ambiguous")?;
+        match crate::germ::sort(model, &mut germs, &normal, dec, "boolean.imprint-ambiguous") {
+            Err(refusal) if lazy && refusal.code == crate::germ::CURVATURE_PENDING => {
+                for germ in &mut germs {
+                    let key = germ.key;
+                    let named = halfedges.get(key).map_or(edge, |x| x.0);
+                    crate::germ::complete(model, germ, dec, context)
+                        .map_err(|refusal| named_germ(model, named, refusal))?;
+                }
+                crate::germ::sort(model, &mut germs, &normal, dec, "boolean.imprint-ambiguous")?;
+            }
+            sorted => sorted?,
+        }
+        if reference < halfedges.len() {
+            cycles.insert(end, germs.iter().map(|germ| germ.key).collect::<Vec<_>>());
+        }
         let at = germs
             .iter()
             .position(|g| g.key == reference)
@@ -415,22 +463,7 @@ fn clear_of_singular(model: &Model, edge: EdgeId, singular: &BTreeSet<PointId>) 
     if singular.is_empty() {
         return true;
     }
-    let edge = model.edge(edge);
-    let bounds = if matches!(model.geom().curve(edge.curve), Curve::Line(_)) {
-        let (Some(start), Some(end)) = (edge.start, edge.end) else {
-            return false;
-        };
-        let point = |vertex| model.geom().position(model.vertex(vertex).point);
-        let (a, b) = (point(start), point(end));
-        Some([
-            a.x.approx().hull(&b.x.approx()),
-            a.y.approx().hull(&b.y.approx()),
-            a.z.approx().hull(&b.z.approx()),
-        ])
-    } else {
-        crate::carrier_bounds::enclosure(model.geom(), edge.curve)
-    };
-    bounds.is_some_and(|bounds| {
+    crate::carrier_bounds::edge_enclosure(model, edge).is_some_and(|bounds| {
         singular.iter().all(|&point| {
             crate::carrier_bounds::excludes_point(&bounds, &model.geom().position(point))
         })
@@ -458,6 +491,24 @@ fn cuts_follow_boundary(
         }
     }
     sections.iter().all(|(edge, _)| parts.contains(edge))
+}
+
+/// Whether a row that a builder recorded on an embedded wall patch is among
+/// the face's boundary curves.
+fn bounded_by_wall_row(model: &Model, face: FaceId) -> bool {
+    model
+        .face(face)
+        .loops
+        .iter()
+        .any(|&lp| match model.loop_(lp) {
+            Loop::Coedges(coedges) => coedges.iter().any(|&coedge| {
+                crate::curve_pair::PatchWalls::is_recorded_row(
+                    model,
+                    model.edge(model.coedge(coedge).edge).curve,
+                )
+            }),
+            Loop::Vertex(_) => false,
+        })
 }
 
 /// Reuse the split boundary of a fitted face without probing its winding.
@@ -951,33 +1002,38 @@ fn imprint_groups(
         for &face in faces {
             // A wall patch cut only along its own rows keeps its boundary,
             // so no cell of it needs a probe.
-            if crate::curve_pair::PatchWalls::records(model, model.face(face).surface)
-                && cuts_follow_boundary(model, face, &boundary, sections.get(&face))
+            let follows_rows =
+                crate::curve_pair::PatchWalls::records(model, model.face(face).surface)
+                    && cuts_follow_boundary(model, face, &boundary, sections.get(&face));
+            // A face that no section edge lies on keeps its region whole,
+            // whatever cuts its boundary took, so its split boundary is its
+            // one piece and no cell of it needs a probe. Only a face bounded
+            // by a recorded row of an embedded wall takes this way, as a
+            // screw sweep's caps and the wall its thread winds round do.
+            // Every other face keeps the arrangement, whose probe adds the
+            // entities that number every later one.
+            let uncut = local && !sections.contains_key(&face);
+            let wall_bounded = uncut
+                && bounded_by_wall_row(model, face)
+                && model
+                    .face(face)
+                    .loops
+                    .iter()
+                    .all(|&lp| matches!(model.loop_(lp), Loop::Coedges(_)));
+            // A fitted trim's boundary may not have the equations needed by
+            // the ordinary winding probe. A face without cuts needs no probe.
+            let face_outside = graph.outside.contains(&face);
+            let fitted_whole = fitted && (face_outside || uncut);
+            if (follows_rows || wall_bounded || fitted_whole)
                 && let Some(piece) = unsectioned_piece(model, face, &boundary)
             {
-                if graph.outside.contains(&face) {
+                if face_outside {
                     outside.insert(piece);
                 }
                 visit(face, &[piece]);
                 group_pieces.push(piece);
                 index += 1;
                 continue;
-            }
-            // A fitted trim's boundary may not have the equations needed by
-            // the ordinary winding probe. A face without cuts needs no probe.
-            if fitted {
-                let face_outside = graph.outside.contains(&face);
-                if (face_outside || (local && !sections.contains_key(&face)))
-                    && let Some(piece) = unsectioned_piece(model, face, &boundary)
-                {
-                    if face_outside {
-                        outside.insert(piece);
-                    }
-                    visit(face, &[piece]);
-                    group_pieces.push(piece);
-                    index += 1;
-                    continue;
-                }
             }
             #[cfg(feature = "work-span")]
             let _span_task = span_tasks.task();

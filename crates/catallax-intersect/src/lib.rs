@@ -346,6 +346,27 @@ impl TracePiece {
         }
     }
 
+    /// Whether this is a section piece for which [`Self::enclose`] tries
+    /// an additional derivative bound over a range.
+    pub fn encloses_tighter(&self) -> bool {
+        matches!(self.coords, TraceCoordinates::Section(_))
+    }
+
+    /// The exact parameter of a point on the section branch in this piece's
+    /// cell. A point beyond a clipped end can have a parameter outside
+    /// `[0, 1]`. Returns `None` for other trace types or points outside the
+    /// cell's part of the branch.
+    pub fn section_parameter_of(
+        &self,
+        point: &Point3,
+        dec: &mut Decider,
+    ) -> Result<Option<catallax_numbers::Real>, Refusal> {
+        match &self.coords {
+            TraceCoordinates::Section(piece) => piece.parameter_of(point, dec),
+            _ => Ok(None),
+        }
+    }
+
     /// Proven enclosure of the point at parameter `t`, or a deadline refusal.
     pub fn evaluate(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 3], Refusal> {
         Ok(self.enclose_jets(t, 0, dec)?.remove(0))
@@ -354,6 +375,7 @@ impl TracePiece {
     /// A proven box round the piece over all of `t`. Where [`Self::evaluate`]
     /// reads a spline span's polynomial, which can overstate a wide `t` by orders
     /// of magnitude, this cuts down its controls, so the box follows the curve.
+    /// A section piece can tighten its box with a midpoint and derivative bound.
     pub fn enclose(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 3], Refusal> {
         if let TraceCoordinates::Explicit(ExplicitTrace {
             span: Some(span), ..
@@ -362,6 +384,9 @@ impl TracePiece {
             && let Some(found) = span.enclose(t, dec)?
         {
             return Ok(found);
+        }
+        if let TraceCoordinates::Section(piece) = &self.coords {
+            return piece.enclose(t, dec);
         }
         self.evaluate(t, dec)
     }
@@ -398,9 +423,28 @@ impl TracePiece {
         self.enclose_jets(t, order, dec)
     }
 
-    /// Outward-rounded binary64 Taylor enclosures, using the same trace
-    /// definition and recurrence as [`Self::taylor`]. `None` means the filter
-    /// could not enclose a denominator or finite result; use `taylor` then.
+    /// Ball Taylor enclosures for display sampling. Patch sections use
+    /// whole-range contraction so tighter kernel bounds do not change the
+    /// display's subdivision or rounded positions.
+    pub fn display_taylor(
+        &self,
+        t: &Ball,
+        order: usize,
+        dec: &Decider,
+    ) -> Result<Vec<[Ball; 3]>, Refusal> {
+        match &self.coords {
+            TraceCoordinates::Section(piece) => piece.display_taylor(t, order, dec),
+            _ => self.taylor(t, order, dec),
+        }
+    }
+
+    /// Ball position enclosure for display sampling.
+    pub fn display_evaluate(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 3], Refusal> {
+        Ok(self.display_taylor(t, 0, dec)?.remove(0))
+    }
+
+    /// Outward-rounded binary64 Taylor enclosures for display sampling.
+    /// Use [`Self::display_taylor`] when the filter returns `None`.
     pub fn taylor_interval(
         &self,
         t: Interval,
@@ -422,7 +466,7 @@ impl TracePiece {
                 let parameter =
                     Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits));
                 return Ok(Some(
-                    self.taylor(&parameter, order, dec)?
+                    self.display_taylor(&parameter, order, dec)?
                         .into_iter()
                         .map(|xyz| xyz.each_ref().map(Ball::to_interval))
                         .collect(),

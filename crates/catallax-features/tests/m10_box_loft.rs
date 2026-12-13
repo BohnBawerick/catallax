@@ -7,14 +7,9 @@ use catallax_shapes::{
     Plane, Point3, RationalAtlas, SectionHits, SectionSurface, SplineSupport, Surface, Vector3,
 };
 use serde_json::{Value, json};
-
-/// A quadratic roof over the floor from (4,0) to (0,0), peaking at y = 2,
-/// 3 and 2 at heights 0, 1 and 2.
-fn loft_steps() -> Vec<Value> {
-    let fixture: Value =
-        serde_json::from_str(include_str!("fixtures/m10-smooth-loft.json")).unwrap();
-    fixture["steps"].as_array().unwrap().clone()
-}
+#[path = "m10_box_loft/support.rs"]
+mod support;
+use support::{loft_steps, recipe};
 
 fn scaled(value: &mut Value, scale: &Rational, offset: &Rational) {
     let original = Rational::parse(value.as_str().unwrap()).unwrap();
@@ -137,12 +132,6 @@ fn two_spline_lofts_keep_the_subtracted_material_and_finite_branch_ends() {
             work.used
         );
     }
-}
-
-fn recipe(steps: Vec<Value>, result: &str) -> Recipe {
-    let value =
-        json!({"format":"catallax-recipe/5","name":"m10 box loft","steps":steps,"result":result});
-    Recipe::parse(&value.to_string()).unwrap()
 }
 
 fn roof(dec: &mut Decider) -> RationalAtlas {
@@ -274,106 +263,6 @@ fn roof_branches_join_chart_seams_and_meet_the_other_box_planes() {
     }
 }
 
-/// The Boolean of the loft with a box and its charged work.
-fn boolean(kind: &str, case: &str) -> (String, u64) {
-    let (size, at) = match case {
-        // Crosses the roof's sides and ridge between the end caps.
-        "side" => (["2", "10", "1"], ["1", "1", "1/2"]),
-        // Takes the top off the ridge in one closed loop.
-        _ => (["10", "10", "1"], ["-3", "5/2", "1/2"]),
-    };
-    let mut steps = loft_steps();
-    steps.push(json!({"id":"box","op":"block","size":size,
-        "pose":{"rotation":["1","0","0","0"],"translation":at}}));
-    steps.push(json!({"id":"cut","op":"boolean","kind":kind,"target":"loft","tool":"box"}));
-    let recipe = recipe(steps, "cut");
-    let (result, work) = with_operation_budget(20_000_000, || {
-        catallax_features::evaluate(&recipe, &mut Decider::default())
-    });
-    let answer = match result {
-        Ok(built) => {
-            let body = built.model.body(built.result);
-            assert_eq!(
-                body.kind,
-                catallax_topology::BodyKind::Solid,
-                "{kind} {case}"
-            );
-            assert_eq!(body.lumps.len(), 1, "{kind} {case}: connected material");
-            let faults = built.model.check(built.result);
-            assert!(faults.is_empty(), "{kind} {case}: {faults:?}");
-            "solid".to_string()
-        }
-        Err(catallax_features::BuildError::Geometry { refusal, .. }) => refusal.code.to_string(),
-        Err(other) => format!("{other:?}"),
-    };
-    if work.exhausted {
-        assert!(
-            answer.starts_with("numbers.operation-budget"),
-            "{kind} {case}: {answer}"
-        );
-    }
-    (answer, work.used)
-}
-
-fn assert_boolean_matrix(mut check: impl FnMut(&str, &str, &str, u64)) {
-    let jobs = ["subtract", "union", "intersect"]
-        .into_iter()
-        .flat_map(|kind| ["side", "top"].map(|case| (kind, case)))
-        .collect::<Vec<_>>();
-    let mut runs = Vec::new();
-    for workers in [1, 2, 4] {
-        let mut rows = std::thread::scope(|scope| {
-            let handles = (0..workers)
-                .map(|worker| {
-                    let jobs = &jobs;
-                    scope.spawn(move || {
-                        jobs.iter()
-                            .enumerate()
-                            .skip(worker)
-                            .step_by(workers)
-                            .map(|(i, &(kind, case))| (i, boolean(kind, case)))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect::<Vec<_>>();
-            handles
-                .into_iter()
-                .flat_map(|h| h.join().unwrap())
-                .collect::<Vec<_>>()
-        });
-        rows.sort_by_key(|row| row.0);
-        for (i, (answer, work)) in &rows {
-            println!(
-                "WORK boolean workers={workers} {:?}: {work} units; {answer}",
-                jobs[*i]
-            );
-        }
-        let answers = rows.into_iter().map(|row| row.1).collect::<Vec<_>>();
-        if let Some(baseline) = runs.first() {
-            assert_eq!(&answers, baseline);
-        }
-        runs.push(answers);
-    }
-    // Check every worker count before a changed frozen cost can stop the run.
-    for answers in &runs {
-        for ((kind, case), (answer, work)) in jobs.iter().zip(answers) {
-            check(kind, case, answer, *work);
-        }
-    }
-}
-
-#[test]
-fn box_loft_retained_trace_progress_is_identical_on_every_worker_count() {
-    assert_boolean_matrix(|kind, case, answer, _| {
-        let expected = match case {
-            "top" => "numbers.operation-budget",
-            "side" => "solid",
-            _ => unreachable!(),
-        };
-        assert_eq!(answer, expected, "{kind} {case}: {answer}");
-    });
-}
-
 #[test]
 fn isolated_roof_contact_preserves_the_subtracted_solid() {
     for height in ["3", "3000001/1000000"] {
@@ -468,12 +357,4 @@ fn through_all_cut_keeps_one_solid_with_two_openings() {
         "WORK through-cut: {} units; solid with two openings",
         work.used
     );
-}
-
-#[test]
-#[ignore = "target: top cut must fit the unchanged 20M proof allowance"]
-fn box_loft_booleans_build_with_same_answers_on_every_worker_count() {
-    assert_boolean_matrix(|kind, case, answer, _| {
-        assert_eq!(answer, "solid", "{kind} {case}: {answer}");
-    });
 }

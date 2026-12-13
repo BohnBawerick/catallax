@@ -832,7 +832,7 @@ fn piece_jet(piece: &TracePiece, t: f64, dec: &Decider) -> Result<Jet, Refusal> 
     }
     let t =
         Rational::from_f64_exact(t).ok_or_else(|| refused("a trace parameter is not finite"))?;
-    let jets = piece.taylor(&Ball::from_rational(&t, TRACE_BITS), 1, dec)?;
+    let jets = piece.display_taylor(&Ball::from_rational(&t, TRACE_BITS), 1, dec)?;
     let mid = |b: &Ball| b.mid().to_f64_nearest();
     Ok((jets[0].each_ref().map(mid), jets[1].each_ref().map(mid)))
 }

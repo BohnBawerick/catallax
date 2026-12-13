@@ -44,7 +44,7 @@ impl Position {
                 dec.enclose_at(&p[1], BITS)?,
                 dec.enclose_at(&p[2], BITS)?,
             ]),
-            Self::Trace(piece, t) => piece.evaluate(&Ball::from_rational(t, BITS), dec),
+            Self::Trace(piece, t) => piece.display_evaluate(&Ball::from_rational(t, BITS), dec),
         }
     }
 }
@@ -219,7 +219,7 @@ impl EdgePiece<'_> {
     fn enclose_end(self, t: &Rational, dec: &mut Decider) -> Result<EdgeEnclosure, Refusal> {
         match self {
             Self::Trace(piece) => Ok(EdgeEnclosure::Trace(
-                piece.evaluate(&Ball::from_rational(t, BITS), dec)?,
+                piece.display_evaluate(&Ball::from_rational(t, BITS), dec)?,
             )),
             Self::Rail { span, row, .. } => Ok(EdgeEnclosure::Rail(span.sample(
                 row,
@@ -315,7 +315,7 @@ impl Sampler<'_, '_> {
             }
         }
         Ok(trace
-            .taylor(&interval, 2, self.dec)?
+            .display_taylor(&interval, 2, self.dec)?
             .pop()
             .unwrap()
             .iter()
@@ -400,7 +400,7 @@ impl Sampler<'_, '_> {
         }
         Ok(EdgePoint {
             enclosure: EdgeEnclosure::Trace(
-                trace.evaluate(&Ball::from_rational(t, BITS), self.dec)?,
+                trace.display_evaluate(&Ball::from_rational(t, BITS), self.dec)?,
             ),
             cap_hint,
             edge_end: None,

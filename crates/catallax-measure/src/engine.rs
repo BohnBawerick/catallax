@@ -331,8 +331,7 @@ pub(crate) fn measure_with_work(
             .collect::<Vec<_>>();
         return finish(result, anchor, property);
     }
-    let policy = *dec.policy();
-    if policy.max_precision_bits == 0 || work == 0 {
+    if dec.policy().max_precision_bits == 0 || work == 0 {
         return Err(budget());
     }
     // An outer torus sheet uses the ring torus's (u, v) chart and forms. Its
@@ -644,11 +643,29 @@ pub(crate) fn measure_with_work(
             analytic_only,
         }));
     }
-    if let Some(band) = marginals.finish() {
+    for band in marginals.finish() {
         prepared.push(Prepared::RationalPatch(band));
     }
     // A band sets its effort by what the other faces leave, so it comes last.
     prepared.sort_by_key(|face| matches!(face, Prepared::Band(_) | Prepared::RationalPatch(_)));
+    refine(
+        prepared, anchor, accuracy, property, &exact, &indices, work, traces, dec,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refine(
+    mut prepared: Vec<Prepared<'_>>,
+    anchor: &RPoint3,
+    accuracy: &Accuracy,
+    property: Property,
+    exact: &[Rational; 5],
+    indices: &[usize],
+    work: u64,
+    traces: &mut TraceCache,
+    dec: &mut Decider,
+) -> Answered<Vec<Enclosure>> {
+    let policy = *dec.policy();
     let mut best = None;
     let mut remaining = work;
     let mut depth = 0u32;
@@ -664,6 +681,9 @@ pub(crate) fn measure_with_work(
             .iter()
             .any(|face| matches!(face, Prepared::RationalPatch(band) if band.has_native_area()));
     let mut volume_enclosure_reached = false;
+    let grouped = prepared
+        .iter()
+        .any(|face| matches!(face, Prepared::RationalPatch(band) if band.is_grouped()));
     loop {
         dec.check_deadline()?;
         let precision = if rectangle {
@@ -682,8 +702,8 @@ pub(crate) fn measure_with_work(
             &mut prepared,
             anchor,
             property,
-            &exact,
-            &indices,
+            exact,
+            indices,
             depth,
             rectangle,
             traces,
@@ -717,29 +737,70 @@ pub(crate) fn measure_with_work(
                         tensor_depth[1] = depth.saturating_sub(1);
                     }
                     depth = 0;
-                } else if work.quadrature_dominates {
-                    depth += 1;
-                    if native_area {
-                        let axis = usize::from(work.tensor_error[0] < work.tensor_error[1]);
-                        tensor_depth[axis] += 1;
+                } else if !grouped {
+                    // Without grouped wall areas the loop is the one it was.
+                    // A binary64 panel reports its dominance apart, and here
+                    // it counts as any other.
+                    if work.quadrature_dominates || work.tensor_quadrature_dominates {
+                        depth += 1;
+                        if native_area {
+                            let axis = usize::from(work.tensor_error[0] < work.tensor_error[1]);
+                            tensor_depth[axis] += 1;
+                        }
+                    } else if native_area {
+                        // Binary64 has reached its rounding floor. The ball
+                        // integrator can still answer tighter requests.
+                        native_area = false;
+                        depth = tensor_depth[0].max(tensor_depth[1]);
+                    } else if working_precision < policy.max_precision_bits {
+                        working_precision = working_precision
+                            .saturating_mul(2)
+                            .min(policy.max_precision_bits);
+                    } else {
+                        break;
                     }
-                } else if native_area {
-                    // Binary64 has reached its rounding floor. The ball
-                    // integrator can still answer tighter requests.
-                    native_area = false;
-                    depth = tensor_depth[0].max(tensor_depth[1]);
-                } else if working_precision < policy.max_precision_bits {
-                    working_precision = working_precision
-                        .saturating_mul(2)
-                        .min(policy.max_precision_bits);
                 } else {
-                    break;
+                    // Grouped wall areas keep their panels while the other
+                    // faces' error is the larger part of the width.
+                    let width = if work.tensor_quadrature_dominates {
+                        best.as_ref().map_or(0., |answer: &Answer<Vec<Enclosure>>| {
+                            (&answer.value[0].hi - &answer.value[0].lo).to_f64_nearest()
+                        })
+                    } else {
+                        0.
+                    };
+                    match next_grouped(
+                        &work,
+                        width,
+                        native_area,
+                        working_precision == policy.max_precision_bits,
+                        &mut depth,
+                        &mut tensor_depth,
+                    ) {
+                        Next::Panels => {}
+                        Next::Ball => native_area = false,
+                        Next::Precision if working_precision < policy.max_precision_bits => {
+                            working_precision = working_precision
+                                .saturating_mul(2)
+                                .min(policy.max_precision_bits);
+                        }
+                        Next::Precision => break,
+                    }
                 }
             }
             Err(Stop::Budget) => break,
             Err(Stop::Refusal(refusal)) => return Err(refusal),
             Err(Stop::Split | Stop::GaugeSplit) => {
-                if rectangle && depth < 2 {
+                if !rectangle
+                    && native_area
+                    && work.tensor_split
+                    && tensor_depth[0].max(tensor_depth[1]) < 12
+                {
+                    // Only the grouped wall areas asked for finer panels:
+                    // the other faces keep their depth.
+                    let axis = usize::from(tensor_depth[0] > tensor_depth[1]);
+                    tensor_depth[axis] += 1;
+                } else if rectangle && depth < 2 {
                     depth += 1;
                 } else if rectangle {
                     rectangle = false;
@@ -818,6 +879,58 @@ fn finish(
         })
         .collect();
     Ok(Answer::exact(result))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Next {
+    Panels,
+    Ball,
+    Precision,
+}
+
+fn next_grouped(
+    work: &Work,
+    width: f64,
+    native_area: bool,
+    at_precision_limit: bool,
+    depth: &mut u32,
+    tensor_depth: &mut [u32; 2],
+) -> Next {
+    let floor = native_area && !work.native_quadrature_dominates;
+    if refine_panels(
+        work,
+        width,
+        at_precision_limit && !floor,
+        depth,
+        tensor_depth,
+    ) {
+        Next::Panels
+    } else if floor {
+        *depth = (*depth).max(tensor_depth[0]).max(tensor_depth[1]);
+        Next::Ball
+    } else {
+        Next::Precision
+    }
+}
+
+fn refine_panels(
+    work: &Work,
+    width: f64,
+    at_precision_limit: bool,
+    depth: &mut u32,
+    tensor_depth: &mut [u32; 2],
+) -> bool {
+    let walls = work.tensor_error[0] + work.tensor_error[1];
+    let refine_tensor =
+        work.tensor_quadrature_dominates && (walls * 16. >= width || at_precision_limit);
+    if refine_tensor {
+        let axis = usize::from(work.tensor_error[0] < work.tensor_error[1]);
+        tensor_depth[axis] += 1;
+    }
+    if work.quadrature_dominates {
+        *depth += 1;
+    }
+    refine_tensor || work.quadrature_dominates
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1627,5 +1740,76 @@ mod native_scope_tests {
         }));
         assert!(result.is_err());
         assert!(!traces.native_conics);
+    }
+}
+
+#[cfg(test)]
+mod refinement_tests {
+    use super::*;
+
+    #[test]
+    fn a_mixed_band_meets_a_width_below_the_binary64_floor() {
+        let poly = |terms: &[([u32; 2], Rational)]| {
+            catallax_numbers::RealPoly::from_terms(
+                2,
+                terms
+                    .iter()
+                    .map(|(power, value)| (power.to_vec(), Real::from_rational(value.clone())))
+                    .collect(),
+            )
+        };
+        let int = Rational::from_i64;
+        let mut marginals = crate::rational_patch::Marginals::default();
+        let square = poly(&[([0, 0], int(4)), ([1, 0], int(4)), ([2, 0], int(1))]);
+        let weight = poly(&[([0, 0], int(2)), ([0, 1], int(1))]);
+        assert!(marginals.add_area(&weight, &square, true));
+        let square = poly(&[([0, 0], Rational::one().mul_pow2(-36))]);
+        let weight = poly(&[([0, 0], int(3)), ([0, 1], int(4))]);
+        assert!(marginals.add_area(&weight, &square, false));
+        let prepared = marginals
+            .finish()
+            .into_iter()
+            .map(Prepared::RationalPatch)
+            .collect();
+        let accuracy = Accuracy {
+            relative: Rational::zero(),
+            absolute: Rational::parse("1e-17").unwrap(),
+        };
+        let mut traces = TraceCache::new();
+        traces.fitted_patches = true;
+        let mut dec = Decider::default();
+        let max_work = dec.policy().max_work;
+        let exact = std::array::from_fn(|_| Rational::zero());
+        let (answer, work) = catallax_numbers::with_operation_budget(2_000_000, || {
+            refine(
+                prepared,
+                &RPoint3::origin(),
+                &accuracy,
+                Property::Area,
+                &exact,
+                &[0],
+                max_work,
+                &mut traces,
+                &mut dec,
+            )
+        });
+        let answer = answer.unwrap_or_else(|error| panic!("{work:?}: {error:?}"));
+        assert!(!work.exhausted, "{work:?}");
+        let area = &answer.value[0];
+        let expected = Rational::from_ratio(64, 225).unwrap()
+            + Rational::from_ratio(3, 25).unwrap().mul_pow2(-18);
+        assert!(area.lo <= expected && expected <= area.hi, "{area:?}");
+        assert!(accuracy.reached(area), "{area:?}");
+    }
+
+    #[test]
+    fn the_ball_integrator_starts_no_coarser_than_the_other_faces() {
+        let dec = Decider::default();
+        let work = Work::new(dec.policy(), 64, 1_000, &dec).unwrap();
+        for (general, walls, expected) in [(3, [0, 0], 3), (0, [2, 1], 2), (0, [1, 2], 2)] {
+            let (mut depth, mut tensor_depth) = (general, walls);
+            let next = next_grouped(&work, 0., true, false, &mut depth, &mut tensor_depth);
+            assert_eq!((next, depth, tensor_depth), (Next::Ball, expected, walls));
+        }
     }
 }

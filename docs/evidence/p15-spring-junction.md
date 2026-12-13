@@ -88,10 +88,9 @@ line against one.
   The search retains the original boundary order if the endpoint grid has
   no point strictly inside the full patch domain. On P8 the same-step retry
   costs 7,176 work units on the part and 6,088 on its edit, under 0.01%.
-- [containment.rs](../../crates/catallax-boolean/src/containment.rs): a ray
-  whose hit a face cannot place leaves that ray undecided, and another
-  direction is tried. The boss wall, bounded by about 150 thread rows,
-  cannot place a hit.
+- The boss wall, bounded by about 150 thread rows, can leave a ray hit
+  unplaced. The [containment reference](../pieces/05-boolean-engine.md#points-and-bodies)
+  explains when the wall search tries another direction.
 - [graph.rs](../../crates/catallax-boolean/src/graph.rs),
   [bounds.rs](../../crates/catallax-boolean/src/bounds.rs): a patch face is
   read by the hull of its controls when deciding whether a pair of faces can
@@ -128,12 +127,12 @@ that built before:
   face, edge and vertex counts of all six Booleans are those main builds
   with a larger allowance. The default tests check topology, containment and
   charged work for side cuts at 1/2/4 kernel threads and top cuts at 1/4.
-  At 2/4 threads the side test forces replay during the builds and checks
-  for worker adoption across the full batch, including containment queries.
+  At 2/4 threads the side test forces replay during the builds.
   The [slow STEP job](../../tools/step-regressions/slow_m10_top_refusals.py)
-  forces worker replay at 2/4 threads. At each count it checks for an
-  adoption across the three top-cut builds as a batch. Run the kernel test
-  directly with
+  forces replay during the top-cut builds at 2/4 threads. Both forced
+  comparisons check for worker adoption across the full batch at each
+  worker count, including the containment queries. Run the slow kernel
+  test directly with
   `cargo test --release --locked -p catallax-features --test m10_box_loft_workers top_cuts_match_the_serial_answers_with_forced_replay -- --exact --ignored`.
   The six forced top replays took 771 s of the combined test's 811 s:
   subtraction 157.5/97.6 s, union 157.6/107.0 s, intersection 152.6/98.4 s

@@ -269,7 +269,16 @@ several closed regions as separate lumps.
 - `NotExact` when the point could not be separated from a face of the body; its bound is a `Distance` bound: the point lies within that distance of the face;
 - `Refused` with `boolean.classify-ambiguous` when no decision path could settle it within the budget, or with a refusal from pieces 1, 2 or 4.
 
-A point proved clear of a finite spline support needs no side of that support: `classify_point` and `face_contains` ask `SplineSupport::misses_point` before the side, and a ray proved clear takes piece 4's exact `Disjoint`. A support whose miss cannot be proved keeps its side refusal. A ray that crosses a rolling envelope takes piece 4's exact crossings. Such a hit is on the support by construction, so it is a member of a face that retains the envelope's whole chart, proved by `envelope_retains_chart`, and on the boundary when it lies on a chart row. A face that keeps less stays on its trimmed-domain path. Any other ray that may meet a fitted patch keeps `intersect.parametric-surface`.
+A point proved clear of a finite spline support needs no side of that support: `classify_point` and `face_contains` ask `SplineSupport::misses_point` before the side, and a ray proved clear takes piece 4's exact `Disjoint`. A support whose miss cannot be proved keeps its side refusal. A ray that crosses a rolling envelope takes piece 4's exact crossings. Such a hit is on the support by construction, so it is a member of a face that retains the envelope's whole chart, proved by `envelope_retains_chart`, and on the boundary when it lies on a chart row. A face that keeps less stays on its trimmed-domain path.
+
+For embedded walls, `wall_parity` tries rays proved clear of every wall patch.
+It can also aim at a whole wall patch, prove one crossing there and prove
+that the ray clears the other wall patches. In either search, a `numbers.*`
+refusal from counting crossings on the other faces ends the search. Any
+other refusal from that count leaves the ray undecided, so the search tries
+another direction. If the wall search finds no answer, classification falls
+back to the ordinary ray path, where an unhandled fitted-patch crossing can
+still return `intersect.parametric-surface`.
 
 An `Empty` body gives `Proven(Outside)` for every point. The method is the creator's choice; a method that fits casts rational rays from the point and counts crossings, and decides whether a ray's hit lies in a face by probes on the face's surface. Because the point is rational, every ray and probe can be chosen with rational data, so piece 4 can intersect them exactly. That is why the query point is an `RPoint3`. It takes `&mut Model` because it may add auxiliary planes, curves and points to the store; it never changes topology.
 

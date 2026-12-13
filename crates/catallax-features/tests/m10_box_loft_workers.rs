@@ -108,7 +108,7 @@ fn box_loft_booleans_build_with_same_answers_on_every_worker_count() {
         "side",
         [(9, 18, 12), (9, 18, 12), (6, 12, 8)],
         &[1, 2, 4],
-        false,
+        true,
     );
 }
 

@@ -126,8 +126,10 @@ that built before:
   fits its 20M allowance: 16.5M to 17.6M work, where main refuses at 20M
   and needs 24.4M to 25.7M. The side cut takes 1.8M against 4.0M. The
   face, edge and vertex counts of all six Booleans are those main builds
-  with a larger allowance. The default tests compare topology and charged
-  work for the side cuts at 1/2/4 kernel threads and the top cuts at 1/4.
+  with a larger allowance. The default tests check topology, containment and
+  charged work for side cuts at 1/2/4 kernel threads and top cuts at 1/4.
+  At 2/4 threads the side test forces replay during the builds and checks
+  for worker adoption across the full batch, including containment queries.
   The [slow STEP job](../../tools/step-regressions/slow_m10_top_refusals.py)
   forces worker replay at 2/4 threads. At each count it checks for an
   adoption across the three top-cut builds as a batch. Run the kernel test

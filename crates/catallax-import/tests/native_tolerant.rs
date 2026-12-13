@@ -647,7 +647,7 @@ fn missing_sphere_pole_edges_are_reconstructed_from_measured_collapse() {
 }
 
 #[test]
-fn native_export_rebuilds_an_inconsistent_authored_trace() {
+fn default_opening_exports_a_rebuilt_trace_instead_of_an_inconsistent_authored_trace() {
     use catallax_import::geometry_source::{Curve, Geometry};
     let source = common::elliptical_extrusion::SOURCE
         .replace(
@@ -669,16 +669,30 @@ fn native_export_rebuilds_an_inconsistent_authored_trace() {
                 "ENDSEC;\nEND-ISO-10303-21;",
             ),
         );
-    let (native, work) = with_operation_budget(20_000_000, || {
-        tolerant::admission::import_step(
+    let (opened, work) = with_operation_budget(20_000_000, || {
+        opened::open_step(
             source.as_bytes(),
             &sha256_hex(source.as_bytes()),
+            &StepId::new("bad-authored-trace").unwrap(),
             Default::default(),
             &mut Decider::default(),
         )
     });
+    let opened = opened.unwrap();
+    let Some(BodyView::Tolerant {
+        import: native,
+        body,
+    }) = opened.body(0)
+    else {
+        panic!(
+            "default opening must repair the native trace: tier {:?}, refusal {:?}, first {:?}, exhausted {}",
+            opened.bodies()[0].tier(),
+            opened.bodies()[0].refusal(),
+            opened.first_refusal(),
+            work.exhausted
+        );
+    };
     assert!(!work.exhausted);
-    let native = native.unwrap();
     let trace = native
         .evidence()
         .native_trims
@@ -697,7 +711,7 @@ fn native_export_rebuilds_an_inconsistent_authored_trace() {
         .to_f64_nearest();
     let surface = native.native_surface(16).unwrap();
     let curve = native.native_curve(100).unwrap();
-    let file = native.export_body(0, &mut Decider::default()).unwrap();
+    let file = native.export_body(body, &mut Decider::default()).unwrap();
     let mut dec = Decider::default();
     let parsed = ParsedStep::read(file.bytes(), &mut dec).unwrap();
     let emitted_pcurve = parsed

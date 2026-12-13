@@ -1629,7 +1629,10 @@ fn build_inner_kind_on(
     let mut surfaces: Vec<SurfaceId> = Vec::new();
     for (face_index, face) in definition.faces.iter().enumerate() {
         dec.charge_work(1)?;
-        if !analytic::supports(&face.surface) {
+        if !analytic::supports(&face.surface)
+            || (matches!(face.surface, Surface::EllipticCylinder(_))
+                && !analytic::has_ellipse(face, &definition.edges))
+        {
             return Err(bad(
                 "unsupported",
                 "numerical admission needs a supported finite analytic chart or retained regular spline carrier",

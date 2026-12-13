@@ -159,7 +159,6 @@ pub(super) fn projected_edge(face: &NumericalFace, edge: &NumericalEdge) -> bool
 pub(super) fn check_loops(
     face: &NumericalFace,
     edges: &[NumericalEdge],
-    vertices: &[NumericalVertex],
     tolerance: &Rational,
     ends: &Rational,
     dec: &mut Decider,
@@ -179,8 +178,7 @@ pub(super) fn check_loops(
             }
         }
     }
-    if let Surface::EllipticCylinder(cylinder) = &face.surface {
-        check_elliptic_wall(face, cylinder, edges, vertices, dec)?;
+    if matches!(face.surface, Surface::EllipticCylinder(_)) {
         return super::check_loops(face, None, dec);
     }
     if matches!(face.surface, Surface::Cylinder(_) | Surface::Cone(_)) {
@@ -327,7 +325,7 @@ pub(super) fn periodic_cell(
     periodic::paired_seam(face, edges, 0, dec)
 }
 
-fn check_elliptic_wall(
+pub(super) fn check_elliptic_wall(
     face: &NumericalFace,
     cylinder: &EllipticCylinder,
     edges: &[NumericalEdge],
@@ -410,15 +408,32 @@ impl<'a> Conic<'a> {
     }
 }
 
+fn closed_rim_curve<'a>(
+    boundary: &[NumericalTrim],
+    edges: &'a [NumericalEdge],
+) -> Option<&'a Curve> {
+    let [trim] = boundary else { return None };
+    let edge = edges.get(trim.edge)?;
+    (edge.vertices[0] == edge.vertices[1]).then_some(&edge.curve)
+}
+
+fn complete_circle<'a>(
+    boundary: &[NumericalTrim],
+    edges: &'a [NumericalEdge],
+) -> Option<Conic<'a>> {
+    let curve = closed_rim_curve(boundary, edges)?;
+    match curve {
+        Curve::Circle(_) => Conic::from_curve(curve),
+        _ => None,
+    }
+}
+
 pub(super) fn complete_conic<'a>(
     boundary: &[NumericalTrim],
     edges: &'a [NumericalEdge],
 ) -> Option<Conic<'a>> {
-    let [trim] = boundary else { return None };
-    let edge = edges.get(trim.edge)?;
-    (edge.vertices[0] == edge.vertices[1])
-        .then(|| Conic::from_curve(&edge.curve))
-        .flatten()
+    complete_circle(boundary, edges)
+        .or_else(|| Conic::from_curve(closed_rim_curve(boundary, edges)?))
 }
 
 pub(super) fn has_ellipse(face: &NumericalFace, edges: &[NumericalEdge]) -> bool {

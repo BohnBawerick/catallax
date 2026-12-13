@@ -649,7 +649,6 @@ fn a_complete_rim_between_a_chord_and_its_arc_is_decided_against_the_arc() {
             let error = check_loops(
                 &face,
                 &edges,
-                &[],
                 &tolerance,
                 &tolerance,
                 &mut Decider::default(),
@@ -667,7 +666,6 @@ fn a_complete_rim_between_a_chord_and_its_arc_is_decided_against_the_arc() {
             check_loops(
                 &face,
                 &edges,
-                &[],
                 &tolerance,
                 &tolerance,
                 &mut Decider::default(),
@@ -696,7 +694,6 @@ fn a_complete_rim_in_the_bay_of_a_concave_outer_arc_is_outside_the_face() {
     let error = check_loops(
         &face,
         &edges,
-        &[],
         &tolerance,
         &tolerance,
         &mut Decider::default(),
@@ -715,7 +712,6 @@ fn a_complete_rim_in_the_bay_of_a_concave_outer_arc_is_outside_the_face() {
         check_loops(
             &face,
             &edges,
-            &[],
             &tolerance,
             &tolerance,
             &mut Decider::default(),

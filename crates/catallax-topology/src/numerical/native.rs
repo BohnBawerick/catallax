@@ -301,7 +301,7 @@ pub(super) fn check_loops(
         analytic::check_elliptic_wall(face, cylinder, edges, &definition.vertices, dec)?;
     }
     if !index.has_face(face_index) {
-        return analytic::check_loops(face, edges, &definition.vertices, tolerance, ends, dec);
+        return analytic::check_loops(face, edges, tolerance, ends, dec);
     }
     let analytic_family = matches!(
         face.surface,
@@ -313,7 +313,7 @@ pub(super) fn check_loops(
                 .is_some_and(|edge| analytic::is_conic(&edge.curve))
         }));
     if analytic_family {
-        analytic::check_loops(face, edges, &definition.vertices, tolerance, ends, dec)?;
+        analytic::check_loops(face, edges, tolerance, ends, dec)?;
     }
     let mut sampled = face.clone();
     sampled.loops.clear();

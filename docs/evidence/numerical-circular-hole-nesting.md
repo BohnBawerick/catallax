@@ -31,7 +31,7 @@ The refusal stops there. Its bounds hold for every arc of the carrier at that to
 - **No charge.** The new checks charge nothing. A face that still admits is charged exactly the work the base charged it, so an allowance that covered it there covers it here. The refusal for a leaning arc runs during clearance, before the polygons are sampled. The winding check runs after the base's polygon witnesses. The chords it reads and its arithmetic go to the request's uncharged work.
 - **Refusals only grow.** A hole is refused when the polygon or the arcs put it inside another hole, and when either puts it outside the outer loop. Every face the base refused still refuses.
 
-The check runs for a pair of one complete rim and one other boundary that has an arc whose carrier holds the rim. Both hole orders, recorded admission and the analytic pass ahead of a native polygon reach it through the same call. Every other pair keeps the polygon decision. That includes two boundaries of lines and arcs with no complete rim, which have no clearance proof to build on.
+The check runs for a pair of one complete rim and one other boundary that has an arc whose carrier holds the rim. Both hole orders, recorded admission and the analytic pass ahead of a native polygon reach it through the same call. See the [finite-arc decision](numerical-finite-arc-nesting.md#what-decides-nesting) for pairs without a complete rim.
 
 ## Tests
 

@@ -1,4 +1,4 @@
-use super::fixture;
+use super::{fixture, unit_circle};
 use catallax_numbers::Decider;
 use catallax_topology::numerical::{self as n, NumericalOptions};
 
@@ -56,27 +56,10 @@ pub fn native_annulus(
         }))
         .chain(std::iter::repeat_n(period, 4))
         .collect::<Vec<_>>();
-    const K: &str = "0.5522847498307936";
-    const M: &str = "-0.5522847498307936";
-    const CONTROLS: [[&str; 2]; 13] = [
-        ["1", "0"],
-        ["1", K],
-        [K, "1"],
-        ["0", "1"],
-        [M, "1"],
-        ["-1", K],
-        ["-1", "0"],
-        ["-1", M],
-        [M, "-1"],
-        ["0", "-1"],
-        [K, "-1"],
-        ["1", M],
-        ["1", "0"],
-    ];
     let mut bindings = Vec::new();
     for (boundary, radius) in [(0, outer), (1, "1")] {
         let radius = fixture::q(radius);
-        let controls = CONTROLS
+        let controls = unit_circle::RING
             .into_iter()
             .map(|[u, v]| {
                 Point3::new(

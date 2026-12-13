@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{Decider, Refusal};
+use catallax_numbers::{Decider, Refusal, operation_work_left, shared_attempt};
 use serde::Serialize;
 
-use super::{BodyView, OpenedStep, Storage, Tier};
+use super::{BodyView, OpenedStep, Storage, Tier, admission::NativeBodyFrame};
 use crate::geometry_source::{ParsedStep, StepGraphKind, product_representations, step_reachable};
 use crate::part21::{Entity, Graph, Param};
 
@@ -18,7 +18,7 @@ pub struct SelectedStepBody {
     pub source_entity: u64,
     /// Actual emitted solid or surface-model roots for this prototype.
     pub roots: Vec<u64>,
-    /// Selected opening tier, independent of exact versus numerical proof.
+    /// Tier of the emitted geometry, independent of exact versus numerical proof.
     pub tier: Tier,
     /// Geometry authority of the selected body writer.
     pub proof: &'static str,
@@ -278,9 +278,23 @@ impl OpenedStep {
             .unwrap_or(0)
             .checked_add(1)
             .ok_or_else(|| bad("STEP entity index overflow"))?;
-        let mut write_body = |index: usize, next: &mut u64, dec: &mut Decider| {
+        let write_body = |index: usize,
+                          fallback: Option<(usize, Option<NativeBodyFrame>)>,
+                          changes: &mut Graph,
+                          next: &mut u64,
+                          dec: &mut Decider| {
             let source_entity = source_entities[index];
-            let (bytes, proof, tolerance_mm, unit_factors) = match self.body(index).unwrap() {
+            let (view, frame, tier) = if let Some((body, frame)) = fallback {
+                let import = self.tolerant_admission().expect("promoted native body");
+                (
+                    BodyView::Tolerant { import, body },
+                    frame,
+                    Tier::TolerantSolid,
+                )
+            } else {
+                (self.body(index).unwrap(), None, self.bodies()[index].tier())
+            };
+            let (bytes, proof, tolerance_mm, unit_factors) = match view {
                 BodyView::Certified { model, body } => {
                     let mut bytes = Vec::new();
                     let options = catallax_step::StepOptions::default();
@@ -303,7 +317,11 @@ impl OpenedStep {
                     )
                 }
                 BodyView::Tolerant { import, body } => {
-                    let file = import.export_body(body, dec).map_err(source_error)?;
+                    let file = match frame {
+                        Some(frame) => import.export_body_frame(body, frame, dec),
+                        None => import.export_body(body, dec),
+                    }
+                    .map_err(source_error)?;
                     let selected = &import.bodies()[body];
                     (
                         file.into_bytes(),
@@ -317,12 +335,12 @@ impl OpenedStep {
                 }
             };
             let (roots, counts) =
-                insert_prototype(source, &bytes, source_entity, &mut changes, next, dec)?;
+                insert_prototype(source, &bytes, source_entity, changes, next, dec)?;
             Ok::<_, Refusal>(SelectedStepBody {
                 source_index: index,
                 source_entity,
                 roots,
-                tier: self.bodies()[index].tier(),
+                tier,
                 proof,
                 approximate: self.bodies()[index].approximate(),
                 counts,
@@ -337,19 +355,22 @@ impl OpenedStep {
             .iter()
             .rposition(|body| !matches!(body.storage, Storage::PromotedNative(..)));
         for (index, body) in self.bodies().iter().enumerate() {
-            if let Storage::PromotedNative(_, slot) = body.storage
-                && last_unchanged.is_some_and(|last| index < last)
-            {
+            if let Storage::PromotedNative(_, slot) = body.storage {
+                if last_unchanged.is_none_or(|last| index > last) {
+                    deferred.push((index, slot, None));
+                    continue;
+                }
                 let native = self.tolerant_admission().expect("promoted native body");
-                match native.prototype_record_count(slot, dec) {
-                    Ok(count) => {
+                match native.reserve_body_frame(slot, dec) {
+                    Ok((frame, count)) => {
+                        let start = next;
                         // insert_prototype adds four fresh mapping records (origin,
                         // frame, map, transform); the source MAPPED_ITEM stays in place.
                         next = next
                             .checked_add(count as u64)
                             .and_then(|n| n.checked_add(4))
                             .ok_or_else(|| bad("STEP entity index overflow"))?;
-                        deferred.push(index);
+                        deferred.push((index, slot, Some((start, frame))));
                         continue;
                     }
                     Err(error) if super::control_refusal(&error) => {
@@ -360,13 +381,7 @@ impl OpenedStep {
                     Err(_) => {}
                 }
             }
-            bodies.push(write_body(index, &mut next, dec)?);
-        }
-        if !deferred.is_empty() {
-            for index in deferred {
-                bodies.push(write_body(index, &mut next, dec)?);
-            }
-            bodies.sort_unstable_by_key(|body| body.source_index);
+            bodies.push(write_body(index, None, &mut changes, &mut next, dec)?);
         }
         for (&id, entity) in source.source_graph() {
             for (kind, parameters) in &entity.parts {
@@ -387,18 +402,67 @@ impl OpenedStep {
                 }
             }
         }
-        let evidence = serde_json::to_string(&serde_json::json!({
-            "export_scope":"selected_source_document","source_sha256":source.source_sha256(),
-            "bodies":bodies,"occurrence_links":"retained_source_entities"}))
-        .map_err(|error| bad(error.to_string()))?;
-        let bytes = source.write_step_graph(
-            &changes,
-            source.schemas().map_err(source_error)?,
-            &evidence,
-            None,
-            StepGraphKind::Selected,
-            dec,
-        )?;
-        Ok(SelectedStepFile { bytes, bodies })
+        let write_document =
+            |changes: &Graph, mut bodies: Vec<SelectedStepBody>, dec: &mut Decider| {
+                bodies.sort_unstable_by_key(|body| body.source_index);
+                let evidence = serde_json::to_string(&serde_json::json!({
+                "export_scope":"selected_source_document","source_sha256":source.source_sha256(),
+                "bodies":bodies,"occurrence_links":"retained_source_entities"}))
+                .map_err(|error| bad(error.to_string()))?;
+                let bytes = source.write_step_graph(
+                    changes,
+                    source.schemas().map_err(source_error)?,
+                    &evidence,
+                    None,
+                    StepGraphKind::Selected,
+                    dec,
+                )?;
+                Ok::<_, Refusal>(SelectedStepFile { bytes, bodies })
+            };
+        if deferred.is_empty() {
+            return write_document(&changes, bodies, dec);
+        }
+
+        deferred.sort_by_key(|(_, _, reserved)| reserved.is_some());
+        let (promoted, refunded) =
+            shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
+                let mut promoted_bodies = bodies.clone();
+                let mut promoted_next = next;
+                for &(index, _, _) in &deferred {
+                    promoted_bodies.push(write_body(
+                        index,
+                        None,
+                        &mut changes,
+                        &mut promoted_next,
+                        dec,
+                    )?);
+                }
+                write_document(&changes, promoted_bodies, dec)
+            });
+        if refunded.is_none() {
+            return promoted;
+        }
+
+        dec.check_deadline_if_set()?;
+        drop(changes.split_off(&next));
+        for (index, slot, reserved) in deferred {
+            changes.remove(&source_entities[index]);
+            let mut reserved_next;
+            let (cursor, frame) = match reserved {
+                Some((start, frame)) => {
+                    reserved_next = start;
+                    (&mut reserved_next, Some(frame))
+                }
+                None => (&mut next, None),
+            };
+            bodies.push(write_body(
+                index,
+                Some((slot, frame)),
+                &mut changes,
+                cursor,
+                dec,
+            )?);
+        }
+        write_document(&changes, bodies, dec)
     }
 }

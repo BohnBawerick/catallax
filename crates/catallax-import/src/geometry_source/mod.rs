@@ -20,7 +20,9 @@ pub use fitting::{FitOptions, FittedCurve, FittedSurface};
 pub use mapping::{Frame, MappingError};
 pub(crate) use parametric::AnalyticProjection;
 pub use parametric::{AngleUnit, Binary64Chart, CoordinateSpace, ParameterChart};
-pub(crate) use tolerant_step::{StepGraphKind, product_representations, step_reachable};
+pub(crate) use tolerant_step::{
+    StepGraphKind, product_representations, step_extend_reachable, step_reachable,
+};
 pub use units::ContextUnits;
 
 use crate::ImportRefusal;

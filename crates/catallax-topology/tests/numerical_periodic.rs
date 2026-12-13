@@ -3,6 +3,8 @@
 mod fixture;
 #[path = "common/native_annulus.rs"]
 mod native_annulus;
+#[path = "common/unit_circle.rs"]
+mod unit_circle;
 use native_annulus::native_annulus;
 
 use catallax_numbers::Decider;

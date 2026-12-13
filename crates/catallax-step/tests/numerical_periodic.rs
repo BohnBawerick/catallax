@@ -3,8 +3,8 @@
 mod fixture;
 #[path = "../../catallax-topology/tests/common/native_annulus.rs"]
 mod native_annulus;
-#[path = "../../catallax-topology/tests/common/winding.rs"]
-mod winding;
+#[path = "../../catallax-topology/tests/common/unit_circle.rs"]
+mod unit_circle;
 use catallax_numbers::{Ball, Decider, Rational};
 use catallax_shapes::{Curve, Point3, Surface};
 use catallax_step::numerical::{self as output, NumericalStepOptions};
@@ -381,7 +381,7 @@ fn p22_proved_winding_exports_after_handover() {
                 [v, fixture::q("4") - u]
             }
         };
-        let mut ring = winding::RING;
+        let mut ring = unit_circle::RING;
         if axis == 1 {
             ring.reverse();
         }

@@ -1,20 +1,26 @@
 //! Default tolerant B-reps: measured local tolerances and sampled native fits.
 //! Certified construction remains a separate, higher-authority result.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use catallax_numbers::{Decider, Rational, Refusal};
 use serde::Serialize;
 
 use crate::ImportRefusal;
-use crate::geometry_source::{AngleUnit, ParsedStep};
+use crate::geometry_source::{AngleUnit, ParsedStep, step_extend_reachable};
 
 use super::{Error, ToleranceOptions, TolerantBody, TolerantFile, healing};
 
 mod evidence;
 mod fit;
 mod step;
+
+pub(super) struct NativeBodyFrame {
+    built: step::Rebuilt,
+    root: u64,
+    reached: BTreeSet<u64>,
+}
 
 /// A local tolerance, in millimetres, backed by the stated sampled measurement.
 #[derive(Clone, Debug, Serialize)]
@@ -572,11 +578,11 @@ impl TolerantImport {
             checks: built.checks,
         })
     }
-    fn body_frame(
-        &self,
-        body: &TolerantSolid,
-        dec: &mut Decider,
-    ) -> Result<(step::Rebuilt, u64, u64), Error> {
+    fn body_frame(&self, index: usize, dec: &mut Decider) -> Result<(NativeBodyFrame, u64), Error> {
+        let body = self
+            .bodies
+            .get(index)
+            .ok_or_else(|| invalid("import.tolerant-body-index", "body index is out of range"))?;
         let mut built = step::rebuild(self, std::slice::from_ref(body), dec)?;
         let (root, representation) = step::standalone_frame(
             self,
@@ -585,34 +591,52 @@ impl TolerantImport {
             &built.body_roots[0],
             dec,
         )?;
-        Ok((built, root, representation))
+        Ok((
+            NativeBodyFrame {
+                built,
+                root,
+                reached: BTreeSet::new(),
+            },
+            representation,
+        ))
     }
 
-    /// Number of native records copied into a selected prototype, excluding
-    /// its outer mapping. No native STEP bytes or evidence report are needed.
-    pub(super) fn prototype_record_count(
+    pub(super) fn reserve_body_frame(
         &self,
         index: usize,
         dec: &mut Decider,
-    ) -> Result<usize, Error> {
-        let (built, _, representation) = self.body_frame(&self.bodies[index], dec)?;
-        Ok(crate::geometry_source::step_reachable(
+    ) -> Result<(NativeBodyFrame, usize), Error> {
+        let (mut frame, representation) = self.body_frame(index, dec)?;
+        step_extend_reachable(
             self.parsed.source_graph(),
-            &built.changes,
+            &frame.built.changes,
             &[representation],
+            &mut frame.reached,
             dec,
-        )?
-        .len())
+        )?;
+        let count = frame.reached.len();
+        Ok((frame, count))
     }
 
     /// Export selected body-local geometry. Product occurrences and unrelated
     /// bodies are excluded; use `export_step` to preserve the source document.
     pub fn export_body(&self, index: usize, dec: &mut Decider) -> Result<NativeStepFile, Error> {
-        let body = self
-            .bodies
-            .get(index)
-            .ok_or_else(|| invalid("import.tolerant-body-index", "body index is out of range"))?;
-        let (built, root, _) = self.body_frame(body, dec)?;
+        let (frame, _) = self.body_frame(index, dec)?;
+        self.export_body_frame(index, frame, dec)
+    }
+
+    pub(super) fn export_body_frame(
+        &self,
+        index: usize,
+        frame: NativeBodyFrame,
+        dec: &mut Decider,
+    ) -> Result<NativeStepFile, Error> {
+        let NativeBodyFrame {
+            built,
+            root,
+            mut reached,
+        } = frame;
+        let body = &self.bodies[index];
         let metadata = serde_json::to_string(&ExportEvidence {
             export_scope: "body_local_geometry",
             source_bodies: Some(&[body.source_index]),
@@ -621,11 +645,19 @@ impl TolerantImport {
             export_checks: &built.checks,
         })
         .map_err(|error| Refusal::new("import.tolerant-evidence", error.to_string()))?;
+        let schemas = self.parsed.schemas()?;
+        step_extend_reachable(
+            self.parsed.source_graph(),
+            &built.changes,
+            &[root],
+            &mut reached,
+            dec,
+        )?;
         let bytes = self.parsed.write_step_graph(
             &built.changes,
-            self.parsed.schemas()?,
+            schemas,
             &metadata,
-            Some(&[root]),
+            Some(reached),
             crate::geometry_source::StepGraphKind::Native,
             dec,
         )?;

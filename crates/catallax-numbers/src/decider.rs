@@ -2888,7 +2888,7 @@ fn annihilator_uncached(
         return Ok(Some(p));
     }
     let p = match &x.node.expr {
-        Expr::Rational(r) => UPoly::new(vec![-r, Rational::one()]),
+        Expr::Rational(r) => UPoly::new(vec![-r.as_ref(), Rational::one()]),
         Expr::Algebraic(a) => a.defining_polynomial(),
         Expr::Coordinate(root, axis) => {
             return system::coordinate_polynomial(root.system(), *axis, false, w);

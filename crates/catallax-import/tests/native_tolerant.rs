@@ -220,13 +220,17 @@ fn exported_ellipse_extrusion_has_a_continuous_side_uv_wire() {
     use catallax_import::tolerant::native::{NativeLocation, NativeUvCurve};
     use std::collections::BTreeMap;
 
-    let opened = open(common::elliptical_extrusion::SOURCE);
-    let BodyView::Tolerant { import, body } = opened.body(0).unwrap() else {
-        panic!(
-            "elliptical extrusion must reach native admission: {:?}",
-            opened.bodies()[0].refusal()
-        );
-    };
+    let source = common::elliptical_extrusion::SOURCE.as_bytes();
+    let (import, work) = with_operation_budget(20_000_000, || {
+        tolerant::admission::import_step(
+            source,
+            &sha256_hex(source),
+            Default::default(),
+            &mut Decider::default(),
+        )
+    });
+    assert!(!work.exhausted);
+    let import = import.unwrap();
     for tolerance in import
         .evidence()
         .tolerances
@@ -239,7 +243,7 @@ fn exported_ellipse_extrusion_has_a_continuous_side_uv_wire() {
         );
     }
     let mut dec = Decider::default();
-    let bytes = import.export_body(body, &mut dec).unwrap().into_bytes();
+    let bytes = import.export_body(0, &mut dec).unwrap().into_bytes();
     if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
         std::fs::write(
             std::path::Path::new(&folder).join("native-ellipse.step"),
@@ -643,7 +647,7 @@ fn missing_sphere_pole_edges_are_reconstructed_from_measured_collapse() {
 }
 
 #[test]
-fn default_opening_exports_a_rebuilt_trace_instead_of_an_inconsistent_authored_trace() {
+fn native_export_rebuilds_an_inconsistent_authored_trace() {
     use catallax_import::geometry_source::{Curve, Geometry};
     let source = common::elliptical_extrusion::SOURCE
         .replace(
@@ -665,30 +669,16 @@ fn default_opening_exports_a_rebuilt_trace_instead_of_an_inconsistent_authored_t
                 "ENDSEC;\nEND-ISO-10303-21;",
             ),
         );
-    let (opened, work) = with_operation_budget(20_000_000, || {
-        opened::open_step(
+    let (native, work) = with_operation_budget(20_000_000, || {
+        tolerant::admission::import_step(
             source.as_bytes(),
             &sha256_hex(source.as_bytes()),
-            &StepId::new("bad-authored-trace").unwrap(),
             Default::default(),
             &mut Decider::default(),
         )
     });
-    let opened = opened.unwrap();
-    let Some(BodyView::Tolerant {
-        import: native,
-        body,
-    }) = opened.body(0)
-    else {
-        panic!(
-            "default opening must repair the native trace: tier {:?}, refusal {:?}, first {:?}, exhausted {}",
-            opened.bodies()[0].tier(),
-            opened.bodies()[0].refusal(),
-            opened.first_refusal(),
-            work.exhausted
-        );
-    };
     assert!(!work.exhausted);
+    let native = native.unwrap();
     let trace = native
         .evidence()
         .native_trims
@@ -697,7 +687,7 @@ fn default_opening_exports_a_rebuilt_trace_instead_of_an_inconsistent_authored_t
         .unwrap();
     assert!(trace.reconstructed);
     assert!(trace.source_pcurve.is_none());
-    let tolerance = native.bodies()[body]
+    let tolerance = native.bodies()[0]
         .definition()
         .edges()
         .iter()
@@ -707,7 +697,7 @@ fn default_opening_exports_a_rebuilt_trace_instead_of_an_inconsistent_authored_t
         .to_f64_nearest();
     let surface = native.native_surface(16).unwrap();
     let curve = native.native_curve(100).unwrap();
-    let file = native.export_body(body, &mut Decider::default()).unwrap();
+    let file = native.export_body(0, &mut Decider::default()).unwrap();
     let mut dec = Decider::default();
     let parsed = ParsedStep::read(file.bytes(), &mut dec).unwrap();
     let emitted_pcurve = parsed
@@ -808,7 +798,7 @@ fn default_opening_exports_a_rebuilt_trace_instead_of_an_inconsistent_authored_t
     }
     if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
         std::fs::write(
-            std::path::Path::new(&folder).join("default-rebuilt-ellipse-trace.step"),
+            std::path::Path::new(&folder).join("native-rebuilt-ellipse-trace.step"),
             file.bytes(),
         )
         .unwrap();

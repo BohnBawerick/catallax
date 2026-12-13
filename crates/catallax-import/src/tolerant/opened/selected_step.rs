@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use catallax_numbers::{Decider, Refusal};
 use serde::Serialize;
 
-use super::{BodyView, OpenedStep, Tier};
+use super::{BodyView, OpenedStep, Storage, Tier};
 use crate::geometry_source::{ParsedStep, StepGraphKind, product_representations, step_reachable};
 use crate::part21::{Entity, Graph, Param};
 
@@ -278,8 +278,7 @@ impl OpenedStep {
             .unwrap_or(0)
             .checked_add(1)
             .ok_or_else(|| bad("STEP entity index overflow"))?;
-        let mut bodies = Vec::with_capacity(self.bodies().len());
-        for index in 0..self.bodies().len() {
+        let mut write_body = |index: usize, next: &mut u64, dec: &mut Decider| {
             let source_entity = source_entities[index];
             let (bytes, proof, tolerance_mm, unit_factors) = match self.body(index).unwrap() {
                 BodyView::Certified { model, body } => {
@@ -318,8 +317,8 @@ impl OpenedStep {
                 }
             };
             let (roots, counts) =
-                insert_prototype(source, &bytes, source_entity, &mut changes, &mut next, dec)?;
-            bodies.push(SelectedStepBody {
+                insert_prototype(source, &bytes, source_entity, &mut changes, next, dec)?;
+            Ok::<_, Refusal>(SelectedStepBody {
                 source_index: index,
                 source_entity,
                 roots,
@@ -329,7 +328,45 @@ impl OpenedStep {
                 counts,
                 tolerance_mm,
                 unit_factors,
-            });
+            })
+        };
+        let mut bodies = Vec::with_capacity(source_entities.len());
+        let mut deferred = Vec::new();
+        let last_unchanged = self
+            .bodies()
+            .iter()
+            .rposition(|body| !matches!(body.storage, Storage::PromotedNative(..)));
+        for (index, body) in self.bodies().iter().enumerate() {
+            if let Storage::PromotedNative(_, slot) = body.storage
+                && last_unchanged.is_some_and(|last| index < last)
+            {
+                let native = self.tolerant_admission().expect("promoted native body");
+                match native.prototype_record_count(slot, dec) {
+                    Ok(count) => {
+                        // insert_prototype adds four fresh mapping records (origin,
+                        // frame, map, transform); the source MAPPED_ITEM stays in place.
+                        next = next
+                            .checked_add(count as u64)
+                            .and_then(|n| n.checked_add(4))
+                            .ok_or_else(|| bad("STEP entity index overflow"))?;
+                        deferred.push(index);
+                        continue;
+                    }
+                    Err(error) if super::control_refusal(&error) => {
+                        return Err(source_error(error));
+                    }
+                    // Without a writable native prototype there was no previous
+                    // selected document whose instance numbers need preserving.
+                    Err(_) => {}
+                }
+            }
+            bodies.push(write_body(index, &mut next, dec)?);
+        }
+        if !deferred.is_empty() {
+            for index in deferred {
+                bodies.push(write_body(index, &mut next, dec)?);
+            }
+            bodies.sort_unstable_by_key(|body| body.source_index);
         }
         for (&id, entity) in source.source_graph() {
             for (kind, parameters) in &entity.parts {

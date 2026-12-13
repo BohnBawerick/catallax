@@ -572,6 +572,39 @@ impl TolerantImport {
             checks: built.checks,
         })
     }
+    fn body_frame(
+        &self,
+        body: &TolerantSolid,
+        dec: &mut Decider,
+    ) -> Result<(step::Rebuilt, u64, u64), Error> {
+        let mut built = step::rebuild(self, std::slice::from_ref(body), dec)?;
+        let (root, representation) = step::standalone_frame(
+            self,
+            &mut built.changes,
+            body.name(),
+            &built.body_roots[0],
+            dec,
+        )?;
+        Ok((built, root, representation))
+    }
+
+    /// Number of native records copied into a selected prototype, excluding
+    /// its outer mapping. No native STEP bytes or evidence report are needed.
+    pub(super) fn prototype_record_count(
+        &self,
+        index: usize,
+        dec: &mut Decider,
+    ) -> Result<usize, Error> {
+        let (built, _, representation) = self.body_frame(&self.bodies[index], dec)?;
+        Ok(crate::geometry_source::step_reachable(
+            self.parsed.source_graph(),
+            &built.changes,
+            &[representation],
+            dec,
+        )?
+        .len())
+    }
+
     /// Export selected body-local geometry. Product occurrences and unrelated
     /// bodies are excluded; use `export_step` to preserve the source document.
     pub fn export_body(&self, index: usize, dec: &mut Decider) -> Result<NativeStepFile, Error> {
@@ -579,14 +612,7 @@ impl TolerantImport {
             .bodies
             .get(index)
             .ok_or_else(|| invalid("import.tolerant-body-index", "body index is out of range"))?;
-        let mut built = step::rebuild(self, std::slice::from_ref(body), dec)?;
-        let root = step::standalone_frame(
-            self,
-            &mut built.changes,
-            body.name(),
-            &built.body_roots[0],
-            dec,
-        )?;
+        let (built, root, _) = self.body_frame(body, dec)?;
         let metadata = serde_json::to_string(&ExportEvidence {
             export_scope: "body_local_geometry",
             source_bodies: Some(&[body.source_index]),

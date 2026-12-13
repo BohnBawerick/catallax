@@ -109,6 +109,21 @@ fitting path. So do full-turn spherical parallels and full-turn torus parallels
 without the existing coaxial derivative proof. These keep the interval fit's
 refusals at singular charts. Neither the exact model nor the 3D curve changes.
 
+### Numerical curved-body export
+
+The numerical curved writer emits an admitted axial elliptic wall as a
+`SURFACE_OF_LINEAR_EXTRUSION` of an `ELLIPSE`. Each rim's pcurve is a line
+wrapped in a `TRIMMED_CURVE` with finite selectors from the edge parameter
+interval, so the STEP reader can recover the complete rim's UV span. See the
+[import admission limits](08-step-import-repair.md#spline-retries-in-opened-step).
+
+A full circular rim on a rational atlas can use a spline pcurve only when
+the writer proves one turn across the rounded carrier's active chart and
+verifies that the opposite chart boundaries coincide. The proof uses the same
+finite selectors the writer emits. When rounding would narrow the interval,
+outward knot extension is allowed only if the resulting interval passes the
+proof. Full-turn rims on `RationalPatch` and unproved atlas winding still refuse.
+
 ## Torus band beside a cone
 
 A body whose complete rings include a torus band and a cone band has no chart

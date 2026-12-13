@@ -869,8 +869,14 @@ pub(super) fn build(
                     ends[1][1] = height;
                 }
             }
-            let (curve, actual) =
-                pcurve(&mut w, &mut parameter, surfaces[f], &edge.parameters, &ends, false)?;
+            let (curve, actual) = pcurve(
+                &mut w,
+                &mut parameter,
+                surfaces[f],
+                &edge.parameters,
+                &ends,
+                false,
+            )?;
             // An audit measures the u/v line as it was written.
             if w.audit {
                 parameter_checks.push(pcurve_checks(

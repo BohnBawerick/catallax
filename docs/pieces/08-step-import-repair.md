@@ -273,13 +273,19 @@ The replay and reconstruction share one active allowance.
 The normal 0.001 mm gap fixture saves/reloads its controls and reproduces an approximate six-face, twelve-edge, eight-vertex body with identical repair history.
 All entity keys remain scoped to the original source SHA-256 and body; changing or renumbering a file still requires the separate verified correspondence/replacement path.
 
-#### Certified spline offsets in opened STEP
+#### Spline retries in opened STEP
 
-Both `open_step` and `open_checked_step` finish the established admission passes for all bodies before retrying spline offset fits. The extended pass considers unresolved bodies with an eligible offset fit refusal and work left. A declined attempt refunds its work. Work caps and geometry refusals can leave later bodies eligible for a retry. A wall-clock deadline ends the pass.
+Both `open_step` and `open_checked_step` finish the established admission passes for all bodies before retrying eligible spline offset fits. The adaptive offset pass finishes before the extended pass considers unresolved bodies with closed spline rims, B-spline edges on cylinders or axial ellipse extrusions. A declined attempt refunds its work. Work caps and geometry refusals can leave later bodies eligible for a retry. A wall-clock deadline ends the pass.
 
 The retry can fit eligible polynomial and rational spline bases, including ruled bases, with bounded local refinement. A revolution can replay a matching legacy certificate. Otherwise its nonzero offset must certify on a meridian strip. The same exact rotations act on the original and fitted meridians, preserving the proved position bound over the sweep. The bound is recorded as the face deviation in `face_tolerances`. Trim and topology admission still require their own checks.
 
-Within a body, direct bases and meridian strips with exactly matching fit inputs share a certificate. The inputs are the reconstructed basis, signed distance and target tolerance. A matching legacy certificate restores its refunded fit charge once. A known failed global fit is skipped on retry, and a direct fit that found an exact zero normal rules out adaptive retry for that input. See the [P22 evidence](../evidence/p22-numerical-spline-family.md#batch-2-bounded-spline-and-meridian-offsets) for measured results and open cases.
+Within a body, direct bases and meridian strips with exactly matching fit inputs share a certificate. The inputs are the reconstructed basis, signed distance and target tolerance. Reusing a refunded fit restores its charge once in the admission that uses it, including for legacy certificates. The retry skips known failed global fits. An exact zero normal rules out adaptive retry for that input. When a closed rim has an interior anchor that precludes a different lift, the extended pass keeps the original fit refusal.
+
+The extended pass can derive a shared seam for two circular rims that wind in opposite directions on a rational atlas. It checks the active chart boundaries before using them as the same seam. On a cylinder it can fit a B-spline pcurve to a spline edge. The single-sheet width and paired-cell checks specific to these fits apply only to trims fitted by cylindrical projection. A fitted inner loop still needs to land on the outer loop's angular sheet.
+
+An axial `ELLIPSE` extrusion can enter numerical admission as an elliptic cylinder. Each of its two rims must be a single closed ellipse edge with an elementary trim. Both rim vertices must lie on one line parallel to the extrusion axis, and the wall must use the shared seam twice. The same rule applies to authored and derived seams. Split rims need checks over their constituent arcs and a seam that preserves their vertices. Planar cap clearance uses disks to bound complete ellipses, so overlapping enclosing disks can prevent the check from proving clearance even for disjoint holes. D-shaped cap exteriors also fall outside the check.
+
+If a body needs the extended writer for one of these additions and also contains a cone, opening keeps the earlier body tier. See the [P22 evidence](../evidence/p22-numerical-spline-family.md#batch-3-periodic-trims-and-axial-ellipse-extrusions) for measured results and open cases.
 
 The census observer separates supported source retention, admitted solid tiers and independently checked exports.
 Its source inventory coverage flag is the frozen source-inspection result at the identical source hash; incomplete representation coverage is never promoted to a complete-source solid file.

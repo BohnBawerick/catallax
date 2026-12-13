@@ -9,6 +9,9 @@ use super::{BodyView, OpenedStep, Storage, Tier, admission::NativeBodyFrame};
 use crate::geometry_source::{ParsedStep, StepGraphKind, product_representations, step_reachable};
 use crate::part21::{Entity, Graph, Param};
 
+#[cfg(test)]
+mod tests;
+
 /// Binding between one source prototype and its actual selected STEP geometry.
 #[derive(Clone, Debug, Serialize)]
 pub struct SelectedStepBody {
@@ -240,6 +243,18 @@ impl OpenedStep {
     /// A missing source graph or any retained surface body refuses atomically.
     /// The caller's current allowance covers every body writer and composition.
     pub fn export_step_document(&self, dec: &mut Decider) -> Result<SelectedStepFile, Refusal> {
+        self.compose_selected_step(
+            dec,
+            #[cfg(test)]
+            &[],
+        )
+    }
+
+    fn compose_selected_step(
+        &self,
+        dec: &mut Decider,
+        #[cfg(test)] unfunded_prototypes: &[usize],
+    ) -> Result<SelectedStepFile, Refusal> {
         let source = self
             .parsed_source()
             .ok_or_else(|| bad("opening has no retained source occurrence graph"))?;
@@ -307,6 +322,11 @@ impl OpenedStep {
                     )
                 }
                 BodyView::Numerical(body) => {
+                    #[cfg(test)]
+                    if unfunded_prototypes.contains(&index) {
+                        // Exercise the real exhaustion/refund path for this prototype only.
+                        dec.charge_work(operation_work_left().expect("bounded writer test") + 1)?;
+                    }
                     let file = catallax_step::numerical::build(body, &Default::default(), dec)?;
                     file.check_written(file.bytes(), dec)?;
                     (

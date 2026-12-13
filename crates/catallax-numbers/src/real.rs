@@ -13,8 +13,9 @@ pub struct Real {
 }
 #[derive(Clone, Debug, catallax_numbers::Transfer)]
 pub(crate) enum Expr {
-    Rational(Rational),
-    Algebraic(Algebraic),
+    // A binary node holds two child pointers, not space for a number leaf.
+    Rational(Box<Rational>),
+    Algebraic(Box<Algebraic>),
     Coordinate(Arc<IsolatedRoot>, usize),
     Add(Real, Real),
     Sub(Real, Real),
@@ -29,8 +30,10 @@ pub(crate) enum Expr {
 pub(crate) struct Node {
     pub expr: Expr,
     pub approx: Interval,
-    coarse: OnceLock<Option<Ball>>,
-    rational: OnceLock<Option<Rational>>,
+    // Most nodes in a subdivided spline net are never asked for either
+    // memo. Keep their exact definitions, not inline space for two results.
+    coarse: OnceLock<Option<Box<Ball>>>,
+    rational: OnceLock<Option<Box<Rational>>>,
     pub fast_defined: bool,
     // Construction metadata for routing an optional proof method: bit 0 means
     // an algebraic leaf outside the native quadratic/quartic routes; bit 1
@@ -80,7 +83,10 @@ impl Node {
             Expr::Rational(_) => (0, true),
         };
         let (rational, coarse) = match frozen {
-            Some((rational, coarse)) => (OnceLock::from(rational), OnceLock::from(coarse)),
+            Some((rational, coarse)) => (
+                OnceLock::from(rational.map(Box::new)),
+                OnceLock::from(coarse.map(Box::new)),
+            ),
             None => (OnceLock::new(), OnceLock::new()),
         };
         Self {
@@ -111,14 +117,14 @@ impl Node {
         self.rational
             .get()
             .expect("rational metadata dependencies must be initialized")
-            .as_ref()
+            .as_deref()
     }
 
     fn coarse_value(&self) -> Option<&Ball> {
         self.coarse
             .get()
             .expect("coarse metadata dependencies must be initialized")
-            .as_ref()
+            .as_deref()
     }
 
     fn rational_ref(&self) -> Option<&Rational> {
@@ -402,10 +408,12 @@ impl<'a> CacheTask<'a> {
         let _memo = crate::operation::Uncounted::enter();
         match self {
             Self::Rational(node) => {
-                node.rational.get_or_init(|| node.calculate_rational());
+                node.rational
+                    .get_or_init(|| node.calculate_rational().map(Box::new));
             }
             Self::Coarse(node) => {
-                node.coarse.get_or_init(|| node.calculate_coarse());
+                node.coarse
+                    .get_or_init(|| node.calculate_coarse().map(Box::new));
             }
         }
     }
@@ -473,7 +481,7 @@ impl Real {
     }
     fn rational_leaf(r: Rational) -> Self {
         let approx = Interval::from_rational(&r);
-        Self::make(Expr::Rational(r), approx, true)
+        Self::make(Expr::Rational(Box::new(r)), approx, true)
     }
     /// Exact integer leaf.
     pub fn from_i64(v: i64) -> Self {
@@ -485,7 +493,7 @@ impl Real {
         let approx = Interval::from_rational(&lo).hull(&Interval::from_rational(&hi));
         let coarse = || Ball::bounds(lo, hi, 1);
         let rational = a.as_rational().cloned();
-        Self::frozen_leaf(Expr::Algebraic(a), approx, rational, coarse)
+        Self::frozen_leaf(Expr::Algebraic(Box::new(a)), approx, rational, coarse)
     }
     /// Coordinate of a certified system root; panics for an invalid axis.
     pub fn from_root_coordinate(root: &IsolatedRoot, axis: usize) -> Self {

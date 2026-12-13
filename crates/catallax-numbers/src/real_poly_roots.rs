@@ -153,7 +153,7 @@ impl<'a> Lowering<'a> {
                 Definition::Expression(value) => {
                     let operand = |v| self.expression(v, nvars, inlined);
                     match &value.node.expr {
-                        Expr::Rational(c) => &variable - &MPoly::constant(nvars, c.clone()),
+                        Expr::Rational(c) => &variable - &MPoly::constant(nvars, (**c).clone()),
                         Expr::Algebraic(a) => {
                             let polynomial = a.defining_polynomial();
                             let terms = polynomial

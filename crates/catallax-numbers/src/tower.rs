@@ -481,7 +481,7 @@ impl Tower {
             Some(Element::Rational(r.clone()))
         } else {
             match &x.node.expr {
-                Expr::Rational(r) => Some(Element::Rational(r.clone())),
+                Expr::Rational(r) => Some(Element::Rational((**r).clone())),
                 Expr::Algebraic(a) => {
                     let p = a.defining_polynomial();
                     if p.degree() == Some(4) {

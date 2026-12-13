@@ -153,7 +153,7 @@ fn sample(piece: &TracePiece, t: f64, dec: &Decider) -> Result<[f64; 3], Refusal
             return Ok(values);
         }
     }
-    chart::position(&piece.evaluate(&Ball::from_rational(&chart::q(t), chart::BITS), dec)?)
+    chart::position(&piece.display_evaluate(&Ball::from_rational(&chart::q(t), chart::BITS), dec)?)
 }
 
 struct Sampler<'a> {

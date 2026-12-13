@@ -151,7 +151,7 @@ impl SectionTracePiece {
         &self.branch.cells[self.cell]
     }
 
-    fn parameters(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 2], Refusal> {
+    fn parameters(&self, t: &Ball, tight: bool, dec: &Decider) -> Result<[Ball; 2], Refusal> {
         let bits = t.precision();
         if bits > dec.policy().max_precision_bits
             || t.lo() < Rational::zero()
@@ -186,18 +186,19 @@ impl SectionTracePiece {
         }
         parameters[free] =
             Ball::from_rational(&free_low, bits).hull(&Ball::from_rational(&free_high, bits));
-        let solved = match self.solved_from_middle(&parameters, [&free_low, &free_high], bits, dec)
-        {
-            // Rounding can widen the free range past a clipped end, where
-            // the middle has no root in the cell. The contraction over the
-            // whole range asks for none there.
-            Err(refusal) if refusal.code == SECTION_REFUSAL => {
-                let width = coordinate.hi() - coordinate.lo();
-                self.solved_over_range(&parameters, width, bits, dec)?
+        let over_range =
+            || self.solved_over_range(&parameters, coordinate.hi() - coordinate.lo(), bits, dec);
+        parameters[cell.solved] = if tight {
+            match self.solved_from_middle(&parameters, [&free_low, &free_high], bits, dec) {
+                // Rounding can widen the free range past a clipped end, where
+                // the middle has no root in the cell. The contraction over the
+                // whole range asks for none there.
+                Err(refusal) if refusal.code == SECTION_REFUSAL => over_range()?,
+                found => found?,
             }
-            found => found?,
+        } else {
+            over_range()?
         };
-        parameters[cell.solved] = solved;
         Ok(parameters)
     }
 
@@ -502,9 +503,10 @@ impl SectionTracePiece {
         &self,
         t: &Ball,
         order: usize,
+        tight: bool,
         dec: &Decider,
     ) -> Result<[Vec<Ball>; 2], Refusal> {
-        let at = self.parameters(t, dec)?;
+        let at = self.parameters(t, tight, dec)?;
         let bits = t.precision();
         let zero = || Ball::from_rational(&Rational::zero(), bits);
         let cell = self.cell();
@@ -537,7 +539,7 @@ impl SectionTracePiece {
         order: usize,
         dec: &Decider,
     ) -> Result<Vec<[Ball; 2]>, Refusal> {
-        let parameters = self.parameter_series(t, order, dec)?;
+        let parameters = self.parameter_series(t, order, true, dec)?;
         Ok((0..=order)
             .map(|i| [parameters[0][i].clone(), parameters[1][i].clone()])
             .collect())
@@ -546,7 +548,27 @@ impl SectionTracePiece {
     /// Taylor coefficient enclosures valid at every parameter in `t`. The
     /// implicit-function recurrence divides only by a strict transverse bound.
     pub fn taylor(&self, t: &Ball, order: usize, dec: &Decider) -> Result<Vec<[Ball; 3]>, Refusal> {
-        let parameters = self.parameter_series(t, order, dec)?;
+        self.taylor_with_contraction(t, order, true, dec)
+    }
+
+    /// Display jets use the whole-range contraction to preserve edge sampling.
+    pub fn display_taylor(
+        &self,
+        t: &Ball,
+        order: usize,
+        dec: &Decider,
+    ) -> Result<Vec<[Ball; 3]>, Refusal> {
+        self.taylor_with_contraction(t, order, false, dec)
+    }
+
+    fn taylor_with_contraction(
+        &self,
+        t: &Ball,
+        order: usize,
+        tight: bool,
+        dec: &Decider,
+    ) -> Result<Vec<[Ball; 3]>, Refusal> {
+        let parameters = self.parameter_series(t, order, tight, dec)?;
         let bits = t.precision();
         let zero = || Ball::from_rational(&Rational::zero(), bits);
         let cell = self.cell();

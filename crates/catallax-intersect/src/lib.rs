@@ -423,9 +423,28 @@ impl TracePiece {
         self.enclose_jets(t, order, dec)
     }
 
-    /// Outward-rounded binary64 Taylor enclosures, using the same trace
-    /// definition and recurrence as [`Self::taylor`]. `None` means the filter
-    /// could not enclose a denominator or finite result; use `taylor` then.
+    /// Ball Taylor enclosures for display sampling. Patch sections use
+    /// whole-range contraction so tighter kernel bounds do not change the
+    /// display's subdivision or rounded positions.
+    pub fn display_taylor(
+        &self,
+        t: &Ball,
+        order: usize,
+        dec: &Decider,
+    ) -> Result<Vec<[Ball; 3]>, Refusal> {
+        match &self.coords {
+            TraceCoordinates::Section(piece) => piece.display_taylor(t, order, dec),
+            _ => self.taylor(t, order, dec),
+        }
+    }
+
+    /// Ball position enclosure for display sampling.
+    pub fn display_evaluate(&self, t: &Ball, dec: &Decider) -> Result<[Ball; 3], Refusal> {
+        Ok(self.display_taylor(t, 0, dec)?.remove(0))
+    }
+
+    /// Outward-rounded binary64 Taylor enclosures for display sampling.
+    /// Use [`Self::display_taylor`] when the filter returns `None`.
     pub fn taylor_interval(
         &self,
         t: Interval,
@@ -447,7 +466,7 @@ impl TracePiece {
                 let parameter =
                     Ball::from_rational(&lo, bits).hull(&Ball::from_rational(&hi, bits));
                 return Ok(Some(
-                    self.taylor(&parameter, order, dec)?
+                    self.display_taylor(&parameter, order, dec)?
                         .into_iter()
                         .map(|xyz| xyz.each_ref().map(Ball::to_interval))
                         .collect(),

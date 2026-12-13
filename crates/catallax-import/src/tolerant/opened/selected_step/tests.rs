@@ -3,9 +3,7 @@ use crate::{sha256_hex, tolerant::opened::open_step};
 use catallax_numbers::with_operation_budget;
 use catallax_recipe::StepId;
 
-#[path = "../../../../tests/common/mod.rs"]
-mod common;
-use common::{BoxFixture, box_step, r};
+use crate::incidence_features::common::{self, BoxFixture, box_step, r};
 
 fn two_ellipses_and_box() -> String {
     fn shifted(records: &str, offset: u64) -> String {

@@ -215,8 +215,17 @@ fn selected_elliptical_extrusion_export() {
 }
 
 #[test]
-fn selected_export_keeps_native_ellipse_when_promoted_document_exceeds_allowance() {
-    use std::fmt::Write;
+fn selected_export_keeps_each_affordable_ellipse_before_a_certified_sibling() {
+    fn shifted(records: &str, offset: u64) -> String {
+        use std::fmt::Write;
+        let mut result = String::new();
+        for record in records.split('#').skip(1) {
+            let digits = record.bytes().take_while(u8::is_ascii_digit).count();
+            let (id, rest) = record.split_at(digits);
+            write!(result, "#{}{rest}", id.parse::<u64>().unwrap() + offset).unwrap();
+        }
+        result
+    }
 
     let mut source = common::elliptical_extrusion::SOURCE
         .replace("(-2.,0.,", "(-1.,0.,")
@@ -235,14 +244,20 @@ fn selected_export_keeps_native_ellipse_when_promoted_document_exceeds_allowance
         .0
         .parse()
         .unwrap();
-    let mut shifted = String::new();
-    for record in records.split('#').skip(1) {
-        let digits = record.bytes().take_while(u8::is_ascii_digit).count();
-        let (id, rest) = record.split_at(digits);
-        write!(shifted, "#{}{rest}", id.parse::<u64>().unwrap() + 100).unwrap();
-    }
-    source = source.replace("(#41),#45", &format!("(#41,#{}),#45", sibling_root + 100));
-    source.insert_str(source.rfind("ENDSEC;").unwrap(), &shifted);
+    let second = source
+        .split_once("\nDATA;\n")
+        .unwrap()
+        .1
+        .split_once("#42=")
+        .unwrap()
+        .0;
+    let second = shifted(second, 60);
+    source = source.replace(
+        "(#41),#45",
+        &format!("(#41,#101,#{}),#45", sibling_root + 200),
+    );
+    source.insert_str(source.rfind("ENDSEC;").unwrap(), &second);
+    source.insert_str(source.rfind("ENDSEC;").unwrap(), &shifted(records, 200));
     let source = source.as_bytes();
     let digest = sha256_hex(source);
     let step = StepId::new("ellipse-with-sibling").unwrap();
@@ -260,16 +275,19 @@ fn selected_export_keeps_native_ellipse_when_promoted_document_exceeds_allowance
     let (opened, open_work) = open_at(u64::MAX);
     let opened = opened.unwrap();
     assert!(matches!(opened.body(0), Some(BodyView::Numerical(_))));
-    assert!(matches!(opened.body(1), Some(BodyView::Certified { .. })));
+    assert!(matches!(opened.body(1), Some(BodyView::Numerical(_))));
+    assert!(matches!(opened.body(2), Some(BodyView::Certified { .. })));
 
     let (mut low, mut high) = (0, open_work.used);
     while low < high {
         let middle = u64::midpoint(low, high);
         if open_at(middle).0.is_ok_and(|file| {
-            matches!(
-                file.body(0),
-                Some(BodyView::Numerical(_) | BodyView::Tolerant { .. })
-            ) && matches!(file.body(1), Some(BodyView::Certified { .. }))
+            (0..2).all(|index| {
+                matches!(
+                    file.body(index),
+                    Some(BodyView::Numerical(_) | BodyView::Tolerant { .. })
+                )
+            }) && matches!(file.body(2), Some(BodyView::Certified { .. }))
         }) {
             high = middle;
         } else {
@@ -291,17 +309,32 @@ fn selected_export_keeps_native_ellipse_when_promoted_document_exceeds_allowance
     let (promoted, promoted_work) = export(&opened, u64::MAX);
     let promoted = promoted.unwrap();
     assert_eq!(promoted.bodies()[0].proof, "numerical");
-    assert_eq!(promoted.bodies()[1].proof, "certified");
-    assert_eq!(promoted.bodies()[1].roots, baseline.bodies()[1].roots);
+    assert_eq!(promoted.bodies()[1].proof, "numerical");
+    assert_eq!(promoted.bodies()[2].proof, "certified");
+    assert_eq!(promoted.bodies()[2].roots, baseline.bodies()[2].roots);
     assert!(promoted_work.used > baseline_work.used);
+
+    let (mixed, middle) = export(&opened, promoted_work.used - 1);
+    assert!(!middle.exhausted);
+    let mixed = mixed.unwrap();
+    let [first, second, certified] = mixed.bodies() else {
+        panic!("expected three prototypes")
+    };
+    assert_eq!(
+        (first.proof, second.proof, certified.proof),
+        ("numerical", "native_sampled", "certified")
+    );
+    assert_eq!(second.roots, baseline.bodies()[1].roots);
+    assert_eq!(certified.roots, baseline.bodies()[2].roots);
 
     let (native, bounded) = export(&opened, baseline_work.used);
     assert!(!bounded.exhausted);
     let native = native.unwrap();
     assert_eq!(native.bytes(), baseline.bytes());
-    let [body, sibling] = native.bodies() else {
-        panic!("expected two exported prototypes");
+    let [body, second, sibling] = native.bodies() else {
+        panic!("expected three exported prototypes");
     };
+    assert_eq!(second.proof, "native_sampled");
     assert_eq!(body.proof, "native_sampled");
     assert_eq!(body.tier, Tier::TolerantSolid);
     assert_eq!(body.counts[0], 3);
@@ -313,8 +346,10 @@ fn selected_export_keeps_native_ellipse_when_promoted_document_exceeds_allowance
         .into_iter()
         .map(|model| model.entity)
         .collect();
-    assert_eq!(roots, [body.roots[0], sibling.roots[0]]);
-    assert!(matches!(opened.body(0), Some(BodyView::Numerical(_))));
+    assert_eq!(roots, [body.roots[0], second.roots[0], sibling.roots[0]]);
+    for index in 0..2 {
+        assert!(matches!(opened.body(index), Some(BodyView::Numerical(_))));
+    }
 }
 
 #[test]

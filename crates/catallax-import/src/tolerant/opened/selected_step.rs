@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{Decider, Refusal, operation_work_left, shared_attempt};
+use catallax_numbers::{Decider, Refusal, operation_work_left, refund_on_refusal, shared_attempt};
 use serde::Serialize;
 
 use super::{BodyView, OpenedStep, Storage, Tier, admission::NativeBodyFrame};
@@ -279,7 +279,7 @@ impl OpenedStep {
             .checked_add(1)
             .ok_or_else(|| bad("STEP entity index overflow"))?;
         let write_body = |index: usize,
-                          fallback: Option<(usize, Option<NativeBodyFrame>)>,
+                          fallback: Option<(usize, Option<&NativeBodyFrame>)>,
                           changes: &mut Graph,
                           next: &mut u64,
                           dec: &mut Decider| {
@@ -317,14 +317,14 @@ impl OpenedStep {
                     )
                 }
                 BodyView::Tolerant { import, body } => {
-                    let file = match frame {
-                        Some(frame) => import.export_body_frame(body, frame, dec),
-                        None => import.export_body(body, dec),
+                    let bytes = match frame {
+                        Some(frame) => import.export_reserved_frame(body, frame, dec),
+                        None => import.export_body(body, dec).map(|file| file.into_bytes()),
                     }
                     .map_err(source_error)?;
                     let selected = &import.bodies()[body];
                     (
-                        file.into_bytes(),
+                        bytes,
                         "native_sampled",
                         selected.definition().maximum_tolerance_mm().to_string(),
                         import.source_unit_factors(),
@@ -370,7 +370,7 @@ impl OpenedStep {
                             .checked_add(count as u64)
                             .and_then(|n| n.checked_add(4))
                             .ok_or_else(|| bad("STEP entity index overflow"))?;
-                        deferred.push((index, slot, Some((start, frame))));
+                        deferred.push((index, slot, Some((start..next, frame))));
                         continue;
                     }
                     Err(error) if super::control_refusal(&error) => {
@@ -445,23 +445,106 @@ impl OpenedStep {
 
         dec.check_deadline_if_set()?;
         drop(changes.split_off(&next));
-        for (index, slot, reserved) in deferred {
+        for &(index, _, _) in &deferred {
             changes.remove(&source_entities[index]);
-            let mut reserved_next;
-            let (cursor, frame) = match reserved {
-                Some((start, frame)) => {
-                    reserved_next = start;
-                    (&mut reserved_next, Some(frame))
+        }
+
+        type Saved = Option<(std::ops::Range<u64>, NativeBodyFrame)>;
+        let native = |&(index, slot, ref reserved): &(usize, usize, Saved),
+                      changes: &mut Graph,
+                      next: &mut u64,
+                      dec: &mut Decider| {
+            if let Some((range, frame)) = reserved {
+                let mut cursor = range.start;
+                write_body(index, Some((slot, Some(frame))), changes, &mut cursor, dec)
+            } else {
+                write_body(index, Some((slot, None)), changes, next, dec)
+            }
+        };
+
+        // A single failed promotion has no cheaper mixed selection to try.
+        if deferred.len() == 1 {
+            bodies.push(native(&deferred[0], &mut changes, &mut next, dec)?);
+            return write_document(&changes, bodies, dec);
+        }
+
+        // Keep each affordable prefix choice. Its budget must still cover a
+        // complete file with the remaining siblings native, including the
+        // final byte charge. A provisional suffix never supplies emitted data.
+        for (pos, entry) in deferred.iter().enumerate() {
+            let start = next;
+            let index = entry.0;
+            let len = bodies.len();
+            let tail = &deferred[pos + 1..];
+            if tail.is_empty() {
+                let (full, spent) =
+                    shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
+                        bodies.push(write_body(index, None, &mut changes, &mut next, dec)?);
+                        write_document(&changes, bodies.clone(), dec)
+                    });
+                if spent.is_none() {
+                    return full;
                 }
-                None => (&mut next, None),
-            };
-            bodies.push(write_body(
-                index,
-                Some((slot, frame)),
-                &mut changes,
-                cursor,
-                dec,
-            )?);
+            } else {
+                let chosen: Result<(), Option<Refusal>> = refund_on_refusal(|| {
+                    let (body, spent) =
+                        shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
+                            write_body(index, None, &mut changes, &mut next, dec)
+                        });
+                    if spent.is_some() {
+                        return Err(None);
+                    }
+                    bodies.push(body.map_err(Some)?);
+                    let after = next;
+                    let mut touched = 0;
+                    // Only ask whether this suffix fits. Return its reservations
+                    // even on success: the real suffix will be chosen and paid
+                    // once, and may contain numerical geometry instead.
+                    let fits = refund_on_refusal(|| {
+                        let (file, spent) =
+                            shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
+                                for later in tail {
+                                    touched += 1;
+                                    bodies.push(native(later, &mut changes, &mut next, dec)?);
+                                }
+                                write_document(&changes, bodies.clone(), dec)
+                            });
+                        Err::<(), _>(if spent.is_some() {
+                            Ok(false)
+                        } else {
+                            file.map(|_| true)
+                        })
+                    })
+                    .unwrap_err();
+                    bodies.truncate(len + 1);
+                    drop(changes.split_off(&after));
+                    for (later, _, reserved) in &tail[..touched] {
+                        changes.remove(&source_entities[*later]);
+                        if let Some((range, _)) = reserved {
+                            for id in range.clone() {
+                                changes.remove(&id);
+                            }
+                        }
+                    }
+                    next = after;
+                    if fits.map_err(Some)? {
+                        Ok(())
+                    } else {
+                        Err(None)
+                    }
+                });
+                match chosen {
+                    Ok(()) => continue,
+                    Err(Some(error)) => return Err(error),
+                    Err(None) => {}
+                }
+            }
+            dec.check_deadline_if_set()?;
+            drop(changes.split_off(&start));
+            changes.remove(&source_entities[index]);
+            next = start;
+            bodies.truncate(len);
+            bodies.push(native(entry, &mut changes, &mut next, dec)?);
         }
         write_document(&changes, bodies, dec)
     }

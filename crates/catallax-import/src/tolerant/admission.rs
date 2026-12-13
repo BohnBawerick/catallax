@@ -631,11 +631,31 @@ impl TolerantImport {
         frame: NativeBodyFrame,
         dec: &mut Decider,
     ) -> Result<NativeStepFile, Error> {
-        let NativeBodyFrame {
-            built,
-            root,
-            mut reached,
-        } = frame;
+        let bytes = self.write_body_frame(index, &frame.built, frame.root, frame.reached, dec)?;
+        Ok(NativeStepFile {
+            bytes,
+            body_roots: frame.built.body_roots,
+            checks: frame.built.checks,
+        })
+    }
+
+    pub(super) fn export_reserved_frame(
+        &self,
+        index: usize,
+        frame: &NativeBodyFrame,
+        dec: &mut Decider,
+    ) -> Result<Vec<u8>, Error> {
+        self.write_body_frame(index, &frame.built, frame.root, frame.reached.clone(), dec)
+    }
+
+    fn write_body_frame(
+        &self,
+        index: usize,
+        built: &step::Rebuilt,
+        root: u64,
+        mut reached: BTreeSet<u64>,
+        dec: &mut Decider,
+    ) -> Result<Vec<u8>, Error> {
         let body = &self.bodies[index];
         let metadata = serde_json::to_string(&ExportEvidence {
             export_scope: "body_local_geometry",
@@ -653,19 +673,14 @@ impl TolerantImport {
             &mut reached,
             dec,
         )?;
-        let bytes = self.parsed.write_step_graph(
+        Ok(self.parsed.write_step_graph(
             &built.changes,
             schemas,
             &metadata,
             Some(reached),
             crate::geometry_source::StepGraphKind::Native,
             dec,
-        )?;
-        Ok(NativeStepFile {
-            bytes,
-            body_roots: built.body_roots,
-            checks: built.checks,
-        })
+        )?)
     }
     /// Source-to-OCCT dimensional factors for independent native export checks.
     /// These describe source units, not an adjustment made by a repair.

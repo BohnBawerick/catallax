@@ -630,6 +630,26 @@ The delivery measurements above are from `6ee35aba239ab43c095314e135f4296e5ac596
 
 The measured delivery outcomes therefore carry to the fixed kernel. Elapsed times remain measurements of the earlier revision; the comparison did not remeasure them.
 
+### Winding and selector replay
+
+Kernel `d1194775754800f89d9591e0c0e5e78de325f6b2`, main `3ffb77c2023775ab29d19c0deec79fbb532fa5ad`, P1 `7a86b7ccac26b0c7a116451ec05747c9a5dd89cd`. The [1,714 census rows](p22-batch3-delivery-census.csv) cover both allowances. No control lost a checked whole-file export. No file newly refused or reached the deadline against main. Neither P8 group gained a checked whole-file export against P1:
+
+| Cohort | Files | Checked at 20M (P1 / main / kernel) | Checked uncapped (P1 / main / kernel) |
+|---|---:|---:|---:|
+| P8 without surface models | 26 | 0 / 0 / 0 | 0 / 0 / 0 |
+| P8 with surface models | 9 | 0 / 0 / 0 | 0 / 0 / 0 |
+| Controls | 822 | 772 / 779 / 779 | 822 / 822 / 822 |
+
+The no-new-deadline condition holds against main, **not against P1**. Uncapped `00009206` was the only timeout: 600.152 s on main and 600.143 s on the kernel. P1 returned a partial opening in 79.5 s.
+
+**What exported.** In `00004060`, solid `#78`, shell `#148`, face `#61` exported with four fitted pcurves in its original and descending orientations. On both 55.8695242 mm and 60.0146717 mm rims the written selectors matched the active end knots. The reader measured zero seam gap in the original, descending and handover files. The largest edge-to-surface gap at 33 samples per rim was 0.000593 mm. On `00008292` the four cylindrical neighbours `#63`, `#67`, `#93` and `#109` exported 20 pcurve uses; the largest sampled gap was 0.000242 mm. These are face results, not whole-file admissions.
+
+Eight stock readbacks covered both allowances on both revisions. The aligned ellipse rebuilt as a valid three-face solid and occurrence: native sampled on main, numerical on the kernel. The mixed cone-and-ellipse stock kept main’s native document byte for byte: eight faces, 16 edges, 12 vertices; the raw solid was invalid and the occurrence valid. Separately, at one significant digit the written upper selector on the zero-phase unit-major-radius ellipse is `6`, not a full turn. Selected export kept the native prototypes and the certified sibling. With one unit left at the winding proof, only the exhausted prototype fell back.
+
+**Work and selection.** No unchanged case increased charged work. Elapsed time rose by over 10% on two solid-only P8 files, one surface-model P8 file and no controls at 20M; uncapped, the counts were three, zero and 16. Two uncapped openings changed: `00000449` rose from 1,000,324,183 to 1,157,897,585 units (+15.75%); `00003119` rose from 25,471,606 to 28,709,948 (+12.71%). Export of `00003119` fell from 14,903,990 to 14,735,231 units. Body 4 gained numerical proof, but its own raw root was `invalid_after_builder`; none of the seven exported prototypes was raw-valid.
+
+The [90 prototype comparisons](p22-batch3-delivery-00000449.csv) follow every `00000449` occurrence at each export allowance. At 137,881,820 and 140,000,000 units, all 30 closures and the complete document matched main (`bb5055d9db95f4394e45e982420deeaf6889d38adafb36ee9034ae71e359274d`). Body 28 kept its native geometry. Uncapped, only body 28 changed to numerical; export cost 146,936,823 units against main’s 137,881,820, and the kernel document hash was `44139ae539a6f52d8dcb6e14c4e4e8366694cee98829ae4d20d5cd028fd33734`. The other 29 closures kept all 110,722 records (including certified bodies 7 and 22). All 105,265 surrounding records, the non-body report and the header/footer matched at every allowance.
+
 ### Deferred geometry
 
 See the [admission limits](../pieces/08-step-import-repair.md#spline-retries-in-opened-step) for deferred elliptic rims and cylindrical cutouts. One cap-clearance example is a centered ellipse with semiaxes 4 and 0.5 mm in a 10 × 2 mm cap. The ellipse clears the long sides by 0.5 mm, while its enclosing disk crosses them. The disk check also limits coverage of disjoint elongated bores and elliptic tubes.

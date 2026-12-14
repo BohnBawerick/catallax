@@ -9,7 +9,7 @@ use crate::incidence_features::common::{self, BoxFixture, box_step, r};
 mod selected_ellipse;
 use selected_ellipse::{assert_selected_ellipse, selected_faces};
 
-fn two_ellipses_and_box() -> String {
+fn two_ellipses_and_box(box_in_middle: bool) -> String {
     fn shifted(records: &str, offset: u64) -> String {
         use std::fmt::Write;
         let mut result = String::new();
@@ -45,11 +45,16 @@ fn two_ellipses_and_box() -> String {
         .split_once("#42=")
         .unwrap()
         .0;
-    let second = shifted(second, 60);
-    source = source.replace(
-        "(#41),#45",
-        &format!("(#41,#101,#{}),#45", sibling_root + 200),
-    );
+    let second_offset = if box_in_middle { 1000 } else { 60 };
+    let second = shifted(second, second_offset);
+    let b = 41 + second_offset;
+    let certified = sibling_root + 200;
+    let roots = if box_in_middle {
+        format!("(#41,#{certified},#{b}),#45")
+    } else {
+        format!("(#41,#{b},#{certified}),#45")
+    };
+    source = source.replace("(#41),#45", &roots);
     source.insert_str(source.rfind("ENDSEC;").unwrap(), &second);
     source.insert_str(source.rfind("ENDSEC;").unwrap(), &shifted(records, 200));
     source
@@ -57,7 +62,7 @@ fn two_ellipses_and_box() -> String {
 
 #[test]
 fn only_the_unfunded_prototype_falls_back() {
-    let source = two_ellipses_and_box();
+    let source = two_ellipses_and_box(false);
     let opened = open_for_selected_export(&source);
     let export = |unfunded: &[usize]| {
         let (file, work) = with_operation_budget(2_000_000, || {
@@ -88,6 +93,55 @@ fn only_the_unfunded_prototype_falls_back() {
         assert_mixed_prototypes(&source, &mixed, index);
         assert!(matches!(opened.body(index), Some(BodyView::Numerical(_))));
     }
+}
+
+#[test]
+fn earlier_promotion_wins_across_a_certified_body() {
+    use crate::numerical::StepImport;
+    let mut opened = open_for_selected_export(&two_ellipses_and_box(true));
+    // Give each numerical export a genuine extra byte cost. With the small
+    // source names, emitting both numerical ellipses is cheaper than either mix.
+    for index in [0, 2] {
+        let Storage::PromotedNative(admitted, _) = &mut opened.bodies[index].storage else {
+            panic!("expected promotable ellipse {index}");
+        };
+        let StepImport::Numerical(admitted) = admitted.as_mut() else {
+            panic!("expected a numerical ellipse");
+        };
+        let body = &mut admitted.bodies_mut()[0].1;
+        let mut definition = body.definition().clone();
+        definition.name = "x".repeat(100_000);
+        *body = body
+            .rebuild(definition, body.options().clone(), &mut Decider::default())
+            .unwrap();
+    }
+    let priced = |unfunded: &[usize]| {
+        let (file, work) = with_operation_budget(10_000_000, || {
+            opened.compose_selected_step(&mut Decider::default(), unfunded)
+        });
+        (file.unwrap(), work.used)
+    };
+    let (a, cost_a) = priced(&[2]);
+    let (b, cost_b) = priced(&[0]);
+    let (_, both) = priced(&[]);
+    let limit = cost_a.max(cost_b);
+    assert!(limit < both);
+    assert_eq!(a.bodies()[0].proof, "numerical");
+    assert_eq!(b.bodies()[2].proof, "numerical");
+    let (actual, work) = with_operation_budget(limit, || {
+        opened.export_step_document(&mut Decider::default())
+    });
+    assert!(!work.exhausted);
+    let actual = actual.unwrap();
+    let parsed = ParsedStep::read(actual.bytes(), &mut Decider::default()).unwrap();
+    let [first, certified, last] = actual.bodies() else {
+        panic!("expected ellipse, box, ellipse");
+    };
+    assert_eq!((first.source_entity, last.source_entity), (41, 1041));
+    assert_eq!(first.roots, [assert_selected_ellipse(&parsed, 41, true)]);
+    assert_eq!(certified.proof, "certified");
+    assert_eq!(certified.roots, b.bodies()[1].roots);
+    assert_eq!(last.roots, [assert_selected_ellipse(&parsed, 1041, false)]);
 }
 
 fn open_for_selected_export(source: &str) -> OpenedStep {
@@ -131,7 +185,7 @@ fn selected_export_falls_back_after_private_numerical_work_exhaustion() {
     use catallax_step::numerical::build;
     use catallax_topology::numerical::DEFAULT_WORK;
 
-    let source = two_ellipses_and_box();
+    let source = two_ellipses_and_box(false);
     let mut opened = open_for_selected_export(&source);
     let Storage::PromotedNative(admitted, _) = &mut opened.bodies[0].storage else {
         panic!("the first ellipse needs an available native fallback");

@@ -458,7 +458,8 @@ impl OpenedStep {
             .map_err(Into::into)
         };
 
-        deferred.sort_by_key(|(_, _, reserved)| reserved.is_some());
+        // Reservations preserve STEP instance numbers, not promotion priority.
+        // Both attempts visit the candidates in their original document order.
         let (promoted, refunded) =
             shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
                 let mut promoted_bodies = bodies.clone();

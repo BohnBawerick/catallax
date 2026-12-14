@@ -977,7 +977,7 @@ fn circle_clearance(
                 let edge = edges
                     .get(trim.edge)
                     .ok_or_else(|| bad("trim", "trim names an unknown edge"))?;
-                if matches!(&edge.curve, Curve::Circle(_)) {
+                if let Curve::Circle(arc) = &edge.curve {
                     // The complete projected ellipse bounds every retained arc.
                     // Its enclosing and inscribed disks certify both nesting
                     // directions without trusting the arc's endpoint chords.

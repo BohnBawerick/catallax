@@ -977,18 +977,13 @@ fn circle_clearance(
                 let edge = edges
                     .get(trim.edge)
                     .ok_or_else(|| bad("trim", "trim names an unknown edge"))?;
-                if let Curve::Circle(arc) = &edge.curve {
+                if matches!(&edge.curve, Curve::Circle(_)) {
                     // The complete projected ellipse bounds every retained arc.
                     // Its enclosing and inscribed disks certify both nesting
                     // directions without trusting the arc's endpoint chords.
                     let other = projected_circle(
                         face,
-                        Conic {
-                            center: &arc.center,
-                            normal: &arc.normal,
-                            enclosing_squared: &arc.radius_sq,
-                            inscribed_squared: None,
-                        },
+                        Conic::from_curve(&edge.curve).expect("circle has a conic projection"),
                         true,
                         tolerance,
                         dec,

@@ -128,7 +128,7 @@ fn assert_mixed_prototypes(source: &str, selected: &SelectedStepFile, native_ind
 #[test]
 fn selected_export_falls_back_after_private_numerical_work_exhaustion() {
     use crate::numerical::StepImport;
-    use catallax_step::numerical::{PRIVATE_WORK_EXHAUSTED, build};
+    use catallax_step::numerical::build;
     use catallax_topology::numerical::DEFAULT_WORK;
 
     let source = two_ellipses_and_box();
@@ -151,7 +151,7 @@ fn selected_export_falls_back_after_private_numerical_work_exhaustion() {
     assert!(!catallax_numbers::operation_budget_active());
     assert_eq!(
         build(body, &Default::default(), &mut dec).unwrap_err().code,
-        PRIVATE_WORK_EXHAUSTED
+        "numbers.operation-budget"
     );
     let selected = opened.export_step_document(&mut dec).unwrap();
     assert_mixed_prototypes(&source, &selected, 0);

@@ -81,6 +81,40 @@ fn control(gap: bool) -> catallax_topology::numerical::NumericalBody {
         source::build(d, opts, &mut Decider::default()).unwrap()
     }
 }
+
+#[test]
+fn standalone_numerical_writes_keep_the_operation_budget_refusal() {
+    let body = control(false);
+    let mut definition = body.definition().clone();
+    definition.name = "x".repeat(source::DEFAULT_WORK as usize);
+    let mut dec = Decider::default();
+    let body = body
+        .rebuild(definition, body.options().clone(), &mut dec)
+        .unwrap();
+    let options = NumericalStepOptions::default();
+    assert_eq!(
+        numerical::build(&body, &options, &mut dec)
+            .unwrap_err()
+            .code,
+        "numbers.operation-budget"
+    );
+    assert_eq!(
+        numerical::audit_written(&body, &options, &mut dec)
+            .unwrap_err()
+            .code,
+        "numbers.operation-budget"
+    );
+    let (file, work) =
+        with_operation_budget(u64::MAX, || numerical::build(&body, &options, &mut dec));
+    assert!(!work.exhausted);
+    let file = file.unwrap();
+    assert!(file.bytes().len() as u64 > source::DEFAULT_WORK);
+    assert_eq!(
+        file.check_written(file.bytes(), &mut dec).unwrap_err().code,
+        "numbers.operation-budget"
+    );
+}
+
 #[test]
 fn n03_numerical_two_loop_and_repaired_controls_are_reread() {
     let capture = std::env::var("CATALLAX_N03_CAPTURE").ok();

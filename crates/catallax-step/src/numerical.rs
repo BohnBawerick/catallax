@@ -27,8 +27,32 @@ mod curved;
 mod rounding;
 pub use rounding::{RoundingError, RoundingErrors, RoundingLevers};
 
-/// Refusal code for exhaustion of the numerical writer's own work allowance.
-pub const PRIVATE_WORK_EXHAUSTED: &str = "step.numerical-work-exhausted";
+/// An unavailable numerical prototype or a refusal from the writer.
+#[derive(Debug)]
+pub enum SelectionWriteError {
+    /// The numerical writer exhausted its own work allowance.
+    PrivateWorkExhausted,
+    /// The writer refused for another reason, including a caller's exhausted allowance.
+    Refused(Refusal),
+}
+
+impl From<Refusal> for SelectionWriteError {
+    fn from(error: Refusal) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl From<SelectionWriteError> for Refusal {
+    fn from(error: SelectionWriteError) -> Self {
+        match error {
+            SelectionWriteError::PrivateWorkExhausted => Refusal::new(
+                "numbers.operation-budget",
+                "numerical STEP exhausted its work allowance",
+            ),
+            SelectionWriteError::Refused(error) => error,
+        }
+    }
+}
 
 /// Controls fixed before a numerical export. They do not change source tolerance.
 #[derive(Clone, Debug)]
@@ -239,18 +263,20 @@ impl NumericalStep {
     /// to this checked artifact and the seam syntax contract.
     /// This is not an OCCT import, healing, geometric certification or proof.
     pub fn check_written(&self, reread: &[u8], dec: &mut Decider) -> Result<(), Refusal> {
-        guarded(|| {
-            if reread.len() != self.bytes.len() {
-                return Err(bad("file-changed", "reread file length differs"));
-            }
-            dec.charge_work(reread.len() as u64)?;
-            if reread != self.bytes {
-                return Err(bad("file-changed", "reread file bytes differ"));
-            }
-            crate::check_seams(reread)?;
-            dec.check_deadline()?;
-            Ok(())
-        })
+        guarded(|| self.check_written_inner(reread, dec)).map_err(Into::into)
+    }
+
+    fn check_written_inner(&self, reread: &[u8], dec: &mut Decider) -> Result<(), Refusal> {
+        if reread.len() != self.bytes.len() {
+            return Err(bad("file-changed", "reread file length differs"));
+        }
+        dec.charge_work(reread.len() as u64)?;
+        if reread != self.bytes {
+            return Err(bad("file-changed", "reread file bytes differ"));
+        }
+        crate::check_seams(reread)?;
+        dec.check_deadline()?;
+        Ok(())
     }
 }
 fn bad(kind: &str, detail: impl Into<String>) -> Refusal {
@@ -266,18 +292,15 @@ fn bad(kind: &str, detail: impl Into<String>) -> Refusal {
     };
     Refusal::new(code, detail)
 }
-fn guarded<T>(run: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
+fn guarded<T>(run: impl FnOnce() -> Result<T, Refusal>) -> Result<T, SelectionWriteError> {
     if operation_budget_active() {
-        return run();
+        return run().map_err(Into::into);
     }
     let (result, work) = with_operation_budget(DEFAULT_WORK, run);
     if work.exhausted {
-        Err(Refusal::new(
-            PRIVATE_WORK_EXHAUSTED,
-            "numerical STEP exhausted its work allowance",
-        ))
+        Err(SelectionWriteError::PrivateWorkExhausted)
     } else {
-        result
+        result.map_err(Into::into)
     }
 }
 fn rational_point(p: &Point3) -> Result<[Rational; 3], Refusal> {
@@ -806,7 +829,18 @@ pub fn build(
     options: &NumericalStepOptions,
     dec: &mut Decider,
 ) -> Result<NumericalStep, Refusal> {
-    write(body, options, false, dec)
+    write(body, options, false, dec).map_err(Into::into)
+}
+
+/// Builds and rereads a selected prototype, distinguishing private exhaustion from refusal.
+pub fn build_for_selection(
+    body: &NumericalBody,
+    options: &NumericalStepOptions,
+    dec: &mut Decider,
+) -> Result<NumericalStep, SelectionWriteError> {
+    let file = write(body, options, false, dec)?;
+    guarded(|| file.check_written_inner(file.bytes(), dec))?;
+    Ok(file)
 }
 
 /// Writes the file as [`build`] does and then admits the values it wrote: the
@@ -838,7 +872,7 @@ fn write(
     options: &NumericalStepOptions,
     audit: bool,
     dec: &mut Decider,
-) -> Result<NumericalStep, Refusal> {
+) -> Result<NumericalStep, SelectionWriteError> {
     guarded(|| {
         let (prepared, receiver) = match &options.receiver {
             Some(profile) => {

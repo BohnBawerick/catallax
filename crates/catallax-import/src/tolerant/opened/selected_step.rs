@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Refusal, operation_work_left, refund_on_refusal, shared_attempt};
+use catallax_step::numerical::{SelectionWriteError, build_for_selection};
 use serde::Serialize;
 
 use super::{BodyView, OpenedStep, Storage, Tier, admission::NativeBodyFrame};
@@ -327,8 +328,7 @@ impl OpenedStep {
                         // Exercise the real exhaustion/refund path for this prototype only.
                         dec.charge_work(operation_work_left().expect("bounded writer test") + 1)?;
                     }
-                    let file = catallax_step::numerical::build(body, &Default::default(), dec)?;
-                    file.check_written(file.bytes(), dec)?;
+                    let file = build_for_selection(body, &Default::default(), dec)?;
                     (
                         file.bytes().to_vec(),
                         "numerical",
@@ -356,7 +356,7 @@ impl OpenedStep {
             };
             let (roots, counts) =
                 insert_prototype(source, &bytes, source_entity, changes, next, dec)?;
-            Ok::<_, Refusal>(SelectedStepBody {
+            Ok::<_, SelectionWriteError>(SelectedStepBody {
                 source_index: index,
                 source_entity,
                 roots,
@@ -447,13 +447,15 @@ impl OpenedStep {
         let native = |&(index, slot, ref reserved): &(usize, usize, Saved),
                       changes: &mut Graph,
                       next: &mut u64,
-                      dec: &mut Decider| {
+                      dec: &mut Decider|
+         -> Result<SelectedStepBody, Refusal> {
             if let Some((range, frame)) = reserved {
                 let mut cursor = range.start;
                 write_body(index, Some((slot, Some(frame))), changes, &mut cursor, dec)
             } else {
                 write_body(index, Some((slot, None)), changes, next, dec)
             }
+            .map_err(Into::into)
         };
 
         deferred.sort_by_key(|(_, _, reserved)| reserved.is_some());
@@ -464,10 +466,7 @@ impl OpenedStep {
                 for entry in &deferred {
                     let body =
                         match write_body(entry.0, None, &mut changes, &mut promoted_next, dec) {
-                            Err(error)
-                                if error.code
-                                    == catallax_step::numerical::PRIVATE_WORK_EXHAUSTED =>
-                            {
+                            Err(SelectionWriteError::PrivateWorkExhausted) => {
                                 dec.check_deadline_if_set()?;
                                 native(entry, &mut changes, &mut promoted_next, dec)?
                             }
@@ -519,7 +518,7 @@ impl OpenedStep {
                     if spent.is_some() {
                         return Err(None);
                     }
-                    bodies.push(body.map_err(Some)?);
+                    bodies.push(body.map_err(|error| Some(error.into()))?);
                     let after = next;
                     let mut touched = 0;
                     // Only ask whether this suffix fits. Return its reservations

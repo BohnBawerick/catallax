@@ -221,6 +221,212 @@ fn selected_elliptical_extrusion_export() {
 }
 
 #[test]
+fn shifted_elliptic_wall_writes_an_elementary_seam_on_both_sheets() {
+    use catallax_shapes::{BSplineCurve, Curve, Point3, Surface};
+    use catallax_topology::{Sense, numerical as n};
+
+    let source = common::elliptical_extrusion::SOURCE
+        .replace("(-2.,0.,", "(1.,0.,")
+        .replace(",2.,1.);", ",1.,0.5);");
+    let opened = open(&source);
+    let Some(BodyView::Numerical(body)) = opened.body(0) else {
+        panic!("expected a numerical elliptic extrusion");
+    };
+    let mut definition = body.definition().clone();
+    let mut dec = Decider::default();
+    let period = catallax_numbers::Ball::pi(128).mid() * r("2");
+    let wall = definition
+        .faces
+        .iter_mut()
+        .find(|face| matches!(face.surface, Surface::EllipticCylinder(_)))
+        .unwrap();
+    let minimum_u = wall.loops[0]
+        .iter()
+        .flat_map(|trim| &trim.uv)
+        .map(|point| &point[0])
+        .min()
+        .unwrap();
+    let shift = &period - minimum_u;
+    let mut bindings = Vec::new();
+    let mut seam_parameters = None;
+    for (use_index, trim) in wall.loops[0].iter_mut().enumerate() {
+        for point in &mut trim.uv {
+            point[0] = &point[0] + &shift;
+        }
+        let edge = &definition.edges[trim.edge];
+        if !matches!(edge.curve, Curve::Line(_)) {
+            continue;
+        }
+        let mut parameters = edge.parameters.clone();
+        parameters.sort();
+        let [lo, hi] = parameters.each_ref();
+        let mut ends = trim.uv.clone();
+        if (trim.sense == Sense::Same) != (edge.parameters[0] < edge.parameters[1]) {
+            ends.reverse();
+        }
+        let controls = ends
+            .map(|[u, v]| Point3::new(u.into(), v.into(), 0.into()))
+            .to_vec();
+        let curve = BSplineCurve::new(
+            1,
+            vec![lo.clone(), lo.clone(), hi.clone(), hi.clone()],
+            controls,
+            vec![catallax_numbers::Real::one(); 2],
+            &mut dec,
+        )
+        .unwrap();
+        bindings.push(n::NumericalNativeTrim {
+            face: wall.key.clone(),
+            boundary: 0,
+            use_index,
+            edge: edge.key.clone(),
+            tag: n::CopyTag::Independent,
+            curve,
+        });
+        seam_parameters = Some(parameters.map(|parameter| parameter.to_f64_nearest()));
+    }
+    assert_eq!(bindings.len(), 2);
+    let shifted = n::build(definition.clone(), body.options().clone(), &mut dec).unwrap();
+    for binding in bindings {
+        let error = n::build_with_native_trims(
+            definition.clone(),
+            vec![binding],
+            body.options().clone(),
+            &mut dec,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "numerical.invalid-trim");
+        assert_eq!(
+            error.detail,
+            "an elliptic wall seam requires its elementary trim"
+        );
+    }
+    let file = catallax_step::numerical::build(&shifted, &Default::default(), &mut dec).unwrap();
+    assert_written_elliptic_wall_loop(file.bytes(), seam_parameters.unwrap(), &mut dec);
+}
+
+fn assert_written_elliptic_wall_loop(bytes: &[u8], seam_parameters: [f64; 2], dec: &mut Decider) {
+    use catallax_import::geometry_source::{AngleUnit, Curve, Geometry, Surface, TrimSelect};
+    use catallax_import::tolerant::native::{NativeLocation, NativeUvCurve};
+
+    let parsed = ParsedStep::read(bytes, dec).unwrap();
+    let (wall, bound) = parsed
+        .entities()
+        .find_map(|face| match parsed.topology(face, dec) {
+            Ok(Topology::Face {
+                surface: Some(surface),
+                bounds,
+                ..
+            }) if matches!(
+                parsed.geometry(surface, dec),
+                Ok(Geometry::Surface(Surface::Extrusion(..)))
+            ) =>
+            {
+                assert_eq!(bounds.len(), 1);
+                Some((surface, bounds[0]))
+            }
+            _ => None,
+        })
+        .unwrap();
+    let Topology::FaceBound { loop_id, .. } = parsed.topology(bound, dec).unwrap() else {
+        panic!("expected a wall bound");
+    };
+    let Topology::EdgeLoop(uses) = parsed.topology(loop_id, dec).unwrap() else {
+        panic!("expected a wall loop");
+    };
+    assert_eq!(uses.len(), 4);
+    let mut segments = Vec::new();
+    for edge_use in uses {
+        let Topology::OrientedEdge(edge, forward) = parsed.topology(edge_use, dec).unwrap() else {
+            panic!("expected an oriented edge");
+        };
+        let Topology::Edge {
+            curve: Some(curve),
+            same_sense: Some(sense),
+            ..
+        } = parsed.topology(edge, dec).unwrap()
+        else {
+            panic!("expected an edge curve");
+        };
+        let Geometry::Curve(Curve::SurfaceCurve(_, associated, _, seam)) =
+            parsed.geometry(curve, dec).unwrap()
+        else {
+            panic!("expected pcurves on the wall");
+        };
+        let mut branches = Vec::new();
+        for pcurve in associated {
+            let Geometry::Curve(Curve::Pcurve(surface, representation)) =
+                parsed.geometry(pcurve, dec).unwrap()
+            else {
+                panic!("expected a pcurve");
+            };
+            if surface != wall {
+                continue;
+            }
+            let items = parsed.representation(representation).unwrap().items;
+            let [item] = items.as_slice() else {
+                panic!("expected one curve in the pcurve representation");
+            };
+            let parameters = match parsed.geometry(*item, dec).unwrap() {
+                Geometry::Curve(Curve::Line(..)) if seam => seam_parameters,
+                Geometry::Curve(Curve::Trimmed(_, [lo, hi], true, _)) if !seam => {
+                    let ([TrimSelect::Parameter(lo)], [TrimSelect::Parameter(hi)]) =
+                        (lo.as_slice(), hi.as_slice())
+                    else {
+                        panic!("expected finite rim selectors");
+                    };
+                    [lo.to_f64_nearest(), hi.to_f64_nearest()]
+                }
+                _ => panic!("expected an elementary seam or a finite rim"),
+            };
+            let uv = NativeUvCurve::from_source(&parsed, pcurve, &r("1"), AngleUnit::Radians, dec)
+                .unwrap();
+            let mut ends = parameters.map(|parameter| {
+                uv.sample(
+                    NativeLocation {
+                        chart: 0,
+                        parameters: [parameter, 0.],
+                    },
+                    dec,
+                )
+                .unwrap()
+                .0
+            });
+            if forward != sense {
+                ends.reverse();
+            }
+            branches.push((pcurve, ends));
+        }
+        assert_eq!(branches.len(), if seam { 2 } else { 1 });
+        segments.push(branches);
+    }
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-10;
+    let mut seam_uses = std::collections::BTreeSet::new();
+    for (i, branches) in segments.iter().enumerate() {
+        if let [(_, [[a, _], [b, _]])] = branches.as_slice() {
+            assert!(a.min(*b).abs() < 1e-10);
+            assert!((a.max(*b) - std::f64::consts::TAU).abs() < 1e-10);
+        } else {
+            let [(_, [_, incoming])] = segments[(i + 3) % 4].as_slice() else {
+                panic!("expected a rim before the seam");
+            };
+            let [(_, [outgoing, _])] = segments[(i + 1) % 4].as_slice() else {
+                panic!("expected a rim after the seam");
+            };
+            let matching: Vec<_> = branches
+                .iter()
+                .filter(|(_, [lo, hi])| near(*incoming, *lo) && near(*outgoing, *hi))
+                .collect();
+            let [(id, _)] = matching.as_slice() else {
+                panic!("the written seam does not join the adjacent rims");
+            };
+            assert!(seam_uses.insert(*id));
+        }
+    }
+    assert_eq!(seam_uses.len(), 2);
+}
+
+#[test]
 fn exported_ellipse_extrusion_has_a_continuous_side_uv_wire() {
     use catallax_import::geometry_source::{AngleUnit, Curve, Geometry, Surface};
     use catallax_import::tolerant::native::{NativeLocation, NativeUvCurve};

@@ -73,7 +73,7 @@ fn check_rim_interval(
             let gap = &written[axis] - &Ball::from_rational(&end[axis], 128);
             gap.lo().abs().max(gap.hi().abs())
         });
-        if (&du * &du) * major_sq + &dv * &dv > tol_sq {
+        if &(&du * &du) * major_sq + &dv * &dv > tol_sq {
             return Err(Refusal::new(
                 super::RIM_INTERVAL,
                 "written finite selectors do not cover the elliptic rim within tolerance",

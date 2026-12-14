@@ -170,10 +170,7 @@ fn coarse_zero_phase_ellipses_keep_their_native_prototypes() {
     assert_eq!(coarse.bodies()[2].roots, precise.bodies()[2].roots);
 }
 
-#[path = "../../../../../catallax-topology/tests/common/periodic.rs"]
-mod fixture;
-#[path = "../../../../../catallax-topology/tests/common/unit_circle.rs"]
-mod unit_circle;
+use crate::numerical::{periodic_fixture as fixture, unit_circle};
 #[path = "../../../../../catallax-topology/tests/common/winding_bore.rs"]
 mod winding_bore;
 

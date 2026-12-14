@@ -131,6 +131,13 @@ impl CertifiedImport {
     }
 }
 
+#[cfg(test)]
+#[path = "../../catallax-topology/tests/common/periodic.rs"]
+pub(crate) mod periodic_fixture;
+#[cfg(test)]
+#[path = "../../catallax-topology/tests/common/unit_circle.rs"]
+pub(crate) mod unit_circle;
+
 /// Numerical source bodies and the actual source-repair record.
 /// Source repair history is separate from the numerical builder's own repairs.
 #[derive(Clone, Debug)]

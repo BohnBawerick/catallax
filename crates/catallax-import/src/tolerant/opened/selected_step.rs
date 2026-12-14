@@ -252,21 +252,6 @@ impl OpenedStep {
         )
     }
 
-    /// Set the significant digits for numerical prototypes only. Certified
-    /// and retained native writers keep their own representations.
-    pub fn export_step_document_at_precision(
-        &self,
-        significant_digits: u32,
-        dec: &mut Decider,
-    ) -> Result<SelectedStepFile, Refusal> {
-        self.compose_selected_step(
-            dec,
-            Some(significant_digits),
-            #[cfg(test)]
-            &[],
-        )
-    }
-
     fn compose_selected_step(
         &self,
         dec: &mut Decider,
@@ -479,6 +464,18 @@ impl OpenedStep {
             .map_err(Into::into)
         };
 
+        let promote = |index, changes: &mut Graph, next: &mut u64, dec: &mut Decider| {
+            // A declined prototype spends none of the native writer's allowance.
+            // Keep all other refusals, including caller exhaustion, in their own scope.
+            match refund_on_refusal(|| match write_body(index, None, changes, next, dec) {
+                Err(error) if error.allows_native_fallback() => Err(()),
+                result => Ok(result),
+            }) {
+                Ok(result) => result.map(Some),
+                Err(()) => Ok(None),
+            }
+        };
+
         // Reservations preserve STEP instance numbers, not promotion priority.
         // Both attempts visit the candidates in their original document order.
         let mut used_native_ranges = Vec::new();
@@ -487,17 +484,16 @@ impl OpenedStep {
                 let mut promoted_bodies = bodies.clone();
                 let mut promoted_next = next;
                 for entry in &deferred {
-                    let body =
-                        match write_body(entry.0, None, &mut changes, &mut promoted_next, dec) {
-                            Err(error) if error.allows_native_fallback() => {
-                                dec.check_deadline_if_set()?;
-                                if let Some((range, _)) = &entry.2 {
-                                    used_native_ranges.push(range.clone());
-                                }
-                                native(entry, &mut changes, &mut promoted_next, dec)?
+                    let body = match promote(entry.0, &mut changes, &mut promoted_next, dec)? {
+                        Some(body) => body,
+                        None => {
+                            dec.check_deadline_if_set()?;
+                            if let Some((range, _)) = &entry.2 {
+                                used_native_ranges.push(range.clone());
                             }
-                            result => result?,
-                        };
+                            native(entry, &mut changes, &mut promoted_next, dec)?
+                        }
+                    };
                     promoted_bodies.push(body);
                 }
                 write_document(&changes, promoted_bodies, dec)
@@ -534,10 +530,10 @@ impl OpenedStep {
             if tail.is_empty() {
                 let (full, spent) =
                     shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
-                        match write_body(index, None, &mut changes, &mut next, dec) {
-                            Err(error) if error.allows_native_fallback() => return Ok(None),
-                            result => bodies.push(result?),
-                        }
+                        let Some(body) = promote(index, &mut changes, &mut next, dec)? else {
+                            return Ok(None);
+                        };
+                        bodies.push(body);
                         write_document(&changes, bodies.clone(), dec).map(Some)
                     });
                 if spent.is_none()
@@ -549,18 +545,12 @@ impl OpenedStep {
                 let chosen: Result<(), Option<Refusal>> = refund_on_refusal(|| {
                     let (body, spent) =
                         shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
-                            write_body(index, None, &mut changes, &mut next, dec)
+                            promote(index, &mut changes, &mut next, dec)
                         });
                     if spent.is_some() {
                         return Err(None);
                     }
-                    bodies.push(body.map_err(|error| {
-                        if error.allows_native_fallback() {
-                            None
-                        } else {
-                            Some(error.into())
-                        }
-                    })?);
+                    bodies.push(body.map_err(|error| Some(error.into()))?.ok_or(None)?);
                     let after = next;
                     let mut touched = 0;
                     // Only ask whether this suffix fits. Return its reservations

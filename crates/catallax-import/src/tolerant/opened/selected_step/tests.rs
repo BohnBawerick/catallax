@@ -150,9 +150,33 @@ fn coarse_zero_phase_ellipses_keep_their_native_prototypes() {
     let opened = open_for_selected_export(&source);
     let mut dec = Decider::default();
     let precise = opened.export_step_document(&mut dec).unwrap();
-    let coarse = opened
-        .export_step_document_at_precision(1, &mut dec)
-        .unwrap();
+    // Price the document with the actual native representations installed,
+    // independently of both the numerical writer and its fallback accounting.
+    let mut native_only = open_for_selected_export(&source);
+    for outcome in &mut native_only.bodies[..2] {
+        let Storage::PromotedNative(_, slot) = outcome.storage else {
+            panic!("expected a native backup for each ellipse");
+        };
+        outcome.storage = Storage::Tolerant(slot);
+        outcome.tier = Tier::TolerantSolid;
+    }
+    let (native, price) = with_operation_budget(u64::MAX, || {
+        native_only.export_step_document(&mut Decider::default())
+    });
+    let native = native.unwrap();
+    assert!(!price.exhausted);
+    let (coarse, work) = with_operation_budget(price.used, || {
+        opened.compose_selected_step(&mut Decider::default(), Some(1), &[])
+    });
+    let coarse = coarse.unwrap();
+    assert!(!work.exhausted);
+    assert!(work.refunded > 0);
+    assert_eq!(work.used, price.used);
+    assert_eq!(coarse.bytes(), native.bytes());
+    eprintln!(
+        "zero-phase two-ellipse and certified box native export: {} units",
+        price.used
+    );
     let p = ParsedStep::read(precise.bytes(), &mut dec).unwrap();
     let c = ParsedStep::read(coarse.bytes(), &mut dec).unwrap();
     for (index, root) in [41, 101].into_iter().enumerate() {

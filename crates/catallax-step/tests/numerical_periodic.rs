@@ -158,6 +158,11 @@ fn a_direction_that_rounds_away_from_zero_phase_is_refused() {
     };
     let error = output::build(&body, &coarse, &mut Decider::default()).unwrap_err();
     assert_eq!(error.code, "step.numerical-closed-circle-phase");
+    assert!(
+        output::build_for_selection(&body, &coarse, &mut Decider::default())
+            .unwrap_err()
+            .allows_native_fallback()
+    );
     let fine = output::build(
         &body,
         &NumericalStepOptions::default(),
@@ -446,6 +451,11 @@ fn p22_review_ordinary_bisected_atlas_keeps_the_main_writer_refusal() {
             .detail
             .ends_with("the written atlas source no longer has the original charts")
     );
+    assert!(
+        output::build_for_selection(&body, &coarse, &mut Decider::default())
+            .unwrap_err()
+            .allows_native_fallback()
+    );
 }
 
 #[test]
@@ -463,6 +473,15 @@ fn p22_review_authored_annuli_keep_the_main_full_circle_refusal() {
         assert_eq!(
             error.detail,
             "a closed circle with a fitted pcurve needs a jointly representable full-period knot domain"
+        );
+        assert!(
+            !output::build_for_selection(
+                &body,
+                &NumericalStepOptions::default(),
+                &mut Decider::default()
+            )
+            .unwrap_err()
+            .allows_native_fallback()
         );
     }
 }

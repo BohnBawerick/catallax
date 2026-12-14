@@ -105,6 +105,7 @@ pub(in crate::numerical) fn rounded_ellipse(
     source: &Ellipse,
     edge: &n::NumericalEdge,
     vertices: &[n::NumericalVertex],
+    originals: &[n::NumericalVertex],
 ) -> Result<(Id, Ellipse, [Rational; 2], Rational), Refusal> {
     let WrittenFrame {
         entity,
@@ -126,15 +127,25 @@ pub(in crate::numerical) fn rounded_ellipse(
         minor_sq,
     };
     let axes = radii(&output.major_sq, &output.minor_sq)?;
-    let [x, y, _] = local(
-        &output.center,
-        &output.normal,
-        &output.major_dir,
-        &vertices[edge.vertices[0]].position,
-    )?;
     let reverse = edge.parameters[1] < edge.parameters[0];
     let old = &edge.parameters[usize::from(reverse)];
-    let anchored = phase([&x, &y], &axes, old, w.dec)?;
+    let at = |ellipse: &Ellipse, axes: &[Rational; 2], p, dec: &mut Decider| {
+        let [x, y, _] = local(&ellipse.center, &ellipse.normal, &ellipse.major_dir, p)?;
+        phase([&x, &y], axes, old, dec)
+    };
+    let anchored = w.mode.checked_form(
+        at(&output, &axes, &vertices[edge.vertices[0]].position, w.dec),
+        inverse_refusal,
+        || {
+            at(
+                source,
+                &radii(&source.major_sq, &source.minor_sq)?,
+                &originals[edge.vertices[0]].position,
+                w.dec,
+            )
+            .map(|_| true)
+        },
+    )?;
     let shift = (&anchored - old).abs();
     let mut start = near(anchored, &Rational::zero(), w.dec)?;
     let period = Ball::pi(BITS).mid() * Rational::from_i64(2);

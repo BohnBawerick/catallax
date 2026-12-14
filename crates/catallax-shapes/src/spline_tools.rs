@@ -27,10 +27,30 @@ pub fn full_turn_axis(
     domain: [[&Rational; 2]; 2],
     dec: &mut Decider,
 ) -> Result<Option<usize>, Refusal> {
-    let Some((first, last)) = controls
-        .first()
-        .and_then(Point3::rational_components)
-        .zip(controls.last().and_then(Point3::rational_components))
+    turn_axis_by(controls.len(), |i| &controls[i], domain, dec)
+}
+
+/// Checks the same full-turn condition without copying a curve's control net.
+pub fn curve_full_turn_axis(
+    curve: &BSplineCurve,
+    domain: [[&Rational; 2]; 2],
+    dec: &mut Decider,
+) -> Result<Option<usize>, Refusal> {
+    turn_axis_by(curve.control_count(), |i| curve.control(i), domain, dec)
+}
+
+fn turn_axis_by<'a>(
+    len: usize,
+    control: impl Fn(usize) -> &'a Point3,
+    domain: [[&Rational; 2]; 2],
+    dec: &mut Decider,
+) -> Result<Option<usize>, Refusal> {
+    let Some(last_index) = len.checked_sub(1) else {
+        return Ok(None);
+    };
+    let Some((first, last)) = control(0)
+        .rational_components()
+        .zip(control(last_index).rational_components())
     else {
         return Ok(None);
     };
@@ -47,9 +67,9 @@ pub fn full_turn_axis(
         }
         let increasing = ends == ordered;
         let mut previous = first[axis];
-        for control in controls {
+        for i in 0..len {
             dec.charge_work(1)?;
-            let Some(p) = control.rational_components() else {
+            let Some(p) = control(i).rational_components() else {
                 return Ok(None);
             };
             if p[other] != first[other]

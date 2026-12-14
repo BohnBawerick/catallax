@@ -18,7 +18,8 @@ pub(super) fn rounded(
     let angle = Ball::atan2(&slope, &Ball::from_rational(&Rational::one(), BITS))
         .ok_or_else(|| bad("rounding-topology", "cone semi-angle is unresolved"))?;
     // Angular rounding has its own record. Geometry checks enforce the physical tolerance.
-    let number = crate::number::rounded(&angle.lo(), &angle.hi(), w.options.significant_digits);
+    let exact = angle;
+    let number = crate::number::rounded(&exact.lo(), &exact.hi(), w.options.significant_digits);
     let angle = Ball::from_rational(&number.value, BITS);
     let sine = angle.sin();
     let cosine = angle.cos();
@@ -28,14 +29,22 @@ pub(super) fn rounded(
             >= (Ball::pi(BITS) * Ball::from_rational(&Rational::from_ratio(1, 2).unwrap(), BITS))
                 .lo()
     {
-        return Err(bad(
-            "rounding-topology",
-            "written cone semi-angle must remain acute",
-        ));
+        return w.mode.checked_form(
+            Err(bad(
+                "rounding-topology",
+                "written cone semi-angle must remain acute",
+            )),
+            |_| true,
+            || {
+                Ok(exact.lo().sign() == Sign::Positive
+                    && exact.cos().lo().sign() == Sign::Positive
+                    && exact.hi() < Ball::pi(BITS).lo().mul_pow2(-1))
+            },
+        );
     }
     let slope = sine
         .checked_div(&cosine)
-        .ok_or_else(|| bad("rounding-topology", "written cone slope is unresolved"))?
+        .ok_or_else(|| unrepresentable("rounding-topology", "written cone slope is unresolved"))?
         .mid();
     let WrittenFrame {
         entity,
@@ -101,23 +110,24 @@ impl Parameters {
         for direction in [&axis, &reference, &second] {
             let norm = Ball::from_rational(&dot(direction, direction, dec)?, BITS)
                 .sqrt()
-                .ok_or_else(|| bad("rounding-topology", "written cone frame is degenerate"))?;
+                .ok_or_else(|| {
+                    unrepresentable("rounding-topology", "written cone frame is degenerate")
+                })?;
             let mut unit = Vec::new();
             for component in direction {
                 unit.push(
                     Ball::from_rational(component, BITS)
                         .checked_div(&norm)
                         .ok_or_else(|| {
-                            bad("rounding-topology", "written cone frame is unresolved")
+                            unrepresentable("rounding-topology", "written cone frame is unresolved")
                         })?,
                 );
             }
             basis.push(unit);
         }
-        let slope = self
-            .sine
-            .checked_div(&self.cosine)
-            .ok_or_else(|| bad("rounding-topology", "written cone slope is unresolved"))?;
+        let slope = self.sine.checked_div(&self.cosine).ok_or_else(|| {
+            unrepresentable("rounding-topology", "written cone slope is unresolved")
+        })?;
         let radius = v * &slope;
         let (cosine, sine) = (u.cos(), u.sin());
         Ok(std::array::from_fn(|i| {

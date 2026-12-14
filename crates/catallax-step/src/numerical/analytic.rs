@@ -172,6 +172,29 @@ pub(super) fn uv(
     }
 }
 
+// These inverses may impose a stronger chart/branch condition than native
+// admission. Try the identical inverse on the pre-decimal point and carrier
+// before calling a failed projection a format limit.
+pub(super) fn written_uv(
+    surface: &Surface,
+    p: &[Rational; 3],
+    old: &[Rational; 2],
+    original: (&Surface, &[Rational; 3]),
+    w: &mut Writer<'_>,
+) -> Result<[Rational; 2], Refusal> {
+    w.mode
+        .checked_form(uv(surface, p, old, w.dec), inverse_refusal, || {
+            uv(original.0, original.1, old, w.dec).map(|_| true)
+        })
+}
+
+fn inverse_refusal(e: &Refusal) -> bool {
+    matches!(
+        e.code,
+        ROUNDING_TOPOLOGY | "step.numerical-unsupported" | "step.budget-exhausted"
+    )
+}
+
 fn rounded_surfaces(
     w: &mut Writer<'_>,
     d: &mut NumericalDefinition,
@@ -221,6 +244,22 @@ fn rounded_surfaces(
     Ok(result)
 }
 
+// Sphere and ring-torus constructors repeat the admitted radius/frame tests
+// on the decimal placement. Arithmetic and work refusals are not data errors.
+fn written_round_surface(error: Refusal) -> Refusal {
+    if matches!(
+        error.code,
+        "shapes.non-positive-radius"
+            | "shapes.zero-vector"
+            | "shapes.not-perpendicular"
+            | "shapes.torus-self-intersecting"
+    ) {
+        error.at_representation_limit()
+    } else {
+        error
+    }
+}
+
 pub(super) fn rounded_native_surface(
     w: &mut Writer<'_>,
     key: &str,
@@ -265,6 +304,7 @@ pub(super) fn rounded_native_surface(
 fn rounded_curves(
     w: &mut Writer<'_>,
     d: &mut NumericalDefinition,
+    source_vertices: &[n::NumericalVertex],
 ) -> Result<(Vec<Id>, Vec<NumericalCheck>), Refusal> {
     let mut result = Vec::new();
     let mut phase_checks = Vec::new();
@@ -307,7 +347,7 @@ fn rounded_curves(
                 )
             }
             Curve::Circle(circle) => {
-                let written = rounded_circle(w, circle, edge, &d.vertices)?;
+                let written = rounded_circle(w, circle, edge, &d.vertices, source_vertices)?;
                 phase_checks.push(written.phase);
                 (
                     written.entity,
@@ -337,6 +377,48 @@ pub(super) struct WrittenCircle {
 }
 
 pub(super) fn rounded_circle(
+    w: &mut Writer<'_>,
+    source: &Circle,
+    edge: &n::NumericalEdge,
+    vertices: &[n::NumericalVertex],
+    source_vertices: &[n::NumericalVertex],
+) -> Result<WrittenCircle, Refusal> {
+    let result = emit_circle(w, source, edge, vertices);
+    w.mode.checked_form(
+        result,
+        |error| {
+            matches!(
+                error.code,
+                ROUNDING_TOPOLOGY
+                    | "step.numerical-closed-circle-phase"
+                    | "step.numerical-arc-phase"
+                    | "step.budget-exhausted"
+            )
+        },
+        || {
+            // Anchoring uses the positive projection of the source vertex from
+            // the centre; it is not necessarily the circle's stored reference.
+            let closed = edge.vertices[0] == edge.vertices[1];
+            let anchor = usize::from(!closed && edge.parameters[1] < edge.parameters[0]);
+            let center = rational_point(&source.center)?;
+            let reference = difference(
+                &source_vertices[edge.vertices[anchor]].position,
+                &center,
+                w.dec,
+            )?;
+            let exact = Circle {
+                ref_dir: vector_from(&reference),
+                ..source.clone()
+            };
+            let Some(radius) = crate::number::sqrt_real(&source.radius_sq).as_rational() else {
+                return Ok(false);
+            };
+            circle_interval(w, &exact, &radius, edge, source_vertices, anchor, closed).map(|_| true)
+        },
+    )
+}
+
+fn emit_circle(
     w: &mut Writer<'_>,
     source: &Circle,
     edge: &n::NumericalEdge,
@@ -375,9 +457,27 @@ pub(super) fn rounded_circle(
         radius_sq: Real::from(&radius * &radius),
         ref_dir: vector_from(&x),
     };
+    let (phase, parameters) = circle_interval(w, &circle, &radius, edge, vertices, anchor, closed)?;
+    Ok(WrittenCircle {
+        entity,
+        circle,
+        parameters,
+        phase,
+    })
+}
+
+fn circle_interval(
+    w: &mut Writer<'_>,
+    circle: &Circle,
+    radius: &Rational,
+    edge: &n::NumericalEdge,
+    vertices: &[n::NumericalVertex],
+    anchor: usize,
+    closed: bool,
+) -> Result<(NumericalCheck, [Rational; 2]), Refusal> {
     let phase = circle_phase(
-        &circle,
-        &radius,
+        circle,
+        radius,
         &vertices[edge.vertices[anchor]].position,
         &edge.key,
         closed,
@@ -415,12 +515,7 @@ pub(super) fn rounded_circle(
             ));
         }
     }
-    Ok(WrittenCircle {
-        entity,
-        circle,
-        parameters,
-        phase,
-    })
+    Ok((phase, parameters))
 }
 
 fn circle_phase(
@@ -483,6 +578,7 @@ pub(super) struct ParameterRounding {
 
 pub(super) fn closed_circle_parameters(
     definition: &mut NumericalDefinition,
+    original: &NumericalDefinition,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     let period = Ball::pi(BITS).mid() * Rational::from_i64(2);
@@ -493,10 +589,16 @@ pub(super) fn closed_circle_parameters(
             continue;
         }
         if (&edge.parameters[1] - &edge.parameters[0]).abs() != period {
-            return Err(bad(
+            let error = bad(
                 "rounding-topology",
                 "closed circle must retain one complete turn",
-            ));
+            );
+            let ends = &original.edges[index].parameters;
+            return Err(if (&ends[1] - &ends[0]).abs() == period {
+                error.at_representation_limit()
+            } else {
+                error
+            });
         }
         // A STEP EDGE_CURVE does not carry this parameter range. OCCT projects
         // the shared endpoint and reconstructs the ascending natural full turn
@@ -538,10 +640,11 @@ pub(super) fn pcurve(
     ts: &[Rational; 2],
     ends: &[[Rational; 2]; 2],
     finite: bool,
+    original: &n::NumericalTrim,
 ) -> Result<(Id, [[Ball; 2]; 2]), Refusal> {
     let dt = arithmetic(&ts[1], &ts[0], '-', w.dec)?;
     if dt.is_zero() {
-        return Err(bad(
+        return Err(unrepresentable(
             "rounding-topology",
             "written edge has no parameter extent",
         ));
@@ -562,7 +665,12 @@ pub(super) fn pcurve(
         .ok_or_else(|| bad("rounding-topology", "pcurve direction has no norm"))?
         .mid();
     if length.is_zero() {
-        return Err(bad("rounding-topology", "pcurve direction vanished"));
+        let error = bad("rounding-topology", "pcurve direction vanished");
+        return Err(if original.uv[0] != original.uv[1] {
+            error.at_representation_limit()
+        } else {
+            error
+        });
     }
     let scale = derivative[0].abs().max(derivative[1].abs());
     let mut point_fields = Vec::new();
@@ -686,6 +794,8 @@ pub(super) fn pcurve_checks(
 
 pub(super) fn normalize_cylinder_cell(
     face: &mut n::NumericalFace,
+    source: &n::NumericalFace,
+    mode: WriteMode,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
     if !matches!(
@@ -711,7 +821,19 @@ pub(super) fn normalize_cylinder_cell(
         .map(|uv| &uv[0])
         .min()
         .expect("four cell sides");
-    let origin = near(minimum.clone(), &Rational::zero(), dec)?;
+    let origin = mode.checked_form(
+        near(minimum.clone(), &Rational::zero(), dec),
+        |e| e.code == "step.numerical-unsupported",
+        || {
+            let old = source.loops[0]
+                .iter()
+                .flat_map(|t| &t.uv)
+                .map(|p| &p[0])
+                .min()
+                .expect("four cell sides");
+            near(old.clone(), &Rational::zero(), dec).map(|_| true)
+        },
+    )?;
     let shift = arithmetic(&origin, minimum, '-', dec)?;
     if !shift.is_zero() {
         for uv in boundary.iter_mut().flat_map(|trim| &mut trim.uv) {
@@ -774,7 +896,7 @@ pub(super) fn seam_loop_start(
 pub(super) fn build(
     body: &NumericalBody,
     options: &NumericalStepOptions,
-    audit: bool,
+    mode: WriteMode,
     dec: &mut Decider,
 ) -> Result<NumericalStep, Refusal> {
     if options.product_name.trim().is_empty()
@@ -797,7 +919,7 @@ pub(super) fn build(
         error: Rational::zero(),
         direction_error: Rational::zero(),
         magnitude_error: Rational::zero(),
-        audit,
+        mode,
     };
     let mut d = body.definition().clone();
     // STEP carries no copy tag and both copies are rounded below, so an
@@ -814,9 +936,9 @@ pub(super) fn build(
     }
     let mut cone_parameters = Vec::with_capacity(d.faces.len());
     let surfaces = rounded_surfaces(&mut w, &mut d, &mut cone_parameters)?;
-    let (geometry, phase_checks) = rounded_curves(&mut w, &mut d)?;
-    closed_circle_parameters(&mut d, w.dec)?;
-    for face in &mut d.faces {
+    let (geometry, phase_checks) = rounded_curves(&mut w, &mut d, &body.definition().vertices)?;
+    closed_circle_parameters(&mut d, body.definition(), w.dec)?;
+    for (face, original) in d.faces.iter_mut().zip(&body.definition().faces) {
         for trim in face.loops.iter_mut().flatten() {
             let edge = &d.edges[trim.edge];
             let ends = if trim.sense == Sense::Same {
@@ -825,15 +947,19 @@ pub(super) fn build(
                 [edge.vertices[1], edge.vertices[0]]
             };
             for (i, index) in ends.into_iter().enumerate() {
-                trim.uv[i] = uv(
+                trim.uv[i] = written_uv(
                     &face.surface,
                     &d.vertices[index].position,
                     &trim.uv[i],
-                    w.dec,
+                    (
+                        &original.surface,
+                        &body.definition().vertices[index].position,
+                    ),
+                    &mut w,
                 )?;
             }
         }
-        normalize_cylinder_cell(face, w.dec)?;
+        normalize_cylinder_cell(face, original, w.mode, w.dec)?;
     }
     // The body's admission required a complete periodic cell for an edge a
     // face uses twice, and the written walk is the body's.
@@ -890,9 +1016,10 @@ pub(super) fn build(
                 &edge.parameters,
                 &ends,
                 false,
+                &body.definition().faces[f].loops[usage.boundary][usage.slot],
             )?;
             // An audit measures the u/v line as it was written.
-            if w.audit {
+            if w.mode == WriteMode::Audit {
                 parameter_checks.push(pcurve_checks(
                     edge,
                     face,
@@ -1056,7 +1183,7 @@ pub(super) fn build(
     // The canonical projected vertex walk checks finite trim topology. Actual
     // independently rounded pcurves get their own distance enclosures, including
     // endpoints; no rounded parameter gap is silently snapped or called exact.
-    let written = if w.audit {
+    let written = if w.mode == WriteMode::Audit {
         let mut checks = phase_checks;
         checks.extend(parameter_checks);
         Some(admit_written(

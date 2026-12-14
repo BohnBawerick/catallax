@@ -337,9 +337,7 @@ fn bad(kind: &str, detail: impl Into<String>) -> Refusal {
         "file-changed" => "step.numerical-file-changed",
         "file-number" => "step.numerical-file-number",
         "rounding-topology" => ROUNDING_TOPOLOGY,
-        "rounding-limit" => {
-            return Refusal::new("step.numerical-rounding-limit", detail).at_representation_limit();
-        }
+        "rounding-limit" => "step.numerical-rounding-limit",
         "unsupported" => "step.numerical-unsupported",
         "options" => "step.numerical-options",
         "gap" => "step.numerical-gap",
@@ -347,6 +345,10 @@ fn bad(kind: &str, detail: impl Into<String>) -> Refusal {
     };
     Refusal::new(code, detail)
 }
+fn unrepresentable(kind: &str, detail: &str) -> Refusal {
+    bad(kind, detail).at_representation_limit()
+}
+
 fn guarded<T>(run: impl FnOnce() -> Result<T, Refusal>) -> Result<T, SelectionWriteError> {
     if operation_budget_active() {
         return run().map_err(Into::into);
@@ -535,7 +537,10 @@ fn inverse_uv(
     for (i, axis) in [&x, &y].into_iter().enumerate() {
         let squared = dot(axis, axis, dec)?;
         if squared.sign() != Sign::Positive {
-            return Err(bad("rounding-topology", "written plane frame vanished"));
+            return Err(unrepresentable(
+                "rounding-topology",
+                "written plane frame vanished",
+            ));
         }
         let value = &Real::from(dot(&delta, axis, dec)?) / &Real::from(squared).sqrt();
         uv[i] = dec.enclose_budgeted_at(&value, 128)?.mid();
@@ -579,7 +584,10 @@ fn planar_payload(
                 magnitude
             };
             if dir[a].is_zero() {
-                return Err(bad("rounding-topology", "line direction vanished"));
+                return Err(unrepresentable(
+                    "rounding-topology",
+                    "line direction vanished",
+                ));
             }
             edge.parameters = std::array::from_fn(|i| {
                 (&d.vertices[edge.vertices[i]].position[a] - &origin[a]) / dir[a].clone()
@@ -599,7 +607,7 @@ fn planar_payload(
         if written_order != std::cmp::Ordering::Equal
             && written_order != source.parameters[0].cmp(&source.parameters[1])
         {
-            return Err(bad(
+            return Err(unrepresentable(
                 "rounding-topology",
                 "written vertices reverse the retained finite line",
             ));
@@ -632,7 +640,10 @@ fn planar_payload(
             let y = charged_cross(&normal, &reference, dec)?;
             x = charged_cross(&y, &normal, dec)?;
             if dot(&x, &x, dec)?.is_zero() {
-                return Err(bad("rounding-topology", "written plane axes are parallel"));
+                return Err(unrepresentable(
+                    "rounding-topology",
+                    "written plane axes are parallel",
+                ));
             }
             plane.normal = Vector3::new(
                 normal[0].clone().into(),
@@ -820,6 +831,38 @@ fn finite_basis_tokens(w: &mut Writer<'_>, basis: Id, tokens: [String; 2]) -> Id
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteMode {
+    Standalone,
+    Selection,
+    Audit,
+}
+
+impl WriteMode {
+    /// Recheck a writer-specific property only if its decimal check failed.
+    /// Admission alone does not prove that an authored curve meets that rule.
+    fn checked_form<T>(
+        self,
+        written: Result<T, Refusal>,
+        candidate: impl FnOnce(&Refusal) -> bool,
+        exact: impl FnOnce() -> Result<bool, Refusal>,
+    ) -> Result<T, Refusal> {
+        match written {
+            Err(error) if self == Self::Selection && candidate(&error) => match exact() {
+                Ok(true) => Err(error.at_representation_limit()),
+                Ok(false) => Err(error),
+                Err(control)
+                    if control.undecided().is_some() || control.code.starts_with("numbers.") =>
+                {
+                    Err(control)
+                }
+                Err(_) => Err(error),
+            },
+            result => result,
+        }
+    }
+}
+
 struct Writer<'a> {
     graph: Graph,
     options: &'a NumericalStepOptions,
@@ -829,15 +872,14 @@ struct Writer<'a> {
     /// The largest rounding error of a line's magnitude, which is the rate
     /// of the line's parameter as well as a length.
     magnitude_error: Rational,
-    /// Whether this is [`audit_written`]: the written values are admitted.
-    audit: bool,
+    mode: WriteMode,
 }
 impl Writer<'_> {
     fn scalar(&mut self, q: &Rational) -> Result<Field, Refusal> {
         self.dec.charge_work(1)?;
         let n = crate::number::rational(q, self.options.significant_digits);
         if n.error > self.options.max_scalar_rounding_error_mm {
-            return Err(bad(
+            return Err(unrepresentable(
                 "rounding-limit",
                 "written scalar exceeds its separate rounding limit",
             ));
@@ -890,7 +932,7 @@ pub fn build(
     options: &NumericalStepOptions,
     dec: &mut Decider,
 ) -> Result<NumericalStep, Refusal> {
-    write(body, options, false, dec).map_err(Into::into)
+    write(body, options, WriteMode::Standalone, dec).map_err(Into::into)
 }
 
 /// Builds and rereads a selected prototype, distinguishing private exhaustion from refusal.
@@ -899,7 +941,7 @@ pub fn build_for_selection(
     options: &NumericalStepOptions,
     dec: &mut Decider,
 ) -> Result<NumericalStep, SelectionWriteError> {
-    let file = write(body, options, false, dec)?;
+    let file = write(body, options, WriteMode::Selection, dec)?;
     guarded(|| file.check_written_inner(file.bytes(), dec))?;
     Ok(file)
 }
@@ -920,7 +962,7 @@ pub fn audit_written(
     options: &NumericalStepOptions,
     dec: &mut Decider,
 ) -> Result<WrittenAudit, Refusal> {
-    let mut file = write(body, options, true, dec)?;
+    let mut file = write(body, options, WriteMode::Audit, dec)?;
     let evidence = file
         .written
         .take()
@@ -931,7 +973,7 @@ pub fn audit_written(
 fn write(
     body: &NumericalBody,
     options: &NumericalStepOptions,
-    audit: bool,
+    mode: WriteMode,
     dec: &mut Decider,
 ) -> Result<NumericalStep, SelectionWriteError> {
     guarded(|| {
@@ -944,9 +986,9 @@ fn write(
             None => (std::borrow::Cow::Borrowed(body), None),
         };
         let mut artifact = if analytic::applies(&prepared) {
-            analytic::build(&prepared, options, audit, dec)?
+            analytic::build(&prepared, options, mode, dec)?
         } else {
-            build_inner(&prepared, options, audit, dec)?
+            build_inner(&prepared, options, mode, dec)?
         };
         artifact.report.receiver = receiver;
         Ok(artifact)
@@ -1078,7 +1120,7 @@ fn stamp_extras(options: &NumericalStepOptions) -> String {
 fn build_inner(
     body: &NumericalBody,
     options: &NumericalStepOptions,
-    audit: bool,
+    mode: WriteMode,
     dec: &mut Decider,
 ) -> Result<NumericalStep, Refusal> {
     if options.product_name.trim().is_empty()
@@ -1103,7 +1145,7 @@ fn build_inner(
             .iter()
             .any(|face| !matches!(face.surface, Surface::Plane(_)))
     {
-        return curved::build(body, options, audit, dec);
+        return curved::build(body, options, mode, dec);
     }
     let mut w = Writer {
         graph: Graph::default(),
@@ -1112,7 +1154,7 @@ fn build_inner(
         error: Rational::zero(),
         direction_error: Rational::zero(),
         magnitude_error: Rational::zero(),
-        audit,
+        mode,
     };
     let mut vertices = Vec::new();
     for vertex in &d.vertices {
@@ -1339,7 +1381,7 @@ impl Writer<'_> {
             [&description, &record],
             &uncertainty_text,
         );
-        let written = if self.audit {
+        let written = if self.mode == WriteMode::Audit {
             let limit = audit_limit(&recorded.tolerance_mm);
             Some(match payload {
                 Payload::Planar => admit_written(

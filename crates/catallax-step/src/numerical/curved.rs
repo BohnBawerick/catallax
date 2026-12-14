@@ -17,7 +17,8 @@ mod fixture;
 
 pub(super) struct PcurveUse<'a> {
     pub face: usize,
-    boundary: usize,
+    pub(super) boundary: usize,
+    pub(super) slot: usize,
     pub trim: &'a NumericalTrim,
     native: Option<&'a BSplineCurve>,
 }
@@ -56,6 +57,7 @@ pub(super) fn pcurve_uses<'a>(
                         face: index,
                         boundary: boundary_index,
                         trim,
+                        slot: use_index,
                         native: curve,
                     });
                 }
@@ -125,7 +127,7 @@ fn line(w: &mut Writer<'_>, values: &payload::LineValues, name: &str) -> Result<
 pub(super) fn build(
     body: &NumericalBody,
     options: &NumericalStepOptions,
-    audit: bool,
+    mode: WriteMode,
     dec: &mut Decider,
 ) -> Result<NumericalStep, Refusal> {
     let mut w = Writer {
@@ -135,7 +137,7 @@ pub(super) fn build(
         error: Rational::zero(),
         direction_error: Rational::zero(),
         magnitude_error: Rational::zero(),
-        audit,
+        mode,
     };
     let payload = payload::build(body, &mut w)?;
     let definition = &payload.definition;
@@ -226,6 +228,7 @@ pub(super) fn build(
                     // The finite interval fixes the UV span of each complete elliptic rim.
                     matches!(surface, Surface::EllipticCylinder(_))
                         && matches!(edge.curve, Curve::Ellipse(_)),
+                    &body.definition().faces[face_index].loops[usage.boundary][usage.slot],
                 )?;
                 if let (Surface::EllipticCylinder(wall), Curve::Ellipse(_)) = (surface, &edge.curve)
                 {
@@ -250,7 +253,7 @@ pub(super) fn build(
                     checked?;
                 }
                 // An audit measures the u/v line as it was written.
-                if w.audit {
+                if w.mode == WriteMode::Audit {
                     parameter_checks.push(super::analytic::pcurve_checks(
                         edge,
                         &definition.faces[face_index],

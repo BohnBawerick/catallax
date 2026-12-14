@@ -293,6 +293,140 @@ use crate::numerical::{periodic_fixture as fixture, unit_circle};
 mod winding_bore;
 
 #[test]
+fn selected_winding_checks_exact_seam_weights_before_falling_back() {
+    use crate::numerical::{NumericalImport, StepImport};
+    use catallax_shapes::{BSplineSurface, Curve, RationalAtlas, SplineSupport, Surface};
+    use catallax_step::numerical::build;
+    use catallax_topology::Sense;
+
+    let mut dec = Decider::default();
+    for axis in 0..2 {
+        let base = winding_bore::body(axis, false, &mut dec);
+        let mut definition = base.definition().clone();
+        let wall = definition.faces.len() - 1;
+        let Surface::BSpline(SplineSupport::RationalAtlas(atlas)) = &definition.faces[wall].surface
+        else {
+            unreachable!()
+        };
+        let carrier = atlas.source().clone();
+        let [nu, nv] = carrier.control_count();
+        // An asymmetric weight at each interior knot keeps the same control
+        // grid in the emitted seed, without changing the two boundary rows.
+        let weights = |ratio, corner| {
+            (0..nu)
+                .flat_map(move |i| {
+                    (0..nv).map(move |j| {
+                        let (around, height) = if axis == 0 { (i, j) } else { (j, i) };
+                        match (around, height) {
+                            (0, 1) | (12, 0) => ratio,
+                            (12, 1) => corner,
+                            _ if around % 2 == 1 => "1.000001",
+                            _ => "1",
+                        }
+                    })
+                })
+                .collect::<Vec<&str>>()
+        };
+        let stock = |d: &catallax_topology::numerical::NumericalDefinition,
+                     values: &[&str],
+                     dec: &mut Decider| {
+            let sheet = BSplineSurface::new(
+                carrier.degrees(),
+                carrier.knots().map(<[_]>::to_vec),
+                [nu, nv],
+                carrier.controls().to_vec(),
+                values.iter().map(|v| r(v).into()).collect(),
+                dec,
+            )
+            .unwrap();
+            let [atlas]: [_; 1] =
+                RationalAtlas::partition_with_polynomial_bounds(sheet, [false; 2], dec)
+                    .unwrap()
+                    .try_into()
+                    .unwrap();
+            let mut d = d.clone();
+            d.faces[wall].surface = Surface::BSpline(atlas.into());
+            base.rebuild(d, base.options().clone(), dec).unwrap()
+        };
+        for descending in [false, true] {
+            if descending {
+                for (index, edge) in definition.edges.iter_mut().enumerate() {
+                    if !matches!(edge.curve, Curve::Circle(_)) {
+                        continue;
+                    }
+                    edge.parameters.reverse();
+                    for trim in definition
+                        .faces
+                        .iter_mut()
+                        .flat_map(|face| face.loops.iter_mut().flatten())
+                        .filter(|t| t.edge == index)
+                    {
+                        trim.sense = if trim.sense == Sense::Same {
+                            Sense::Reversed
+                        } else {
+                            Sense::Same
+                        };
+                    }
+                }
+            }
+            let seed = stock(&definition, &weights("1", "1"), &mut dec);
+            let written = build(&seed, &Default::default(), &mut dec).unwrap();
+            let bytes = std::str::from_utf8(written.bytes()).unwrap();
+            let (before, tail) = bytes.split_once("RATIONAL_B_SPLINE_SURFACE(").unwrap();
+            let (old, after) = tail.split_once(")REPRESENTATION_ITEM").unwrap();
+            assert_eq!(old.matches(',').count(), nu * nv - 1);
+            let ratio = "1.00000000000000004";
+            for (corner, proved) in [
+                ("1.0000000000000000800000000000000016", true),
+                ("1.0000000000000000800000000000000017", false),
+            ] {
+                let values = weights(ratio, corner);
+                let grid = values
+                    .chunks(nv)
+                    .map(|row| format!("({})", row.join(",")))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let source = format!(
+                    "{before}RATIONAL_B_SPLINE_SURFACE(({grid}))REPRESENTATION_ITEM{after}"
+                );
+                let mut opened = open_for_selected_export(&source);
+                let slot = match opened.bodies[0].storage {
+                    Storage::Tolerant(slot) | Storage::PromotedNative(_, slot) => slot,
+                    _ => panic!("the source needs a checked native backup"),
+                };
+                let body = stock(&definition, &values, &mut dec);
+                let refusal = build(&body, &Default::default(), &mut dec).unwrap_err();
+                assert_eq!(refusal.code, "step.numerical-unsupported");
+                assert!(
+                    refusal.detail.contains("full-period knot domain"),
+                    "{refusal}"
+                );
+                let numerical =
+                    NumericalImport::authored_body(&sha256_hex(source.as_bytes()), body);
+                opened.bodies[0].storage = Storage::PromotedNative(
+                    Box::new(StepImport::Numerical(Box::new(numerical))),
+                    slot,
+                );
+                opened.bodies[0].tier = Tier::RepairedSolid;
+                let selected = opened.export_step_document(&mut dec);
+                if proved {
+                    let file = selected.unwrap();
+                    let body = &file.bodies()[0];
+                    assert_eq!(body.proof, "native_sampled");
+                    let parsed = ParsedStep::read(file.bytes(), &mut dec).unwrap();
+                    let (root, faces) = selected_faces(&parsed, body.source_entity);
+                    assert_eq!(body.roots, [root]);
+                    assert_eq!(faces.len(), 7);
+                } else {
+                    let error = selected.unwrap_err();
+                    assert_eq!((error.code, error.detail), (refusal.code, refusal.detail));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn one_unit_at_the_winding_proof_recovers_the_native_prototype() {
     use crate::numerical::{NumericalImport, StepImport};
     use catallax_step::numerical::{build, winding_work_test};

@@ -71,16 +71,19 @@ pub use rounding::{RoundingError, RoundingErrors, RoundingLevers};
 pub enum SelectionWriteError {
     /// The numerical writer exhausted its own work allowance.
     PrivateWorkExhausted,
+    /// A rational-atlas prototype lacks the exact winding required for promotion.
+    UnprovedSourceWinding,
     /// The writer refused for another reason, including a caller's exhausted allowance.
     Refused(Refusal),
 }
 
 impl SelectionWriteError {
     /// A promoted prototype can retain native geometry if the private writer
-    /// ran out of work or cannot represent the promoted geometry in decimal.
+    /// ran out of work, the exact winding did not qualify for promotion, or
+    /// the writer cannot represent the qualified geometry in decimal.
     pub fn allows_native_fallback(&self) -> bool {
         match self {
-            Self::PrivateWorkExhausted => true,
+            Self::PrivateWorkExhausted | Self::UnprovedSourceWinding => true,
             Self::Refused(error) => error.is_representation_limit(),
         }
     }
@@ -102,6 +105,7 @@ impl From<SelectionWriteError> for Refusal {
                 "numbers.operation-budget",
                 "numerical STEP exhausted its work allowance",
             ),
+            SelectionWriteError::UnprovedSourceWinding => curved::unproved_winding(),
             SelectionWriteError::Refused(error) => error,
         }
     }
@@ -985,14 +989,17 @@ fn write(
             }
             None => (std::borrow::Cow::Borrowed(body), None),
         };
-        let mut artifact = if analytic::applies(&prepared) {
-            analytic::build(&prepared, options, mode, dec)?
+        let artifact = if analytic::applies(&prepared) {
+            Some(analytic::build(&prepared, options, mode, dec)?)
         } else {
             build_inner(&prepared, options, mode, dec)?
         };
-        artifact.report.receiver = receiver;
-        Ok(artifact)
-    })
+        Ok(artifact.map(|mut file| {
+            file.report.receiver = receiver;
+            file
+        }))
+    })?
+    .ok_or(SelectionWriteError::UnprovedSourceWinding)
 }
 
 /// Rule T8 before writing: refit edges above the receiver's tolerance, list
@@ -1122,7 +1129,7 @@ fn build_inner(
     options: &NumericalStepOptions,
     mode: WriteMode,
     dec: &mut Decider,
-) -> Result<NumericalStep, Refusal> {
+) -> Result<Option<NumericalStep>, Refusal> {
     if options.product_name.trim().is_empty()
         || !(1..=17).contains(&options.significant_digits)
         || options.max_scalar_rounding_error_mm.sign() != Sign::Positive
@@ -1276,6 +1283,7 @@ fn build_inner(
             "file.approximate-category-no-global-bound".into(),
         ],
     )
+    .map(Some)
 }
 
 impl Writer<'_> {

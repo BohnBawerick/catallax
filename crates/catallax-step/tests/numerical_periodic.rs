@@ -474,14 +474,17 @@ fn p22_review_authored_annuli_keep_the_main_full_circle_refusal() {
             error.detail,
             "a closed circle with a fitted pcurve needs a jointly representable full-period knot domain"
         );
-        assert!(
-            !output::build_for_selection(
+        // A closed-circle atlas without exact winding is not promoted.
+        // RationalPatch is still outside the winding writer's family.
+        assert_eq!(
+            output::build_for_selection(
                 &body,
                 &NumericalStepOptions::default(),
                 &mut Decider::default()
             )
             .unwrap_err()
-            .allows_native_fallback()
+            .allows_native_fallback(),
+            use_atlas
         );
     }
 }

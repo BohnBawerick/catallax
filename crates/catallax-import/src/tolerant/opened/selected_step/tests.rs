@@ -293,7 +293,7 @@ use crate::numerical::{periodic_fixture as fixture, unit_circle};
 mod winding_bore;
 
 #[test]
-fn selected_winding_checks_exact_seam_weights_before_falling_back() {
+fn selected_winding_requires_the_exact_seam_even_when_rounding_closes_it() {
     use crate::numerical::{NumericalImport, StepImport};
     use catallax_shapes::{BSplineSurface, Curve, RationalAtlas, SplineSupport, Surface};
     use catallax_step::numerical::build;
@@ -375,10 +375,20 @@ fn selected_winding_checks_exact_seam_weights_before_falling_back() {
             let (before, tail) = bytes.split_once("RATIONAL_B_SPLINE_SURFACE(").unwrap();
             let (old, after) = tail.split_once(")REPRESENTATION_ITEM").unwrap();
             assert_eq!(old.matches(',').count(), nu * nv - 1);
-            let ratio = "1.00000000000000004";
-            for (corner, proved) in [
-                ("1.0000000000000000800000000000000016", true),
-                ("1.0000000000000000800000000000000017", false),
+            for (ratio, corner, proved) in [
+                (
+                    "1.00000000000000004",
+                    "1.0000000000000000800000000000000016",
+                    true,
+                ),
+                (
+                    "1.00000000000000004",
+                    "1.0000000000000000800000000000000017",
+                    false,
+                ),
+                // The two exact end rows are not proportional, but every
+                // written end weight is 1: the decimal seam alone would pass.
+                ("1.00000000000000001", "1.00000000000000003", false),
             ] {
                 let values = weights(ratio, corner);
                 let grid = values
@@ -401,6 +411,22 @@ fn selected_winding_checks_exact_seam_weights_before_falling_back() {
                     refusal.detail.contains("full-period knot domain"),
                     "{refusal}"
                 );
+                let reason = catallax_step::numerical::build_for_selection(
+                    &body,
+                    &Default::default(),
+                    &mut dec,
+                )
+                .unwrap_err();
+                assert_eq!(
+                    matches!(
+                        reason,
+                        catallax_step::numerical::SelectionWriteError::UnprovedSourceWinding
+                    ),
+                    !proved
+                );
+                assert!(reason.allows_native_fallback());
+                opened.bodies[0].storage = Storage::Tolerant(slot);
+                let native = opened.export_step_document(&mut dec).unwrap();
                 let numerical =
                     NumericalImport::authored_body(&sha256_hex(source.as_bytes()), body);
                 opened.bodies[0].storage = Storage::PromotedNative(
@@ -408,19 +434,14 @@ fn selected_winding_checks_exact_seam_weights_before_falling_back() {
                     slot,
                 );
                 opened.bodies[0].tier = Tier::RepairedSolid;
-                let selected = opened.export_step_document(&mut dec);
-                if proved {
-                    let file = selected.unwrap();
-                    let body = &file.bodies()[0];
-                    assert_eq!(body.proof, "native_sampled");
-                    let parsed = ParsedStep::read(file.bytes(), &mut dec).unwrap();
-                    let (root, faces) = selected_faces(&parsed, body.source_entity);
-                    assert_eq!(body.roots, [root]);
-                    assert_eq!(faces.len(), 7);
-                } else {
-                    let error = selected.unwrap_err();
-                    assert_eq!((error.code, error.detail), (refusal.code, refusal.detail));
-                }
+                let file = opened.export_step_document(&mut dec).unwrap();
+                assert_eq!(file.bytes(), native.bytes());
+                let body = &file.bodies()[0];
+                assert_eq!(body.proof, "native_sampled");
+                let parsed = ParsedStep::read(file.bytes(), &mut dec).unwrap();
+                let (root, faces) = selected_faces(&parsed, body.source_entity);
+                assert_eq!(body.roots, [root]);
+                assert_eq!(faces.len(), 7);
             }
         }
     }

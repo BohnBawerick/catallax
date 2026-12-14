@@ -124,12 +124,22 @@ fn line(w: &mut Writer<'_>, values: &payload::LineValues, name: &str) -> Result<
     ))
 }
 
+pub(super) fn unproved_winding() -> Refusal {
+    bad(
+        "unsupported",
+        "a closed circle with a fitted pcurve needs a jointly representable full-period knot domain",
+    )
+}
+
 pub(super) fn build(
     body: &NumericalBody,
     options: &NumericalStepOptions,
     mode: WriteMode,
     dec: &mut Decider,
-) -> Result<NumericalStep, Refusal> {
+) -> Result<Option<NumericalStep>, Refusal> {
+    let Some(sources) = payload::source_trims(body, dec)? else {
+        return Ok(None);
+    };
     let mut w = Writer {
         graph: Graph::default(),
         options,
@@ -139,7 +149,7 @@ pub(super) fn build(
         magnitude_error: Rational::zero(),
         mode,
     };
-    let payload = payload::build(body, &mut w)?;
+    let payload = payload::build(body, &sources, &mut w)?;
     let definition = &payload.definition;
     w.error = w.error.max(payload.scalar_error);
     w.direction_error = w.direction_error.max(payload.direction_error);
@@ -390,7 +400,7 @@ pub(super) fn build(
         ],
     )?;
     artifact.report.emitted_native_trims = emitted_native_trims;
-    Ok(artifact)
+    Ok(Some(artifact))
 }
 
 fn is_full_circle(edge: &NumericalEdge) -> bool {

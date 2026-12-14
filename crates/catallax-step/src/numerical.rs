@@ -76,17 +76,22 @@ pub enum SelectionWriteError {
 }
 
 impl SelectionWriteError {
-    /// Only these two failures permit using a promoted prototype's retained
-    /// native representation. Geometry, audit and other refusals propagate.
+    /// A promoted prototype can retain native geometry if the private writer
+    /// ran out of work or its decimal format cannot represent the ellipse.
     pub fn allows_native_fallback(&self) -> bool {
         match self {
             Self::PrivateWorkExhausted => true,
-            Self::Refused(error) => error.code == RIM_INTERVAL,
+            Self::Refused(error) => {
+                error.code == RIM_INTERVAL
+                    || (error.code == ROUNDING_TOPOLOGY && error.detail == COLLAPSED_ELLIPSE_AXES)
+            }
         }
     }
 }
 
 const RIM_INTERVAL: &str = "step.numerical-elliptic-rim-interval";
+const ROUNDING_TOPOLOGY: &str = "step.numerical-rounding-topology";
+const COLLAPSED_ELLIPSE_AXES: &str = "written ellipse axes collapse";
 
 impl From<Refusal> for SelectionWriteError {
     fn from(error: Refusal) -> Self {
@@ -335,7 +340,7 @@ fn bad(kind: &str, detail: impl Into<String>) -> Refusal {
     let code = match kind {
         "file-changed" => "step.numerical-file-changed",
         "file-number" => "step.numerical-file-number",
-        "rounding-topology" => "step.numerical-rounding-topology",
+        "rounding-topology" => ROUNDING_TOPOLOGY,
         "rounding-limit" => "step.numerical-rounding-limit",
         "unsupported" => "step.numerical-unsupported",
         "options" => "step.numerical-options",

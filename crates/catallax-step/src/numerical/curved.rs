@@ -193,10 +193,6 @@ pub(super) fn build(
             w.dec.charge_work(1)?;
             let face_index = usage.face;
             let trim = usage.trim;
-            #[cfg(test)]
-            if tests::OMIT_PCURVE_FOR.get() == Some(edge.key.as_str()) {
-                continue;
-            }
             if let Some(curve) = usage.native {
                 pcurves.push(native::native_pcurve(
                     &mut w,
@@ -233,12 +229,23 @@ pub(super) fn build(
                 {
                     // Both lines are affine. Endpoint UV bounds hold on the
                     // full interval without wrapping a lost turn back to zero.
-                    check_rim_interval(
+                    let checked = check_rim_interval(
                         wall.major_sq.rational_ref().expect("written rational axis"),
                         &body.options().tolerance_mm,
                         &actual,
                         &uv,
-                    )?;
+                    );
+                    #[cfg(test)]
+                    let checked = checked.or_else(|e| {
+                        if e.code == super::RIM_INTERVAL
+                            && tests::ALLOW_SHORT_RIM.get() == Some(edge.key.as_str())
+                        {
+                            Ok(())
+                        } else {
+                            Err(e)
+                        }
+                    });
+                    checked?;
                 }
                 // An audit measures the u/v line as it was written.
                 if w.audit {
@@ -393,7 +400,7 @@ mod tests {
     use std::cell::Cell;
 
     thread_local! {
-        pub(super) static OMIT_PCURVE_FOR: Cell<Option<&'static str>> = const { Cell::new(None) };
+        pub(super) static ALLOW_SHORT_RIM: Cell<Option<&'static str>> = const { Cell::new(None) };
     }
 
     #[test]
@@ -429,7 +436,7 @@ mod tests {
             significant_digits: 1,
             ..precise.clone()
         };
-        for (target, omit) in [(lower, "rim-1"), (upper, "rim-0")] {
+        for (target, other) in [(lower, "rim-1"), (upper, "rim-0")] {
             for descending in [false, true] {
                 let mut trial = definition.clone();
                 if descending {
@@ -460,9 +467,11 @@ mod tests {
                 assert!((span - if descending { -turn } else { turn }).abs() < 1e-12);
                 super::super::build(&body, &precise, &mut dec).unwrap();
 
-                OMIT_PCURVE_FOR.set(Some(omit));
+                // Both pcurves reach normal dispatch. Let the other rim's
+                // checked refusal pass so it cannot mask a missed target.
+                ALLOW_SHORT_RIM.set(Some(other));
                 let result = super::super::build(&body, &coarse, &mut dec);
-                OMIT_PCURVE_FOR.set(None);
+                ALLOW_SHORT_RIM.set(None);
                 let Err(error) = result else {
                     panic!(
                         "one-digit selectors accepted for {}, descending={descending}",

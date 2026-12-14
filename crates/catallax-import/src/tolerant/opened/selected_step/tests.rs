@@ -145,6 +145,24 @@ fn earlier_promotion_wins_across_a_certified_body() {
 }
 
 #[test]
+fn selected_export_keeps_the_native_ellipse_when_written_axes_coincide() {
+    let source = two_ellipses_and_box(false).replacen(",1.,0.5);", ",1.,0.999999999999999999);", 3);
+    let opened = open_for_selected_export(&source);
+    let Some(BodyView::Numerical(body)) = opened.body(0) else {
+        panic!("distinct source axes must still be numerically admitted");
+    };
+    let mut dec = Decider::default();
+    let refused = catallax_step::numerical::build(body, &Default::default(), &mut dec).unwrap_err();
+    assert_eq!(refused.code, "step.numerical-rounding-topology");
+    assert_eq!(refused.detail, "written ellipse axes collapse");
+    let selected = opened.export_step_document(&mut dec).unwrap();
+    assert_eq!(selected.bodies()[0].proof, "native_sampled");
+    assert_eq!(selected.bodies()[1].proof, "numerical");
+    assert_eq!(selected.bodies()[2].proof, "certified");
+    assert_mixed_prototypes(&source, &selected, 0);
+}
+
+#[test]
 fn coarse_zero_phase_ellipses_keep_their_native_prototypes() {
     let source = two_ellipses_and_box(false).replace("(-1.,0.,", "(1.,0.,");
     let opened = open_for_selected_export(&source);

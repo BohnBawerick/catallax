@@ -163,6 +163,54 @@ fn selected_export_keeps_the_native_ellipse_when_written_axes_coincide() {
 }
 
 #[test]
+fn translated_bore_keeps_native_when_a_vertex_exceeds_the_writer_precision() {
+    let mut source = two_ellipses_and_box(false);
+    for (id, x, z, translated) in [
+        (1, "0.", "0.", "10000000000.0000004"),
+        (2, "0.", "3.", "10000000003.0000004"),
+        (3, "-1.", "0.", "10000000000.0000004"),
+        (4, "-1.", "3.", "10000000003.0000004"),
+    ] {
+        let point = |height: &str| format!("#{id}=CARTESIAN_POINT('',({x},0.,{height}));");
+        source = source.replace(&point(z), &point(translated));
+    }
+    let opened = open_for_selected_export(&source);
+    let Some(BodyView::Numerical(body)) = opened.body(0) else {
+        panic!("translated bore must still be numerically admitted");
+    };
+    let mut dec = Decider::default();
+    let refused = catallax_step::numerical::build(body, &Default::default(), &mut dec).unwrap_err();
+    assert_eq!(refused.code, "step.numerical-rounding-limit");
+    let selected = opened.export_step_document(&mut dec).unwrap();
+    assert_mixed_prototypes(&source, &selected, 0);
+    assert_eq!(selected.bodies()[0].proof, "native_sampled");
+    assert_eq!(selected.bodies()[1].proof, "numerical");
+    assert_eq!(selected.bodies()[2].proof, "certified");
+}
+
+#[test]
+fn a_small_zero_phase_bore_keeps_native_when_the_written_rim_misses_a_turn() {
+    let source = two_ellipses_and_box(false)
+        .replace("(-1.,0.,", "(0.02,0.,")
+        .replace(",1.,0.5);", ",0.02,0.01);");
+    let opened = open_for_selected_export(&source);
+    let mut dec = Decider::default();
+    let written = opened
+        .compose_selected_step(&mut dec, Some(1), &[])
+        .unwrap();
+    let parsed = ParsedStep::read(written.bytes(), &mut dec).unwrap();
+    for (index, root) in [41, 101].into_iter().enumerate() {
+        assert!(matches!(opened.body(index), Some(BodyView::Numerical(_))));
+        assert_eq!(written.bodies()[index].proof, "native_sampled");
+        assert_eq!(
+            written.bodies()[index].roots,
+            [assert_selected_ellipse(&parsed, root, false)]
+        );
+    }
+    assert_eq!(written.bodies()[2].proof, "certified");
+}
+
+#[test]
 fn coarse_zero_phase_ellipses_keep_their_native_prototypes() {
     let source = two_ellipses_and_box(false).replace("(-1.,0.,", "(1.,0.,");
     let opened = open_for_selected_export(&source);

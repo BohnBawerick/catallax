@@ -452,7 +452,7 @@ fn circle_phase(
     let tangent = y.lo().abs().max(y.hi().abs());
     let angle_upper = arithmetic(&tangent, &x.lo(), '/', w.dec)?;
     let displacement = arithmetic(radius, &angle_upper, '*', w.dec)?;
-    let angular_limit = Rational::from_ratio(1, 1_000_000_000_000).unwrap();
+    let angular_limit = selector_angular_limit();
     let distance_limit = w
         .options
         .max_scalar_rounding_error_mm
@@ -602,7 +602,8 @@ pub(super) fn pcurve(
         };
         let [(a, lo), (b, hi)] = [selector(&ts[0])?, selector(&ts[1])?];
         if lo == hi {
-            return Err(Refusal::new(RIM_INTERVAL, "ellipse rim selectors coincide"));
+            return Err(Refusal::new(RIM_INTERVAL, "ellipse rim selectors coincide")
+                .at_representation_limit());
         }
         let tokens = if lo < hi { [a, b] } else { [b, a] };
         selectors = [lo, hi];

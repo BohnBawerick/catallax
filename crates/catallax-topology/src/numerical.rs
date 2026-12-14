@@ -441,7 +441,21 @@ impl NumericalBody {
             definition.faces[f].loops[b][u].tag = CopyTag::Independent;
         }
         for binding in native_trims {
-            if !matches!(binding.tag, CopyTag::Derived { .. }) {
+            if binding.tag == CopyTag::FittedCylinder {
+                let old = native_at(
+                    &self.native_trims,
+                    &binding.face,
+                    binding.boundary,
+                    binding.use_index,
+                );
+                if !old.is_some_and(|b| b.tag == CopyTag::FittedCylinder)
+                    || !same_face_copy(old, Some(binding))
+                {
+                    binding.tag = CopyTag::Independent;
+                }
+                continue;
+            }
+            if binding.tag == CopyTag::Independent {
                 continue;
             }
             let kept = definition

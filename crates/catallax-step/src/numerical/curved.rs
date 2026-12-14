@@ -71,17 +71,19 @@ fn check_rim_interval(
     actual: &[[Ball; 2]; 2],
     intended: &[[Rational; 2]; 2],
 ) -> Result<(), Refusal> {
+    let angular_limit = selector_angular_limit();
     let tol_sq = tolerance * tolerance;
     for (written, end) in actual.iter().zip(intended) {
         let [du, dv] = std::array::from_fn(|axis| {
             let gap = &written[axis] - &Ball::from_rational(&end[axis], 128);
             gap.lo().abs().max(gap.hi().abs())
         });
-        if &(&du * &du) * major_sq + &dv * &dv > tol_sq {
+        if du > angular_limit || &(&du * &du) * major_sq + &dv * &dv > tol_sq {
             return Err(Refusal::new(
                 super::RIM_INTERVAL,
                 "written finite selectors do not cover the elliptic rim within tolerance",
-            ));
+            )
+            .at_representation_limit());
         }
     }
     Ok(())
@@ -405,7 +407,9 @@ mod tests {
 
     #[test]
     fn p22_review_both_elliptic_rims_refuse_a_short_written_turn_in_each_direction() {
-        let mut definition = fixture::bore();
+        // Missing 2π − 6 radians on this bore fits inside the 0.01 mm
+        // distance allowance. Angular coverage must still reject it.
+        let mut definition = fixture::bore_with_radius("0.02");
         let [lower, upper] = [12, 13];
         let wall = definition.faces.last_mut().unwrap();
         let Surface::Cylinder(cylinder) = &wall.surface else {
@@ -415,8 +419,8 @@ mod tests {
             origin: cylinder.origin.clone(),
             axis: cylinder.axis.clone(),
             major_dir: cylinder.ref_dir.clone(),
-            major_sq: 1.into(),
-            minor_sq: fixture::q("1/4").into(),
+            major_sq: cylinder.radius_sq.clone(),
+            minor_sq: fixture::q("0.0001").into(),
         });
         for edge in &mut definition.edges[lower..=upper] {
             let Curve::Circle(circle) = &edge.curve else {
@@ -426,8 +430,8 @@ mod tests {
                 center: circle.center.clone(),
                 normal: circle.normal.clone(),
                 major_dir: circle.ref_dir.clone(),
-                major_sq: 1.into(),
-                minor_sq: fixture::q("1/4").into(),
+                major_sq: circle.radius_sq.clone(),
+                minor_sq: fixture::q("0.0001").into(),
             });
         }
 
@@ -457,7 +461,10 @@ mod tests {
                 let mut dec = Decider::default();
                 let body = catallax_topology::numerical::build(
                     trial,
-                    NumericalOptions::default(),
+                    NumericalOptions {
+                        tolerance_mm: fixture::q("0.01"),
+                        ..Default::default()
+                    },
                     &mut dec,
                 )
                 .unwrap();

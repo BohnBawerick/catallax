@@ -23,7 +23,10 @@ fn ellipse(
     let b = w.scalar(&axes[1])?;
     let [major, minor] = [written(&axes[0], w.options)?, written(&axes[1], w.options)?];
     if minor.sign() != Sign::Positive || major <= minor {
-        return Err(Refusal::new(ROUNDING_TOPOLOGY, COLLAPSED_ELLIPSE_AXES));
+        return Err(
+            Refusal::new(ROUNDING_TOPOLOGY, "written ellipse axes collapse")
+                .at_representation_limit(),
+        );
     }
     let id = w
         .graph

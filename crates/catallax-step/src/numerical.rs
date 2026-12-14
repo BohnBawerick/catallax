@@ -77,21 +77,17 @@ pub enum SelectionWriteError {
 
 impl SelectionWriteError {
     /// A promoted prototype can retain native geometry if the private writer
-    /// ran out of work or its decimal format cannot represent the ellipse.
+    /// ran out of work or cannot represent the promoted geometry in decimal.
     pub fn allows_native_fallback(&self) -> bool {
         match self {
             Self::PrivateWorkExhausted => true,
-            Self::Refused(error) => {
-                error.code == RIM_INTERVAL
-                    || (error.code == ROUNDING_TOPOLOGY && error.detail == COLLAPSED_ELLIPSE_AXES)
-            }
+            Self::Refused(error) => error.is_representation_limit(),
         }
     }
 }
 
 const RIM_INTERVAL: &str = "step.numerical-elliptic-rim-interval";
 const ROUNDING_TOPOLOGY: &str = "step.numerical-rounding-topology";
-const COLLAPSED_ELLIPSE_AXES: &str = "written ellipse axes collapse";
 
 impl From<Refusal> for SelectionWriteError {
     fn from(error: Refusal) -> Self {
@@ -341,7 +337,9 @@ fn bad(kind: &str, detail: impl Into<String>) -> Refusal {
         "file-changed" => "step.numerical-file-changed",
         "file-number" => "step.numerical-file-number",
         "rounding-topology" => ROUNDING_TOPOLOGY,
-        "rounding-limit" => "step.numerical-rounding-limit",
+        "rounding-limit" => {
+            return Refusal::new("step.numerical-rounding-limit", detail).at_representation_limit();
+        }
         "unsupported" => "step.numerical-unsupported",
         "options" => "step.numerical-options",
         "gap" => "step.numerical-gap",
@@ -359,6 +357,9 @@ fn guarded<T>(run: impl FnOnce() -> Result<T, Refusal>) -> Result<T, SelectionWr
     } else {
         result.map_err(Into::into)
     }
+}
+fn selector_angular_limit() -> Rational {
+    Rational::from_ratio(1, 1_000_000_000_000).unwrap()
 }
 fn rational_point(p: &Point3) -> Result<[Rational; 3], Refusal> {
     [&p.x, &p.y, &p.z]

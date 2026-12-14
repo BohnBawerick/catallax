@@ -286,6 +286,10 @@ fn shifted_elliptic_wall_writes_an_elementary_seam_on_both_sheets() {
         seam_parameters = Some(parameters.map(|parameter| parameter.to_f64_nearest()));
     }
     assert_eq!(bindings.len(), 2);
+    let seam_sheets: [f64; 2] = std::array::from_fn(|index| {
+        let trim = &wall.loops[0][bindings[index].use_index];
+        (&trim.uv[0][0] - &period).to_f64_nearest()
+    });
     let shifted = n::build(definition.clone(), body.options().clone(), &mut dec).unwrap();
     for binding in bindings {
         let error = n::build_with_native_trims(
@@ -302,33 +306,54 @@ fn shifted_elliptic_wall_writes_an_elementary_seam_on_both_sheets() {
         );
     }
     let file = catallax_step::numerical::build(&shifted, &Default::default(), &mut dec).unwrap();
-    assert_written_elliptic_wall_loop(file.bytes(), seam_parameters.unwrap(), &mut dec);
+    let seam_parameters = seam_parameters.unwrap();
+    let [first, second] =
+        read_written_elliptic_wall_loop(file.bytes(), seam_parameters, seam_sheets, &mut dec)
+            .unwrap();
+    let text = std::str::from_utf8(file.bytes()).unwrap();
+    let references = format!("(#{first},#{second})");
+    assert_eq!(text.matches(&references).count(), 1);
+    let swapped = text.replace(&references, &format!("(#{second},#{first})"));
+    assert_eq!(
+        read_written_elliptic_wall_loop(swapped.as_bytes(), seam_parameters, seam_sheets, &mut dec),
+        Err("seam pcurve references are out of source occurrence order")
+    );
 }
 
-fn assert_written_elliptic_wall_loop(bytes: &[u8], seam_parameters: [f64; 2], dec: &mut Decider) {
+fn read_written_elliptic_wall_loop(
+    bytes: &[u8],
+    seam_parameters: [f64; 2],
+    seam_sheets: [f64; 2],
+    dec: &mut Decider,
+) -> Result<[u64; 2], &'static str> {
     use catallax_import::geometry_source::{AngleUnit, Curve, Geometry, Surface, TrimSelect};
     use catallax_import::tolerant::native::{NativeLocation, NativeUvCurve};
 
     let parsed = ParsedStep::read(bytes, dec).unwrap();
-    let (wall, bound) = parsed
+    let (wall, bound, face_forward) = parsed
         .entities()
         .find_map(|face| match parsed.topology(face, dec) {
             Ok(Topology::Face {
                 surface: Some(surface),
                 bounds,
-                ..
+                same_sense: Some(face_forward),
             }) if matches!(
                 parsed.geometry(surface, dec),
                 Ok(Geometry::Surface(Surface::Extrusion(..)))
             ) =>
             {
                 assert_eq!(bounds.len(), 1);
-                Some((surface, bounds[0]))
+                Some((surface, bounds[0], face_forward))
             }
             _ => None,
         })
         .unwrap();
-    let Topology::FaceBound { loop_id, .. } = parsed.topology(bound, dec).unwrap() else {
+    let Topology::FaceBound {
+        loop_id,
+        orientation: bound_forward,
+        ..
+    } = parsed.topology(bound, dec).unwrap()
+    else {
         panic!("expected a wall bound");
     };
     let Topology::EdgeLoop(uses) = parsed.topology(loop_id, dec).unwrap() else {
@@ -398,32 +423,44 @@ fn assert_written_elliptic_wall_loop(bytes: &[u8], seam_parameters: [f64; 2], de
             branches.push((pcurve, ends));
         }
         assert_eq!(branches.len(), if seam { 2 } else { 1 });
-        segments.push(branches);
+        let along_curve = forward == sense;
+        let cumulative_forward = along_curve == (bound_forward == face_forward);
+        segments.push((seam, along_curve, cumulative_forward, branches));
     }
     let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-10;
+    let (_, last_along_curve, last_forward, last_branches) =
+        segments.iter().rfind(|(seam, ..)| *seam).unwrap();
+    assert!(*last_forward);
+    let [(first_id, first), (second_id, second)] = last_branches.as_slice() else {
+        panic!("expected both seam pcurve references");
+    };
+    if (first[0][0] - seam_sheets[0]).abs() >= 1e-10
+        || (second[0][0] - seam_sheets[1]).abs() >= 1e-10
+    {
+        return Err("seam pcurve references are out of source occurrence order");
+    }
+    let line_rises = (first[1][1] > first[0][1]) == *last_along_curve;
+    let forward_branch = usize::from((first[0][0] < second[0][0]) == line_rises);
     let mut seam_uses = std::collections::BTreeSet::new();
-    for (i, branches) in segments.iter().enumerate() {
+    for (i, (_, _, forward, branches)) in segments.iter().enumerate() {
         if let [(_, [[a, _], [b, _]])] = branches.as_slice() {
             assert!(a.min(*b).abs() < 1e-10);
             assert!((a.max(*b) - std::f64::consts::TAU).abs() < 1e-10);
         } else {
-            let [(_, [_, incoming])] = segments[(i + 3) % 4].as_slice() else {
+            let [(_, [_, incoming])] = segments[(i + 3) % 4].3.as_slice() else {
                 panic!("expected a rim before the seam");
             };
-            let [(_, [outgoing, _])] = segments[(i + 1) % 4].as_slice() else {
+            let [(_, [outgoing, _])] = segments[(i + 1) % 4].3.as_slice() else {
                 panic!("expected a rim after the seam");
             };
-            let matching: Vec<_> = branches
-                .iter()
-                .filter(|(_, [lo, hi])| near(*incoming, *lo) && near(*outgoing, *hi))
-                .collect();
-            let [(id, _)] = matching.as_slice() else {
-                panic!("the written seam does not join the adjacent rims");
-            };
-            assert!(seam_uses.insert(*id));
+            let (id, [lo, hi]) = branches[forward_branch ^ usize::from(forward != last_forward)];
+            assert!(near(*incoming, lo), "seam start misses preceding rim");
+            assert!(near(*outgoing, hi), "seam end misses following rim");
+            assert!(seam_uses.insert(id));
         }
     }
     assert_eq!(seam_uses.len(), 2);
+    Ok([*first_id, *second_id])
 }
 
 #[test]

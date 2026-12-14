@@ -1,5 +1,8 @@
 use super::*;
-use crate::{geometry_source, sha256_hex, tolerant::opened::open_step};
+use crate::{
+    geometry_source, sha256_hex,
+    tolerant::{ToleranceOptions, opened::open_step},
+};
 use catallax_numbers::with_operation_budget;
 use catallax_recipe::StepId;
 

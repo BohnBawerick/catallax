@@ -407,9 +407,13 @@ mod tests {
 
     #[test]
     fn p22_review_both_elliptic_rims_refuse_a_short_written_turn_in_each_direction() {
-        // Missing 2π − 6 radians on this bore fits inside the 0.01 mm
-        // distance allowance. Angular coverage must still reject it.
-        let mut definition = fixture::bore_with_radius("0.02");
+        check_short_rims("1", "1/4");
+        // Missing 2π − 6 radians on the small bore fits inside 0.01 mm.
+        check_short_rims("0.02", "0.0001");
+    }
+
+    fn check_short_rims(major: &str, minor_sq: &str) {
+        let mut definition = fixture::bore_with_radius(major);
         let [lower, upper] = [12, 13];
         let wall = definition.faces.last_mut().unwrap();
         let Surface::Cylinder(cylinder) = &wall.surface else {
@@ -420,7 +424,7 @@ mod tests {
             axis: cylinder.axis.clone(),
             major_dir: cylinder.ref_dir.clone(),
             major_sq: cylinder.radius_sq.clone(),
-            minor_sq: fixture::q("0.0001").into(),
+            minor_sq: fixture::q(minor_sq).into(),
         });
         for edge in &mut definition.edges[lower..=upper] {
             let Curve::Circle(circle) = &edge.curve else {
@@ -431,7 +435,7 @@ mod tests {
                 normal: circle.normal.clone(),
                 major_dir: circle.ref_dir.clone(),
                 major_sq: circle.radius_sq.clone(),
-                minor_sq: fixture::q("0.0001").into(),
+                minor_sq: fixture::q(minor_sq).into(),
             });
         }
 

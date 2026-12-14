@@ -164,7 +164,9 @@ fn selected_export_keeps_the_native_ellipse_when_written_axes_coincide() {
 
 #[test]
 fn translated_bore_keeps_native_when_a_vertex_exceeds_the_writer_precision() {
-    let mut source = two_ellipses_and_box(false);
+    let mut source = common::elliptical_extrusion::SOURCE
+        .replace("(-2.,0.,", "(-1.,0.,")
+        .replace(",2.,1.);", ",1.,0.5);");
     for (id, x, z, translated) in [
         (1, "0.", "0.", "10000000000.0000004"),
         (2, "0.", "3.", "10000000003.0000004"),
@@ -174,18 +176,41 @@ fn translated_bore_keeps_native_when_a_vertex_exceeds_the_writer_precision() {
         let point = |height: &str| format!("#{id}=CARTESIAN_POINT('',({x},0.,{height}));");
         source = source.replace(&point(z), &point(translated));
     }
-    let opened = open_for_selected_export(&source);
-    let Some(BodyView::Numerical(body)) = opened.body(0) else {
-        panic!("translated bore must still be numerically admitted");
-    };
+    // The default native opening already refuses this translation on main:
+    // its sampled self-loop endpoints cannot prove closure within 1e-7 mm.
     let mut dec = Decider::default();
+    let default = open_for_selected_export(&source);
+    assert!(matches!(default.bodies[0].storage, Storage::Numerical(_)));
+    assert_eq!(
+        default.export_step_document(&mut dec).unwrap_err().code,
+        "step.numerical-rounding-limit"
+    );
+    // This opening accepts the native self-loop. Do not loosen the numerical
+    // writer: the same 17-digit token still misses the vertex by 4e-7 mm.
+    let opened = open_with_options(
+        &source,
+        ToleranceOptions {
+            initial_mm: r("0.001"),
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(opened.bodies[0].storage, Storage::PromotedNative(..)),
+        "native opening: {:?}",
+        opened.bodies[0].checked_refusal()
+    );
+    let Some(BodyView::Numerical(body)) = opened.body(0) else {
+        unreachable!()
+    };
     let refused = catallax_step::numerical::build(body, &Default::default(), &mut dec).unwrap_err();
     assert_eq!(refused.code, "step.numerical-rounding-limit");
     let selected = opened.export_step_document(&mut dec).unwrap();
-    assert_mixed_prototypes(&source, &selected, 0);
+    let parsed = ParsedStep::read(selected.bytes(), &mut dec).unwrap();
     assert_eq!(selected.bodies()[0].proof, "native_sampled");
-    assert_eq!(selected.bodies()[1].proof, "numerical");
-    assert_eq!(selected.bodies()[2].proof, "certified");
+    assert_eq!(
+        selected.bodies()[0].roots,
+        [assert_selected_ellipse(&parsed, 41, false)]
+    );
 }
 
 #[test]
@@ -322,12 +347,16 @@ fn one_unit_at_the_winding_proof_recovers_the_native_prototype() {
 }
 
 fn open_for_selected_export(source: &str) -> OpenedStep {
+    open_with_options(source, ToleranceOptions::default())
+}
+
+fn open_with_options(source: &str, options: ToleranceOptions) -> OpenedStep {
     let (opened, work) = with_operation_budget(u64::MAX, || {
         open_step(
             source.as_bytes(),
             &sha256_hex(source.as_bytes()),
             &StepId::new("ellipse-with-sibling").unwrap(),
-            Default::default(),
+            options,
             &mut Decider::default(),
         )
     });

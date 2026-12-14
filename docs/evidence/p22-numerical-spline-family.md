@@ -632,7 +632,7 @@ The measured delivery outcomes therefore carry to the fixed kernel. Elapsed time
 
 ### Winding and selector replay
 
-Kernel `d1194775754800f89d9591e0c0e5e78de325f6b2`, main `3ffb77c2023775ab29d19c0deec79fbb532fa5ad`, P1 `7a86b7ccac26b0c7a116451ec05747c9a5dd89cd`. The [1,714 census rows](p22-batch3-delivery-census.csv) cover both allowances. No control lost a checked whole-file export. No file newly refused or reached the deadline against main. Neither P8 group gained a checked whole-file export against P1:
+**Historical, before the selector refund.** Kernel `d1194775754800f89d9591e0c0e5e78de325f6b2`, main `3ffb77c2023775ab29d19c0deec79fbb532fa5ad`, P1 `7a86b7ccac26b0c7a116451ec05747c9a5dd89cd`. The [1,714 census rows](p22-batch3-d1194775-census.csv) cover both allowances. No control lost a checked whole-file export. No file newly refused or reached the deadline against main. Neither P8 group gained a checked whole-file export against P1:
 
 | Cohort | Files | Checked at 20M (P1 / main / kernel) | Checked uncapped (P1 / main / kernel) |
 |---|---:|---:|---:|
@@ -648,7 +648,29 @@ Eight stock readbacks covered both allowances on both revisions. The aligned ell
 
 **Work and selection.** No unchanged case increased charged work. Elapsed time rose by over 10% on two solid-only P8 files, one surface-model P8 file and no controls at 20M; uncapped, the counts were three, zero and 16. Two uncapped openings changed: `00000449` rose from 1,000,324,183 to 1,157,897,585 units (+15.75%); `00003119` rose from 25,471,606 to 28,709,948 (+12.71%). Export of `00003119` fell from 14,903,990 to 14,735,231 units. Body 4 gained numerical proof, but its own raw root was `invalid_after_builder`; none of the seven exported prototypes was raw-valid.
 
-The [90 prototype comparisons](p22-batch3-delivery-00000449.csv) follow every `00000449` occurrence at each export allowance. At 137,881,820 and 140,000,000 units, all 30 closures and the complete document matched main (`bb5055d9db95f4394e45e982420deeaf6889d38adafb36ee9034ae71e359274d`). Body 28 kept its native geometry. Uncapped, only body 28 changed to numerical; export cost 146,936,823 units against main’s 137,881,820, and the kernel document hash was `44139ae539a6f52d8dcb6e14c4e4e8366694cee98829ae4d20d5cd028fd33734`. The other 29 closures kept all 110,722 records (including certified bodies 7 and 22). All 105,265 surrounding records, the non-body report and the header/footer matched at every allowance.
+The [90 prototype comparisons](p22-batch3-d1194775-00000449.csv) follow every `00000449` occurrence at each export allowance. At 137,881,820 and 140,000,000 units, all 30 closures and the complete document matched main (`bb5055d9db95f4394e45e982420deeaf6889d38adafb36ee9034ae71e359274d`). Body 28 kept its native geometry. Uncapped, only body 28 changed to numerical; export cost 146,936,823 units against main’s 137,881,820, and the kernel document hash was `44139ae539a6f52d8dcb6e14c4e4e8366694cee98829ae4d20d5cd028fd33734`. The other 29 closures kept all 110,722 records (including certified bodies 7 and 22). All 105,265 surrounding records, the non-body report and the header/footer matched at every allowance.
+
+### Native-budget replay
+
+**Exact native cost: 212,065 work units.** The reference document contains two zero-phase 1-by-0.5 mm elliptic prototypes and a certified box. Writing both ellipses directly with their native representations established the price. At exactly that allowance and one significant digit, the numerical writer declined both rim intervals. Selected export returned the discarded work, kept the box certified and produced the same bytes at the same cost without exhaustion. The public export API is unchanged.
+
+The [1,714 paired census rows](p22-batch3-delivery-census.csv) compare kernel `9185a5bd7cde6a88cf9804f913c480dc34e36df7` with main `3ffb77c2023775ab29d19c0deec79fbb532fa5ad` and P1 `7a86b7ccac26b0c7a116451ec05747c9a5dd89cd`. No file newly refused or reached the deadline against main. No control lost a checked whole-file export:
+
+| Cohort | Files | Checked at 20M (P1 / main / kernel) | Checked uncapped (P1 / main / kernel) |
+|---|---:|---:|---:|
+| P8 without surface models | 26 | 0 / 0 / 0 | 0 / 0 / 0 |
+| P8 with surface models | 9 | 0 / 0 / 0 | 0 / 0 / 0 |
+| Controls | 822 | 772 / 779 / 779 | 822 / 822 / 822 |
+
+The no-new-deadline condition holds against main, not P1. Uncapped `00009206` reached 600.152 s on main and 600.138 s on the kernel; P1 returned a partial opening in 79.5 s. No unchanged case increased charged work. Elapsed time rose by over 10% on two solid-only P8 files, one surface-model P8 file and no controls at 20M; uncapped, the counts were three, zero and seven.
+
+Only two uncapped openings changed charged work: `00000449` rose from 1,000,324,183 to 1,157,897,585 units (+15.75%) and `00003119` from 25,471,606 to 28,709,948 (+12.71%). On `00003119`, export cost fell from 14,903,990 to 14,735,231 units. Body 4 opened as `repaired_solid` / `numerical`, but its own raw root was `invalid_after_builder`. No raw-valid solid among the seven exported prototypes.
+
+The [90 literal closure comparisons](p22-batch3-delivery-00000449.csv) track all 30 `00000449` occurrences at 137,881,820 units, 140,000,000 units and uncapped. Both finite documents were byte-identical to main (`bb5055d9db95f4394e45e982420deeaf6889d38adafb36ee9034ae71e359274d`): body 28 fell back, and export used 137,881,820 units. Uncapped, only body 28 changed to numerical (`44139ae539a6f52d8dcb6e14c4e4e8366694cee98829ae4d20d5cd028fd33734` for the complete document); export used 146,936,823 units. The other 29 closures retained 110,722 records, including the certified bodies 7 and 22. All 105,265 surrounding records, non-body metadata, header and footer matched at all three allowances.
+
+`00004060` solid `#78`, shell `#148`, face `#61` exported with four fitted pcurves. Both circular rims closed with zero measured seam gap in the original, descending and handover files; the largest gap to the 3D edge across 33 samples per rim was 0.000593 mm. All four `00008292` cylindrical neighbours (`#63`, `#67`, `#93`, `#109`) exported; the largest gap on their 20 pcurve uses was 0.000242 mm. Neither result admits the whole file.
+
+Eight stock readbacks covered both revisions at both allowances. The aligned ellipse was a valid raw solid and occurrence, with three faces, three edges and two vertices: native sampled on main, numerical on the kernel. The mixed cone-and-ellipse stock retained main’s native document: eight faces, 16 edges, 12 vertices, an invalid raw solid and a valid occurrence.
 
 ### Deferred geometry
 

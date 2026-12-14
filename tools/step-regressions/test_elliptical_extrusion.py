@@ -13,7 +13,7 @@ from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepTools import BRepTools_WireExplorer
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.STEPControl import STEPControl_Reader
-from OCP.StepGeom import (StepGeom_Ellipse, StepGeom_Line, StepGeom_SeamCurve, StepGeom_SurfaceCurve,
+from OCP.StepGeom import (StepGeom_Ellipse, StepGeom_Line, StepGeom_SurfaceCurve,
                           StepGeom_SurfaceOfLinearExtrusion, StepGeom_TrimmedCurve)
 from OCP.StepRepr import StepRepr_MappedItem
 from OCP.StepShape import StepShape_ManifoldSolidBrep
@@ -32,15 +32,13 @@ class EllipticalExtrusion(unittest.TestCase):
         self.assertEqual(reader.ReadFile(str(path)), IFSelect_RetDone)
         model = reader.StepModel()
         entities = [model.Value(i) for i in range(1, model.NbEntities() + 1)]
-        occurrence, = [entity for entity in entities if model.IdentLabel(entity) == 41]
-        self.assertIsInstance(occurrence, StepRepr_MappedItem)
+        self.assertRegex(path.read_text(), r'(?m)^#41=MAPPED_ITEM\(')
+        occurrence, = [entity for entity in entities if isinstance(entity, StepRepr_MappedItem)]
         prototype = occurrence.MappingSource().MappedRepresentation()
         solid, = [item for i in range(1, prototype.NbItems() + 1)
                   if isinstance(item := prototype.ItemsValue(i), StepShape_ManifoldSolidBrep)]
-        self.assertEqual(
-            [model.IdentLabel(entity) for entity in entities
-             if isinstance(entity, StepShape_ManifoldSolidBrep)],
-            [model.IdentLabel(solid)])
+        self.assertEqual(sum(isinstance(entity, StepShape_ManifoldSolidBrep)
+                             for entity in entities), 1)
         shell = solid.Outer()
         wall, = [face for i in range(1, shell.NbCfsFaces() + 1)
                  if isinstance((face := shell.CfsFacesValue(i)).FaceGeometry(),
@@ -55,7 +53,7 @@ class EllipticalExtrusion(unittest.TestCase):
             pcurve, = [
                 pc for j in range(1, edge.NbAssociatedGeometry() + 1)
                 if (pc := edge.AssociatedGeometryValue(j).Pcurve()) is not None
-                and model.IdentLabel(pc.BasisSurface()) == model.IdentLabel(wall.FaceGeometry())]
+                and isinstance(pc.BasisSurface(), StepGeom_SurfaceOfLinearExtrusion)]
             definition = pcurve.ReferenceToCurve()
             self.assertEqual(definition.NbItems(), 1)
             trimmed = definition.ItemsValue(1)
@@ -73,9 +71,9 @@ class EllipticalExtrusion(unittest.TestCase):
         solid = raw_solid(path)
         wall, = [face for face in unique(solid, TopAbs_FACE)
                  if len(unique(face, TopAbs_EDGE)) == 3]
-        wall = TopoDS.Face_s(wall.Oriented(TopAbs_FORWARD))
+        wall = TopoDS.Face(wall.Oriented(TopAbs_FORWARD))
         wire, = unique(wall, TopAbs_WIRE)
-        walk = BRepTools_WireExplorer(TopoDS.Wire_s(wire))
+        walk = BRepTools_WireExplorer(TopoDS.Wire(wire))
         segments = []
         while walk.More():
             edge = walk.Current()
@@ -112,28 +110,23 @@ class EllipticalExtrusion(unittest.TestCase):
             joins = self.seam_joins(path)
             self.assertLess(max(max(pair) for pair in joins), 1e-10)
 
-            reader = STEPControl_Reader()
-            self.assertEqual(reader.ReadFile(str(path)), IFSelect_RetDone)
-            model = reader.StepModel()
-            seam, = [entity for i in range(1, model.NbEntities() + 1)
-                     if isinstance(entity := model.Value(i), StepGeom_SeamCurve)]
-            branches = [seam.AssociatedGeometryValue(i).Pcurve() for i in (1, 2)]
-            first, second = map(model.IdentLabel, branches)
             text = path.read_text()
-            refs = f'(#{first},#{second})'
+            records = dict(re.findall(r'^(#\d+)=(.*);$', text, re.M))
+            (first, second), = re.findall(r"=SEAM_CURVE\('',#\d+,\((#\d+),(#\d+)\),", text)
+            refs = f'({first},{second})'
             self.assertEqual(text.count(refs), 1)
             swapped = output / 'swapped.step'
-            swapped.write_text(text.replace(refs, f'(#{second},#{first})'))
+            swapped.write_text(text.replace(refs, f'({second},{first})'))
             # A permutation of associated references alone does not change the
             # reader's assignment on this bore. Move one actual seam branch
             # instead: its two joins must open while the opposite sheet closes.
             self.assertEqual(self.seam_joins(swapped), joins)
-            line = branches[0].ReferenceToCurve().ItemsValue(1)
-            self.assertIsInstance(line, StepGeom_Line)
-            point = line.Pnt()
+            _, representation = re.findall(r'#\d+', records[first])
+            line, _ = re.findall(r'#\d+', records[representation])
+            point, _ = re.findall(r'#\d+', records[line])
             displaced, count = re.subn(
-                rf"(#{model.IdentLabel(point)}\s*=\s*CARTESIAN_POINT\('[^']*',\s*\()([^,]+),",
-                lambda match: f'{match[1]}{point.CoordinatesValue(1) + 0.125},', text)
+                rf"(?m)^({point}=CARTESIAN_POINT\('',\()([^,]+),",
+                lambda match: f'{match[1]}{float(match[2]) + 0.125},', text)
             self.assertEqual(count, 1)
             moved = output / 'displaced.step'
             moved.write_text(displaced)

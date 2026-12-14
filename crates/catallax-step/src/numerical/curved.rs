@@ -11,6 +11,10 @@ use std::collections::BTreeMap;
 mod native;
 mod payload;
 
+#[cfg(test)]
+#[path = "../../../catallax-topology/tests/common/periodic.rs"]
+mod fixture;
+
 pub(super) struct PcurveUse<'a> {
     pub face: usize,
     boundary: usize,
@@ -189,6 +193,10 @@ pub(super) fn build(
             w.dec.charge_work(1)?;
             let face_index = usage.face;
             let trim = usage.trim;
+            #[cfg(test)]
+            if tests::OMIT_PCURVE_FOR.get() == Some(edge.key.as_str()) {
+                continue;
+            }
             if let Some(curve) = usage.native {
                 pcurves.push(native::native_pcurve(
                     &mut w,
@@ -381,52 +389,87 @@ fn is_full_circle(edge: &NumericalEdge) -> bool {
 mod tests {
     use super::*;
     use catallax_numbers::with_operation_budget;
-    use catallax_shapes::Plane;
+    use catallax_shapes::{Ellipse, EllipticCylinder, Plane};
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static OMIT_PCURVE_FOR: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
 
     #[test]
-    fn both_elliptic_rims_measure_the_written_selectors_in_edge_order() {
-        let period = Ball::pi(128).mid() * Rational::from_i64(2);
-        for height in [0, 3] {
+    fn p22_review_both_elliptic_rims_refuse_a_short_written_turn_in_each_direction() {
+        let mut definition = fixture::bore();
+        let [lower, upper] = [12, 13];
+        let wall = definition.faces.last_mut().unwrap();
+        let Surface::Cylinder(cylinder) = &wall.surface else {
+            unreachable!()
+        };
+        wall.surface = Surface::EllipticCylinder(EllipticCylinder {
+            origin: cylinder.origin.clone(),
+            axis: cylinder.axis.clone(),
+            major_dir: cylinder.ref_dir.clone(),
+            major_sq: 1.into(),
+            minor_sq: fixture::q("1/4").into(),
+        });
+        for edge in &mut definition.edges[lower..=upper] {
+            let Curve::Circle(circle) = &edge.curve else {
+                unreachable!()
+            };
+            edge.curve = Curve::Ellipse(Ellipse {
+                center: circle.center.clone(),
+                normal: circle.normal.clone(),
+                major_dir: circle.ref_dir.clone(),
+                major_sq: 1.into(),
+                minor_sq: fixture::q("1/4").into(),
+            });
+        }
+
+        let precise = NumericalStepOptions::default();
+        let coarse = NumericalStepOptions {
+            significant_digits: 1,
+            ..precise.clone()
+        };
+        for (target, omit) in [(lower, "rim-1"), (upper, "rim-0")] {
             for descending in [false, true] {
-                let mut ts = [Rational::zero(), period.clone()];
+                let mut trial = definition.clone();
                 if descending {
-                    ts.reverse();
+                    trial.edges[target].parameters.reverse();
+                    for trim in trial
+                        .faces
+                        .iter_mut()
+                        .flat_map(|face| face.loops.iter_mut().flatten())
+                    {
+                        if trim.edge == target {
+                            trim.sense = match trim.sense {
+                                Sense::Same => Sense::Reversed,
+                                Sense::Reversed => Sense::Same,
+                            };
+                        }
+                    }
                 }
-                let ends = ts.clone().map(|u| [u, Rational::from_i64(height)]);
-                let options = NumericalStepOptions {
-                    significant_digits: 1,
-                    ..Default::default()
+                let mut dec = Decider::default();
+                let body = catallax_topology::numerical::build(
+                    trial,
+                    NumericalOptions::default(),
+                    &mut dec,
+                )
+                .unwrap();
+                let edge = &body.definition().edges[target];
+                let span = (&edge.parameters[1] - &edge.parameters[0]).to_f64_nearest();
+                let turn = std::f64::consts::TAU;
+                assert!((span - if descending { -turn } else { turn }).abs() < 1e-12);
+                super::super::build(&body, &precise, &mut dec).unwrap();
+
+                OMIT_PCURVE_FOR.set(Some(omit));
+                let result = super::super::build(&body, &coarse, &mut dec);
+                OMIT_PCURVE_FOR.set(None);
+                let Err(error) = result else {
+                    panic!(
+                        "one-digit selectors accepted for {}, descending={descending}",
+                        edge.key
+                    );
                 };
-                let mut w = Writer {
-                    graph: Graph::default(),
-                    options: &options,
-                    dec: &mut Decider::default(),
-                    error: Rational::zero(),
-                    direction_error: Rational::zero(),
-                    magnitude_error: Rational::zero(),
-                    audit: true,
-                };
-                let mut rounding = super::super::analytic::ParameterRounding {
-                    error: Rational::zero(),
-                };
-                let wall = w.graph.add("SURFACE_OF_LINEAR_EXTRUSION", vec![]);
-                let (_, actual) =
-                    super::super::analytic::pcurve(&mut w, &mut rounding, wall, &ts, &ends, true)
-                        .unwrap();
-                let endpoint = usize::from(!descending);
-                assert_eq!(actual[endpoint][0].mid(), Rational::from_i64(6));
-                assert_eq!(rounding.error, &period - &Rational::from_i64(6));
-                assert_eq!(
-                    check_rim_interval(
-                        &Rational::one(),
-                        &Rational::from_ratio(1, 1000).unwrap(),
-                        &actual,
-                        &ends
-                    )
-                    .unwrap_err()
-                    .code,
-                    super::super::RIM_INTERVAL
-                );
+                assert_eq!(error.code, super::super::RIM_INTERVAL, "{error:?}");
             }
         }
     }

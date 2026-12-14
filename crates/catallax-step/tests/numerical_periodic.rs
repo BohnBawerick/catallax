@@ -353,20 +353,118 @@ fn cylinder_cells_keep_reader_compatible_charts_across_period_gauges() {
 }
 
 #[test]
-fn p22_review_authored_atlas_annulus_keeps_the_main_writer_refusal() {
-    let body = native_annulus::native_annulus("1.1", true).unwrap();
-    let Err(error) = output::build(
-        &body,
-        &NumericalStepOptions::default(),
-        &mut Decider::default(),
-    ) else {
-        panic!("the writer accepted authored full-circle pcurves");
-    };
-    assert_eq!(error.code, "step.numerical-unsupported");
-    assert_eq!(
-        error.detail,
-        "a closed circle with a fitted pcurve needs a jointly representable full-period knot domain"
+fn p22_review_ordinary_bisected_atlas_keeps_the_main_writer_refusal() {
+    use catallax_shapes::{BSplineCurve, BSplineSurface, RationalAtlas};
+
+    let mut dec = Decider::default();
+    let [lo, cut, hi] = ["79/64", "1265/1024", "633/512"].map(fixture::q);
+    let mut definition = fixture::bore();
+    let face = &mut definition.faces[2];
+    let mut controls = Vec::new();
+    for (i, x) in ["-2", "-2/3", "2/3", "2"].into_iter().enumerate() {
+        for (x, z) in [(x, "0"), (["-2", "3", "-3", "2"][i], "0.5"), (x, "1")] {
+            controls.push(Point3::new(
+                fixture::q(x).into(),
+                (-2).into(),
+                fixture::q(z).into(),
+            ));
+        }
+    }
+    let carrier = BSplineSurface::new(
+        [3, 2],
+        [
+            [vec![lo.clone(); 4], vec![hi.clone(); 4]].concat(),
+            ["0", "0", "0", "1", "1", "1"].map(fixture::q).to_vec(),
+        ],
+        [4, 3],
+        controls,
+        vec![1.into(); 12],
+        &mut dec,
+    )
+    .unwrap();
+    let [atlas]: [_; 1] = RationalAtlas::partition(carrier, [false; 2], &mut dec)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(
+        atlas
+            .charts()
+            .iter()
+            .any(|chart| chart.patch().domain()[0].contains(&cut))
     );
+    face.surface = Surface::BSpline(atlas.into());
+
+    let mut bindings = Vec::new();
+    for (use_index, trim) in face.loops[0].iter_mut().enumerate() {
+        for [u, _] in &mut trim.uv {
+            *u = if u.sign() == catallax_numbers::Sign::Negative {
+                lo.clone()
+            } else {
+                hi.clone()
+            };
+        }
+        let mut ends = trim.uv.clone();
+        if trim.sense == Sense::Reversed {
+            ends.reverse();
+        }
+        let edge = &definition.edges[trim.edge];
+        bindings.push(n::NumericalNativeTrim {
+            tag: n::CopyTag::Independent,
+            face: face.key.clone(),
+            boundary: 0,
+            use_index,
+            edge: edge.key.clone(),
+            curve: BSplineCurve::new(
+                1,
+                edge.parameters
+                    .iter()
+                    .flat_map(|value| [value.clone(), value.clone()])
+                    .collect(),
+                ends.map(|[u, v]| Point3::new(u.into(), v.into(), 0.into()))
+                    .to_vec(),
+                vec![1.into(); 2],
+                &mut dec,
+            )
+            .unwrap(),
+        });
+    }
+    let body =
+        n::build_with_native_trims(definition, bindings, Default::default(), &mut dec).unwrap();
+    let options = NumericalStepOptions::default();
+    output::build(&body, &options, &mut dec).unwrap();
+    let coarse = NumericalStepOptions {
+        significant_digits: 3,
+        max_scalar_rounding_error_mm: fixture::q("1/1000"),
+        ..options
+    };
+    let Err(error) = output::build(&body, &coarse, &mut dec) else {
+        panic!("the writer accepted a moved cut on an ordinary atlas");
+    };
+    assert_eq!(error.code, "step.numerical-rounding-topology");
+    assert!(
+        error
+            .detail
+            .ends_with("the written atlas source no longer has the original charts")
+    );
+}
+
+#[test]
+fn p22_review_authored_annuli_keep_the_main_full_circle_refusal() {
+    for use_atlas in [false, true] {
+        let body = native_annulus::native_annulus("1.1", use_atlas).unwrap();
+        let Err(error) = output::build(
+            &body,
+            &NumericalStepOptions::default(),
+            &mut Decider::default(),
+        ) else {
+            panic!("the writer accepted authored full-circle pcurves, atlas={use_atlas}");
+        };
+        assert_eq!(error.code, "step.numerical-unsupported");
+        assert_eq!(
+            error.detail,
+            "a closed circle with a fitted pcurve needs a jointly representable full-period knot domain"
+        );
+    }
 }
 
 #[test]

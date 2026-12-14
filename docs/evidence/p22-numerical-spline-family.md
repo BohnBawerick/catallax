@@ -672,7 +672,7 @@ The [90 literal closure comparisons](p22-batch3-delivery-00000449.csv) track all
 
 Eight stock readbacks covered both revisions at both allowances. The aligned ellipse was a valid raw solid and occurrence, with three faces, three edges and two vertices: native sampled on main, numerical on the kernel. The mixed cone-and-ellipse stock retained main’s native document: eight faces, 16 edges, 12 vertices, an invalid raw solid and a valid occurrence.
 
-The measurements on production revision `9185a5bd7cde6a88cf9804f913c480dc34e36df7` still apply at `763ba1b4bebf9cfe24898a7b008d4f6ce949f038` because the only kernel differences are tests in `crates/catallax-step/src/numerical/curved.rs` and `crates/catallax-step/tests/numerical_periodic.rs`.
+The measurements on production revision `9185a5bd7cde6a88cf9804f913c480dc34e36df7` still apply at `4d3f62c8d46c59d7f5207489656928176c7681c0` because the only kernel differences are tests in `crates/catallax-step/src/numerical/curved.rs` and `crates/catallax-step/tests/numerical_periodic.rs`.
 
 ### Deferred geometry
 

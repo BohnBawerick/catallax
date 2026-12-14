@@ -25,6 +25,45 @@ pub use catallax_topology::numerical::tolerance::ReceiverProfile;
 mod analytic;
 mod curved;
 mod rounding;
+
+/// Thread-local work injection for integration tests of selected winding prototypes.
+#[cfg(feature = "test-winding-work")]
+#[doc(hidden)]
+pub mod winding_work_test {
+    use super::*;
+    use std::cell::Cell;
+    thread_local! { static AT_PROOF: Cell<Option<bool>> = const { Cell::new(None) }; }
+
+    /// Spend all but one unit of the current writer's allowance at its first
+    /// real winding proof. Do not alter its cap, exhaustion flag or outcome.
+    pub fn with_one_unit<T>(run: impl FnOnce() -> T) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                AT_PROOF.set(None);
+            }
+        }
+        assert!(AT_PROOF.replace(Some(false)).is_none());
+        let _reset = Reset;
+        let result = run();
+        assert_eq!(
+            AT_PROOF.get(),
+            Some(true),
+            "the writer never reached a winding proof"
+        );
+        result
+    }
+
+    pub(super) fn at_proof(dec: &mut Decider) -> Result<(), Refusal> {
+        if AT_PROOF.get() == Some(false) {
+            let left = catallax_numbers::operation_work_left().expect("writer allowance");
+            dec.charge_traversal(left.checked_sub(1).expect("funded proof"))?;
+            assert_eq!(catallax_numbers::operation_work_left(), Some(1));
+            AT_PROOF.set(Some(true));
+        }
+        Ok(())
+    }
+}
 pub use rounding::{RoundingError, RoundingErrors, RoundingLevers};
 
 /// An unavailable numerical prototype or a refusal from the writer.
@@ -35,6 +74,19 @@ pub enum SelectionWriteError {
     /// The writer refused for another reason, including a caller's exhausted allowance.
     Refused(Refusal),
 }
+
+impl SelectionWriteError {
+    /// Only these two failures permit using a promoted prototype's retained
+    /// native representation. Geometry, audit and other refusals propagate.
+    pub fn allows_native_fallback(&self) -> bool {
+        match self {
+            Self::PrivateWorkExhausted => true,
+            Self::Refused(error) => error.code == RIM_INTERVAL,
+        }
+    }
+}
+
+const RIM_INTERVAL: &str = "step.numerical-elliptic-rim-interval";
 
 impl From<Refusal> for SelectionWriteError {
     fn from(error: Refusal) -> Self {
@@ -738,25 +790,28 @@ fn finite_basis(
     mut interval: [&Rational; 2],
 ) -> Result<Id, Refusal> {
     interval.sort();
-    let trims = interval
-        .into_iter()
-        .map(|q| {
-            w.dec.charge_work(1)?;
-            let token = crate::number::rational(q, w.options.significant_digits).text;
-            Ok(Field::List(vec![text(format!("PARAMETER_VALUE({token})"))]))
-        })
-        .collect::<Result<Vec<_>, Refusal>>()?;
-    Ok(w.graph.add(
+    let mut token = |q| {
+        w.dec.charge_work(1)?;
+        Ok::<_, Refusal>(crate::number::rational(q, w.options.significant_digits).text)
+    };
+    let [lo, hi] = interval;
+    let tokens = [token(lo)?, token(hi)?];
+    Ok(finite_basis_tokens(w, basis, tokens))
+}
+
+fn finite_basis_tokens(w: &mut Writer<'_>, basis: Id, tokens: [String; 2]) -> Id {
+    let [lo, hi] = tokens.map(|token| Field::List(vec![text(format!("PARAMETER_VALUE({token})"))]));
+    w.graph.add(
         "TRIMMED_CURVE",
         vec![
             text("''"),
             basis.into(),
-            trims[0].clone(),
-            trims[1].clone(),
+            lo,
+            hi,
             boolean(true),
             text(".PARAMETER."),
         ],
-    ))
+    )
 }
 
 struct Writer<'a> {

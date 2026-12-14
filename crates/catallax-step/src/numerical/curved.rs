@@ -1,6 +1,7 @@
 //! Retained curved carriers and all physical loops in an approximate artifact.
 
 use super::*;
+use catallax_numbers::Ball;
 use catallax_shapes::{BSplineCurve, SplineSupport};
 use catallax_topology::numerical::{
     NumericalEdge, NumericalFace, NumericalNativeTrim, NumericalTrim,
@@ -58,6 +59,28 @@ pub(super) fn pcurve_uses<'a>(
         }
     }
     Ok(uses)
+}
+
+fn check_rim_interval(
+    major_sq: &Rational,
+    tolerance: &Rational,
+    actual: &[[Ball; 2]; 2],
+    intended: &[[Rational; 2]; 2],
+) -> Result<(), Refusal> {
+    let tol_sq = tolerance * tolerance;
+    for (written, end) in actual.iter().zip(intended) {
+        let [du, dv] = std::array::from_fn(|axis| {
+            let gap = &written[axis] - &Ball::from_rational(&end[axis], 128);
+            gap.lo().abs().max(gap.hi().abs())
+        });
+        if (&du * &du) * major_sq + &dv * &dv > tol_sq {
+            return Err(Refusal::new(
+                super::RIM_INTERVAL,
+                "written finite selectors do not cover the elliptic rim within tolerance",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn direction(w: &mut Writer<'_>, values: &[Rational; 3]) -> Result<Id, Refusal> {
@@ -198,6 +221,17 @@ pub(super) fn build(
                     matches!(surface, Surface::EllipticCylinder(_))
                         && matches!(edge.curve, Curve::Ellipse(_)),
                 )?;
+                if let (Surface::EllipticCylinder(wall), Curve::Ellipse(_)) = (surface, &edge.curve)
+                {
+                    // Both lines are affine. Endpoint UV bounds hold on the
+                    // full interval without wrapping a lost turn back to zero.
+                    check_rim_interval(
+                        wall.major_sq.rational_ref().expect("written rational axis"),
+                        &body.options().tolerance_mm,
+                        &actual,
+                        &uv,
+                    )?;
+                }
                 // An audit measures the u/v line as it was written.
                 if w.audit {
                     parameter_checks.push(super::analytic::pcurve_checks(
@@ -348,6 +382,54 @@ mod tests {
     use super::*;
     use catallax_numbers::with_operation_budget;
     use catallax_shapes::Plane;
+
+    #[test]
+    fn both_elliptic_rims_measure_the_written_selectors_in_edge_order() {
+        let period = Ball::pi(128).mid() * Rational::from_i64(2);
+        for height in [0, 3] {
+            for descending in [false, true] {
+                let mut ts = [Rational::zero(), period.clone()];
+                if descending {
+                    ts.reverse();
+                }
+                let ends = ts.clone().map(|u| [u, Rational::from_i64(height)]);
+                let options = NumericalStepOptions {
+                    significant_digits: 1,
+                    ..Default::default()
+                };
+                let mut w = Writer {
+                    graph: Graph::default(),
+                    options: &options,
+                    dec: &mut Decider::default(),
+                    error: Rational::zero(),
+                    direction_error: Rational::zero(),
+                    magnitude_error: Rational::zero(),
+                    audit: true,
+                };
+                let mut rounding = super::super::analytic::ParameterRounding {
+                    error: Rational::zero(),
+                };
+                let wall = w.graph.add("SURFACE_OF_LINEAR_EXTRUSION", vec![]);
+                let (_, actual) =
+                    super::super::analytic::pcurve(&mut w, &mut rounding, wall, &ts, &ends, true)
+                        .unwrap();
+                let endpoint = usize::from(!descending);
+                assert_eq!(actual[endpoint][0].mid(), Rational::from_i64(6));
+                assert_eq!(rounding.error, &period - &Rational::from_i64(6));
+                assert_eq!(
+                    check_rim_interval(
+                        &Rational::one(),
+                        &Rational::from_ratio(1, 1000).unwrap(),
+                        &actual,
+                        &ends
+                    )
+                    .unwrap_err()
+                    .code,
+                    super::super::RIM_INTERVAL
+                );
+            }
+        }
+    }
 
     #[test]
     fn pcurve_index_charges_skipped_planar_uses_once() {

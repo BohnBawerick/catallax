@@ -592,10 +592,23 @@ pub(super) fn pcurve(
     let line = w
         .graph
         .add("LINE", vec![text("''"), point.into(), vector.into()]);
-    let curve = if finite {
-        finite_basis(w, line, ts.each_ref())?
+    let selectors;
+    let (curve, actual_parameters) = if finite {
+        let mut selector = |q| {
+            w.dec.charge_work(1)?;
+            let number = crate::number::rational(q, w.options.significant_digits);
+            rounding.error = rounding.error.clone().max(number.error);
+            Ok::<_, Refusal>((number.text, number.value))
+        };
+        let [(a, lo), (b, hi)] = [selector(&ts[0])?, selector(&ts[1])?];
+        if lo == hi {
+            return Err(Refusal::new(RIM_INTERVAL, "ellipse rim selectors coincide"));
+        }
+        let tokens = if lo < hi { [a, b] } else { [b, a] };
+        selectors = [lo, hi];
+        (finite_basis_tokens(w, line, tokens), &selectors)
     } else {
-        line
+        (line, ts)
     };
     let context = w.graph.add_complex(vec![
         ("GEOMETRIC_REPRESENTATION_CONTEXT", vec![text("2")]),
@@ -622,7 +635,7 @@ pub(super) fn pcurve(
                 .ok_or_else(|| bad("rounding-topology", "written pcurve direction vanished"))?
                 * Ball::from_rational(&m, BITS);
             actual[endpoint][axis] = Ball::from_rational(&o[axis], BITS)
-                + slope * Ball::from_rational(&ts[endpoint], BITS);
+                + slope * Ball::from_rational(&actual_parameters[endpoint], BITS);
         }
     }
     Ok((id, actual))

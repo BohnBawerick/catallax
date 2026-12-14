@@ -104,6 +104,47 @@ class WindingRims(unittest.TestCase):
             [('rim-0-second', False), ('rim-0', False), ('cylinder-u-seam', True),
              ('rim-1', True), ('rim-1-second', True), ('cylinder-u-seam', False)])
 
+    @unittest.skipUnless(os.environ.get("CATALLAX_P22_00004060"), "requires census file 00004060")
+    def test_named_winding_face_and_descending_selectors(self):
+        with tempfile.TemporaryDirectory() as output:
+            subprocess.run(
+                ["cargo", "test", "--locked", "--release", "-p", "catallax-import", "--lib",
+                 "export_census_winding_face_on_its_written_atlas", "--", "--ignored"],
+                cwd=ROOT, check=True, env={**os.environ, "CATALLAX_ANALYTIC_EVIDENCE": output})
+            for name in ("original.step", "descending.step"):
+                reader = STEPControl_Reader()
+                self.assertEqual(reader.ReadFile(str(Path(output) / name)), IFSelect_RetDone)
+                model = reader.StepModel()
+                rim_indices = []
+                for i in range(1, model.NbEntities() + 1):
+                    edge = model.Value(i)
+                    if not isinstance(edge, StepGeom_SurfaceCurve) or not isinstance(edge.Curve3d(), StepGeom_Circle):
+                        continue
+                    circle = StepToGeom.MakeCurve_s(edge.Curve3d())
+                    for j in range(1, edge.NbAssociatedGeometry() + 1):
+                        pc = edge.AssociatedGeometryValue(j).Pcurve()
+                        if pc is None or not isinstance(pc.BasisSurface(), StepGeom_BSplineSurface):
+                            continue
+                        trim = pc.ReferenceToCurve().ItemsValue(1)
+                        self.assertIsInstance(trim, StepGeom_TrimmedCurve)
+                        basis = trim.BasisCurve()
+                        lo, hi = trim.Trim1Value(1).ParameterValue(), trim.Trim2Value(1).ParameterValue()
+                        self.assertEqual((lo, hi), (basis.KnotsValue(1), basis.KnotsValue(basis.NbKnots())))
+                        uv = StepToGeom.MakeCurve2d_s(basis)
+                        wall = StepToGeom.MakeSurface_s(pc.BasisSurface())
+                        points = []
+                        for k in range(33):
+                            t = lo + (hi - lo) * k / 32
+                            p = wall.Value(*uv.Value(t).Coord())
+                            self.assertLessEqual(p.Distance(circle.Value(t)), 0.000625)
+                            points.append(p)
+                        radius = edge.Curve3d().Radius()
+                        self.assertLess(points[0].Distance(points[-1]), 1e-7)
+                        self.assertGreater(points[0].Distance(points[16]), 1.99 * radius)
+                        rim_indices.append(i)
+                self.assertEqual(len(set(rim_indices)), 2)
+                self.assertEqual(len(rim_indices), 2)
+
     def test_both_winding_axes_after_handover(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as output:
             step_package = ROOT / 'crates' / 'catallax-step'

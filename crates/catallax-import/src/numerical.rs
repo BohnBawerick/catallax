@@ -145,6 +145,25 @@ impl NumericalImport {
         &self.bodies
     }
     #[cfg(test)]
+    pub(crate) fn authored_body(sha256: &str, body: n::NumericalBody) -> Self {
+        Self {
+            bodies: vec![(body.definition().name.clone(), body)],
+            record: RepairRecord {
+                format: crate::REPAIR_FORMAT.into(),
+                source: crate::SourceRef {
+                    name: "source.step".into(),
+                    sha256: sha256.into(),
+                },
+                derivative: None,
+                changes: vec![],
+                face_tolerances: vec![],
+                source_incidence: vec![],
+                cylinder_radius: vec![],
+            },
+            source_admission: None,
+        }
+    }
+    #[cfg(test)]
     pub(crate) fn bodies_mut(&mut self) -> &mut [(String, n::NumericalBody)] {
         &mut self.bodies
     }

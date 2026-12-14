@@ -66,7 +66,7 @@ fn only_the_unfunded_prototype_falls_back() {
     let opened = open_for_selected_export(&source);
     let export = |unfunded: &[usize]| {
         let (file, work) = with_operation_budget(2_000_000, || {
-            opened.compose_selected_step(&mut Decider::default(), unfunded)
+            opened.compose_selected_step(&mut Decider::default(), None, unfunded)
         });
         assert!(!work.exhausted);
         file.unwrap()
@@ -117,7 +117,7 @@ fn earlier_promotion_wins_across_a_certified_body() {
     }
     let priced = |unfunded: &[usize]| {
         let (file, work) = with_operation_budget(10_000_000, || {
-            opened.compose_selected_step(&mut Decider::default(), unfunded)
+            opened.compose_selected_step(&mut Decider::default(), None, unfunded)
         });
         (file.unwrap(), work.used)
     };
@@ -142,6 +142,96 @@ fn earlier_promotion_wins_across_a_certified_body() {
     assert_eq!(certified.proof, "certified");
     assert_eq!(certified.roots, b.bodies()[1].roots);
     assert_eq!(last.roots, [assert_selected_ellipse(&parsed, 1041, false)]);
+}
+
+#[test]
+fn coarse_zero_phase_ellipses_keep_their_native_prototypes() {
+    let source = two_ellipses_and_box(false).replace("(-1.,0.,", "(1.,0.,");
+    let opened = open_for_selected_export(&source);
+    let mut dec = Decider::default();
+    let precise = opened.export_step_document(&mut dec).unwrap();
+    let coarse = opened
+        .export_step_document_at_precision(1, &mut dec)
+        .unwrap();
+    let p = ParsedStep::read(precise.bytes(), &mut dec).unwrap();
+    let c = ParsedStep::read(coarse.bytes(), &mut dec).unwrap();
+    for (index, root) in [41, 101].into_iter().enumerate() {
+        assert_eq!(
+            precise.bodies()[index].roots,
+            [assert_selected_ellipse(&p, root, true)]
+        );
+        assert_eq!(coarse.bodies()[index].proof, "native_sampled");
+        assert_eq!(
+            coarse.bodies()[index].roots,
+            [assert_selected_ellipse(&c, root, false)]
+        );
+    }
+    assert_eq!(coarse.bodies()[2].proof, "certified");
+    assert_eq!(coarse.bodies()[2].roots, precise.bodies()[2].roots);
+}
+
+#[path = "../../../../../catallax-topology/tests/common/periodic.rs"]
+mod fixture;
+#[path = "../../../../../catallax-topology/tests/common/unit_circle.rs"]
+mod unit_circle;
+#[path = "../../../../../catallax-topology/tests/common/winding_bore.rs"]
+mod winding_bore;
+
+#[test]
+fn one_unit_at_the_winding_proof_recovers_the_native_prototype() {
+    use crate::numerical::{NumericalImport, StepImport};
+    use catallax_step::numerical::{build, winding_work_test};
+    let mut dec = Decider::default();
+    let body = winding_bore::body(0, false, &mut dec);
+    let written = build(&body, &Default::default(), &mut dec).unwrap();
+    let mut source = std::str::from_utf8(written.bytes()).unwrap().to_owned();
+    let root = source
+        .lines()
+        .find(|l| l.contains("=MANIFOLD_SOLID_BREP("))
+        .unwrap();
+    let (id, record) = root.split_once('=').unwrap();
+    let rep = source
+        .lines()
+        .find(|l| l.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION("))
+        .unwrap();
+    let second = format!("#90000={record}\n");
+    source = source.replace(
+        rep,
+        &rep.replace(&format!("{id})"), &format!("{id},#90000)")),
+    );
+    source.insert_str(source.rfind("ENDSEC;").unwrap(), &second);
+    let mut opened = open_for_selected_export(&source);
+    assert_eq!(opened.bodies.len(), 2);
+    let native = opened.export_step_document(&mut dec).unwrap();
+    // These are the very bodies from which we wrote the source. Keep the
+    // native admissions as backups and install their checked winding geometry.
+    let digest = sha256_hex(source.as_bytes());
+    for outcome in &mut opened.bodies {
+        let Storage::Tolerant(slot) = outcome.storage else {
+            panic!("expected native stock")
+        };
+        let checked = NumericalImport::authored_body(&digest, body.clone());
+        outcome.storage =
+            Storage::PromotedNative(Box::new(StepImport::Numerical(Box::new(checked))), slot);
+        outcome.tier = Tier::RepairedSolid;
+    }
+    let promoted = opened.export_step_document(&mut dec).unwrap();
+    assert!(promoted.bodies().iter().all(|b| b.proof == "numerical"));
+    assert!(!catallax_numbers::operation_budget_active());
+    let selected =
+        winding_work_test::with_one_unit(|| opened.export_step_document(&mut dec)).unwrap();
+    let [first, second] = selected.bodies() else {
+        panic!("two winding stocks")
+    };
+    assert_eq!(first.proof, "native_sampled");
+    assert_eq!(first.roots, native.bodies()[0].roots);
+    assert_eq!(second.proof, "numerical");
+    let parsed = ParsedStep::read(selected.bytes(), &mut dec).unwrap();
+    for chosen in [first, second] {
+        let (root, faces) = selected_faces(&parsed, chosen.source_entity);
+        assert_eq!(chosen.roots, [root]);
+        assert_eq!(faces.len(), 7);
+    }
 }
 
 fn open_for_selected_export(source: &str) -> OpenedStep {

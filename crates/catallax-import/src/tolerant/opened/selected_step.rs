@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Refusal, operation_work_left, refund_on_refusal, shared_attempt};
-use catallax_step::numerical::{SelectionWriteError, build_for_selection};
+use catallax_step::numerical::{NumericalStepOptions, SelectionWriteError, build_for_selection};
 use serde::Serialize;
 
 use super::{BodyView, OpenedStep, Storage, Tier, admission::NativeBodyFrame};
@@ -246,6 +246,22 @@ impl OpenedStep {
     pub fn export_step_document(&self, dec: &mut Decider) -> Result<SelectedStepFile, Refusal> {
         self.compose_selected_step(
             dec,
+            None,
+            #[cfg(test)]
+            &[],
+        )
+    }
+
+    /// Set the significant digits for numerical prototypes only. Certified
+    /// and retained native writers keep their own representations.
+    pub fn export_step_document_at_precision(
+        &self,
+        significant_digits: u32,
+        dec: &mut Decider,
+    ) -> Result<SelectedStepFile, Refusal> {
+        self.compose_selected_step(
+            dec,
+            Some(significant_digits),
             #[cfg(test)]
             &[],
         )
@@ -254,6 +270,7 @@ impl OpenedStep {
     fn compose_selected_step(
         &self,
         dec: &mut Decider,
+        significant_digits: Option<u32>,
         #[cfg(test)] unfunded_prototypes: &[usize],
     ) -> Result<SelectedStepFile, Refusal> {
         let source = self
@@ -328,7 +345,11 @@ impl OpenedStep {
                         // Exercise the real exhaustion/refund path for this prototype only.
                         dec.charge_work(operation_work_left().expect("bounded writer test") + 1)?;
                     }
-                    let file = build_for_selection(body, &Default::default(), dec)?;
+                    let mut options = NumericalStepOptions::default();
+                    if let Some(digits) = significant_digits {
+                        options.significant_digits = digits;
+                    }
+                    let file = build_for_selection(body, &options, dec)?;
                     (
                         file.bytes().to_vec(),
                         "numerical",
@@ -460,6 +481,7 @@ impl OpenedStep {
 
         // Reservations preserve STEP instance numbers, not promotion priority.
         // Both attempts visit the candidates in their original document order.
+        let mut used_native_ranges = Vec::new();
         let (promoted, refunded) =
             shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
                 let mut promoted_bodies = bodies.clone();
@@ -467,8 +489,11 @@ impl OpenedStep {
                 for entry in &deferred {
                     let body =
                         match write_body(entry.0, None, &mut changes, &mut promoted_next, dec) {
-                            Err(SelectionWriteError::PrivateWorkExhausted) => {
+                            Err(error) if error.allows_native_fallback() => {
                                 dec.check_deadline_if_set()?;
+                                if let Some((range, _)) = &entry.2 {
+                                    used_native_ranges.push(range.clone());
+                                }
                                 native(entry, &mut changes, &mut promoted_next, dec)?
                             }
                             result => result?,
@@ -483,6 +508,11 @@ impl OpenedStep {
 
         dec.check_deadline_if_set()?;
         drop(changes.split_off(&next));
+        for range in used_native_ranges {
+            for id in range {
+                changes.remove(&id);
+            }
+        }
         for &(index, _, _) in &deferred {
             changes.remove(&source_entities[index]);
         }
@@ -504,11 +534,16 @@ impl OpenedStep {
             if tail.is_empty() {
                 let (full, spent) =
                     shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
-                        bodies.push(write_body(index, None, &mut changes, &mut next, dec)?);
-                        write_document(&changes, bodies.clone(), dec)
+                        match write_body(index, None, &mut changes, &mut next, dec) {
+                            Err(error) if error.allows_native_fallback() => return Ok(None),
+                            result => bodies.push(result?),
+                        }
+                        write_document(&changes, bodies.clone(), dec).map(Some)
                     });
-                if spent.is_none() {
-                    return full;
+                if spent.is_none()
+                    && let Some(file) = full?
+                {
+                    return Ok(file);
                 }
             } else {
                 let chosen: Result<(), Option<Refusal>> = refund_on_refusal(|| {
@@ -519,7 +554,13 @@ impl OpenedStep {
                     if spent.is_some() {
                         return Err(None);
                     }
-                    bodies.push(body.map_err(|error| Some(error.into()))?);
+                    bodies.push(body.map_err(|error| {
+                        if error.allows_native_fallback() {
+                            None
+                        } else {
+                            Some(error.into())
+                        }
+                    })?);
                     let after = next;
                     let mut touched = 0;
                     // Only ask whether this suffix fits. Return its reservations

@@ -111,28 +111,23 @@ class EllipticalExtrusion(unittest.TestCase):
             self.assertLess(max(max(pair) for pair in joins), 1e-10)
 
             text = path.read_text()
-            records = dict(re.findall(r'^(#\d+)=(.*);$', text, re.M))
             (first, second), = re.findall(r"=SEAM_CURVE\('',#\d+,\((#\d+),(#\d+)\),", text)
             refs = f'({first},{second})'
             self.assertEqual(text.count(refs), 1)
             swapped = output / 'swapped.step'
             swapped.write_text(text.replace(refs, f'({second},{first})'))
-            # A permutation of associated references alone does not change the
-            # reader's assignment on this bore. Move one actual seam branch
-            # instead: its two joins must open while the opposite sheet closes.
+            # Swapping the associated references does not change the reader's
+            # attachment. Rotate the same closed walk by two uses instead: the
+            # last seam occurrence now has the opposite orientation, so both
+            # reader-attached branches miss both adjacent rims by one turn.
             self.assertEqual(self.seam_joins(swapped), joins)
-            _, representation = re.findall(r'#\d+', records[first])
-            line, _ = re.findall(r'#\d+', records[representation])
-            point, _ = re.findall(r'#\d+', records[line])
-            displaced, count = re.subn(
-                rf"(?m)^({point}=CARTESIAN_POINT\('',\()([^,]+),",
-                lambda match: f'{match[1]}{float(match[2]) + 0.125},', text)
-            self.assertEqual(count, 1)
-            moved = output / 'displaced.step'
-            moved.write_text(displaced)
-            residuals = sorted(self.seam_joins(moved), key=max)
-            self.assertLess(max(residuals[0]), 1e-10)
-            self.assertGreater(min(residuals[1]), 0.12)
+            loop, = re.findall(r"EDGE_LOOP\('',\((#\d+,#\d+,#\d+,#\d+)\)\)", text)
+            uses = loop.split(',')
+            rotated = output / 'rotated.step'
+            rotated.write_text(text.replace(loop, ','.join(uses[2:] + uses[:2])))
+            for before, after in self.seam_joins(rotated):
+                self.assertAlmostEqual(before, tau, delta=1e-10)
+                self.assertAlmostEqual(after, tau, delta=1e-10)
 
     def test_selected_export_rebuilds_a_valid_solid(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as output:

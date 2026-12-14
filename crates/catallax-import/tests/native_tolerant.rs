@@ -1,10 +1,12 @@
 //! Native admission must not inherit proof gates or invent material closure.
 mod common;
+#[path = "common/selected_ellipse.rs"]
+mod selected_ellipse;
 #[path = "common/shared_curve.rs"]
 mod shared_curve;
 
 use catallax_import::{
-    geometry_source::{ParsedStep, Topology},
+    geometry_source::{self, ParsedStep, Topology},
     sha256_hex,
     tolerant::{
         self,
@@ -203,6 +205,10 @@ fn selected_elliptical_extrusion_export() {
         });
         assert!(!work.exhausted);
         let file = file.unwrap();
+        let parsed = ParsedStep::read(file.bytes(), &mut Decider::default()).unwrap();
+        assert_eq!(parsed.representation(46).unwrap().items, [41]);
+        let root = selected_ellipse::assert_selected_ellipse(&parsed, 41, true);
+        assert_eq!(file.bodies()[0].roots, [root]);
         if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(

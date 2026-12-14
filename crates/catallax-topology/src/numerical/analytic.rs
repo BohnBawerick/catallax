@@ -432,8 +432,7 @@ pub(super) fn complete_conic<'a>(
     boundary: &[NumericalTrim],
     edges: &'a [NumericalEdge],
 ) -> Option<Conic<'a>> {
-    complete_circle(boundary, edges)
-        .or_else(|| Conic::from_curve(closed_rim_curve(boundary, edges)?))
+    Conic::from_curve(closed_rim_curve(boundary, edges)?)
 }
 
 pub(super) fn has_ellipse(face: &NumericalFace, edges: &[NumericalEdge]) -> bool {

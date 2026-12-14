@@ -443,32 +443,6 @@ impl OpenedStep {
             return write_document(&changes, bodies, dec);
         }
 
-        deferred.sort_by_key(|(_, _, reserved)| reserved.is_some());
-        let (promoted, refunded) =
-            shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
-                let mut promoted_bodies = bodies.clone();
-                let mut promoted_next = next;
-                for &(index, _, _) in &deferred {
-                    promoted_bodies.push(write_body(
-                        index,
-                        None,
-                        &mut changes,
-                        &mut promoted_next,
-                        dec,
-                    )?);
-                }
-                write_document(&changes, promoted_bodies, dec)
-            });
-        if refunded.is_none() {
-            return promoted;
-        }
-
-        dec.check_deadline_if_set()?;
-        drop(changes.split_off(&next));
-        for &(index, _, _) in &deferred {
-            changes.remove(&source_entities[index]);
-        }
-
         type Saved = Option<(std::ops::Range<u64>, NativeBodyFrame)>;
         let native = |&(index, slot, ref reserved): &(usize, usize, Saved),
                       changes: &mut Graph,
@@ -481,6 +455,37 @@ impl OpenedStep {
                 write_body(index, Some((slot, None)), changes, next, dec)
             }
         };
+
+        deferred.sort_by_key(|(_, _, reserved)| reserved.is_some());
+        let (promoted, refunded) =
+            shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
+                let mut promoted_bodies = bodies.clone();
+                let mut promoted_next = next;
+                for entry in &deferred {
+                    let body =
+                        match write_body(entry.0, None, &mut changes, &mut promoted_next, dec) {
+                            Err(error)
+                                if error.code
+                                    == catallax_step::numerical::PRIVATE_WORK_EXHAUSTED =>
+                            {
+                                dec.check_deadline_if_set()?;
+                                native(entry, &mut changes, &mut promoted_next, dec)?
+                            }
+                            result => result?,
+                        };
+                    promoted_bodies.push(body);
+                }
+                write_document(&changes, promoted_bodies, dec)
+            });
+        if refunded.is_none() {
+            return promoted;
+        }
+
+        dec.check_deadline_if_set()?;
+        drop(changes.split_off(&next));
+        for &(index, _, _) in &deferred {
+            changes.remove(&source_entities[index]);
+        }
 
         // A single failed promotion has no cheaper mixed selection to try.
         if deferred.len() == 1 {

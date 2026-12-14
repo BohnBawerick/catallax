@@ -1,9 +1,13 @@
 use super::*;
-use crate::{sha256_hex, tolerant::opened::open_step};
+use crate::{geometry_source, sha256_hex, tolerant::opened::open_step};
 use catallax_numbers::with_operation_budget;
 use catallax_recipe::StepId;
 
 use crate::incidence_features::common::{self, BoxFixture, box_step, r};
+
+#[path = "../../../../tests/common/selected_ellipse.rs"]
+mod selected_ellipse;
+use selected_ellipse::{assert_selected_ellipse, selected_faces};
 
 fn two_ellipses_and_box() -> String {
     fn shifted(records: &str, offset: u64) -> String {
@@ -54,17 +58,7 @@ fn two_ellipses_and_box() -> String {
 #[test]
 fn only_the_unfunded_prototype_falls_back() {
     let source = two_ellipses_and_box();
-    let (opened, work) = with_operation_budget(u64::MAX, || {
-        open_step(
-            source.as_bytes(),
-            &sha256_hex(source.as_bytes()),
-            &StepId::new("ellipse-with-sibling").unwrap(),
-            Default::default(),
-            &mut Decider::default(),
-        )
-    });
-    assert!(!work.exhausted);
-    let opened = opened.unwrap();
+    let opened = open_for_selected_export(&source);
     let export = |unfunded: &[usize]| {
         let (file, work) = with_operation_budget(2_000_000, || {
             opened.compose_selected_step(&mut Decider::default(), unfunded)
@@ -91,22 +85,74 @@ fn only_the_unfunded_prototype_falls_back() {
         );
         assert_eq!(bodies[2].proof, "certified");
         assert_eq!(bodies[2].roots, promoted.bodies()[2].roots);
-        let mut dec = Decider::default();
-        let parsed = ParsedStep::read(mixed.bytes(), &mut dec).unwrap();
-        let roots: BTreeSet<_> = parsed
-            .model_declarations(&mut dec)
-            .unwrap()
-            .into_iter()
-            .map(|model| model.entity)
-            .collect();
-        assert_eq!(roots.len(), 3);
-        assert_eq!(
-            roots,
-            bodies
-                .iter()
-                .flat_map(|body| body.roots.iter().copied())
-                .collect()
-        );
+        assert_mixed_prototypes(&source, &mixed, index);
         assert!(matches!(opened.body(index), Some(BodyView::Numerical(_))));
     }
+}
+
+fn open_for_selected_export(source: &str) -> OpenedStep {
+    let (opened, work) = with_operation_budget(u64::MAX, || {
+        open_step(
+            source.as_bytes(),
+            &sha256_hex(source.as_bytes()),
+            &StepId::new("ellipse-with-sibling").unwrap(),
+            Default::default(),
+            &mut Decider::default(),
+        )
+    });
+    assert!(!work.exhausted);
+    opened.unwrap()
+}
+
+fn assert_mixed_prototypes(source: &str, selected: &SelectedStepFile, native_index: usize) {
+    let mut dec = Decider::default();
+    let original = ParsedStep::read(source.as_bytes(), &mut dec).unwrap();
+    let models = original.model_declarations(&mut dec).unwrap();
+    assert_eq!(models.len(), 3);
+    assert_eq!([models[0].entity, models[1].entity], [41, 101]);
+    let box_occurrence = models[2].entity;
+    let parsed = ParsedStep::read(selected.bytes(), &mut dec).unwrap();
+    assert_eq!(
+        parsed.representation(46).unwrap().items,
+        [41, 101, box_occurrence]
+    );
+    for (index, occurrence) in [41, 101].into_iter().enumerate() {
+        let root = assert_selected_ellipse(&parsed, occurrence, index != native_index);
+        assert_eq!(selected.bodies()[index].roots, [root]);
+    }
+    let (box_root, faces) = selected_faces(&parsed, box_occurrence);
+    assert_eq!(faces.len(), 6);
+    assert_eq!(selected.bodies()[2].roots, [box_root]);
+}
+
+#[test]
+fn selected_export_falls_back_after_private_numerical_work_exhaustion() {
+    use crate::numerical::StepImport;
+    use catallax_step::numerical::{PRIVATE_WORK_EXHAUSTED, build};
+    use catallax_topology::numerical::DEFAULT_WORK;
+
+    let source = two_ellipses_and_box();
+    let mut opened = open_for_selected_export(&source);
+    let Storage::PromotedNative(admitted, _) = &mut opened.bodies[0].storage else {
+        panic!("the first ellipse needs an available native fallback");
+    };
+    let StepImport::Numerical(admitted) = admitted.as_mut() else {
+        panic!("expected a numerical import");
+    };
+    let body = &mut admitted.bodies_mut()[0].1;
+    let mut definition = body.definition().clone();
+    definition.name = "x".repeat(DEFAULT_WORK as usize);
+    let mut dec = Decider::default();
+    let (rebuilt, work) = with_operation_budget(u64::MAX, || {
+        body.rebuild(definition, body.options().clone(), &mut dec)
+    });
+    assert!(!work.exhausted);
+    *body = rebuilt.unwrap();
+    assert!(!catallax_numbers::operation_budget_active());
+    assert_eq!(
+        build(body, &Default::default(), &mut dec).unwrap_err().code,
+        PRIVATE_WORK_EXHAUSTED
+    );
+    let selected = opened.export_step_document(&mut dec).unwrap();
+    assert_mixed_prototypes(&source, &selected, 0);
 }

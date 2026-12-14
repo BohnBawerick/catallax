@@ -144,6 +144,10 @@ impl NumericalImport {
     pub fn bodies(&self) -> &[(String, n::NumericalBody)] {
         &self.bodies
     }
+    #[cfg(test)]
+    pub(crate) fn bodies_mut(&mut self) -> &mut [(String, n::NumericalBody)] {
+        &mut self.bodies
+    }
     /// Complete source interpretation, source limits and source repair history.
     pub fn record(&self) -> &RepairRecord {
         &self.record

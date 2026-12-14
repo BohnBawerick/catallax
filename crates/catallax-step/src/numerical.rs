@@ -27,6 +27,9 @@ mod curved;
 mod rounding;
 pub use rounding::{RoundingError, RoundingErrors, RoundingLevers};
 
+/// Refusal code for exhaustion of the numerical writer's own work allowance.
+pub const PRIVATE_WORK_EXHAUSTED: &str = "step.numerical-work-exhausted";
+
 /// Controls fixed before a numerical export. They do not change source tolerance.
 #[derive(Clone, Debug)]
 pub struct NumericalStepOptions {
@@ -270,7 +273,7 @@ fn guarded<T>(run: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
     let (result, work) = with_operation_budget(DEFAULT_WORK, run);
     if work.exhausted {
         Err(Refusal::new(
-            "numbers.operation-budget",
+            PRIVATE_WORK_EXHAUSTED,
             "numerical STEP exhausted its work allowance",
         ))
     } else {

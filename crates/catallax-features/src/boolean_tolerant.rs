@@ -1082,10 +1082,6 @@ pub(crate) fn boolean(
         ));
     }
     let handover = Handover {
-        positions: vertex_ids
-            .into_iter()
-            .map(|(index, id)| (id, vertices.position(index).clone()))
-            .collect(),
         parameters: known,
         uses: copies,
         guides,

@@ -1117,7 +1117,6 @@ impl CarriedUse {
 /// use in `uses` meets has that use's value, and every made use there starts
 /// and ends at its corners' values.
 pub(crate) struct Handover {
-    pub positions: BTreeMap<VertexId, [Rational; 3]>,
     /// The parameters of an edge at its two ends, in the edge's own
     /// direction, for every edge that is carried or shortened.
     pub parameters: BTreeMap<EdgeId, [Rational; 2]>,
@@ -1213,10 +1212,14 @@ fn embed(
     let mut vertices = Vec::with_capacity(vertex_ids.len());
     for id in &vertex_ids {
         dec.charge_work(1)?;
-        let position = if let Some(position) = handover.and_then(|input| input.positions.get(id)) {
-            position.clone()
+        let p = model.geom().position(model.vertex(*id).point);
+        // The edit's model holds the source vertices and rational rail ends
+        // explicitly. A binary enclosure midpoint would round them again.
+        let position = if handover.is_some()
+            && let Some(coords) = p.rational_components()
+        {
+            coords.map(Clone::clone)
         } else {
-            let p = model.geom().position(model.vertex(*id).point);
             [scalar(&p.x, dec)?, scalar(&p.y, dec)?, scalar(&p.z, dec)?]
         };
         vertices.push(NumericalVertex {

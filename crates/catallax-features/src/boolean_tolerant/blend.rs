@@ -1111,14 +1111,7 @@ pub(crate) fn blend(
             .into_iter()
             .map(|(old, range)| (network.replaced[&old], range)),
     );
-    let positions = read
-        .vertices
-        .iter()
-        .zip(&definition.vertices)
-        .map(|(&id, vertex)| (id, vertex.position.clone()))
-        .collect();
     let handover = Handover {
-        positions,
         parameters,
         uses,
         guides: BTreeMap::new(),

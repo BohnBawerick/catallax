@@ -218,6 +218,19 @@ fn incidence(
     vertices
 }
 
+fn shares_boundary(model: &Model, face: FaceId) -> bool {
+    model.face(face).loops.iter().any(|lp| {
+        let Loop::Coedges(uses) = model.loop_(*lp) else {
+            return false;
+        };
+        uses.iter().any(|coedge| {
+            model
+                .owner_of_coedge(*coedge)
+                .is_some_and(|(_, owner)| owner != face)
+        })
+    })
+}
+
 /// For each tool plane within the tolerance of a target plane, that plane,
 /// and the work units the search took: one per target face, and per pair of
 /// a tool plane and a target face plus one per corner tested.
@@ -235,7 +248,7 @@ fn targets(
             continue;
         };
         if let Some(bounds) = corners(model, face).and_then(|c| Bounds::of(&c)) {
-            planes.push((equation, bounds));
+            planes.push((equation, bounds, model.face(face).sense));
         }
     }
     let mut surfaces: BTreeMap<SurfaceId, Vec<FaceId>> = BTreeMap::new();
@@ -251,7 +264,7 @@ fn targets(
             continue;
         };
         let mut points = Vec::new();
-        for face in faces {
+        for &face in &faces {
             let Some(corners) = corners(model, face) else {
                 continue 'surfaces;
             };
@@ -261,7 +274,8 @@ fn targets(
             continue;
         };
         let mut found: Option<&Equation> = None;
-        for (plane, near) in &planes {
+        let mut opposed = true;
+        for (plane, near, target_sense) in &planes {
             work += 1 + points.len() as u64;
             if !near.meets(&bounds, tolerance) {
                 continue;
@@ -275,6 +289,10 @@ fn targets(
             {
                 continue;
             }
+            let aligned = plane.normal.dot(&own.normal).sign() == Sign::Positive;
+            opposed &= faces
+                .iter()
+                .all(|face| aligned != (model.face(*face).sense == *target_sense));
             match found {
                 // Two different target planes within reach: neither is chosen.
                 Some(earlier) if !earlier.same(plane) => continue 'surfaces,
@@ -282,6 +300,13 @@ fn targets(
             }
         }
         if let Some(plane) = found {
+            // Only opposed faces close a stacked gap. Recovering copied
+            // owners for same-facing walls would move exact inset ledges
+            // that are regularized only at export. Do not merge a subset
+            // of a multi-plane move in that case.
+            if !opposed && faces.iter().any(|face| shares_boundary(model, *face)) {
+                return (BTreeMap::new(), work);
+            }
             targets.insert(surface, plane.facing(&own.normal));
         }
     }

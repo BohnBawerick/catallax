@@ -10,4 +10,4 @@
 | `2^-33` | Six-face slab; export refuses `step.sub-tolerance-edge` | Empty, one merge mark bounded by `2^-33` mm |
 | `1e-6` | Six-face slab, no mark | Six-face slab, no mark |
 
-The modelling tolerance is strict. At equality the tool does not move. The proposed change applies to copied faces in general, not only to horizontal splits. It changes existing recipe answers and requires a separate merge decision.
+The modelling tolerance is strict. At equality the tool does not move. Recovery of copied owners is limited to opposing face normals, accounting for each face's sense. Same-facing inset walls must keep their exact ledge until STEP export. Applying recovery to those walls also moved three bracket planes, replaced an exact answer with a `2e-30` mm mark and lost the export regularization record. `test_step_import` covers three rotations, reversed operands and the stream record. The change to stacked recipe answers requires a separate merge decision.

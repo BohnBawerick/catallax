@@ -201,30 +201,28 @@
 </section>
 
 <section class="sheet bench checkpoint" id="checkpoint">
-  <h2>
-    <span class="ln"><span>Checkpoints 3 and 4:</span></span>
-    <span class="ln"><span>the <em>numbers</em>.</span></span>
+  <h2 id="checkpoint-title">
+    <span class="ln"><span>Release <em>comparison</em>.</span></span>
   </h2>
-  <p class="checkpoint__lede"><a href="https://github.com/BohnBawerick/catallax/releases/tag/v0.5.0" target="_blank" rel="noopener">Catallax 0.5.0</a>, measured against OpenCASCADE and SMLib. Each part is built, then rebuilt after one change, and judged by one definition of done. <a href="checkpoint-1.html">Checkpoint 1</a> measured 0.3.0.</p>
-  <figure class="chart" id="checkpoint-summary">
-    <table role="table">
-      <caption class="sr">Edit chains done at Checkpoint 3, by kernel: test parts out of 13 and real parts out of 10</caption>
-      <thead class="sr" role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Kernel</th><th scope="col" role="columnheader">Test parts, of 13</th><th scope="col" role="columnheader">Real parts, of 10</th></tr></thead>
-      <tbody role="rowgroup">
-        <tr class="is-us" role="row"><th scope="row" role="rowheader">Catallax</th><td role="cell" style="--v:0.846"><i></i><b>11</b></td><td role="cell" style="--v:0.900"><i></i><b>9</b></td></tr>
-        <tr role="row"><th scope="row" role="rowheader">OpenCASCADE</th><td role="cell" style="--v:0.846"><i></i><b>11</b></td><td role="cell" style="--v:1.000"><i></i><b>10</b></td></tr>
-        <tr role="row"><th scope="row" role="rowheader">SMLib</th><td role="cell" style="--v:0.538"><i></i><b>7</b></td><td role="cell" style="--v:0.800"><i></i><b>8</b></td></tr>
+  <p class="checkpoint__lede"><a href="https://github.com/BohnBawerick/catallax/releases/tag/v0.7.0" target="_blank" rel="noopener">Catallax 0.7.0</a>, OpenCASCADE and SMLib ran the same 26 chains used for Catallax 0.5.0. A chain counts only when the original and edited parts both build and pass the STEP and geometry checks.</p>
+  <div class="checkpoint__score" role="region" aria-labelledby="checkpoint-title" tabindex="0" id="checkpoint-summary">
+    <table>
+      <caption class="sr">Edit-chain, STEP and coverage results by release and kernel</caption>
+      <thead><tr><th scope="col">Measure</th><th scope="col">Catallax <span>0.5.0</span></th><th scope="col">Catallax <span>0.7.0</span></th><th scope="col">OpenCASCADE</th><th scope="col">SMLib</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">P0–P5</th><td>11 / 13</td><td>11 / 13</td><td>11 / 13</td><td>7 / 13</td></tr>
+        <tr><th scope="row">Phase 2</th><td>0 / 3</td><td>0 / 3</td><td>3 / 3</td><td>3 / 3</td></tr>
+        <tr><th scope="row">Census parts</th><td>9 / 10</td><td>9 / 10</td><td>10 / 10</td><td>8 / 10</td></tr>
+        <tr><th scope="row">STEP census</th><td>767 / 3,000</td><td>841 / 3,000</td><td>2,706 / 3,000</td><td>Not run</td></tr>
+        <tr><th scope="row">Coverage points</th><td>31 / 61</td><td>31 / 61</td><td>—</td><td>—</td></tr>
       </tbody>
     </table>
-    <figcaption class="mono"><span class="key key--a">Test parts, of 13</span><span class="key key--b">Real parts, of 10</span></figcaption>
-  </figure>
-  <ul class="checkpoint__facts">
-    <li><b>767 <small>of 3,000</small></b><span>real STEP files give complete-source, occurrence-preserving exports that a separate OpenCASCADE reader validates as solids. OpenCASCADE's healed-valid reference, under a different protocol, is 2,701. At Checkpoint 1, Catallax had 374.</span></li>
-    <li><b>31 <small>of 61</small></b><span>coverage points against the reference kernels, scored line by line. Every line has working evidence.</span></li>
-    <li><b>0 <small>of 3</small></b><span>phase-2 targets finish in Catallax: the threaded boss, the lofted duct and the curved housing are still refused.</span></li>
-  </ul>
+  </div>
+  <p class="checkpoint__lede">The STEP row counts Catallax's checked solid exports and OpenCASCADE's healed-valid solids. The 0.5.0 census used an older protocol; its OpenCASCADE reference was 2,701. Against the P1 baseline, 0.7.0 kept all 822 checked exports and gained 19. It was 1,189 files short of the 2,030 D1 target.</p>
+  <p class="checkpoint__lede">The frozen threaded boss, lofted duct and curved housing still refuse in Catallax. The updated threaded-boss fixture builds, but its edited display times out under the same deadline.</p>
   <div class="ctas">
-    <a class="btn btn--hot" href="checkpoint-3-4.html"><span>Checkpoints 3 and 4</span><svg class="sym"><use href="#s-arrow"/></svg></a>
+    <a class="btn btn--hot" href="https://github.com/BohnBawerick/catallax/blob/main/docs/evidence/v0.7.0-comparison.md"><span>Case results and method</span><svg class="sym"><use href="#s-arrow"/></svg></a>
+    <a class="btn" href="checkpoint-3-4.html"><span>Catallax 0.5.0</span></a>
     <a class="btn" href="checkpoint-1.html"><span>Checkpoint 1</span></a>
     <a class="btn" href="testing.html"><span>How it is tested</span></a>
   </div>
@@ -232,8 +230,9 @@
 
 <section class="sheet bench" id="bench">
   <h2>
-    <span class="ln"><span>Measured, not <em>marketed</em>.</span></span>
+    <span class="ln"><span>The five-tool <em>benchmark</em>.</span></span>
   </h2>
+  <p class="checkpoint__lede">This earlier Catallax 0.2.0 run tested 13 targets, with three measured attempts per target and tool. The chart counts completed builds and edits, not geometry or STEP checks passed. The <a href="#checkpoint">release comparison</a> instead counts edit chains that pass those checks.</p>
   <figure class="chart" id="comparison-summary">
     <table role="table">
       <caption class="sr">Completed builds out of 39, by tool</caption>

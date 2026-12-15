@@ -1123,30 +1123,9 @@ fn a_cut_along_a_cylinder_chart_ruling_builds() {
         {
             assert!(
                 cut.body().native_trims().iter().any(|trim| {
-                    if trim.edge != old.edge
-                        || trim.face != old.face
-                        || trim.curve.knots() != old.curve.knots()
-                        || trim.curve.degree() != old.curve.degree()
-                        || !trim
-                            .curve
-                            .weights()
-                            .zip(old.curve.weights())
-                            .all(|(a, b)| a.same_definition(b))
-                    {
-                        return false;
-                    }
-                    let mut shifts =
-                        trim.curve
-                            .controls()
-                            .zip(old.curve.controls())
-                            .map(|(a, b)| {
-                                assert_eq!(a.y.rational_ref(), b.y.rational_ref());
-                                assert_eq!(a.z.rational_ref(), b.z.rational_ref());
-                                a.x.rational_ref().unwrap() - b.x.rational_ref().unwrap()
-                            });
-                    let shift = shifts.next().unwrap();
-                    let turn = shift.to_f64_nearest() / std::f64::consts::TAU;
-                    (turn - turn.round()).abs() < 1e-12 && shifts.all(|diff| diff == shift)
+                    trim.edge == old.edge
+                        && trim.face == old.face
+                        && trim.curve.same_definition(&old.curve)
                 }),
                 "{} on {}",
                 old.edge,

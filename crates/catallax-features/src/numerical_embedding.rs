@@ -526,7 +526,7 @@ fn rational_curve<const D: usize>(
 
 /// A u/v curve from binary64 knots and controls that a caller fitted, with
 /// its end parameters and end values exact. A use that is given such a
-/// curve through `definition_from_exact_model_with` is not fitted again.
+/// curve through `definition_from_handover` is not fitted again.
 pub(crate) fn uv_curve(
     knots: &[f64],
     controls: &[[f64; 2]],
@@ -1043,6 +1043,70 @@ pub(crate) struct CarriedUse {
     pub curve: Option<BSplineCurve>,
 }
 
+impl CarriedUse {
+    pub fn from_trim(trim: &NumericalTrim, curve: Option<&BSplineCurve>) -> Self {
+        let mut ends = trim.uv.clone();
+        if trim.sense == Sense::Reversed {
+            ends.reverse();
+        }
+        Self {
+            ends,
+            curve: curve.cloned(),
+        }
+    }
+
+    /// Keep the old parameterization, including the projection of a
+    /// spatial conic or spline onto a plane without a native UV curve.
+    pub fn restrict(
+        &mut self,
+        old: &[Rational; 2],
+        range: &[Rational; 2],
+        surface: &Surface,
+        curve: &Curve,
+        dec: &mut Decider,
+    ) -> Result<bool, Refusal> {
+        if old == range {
+            return Ok(true);
+        }
+        let original = self.ends.clone();
+        for (end, t) in range.iter().enumerate() {
+            if t == &old[end] {
+                continue;
+            }
+            self.ends[end] = if let Some(spline) = &self.curve {
+                let [lo, hi] = spline.domain();
+                if t < lo || t > hi {
+                    return Ok(false);
+                }
+                let at = spline.point_at(&Real::from_rational(t.clone()), dec)?;
+                let (Some(x), Some(y)) = (dec.rational_value(&at.x)?, dec.rational_value(&at.y)?)
+                else {
+                    return Ok(false);
+                };
+                [x, y]
+            } else if matches!(surface, Surface::Plane(_))
+                && matches!(
+                    curve,
+                    Curve::Circle(_) | Curve::Ellipse(_) | Curve::BSpline(_)
+                )
+            {
+                let Some(point) = curve.evaluate(&Ball::from_rational(t, BITS), dec)? else {
+                    return Ok(false);
+                };
+                let Some(uv) = surface.parameters_of(&point, dec)? else {
+                    return Ok(false);
+                };
+                uv.each_ref().map(Ball::mid)
+            } else {
+                let share = (t - &old[0]) / (&old[1] - &old[0]);
+                let [a, b] = &original;
+                std::array::from_fn(|axis| &a[axis] + &(&share * &(&b[axis] - &a[axis])))
+            };
+        }
+        Ok(true)
+    }
+}
+
 /// What an edit of a numerical body takes over from that body, in place of
 /// what the embedding would make.
 ///
@@ -1064,11 +1128,12 @@ pub(crate) struct CarriedUse {
 /// use in `uses` meets has that use's value, and every made use there starts
 /// and ends at its corners' values.
 pub(crate) struct Handover {
-    pub positions: BTreeMap<VertexId, [Rational; 3]>,
     /// The parameters of an edge at its two ends, in the edge's own
     /// direction, for every edge that is carried or shortened.
     pub parameters: BTreeMap<EdgeId, [Rational; 2]>,
     pub uses: BTreeMap<TrimUse, CarriedUse>,
+    /// Guides fitted by the edit for made uses, never retained copies.
+    pub guides: BTreeMap<(FaceId, EdgeId), BSplineCurve>,
 }
 
 impl Handover {
@@ -1110,45 +1175,8 @@ pub(crate) fn definition_from_handover(
         name,
         tolerance_mm,
         &handover.parameters,
-        &BTreeMap::new(),
+        &handover.guides,
         Some(handover),
-        None,
-        dec,
-    )
-    .map(Embedded::whole)
-}
-
-/// [`definition_from_exact_model`] with what is already known of some edges.
-///
-/// An edge named in `known` takes its two end parameters from there, in
-/// the edge's own direction, and its curve is not asked for them. A piece of
-/// an older edge keeps that edge's curve over a part of its range, and its
-/// new end is a rounded point that the curve's exact inverse would not find.
-///
-/// A use named in `kept`, by its face and its edge, takes the u/v curve
-/// given there in place of a new fit: the u/v curve an older body retained
-/// for the same edge on the same surface, which covers every part of that
-/// edge's range, or one the caller fitted ([`uv_curve`]). It is taken only
-/// where its two ends are at the u/v ends found here, moved by whole turns
-/// of a periodic parameter where the two are in different turns; admission
-/// measures it like any other.
-pub(crate) fn definition_from_exact_model_with(
-    model: &Model,
-    body: BodyId,
-    name: String,
-    tolerance_mm: &Rational,
-    known: &BTreeMap<EdgeId, [Rational; 2]>,
-    kept: &BTreeMap<(catallax_topology::FaceId, EdgeId), BSplineCurve>,
-    dec: &mut Decider,
-) -> Result<(NumericalDefinition, Vec<NumericalNativeTrim>), Refusal> {
-    embed(
-        model,
-        body,
-        name,
-        tolerance_mm,
-        known,
-        kept,
-        None,
         None,
         dec,
     )
@@ -1195,10 +1223,14 @@ fn embed(
     let mut vertices = Vec::with_capacity(vertex_ids.len());
     for id in &vertex_ids {
         dec.charge_work(1)?;
-        let position = if let Some(position) = handover.and_then(|input| input.positions.get(id)) {
-            position.clone()
+        let p = model.geom().position(model.vertex(*id).point);
+        // The edit's model holds the source vertices and rational rail ends
+        // explicitly. A binary enclosure midpoint would round them again.
+        let position = if handover.is_some()
+            && let Some(coords) = p.rational_components()
+        {
+            coords.map(Clone::clone)
         } else {
-            let p = model.geom().position(model.vertex(*id).point);
             [scalar(&p.x, dec)?, scalar(&p.y, dec)?, scalar(&p.z, dec)?]
         };
         vertices.push(NumericalVertex {

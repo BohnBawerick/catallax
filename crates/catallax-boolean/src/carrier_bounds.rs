@@ -1,6 +1,6 @@
 //! Cached hardware-interval exclusions; no decisions, refinement or geometry writes.
 
-use catallax_numbers::Interval;
+use catallax_numbers::{Interval, Real};
 use catallax_shapes::{Curve, CurveId, GeomStore, Point3, SplineSupport, Surface, Vector3};
 use catallax_topology::{EdgeId, Model};
 
@@ -100,6 +100,12 @@ fn surface_bounds(surface: &Surface) -> Option<Box3> {
     }
 }
 
+/// One coordinate of a finite line or straight probe. A separating axis
+/// can stop the probe before it needs the other two coordinates.
+pub(crate) fn segment_axis(from: &Real, to: &Real) -> Interval {
+    from.approx().hull(&to.approx())
+}
+
 /// Encloses a finite edge: the hull of a line's two ends, or the complete
 /// carrier of any other curve. `None` where neither is known.
 pub(crate) fn edge_enclosure(model: &Model, edge: EdgeId) -> Option<Box3> {
@@ -110,9 +116,9 @@ pub(crate) fn edge_enclosure(model: &Model, edge: EdgeId) -> Option<Box3> {
     let at = |vertex| model.geom().position(model.vertex(vertex).point);
     let (a, b) = (at(edge.start?), at(edge.end?));
     Some([
-        a.x.approx().hull(&b.x.approx()),
-        a.y.approx().hull(&b.y.approx()),
-        a.z.approx().hull(&b.z.approx()),
+        segment_axis(&a.x, &b.x),
+        segment_axis(&a.y, &b.y),
+        segment_axis(&a.z, &b.z),
     ])
 }
 

@@ -496,10 +496,9 @@ fn a_chamfer_builds() {
     assert!(has_corner(&corners, -49.335, 27.5), "{corners:?}");
 }
 
-#[test]
-fn a_chamfer_reaches_an_oblique_end_plane() {
-    let bevel = edited(
-        "oblique-bevel-end",
+fn oblique_end(name: &str, edit: Value) -> Arc<NumericalFilletEvaluation> {
+    edited(
+        name,
         vec![
             json!({"id": "clip-profile", "op": "sketch",
             "plane": {"rotation": ["1", "1", "1", "1"], "translation": ["-50", "0", "0"]},
@@ -513,9 +512,43 @@ fn a_chamfer_reaches_an_oblique_end_plane() {
                 "distance": "100"}),
             json!({"id": "clip", "op": "boolean", "kind": "subtract",
                 "target": "round", "tool": "clip-tool"}),
-            chamfer("bevel", "clip", &["2"], vec![outer_edge()]),
+            edit,
         ],
         1,
+    )
+}
+
+#[test]
+fn a_round_reaches_an_oblique_end_beyond_ten_radii() {
+    let round = oblique_end(
+        "oblique-round-end",
+        fillet("second", "clip", "2", vec![outer_edge()]),
+    );
+    let definition = round.body().definition();
+    let [(key, _)] = made(&round, "second")[..] else {
+        panic!("expected one round face");
+    };
+    let face = definition
+        .faces
+        .iter()
+        .find(|face| face.key == key)
+        .unwrap();
+    assert!(face.loops.iter().flatten().any(|trim| {
+        definition.edges[trim.edge].vertices.iter().any(|&id| {
+            let [x, y, z] = definition.vertices[id]
+                .position
+                .each_ref()
+                .map(Rational::to_f64_nearest);
+            (x - 40.0).abs() < 1e-6 && (y + 69.96).abs() < 1e-6 && (z - 2.0).abs() < 1e-6
+        })
+    }));
+}
+
+#[test]
+fn a_chamfer_reaches_an_oblique_end_plane() {
+    let bevel = oblique_end(
+        "oblique-bevel-end",
+        chamfer("bevel", "clip", &["2"], vec![outer_edge()]),
     );
     let [(key, _)] = made(&bevel, "bevel")[..] else {
         panic!("expected one bevel face");
@@ -526,23 +559,16 @@ fn a_chamfer_reaches_an_oblique_end_plane() {
         .iter()
         .find(|face| face.key == key)
         .unwrap();
-    let expected = [[38.0, -45.0, 0.0], [40.0, -69.96, 2.0]];
+    let expected = [["38", "-45", "0"], ["40", "-1749/25", "2"]]
+        .map(|point| point.map(|value| Rational::parse(value).unwrap()));
     let closure = face
         .loops
         .iter()
         .flatten()
         .map(|trim| &definition.edges[trim.edge])
         .find(|edge| {
-            let mut ends = edge.vertices.map(|id| {
-                definition.vertices[id]
-                    .position
-                    .each_ref()
-                    .map(Rational::to_f64_nearest)
-            });
-            ends.sort_by(|a, b| a[2].total_cmp(&b[2]));
-            ends.into_iter()
-                .zip(expected)
-                .all(|(a, b)| a.into_iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6))
+            let ends = edge.vertices.map(|id| &definition.vertices[id].position);
+            expected.iter().all(|point| ends.contains(&point))
         })
         .expect("the closure joins the two rail intersections with y = -45 - (312/25)z");
     assert!(matches!(closure.curve, catallax_shapes::Curve::Line(_)));
@@ -721,6 +747,24 @@ fn an_edge_with_no_construction_refuses_by_name() {
     ));
     let cone = refused("rim", steps);
     assert_eq!(cone.code, "chamfer.tolerant-support", "{}", cone.detail);
+    let mut steps = boss();
+    steps.push(fillet(
+        "rim",
+        "boss",
+        "100",
+        vec![between(end("boss-tool"), side("boss-tool", "wall"))],
+    ));
+    let collapsed = refused("collapsed cylinder", steps);
+    assert_eq!(
+        collapsed.code, "fillet.tolerant-clearance",
+        "{}",
+        collapsed.detail
+    );
+    assert!(
+        collapsed.detail.contains("offset cylinder"),
+        "{}",
+        collapsed.detail
+    );
     // Every edge takes in the fitted edges where the rim's strips meet.
     let all = refused(
         "all",

@@ -17,7 +17,8 @@
 //! counted, and the predictor's done-when lines ask for the same work on two
 //! machines (Checkpoint 2 decisions, section 4.5).
 //!
-//! Every position here is a binary64 proposal. The body is assembled beside
+//! Except for rational bevel closures, positions are binary64 proposals.
+//! The body is assembled beside
 //! the exact model, embedded and admitted by the ordinary numerical checks at
 //! the stated tolerance; nothing in this file is authority for the result.
 
@@ -593,31 +594,40 @@ fn strip(
     edge: EdgeId,
     radius: f64,
     dec: &Decider,
-) -> Result<Option<Strip>, Refusal> {
+) -> Result<Result<Strip, Unbuilt>, Refusal> {
     let Some([(first, first_use), (second, _)]) = fan.faces.get(&edge).map(Vec::as_slice) else {
-        return Ok(None);
+        return miss(Part::Source, "the edge does not have two incident faces");
     };
     let faces = [*first, *second];
     let (Some(a), Some(b)) = (
         Support::read(model, faces[0], dec)?,
         Support::read(model, faces[1], dec)?,
     ) else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "a support is neither a plane nor a circular cylinder",
+        );
     };
     let supports = [a, b];
     let definition = model.edge(edge);
     let (Some(start), Some(end)) = (definition.start, definition.end) else {
-        return Ok(None);
+        return miss(Part::Support, "the edge has no finite ends");
     };
     let ends = [fan.positions[&start], fan.positions[&end]];
     let Some(along) = travel(model, fan, edge, &supports, false, dec)? else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "the edge has no usable line or circle tangent",
+        );
     };
     let (Some(n0), Some(n1)) = (supports[0].normal(ends[0]), supports[1].normal(ends[0])) else {
-        return Ok(None);
+        return miss(Part::Source, "the edge starts on a cylinder axis");
     };
     let Some(convex) = convexity([n0, n1], along, *first_use) else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "the edge has no resolvable turn between its supports",
+        );
     };
     // The centre sits one radius inside the material of a convex edge and one
     // radius outside it at a concave one.
@@ -626,13 +636,16 @@ fn strip(
     let spine = match supports {
         [Support::Plane { .. }, Support::Plane { .. }] => {
             let Some(dir) = unit(cross(n0, n1)) else {
-                return Ok(None);
+                return miss(Part::Support, "the planes have no common line direction");
             };
             // The line the two planes share, and not the chord of two
             // vertices that are only near it.
             let middle = if fan.proposed {
                 let Some(solved) = on_both(&supports, middle) else {
-                    return Ok(None);
+                    return miss(
+                        Part::Support,
+                        "the support planes are too nearly parallel to locate their line",
+                    );
                 };
                 solved
             } else {
@@ -664,7 +677,10 @@ fn strip(
         ] => {
             let offset = cylinder + outward * depth;
             if offset <= 1e-9 {
-                return Ok(None);
+                return miss(
+                    Part::Clearance,
+                    "the ball radius collapses the offset cylinder",
+                );
             }
             let lean = dot(normal, axis);
             if lean.abs() > 1.0 - 1e-12 {
@@ -674,7 +690,7 @@ fn strip(
                     sub(ends[0], centre),
                     mul(axis, dot(sub(ends[0], centre), axis)),
                 )) else {
-                    return Ok(None);
+                    return miss(Part::Source, "the circular path starts on its axis");
                 };
                 Spine::Circle {
                     centre,
@@ -688,7 +704,10 @@ fn strip(
                 let height = dot(sub(on_axis, point), normal) - depth;
                 let reach = offset * offset - height * height;
                 if reach <= 0.0 {
-                    return Ok(None);
+                    return miss(
+                        Part::Clearance,
+                        "the offset plane does not cross the offset cylinder",
+                    );
                 }
                 let side = cross(axis, normal);
                 let foot = sub(on_axis, mul(normal, height));
@@ -701,10 +720,15 @@ fn strip(
                 };
                 Spine::Line { origin, dir: axis }
             } else {
-                return Ok(None);
+                return miss(Part::Support, "the plane is oblique to the cylinder axis");
             }
         }
-        _ => return Ok(None),
+        _ => {
+            return miss(
+                Part::Support,
+                "a round between two cylinders has no strip construction",
+            );
+        }
     };
     let first_parameter = spine.parameter(ends[0], 0.0);
     let range = match spine {
@@ -712,10 +736,10 @@ fn strip(
         Spine::Circle { axis, .. } => {
             // The edge's own circle says which way round it runs.
             let Curve::Circle(circle) = model.geom().curve(definition.curve) else {
-                return Ok(None);
+                return miss(Part::Support, "the circular path needs a circle edge");
             };
             let Some(normal) = unit(vector64(&circle.normal, dec)?) else {
-                return Ok(None);
+                return miss(Part::Source, "the circle has no normal");
             };
             let turn = dot(normal, axis).signum()
                 * if definition.sense == Sense::Same {
@@ -733,10 +757,13 @@ fn strip(
         }
     };
     if (range[1] - range[0]).abs() * spine.speed() < 1e-6 {
-        return Ok(None);
+        return miss(
+            Part::Clearance,
+            "the round path is shorter than 0.000001 mm",
+        );
     }
     let Some(name) = model.edge_name(body, edge) else {
-        return Ok(None);
+        return miss(Part::Source, "the edge has no source name");
     };
     let strip = Strip {
         edge,
@@ -752,18 +779,30 @@ fn strip(
     // Both contacts and a quarter turn or so between them, or no strip.
     for t in [range[0], 0.5 * (range[0] + range[1]), range[1]] {
         let Some((centre, _, _, angle)) = strip.section(t) else {
-            return Ok(None);
+            return miss(
+                Part::Support,
+                "the contact directions do not define a round section",
+            );
         };
         let touching = (0..2).all(|side| {
             strip
                 .contact(side, t)
                 .is_some_and(|contact| (distance(contact, centre) - radius).abs() < SAME)
         });
-        if !touching || !(1e-3..std::f64::consts::PI - 1e-3).contains(&angle) {
-            return Ok(None);
+        if !touching {
+            return miss(
+                Part::Clearance,
+                "the ball does not touch both supports along the path",
+            );
+        }
+        if !(1e-3..std::f64::consts::PI - 1e-3).contains(&angle) {
+            return miss(
+                Part::Support,
+                "the section angle is too close to zero or a half turn",
+            );
         }
     }
-    Ok(Some(strip))
+    Ok(Ok(strip))
 }
 
 /// A bevelled edge between two planes (RECIPE.md section 4.6): the edge as
@@ -777,16 +816,19 @@ fn bevel(
     edge: EdgeId,
     setbacks: [f64; 2],
     dec: &Decider,
-) -> Result<Option<Strip>, Refusal> {
+) -> Result<Result<Strip, Unbuilt>, Refusal> {
     let Some([(first, first_use), (second, _)]) = fan.faces.get(&edge).map(Vec::as_slice) else {
-        return Ok(None);
+        return miss(Part::Source, "the edge does not have two incident faces");
     };
     let faces = [*first, *second];
     let (Some(a), Some(b)) = (
         Support::read(model, faces[0], dec)?,
         Support::read(model, faces[1], dec)?,
     ) else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "a support is neither a plane nor a circular cylinder",
+        );
     };
     let supports = [a, b];
     let [
@@ -794,18 +836,27 @@ fn bevel(
         Support::Plane { normal: n1, .. },
     ] = supports
     else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "a bevel against a cylinder needs a nonplanar strip",
+        );
     };
     let definition = model.edge(edge);
     let (Some(start), Some(end)) = (definition.start, definition.end) else {
-        return Ok(None);
+        return miss(Part::Support, "the edge has no finite ends");
     };
     let ends = [fan.positions[&start], fan.positions[&end]];
     let Some(along) = travel(model, fan, edge, &supports, false, dec)? else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "the edge has no usable line or circle tangent",
+        );
     };
     let Some(convex) = convexity([n0, n1], along, *first_use) else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "the edge has no resolvable turn between its supports",
+        );
     };
     // The line the two planes share, and not the chord of two vertices
     // that are only near it.
@@ -813,7 +864,10 @@ fn bevel(
         on_both(&supports, mul(add(ends[0], ends[1]), 0.5)),
         unit(cross(n0, n1)),
     ) else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "the support planes are too nearly parallel to locate their line",
+        );
     };
     let dir = if dot(dir, along) < 0.0 {
         mul(dir, -1.0)
@@ -823,28 +877,31 @@ fn bevel(
     let spine = Spine::Line { origin, dir };
     let range = [spine.parameter(ends[0], 0.0), spine.parameter(ends[1], 0.0)];
     if (range[1] - range[0]).abs() < 1e-6 {
-        return Ok(None);
+        return miss(
+            Part::Clearance,
+            "the bevel path is shorter than 0.000001 mm",
+        );
     }
     // Each face runs from the edge square to it, away from the other face's
     // material side at a convex edge and toward it at a concave one.
     let at = spine.point(range[0]);
     let cosine = dot(n0, n1);
     let sine = (1.0 - cosine * cosine).sqrt();
-    if sine.partial_cmp(&1e-9) != Some(std::cmp::Ordering::Greater) {
-        return Ok(None);
-    }
     let away = if convex { -1.0 } else { 1.0 } / sine;
     let feet = [0, 1].map(|side| {
         let (own, other) = ([n0, n1][side], [n1, n0][side]);
         add(at, mul(sub(other, mul(own, cosine)), away * setbacks[side]))
     });
     if distance(feet[0], feet[1]).partial_cmp(&SAME) != Some(std::cmp::Ordering::Greater) {
-        return Ok(None);
+        return miss(
+            Part::Clearance,
+            "the bevel setbacks leave no separation between rails",
+        );
     }
     let Some(name) = model.edge_name(body, edge) else {
-        return Ok(None);
+        return miss(Part::Source, "the edge has no source name");
     };
-    Ok(Some(Strip {
+    Ok(Ok(Strip {
         edge,
         faces,
         supports,
@@ -1125,6 +1182,50 @@ fn other(strip: &Strip, face: FaceId) -> usize {
     usize::from(strip.faces[0] == face)
 }
 
+/// The third edge's stored vertices need not lie on either wall. Prove
+/// oriented tangency along a generator from the carriers themselves.
+fn tangent_walls(a: &Surface, b: &Surface, same_sense: bool) -> Option<bool> {
+    use catallax_numbers::Sign;
+    match (a, b) {
+        (Surface::Plane(a), Surface::Plane(b)) => {
+            let n = a.normal.as_rational()?;
+            let m = b.normal.as_rational()?;
+            let offset = a.origin.as_rational()?.minus(&b.origin.as_rational()?);
+            Some(
+                n.cross(&m).is_zero()
+                    && n.dot(&offset).is_zero()
+                    && (n.dot(&m).sign() == Sign::Positive) == same_sense,
+            )
+        }
+        (Surface::Plane(p), Surface::Cylinder(c)) | (Surface::Cylinder(c), Surface::Plane(p)) => {
+            let n = p.normal.as_rational()?;
+            let h = n.dot(&p.origin.as_rational()?.minus(&c.origin.as_rational()?));
+            Some(
+                n.dot(&c.axis.as_rational()?).is_zero()
+                    && (h.sign() == Sign::Positive) == same_sense
+                    && &h * &h == c.radius_sq.rational_ref()? * &n.norm_squared(),
+            )
+        }
+        (Surface::Cylinder(a), Surface::Cylinder(b)) => {
+            let axis = a.axis.as_rational()?;
+            if !axis.cross(&b.axis.as_rational()?).is_zero() {
+                return Some(false);
+            }
+            let delta = b.origin.as_rational()?.minus(&a.origin.as_rational()?);
+            let d2 = delta.cross(&axis).norm_squared() / axis.norm_squared();
+            let (r2, s2) = (a.radius_sq.rational_ref()?, b.radius_sq.rational_ref()?);
+            // External tangency has opposite radial normals, internal
+            // tangency (including coincident walls) has agreeing ones.
+            let gap = d2 - (r2 + s2);
+            Some(
+                (gap.sign() == Sign::Negative) == same_sense
+                    && &gap * &gap == (r2 * s2).mul_pow2(2),
+            )
+        }
+        _ => None,
+    }
+}
+
 fn junction(
     model: &Model,
     fan: &Fan,
@@ -1183,6 +1284,22 @@ fn junction(
         return Ok(None);
     }
     if dot(wall_a, wall_b) > 1.0 - 1e-12 {
+        if fan.proposed {
+            let [left, right] = wall_faces.map(|face| model.face(face));
+            if tangent_walls(
+                model.geom().surface(left.surface),
+                model.geom().surface(right.surface),
+                left.sense == right.sense,
+            ) != Some(true)
+            {
+                return Err(Refusal::new(
+                    "fillet.tolerant-end",
+                    format!(
+                        "corner {vertex:?}: the source walls at {third:?} do not prove a tangent junction"
+                    ),
+                ));
+            }
+        }
         // The edge runs on tangentially: one cross-section serves both strips.
         let centre = a.spine.point(parameters[0]);
         if !same(centre, b.spine.point(parameters[1])) {
@@ -1539,7 +1656,18 @@ fn open_end(
         let width = strip.radius / strip.spine.speed() / 16.0;
         let cut = |s: f64| -> Option<(V, V)> {
             let angle = s * across;
-            let t = root_near(|t| Some(wall.signed(strip.point(t, angle)?)), at, width)?;
+            // At a fixed angle a straight strip translates along its spine.
+            // An oblique plane can meet it arbitrarily far from the old end.
+            let t = match (strip.spine, wall) {
+                (Spine::Line { dir, .. }, Support::Plane { normal, .. }) => {
+                    let rate = dot(normal, dir);
+                    if rate == 0.0 {
+                        return None;
+                    }
+                    at - wall.signed(strip.point(at, angle)?) / rate
+                }
+                _ => root_near(|t| Some(wall.signed(strip.point(t, angle)?)), at, width)?,
+            };
             let point = strip.point(t, angle)?;
             let slope = strip.sliding(t, angle, wall.normal(point)?)?;
             Some((point, mul(slope, across)))
@@ -1574,14 +1702,21 @@ struct Scratch<'a> {
 
 impl Scratch<'_> {
     fn vertex(&mut self, at: V) -> Result<VertexId, Refusal> {
-        let point = self
-            .model
-            .geom_mut()
-            .add_point(PointDef::Explicit(exact_point(at)?));
-        Ok(self.model.add_vertex(Vertex {
+        Ok(self.vertex_at(exact_point(at)?))
+    }
+
+    fn vertex_at(&mut self, at: Point3) -> VertexId {
+        let point = self.model.geom_mut().add_point(PointDef::Explicit(at));
+        self.model.add_vertex(Vertex {
             point,
             tolerance: None,
-        }))
+        })
+    }
+
+    fn line_between(&mut self, ends: [VertexId; 2]) -> EdgeId {
+        let [origin, to] = ends.map(|v| self.model.geom().position(self.model.vertex(v).point));
+        let dir = to.minus(&origin);
+        self.edge(Curve::Line(Line { origin, dir }), Sense::Same, ends)
     }
 
     fn edge(&mut self, curve: Curve, sense: Sense, ends: [VertexId; 2]) -> EdgeId {
@@ -1733,12 +1868,59 @@ pub(crate) enum Blend<'a> {
     Round(&'a Rational),
     /// A bevel: for each edge, the face that takes the first setback, and
     /// the two setbacks in millimetres.
-    Flat(&'a BTreeMap<EdgeId, (FaceId, [f64; 2])>),
+    Flat(&'a BTreeMap<EdgeId, (FaceId, [Rational; 2])>),
+}
+
+/// Intersect the rail's two plane equations with the end plane. Moving a
+/// distance d on A, square to the edge, changes B's equation by
+/// ±d |A × B| / |A|. Only that ratio needs a rational square root.
+fn bevel_endpoint(
+    model: &Model,
+    strip: &Strip,
+    side: usize,
+    end: FaceId,
+    setback: &Rational,
+) -> Option<Point3> {
+    let plane = |id| {
+        let face = model.face(id);
+        let Surface::Plane(p) = model.geom().surface(face.surface) else {
+            return None;
+        };
+        let normal = p.normal.as_rational()?;
+        let origin = p.origin.as_rational()?;
+        Some((normal, origin, face.sense))
+    };
+    let (a, origin, _) = plane(strip.faces[side])?;
+    let (b, other, sense) = plane(strip.faces[1 - side])?;
+    let (c, wall, _) = plane(end)?;
+    let axis = a.cross(&b);
+    let det = axis.dot(&c);
+    if det.is_zero() {
+        return None;
+    }
+    let reach = setback * &crate::extrude::sqrt(&(axis.norm_squared() / a.norm_squared()))?;
+    let offset = if strip.convex == (sense == Sense::Same) {
+        -reach
+    } else {
+        reach
+    };
+    let rb = b.dot(&other.minus(&origin)) + offset;
+    let rc = c.dot(&wall.minus(&origin));
+    let delta = c.cross(&a).scaled(&rb).plus(&axis.scaled(&rc));
+    Some(
+        origin
+            .plus(&delta.scaled(&(Rational::from_i64(1) / det)))
+            .to_real(),
+    )
 }
 
 /// The part of the construction that has no case for an input.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Part {
+    /// Missing or inconsistent source data.
+    Source,
+    /// The requested size leaves no usable path or contact.
+    Clearance,
     /// The two faces of a selected edge.
     Support,
     /// What a strip's end closes against.
@@ -1870,29 +2052,20 @@ pub(crate) fn construct(
         let made = match blend {
             Blend::Round(radius) => strip(model, body, &fan, *edge, radius.to_f64_nearest(), dec)?,
             Blend::Flat(setbacks) => {
-                let (first, [one, other]) = setbacks[edge];
+                let (first, distances) = &setbacks[edge];
+                let [one, other] = distances.each_ref().map(Rational::to_f64_nearest);
                 let leads = fan
                     .faces
                     .get(edge)
-                    .is_some_and(|faces| faces.first().is_some_and(|(face, _)| *face == first));
+                    .is_some_and(|faces| faces.first().is_some_and(|(face, _)| face == first));
                 let ordered = if leads { [one, other] } else { [other, one] };
                 bevel(model, body, &fan, *edge, ordered, dec)?
             }
         };
-        let Some(strip) = made else {
-            return miss(
-                Part::Support,
-                match blend {
-                    Blend::Round(_) => format!(
-                        "edge {edge:?} is not between a plane and a plane, or a plane and a cylinder square or parallel to it"
-                    ),
-                    Blend::Flat(_) => format!(
-                        "edge {edge:?} is not between two planes: a bevel against a cylinder has no strip on a body with tolerant entities"
-                    ),
-                },
-            );
-        };
-        strips.push(strip);
+        match made {
+            Ok(strip) => strips.push(strip),
+            Err(reason) => return miss(reason.part, format!("edge {edge:?}: {}", reason.detail)),
+        }
     }
     // A strip end closes against the end of one other strip at its vertex, or
     // alone against the face it runs into.
@@ -2014,14 +2187,21 @@ pub(crate) fn construct(
         let points = found.cut.points();
         let from = points[0];
         let to = *points.last().expect("cut has two ends");
-        let ends = [scratch.vertex(from)?, scratch.vertex(to)?];
         let (strip, end) = found.end;
-        let cut = match &found.cut {
-            EndCut::Line(_) => {
-                let origin = exact_point(from)?;
-                let dir = exact_point(to)?.minus(&origin);
-                scratch.edge(Curve::Line(Line { origin, dir }), Sense::Same, ends)
+        let mut endpoint = |side: usize, at| {
+            if let (Blend::Flat(setbacks), EndCut::Line(_)) = (blend, &found.cut) {
+                let band = &strips[strip];
+                let (first, distances) = &setbacks[&band.edge];
+                let distance = &distances[usize::from(band.faces[side] != *first)];
+                if let Some(point) = bevel_endpoint(model, band, side, found.face, distance) {
+                    return Ok(scratch.vertex_at(point));
+                }
             }
+            scratch.vertex(at)
+        };
+        let ends = [endpoint(0, from)?, endpoint(1, to)?];
+        let cut = match &found.cut {
+            EndCut::Line(_) => scratch.line_between(ends),
             EndCut::Fitted(samples) => {
                 scratch.shared(&Shared::Fitted(samples.clone()), from, to, ends, dec)?
             }
@@ -2048,6 +2228,9 @@ pub(crate) fn construct(
                 return miss(Part::End, "a strip end has no closing");
             };
             let edge = match strip.spine {
+                Spine::Line { .. } if matches!(strip.profile, Profile::Flat { .. }) => {
+                    scratch.line_between([from, to])
+                }
                 Spine::Line { .. } => scratch.edge(
                     Curve::Line(Line {
                         origin: exact_point(from_at)?,
@@ -2446,6 +2629,32 @@ mod tests {
 
     const TOP: &str = "top";
     const ROUND: &str = "right-round";
+
+    #[test]
+    fn a_nearby_parallel_wall_does_not_prove_a_tangent_junction() {
+        let wall = |height: &str| {
+            Surface::Plane(Plane {
+                origin: Point3::new(
+                    Rational::parse(height).unwrap().into(),
+                    Real::zero(),
+                    Real::zero(),
+                ),
+                normal: Vector3::new(Real::one(), Real::zero(), Real::zero()),
+                ref_dir: Vector3::new(Real::zero(), Real::one(), Real::zero()),
+            })
+        };
+        let cylinder = Surface::Cylinder(Cylinder {
+            origin: Point3::origin(),
+            axis: Vector3::new(Real::zero(), Real::zero(), Real::one()),
+            radius_sq: Real::one(),
+            ref_dir: Vector3::new(Real::one(), Real::zero(), Real::zero()),
+        });
+        assert_eq!(tangent_walls(&wall("1"), &cylinder, true), Some(true));
+        assert_eq!(
+            tangent_walls(&wall("1.0000000001"), &cylinder, true),
+            Some(false)
+        );
+    }
 
     #[test]
     fn a_long_arc_cut_back_keeps_its_way_and_one_used_up_does_not() {

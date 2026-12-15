@@ -75,9 +75,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{Ball, Decider, Rational, Real, Refusal, Sign};
+use catallax_numbers::{Ball, Decider, Rational, Refusal, Sign};
 use catallax_recipe::{EdgeSelection, Origin, StepId};
-use catallax_shapes::{Curve, Point3, PointDef, Surface};
+use catallax_shapes::{Point3, PointDef};
 use catallax_topology::{
     Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, FaceId, Loop, Lump, Model, Sense, Shell,
     Vertex, VertexId,
@@ -259,16 +259,10 @@ impl Source {
         for (face, &id) in definition.faces.iter().zip(&faces) {
             for (boundary, row) in face.loops.iter().enumerate() {
                 for (slot, trim) in row.iter().enumerate() {
-                    let mut uv = trim.uv.clone();
-                    if trim.sense == Sense::Reversed {
-                        uv.reverse();
-                    }
-                    let curve = native
-                        .get(&(face.key.as_str(), boundary, slot))
-                        .map(|curve| (*curve).clone());
+                    let curve = native.get(&(face.key.as_str(), boundary, slot)).copied();
                     copies.insert(
                         (id, edges[trim.edge], trim.sense),
-                        CarriedUse { ends: uv, curve },
+                        CarriedUse::from_trim(trim, curve),
                     );
                 }
             }
@@ -287,7 +281,7 @@ impl Source {
 
 /// The edges a selection names, and for a bevel the face of each that takes
 /// the first setback with the two setbacks in millimetres.
-type Selected = (Vec<EdgeId>, BTreeMap<EdgeId, (FaceId, [f64; 2])>);
+type Selected = (Vec<EdgeId>, BTreeMap<EdgeId, (FaceId, [Rational; 2])>);
 
 fn select(
     read: &Source,
@@ -475,10 +469,7 @@ fn select(
                     .find(|(face, ..)| operand.group_of[*face] == first)
                     .expect("the piece has both faces of its physical edge")
                     .0;
-                setbacks.insert(
-                    id,
-                    (read.faces[face], (*distances).map(Rational::to_f64_nearest)),
-                );
+                setbacks.insert(id, (read.faces[face], (*distances).map(Clone::clone)));
             }
         }
     }
@@ -1008,6 +999,8 @@ pub(crate) fn blend(
         Err(unbuilt) => {
             return Err(refuse(
                 edit.code(match unbuilt.part {
+                    Part::Source => Cause::Source,
+                    Part::Clearance => Cause::Clearance,
                     Part::Support => Cause::Support,
                     Part::End => Cause::End,
                     Part::Border => Cause::Border,
@@ -1103,34 +1096,11 @@ pub(crate) fn blend(
             let old = &read.known[&edge];
             let surface = read.model.geom().surface(read.model.face(face).surface);
             let curve = read.model.geom().curve(read.model.edge(edge).curve);
-            let original = copy.ends.clone();
-            for (end, t) in range.iter().enumerate() {
-                if t == &old[end] {
-                    continue;
-                }
-                let border = || {
-                    refuse(
-                        edit.code(Cause::Border),
-                        "the moved end has no exact rational point on the retained UV copy",
-                    )
-                };
-                copy.ends[end] = if let Some(spline) = &copy.curve {
-                    let [lo, hi] = spline.domain();
-                    if t < lo || t > hi {
-                        return Err(border());
-                    }
-                    let at = spline.point_at(&Real::from_rational(t.clone()), dec)?;
-                    [
-                        dec.rational_value(&at.x)?.ok_or_else(border)?,
-                        dec.rational_value(&at.y)?.ok_or_else(border)?,
-                    ]
-                } else if matches!((surface, curve), (Surface::Plane(_), Curve::Circle(_))) {
-                    return Err(border());
-                } else {
-                    let share = (t - &old[0]) / (&old[1] - &old[0]);
-                    let [a, b] = &original;
-                    std::array::from_fn(|axis| &a[axis] + &(&share * &(&b[axis] - &a[axis])))
-                };
+            if !copy.restrict(old, range, surface, curve, dec)? {
+                return Err(refuse(
+                    edit.code(Cause::Border),
+                    "the moved end has no exact rational point on the retained UV copy",
+                ));
             }
         }
         uses.insert((*new_face, new_edge, sense), copy);
@@ -1141,16 +1111,10 @@ pub(crate) fn blend(
             .into_iter()
             .map(|(old, range)| (network.replaced[&old], range)),
     );
-    let positions = read
-        .vertices
-        .iter()
-        .zip(&definition.vertices)
-        .map(|(&id, vertex)| (id, vertex.position.clone()))
-        .collect();
     let handover = Handover {
-        positions,
         parameters,
         uses,
+        guides: BTreeMap::new(),
     };
     let (mut built, mut native_trims) = Ball::with_series_reciprocals(|| {
         definition_from_handover(
@@ -1228,7 +1192,7 @@ pub(crate) fn blend(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use catallax_shapes::BSplineCurve;
+    use catallax_shapes::{BSplineCurve, Curve};
     use catallax_topology::numerical::{NumericalOptions, build_with_native_trims};
 
     #[test]
@@ -1274,7 +1238,7 @@ mod tests {
                 1,
                 vec![zero.clone(), zero.clone(), one.clone(), one.clone()],
                 controls,
-                vec![Real::one(); 2],
+                vec![catallax_numbers::Real::one(); 2],
                 &mut dec,
             )
             .unwrap(),

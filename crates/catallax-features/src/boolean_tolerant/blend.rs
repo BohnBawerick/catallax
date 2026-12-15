@@ -77,7 +77,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Ball, Decider, Rational, Refusal, Sign};
 use catallax_recipe::{EdgeSelection, Origin, StepId};
-use catallax_shapes::{Curve, Point3, PointDef, Surface};
+use catallax_shapes::{Point3, PointDef};
 use catallax_topology::{
     Body, BodyId, BodyKind, Coedge, Edge, EdgeId, Face, FaceId, Loop, Lump, Model, Sense, Shell,
     Vertex, VertexId,
@@ -1192,7 +1192,7 @@ pub(crate) fn blend(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use catallax_shapes::BSplineCurve;
+    use catallax_shapes::{BSplineCurve, Curve};
     use catallax_topology::numerical::{NumericalOptions, build_with_native_trims};
 
     #[test]

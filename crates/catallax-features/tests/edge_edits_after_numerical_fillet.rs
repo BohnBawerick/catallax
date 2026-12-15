@@ -496,10 +496,9 @@ fn a_chamfer_builds() {
     assert!(has_corner(&corners, -49.335, 27.5), "{corners:?}");
 }
 
-#[test]
-fn a_chamfer_reaches_an_oblique_end_plane() {
-    let bevel = edited(
-        "oblique-bevel-end",
+fn oblique_end(edit: Value) -> Arc<NumericalFilletEvaluation> {
+    edited(
+        "oblique-end",
         vec![
             json!({"id": "clip-profile", "op": "sketch",
             "plane": {"rotation": ["1", "1", "1", "1"], "translation": ["-50", "0", "0"]},
@@ -513,10 +512,38 @@ fn a_chamfer_reaches_an_oblique_end_plane() {
                 "distance": "100"}),
             json!({"id": "clip", "op": "boolean", "kind": "subtract",
                 "target": "round", "tool": "clip-tool"}),
-            chamfer("bevel", "clip", &["2"], vec![outer_edge()]),
+            edit,
         ],
         1,
-    );
+    )
+}
+
+#[test]
+fn a_round_reaches_an_oblique_end_beyond_ten_radii() {
+    let round = oblique_end(fillet("second", "clip", "2", vec![outer_edge()]));
+    let definition = round.body().definition();
+    let [(key, _)] = made(&round, "second")[..] else {
+        panic!("expected one round face");
+    };
+    let face = definition
+        .faces
+        .iter()
+        .find(|face| face.key == key)
+        .unwrap();
+    assert!(face.loops.iter().flatten().any(|trim| {
+        definition.edges[trim.edge].vertices.iter().any(|&id| {
+            let [x, y, z] = definition.vertices[id]
+                .position
+                .each_ref()
+                .map(Rational::to_f64_nearest);
+            (x - 40.0).abs() < 1e-6 && (y + 69.96).abs() < 1e-6 && (z - 2.0).abs() < 1e-6
+        })
+    }));
+}
+
+#[test]
+fn a_chamfer_reaches_an_oblique_end_plane() {
+    let bevel = oblique_end(chamfer("bevel", "clip", &["2"], vec![outer_edge()]));
     let [(key, _)] = made(&bevel, "bevel")[..] else {
         panic!("expected one bevel face");
     };

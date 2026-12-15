@@ -1539,7 +1539,18 @@ fn open_end(
         let width = strip.radius / strip.spine.speed() / 16.0;
         let cut = |s: f64| -> Option<(V, V)> {
             let angle = s * across;
-            let t = root_near(|t| Some(wall.signed(strip.point(t, angle)?)), at, width)?;
+            // At a fixed angle a straight strip translates along its spine.
+            // An oblique plane can meet it arbitrarily far from the old end.
+            let t = match (strip.spine, wall) {
+                (Spine::Line { dir, .. }, Support::Plane { normal, .. }) => {
+                    let rate = dot(normal, dir);
+                    if rate == 0.0 {
+                        return None;
+                    }
+                    at - wall.signed(strip.point(at, angle)?) / rate
+                }
+                _ => root_near(|t| Some(wall.signed(strip.point(t, angle)?)), at, width)?,
+            };
             let point = strip.point(t, angle)?;
             let slope = strip.sliding(t, angle, wall.normal(point)?)?;
             Some((point, mul(slope, across)))

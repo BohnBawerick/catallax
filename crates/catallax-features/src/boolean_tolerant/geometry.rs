@@ -71,6 +71,7 @@ pub(super) fn vector64(vector: &Vector3, dec: &Decider) -> Result<V, Refusal> {
 /// natural normal points to, and changing by at most one per millimetre.
 #[derive(Clone, Debug)]
 pub(super) enum Implicit {
+    Spline(std::sync::Arc<super::spline::Carrier>),
     Plane {
         origin: V,
         normal: V,
@@ -133,6 +134,7 @@ impl Implicit {
 
     pub(super) fn signed(&self, p: V) -> f64 {
         match self {
+            Self::Spline(spline) => spline.distance(p).map_or(f64::NAN, |(gap, _)| gap),
             Self::Plane { origin, normal } => dot(sub(p, *origin), *normal),
             Self::Cylinder {
                 origin,
@@ -155,6 +157,7 @@ impl Implicit {
     /// on an axis, at a centre or on a torus's core circle.
     pub(super) fn gradient(&self, p: V) -> Option<V> {
         match self {
+            Self::Spline(spline) => spline.distance(p).map(|(_, normal)| normal),
             Self::Plane { normal, .. } => Some(*normal),
             Self::Cylinder { origin, axis, .. } => unit(Self::about(*origin, *axis, p).1),
             Self::Torus {
@@ -174,6 +177,7 @@ impl Implicit {
     /// walk along it. A plane has none.
     pub(super) fn radius(&self) -> Option<f64> {
         match self {
+            Self::Spline(spline) => Some(spline.radius),
             Self::Plane { .. } => None,
             Self::Cylinder { radius, .. } => Some(*radius),
             Self::Torus { minor, .. } => Some(*minor),
@@ -463,6 +467,12 @@ pub(super) fn meetings(
         charge()?;
         let middle = 0.5 * (from + to);
         let value = signed_at(middle);
+        if !value.is_finite() {
+            return Err(super::refuse(
+                "boolean.tolerant-section",
+                "the spline offset equations have no regular station on the crossing search",
+            ));
+        }
         let reach = 0.5 * (to - from) * distance_speed;
         let [low, high] = if let Some((centre, amplitude, phase)) = harmonic {
             let a = centre + amplitude * libm::cos(from - phase);

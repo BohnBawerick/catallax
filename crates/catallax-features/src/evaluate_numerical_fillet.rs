@@ -61,6 +61,7 @@ pub struct NumericalFilletEvaluation {
     body: NumericalBody,
     origins: BTreeMap<String, Vec<Origin>>,
     deformation: Option<Arc<crate::deform::DeformBounds>>,
+    rolling: Option<Arc<crate::fillet::numerical::RollingBand>>,
 }
 impl NumericalFilletEvaluation {
     /// Numerical geometry, native trims, declared tolerance and edit history.
@@ -263,6 +264,7 @@ impl Context {
                 body,
                 origins,
                 deformation: None,
+                rolling: source.rolling.clone(),
             }),
         );
         Ok(())
@@ -316,6 +318,7 @@ impl Context {
                 body: drilled.body,
                 origins,
                 deformation: None,
+                rolling: source.rolling.clone(),
             }),
         );
         Ok(())
@@ -344,6 +347,7 @@ impl Context {
         let shells = crate::boolean_tolerant::tool_shells(model, tool, &fit, dec)?;
         let built = crate::boolean_tolerant::boolean(
             &source.body,
+            source.rolling.as_deref(),
             &shells,
             kind,
             step.as_str(),
@@ -357,6 +361,7 @@ impl Context {
                 body: built.body,
                 origins: built.origins,
                 deformation: None,
+                rolling: source.rolling.clone(),
             }),
         );
         Ok(())
@@ -396,6 +401,7 @@ impl Context {
                 body: built.body,
                 origins: built.origins,
                 deformation: None,
+                rolling: source.rolling.clone(),
             }),
         );
         Ok(())
@@ -505,16 +511,15 @@ impl Context {
                         role: Role::Blend { edge: name },
                     }],
                 );
-                let body = crate::fillet::numerical::build(
+                let built = crate::fillet::numerical::build(
                     source,
                     &edge_key,
                     step.as_str(),
                     radius.clone(),
                     tolerance,
                     dec,
-                )?
-                .body()
-                .clone();
+                )?;
+                let body = built.body().clone();
                 let origins = body
                     .definition()
                     .faces
@@ -536,6 +541,7 @@ impl Context {
                     body,
                     origins,
                     deformation: None,
+                    rolling: Some(built.rolling),
                 });
             }
             // A corner verdict belongs to the selected edges, not to the
@@ -588,6 +594,7 @@ impl Context {
                     body,
                     origins,
                     deformation: None,
+                    rolling: None,
                 });
             }
             let laws = rounding.laws(model, target.body, legacy, earlier, dec)?;
@@ -825,6 +832,7 @@ impl Context {
                 body,
                 origins,
                 deformation: None,
+                rolling: None,
             })
         })()
         .map_err(|refusal: Refusal| {
@@ -1009,6 +1017,7 @@ impl Context {
                 body,
                 origins,
                 deformation: Some(Arc::new(warped.bounds)),
+                rolling: None,
             }),
         );
         Ok(())

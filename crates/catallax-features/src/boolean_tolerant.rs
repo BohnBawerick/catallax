@@ -95,7 +95,7 @@
 //! | Case | Refusal |
 //! |---|---|
 //! | an edge within tolerance of a face of the other body without a clean crossing, two faces that touch, two faces in one plane whose boundaries cross, or an unresolved shallow plane-cylinder pair | `boolean.tolerant-contact` |
-//! | a tool that reaches a fitted face without a retained generating construction | `boolean.tolerant-fitted-face` |
+//! | a tool that reaches a face on a fitted spline carrier | `boolean.tolerant-fitted-face` |
 //! | crossings that do not pair into shared curves, or a cut face that does not close | `boolean.tolerant-section` |
 //! | a shared curve with no fit within its bound | `boolean.tolerant-fit` |
 //! | an exact tool edge that would require a fit | `boolean.tolerant-tool-fit` |
@@ -131,7 +131,6 @@ mod geometry;
 mod operand;
 mod regions;
 mod section;
-mod spline;
 
 use crate::numerical_embedding::{CarriedUse, Handover, definition_from_handover};
 use geometry::{FLATTEST, Meeting, Path, V, distance, meetings, unit};
@@ -342,7 +341,6 @@ fn contains(
 /// key.
 pub(crate) fn boolean(
     source: &NumericalBody,
-    rolling: Option<&crate::fillet::numerical::RollingBand>,
     tool: &[ToolShell],
     kind: BooleanKind,
     key: &str,
@@ -398,7 +396,7 @@ pub(crate) fn boolean(
         )
     })?;
     let floor = source.tolerances().floor_mm.to_f64_nearest();
-    let mut target = Operand::read(
+    let target = Operand::read(
         source.definition(),
         source.native_trims(),
         &|key| bounds.as_map()[key].to_f64_nearest().next_up(),
@@ -412,9 +410,6 @@ pub(crate) fn boolean(
         operand::ChartJoins::CylinderRulings,
         dec,
     )?;
-    if let Some(rolling) = rolling {
-        spline::attach(&mut target, rolling, dec)?;
-    }
     let fit = tolerance::own_fitted(&source.tolerances().floor_mm, None).target_mm;
     let operands = [&target, &tool];
 

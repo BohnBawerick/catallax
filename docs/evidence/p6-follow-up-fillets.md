@@ -18,7 +18,11 @@ Origin: [P3 slice 2](https://github.com/BohnBawerick/catallax/pull/804). Cases b
 - [Planar corners](https://github.com/BohnBawerick/catallax/pull/803): `crossing_a_convex_bevel_with_a_reflex_one_extends_one_cap` checks a stepped wedge. Its shared crease runs from (9/8, 1/6, 8) to (5/8, 0, 15/2). One end cap continues and the other shortens. A cap that would reverse is rejected at its collapse scale.
 - `two_crossings_share_one_trimmed_end_cap` checks the one remaining cap between two creases on a widening wedge. `a_curved_neighbour_reports_a_proved_clear_setback` checks a bevel beside a bore. The clearance is a lower bound proved over the swept boxes between events, not a claim that the support is touched at that size.
 
-- Spline-carrier cut: `cut_across_rounded_smooth_loft_keeps_the_band_and_makes_slot_walls` in `m11_spline_fillet` exercises the former `boolean.tolerant-fitted-face` case. The fitted band supplies chart coordinates and a station seed. The centre solve uses both signed source offsets and the normal plane of their intersection. The emitted section belongs to the slot and trims the original band.
+## Open: a slot through a rounded loft seam
+
+The [tolerant Boolean](https://github.com/BohnBawerick/catallax/pull/802) still reports `boolean.tolerant-fitted-face` in `cut_across_rounded_smooth_loft_names_the_fitted_face`. A trial retained both signed support offsets and the rolling centre curve. It solved the offsets together with the normal plane of their intersection, using the fitted skin only for chart coordinates. The crossing search could not establish a regular normal projection at `[1.525, -0.6, 0.75]` on the tool edge. Damping the chart steps and seeding the ball station independently of the skin projection did not resolve it. Neither trial ships.
+
+Next, bound each finite strip segment from its source contact intervals before projecting. Discard a tool-edge interval only when those bounds prove separation. On the remaining intervals, bracket the generating station along the spine and subdivide until the two-offset solve has a regular local chart or must refuse. This avoids requiring a global nearest point on the extended tube.
 
 ## Plane pruning
 

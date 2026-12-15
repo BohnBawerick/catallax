@@ -64,7 +64,6 @@ pub(crate) fn basis(knots: &[f64], degree: usize, index: usize, t: f64) -> (Vec<
 }
 
 /// A binary64 copy of a finite rational B-spline surface.
-#[derive(Debug)]
 pub(crate) struct Surface64 {
     degrees: [usize; 2],
     knots: [Vec<f64>; 2],
@@ -223,7 +222,7 @@ impl Surface64 {
 }
 
 /// A binary64 copy of a finite rational B-spline curve.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct Curve64 {
     degree: usize,
     knots: Vec<f64>,

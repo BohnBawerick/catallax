@@ -577,7 +577,7 @@ fn smooth_recipe() -> Recipe {
 }
 
 #[test]
-fn cut_across_rounded_smooth_loft_keeps_the_band_and_makes_slot_walls() {
+fn cut_across_rounded_smooth_loft_names_the_fitted_face() {
     let mut value = serde_json::to_value(smooth_recipe()).unwrap();
     value["steps"].as_array_mut().unwrap().extend([
         json!({"id":"tool","op":"block","size":["1.1","0.5","0.5"],
@@ -594,28 +594,11 @@ fn cut_across_rounded_smooth_loft_keeps_the_band_and_makes_slot_walls() {
             &mut Decider::default(),
         )
     });
-    let catallax_features::EvaluationOutcome::Numerical(cut) = result.unwrap() else {
-        panic!("the cut must stay numerical");
+    let Err(BuildError::Geometry { step, refusal }) = result else {
+        panic!("the cut must refuse on the fitted carrier");
     };
-    let body = cut.body().definition();
-    let bands: Vec<_> = body
-        .faces
-        .iter()
-        .filter(|f| f.key.starts_with("round/blend/"))
-        .collect();
-    assert!(!bands.is_empty());
-    assert!(bands.iter().any(|face| {
-        face.loops
-            .iter()
-            .flatten()
-            .any(|trim| body.edges[trim.edge].key.starts_with("slot/c"))
-    }));
-    assert!(
-        cut.face_origins()
-            .values()
-            .flatten()
-            .any(|origin| origin.step.as_str() == "tool")
-    );
+    assert_eq!(step.as_str(), "slot");
+    assert_eq!(refusal.code, "boolean.tolerant-fitted-face", "{work:?}");
     assert!(!work.exhausted, "{work:?}");
 }
 

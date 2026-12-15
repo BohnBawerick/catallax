@@ -86,7 +86,6 @@ impl Trim {
 /// reading does not check, goes through the kernel's chart inverse.
 #[derive(Clone, Debug)]
 pub(super) enum Reading {
-    Spline(std::sync::Arc<super::spline::Carrier>),
     Cylinder {
         /// The point of the axis where the second parameter is zero.
         base: V,
@@ -230,7 +229,6 @@ impl Reading {
         use super::geometry::{add, mul};
         let (sin, cos) = libm::sincos(u);
         match self {
-            Self::Spline(spline) => spline.point([u, v]),
             Self::Cylinder {
                 base,
                 axis,
@@ -265,7 +263,6 @@ impl Reading {
 
     fn parameters(&self, p: V) -> [f64; 2] {
         match self {
-            Self::Spline(spline) => spline.parameters(p),
             Self::Cylinder {
                 base,
                 axis,

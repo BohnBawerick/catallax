@@ -349,15 +349,6 @@ fn domain(atlas: &RationalAtlas) -> [[Rational; 2]; 2] {
     result
 }
 
-/// A later section uses the offset equations, not the fitted skin. The
-/// fitted centre curve supplies the initial station only.
-#[derive(Debug)]
-pub(crate) struct RollingBand {
-    pub surface: RationalAtlas,
-    pub seed: BSplineCurve,
-    pub offsets: [(RationalAtlas, Rational); 2],
-}
-
 /// Numerical fillet result, retaining the original source for radius edits.
 #[derive(Clone, Debug)]
 pub struct NumericalFilletBuilt {
@@ -368,7 +359,6 @@ pub struct NumericalFilletBuilt {
     radius: Rational,
     tolerance_mm: Rational,
     fillet: NumericalSplineFillet,
-    pub(crate) rolling: Arc<RollingBand>,
     constrained_parameter_controls: usize,
 }
 impl NumericalFilletBuilt {
@@ -792,7 +782,6 @@ fn build_impl(
             radius.clone()
         }
     });
-    let offsets = std::array::from_fn(|i| (extended[i].clone(), distances[i].clone()));
     let [first, second] = extended;
     let [first_distance, second_distance] = distances;
     let supports = [
@@ -1104,11 +1093,6 @@ fn build_impl(
         key: key.into(),
         radius,
         tolerance_mm,
-        rolling: Arc::new(RollingBand {
-            surface: fillet.surface().clone(),
-            seed: fillet.spine().centre_curve().clone(),
-            offsets,
-        }),
         fillet,
         constrained_parameter_controls,
     })

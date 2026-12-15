@@ -29,6 +29,77 @@ pub struct NumericalNativeTrim {
     pub tag: CopyTag,
 }
 
+/// Check and index a native trim after resolving its face, slot and edge.
+pub fn index_native_trim<'a>(
+    curves: &mut BTreeMap<(usize, usize, usize), &'a BSplineCurve>,
+    face_index: usize,
+    face: &NumericalFace,
+    edge: &NumericalEdge,
+    binding: &'a NumericalNativeTrim,
+) -> Result<(), Refusal> {
+    if matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1] {
+        return Err(bad(
+            "trim",
+            "a complete ellipse rim requires its elementary trim",
+        ));
+    }
+    if matches!(face.surface, Surface::EllipticCylinder(_)) && matches!(edge.curve, Curve::Line(_))
+    {
+        return Err(bad(
+            "trim",
+            "an elliptic wall seam requires its elementary trim",
+        ));
+    }
+    let [lo, hi] = binding.curve.domain();
+    if edge.parameters.iter().any(|t| t < lo || t > hi) {
+        return Err(bad(
+            "trim",
+            "native trim does not cover the complete finite edge interval",
+        ));
+    }
+    let address = (face_index, binding.boundary, binding.use_index);
+    let std::collections::btree_map::Entry::Vacant(slot) = curves.entry(address) else {
+        return Err(bad("trim", "duplicate native trim binding"));
+    };
+    slot.insert(&binding.curve);
+    Ok(())
+}
+
+/// Recheck the geometry of one resolved native trim against the admission limit.
+pub fn check_native_trim_geometry(
+    face: &NumericalFace,
+    trim: &NumericalTrim,
+    edge: &NumericalEdge,
+    curve: &BSplineCurve,
+    limit: &Rational,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let scope = format!("face {:?}, edge {:?}", face.key, edge.key);
+    let endpoint_check = NumericalCheck::Samples {
+        name: "trim.native-endpoint-position".into(),
+        scope: scope.clone(),
+        samples: endpoints(face, trim, edge, curve, dec)?,
+    };
+    tolerance::check_by_class(&[endpoint_check], limit, limit)?;
+    let mut accounts = edge_gap::Accounts::of_one_use(gap::Limits::default());
+    let (_, sample) = edge_gap::stored_sample(
+        face,
+        trim,
+        edge,
+        Some(curve),
+        &CopyTag::Independent,
+        limit,
+        accounts.draw(0)?,
+        dec,
+    )?;
+    let gap_check = NumericalCheck::Samples {
+        name: "trim.edge-surface-distance".into(),
+        scope,
+        samples: vec![sample],
+    };
+    tolerance::check_by_class(&[gap_check], limit, limit)
+}
+
 /// Continuous edge bounds tied to the body that supplied the face copies.
 pub struct BooleanEdgeBounds<'a> {
     source: &'a NumericalBody,
@@ -109,20 +180,13 @@ impl<'a> Index<'a> {
             if edge.key != binding.edge {
                 return Err(bad("trim", "native trim address names a different edge"));
             }
-            let [lo, hi] = binding.curve.domain();
-            if edge.parameters.iter().any(|t| t < lo || t > hi) {
-                return Err(bad(
-                    "trim",
-                    "native trim does not cover the complete finite edge interval",
-                ));
-            }
-            if index
-                .curves
-                .insert((face, binding.boundary, binding.use_index), &binding.curve)
-                .is_some()
-            {
-                return Err(bad("trim", "duplicate native trim binding"));
-            }
+            index_native_trim(
+                &mut index.curves,
+                face,
+                &definition.faces[face],
+                edge,
+                binding,
+            )?;
             index
                 .tags
                 .insert((face, binding.boundary, binding.use_index), &binding.tag);
@@ -233,11 +297,7 @@ pub(super) fn endpoints(
     curve: &BSplineCurve,
     dec: &mut Decider,
 ) -> Result<Vec<NumericalSample>, Refusal> {
-    let ends = if trim.sense == Sense::Same {
-        edge.parameters.each_ref()
-    } else {
-        [&edge.parameters[1], &edge.parameters[0]]
-    };
+    let ends = edge_gap::traversal(trim, edge);
     let mut samples = Vec::with_capacity(2);
     for (slot, t) in ends.into_iter().enumerate() {
         dec.charge_work(1)?;
@@ -256,12 +316,13 @@ pub(super) fn endpoints(
 pub(super) fn check_loops(
     face_index: usize,
     face: &NumericalFace,
-    edges: &[NumericalEdge],
+    definition: &NumericalDefinition,
     index: &Index<'_>,
     tolerance: &Rational,
     ends: &Rational,
     dec: &mut Decider,
 ) -> Result<(), Refusal> {
+    let edges = &definition.edges;
     if index.has_face(face_index) && matches!(face.surface, Surface::Sphere(_) | Surface::Torus(_))
     {
         domain::check(face_index, face, edges, index, dec)?;
@@ -269,6 +330,11 @@ pub(super) fn check_loops(
     }
     if index.has_face(face_index)
         && (matches!(face.surface, Surface::Cone(_))
+            || (matches!(face.surface, Surface::Cylinder(_))
+                && index
+                    .tags
+                    .range((face_index, 0, 0)..=(face_index, usize::MAX, usize::MAX))
+                    .any(|(_, tag)| **tag == CopyTag::FittedCylinder))
             || matches!(&face.surface, Surface::BSpline(source)
                 if !matches!(source, SplineSupport::RationalPatch(_) | SplineSupport::RationalAtlas(_))))
     {
@@ -277,16 +343,21 @@ pub(super) fn check_loops(
     if index.sampled_carriers.contains(&face.key) {
         return check_numerical_loops(face_index, face, edges, index, dec);
     }
+    if let Surface::EllipticCylinder(cylinder) = &face.surface {
+        analytic::check_elliptic_wall(face, cylinder, edges, &definition.vertices, dec)?;
+    }
     if !index.has_face(face_index) {
         return analytic::check_loops(face, edges, tolerance, ends, dec);
     }
-    let analytic_family = matches!(face.surface, Surface::Cylinder(_))
-        || (matches!(face.surface, Surface::Plane(_))
-            && face.loops.iter().flatten().any(|trim| {
-                edges
-                    .get(trim.edge)
-                    .is_some_and(|edge| matches!(edge.curve, Curve::Circle(_)))
-            }));
+    let analytic_family = matches!(
+        face.surface,
+        Surface::Cylinder(_) | Surface::EllipticCylinder(_)
+    ) || (matches!(face.surface, Surface::Plane(_))
+        && face.loops.iter().flatten().any(|trim| {
+            edges
+                .get(trim.edge)
+                .is_some_and(|edge| analytic::is_conic(&edge.curve))
+        }));
     if analytic_family {
         analytic::check_loops(face, edges, tolerance, ends, dec)?;
     }
@@ -316,7 +387,7 @@ pub(super) fn check_loops(
                     });
                     previous = at;
                 }
-            } else if matches!(edge.curve, Curve::Circle(_) | Curve::BSpline(_))
+            } else if (analytic::is_conic(&edge.curve) || matches!(edge.curve, Curve::BSpline(_)))
                 && matches!(face.surface, Surface::Plane(_))
             {
                 let [a, b] = if trim.sense == Sense::Same {

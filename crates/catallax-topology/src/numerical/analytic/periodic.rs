@@ -86,19 +86,26 @@ pub(in crate::numerical) struct Cell {
 impl Cell {
     /// Positive-weight homogeneous controls stay in the translated affine
     /// cell exactly, without projecting a sloping cell onto a wider u box.
-    pub(in crate::numerical) fn contains_control(
+    pub(in crate::numerical) fn control_in_cell(
         &self,
         control: &[Real; 4],
         dec: &Decider,
-    ) -> Result<bool, Refusal> {
+    ) -> Result<Option<bool>, Refusal> {
         let offset =
             |axis: usize| &control[axis] - &(&control[3] * &Real::from(self.origin[axis].clone()));
         let across = &(&offset(self.axis) * &Real::from(self.height.clone()))
             - &(&offset(1 - self.axis) * &Real::from(self.drift.clone()));
         let lower = &across - &(&control[3] * &Real::from(self.bounds[0].clone()));
         let upper = &across - &(&control[3] * &Real::from(self.bounds[1].clone()));
-        Ok(dec.enclose_at(&lower, BITS)?.lo().sign() != Sign::Negative
-            && dec.enclose_at(&upper, BITS)?.hi().sign() != Sign::Positive)
+        let lower = dec.enclose_at(&lower, BITS)?;
+        let upper = dec.enclose_at(&upper, BITS)?;
+        if lower.lo().sign() != Sign::Negative && upper.hi().sign() != Sign::Positive {
+            Ok(Some(true))
+        } else if lower.hi().sign() == Sign::Negative || upper.lo().sign() == Sign::Positive {
+            Ok(Some(false))
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -124,8 +131,10 @@ pub(super) fn paired_seam(
             let Some(edge) = edges.get(first.edge) else {
                 return Err(bad("trim", "periodic seam names an unknown edge"));
             };
-            if matches!(face.surface, Surface::Cylinder(_) | Surface::Cone(_))
-                && !matches!(edge.curve, Curve::Line(_))
+            if matches!(
+                face.surface,
+                Surface::Cylinder(_) | Surface::EllipticCylinder(_) | Surface::Cone(_)
+            ) && !matches!(edge.curve, Curve::Line(_))
             {
                 continue;
             }

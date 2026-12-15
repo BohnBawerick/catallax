@@ -124,6 +124,7 @@ pub struct Refusal {
     pub detail: String,
     undecided: Option<Box<NotExact>>,
     blocks_fitted_continuation: bool,
+    representation_limit: bool,
 }
 
 impl Refusal {
@@ -134,6 +135,7 @@ impl Refusal {
             detail: detail.into(),
             undecided: None,
             blocks_fitted_continuation: false,
+            representation_limit: false,
         }
     }
 
@@ -172,6 +174,17 @@ impl Refusal {
     /// The undecided decision this refusal stopped on, unchanged, if any.
     pub fn undecided(&self) -> Option<&NotExact> {
         self.undecided.as_deref()
+    }
+
+    /// Marks a value the requested output representation cannot encode.
+    pub fn at_representation_limit(mut self) -> Self {
+        self.representation_limit = true;
+        self
+    }
+
+    /// Whether the producer rejected its output representation, not the input.
+    pub fn is_representation_limit(&self) -> bool {
+        self.representation_limit
     }
 
     /// Records that the proof also rules out the fitted construction.

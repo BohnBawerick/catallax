@@ -130,7 +130,9 @@ const HALF_ANNULUS_RECORDED_MAIN_WORK: [[u64; 2]; 2] = [[13_730, 13_730], [13_73
 fn rim_between_chord_and_arc() -> (NumericalFace, Vec<NumericalEdge>) {
     let (mut face, mut edges) = split_annulus("1", false);
     let at = [q("1597/1000"), q("199/250")];
-    let mut circle = complete_circle(&face.loops[0], &edges).unwrap().clone();
+    let Curve::Circle(mut circle) = edges[face.loops[0][0].edge].curve.clone() else {
+        unreachable!()
+    };
     circle.center = RPoint3::new(q("319/200"), at[1].clone(), q("0")).to_real();
     circle.radius_sq = q("1/250000").into();
     face.loops.push(vec![NumericalTrim {
@@ -168,7 +170,9 @@ fn rim_beside_d_shaped_hole() -> (NumericalFace, Vec<NumericalEdge>) {
 fn half_annulus(center: [Rational; 2], radius: &Rational) -> NumericalDefinition {
     let (mut face, mut edges) = split_annulus("0", false);
     let quarter = period().mul_pow2(-2);
-    let mut small = complete_circle(&face.loops[0], &edges).unwrap().clone();
+    let Curve::Circle(mut small) = edges[face.loops[0][0].edge].curve.clone() else {
+        unreachable!()
+    };
     let [x, y] = center;
     small.center = RPoint3::new(x.clone(), y.clone(), q("0")).to_real();
     small.radius_sq = (radius * radius).into();
@@ -1758,7 +1762,8 @@ fn a_leaning_arc_refuses_only_where_two_turns_fit_its_declared_ends() {
         let Curve::Circle(arc) = &edges[2].curve else {
             unreachable!()
         };
-        let [_, cosine] = projected_circle(&face, arc, true, &q(tolerance), dec)
+        let conic = Conic::from_curve(&edges[2].curve).unwrap();
+        let [_, cosine] = projected_circle(&face, conic, true, &q(tolerance), dec)
             .unwrap()
             .along
             .unwrap();

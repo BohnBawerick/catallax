@@ -1,10 +1,12 @@
 //! Native admission must not inherit proof gates or invent material closure.
 mod common;
+#[path = "common/selected_ellipse.rs"]
+mod selected_ellipse;
 #[path = "common/shared_curve.rs"]
 mod shared_curve;
 
 use catallax_import::{
-    geometry_source::{ParsedStep, Topology},
+    geometry_source::{self, ParsedStep, Topology},
     sha256_hex,
     tolerant::{
         self,
@@ -181,18 +183,151 @@ fn sewing_does_not_match_bowed_spline_edges_by_endpoints_alone() {
 }
 
 #[test]
+fn selected_elliptical_extrusion_export() {
+    let source = common::elliptical_extrusion::SOURCE
+        .replace("(-2.,0.,", "(-1.,0.,")
+        .replace(",2.,1.);", ",1.,0.5);");
+    for allowance in [20_000_000, u64::MAX] {
+        let (opened, work) = with_operation_budget(allowance, || {
+            opened::open_step(
+                source.as_bytes(),
+                &sha256_hex(source.as_bytes()),
+                &StepId::new("aligned-ellipse").unwrap(),
+                Default::default(),
+                &mut Decider::default(),
+            )
+        });
+        assert!(!work.exhausted);
+        let opened = opened.unwrap();
+        assert!(matches!(opened.body(0), Some(BodyView::Numerical(_))));
+        let (file, work) = with_operation_budget(allowance, || {
+            opened.export_step_document(&mut Decider::default())
+        });
+        assert!(!work.exhausted);
+        let file = file.unwrap();
+        let parsed = ParsedStep::read(file.bytes(), &mut Decider::default()).unwrap();
+        assert_eq!(parsed.representation(46).unwrap().items, [41]);
+        let root = selected_ellipse::assert_selected_ellipse(&parsed, 41, true);
+        assert_eq!(file.bodies()[0].roots, [root]);
+        if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                std::path::Path::new(&folder).join(format!("ellipse-{allowance}.step")),
+                file.bytes(),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn shifted_elliptic_wall_writes_an_elementary_seam_on_both_sheets() {
+    use catallax_shapes::{BSplineCurve, Curve, Point3, Surface};
+    use catallax_topology::{Sense, numerical as n};
+
+    let source = common::elliptical_extrusion::SOURCE
+        .replace("(-2.,0.,", "(1.,0.,")
+        .replace(",2.,1.);", ",1.,0.5);");
+    let opened = open(&source);
+    let Some(BodyView::Numerical(body)) = opened.body(0) else {
+        panic!("expected a numerical elliptic extrusion");
+    };
+    let mut definition = body.definition().clone();
+    let mut dec = Decider::default();
+    let period = catallax_numbers::Ball::pi(128).mid() * r("2");
+    let wall = definition
+        .faces
+        .iter_mut()
+        .find(|face| matches!(face.surface, Surface::EllipticCylinder(_)))
+        .unwrap();
+    let minimum_u = wall.loops[0]
+        .iter()
+        .flat_map(|trim| &trim.uv)
+        .map(|point| &point[0])
+        .min()
+        .unwrap();
+    let shift = &period - minimum_u;
+    let mut bindings = Vec::new();
+    for (use_index, trim) in wall.loops[0].iter_mut().enumerate() {
+        for point in &mut trim.uv {
+            point[0] = &point[0] + &shift;
+        }
+        let edge = &definition.edges[trim.edge];
+        if !matches!(edge.curve, Curve::Line(_)) {
+            continue;
+        }
+        let mut parameters = edge.parameters.clone();
+        parameters.sort();
+        let [lo, hi] = parameters.each_ref();
+        let mut ends = trim.uv.clone();
+        if (trim.sense == Sense::Same) != (edge.parameters[0] < edge.parameters[1]) {
+            ends.reverse();
+        }
+        let controls = ends
+            .map(|[u, v]| Point3::new(u.into(), v.into(), 0.into()))
+            .to_vec();
+        let curve = BSplineCurve::new(
+            1,
+            vec![lo.clone(), lo.clone(), hi.clone(), hi.clone()],
+            controls,
+            vec![catallax_numbers::Real::one(); 2],
+            &mut dec,
+        )
+        .unwrap();
+        bindings.push(n::NumericalNativeTrim {
+            face: wall.key.clone(),
+            boundary: 0,
+            use_index,
+            edge: edge.key.clone(),
+            tag: n::CopyTag::Independent,
+            curve,
+        });
+    }
+    assert_eq!(bindings.len(), 2);
+    let shifted = n::build(definition.clone(), body.options().clone(), &mut dec).unwrap();
+    for binding in bindings {
+        let error = n::build_with_native_trims(
+            definition.clone(),
+            vec![binding],
+            body.options().clone(),
+            &mut dec,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "numerical.invalid-trim");
+        assert_eq!(
+            error.detail,
+            "an elliptic wall seam requires its elementary trim"
+        );
+    }
+    let file = catallax_step::numerical::build(&shifted, &Default::default(), &mut dec).unwrap();
+    // The raw reader test inspects the two pcurves attached to its oriented
+    // edge occurrences, not the order of references in the STEP entity.
+    if let Some(folder) = std::env::var_os("CATALLAX_HEALING_EVIDENCE") {
+        std::fs::write(
+            std::path::Path::new(&folder).join("shifted-ellipse.step"),
+            file.bytes(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn exported_ellipse_extrusion_has_a_continuous_side_uv_wire() {
     use catallax_import::geometry_source::{AngleUnit, Curve, Geometry, Surface};
     use catallax_import::tolerant::native::{NativeLocation, NativeUvCurve};
     use std::collections::BTreeMap;
 
-    let opened = open(common::elliptical_extrusion::SOURCE);
-    let BodyView::Tolerant { import, body } = opened.body(0).unwrap() else {
-        panic!(
-            "elliptical extrusion must reach native admission: {:?}",
-            opened.bodies()[0].refusal()
-        );
-    };
+    let source = common::elliptical_extrusion::SOURCE.as_bytes();
+    let (import, work) = with_operation_budget(20_000_000, || {
+        tolerant::admission::import_step(
+            source,
+            &sha256_hex(source),
+            Default::default(),
+            &mut Decider::default(),
+        )
+    });
+    assert!(!work.exhausted);
+    let import = import.unwrap();
     for tolerance in import
         .evidence()
         .tolerances
@@ -205,7 +340,7 @@ fn exported_ellipse_extrusion_has_a_continuous_side_uv_wire() {
         );
     }
     let mut dec = Decider::default();
-    let bytes = import.export_body(body, &mut dec).unwrap().into_bytes();
+    let bytes = import.export_body(0, &mut dec).unwrap().into_bytes();
     if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
         std::fs::write(
             std::path::Path::new(&folder).join("native-ellipse.step"),
@@ -663,7 +798,7 @@ fn default_opening_exports_a_rebuilt_trace_instead_of_an_inconsistent_authored_t
         .unwrap();
     assert!(trace.reconstructed);
     assert!(trace.source_pcurve.is_none());
-    let tolerance = native.bodies()[body]
+    let tolerance = native.bodies()[0]
         .definition()
         .edges()
         .iter()
@@ -774,7 +909,7 @@ fn default_opening_exports_a_rebuilt_trace_instead_of_an_inconsistent_authored_t
     }
     if let Ok(folder) = std::env::var("CATALLAX_HEALING_EVIDENCE") {
         std::fs::write(
-            std::path::Path::new(&folder).join("default-rebuilt-ellipse-trace.step"),
+            std::path::Path::new(&folder).join("native-rebuilt-ellipse-trace.step"),
             file.bytes(),
         )
         .unwrap();

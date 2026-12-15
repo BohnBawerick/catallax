@@ -1,47 +1,82 @@
 //! Retained curved carriers and all physical loops in an approximate artifact.
 
 use super::*;
+use catallax_numbers::Ball;
 use catallax_shapes::{BSplineCurve, SplineSupport};
-use catallax_topology::numerical::{NumericalFace, NumericalNativeTrim, NumericalTrim};
+use catallax_topology::numerical::{NumericalEdge, NumericalFace, NumericalTrim};
 use std::collections::BTreeMap;
 
 mod native;
 mod payload;
 
-pub(super) type PcurveUse<'a> = (usize, &'a NumericalTrim, Option<&'a BSplineCurve>);
+#[cfg(test)]
+#[path = "../../../catallax-topology/tests/common/periodic.rs"]
+mod fixture;
+
+pub(super) struct PcurveUse<'a> {
+    pub face: usize,
+    pub(super) boundary: usize,
+    pub(super) slot: usize,
+    pub trim: &'a NumericalTrim,
+    native: Option<&'a BSplineCurve>,
+}
+
+pub(super) fn is_seam_curve(uses: &[PcurveUse<'_>]) -> bool {
+    matches!(uses, [a, b] if a.face == b.face)
+}
 
 pub(super) fn pcurve_uses<'a>(
     faces: &'a [NumericalFace],
-    native_trims: &'a [NumericalNativeTrim],
+    native: &BTreeMap<(usize, usize, usize), &'a BSplineCurve>,
     edge_count: usize,
     dec: &mut Decider,
 ) -> Result<Vec<Vec<PcurveUse<'a>>>, Refusal> {
     dec.charge_work(edge_count as u64)?;
-    let mut uses = vec![Vec::new(); edge_count];
-    let mut native = BTreeMap::new();
-    for trim in native_trims {
-        dec.charge_work(1)?;
-        native.insert(
-            (trim.face.as_str(), trim.boundary, trim.use_index),
-            &trim.curve,
-        );
-    }
+    let mut uses: Vec<Vec<PcurveUse<'_>>> = (0..edge_count).map(|_| Vec::new()).collect();
     for (index, face) in faces.iter().enumerate() {
         dec.charge_work(1)?;
         for (boundary_index, boundary) in face.loops.iter().enumerate() {
             dec.charge_work(1)?;
             for (use_index, trim) in boundary.iter().enumerate() {
                 dec.charge_work(1)?;
-                let curve = native
-                    .get(&(face.key.as_str(), boundary_index, use_index))
-                    .copied();
+                let curve = native.get(&(index, boundary_index, use_index)).copied();
                 if !matches!(face.surface, Surface::Plane(_)) || curve.is_some() {
-                    uses[trim.edge].push((index, trim, curve));
+                    uses[trim.edge].push(PcurveUse {
+                        face: index,
+                        boundary: boundary_index,
+                        trim,
+                        slot: use_index,
+                        native: curve,
+                    });
                 }
             }
         }
     }
     Ok(uses)
+}
+
+fn check_rim_interval(
+    major_sq: &Rational,
+    tolerance: &Rational,
+    actual: &[[Ball; 2]; 2],
+    intended: &[[Rational; 2]; 2],
+) -> Result<(), Refusal> {
+    let angular_limit = selector_angular_limit();
+    let tol_sq = tolerance * tolerance;
+    for (written, end) in actual.iter().zip(intended) {
+        let [du, dv] = std::array::from_fn(|axis| {
+            let gap = &written[axis] - &Ball::from_rational(&end[axis], 128);
+            gap.lo().abs().max(gap.hi().abs())
+        });
+        if du > angular_limit || &(&du * &du) * major_sq + &dv * &dv > tol_sq {
+            return Err(Refusal::new(
+                super::RIM_INTERVAL,
+                "written finite selectors do not cover the elliptic rim within tolerance",
+            )
+            .at_representation_limit());
+        }
+    }
+    Ok(())
 }
 
 fn direction(w: &mut Writer<'_>, values: &[Rational; 3]) -> Result<Id, Refusal> {
@@ -77,12 +112,22 @@ fn line(w: &mut Writer<'_>, values: &payload::LineValues, name: &str) -> Result<
     ))
 }
 
+pub(super) fn unproved_winding() -> Refusal {
+    bad(
+        "unsupported",
+        "a closed circle with a fitted pcurve needs a jointly representable full-period knot domain",
+    )
+}
+
 pub(super) fn build(
     body: &NumericalBody,
     options: &NumericalStepOptions,
-    audit: bool,
+    mode: WriteMode,
     dec: &mut Decider,
-) -> Result<NumericalStep, Refusal> {
+) -> Result<Option<NumericalStep>, Refusal> {
+    let Some(sources) = payload::source_trims(body, dec)? else {
+        return Ok(None);
+    };
     let mut w = Writer {
         graph: Graph::default(),
         options,
@@ -90,9 +135,9 @@ pub(super) fn build(
         error: Rational::zero(),
         direction_error: Rational::zero(),
         magnitude_error: Rational::zero(),
-        audit,
+        mode,
     };
-    let payload = payload::build(body, &mut w)?;
+    let payload = payload::build(body, &sources, &mut w)?;
     let definition = &payload.definition;
     w.error = w.error.max(payload.scalar_error);
     w.direction_error = w.direction_error.max(payload.direction_error);
@@ -125,12 +170,13 @@ pub(super) fn build(
         "GEOMETRIC_REPRESENTATION_CONTEXT",
         vec![text("''"), text("''"), text("2")],
     );
-    let uses = pcurve_uses(
-        &definition.faces,
-        &payload.native_trims,
-        definition.edges.len(),
-        w.dec,
-    )?;
+    let native = payload
+        .native_trims
+        .iter()
+        .zip(&sources.resolved)
+        .map(|(trim, address)| ((address.face, trim.boundary, trim.use_index), &trim.curve))
+        .collect();
+    let uses = pcurve_uses(&definition.faces, &native, definition.edges.len(), w.dec)?;
     let mut edges = Vec::new();
     let mut parameter = super::analytic::ParameterRounding {
         error: Rational::zero(),
@@ -146,14 +192,16 @@ pub(super) fn build(
             },
         };
         let mut pcurves = Vec::new();
-        for (face_index, trim, native_curve) in &uses[index] {
+        for usage in &uses[index] {
             w.dec.charge_work(1)?;
-            if let Some(curve) = native_curve {
+            let face_index = usage.face;
+            let trim = usage.trim;
+            if let Some(curve) = usage.native {
                 pcurves.push(native::native_pcurve(
                     &mut w,
-                    surfaces[*face_index],
+                    surfaces[face_index],
                     context,
-                    &edge.parameters,
+                    edge,
                     curve,
                 )?);
                 continue;
@@ -162,22 +210,52 @@ pub(super) fn build(
             if trim.sense == Sense::Reversed {
                 uv.reverse()
             }
+            let surface = &definition.faces[face_index].surface;
             if matches!(
-                definition.faces[*face_index].surface,
-                Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_)
+                surface,
+                Surface::Cylinder(_)
+                    | Surface::EllipticCylinder(_)
+                    | Surface::Sphere(_)
+                    | Surface::Torus(_)
             ) {
                 let (curve, actual) = super::analytic::pcurve(
                     &mut w,
                     &mut parameter,
-                    surfaces[*face_index],
+                    surfaces[face_index],
                     &edge.parameters,
                     &uv,
+                    // The finite interval fixes the UV span of each complete elliptic rim.
+                    matches!(surface, Surface::EllipticCylinder(_))
+                        && matches!(edge.curve, Curve::Ellipse(_)),
+                    &body.definition().faces[face_index].loops[usage.boundary][usage.slot],
                 )?;
+                if let (Surface::EllipticCylinder(wall), Curve::Ellipse(_)) = (surface, &edge.curve)
+                {
+                    // Both lines are affine. Endpoint UV bounds hold on the
+                    // full interval without wrapping a lost turn back to zero.
+                    let checked = check_rim_interval(
+                        wall.major_sq.rational_ref().expect("written rational axis"),
+                        &body.options().tolerance_mm,
+                        &actual,
+                        &uv,
+                    );
+                    #[cfg(test)]
+                    let checked = checked.or_else(|e| {
+                        if e.code == super::RIM_INTERVAL
+                            && tests::ALLOW_SHORT_RIM.get() == Some(edge.key.as_str())
+                        {
+                            Ok(())
+                        } else {
+                            Err(e)
+                        }
+                    });
+                    checked?;
+                }
                 // An audit measures the u/v line as it was written.
-                if w.audit {
+                if w.mode == WriteMode::Audit {
                     parameter_checks.push(super::analytic::pcurve_checks(
                         edge,
-                        &definition.faces[*face_index],
+                        &definition.faces[face_index],
                         &actual,
                         None,
                         w.dec,
@@ -187,7 +265,7 @@ pub(super) fn build(
             } else {
                 pcurves.push(native::pcurve(
                     &mut w,
-                    surfaces[*face_index],
+                    surfaces[face_index],
                     context,
                     &edge.parameters,
                     uv,
@@ -198,7 +276,7 @@ pub(super) fn build(
             curve
         } else {
             w.graph.add(
-                if uses[index].len() == 2 && uses[index][0].0 == uses[index][1].0 {
+                if is_seam_curve(&uses[index]) {
                     "SEAM_CURVE"
                 } else {
                     "SURFACE_CURVE"
@@ -221,32 +299,32 @@ pub(super) fn build(
     for (index, face) in definition.faces.iter().enumerate() {
         let mut bounds = Vec::new();
         for (number, boundary) in face.loops.iter().enumerate() {
-            // A closed spline face has a seam as a periodic analytic face
-            // has: a bent or twisted cylinder wall is one. Only a loop that
-            // uses an edge twice is read, so the work of every other spline
-            // face stays as it was.
-            let seam = || {
-                boundary.iter().enumerate().any(|(index, trim)| {
-                    boundary[..index]
-                        .iter()
-                        .any(|earlier| earlier.edge == trim.edge)
-                })
+            // Main rotates when the same edge occurs twice in this loop.
+            // The incidence index distinguishes two uses in separate bounds.
+            let is_seam = |edge: usize| {
+                matches!(&uses[edge][..], [a, b] if a.face == index && b.face == index
+                    && a.boundary == number && b.boundary == number)
             };
             let start = match face.surface {
-                Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_) => {
+                Surface::Cylinder(_)
+                | Surface::EllipticCylinder(_)
+                | Surface::Sphere(_)
+                | Surface::Torus(_) => super::analytic::seam_loop_start(
+                    boundary,
+                    &definition.edges,
+                    face.sense,
+                    |_| true,
+                    w.dec,
+                )?,
+                Surface::BSpline(_) if boundary.iter().any(|trim| is_seam(trim.edge)) => {
                     super::analytic::seam_loop_start(
                         boundary,
                         &definition.edges,
                         face.sense,
+                        is_seam,
                         w.dec,
                     )?
                 }
-                Surface::BSpline(_) if seam() => super::analytic::seam_loop_start(
-                    boundary,
-                    &definition.edges,
-                    face.sense,
-                    w.dec,
-                )?,
                 _ => 0,
             };
             let uses = boundary
@@ -311,14 +389,112 @@ pub(super) fn build(
         ],
     )?;
     artifact.report.emitted_native_trims = emitted_native_trims;
-    Ok(artifact)
+    Ok(Some(artifact))
+}
+
+fn is_full_circle(edge: &NumericalEdge) -> bool {
+    matches!(edge.curve, Curve::Circle(_)) && edge.vertices[0] == edge.vertices[1]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use catallax_numbers::with_operation_budget;
-    use catallax_shapes::Plane;
+    use catallax_shapes::{Ellipse, EllipticCylinder, Plane};
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static ALLOW_SHORT_RIM: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
+
+    #[test]
+    fn p22_review_both_elliptic_rims_refuse_a_short_written_turn_in_each_direction() {
+        check_short_rims("1", "1/4");
+        // Missing 2π − 6 radians on the small bore fits inside 0.01 mm.
+        check_short_rims("0.02", "0.0001");
+    }
+
+    fn check_short_rims(major: &str, minor_sq: &str) {
+        let mut definition = fixture::bore_with_radius(major);
+        let [lower, upper] = [12, 13];
+        let wall = definition.faces.last_mut().unwrap();
+        let Surface::Cylinder(cylinder) = &wall.surface else {
+            unreachable!()
+        };
+        wall.surface = Surface::EllipticCylinder(EllipticCylinder {
+            origin: cylinder.origin.clone(),
+            axis: cylinder.axis.clone(),
+            major_dir: cylinder.ref_dir.clone(),
+            major_sq: cylinder.radius_sq.clone(),
+            minor_sq: fixture::q(minor_sq).into(),
+        });
+        for edge in &mut definition.edges[lower..=upper] {
+            let Curve::Circle(circle) = &edge.curve else {
+                unreachable!()
+            };
+            edge.curve = Curve::Ellipse(Ellipse {
+                center: circle.center.clone(),
+                normal: circle.normal.clone(),
+                major_dir: circle.ref_dir.clone(),
+                major_sq: circle.radius_sq.clone(),
+                minor_sq: fixture::q(minor_sq).into(),
+            });
+        }
+
+        let precise = NumericalStepOptions::default();
+        let coarse = NumericalStepOptions {
+            significant_digits: 1,
+            ..precise.clone()
+        };
+        for (target, other) in [(lower, "rim-1"), (upper, "rim-0")] {
+            for descending in [false, true] {
+                let mut trial = definition.clone();
+                if descending {
+                    trial.edges[target].parameters.reverse();
+                    for trim in trial
+                        .faces
+                        .iter_mut()
+                        .flat_map(|face| face.loops.iter_mut().flatten())
+                    {
+                        if trim.edge == target {
+                            trim.sense = match trim.sense {
+                                Sense::Same => Sense::Reversed,
+                                Sense::Reversed => Sense::Same,
+                            };
+                        }
+                    }
+                }
+                let mut dec = Decider::default();
+                let body = catallax_topology::numerical::build(
+                    trial,
+                    NumericalOptions {
+                        tolerance_mm: fixture::q("0.01"),
+                        ..Default::default()
+                    },
+                    &mut dec,
+                )
+                .unwrap();
+                let edge = &body.definition().edges[target];
+                let span = (&edge.parameters[1] - &edge.parameters[0]).to_f64_nearest();
+                let turn = std::f64::consts::TAU;
+                assert!((span - if descending { -turn } else { turn }).abs() < 1e-12);
+                super::super::build(&body, &precise, &mut dec).unwrap();
+
+                // Both pcurves reach normal dispatch. Let the other rim's
+                // checked refusal pass so it cannot mask a missed target.
+                ALLOW_SHORT_RIM.set(Some(other));
+                let result = super::super::build(&body, &coarse, &mut dec);
+                ALLOW_SHORT_RIM.set(None);
+                let Err(error) = result else {
+                    panic!(
+                        "one-digit selectors accepted for {}, descending={descending}",
+                        edge.key
+                    );
+                };
+                assert_eq!(error.code, super::super::RIM_INTERVAL, "{error:?}");
+            }
+        }
+    }
 
     #[test]
     fn pcurve_index_charges_skipped_planar_uses_once() {
@@ -342,13 +518,13 @@ mod tests {
         // Each explicit reservation also pays Decider's cancellation checkpoint.
         let expected = 32 + 1 + 2 * (32 + 32 + 32 * 16);
         let (result, work) = with_operation_budget(expected, || {
-            pcurve_uses(&faces, &[], 32, &mut Decider::default())
+            pcurve_uses(&faces, &BTreeMap::new(), 32, &mut Decider::default())
         });
         assert!(result.unwrap().iter().all(Vec::is_empty));
         assert_eq!(work.used, expected);
         assert!(!work.exhausted);
         let (result, work) = with_operation_budget(expected - 1, || {
-            pcurve_uses(&faces, &[], 32, &mut Decider::default())
+            pcurve_uses(&faces, &BTreeMap::new(), 32, &mut Decider::default())
         });
         assert!(result.is_err());
         assert!(work.exhausted);

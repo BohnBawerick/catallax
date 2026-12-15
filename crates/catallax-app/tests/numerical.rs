@@ -448,7 +448,7 @@ fn lower_precision_cap_is_respected_without_reinterpreting_the_tolerance() {
 fn unsupported_support_is_a_refusal_instead_of_unchecked_acceptance() {
     use catallax_shapes::{EllipticCylinder, Vector3};
     let mut definition = fixture("0");
-    // Spheres are admitted carriers now; an elliptic cylinder is not.
+    // This face has no elliptic rims to support an axial elliptic wall.
     definition.faces[0].surface = Surface::EllipticCylinder(
         EllipticCylinder::new(
             Point3::new(q("0").into(), q("0").into(), q("0").into()),

@@ -21,7 +21,7 @@
 //! refused attempt gives its work back.
 
 use catallax_numbers::Ball;
-use catallax_shapes::spline_tools::{RationalSplineCurve, RationalSplineSurface};
+use catallax_shapes::spline_tools::{RationalSplineCurve, RationalSplineSurface, full_turn_axis};
 use catallax_shapes::{BSplineCurve, Point3, RationalAtlas, SplineSupport};
 use catallax_topology::numerical::{CopyTag, NumericalNativeTrim};
 use catallax_trace::curve_fit::approximate_within_at;
@@ -133,8 +133,9 @@ type OffsetCertificate = n::surface::CertifiedSplineOffset;
 struct CachedFit {
     input: OffsetInput,
     fit: OffsetCertificate,
-    // Some also marks a legacy certificate after replay has restored its work.
-    legacy_work: Option<u64>,
+    work: u64,
+    paid: bool,
+    legacy: bool,
 }
 
 #[derive(Default)]
@@ -142,6 +143,10 @@ pub(crate) struct OffsetFits {
     fits: Vec<CachedFit>,
     refused: Option<LegacyRefusal>,
     prepared: Option<(crate::geometry_source::RetainedGeometry, PreparedMeridian)>,
+    /// The first failed ordinary rim fit, retained until the extended pass
+    /// either finds a different lift or returns this same refusal.
+    closed_rim: Option<(String, usize, usize, ImportError)>,
+    failed_adaptive: Option<(OffsetInput, Refusal)>,
 }
 
 struct LegacyRefusal {
@@ -212,8 +217,47 @@ struct OffsetInput {
 }
 
 impl OffsetFits {
+    pub(super) fn refund_work(&mut self) {
+        for cached in &mut self.fits {
+            cached.paid = false;
+        }
+    }
+
     pub(crate) fn has_refusal(&self) -> bool {
         self.refused.is_some()
+    }
+
+    /// Whether the first pass left something for the extended pass: a
+    /// refused offset fit it may retry, or a closed rim it reads.
+    pub(crate) fn wants_retry(&self) -> bool {
+        self.refused.is_some() || self.closed_rim.is_some()
+    }
+
+    pub(crate) fn has_closed_rim(&self) -> bool {
+        self.closed_rim.is_some()
+    }
+
+    pub(super) fn record_rim(
+        &mut self,
+        face: &str,
+        boundary: usize,
+        use_index: usize,
+        error: &ImportError,
+    ) {
+        self.closed_rim = Some((face.to_owned(), boundary, use_index, error.clone()));
+    }
+
+    pub(super) fn failed_rim(
+        &self,
+        face: &str,
+        boundary: usize,
+        use_index: usize,
+    ) -> Option<&ImportError> {
+        self.closed_rim
+            .as_ref()
+            .and_then(|(key, row, slot, error)| {
+                (key == face && *row == boundary && *slot == use_index).then_some(error)
+            })
     }
 
     pub(super) fn prepare_retry(&mut self, dec: &mut Decider) -> Result<bool, ImportError> {
@@ -238,11 +282,9 @@ impl OffsetFits {
         cached: &'a mut CachedFit,
         dec: &mut Decider,
     ) -> Result<&'a OffsetCertificate, Refusal> {
-        if let Some(work) = &mut cached.legacy_work
-            && *work != 0
-        {
-            dec.charge_work(*work)?;
-            *work = 0;
+        if !cached.paid && cached.work != 0 {
+            dec.charge_work(cached.work)?;
+            cached.paid = true;
         }
         Ok(&cached.fit)
     }
@@ -257,7 +299,7 @@ impl OffsetFits {
         let (degrees, counts) = revolution.sweep_shape();
         let plausible = |cached: &CachedFit| {
             let input = &cached.input;
-            cached.legacy_work.is_some()
+            cached.legacy
                 && &input.distance == distance
                 && &input.target == target
                 && input.basis.degrees() == degrees
@@ -323,7 +365,9 @@ impl OffsetFits {
                     self.fits.push(CachedFit {
                         input,
                         fit,
-                        legacy_work: Some(work),
+                        work,
+                        paid: false,
+                        legacy: true,
                     });
                 }
                 Ok(result)
@@ -370,6 +414,11 @@ impl OffsetFits {
         if let Some(index) = self.fits.iter().position(|cached| cached.input == input) {
             return Ok(Self::replay(&mut self.fits[index], dec)?);
         }
+        if let Some((prior, error)) = &self.failed_adaptive
+            && prior == &input
+        {
+            return Err(offset_fit_error(face, error));
+        }
         let fitter = match self.refused.as_ref().filter(|prior| prior.input == input) {
             Some(prior) if !prior.adaptive_eligible => {
                 return Err(offset_fit_error(face, &prior.error));
@@ -377,13 +426,25 @@ impl OffsetFits {
             Some(_) => n::surface::certified_adaptive_offset,
             None => n::surface::certified_offset,
         };
-        let fit = fit_offset(&input.basis, &input.distance, &input.target, fitter, dec)
-            .map_err(|error| offset_fit_error(face, &error))?;
+        let before = catallax_numbers::current_operation_work().used;
+        let fit = match fit_offset(&input.basis, &input.distance, &input.target, fitter, dec) {
+            Ok(fit) => fit,
+            Err(error) => {
+                let refusal = offset_fit_error(face, &error);
+                self.failed_adaptive = Some((input, error));
+                return Err(refusal);
+            }
+        };
+        let work = catallax_numbers::current_operation_work()
+            .used
+            .saturating_sub(before);
         let index = self.fits.len();
         self.fits.push(CachedFit {
             input,
             fit,
-            legacy_work: None,
+            work,
+            paid: true,
+            legacy: false,
         });
         Ok(&self.fits[index].fit)
     }
@@ -577,7 +638,8 @@ fn atlas(
     Ok(Surface::BSpline(SplineSupport::RationalAtlas(atlas)))
 }
 
-/// Whether the first and last control rows of each parameter coincide.
+/// Called after exact extraction at the active knots: the outer rows of
+/// this clamped net are its boundary curves, not the STEP net's raw rows.
 fn closed_axes(source: &RationalSplineSurface) -> [bool; 2] {
     let [nu, nv] = source.control_count();
     let controls = source.controls();
@@ -917,10 +979,11 @@ impl Carrier {
         vertex_uv: [[f64; 2]; 2],
         sense: Sense,
         options: &n::NumericalOptions,
-        extended: bool,
+        family: SplineFamily,
+        previous: Option<&ImportError>,
         native: &mut Vec<NumericalNativeTrim>,
         dec: &mut Decider,
-    ) -> Result<[[Rational; 2]; 2], ImportError> {
+    ) -> Result<([[Rational; 2]; 2], bool), ImportError> {
         let mut interval = edge.parameters.clone();
         interval.sort();
         // The u/v ends at the low and high parameter.
@@ -929,11 +992,65 @@ impl Carrier {
         } else {
             [vertex_uv[1], vertex_uv[0]]
         };
+        let seam_candidate =
+            family == SplineFamily::Extended && self.winds(edge) && self.near_closed_seam(ends[0]);
+        if !seam_candidate && let Some(error) = previous {
+            return Err(error.clone());
+        }
         let range = interval.each_ref().map(f64_of);
         let binary64 = binary64_curve(&edge.curve)?;
+        let (ends, winding) = if seam_candidate {
+            let lifted = match self.rim_ends(face, edge, binary64.as_ref(), range, ends, dec) {
+                Ok(lifted) => lifted,
+                Err(error) => return Err(previous.cloned().unwrap_or(error)),
+            };
+            let axis = (0..2).find(|&axis| lifted[0][axis].total_cmp(&lifted[1][axis]).is_ne());
+            (lifted, axis)
+        } else {
+            (ends, None)
+        };
+        if winding.is_none()
+            && let Some(error) = previous
+        {
+            return Err(error.clone());
+        }
         let tolerance = f64_of(&options.tolerance_mm);
         let drop_limit = tolerance / DROP_SHARE as f64;
         let fit_limit = tolerance / FIT_SHARE as f64;
+        let mut bind = |curve: BSplineCurve| {
+            let ends = [
+                curve.controls().next().expect("controls"),
+                curve.controls().last().expect("controls"),
+            ]
+            .map(|p| {
+                [p.x.as_rational(), p.y.as_rational()].map(|q| q.expect("rational u/v control"))
+            });
+            native.push(NumericalNativeTrim {
+                face: face.name.clone(),
+                boundary,
+                use_index,
+                edge: edge.key.clone(),
+                curve,
+                tag: CopyTag::Independent,
+            });
+            let first = if sense == Sense::Same {
+                &edge.parameters[0]
+            } else {
+                &edge.parameters[1]
+            };
+            let [low, high] = ends;
+            if first == &interval[0] {
+                [low, high]
+            } else {
+                [high, low]
+            }
+        };
+        if let Some(axis) = winding {
+            return Ok((
+                bind(self.rim_curve(edge, &interval, axis, ends, fit_limit, dec)?),
+                true,
+            ));
+        }
         let width = [
             self.domain.max.x - self.domain.min.x,
             self.domain.max.y - self.domain.min.y,
@@ -977,7 +1094,7 @@ impl Carrier {
                             gap = gap.max(distance(self.point(dropped)?, self.point(ends[slot])?));
                         }
                     }
-                    if extended {
+                    if family != SplineFamily::Legacy {
                         end_gap = Some(gap);
                     }
                     gap
@@ -995,7 +1112,7 @@ impl Carrier {
                 let Ok(fit) = approximate_within_at(&data, &ts, 3, share * scale, ts.len()) else {
                     continue;
                 };
-                let worst = if extended {
+                let worst = if family != SplineFamily::Legacy {
                     if midpoint_drops.is_empty() {
                         midpoint_drops =
                             self.midpoint_drops(face, edge, binary64.as_ref(), &ts, &uvs, dec)?;
@@ -1014,34 +1131,357 @@ impl Carrier {
                 continue;
             };
             let curve = self.exact_uv(&fit.curve, &interval, dec)?;
-            let ends = [
-                curve.controls().next().expect("controls"),
-                curve.controls().last().expect("controls"),
-            ]
-            .map(|p| {
-                [p.x.as_rational(), p.y.as_rational()].map(|q| q.expect("rational u/v control"))
-            });
-            native.push(NumericalNativeTrim {
-                face: face.name.clone(),
-                boundary,
-                use_index,
-                edge: edge.key.clone(),
-                curve,
-                tag: CopyTag::Independent,
-            });
-            let first = if sense == Sense::Same {
-                &edge.parameters[0]
-            } else {
-                &edge.parameters[1]
-            };
-            let [low, high] = ends;
-            return Ok(if first == &interval[0] {
-                [low, high]
-            } else {
-                [high, low]
-            });
+            return Ok((bind(curve), false));
         }
         Err(refused(face, failure))
+    }
+
+    /// Whether an edge may be a rim round this carrier: a closed edge on a
+    /// carrier whose end rows meet.
+    pub(super) fn winds(&self, edge: &n::NumericalEdge) -> bool {
+        edge.vertices[0] == edge.vertices[1]
+            && matches!(edge.curve, Curve::Circle(_))
+            && (self.closed[0] ^ self.closed[1])
+    }
+
+    fn near_closed_seam(&self, uv: [f64; 2]) -> bool {
+        let min = [self.domain.min.x, self.domain.min.y];
+        let max = [self.domain.max.x, self.domain.max.y];
+        (0..2).any(|axis| {
+            let near = 1e-6 * (max[axis] - min[axis]);
+            self.closed[axis] && (uv[axis] - min[axis] <= near || max[axis] - uv[axis] <= near)
+        })
+    }
+
+    /// The u/v ends of a closed edge whose vertex lies on the seam of a
+    /// closed carrier, at its low and high parameter. The edge leaves the
+    /// vertex on one side of the seam and comes back on the same side, or
+    /// on the other side when it runs once round the carrier. Each end is
+    /// put on the side the edge is on just inside it. Admission measures the
+    /// whole use, so a wrong side is refused there.
+    fn rim_ends(
+        &self,
+        face: &crate::Face,
+        edge: &n::NumericalEdge,
+        binary64: Option<&Curve64>,
+        [lo, hi]: [f64; 2],
+        mut ends: [[f64; 2]; 2],
+        dec: &mut Decider,
+    ) -> Result<[[f64; 2]; 2], ImportError> {
+        let (min, max) = (
+            [self.domain.min.x, self.domain.min.y],
+            [self.domain.max.x, self.domain.max.y],
+        );
+        dec.charge_work(2)?;
+        let step = (hi - lo) / 16.0;
+        let mut inner = [[0.0; 2]; 2];
+        for (slot, t) in [lo + step, hi - step].into_iter().enumerate() {
+            let p = edge_point(&edge.curve, binary64, t, dec)?;
+            let Some((uv, _)) = self.drop(p, None) else {
+                return Err(refused(
+                    face,
+                    format!("edge {} has no point drop", edge.key),
+                ));
+            };
+            inner[slot] = uv;
+        }
+        for axis in 0..2 {
+            if !self.closed[axis] {
+                continue;
+            }
+            for slot in 0..2 {
+                let mut uv = ends[slot];
+                uv[axis] = if inner[slot][axis] - min[axis] < max[axis] - inner[slot][axis] {
+                    min[axis]
+                } else {
+                    max[axis]
+                };
+                ends[slot] = self.inside(uv);
+            }
+        }
+        Ok(ends)
+    }
+
+    /// Lift one circle at constant chart height. Each cubic Bézier span has
+    /// ordered controls, and the two exact end controls differ by one period:
+    /// the resulting pcurve has winding +1 or -1, independently of sampling.
+    /// Quarter- and midpoint distances guide subdivision, not the winding test.
+    fn rim_curve(
+        &self,
+        edge: &n::NumericalEdge,
+        interval: &[Rational; 2],
+        axis: usize,
+        ends: [[f64; 2]; 2],
+        limit: f64,
+        dec: &mut Decider,
+    ) -> Result<BSplineCurve, ImportError> {
+        let [nu, nv] = self.source.control_count();
+        let (count, step, across) = if axis == 0 {
+            (nv, 1, (nu - 1) * nv)
+        } else {
+            (nu, nv, nv - 1)
+        };
+        let weights = self.source.weights();
+        for i in (0..count).map(|i| i * step) {
+            dec.charge_work(1)?;
+            if &weights[i] * &weights[across] != &weights[i + across] * &weights[0] {
+                return Err(unsupported(
+                    "opposite rational chart rows have different seam parameters",
+                ));
+            }
+        }
+        const CELLS: i64 = 1024;
+        let range = interval.each_ref().map(f64_of);
+        let increasing = ends[0][axis] < ends[1][axis];
+        let exact_ends = [usize::from(!increasing), usize::from(increasing)]
+            .map(|i| &self.exact_domain[axis][i]);
+        let [first, last] = exact_ends.map(f64_of);
+        let level = ends[0][1 - axis];
+        let chart = |u: f64| if axis == 0 { [u, level] } else { [level, u] };
+        let height = exact(level)?;
+        let point = |u: Rational| {
+            let v = height.clone();
+            let [u, v] = if axis == 0 { [u, v] } else { [v, u] };
+            Point3::new(u.into(), v.into(), Real::zero())
+        };
+        let mut knots = vec![interval[0].clone(); 4];
+        let mut controls = vec![point(exact_ends[0].clone())];
+        let mut stack = vec![(0, CELLS, first, last)];
+        while let Some((i, j, a, d)) = stack.pop() {
+            dec.charge_work(1)?;
+            let parameter = |s: f64| {
+                range[0] + (range[1] - range[0]) * (i as f64 + s * (j - i) as f64) / CELLS as f64
+            };
+            let dropped = |s: f64, dec: &mut Decider| -> Result<f64, ImportError> {
+                let p = edge_point(&edge.curve, None, parameter(s), dec)?;
+                self.drop(p, Some(chart(a + (d - a) * s)))
+                    .map(|(uv, _)| uv[axis])
+                    .ok_or_else(|| unsupported("no point drop on a circular rim"))
+            };
+            // Interpolate the two interior samples in the cubic Bernstein basis.
+            let e = 27.0 * (dropped(1.0 / 3.0, dec)? - a) - (d - a);
+            let f = 27.0 * (dropped(2.0 / 3.0, dec)? - a) - 8.0 * (d - a);
+            let b = a + (2.0 * e - f) / 18.0;
+            let c = a + (2.0 * f - e) / 18.0;
+            let monotone = if increasing {
+                a <= b && b <= c && c <= d
+            } else {
+                a >= b && b >= c && c >= d
+            };
+            let mut gap = None;
+            if monotone {
+                for s in [0.25, 0.5, 0.75] {
+                    let r = 1.0 - s;
+                    let u = r * r * r * a + 3.0 * r * s * (r * b + s * c) + s * s * s * d;
+                    let p = edge_point(&edge.curve, None, parameter(s), dec)?;
+                    let distance = distance(self.point(chart(u))?, p);
+                    if distance > limit {
+                        gap = Some((s, u, distance));
+                        break;
+                    }
+                }
+            }
+            if !monotone || gap.is_some() {
+                if j - i == 1 {
+                    let failure = if let Some((s, u, distance)) = gap {
+                        format!(
+                            "metric error {distance:e} mm exceeds {limit:e} mm at t={}, uv={:?}",
+                            parameter(s),
+                            chart(u)
+                        )
+                    } else {
+                        format!("nonmonotone chart controls {a}, {b}, {c}, {d}")
+                    };
+                    return Err(unsupported(&format!(
+                        "circular edge {} span [{}, {}]: {failure}",
+                        edge.key,
+                        parameter(0.0),
+                        parameter(1.0)
+                    )));
+                }
+                let mid = (i + j) / 2;
+                let u = dropped(0.5, dec)?;
+                stack.push((mid, j, u, d));
+                stack.push((i, mid, a, u));
+                continue;
+            }
+            let b = exact(b)?;
+            let c = exact(c)?;
+            if [&b, &c]
+                .iter()
+                .any(|&q| q < &self.exact_domain[axis][0] || q > &self.exact_domain[axis][1])
+            {
+                return Err(unsupported(
+                    "a circular lift leaves its exact chart interval",
+                ));
+            }
+            controls.push(point(b));
+            controls.push(point(c));
+            let end = if j == CELLS {
+                exact_ends[1].clone()
+            } else {
+                exact(d)?
+            };
+            controls.push(point(end));
+            let fraction = Rational::from_ratio(j, CELLS).expect("positive subdivision count");
+            let t = &interval[0] + &((&interval[1] - &interval[0]) * fraction);
+            knots.extend(std::iter::repeat_n(t, if j == CELLS { 4 } else { 3 }));
+        }
+        if full_turn_axis(
+            &controls,
+            self.exact_domain.each_ref().map(|row| row.each_ref()),
+            dec,
+        )? != Some(axis)
+        {
+            return Err(unsupported(
+                "the circular lift does not span exactly one chart turn",
+            ));
+        }
+        let weights = vec![Real::one(); controls.len()];
+        Ok(BSplineCurve::new(3, knots, controls, weights, dec)?)
+    }
+
+    /// Joins two rims that run round a closed carrier into one loop, with a
+    /// derived seam between their vertices, as the analytic family joins
+    /// the rims of a cylinder. Each rim is one closed edge whose vertex lies
+    /// on the carrier's seam, and the two run opposite ways. The seam's
+    /// curve is the carrier's own end row, so its two uses differ by the
+    /// carrier's width. Any other pair of loops is left as it is.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn join_rims(
+        &self,
+        definition: &mut n::NumericalDefinition,
+        loops: &mut Vec<Vec<n::NumericalTrim>>,
+        solid: &Solid,
+        face: &crate::Face,
+        repairs: &mut Vec<NumericalTopologyRepair>,
+        native: &mut Vec<NumericalNativeTrim>,
+        dec: &mut Decider,
+    ) -> Result<(), ImportError> {
+        if loops.len() != 2 || loops.iter().any(|boundary| boundary.len() != 1) {
+            return Ok(());
+        }
+        dec.charge_work(1)?;
+        let first = loops[0][0].clone();
+        let second = loops[1][0].clone();
+        let rims = [
+            &definition.edges[first.edge],
+            &definition.edges[second.edge],
+        ];
+        if rims.iter().any(|edge| edge.vertices[0] != edge.vertices[1]) {
+            return Ok(());
+        }
+        let Some(axis) =
+            (0..2).find(|&axis| self.closed[axis] && first.uv[0][axis] != first.uv[1][axis])
+        else {
+            return Ok(());
+        };
+        let other = 1 - axis;
+        let mut span = [first.uv[0][axis].clone(), first.uv[1][axis].clone()];
+        span.sort();
+        if span != self.exact_domain[axis]
+            || first.uv[1][axis] != second.uv[0][axis]
+            || second.uv[1][axis] != first.uv[0][axis]
+            || first.uv[0][other] != first.uv[1][other]
+            || second.uv[0][other] != second.uv[1][other]
+            || first.uv[0][other] == second.uv[0][other]
+        {
+            return Err(refused(
+                face,
+                "rims round a closed carrier must run opposite ways from one seam",
+            ));
+        }
+        // The carrier's first row along the closed parameter.
+        let [nu, nv] = self.source.control_count();
+        let row: Vec<usize> = if axis == 0 {
+            (0..nv).collect()
+        } else {
+            (0..nu).map(|i| i * nv).collect()
+        };
+        let curve = RationalSplineCurve::new(
+            self.source.degrees()[other],
+            self.source.knots()[other].to_vec(),
+            row.iter()
+                .map(|&at| self.source.controls()[at].clone())
+                .collect(),
+            row.iter()
+                .map(|&at| self.source.weights()[at].clone())
+                .collect(),
+            dec,
+        )?
+        .to_curve(dec)?;
+        let vertices = [rims[0].vertices[0], rims[1].vertices[0]];
+        let parameters = [first.uv[1][other].clone(), second.uv[0][other].clone()];
+        let key = format!("derived:{}:periodic-seam", face.name);
+        repairs.push(NumericalTopologyRepair {
+            solid: solid.name.clone(),
+            face: face.name.clone(),
+            source_rim_edges: rims.map(|edge| edge.key.clone()),
+            source_vertices: vertices.map(|v| definition.vertices[v].key.clone()),
+            derived_seam_edge: key.clone(),
+            method: "paired_spline_seam/1".into(),
+        });
+        let seam = definition.edges.len();
+        definition.edges.push(n::NumericalEdge {
+            key: key.clone(),
+            curve: Curve::BSpline(curve),
+            parameters: parameters.clone(),
+            vertices,
+        });
+        // The second rim is now the third use of the one loop.
+        for trim in native.iter_mut() {
+            if trim.face == face.name && trim.boundary == 1 && trim.use_index == 0 {
+                trim.boundary = 0;
+                trim.use_index = 2;
+            }
+        }
+        let mut interval = parameters;
+        interval.sort();
+        for (use_index, across) in [(1, &first.uv[1][axis]), (3, &first.uv[0][axis])] {
+            let at = |along: &Rational| {
+                let mut uv = [Rational::zero(), Rational::zero()];
+                uv[axis] = across.clone();
+                uv[other] = along.clone();
+                let [u, v] = uv;
+                Point3::new(u.into(), v.into(), Rational::zero().into())
+            };
+            native.push(NumericalNativeTrim {
+                face: face.name.clone(),
+                boundary: 0,
+                use_index,
+                edge: key.clone(),
+                curve: BSplineCurve::new(
+                    1,
+                    vec![
+                        interval[0].clone(),
+                        interval[0].clone(),
+                        interval[1].clone(),
+                        interval[1].clone(),
+                    ],
+                    vec![at(&interval[0]), at(&interval[1])],
+                    vec![Real::one(); 2],
+                    dec,
+                )?,
+                tag: CopyTag::Independent,
+            });
+        }
+        *loops = vec![vec![
+            first.clone(),
+            n::NumericalTrim {
+                tag: CopyTag::Independent,
+                edge: seam,
+                sense: Sense::Same,
+                uv: [first.uv[1].clone(), second.uv[0].clone()],
+            },
+            second.clone(),
+            n::NumericalTrim {
+                tag: CopyTag::Independent,
+                edge: seam,
+                sense: Sense::Reversed,
+                uv: [second.uv[1].clone(), first.uv[0].clone()],
+            },
+        ]];
+        Ok(())
     }
 
     /// The largest distance, between the samples, from where `fit` puts the
@@ -1167,6 +1607,243 @@ impl Carrier {
     }
 }
 
+/// The binary64 chart of an analytic cylinder: u is the angle from the
+/// reference direction and v the height along the axis, as the kernel's
+/// cylinder has them. It proposes the u/v curve of a spline edge on a
+/// cylindrical face. Admission measures the use again.
+pub(super) struct CylinderChart {
+    origin: [f64; 3],
+    axes: [[f64; 3]; 3],
+    radius: f64,
+}
+
+impl CylinderChart {
+    pub(super) fn new(frame: &crate::Placement, radius: &Rational) -> Result<Self, ImportError> {
+        let unit = |v: [f64; 3]| {
+            let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            (length.is_finite() && length > 0.0)
+                .then(|| v.map(|x| x / length))
+                .ok_or_else(|| unsupported("a cylinder frame has no binary64 form"))
+        };
+        let z = unit(frame.axis.each_ref().map(f64_of))?;
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let y = unit(cross(z, frame.ref_dir.each_ref().map(f64_of)))?;
+        let x = cross(y, z);
+        Ok(Self {
+            origin: frame.origin.each_ref().map(f64_of),
+            axes: [x, y, z],
+            radius: f64_of(radius),
+        })
+    }
+
+    /// The angle in (-pi, pi], the height and the distance from the wall.
+    fn drop(&self, point: [f64; 3]) -> ([f64; 2], f64) {
+        let [x, y, z] = self.axes.map(|axis| {
+            (0..3)
+                .map(|i| (point[i] - self.origin[i]) * axis[i])
+                .sum::<f64>()
+        });
+        ([y.atan2(x), z], (x.hypot(y) - self.radius).abs())
+    }
+
+    fn point(&self, [u, v]: [f64; 2]) -> [f64; 3] {
+        let [x, y, z] = &self.axes;
+        let (sin, cos) = u.sin_cos();
+        std::array::from_fn(|i| self.origin[i] + self.radius * (cos * x[i] + sin * y[i]) + v * z[i])
+    }
+
+    /// The u/v curve of one use of a spline edge, at the edge's own
+    /// parameter, and its u/v ends in traversal order.
+    ///
+    /// The declared points are those of the use's two vertices in traversal
+    /// order, the first already on the branch of the use before it. The
+    /// curve starts there and follows the edge round the cylinder; the
+    /// second point is moved by whole turns onto the branch the edge
+    /// arrives on. Both are the curve's end controls exactly, so the face's
+    /// u/v loop closes.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn trim(
+        &self,
+        face: &crate::Face,
+        boundary: usize,
+        use_index: usize,
+        edge: &n::NumericalEdge,
+        declared: [[Rational; 2]; 2],
+        sense: Sense,
+        options: &n::NumericalOptions,
+        native: &mut Vec<NumericalNativeTrim>,
+        dec: &mut Decider,
+    ) -> Result<[[Rational; 2]; 2], ImportError> {
+        use std::f64::consts::TAU;
+
+        let mut interval = edge.parameters.clone();
+        interval.sort();
+        let first = if sense == Sense::Same {
+            &edge.parameters[0]
+        } else {
+            &edge.parameters[1]
+        };
+        let ascending = first == &interval[0];
+        let range = interval.each_ref().map(f64_of);
+        let binary64 = binary64_curve(&edge.curve)?;
+        let tolerance = f64_of(&options.tolerance_mm);
+        let drop_limit = tolerance / DROP_SHARE as f64;
+        let fit_limit = tolerance / FIT_SHARE as f64;
+        let [start, end] = declared.each_ref().map(|uv| uv.each_ref().map(f64_of));
+        let mut failure = "no u/v curve was fitted".to_owned();
+        for density in DENSITIES {
+            let ts = samples(&edge.curve, range, density);
+            dec.charge_work(ts.len() as u64)?;
+            // The use's samples from its first vertex to its second, each
+            // angle on the branch of the one before.
+            let last = ts.len() - 1;
+            let mut uvs = vec![[0.0; 2]; ts.len()];
+            let mut previous = start[0];
+            let mut end_gap = 0.0f64;
+            for step in 0..ts.len() {
+                let at = if ascending { step } else { last - step };
+                let p = edge_point(&edge.curve, binary64.as_ref(), ts[at], dec)?;
+                let (mut uv, gap) = self.drop(p);
+                if step == 0 || step == last {
+                    // The edge's own end may drop beside its vertex's point.
+                    let vertex = if step == 0 { start } else { end };
+                    end_gap = end_gap.max(distance(self.point(uv), self.point(vertex)));
+                    uv = vertex;
+                } else if gap > drop_limit {
+                    return Err(refused(
+                        face,
+                        format!("edge {} lies {gap:e} mm from the cylinder", edge.key),
+                    ));
+                }
+                uv[0] += TAU * ((previous - uv[0]) / TAU).round();
+                previous = uv[0];
+                uvs[at] = uv;
+            }
+            let arrived = if ascending { uvs[last] } else { uvs[0] };
+            let turns = ((arrived[0] - end[0]) / TAU).round();
+            if edge.vertices[0] == edge.vertices[1] && turns != 0.0 {
+                return Err(refused(
+                    face,
+                    format!(
+                        "closed edge {} winds round the cylinder and needs a paired seam",
+                        edge.key
+                    ),
+                ));
+            }
+            let scale = uvs
+                .iter()
+                .flat_map(|uv| [(uv[0] - start[0]).abs(), (uv[1] - start[1]).abs()])
+                .fold(TAU, f64::max);
+            let data: Vec<Vector3> = uvs
+                .iter()
+                .map(|uv| Vector3::new(uv[0], uv[1], 0.0))
+                .collect();
+            let mut chosen = None;
+            for share in UV_SHARES {
+                let Ok(fit) = approximate_within_at(&data, &ts, 3, share * scale, ts.len()) else {
+                    continue;
+                };
+                let mut worst = 0.0f64;
+                for pair in ts.windows(2) {
+                    let t = 0.5 * (pair[0] + pair[1]);
+                    let uv = fit
+                        .curve
+                        .evaluate_point(t)
+                        .map_err(|_| unsupported("a u/v fit does not evaluate"))?;
+                    let on_edge = edge_point(&edge.curve, binary64.as_ref(), t, dec)?;
+                    let (dropped, _) = self.drop(on_edge);
+                    worst = worst.max(distance(self.point([uv.x, uv.y]), self.point(dropped)));
+                }
+                if worst <= fit_limit + end_gap {
+                    chosen = Some(fit);
+                    break;
+                }
+                failure = format!("edge {}: the u/v fit is {worst:e} mm off", edge.key);
+            }
+            let Some(fit) = chosen else {
+                continue;
+            };
+            let mut arrival = declared[1].clone();
+            if turns != 0.0 {
+                arrival[0] = &arrival[0] + &(&turn() * &exact(turns)?);
+            }
+            let ends = if ascending {
+                [declared[0].clone(), arrival.clone()]
+            } else {
+                [arrival.clone(), declared[0].clone()]
+            };
+            native.push(NumericalNativeTrim {
+                face: face.name.clone(),
+                boundary,
+                use_index,
+                edge: edge.key.clone(),
+                curve: exact_uv_between(&fit.curve, &interval, ends, dec)?,
+                tag: CopyTag::FittedCylinder,
+            });
+            return Ok([declared[0].clone(), arrival]);
+        }
+        Err(refused(face, failure))
+    }
+}
+
+/// The exact u/v curve of a binary64 fit over an edge's parameter interval:
+/// its end knots are the edge's exact end parameters, its end controls are
+/// the given u/v ends, and its weights are one.
+fn exact_uv_between(
+    fit: &Curve64,
+    interval: &[Rational; 2],
+    ends: [[Rational; 2]; 2],
+    dec: &mut Decider,
+) -> Result<BSplineCurve, ImportError> {
+    let degree = fit.degree();
+    let knots = fit.knots();
+    let count = knots.len();
+    let mut exact_knots = Vec::with_capacity(count);
+    for (i, knot) in knots.iter().enumerate() {
+        exact_knots.push(if i <= degree {
+            interval[0].clone()
+        } else if i >= count - degree - 1 {
+            interval[1].clone()
+        } else {
+            let value = exact(*knot)?;
+            if value <= interval[0] || value >= interval[1] {
+                return Err(unsupported("a u/v fit's knots leave its edge"));
+            }
+            value
+        });
+    }
+    let controls = fit.control_points();
+    let last = controls.len() - 1;
+    let [low, high] = ends;
+    let mut ends = [Some(low), Some(high)];
+    let mut points = Vec::with_capacity(controls.len());
+    for (i, control) in controls.iter().enumerate() {
+        let [u, v] = match i {
+            0 => ends[0].take().expect("one first control"),
+            i if i == last => ends[1].take().expect("one last control"),
+            _ => {
+                let p = control.euclidean();
+                [exact(p.x)?, exact(p.y)?]
+            }
+        };
+        points.push(Point3::new(u.into(), v.into(), Rational::zero().into()));
+    }
+    let weights = vec![Real::one(); points.len()];
+    Ok(BSplineCurve::new(
+        degree,
+        exact_knots,
+        points,
+        weights,
+        dec,
+    )?)
+}
+
 #[cfg(test)]
 fn p22_offset_basis(
     face: &crate::Face,
@@ -1188,6 +1865,219 @@ fn p22_offset_basis(
         OffsetBasis::Other => panic!("the fixture must have a spline offset basis"),
     };
     (decimal_parameters(basis, dec).unwrap(), distance)
+}
+
+#[test]
+fn p22_staggered_complete_ellipses_refuse_the_derived_generator() {
+    let paired = fixtures::elliptical_extrusion::SOURCE
+        .replace(
+            "#33=EDGE_LOOP('',(#27,#28,#29,#30));",
+            "#33=EDGE_LOOP('',(#27));\n#60=EDGE_LOOP('',(#29));\n#61=FACE_BOUND('',#60,.T.);",
+        )
+        .replace("'curved side',(#36)", "'curved side',(#36,#61)");
+    let read_wall = |step: &str| {
+        let mut file = p22_offset_file(step);
+        let solid = &mut file.solids[0];
+        solid.faces.retain(|f| f.name == "#39");
+        assert_eq!(solid.faces.len(), 1);
+        definition(
+            solid,
+            &mut Vec::new(),
+            &mut SplineParts::default(),
+            &n::NumericalOptions::default(),
+            Some((SplineFamily::Extended, &mut OffsetFits::default())),
+            &mut Decider::default(),
+        )
+    };
+    let admit = |step| {
+        n::build_surface(
+            read_wall(step).unwrap(),
+            n::NumericalOptions::default(),
+            &mut Decider::default(),
+        )
+    };
+    assert_eq!(admit(&paired).unwrap().counts().edges, 3);
+    let staggered = paired.replace(
+        "#4=CARTESIAN_POINT('',(-2.,0.,3.));",
+        "#4=CARTESIAN_POINT('',(0.,1.,3.));",
+    );
+    let error = admit(&staggered).expect_err("staggered rim anchors");
+    assert_eq!(error.code, "numerical.invalid-trim");
+    assert!(error.detail.contains("share one generatrix"), "{error:?}");
+}
+
+#[test]
+fn p22_staggered_complete_ellipses_refuse_the_authored_generator() {
+    let aligned = fixtures::elliptical_extrusion::SOURCE
+        .replace(",2.,1.);", ",1.,0.5);")
+        .replace("(-2.,0.,", "(-1.,0.,");
+    let mut file = p22_offset_file(&aligned);
+    let solid = &mut file.solids[0];
+    solid.faces.retain(|f| f.name == "#39");
+    let options = n::NumericalOptions {
+        tolerance_mm: Rational::parse("0.001").unwrap(),
+        ..n::NumericalOptions::default()
+    };
+    let mut dec = Decider::default();
+    let mut wall = definition(
+        solid,
+        &mut Vec::new(),
+        &mut SplineParts::default(),
+        &options,
+        Some((SplineFamily::Extended, &mut OffsetFits::default())),
+        &mut dec,
+    )
+    .unwrap();
+    n::build_surface(wall.clone(), options.clone(), &mut dec).unwrap();
+
+    let q = |s| Rational::parse(s).unwrap();
+    let height = q("3");
+    let upper = wall
+        .vertices
+        .iter()
+        .position(|v| v.position[2] == height)
+        .unwrap();
+    wall.vertices[upper].position = ["-0.999998", "0.001", "3"].map(q);
+    let stagger = q("0.002");
+    for edge in &mut wall.edges {
+        match &mut edge.curve {
+            Curve::Line(line) => {
+                let [a, b] = edge.vertices.map(|i| &wall.vertices[i].position);
+                // Connect the two anchors, not three times their displacement.
+                line.origin = point(a);
+                line.dir = vector(&std::array::from_fn(|i| &b[i] - &a[i]));
+                edge.parameters = [Rational::zero(), Rational::one()];
+            }
+            Curve::Ellipse(_) if edge.vertices == [upper; 2] => {
+                for parameter in &mut edge.parameters {
+                    *parameter = &*parameter - &stagger;
+                }
+            }
+            _ => {}
+        }
+    }
+    for uv in wall.faces[0]
+        .loops
+        .iter_mut()
+        .flatten()
+        .flat_map(|trim| &mut trim.uv)
+    {
+        if uv[1] == height {
+            uv[0] = &uv[0] - &stagger;
+        }
+    }
+    let error = n::build_surface(wall, options, &mut dec).expect_err("staggered rim anchors");
+    assert_eq!(error.code, "numerical.invalid-trim");
+    assert!(error.detail.contains("share one generatrix"), "{error:?}");
+}
+
+#[test]
+fn p22_interior_anchor_hole_keeps_its_first_fit_refusal() {
+    let q = Rational::from_i64;
+    let mut dec = Decider::default();
+    // Four sides of a closed prism. A closed circular hole with a single
+    // vertex in the interior of the first chart is not a rim on its seam.
+    let ring = [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 0)];
+    let controls = ring
+        .into_iter()
+        .flat_map(|(x, y)| [0, 1].map(|z| [q(x), q(y), q(z)]))
+        .collect();
+    let source = RationalSplineSurface::new(
+        [1, 1],
+        [
+            [0, 0, 1, 2, 3, 4, 4].map(q).to_vec(),
+            [0, 0, 1, 1].map(q).to_vec(),
+        ],
+        [5, 2],
+        controls,
+        vec![q(1); 10],
+        &dec,
+    )
+    .unwrap();
+    let carrier = binary64_carrier(source, &mut dec).unwrap();
+    let f = p22_offset_file(include_str!(
+        "../../../tests/fixtures/offset-spline-ridge.step"
+    ));
+    let face = &f.solids[0].faces[0];
+    let half = Rational::from_ratio(1, 2).unwrap();
+    let hole = n::NumericalEdge {
+        key: "interior-hole".into(),
+        vertices: [0, 0],
+        parameters: [q(0), turn()],
+        curve: Curve::Circle(Circle {
+            center: point(&[-half.clone(), half.clone(), half]),
+            normal: vector(&[q(0), q(0), q(1)]),
+            ref_dir: vector(&[q(1), q(0), q(0)]),
+            radius_sq: q(1).into(),
+        }),
+    };
+    let fit = |extended, previous, dec: &mut Decider| {
+        carrier.trim(
+            face,
+            0,
+            0,
+            &hole,
+            [[0.5, 0.5]; 2],
+            Sense::Same,
+            &Default::default(),
+            extended,
+            previous,
+            &mut Vec::new(),
+            dec,
+        )
+    };
+    let first = fit(SplineFamily::Legacy, None, &mut dec).unwrap_err();
+    let mut cache = OffsetFits::default();
+    cache.record_rim(&face.name, 0, 0, &first);
+    let (retry, work) = catallax_numbers::with_operation_budget(1, || {
+        fit(
+            SplineFamily::Extended,
+            cache.failed_rim(&face.name, 0, 0),
+            &mut dec,
+        )
+    });
+    let (ImportError::Numerical(first), Err(ImportError::Numerical(retry))) = (first, retry) else {
+        panic!("expected the original geometric refusal");
+    };
+    assert!(first.detail.contains("interior-hole"), "{first:?}");
+    assert_eq!((retry.code, retry.detail), (first.code, first.detail));
+    assert_eq!(work.used, 0);
+}
+
+#[test]
+fn p22_unclamped_equal_rows_do_not_close_the_active_boundaries() {
+    for axis in 0..2 {
+        let mut dec = Decider::default();
+        let q = Rational::from_i64;
+        let uniform = (0..7).map(q).collect();
+        let linear = vec![q(0), q(0), q(1), q(1)];
+        let (degrees, knots, count) = if axis == 0 {
+            ([2, 1], [uniform, linear], [4, 2])
+        } else {
+            ([1, 2], [linear, uniform], [2, 4])
+        };
+        let mut points = Vec::new();
+        for u in 0..count[0] {
+            for v in 0..count[1] {
+                let ij = [u, v];
+                points.push([q([0, 1, -1, 0][ij[axis]]), q(0), q(ij[1 - axis] as i64)]);
+            }
+        }
+        let net =
+            RationalSplineSurface::new(degrees, knots, count, points, vec![q(1); 8], &dec).unwrap();
+        let carrier = binary64_carrier(net, &mut dec).unwrap();
+        let controls = carrier.source.controls();
+        let last = if axis == 0 {
+            (count[0] - 1) * count[1]
+        } else {
+            count[1] - 1
+        };
+        assert_eq!(&controls[0][0] - &controls[last][0], q(1));
+        assert!(
+            !carrier.closed[axis],
+            "distinct active boundaries cannot support a periodic seam"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1368,6 +2258,175 @@ fn p22_offset_file(step: &str) -> crate::StepFile {
 }
 
 #[cfg(test)]
+use crate::numerical::{periodic_fixture, unit_circle};
+
+#[cfg(test)]
+fn offset_and_winding_step() -> (String, String) {
+    let mut dec = Decider::default();
+    let body = n::build(
+        periodic_fixture::bore(),
+        n::NumericalOptions::default(),
+        &mut dec,
+    )
+    .unwrap();
+    let written = catallax_step::numerical::build(&body, &Default::default(), &mut dec).unwrap();
+    let mut step = std::str::from_utf8(written.bytes()).unwrap().to_owned();
+    let by_name = |name: &str| step.lines().find(|row| row.contains(name)).unwrap();
+    let by_id = |key: &str| {
+        step.lines()
+            .find(|row| row.split_once('=').unwrap_or_default().0 == key)
+            .unwrap()
+    };
+    let refs = |line: &str| {
+        line.split('#')
+            .skip(2)
+            .map(|tail| {
+                format!(
+                    "#{}",
+                    tail.split(|c: char| !c.is_ascii_digit()).next().unwrap()
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let plane = by_name("=ADVANCED_FACE('f2',").to_owned();
+    let wall = by_name("=ADVANCED_FACE('bore-wall',").to_owned();
+    let offset_face = plane.split_once('=').unwrap().0.to_owned();
+    let [bound, cylinder] = <[_; 2]>::try_from(refs(&wall)).unwrap();
+    let bound_row = by_id(&bound);
+    let loop_row = by_id(&refs(bound_row)[0]);
+    let coedges = refs(loop_row);
+    let rim = format!(
+        "{}=EDGE_LOOP('',({}));",
+        loop_row.split_once('=').unwrap().0,
+        coedges[0]
+    );
+    let far_bound = format!(
+        "#1000=EDGE_LOOP('',({}));\n#1001=FACE_OUTER_BOUND('',#1000,.T.);\n",
+        coedges[2]
+    );
+    step = step
+        .replace(loop_row, &rim)
+        .replace(
+            &wall,
+            &wall
+                .replace(&format!("({bound})"), &format!("({bound},#1001)"))
+                .replace(&cylinder, "#1002"),
+        )
+        .replace(
+            &plane,
+            &plane.replace(refs(&plane).last().unwrap(), "#1034"),
+        );
+    let mut geometry = far_bound;
+    let mut ring = Vec::new();
+    for (i, [x, y]) in unit_circle::RING.into_iter().enumerate() {
+        let a = 1003 + 2 * i;
+        let b = a + 1;
+        ring.push(format!("(#{a},#{b})"));
+        geometry.push_str(&format!(
+            "#{a}=CARTESIAN_POINT('',({x},{y},0.));\n#{b}=CARTESIAN_POINT('',({x},{y},1.));\n"
+        ));
+    }
+    geometry.push_str(&format!(
+        "#1002=B_SPLINE_SURFACE_WITH_KNOTS('',3,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,(4,3,3,3,4),(2,2),(0.,1.,2.,3.,4.),(0.,1.),.UNSPECIFIED.);\n",
+        ring.join(",")
+    ));
+    geometry.push_str(
+        "#1029=CARTESIAN_POINT('',(-2.,-1.9,0.));\n\
+         #1030=CARTESIAN_POINT('',(-2.,-1.9,1.));\n\
+         #1031=CARTESIAN_POINT('',(2.,-1.9,0.));\n\
+         #1032=CARTESIAN_POINT('',(2.,-1.9,1.));\n\
+         #1033=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#1029,#1030),(#1031,#1032)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);\n\
+         #1034=OFFSET_SURFACE('',#1033,0.1,.F.);\n",
+    );
+    step.insert_str(step.rfind("ENDSEC;").unwrap(), &geometry);
+    (step, offset_face)
+}
+
+#[test]
+fn p22_review_refunded_offset_fits_are_charged_on_the_next_admission() {
+    use catallax_numbers::with_operation_budget;
+
+    let (step, offset_face) = offset_and_winding_step();
+    let valid = p22_offset_file(&step);
+    let parsed =
+        crate::geometry_source::ParsedStep::read(step.as_bytes(), &mut Decider::default()).unwrap();
+    let options = n::NumericalOptions::default();
+    let admit = |file, family, offsets: &mut OffsetFits, limit| {
+        with_operation_budget(limit, || {
+            super::admit_definition(
+                &mut super::super::EdgeCap::of_the_checker(),
+                file,
+                Some((&parsed, family, offsets)),
+                parsed.source_sha256(),
+                ImportRefusal::NotSolid {
+                    detail: "the offset requires numerical admission".into(),
+                },
+                &options,
+                true,
+                None,
+                &mut Decider::default(),
+            )
+        })
+    };
+    let ample = 100_000_000;
+    let mut legacy = OffsetFits::default();
+    let (result, work) = admit(&valid, SplineFamily::Legacy, &mut legacy, ample);
+    assert!(result.is_err());
+    assert!(legacy.has_closed_rim(), "{result:?}");
+    assert!(work.refunded > 0 && work.used == 0);
+    let face = valid.solids[0]
+        .faces
+        .iter()
+        .find(|face| face.name == offset_face)
+        .unwrap();
+    let fit_work = p22_global_fit_work(face, &options.tolerance_mm, ample);
+
+    let mut reference = OffsetFits::default();
+    assert!(
+        admit(&valid, SplineFamily::Legacy, &mut reference, ample)
+            .0
+            .is_err()
+    );
+    let [fit] = &mut reference.fits[..] else {
+        panic!("the offset must certify before the ordinary winding attempt refuses");
+    };
+    fit.paid = true;
+    let (valid_body, without_fit) = admit(&valid, SplineFamily::Extended, &mut reference, ample);
+    assert!(valid_body.is_ok(), "{valid_body:?}");
+    let short = without_fit.used + fit_work - 1;
+    for _ in 0..2 {
+        let (result, work) = admit(&valid, SplineFamily::Extended, &mut legacy, short);
+        assert!(result.is_err(), "the body admitted with a refunded fit");
+        assert_eq!(work.used, 0);
+    }
+    let (body, committed) = admit(&valid, SplineFamily::Extended, &mut legacy, ample);
+    assert!(body.is_ok(), "{body:?}");
+    assert!(committed.used >= without_fit.used + fit_work);
+
+    let mut open_shell = valid.clone();
+    open_shell.solids[0].faces.remove(0);
+    let mut extended = OffsetFits::default();
+    assert!(
+        admit(&open_shell, SplineFamily::Legacy, &mut extended, ample)
+            .0
+            .is_err()
+    );
+    extended.fits.clear();
+    let (_, refunded) = admit(&open_shell, SplineFamily::Extended, &mut extended, ample);
+    assert!(refunded.refunded > 0 && refunded.used == 0);
+    assert_eq!(extended.fits.len(), 1);
+    let (result, work) = admit(&valid, SplineFamily::Extended, &mut extended, short);
+    assert!(
+        result.is_err(),
+        "the body admitted with a refunded extended fit"
+    );
+    assert_eq!(work.used, 0);
+    let (body, work) = admit(&valid, SplineFamily::Extended, &mut extended, ample);
+    assert!(body.is_ok(), "{body:?}");
+    assert!(work.used >= without_fit.used + fit_work);
+}
+
+#[cfg(test)]
 #[test]
 fn p22_declined_meridian_retry_surfaces_deadline_after_refund() {
     use catallax_numbers::{TestDeadline, TestDeadlinePoint, with_operation_budget};
@@ -1402,7 +2461,7 @@ fn p22_declined_meridian_retry_surfaces_deadline_after_refund() {
             super::admit_definition(
                 &mut super::super::EdgeCap::of_the_checker(),
                 &file,
-                Some((&parsed, SplineFamily::Extended, &mut offsets)),
+                Some((&parsed, SplineFamily::Adaptive, &mut offsets)),
                 parsed.source_sha256(),
                 ImportRefusal::NotSolid {
                     detail: "the skew profile needs a meridian certificate".into(),

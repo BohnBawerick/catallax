@@ -1,6 +1,11 @@
 //! Complete circular rims need an explicit paired seam before a cylinder chart closes.
 #[path = "common/periodic.rs"]
 mod fixture;
+#[path = "common/native_annulus.rs"]
+mod native_annulus;
+#[path = "common/unit_circle.rs"]
+mod unit_circle;
+use native_annulus::native_annulus;
 
 use catallax_numbers::Decider;
 use catallax_topology::numerical::{self as n, NumericalOptions};
@@ -17,6 +22,89 @@ fn complete_rims_and_one_paired_seam_admit_a_closed_bore() {
     assert_eq!((counts.faces, counts.edges, counts.vertices), (7, 15, 10));
     assert_eq!((counts.shells, counts.lumps), (1, 1));
     assert_eq!(body.evidence().tolerance_mm(), &fixture::q("1/100"));
+}
+
+#[test]
+fn elliptic_wall_requires_both_rims_to_be_single_ellipse_edges() {
+    use catallax_shapes::{Curve, Ellipse, EllipticCylinder, Surface};
+    use fixture::q;
+
+    let mut definition = fixture::bore();
+    let wall = definition.faces.len() - 1;
+    let lower = definition.faces[wall].loops[0][0].edge;
+    let upper = definition.faces[wall].loops[0][2].edge;
+    let circle_edge = definition.edges[upper].clone();
+    let minor = q("0.9999999");
+    let minor_sq = &minor * &minor;
+    let Surface::Cylinder(cylinder) = &definition.faces[wall].surface else {
+        panic!("expected a cylinder");
+    };
+    definition.faces[wall].surface = Surface::EllipticCylinder(EllipticCylinder {
+        origin: cylinder.origin.clone(),
+        axis: cylinder.axis.clone(),
+        major_dir: cylinder.ref_dir.clone(),
+        major_sq: cylinder.radius_sq.clone(),
+        minor_sq: minor_sq.clone().into(),
+    });
+    for index in [lower, upper] {
+        let edge = &mut definition.edges[index];
+        let Curve::Circle(circle) = &edge.curve else {
+            panic!("expected a circular rim");
+        };
+        edge.curve = Curve::Ellipse(Ellipse {
+            center: circle.center.clone(),
+            normal: circle.normal.clone(),
+            major_dir: circle.ref_dir.clone(),
+            major_sq: circle.radius_sq.clone(),
+            minor_sq: minor_sq.clone().into(),
+        });
+    }
+    let build = |definition| {
+        n::build(
+            definition,
+            NumericalOptions::default(),
+            &mut Decider::default(),
+        )
+    };
+    build(definition.clone()).unwrap();
+
+    let period = circle_edge.parameters[1].clone();
+    let half = &period / &q("2");
+    let [anchor, _] = circle_edge.vertices;
+    let opposite = definition.vertices.len();
+    definition.vertices.push(n::NumericalVertex {
+        key: "opposite-upper-anchor".into(),
+        position: [q("-1"), q("0"), q("1")],
+    });
+    definition.edges[upper] = n::NumericalEdge {
+        parameters: [q("0"), half.clone()],
+        vertices: [anchor, opposite],
+        ..circle_edge.clone()
+    };
+    let second_upper = definition.edges.len();
+    definition.edges.push(n::NumericalEdge {
+        key: "second-upper-semicircle".into(),
+        parameters: [half.clone(), period.clone()],
+        vertices: [opposite, anchor],
+        ..circle_edge
+    });
+    let boundary = &mut definition.faces[wall].loops[0];
+    let mut second = boundary[2].clone();
+    second.edge = second_upper;
+    boundary[2].uv[1] = [half, q("1")];
+    second.uv[0] = boundary[2].uv[1].clone();
+    boundary.insert(3, second);
+
+    let cap = &mut definition.faces[1].loops[1];
+    let mut second = cap[0].clone();
+    second.edge = second_upper;
+    cap[0].uv[0] = [q("-1"), q("0")];
+    second.uv[1] = cap[0].uv[0].clone();
+    cap.insert(0, second);
+
+    let error = build(definition).unwrap_err();
+    assert_eq!(error.code, "numerical.invalid-trim");
+    assert!(error.detail.contains("two complete rims"), "{error:?}");
 }
 
 #[test]
@@ -159,6 +247,79 @@ fn continuous_circle_clearance_respects_the_requested_tolerance() {
 }
 
 #[test]
+fn a_split_circular_hole_cannot_hide_a_nested_elliptic_hole() {
+    use catallax_numbers::Ball;
+    use catallax_shapes::{Curve, Ellipse, Point3, Vector3};
+    use fixture::q;
+
+    let mut definition = fixture::bore();
+    definition.faces.truncate(1);
+    let mut rim = definition.edges[definition.faces[0].loops[1][0].edge].clone();
+    let trim = definition.faces[0].loops[1][0].clone();
+    definition.vertices.truncate(4);
+    definition.edges.truncate(4);
+    let minus = [q("-1"), q("0")];
+    let plus = [q("1"), q("0")];
+    let center = [&q("99/100") * &q("99/101"), &q("99/100") * &q("20/101")];
+    let major = q("3/2000");
+    let minor = q("1/1000");
+    let anchor = [&center[0] + &major, center[1].clone()];
+    for (index, [x, y]) in [plus.clone(), minus.clone(), anchor.clone()]
+        .into_iter()
+        .enumerate()
+    {
+        definition.vertices.push(n::NumericalVertex {
+            key: format!("rim-anchor-{index}"),
+            position: [x, y, 0.into()],
+        });
+    }
+    let pi = Ball::pi(128).mid();
+    let period = &pi * &q("2");
+    rim.vertices = [4, 5];
+    rim.parameters = [0.into(), pi.clone()];
+    definition.edges.push(rim.clone());
+    rim.key = "second semicircle".into();
+    rim.vertices = [5, 4];
+    rim.parameters = [pi, period.clone()];
+    definition.edges.push(rim);
+    definition.edges.push(n::NumericalEdge {
+        key: "nested ellipse".into(),
+        curve: Curve::Ellipse(Ellipse {
+            center: Point3::new(center[0].clone().into(), center[1].clone().into(), 0.into()),
+            normal: Vector3::new(0.into(), 0.into(), 1.into()),
+            major_dir: Vector3::new(1.into(), 0.into(), 0.into()),
+            major_sq: (&major * &major).into(),
+            minor_sq: (&minor * &minor).into(),
+        }),
+        vertices: [6, 6],
+        parameters: [0.into(), period],
+    });
+    let boundary = |edge, uv| n::NumericalTrim {
+        edge,
+        uv,
+        ..trim.clone()
+    };
+    definition.faces[0].loops[1] = vec![
+        boundary(4, [plus.clone(), minus.clone()]),
+        boundary(5, [minus, plus]),
+    ];
+    definition.faces[0]
+        .loops
+        .push(vec![boundary(6, [anchor.clone(), anchor])]);
+    let error = n::build_surface(
+        definition,
+        NumericalOptions {
+            tolerance_mm: q("1/10000"),
+            vertex_tolerance_mm: None,
+        },
+        &mut Decider::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "numerical.invalid-trim");
+    assert!(error.detail.contains("elliptic clearance"), "{error:?}");
+}
+
+#[test]
 fn multiple_bores_require_pairwise_clearance_under_the_requested_tolerance() {
     let body = n::build(
         fixture::bores(&["-0.5", "0.5"], "0.4"),
@@ -252,101 +413,10 @@ fn a_thin_annulus_uses_its_actual_rims_not_crossing_inscribed_chords() {
     }
 }
 
-/// An annulus on a flat rational patch, inner radius 1 and the given outer
-/// radius, each rim a cubic u/v approximation of its circle. The cubic is
-/// about 0.008 mm off the circle, so each rim stores about that tolerance.
-fn native_annulus(outer: &str) -> Result<n::NumericalBody, catallax_numbers::Refusal> {
-    use catallax_numbers::Real;
-    use catallax_shapes::{
-        BSplineCurve, BSplineSurface, Point3, RationalPatch, SplineSupport, Surface,
-    };
-    let mut definition = fixture::annulus(outer);
-    let mut dec = Decider::default();
-    let patch = BSplineSurface::new(
-        [1, 1],
-        [
-            vec![
-                fixture::q("-2"),
-                fixture::q("-2"),
-                fixture::q("2"),
-                fixture::q("2"),
-            ],
-            vec![
-                fixture::q("-2"),
-                fixture::q("-2"),
-                fixture::q("2"),
-                fixture::q("2"),
-            ],
-        ],
-        [2, 2],
-        [[-2, -2, 0], [-2, 2, 0], [2, -2, 0], [2, 2, 0]]
-            .into_iter()
-            .map(|[x, y, z]| Point3::new(x.into(), y.into(), z.into()))
-            .collect(),
-        vec![Real::one(); 4],
-        &mut dec,
-    )
-    .unwrap();
-    definition.faces[0].surface = Surface::BSpline(SplineSupport::RationalPatch(
-        RationalPatch::new(patch, &mut dec).unwrap(),
-    ));
-    let period = catallax_numbers::Ball::pi(128).mid() * fixture::q("2");
-    let quarter = &period / &fixture::q("4");
-    let knots = std::iter::repeat_n(fixture::q("0"), 4)
-        .chain((1..4).flat_map(|i| {
-            std::iter::repeat_n(&quarter * &catallax_numbers::Rational::from_i64(i), 3)
-        }))
-        .chain(std::iter::repeat_n(period, 4))
-        .collect::<Vec<_>>();
-    const K: &str = "0.5522847498307936";
-    const M: &str = "-0.5522847498307936";
-    const CONTROLS: [[&str; 2]; 13] = [
-        ["1", "0"],
-        ["1", K],
-        [K, "1"],
-        ["0", "1"],
-        [M, "1"],
-        ["-1", K],
-        ["-1", "0"],
-        ["-1", M],
-        [M, "-1"],
-        ["0", "-1"],
-        [K, "-1"],
-        ["1", M],
-        ["1", "0"],
-    ];
-    let mut bindings = Vec::new();
-    for (boundary, radius) in [(0, outer), (1, "1")] {
-        let radius = fixture::q(radius);
-        let controls = CONTROLS
-            .into_iter()
-            .map(|[u, v]| {
-                Point3::new(
-                    (&fixture::q(u) * &radius).into(),
-                    (&fixture::q(v) * &radius).into(),
-                    0.into(),
-                )
-            })
-            .collect();
-        bindings.push(n::NumericalNativeTrim {
-            tag: catallax_topology::numerical::CopyTag::Independent,
-            face: definition.faces[0].key.clone(),
-            boundary,
-            use_index: 0,
-            edge: definition.edges[definition.faces[0].loops[boundary][0].edge]
-                .key
-                .clone(),
-            curve: BSplineCurve::new(3, knots.clone(), controls, vec![Real::one(); 13], &mut dec)
-                .unwrap(),
-        });
-    }
-    n::build_with_native_trims(definition, bindings, NumericalOptions::default(), &mut dec)
-}
-
 #[test]
 fn rational_patch_native_circles_retain_only_sampled_boundary_evidence() {
     use catallax_numbers::NumericalCheck;
-    let body = native_annulus("1.1").unwrap();
+    let body = native_annulus("1.1", false).unwrap();
     let passed = |name: &str, scope: &str| {
         body.evidence().checks().iter().any(|check| {
             matches!(check, NumericalCheck::Passed { name: actual, scope: actual_scope }
@@ -371,9 +441,9 @@ fn rational_patch_native_circles_retain_only_sampled_boundary_evidence() {
 /// they add up to more than a fifth: a warning. At 0.1 mm the pair is clear.
 #[test]
 fn the_pair_rule_refuses_warns_and_clears_with_the_rims_distance() {
-    let refused = native_annulus("1.03").unwrap_err();
+    let refused = native_annulus("1.03", false).unwrap_err();
     assert_eq!(refused.code, "numerical.tolerance-pair");
-    let warned = native_annulus("1.05").unwrap();
+    let warned = native_annulus("1.05", false).unwrap();
     let pairs: Vec<_> = warned
         .tolerances()
         .warnings
@@ -389,7 +459,7 @@ fn the_pair_rule_refuses_warns_and_clears_with_the_rims_distance() {
         let sum = pair.tolerance_sum_mm.to_f64_nearest();
         assert!(sum > d / 5.0 && sum <= d / 2.0, "{pair:?}");
     }
-    let clear = native_annulus("1.1").unwrap();
+    let clear = native_annulus("1.1", false).unwrap();
     assert!(
         !clear
             .tolerances()

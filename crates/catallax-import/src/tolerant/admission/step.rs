@@ -495,7 +495,7 @@ pub(super) fn standalone_frame(
     name: &str,
     roots: &[u64],
     dec: &mut Decider,
-) -> Result<u64, Error> {
+) -> Result<(u64, u64), Error> {
     let parsed = &import.parsed;
     if roots.is_empty() {
         return Err(invalid(
@@ -633,5 +633,5 @@ pub(super) fn standalone_frame(
         vec![reference_to(shape), reference_to(representation)],
     )?;
     *changes = builder.changes;
-    Ok(root)
+    Ok((root, representation))
 }

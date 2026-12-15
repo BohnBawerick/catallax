@@ -27,14 +27,11 @@ impl ParsedStep {
         changes: &Graph,
         schemas: &[String],
         evidence_json: &str,
-        roots: Option<&[u64]>,
+        ids: Option<BTreeSet<u64>>,
         kind: StepGraphKind,
         dec: &mut Decider,
     ) -> Result<Vec<u8>, Refusal> {
-        let ids = match roots {
-            Some(roots) => step_reachable(&self.graph, changes, roots, dec)?,
-            None => self.graph.keys().chain(changes.keys()).copied().collect(),
-        };
+        let ids = ids.unwrap_or_else(|| self.graph.keys().chain(changes.keys()).copied().collect());
         let mut output = String::with_capacity(evidence_json.len() + ids.len() * 80);
         output.push_str("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((");
         let (description, file_name) = match kind {
@@ -117,6 +114,18 @@ pub(crate) fn step_reachable(
     roots: &[u64],
     dec: &mut Decider,
 ) -> Result<BTreeSet<u64>, Refusal> {
+    let mut seen = BTreeSet::new();
+    step_extend_reachable(source, changes, roots, &mut seen, dec)?;
+    Ok(seen)
+}
+
+pub(crate) fn step_extend_reachable(
+    source: &Graph,
+    changes: &Graph,
+    roots: &[u64],
+    seen: &mut BTreeSet<u64>,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
     fn references(value: &Param, pending: &mut Vec<u64>, dec: &mut Decider) -> Result<(), Refusal> {
         dec.charge_work(1)?;
         match value {
@@ -131,7 +140,6 @@ pub(crate) fn step_reachable(
         Ok(())
     }
     let mut pending = roots.to_vec();
-    let mut seen = BTreeSet::new();
     while let Some(id) = pending.pop() {
         if !seen.insert(id) {
             continue;
@@ -151,7 +159,7 @@ pub(crate) fn step_reachable(
             }
         }
     }
-    Ok(seen)
+    Ok(())
 }
 
 pub(crate) fn product_representations(

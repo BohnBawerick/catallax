@@ -5,6 +5,8 @@ use std::{cmp::Ordering, collections::BTreeMap};
 use catallax_numbers::count_uncharged_work;
 
 use super::*;
+use catallax_numbers::{Outcome, Real};
+use catallax_shapes::EllipticCylinder;
 
 mod nesting;
 mod periodic;
@@ -24,6 +26,34 @@ pub(super) fn validate_circle(
         circle.ref_dir.clone(),
         dec,
     )?;
+    validate_conic_interval(parameters, closed, "a circle")
+}
+
+pub(super) fn validate_ellipse(
+    ellipse: &catallax_shapes::Ellipse,
+    parameters: &[Rational; 2],
+    closed: bool,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    if !closed {
+        return Err(bad("trim", "an ellipse edge must be a complete rim"));
+    }
+    catallax_shapes::Ellipse::new(
+        ellipse.center.clone(),
+        ellipse.normal.clone(),
+        ellipse.major_dir.clone(),
+        ellipse.major_sq.clone(),
+        ellipse.minor_sq.clone(),
+        dec,
+    )?;
+    validate_conic_interval(parameters, closed, "an ellipse")
+}
+
+fn validate_conic_interval(
+    parameters: &[Rational; 2],
+    closed: bool,
+    curve: &str,
+) -> Result<(), Refusal> {
     let span = (&parameters[1] - &parameters[0]).abs();
     // A closed edge carries one explicit rational approximation of a full
     // period. Coincident positions with different vertex IDs do not close it.
@@ -35,7 +65,9 @@ pub(super) fn validate_circle(
     if !valid {
         return Err(bad(
             "unsupported",
-            "a circle needs an open arc below one turn or an explicitly closed single period",
+            format!(
+                "{curve} needs an open arc below one turn or an explicitly closed single period"
+            ),
         ));
     }
     Ok(())
@@ -46,6 +78,7 @@ pub(super) fn supports(surface: &Surface) -> bool {
         surface,
         Surface::Plane(_)
             | Surface::Cylinder(_)
+            | Surface::EllipticCylinder(_)
             | Surface::Cone(_)
             | Surface::Sphere(_)
             | Surface::Torus(_)
@@ -69,6 +102,16 @@ pub(super) fn validate_surface(surface: &Surface, dec: &mut Decider) -> Result<(
             cylinder.axis.clone(),
             cylinder.radius_sq.clone(),
             cylinder.ref_dir.clone(),
+            dec,
+        )?;
+    }
+    if let Surface::EllipticCylinder(cylinder) = surface {
+        catallax_shapes::EllipticCylinder::new(
+            cylinder.origin.clone(),
+            cylinder.axis.clone(),
+            cylinder.major_dir.clone(),
+            cylinder.major_sq.clone(),
+            cylinder.minor_sq.clone(),
             dec,
         )?;
     }
@@ -100,13 +143,13 @@ pub(super) fn projected(face: &NumericalFace, edges: &[NumericalEdge]) -> bool {
             && face.loops.iter().flatten().any(|trim| {
                 edges
                     .get(trim.edge)
-                    .is_some_and(|edge| matches!(edge.curve, Curve::Circle(_)))
+                    .is_some_and(|edge| is_conic(&edge.curve))
             }))
 }
 
 pub(super) fn projected_edge(face: &NumericalFace, edge: &NumericalEdge) -> bool {
     matches!(face.surface, Surface::Plane(_))
-        && matches!(edge.curve, Curve::Circle(_) | Curve::BSpline(_))
+        && (is_conic(&edge.curve) || matches!(edge.curve, Curve::BSpline(_)))
 }
 
 /// Checks a face's boundaries. `tolerance` is the clearance a complete rim
@@ -134,6 +177,9 @@ pub(super) fn check_loops(
                 ));
             }
         }
+    }
+    if matches!(face.surface, Surface::EllipticCylinder(_)) {
+        return super::check_loops(face, None, dec);
     }
     if matches!(face.surface, Surface::Cylinder(_) | Surface::Cone(_)) {
         // Ordinary contractible charts remain below one turn. A full band
@@ -172,12 +218,12 @@ pub(super) fn check_loops(
         || !face.loops.iter().flatten().any(|trim| {
             edges
                 .get(trim.edge)
-                .is_some_and(|edge| matches!(edge.curve, Curve::Circle(_)))
+                .is_some_and(|edge| is_conic(&edge.curve))
         })
     {
         return curved::check_loops(face, edges, dec);
     }
-    // Chord polygons omit circular bulges. Complete rims additionally require
+    // Chord polygons omit conic bulges. Complete rims additionally require
     // continuous projected-disk containment and separation under the stated cap.
     let mut complete = false;
     for boundary in &face.loops {
@@ -185,13 +231,10 @@ pub(super) fn check_loops(
             dec.charge_work(1)?;
             if let Some(edge) = edges.get(trim.edge)
                 && edge.vertices[0] == edge.vertices[1]
-                && matches!(edge.curve, Curve::Circle(_))
+                && is_conic(&edge.curve)
             {
                 if boundary.len() != 1 {
-                    return Err(bad(
-                        "trim",
-                        "a complete planar circle must own its boundary",
-                    ));
+                    return Err(bad("trim", "a complete planar conic must own its boundary"));
                 }
                 complete = true;
             }
@@ -282,20 +325,143 @@ pub(super) fn periodic_cell(
     periodic::paired_seam(face, edges, 0, dec)
 }
 
-/// A complete finite circular boundary, independently of its material role.
-pub(super) fn complete_circle<'a>(
+pub(super) fn check_elliptic_wall(
+    face: &NumericalFace,
+    cylinder: &EllipticCylinder,
+    edges: &[NumericalEdge],
+    vertices: &[NumericalVertex],
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let incomplete = || {
+        bad(
+            "trim",
+            "an elliptic wall requires two complete rims and a paired seam",
+        )
+    };
+    let [boundary] = face.loops.as_slice() else {
+        return Err(incomplete());
+    };
+    if boundary.len() != 4 {
+        return Err(incomplete());
+    }
+    let mut rims = boundary.iter().filter(|trim| {
+        edges.get(trim.edge).is_some_and(|edge| {
+            matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1]
+        })
+    });
+    let (Some(first), Some(second), None) = (rims.next(), rims.next(), rims.next()) else {
+        return Err(incomplete());
+    };
+    if first.edge == second.edge || periodic_cell(face, edges, dec)?.is_none() {
+        return Err(incomplete());
+    }
+
+    let [start, end] = [first, second].map(|rim| &vertices[edges[rim.edge].vertices[0]].position);
+    check_generator(start, end, &cylinder.axis, false, dec)
+}
+
+/// Recheck the two admitted rim anchors against the extrusion axis as written.
+/// A proved loss of collinearity is an encoding refusal, not a source defect.
+pub fn check_written_elliptic_generator(
+    start: &[Rational; 3],
+    end: &[Rational; 3],
+    axis: &catallax_shapes::Vector3,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    check_generator(start, end, axis, true, dec)
+}
+
+fn check_generator(
+    start: &[Rational; 3],
+    end: &[Rational; 3],
+    axis: &catallax_shapes::Vector3,
+    written: bool,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let delta = catallax_shapes::Vector3::new(
+        (&end[0] - &start[0]).into(),
+        (&end[1] - &start[1]).into(),
+        (&end[2] - &start[2]).into(),
+    );
+    let cross = delta.cross(axis);
+    let invalid = || bad("trim", "elliptic rim anchors must share one generatrix");
+    match dec.sign(&cross.dot(&cross)) {
+        Outcome::ProvenCoincident(_) if start != end => Ok(()),
+        Outcome::Refused(refusal) => Err(refusal),
+        Outcome::NotExact(reason) => Err(invalid().keeping(reason)),
+        _ if written => Err(invalid().at_representation_limit()),
+        _ => Err(invalid()),
+    }
+}
+
+pub(super) fn is_conic(curve: &Curve) -> bool {
+    matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+}
+
+pub(super) struct Conic<'a> {
+    center: &'a catallax_shapes::Point3,
+    normal: &'a catallax_shapes::Vector3,
+    enclosing_squared: &'a Real,
+    inscribed_squared: Option<&'a Real>,
+}
+
+impl<'a> Conic<'a> {
+    pub(super) fn is_ellipse(&self) -> bool {
+        self.inscribed_squared.is_some()
+    }
+
+    fn from_curve(curve: &'a Curve) -> Option<Self> {
+        match curve {
+            Curve::Circle(c) => Some(Self {
+                center: &c.center,
+                normal: &c.normal,
+                enclosing_squared: &c.radius_sq,
+                inscribed_squared: None,
+            }),
+            Curve::Ellipse(e) => Some(Self {
+                center: &e.center,
+                normal: &e.normal,
+                enclosing_squared: &e.major_sq,
+                inscribed_squared: Some(&e.minor_sq),
+            }),
+            _ => None,
+        }
+    }
+}
+
+fn closed_rim_curve<'a>(
     boundary: &[NumericalTrim],
     edges: &'a [NumericalEdge],
-) -> Option<&'a catallax_shapes::Circle> {
+) -> Option<&'a Curve> {
     let [trim] = boundary else { return None };
     let edge = edges.get(trim.edge)?;
-    if edge.vertices[0] != edge.vertices[1] {
-        return None;
-    }
-    match &edge.curve {
-        Curve::Circle(circle) => Some(circle),
+    (edge.vertices[0] == edge.vertices[1]).then_some(&edge.curve)
+}
+
+fn complete_circle<'a>(
+    boundary: &[NumericalTrim],
+    edges: &'a [NumericalEdge],
+) -> Option<Conic<'a>> {
+    let curve = closed_rim_curve(boundary, edges)?;
+    match curve {
+        Curve::Circle(_) => Conic::from_curve(curve),
         _ => None,
     }
+}
+
+pub(super) fn complete_conic<'a>(
+    boundary: &[NumericalTrim],
+    edges: &'a [NumericalEdge],
+) -> Option<Conic<'a>> {
+    Conic::from_curve(closed_rim_curve(boundary, edges)?)
+}
+
+pub(super) fn has_ellipse(face: &NumericalFace, edges: &[NumericalEdge]) -> bool {
+    face.loops.iter().flatten().any(|trim| {
+        edges
+            .get(trim.edge)
+            .is_some_and(|edge| matches!(edge.curve, Curve::Ellipse(_)))
+    })
 }
 
 struct ProjectedCircle {
@@ -310,7 +476,7 @@ struct ProjectedCircle {
 
 fn projected_circle(
     face: &NumericalFace,
-    circle: &catallax_shapes::Circle,
+    circle: Conic<'_>,
     outer: bool,
     tolerance: &Rational,
     dec: &mut Decider,
@@ -325,7 +491,7 @@ fn projected_circle(
         .parameters_of(&center, dec)?
         .ok_or_else(|| bad("trim", "circular boundary has no finite planar projection"))?;
     let radius = dec
-        .enclose_budgeted_at(&circle.radius_sq, BITS)?
+        .enclose_budgeted_at(circle.enclosing_squared, BITS)?
         .sqrt()
         .ok_or_else(|| bad("trim", "circular boundary radius is unresolved"))?;
     let mut along = None;
@@ -354,9 +520,17 @@ fn projected_circle(
             .checked_div(&(normal_sq * plane_sq))
             .and_then(|value| value.sqrt())
             .ok_or_else(|| bad("trim", "circular outer projection is unresolved"))?;
-        // A tilted circle projects to an ellipse. Its inscribed disk uses
-        // r*|cos(angle)|, not the enclosing radius used for holes.
-        let interior = &(&radius.lo() * &cosine.lo()) - tolerance;
+        // Project the inscribed disk. Orthogonal projection shrinks its
+        // shortest axis by the absolute cosine of the inclination.
+        let minor = if let Some(squared) = circle.inscribed_squared {
+            dec.enclose_budgeted_at(squared, BITS)?
+                .sqrt()
+                .ok_or_else(|| bad("trim", "conic minor radius is unresolved"))?
+                .lo()
+        } else {
+            radius.lo()
+        };
+        let interior = &(&minor * &cosine.lo()) - tolerance;
         along = Some([dot, cosine]);
         Some(interior)
     } else {
@@ -618,7 +792,7 @@ impl<'a> ClearedCircles<'a> {
     }
 
     pub(super) fn is_complete(&self, index: usize) -> bool {
-        complete_circle(&self.face.loops[index], self.edges).is_some()
+        complete_conic(&self.face.loops[index], self.edges).is_some()
     }
 
     /// Whether the complete rim `circle` lies inside `boundary`, decided
@@ -756,10 +930,26 @@ fn circle_clearance(
     ends: &Rational,
     dec: &mut Decider,
 ) -> Result<EnclosedRims, Refusal> {
+    let elliptic = has_ellipse(face, edges);
+    if elliptic
+        && face.loops.iter().any(|boundary| {
+            complete_conic(boundary, edges).is_none()
+                && boundary.iter().any(|trim| {
+                    !edges
+                        .get(trim.edge)
+                        .is_some_and(|edge| matches!(edge.curve, Curve::Line(_)))
+                })
+        })
+    {
+        return Err(bad(
+            "trim",
+            "elliptic clearance needs complete conics or straight boundaries",
+        ));
+    }
     let mut circles = Vec::with_capacity(face.loops.len());
     for (index, boundary) in face.loops.iter().enumerate() {
         circles.push(
-            complete_circle(boundary, edges)
+            complete_conic(boundary, edges)
                 .map(|circle| projected_circle(face, circle, index == 0, tolerance, dec))
                 .transpose()?,
         );
@@ -812,7 +1002,13 @@ fn circle_clearance(
                     // The complete projected ellipse bounds every retained arc.
                     // Its enclosing and inscribed disks certify both nesting
                     // directions without trusting the arc's endpoint chords.
-                    let other = projected_circle(face, arc, true, tolerance, dec)?;
+                    let other = projected_circle(
+                        face,
+                        Conic::from_curve(&edge.curve).expect("circle has a conic projection"),
+                        true,
+                        tolerance,
+                        dec,
+                    )?;
                     let distance = ((&circle.center[0] - &other.center[0]).square()
                         + (&circle.center[1] - &other.center[1]).square())
                     .sqrt()

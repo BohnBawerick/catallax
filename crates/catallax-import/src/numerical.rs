@@ -13,7 +13,9 @@ use catallax_topology::{BodyId, Model, Sense, numerical as n};
 use crate::{ImportRefusal, RepairRecord, Solid, Vec3, geometry_source::ParsedStep};
 
 mod analytic;
-pub(crate) use analytic::{OffsetFits, SplineFamily, spline_parts};
+pub(crate) use analytic::{
+    OffsetFits, SplineFamily, extended_parts, has_ellipse_extrusion_declaration, spline_parts,
+};
 mod cones;
 
 pub(crate) use analytic::constructed::sew_with_reconstruction;
@@ -129,6 +131,13 @@ impl CertifiedImport {
     }
 }
 
+#[cfg(test)]
+#[path = "../../catallax-topology/tests/common/periodic.rs"]
+pub(crate) mod periodic_fixture;
+#[cfg(test)]
+#[path = "../../catallax-topology/tests/common/unit_circle.rs"]
+pub(crate) mod unit_circle;
+
 /// Numerical source bodies and the actual source-repair record.
 /// Source repair history is separate from the numerical builder's own repairs.
 #[derive(Clone, Debug)]
@@ -141,6 +150,29 @@ impl NumericalImport {
     /// Numerical bodies keyed by source solid. Zero residuals remain numerical.
     pub fn bodies(&self) -> &[(String, n::NumericalBody)] {
         &self.bodies
+    }
+    #[cfg(test)]
+    pub(crate) fn authored_body(sha256: &str, body: n::NumericalBody) -> Self {
+        Self {
+            bodies: vec![(body.definition().name.clone(), body)],
+            record: RepairRecord {
+                format: crate::REPAIR_FORMAT.into(),
+                source: crate::SourceRef {
+                    name: "source.step".into(),
+                    sha256: sha256.into(),
+                },
+                derivative: None,
+                changes: vec![],
+                face_tolerances: vec![],
+                source_incidence: vec![],
+                cylinder_radius: vec![],
+            },
+            source_admission: None,
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn bodies_mut(&mut self) -> &mut [(String, n::NumericalBody)] {
+        &mut self.bodies
     }
     /// Complete source interpretation, source limits and source repair history.
     pub fn record(&self) -> &RepairRecord {

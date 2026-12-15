@@ -2,12 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{Decider, Refusal};
+use catallax_numbers::{Decider, Refusal, operation_work_left, refund_on_refusal, shared_attempt};
+use catallax_step::numerical::{NumericalStepOptions, SelectionWriteError, build_for_selection};
 use serde::Serialize;
 
-use super::{BodyView, OpenedStep, Tier};
+use super::{BodyView, OpenedStep, Storage, Tier, admission::NativeBodyFrame};
 use crate::geometry_source::{ParsedStep, StepGraphKind, product_representations, step_reachable};
 use crate::part21::{Entity, Graph, Param};
+
+#[cfg(test)]
+mod tests;
 
 /// Binding between one source prototype and its actual selected STEP geometry.
 #[derive(Clone, Debug, Serialize)]
@@ -18,7 +22,7 @@ pub struct SelectedStepBody {
     pub source_entity: u64,
     /// Actual emitted solid or surface-model roots for this prototype.
     pub roots: Vec<u64>,
-    /// Selected opening tier, independent of exact versus numerical proof.
+    /// Tier of the emitted geometry, independent of exact versus numerical proof.
     pub tier: Tier,
     /// Geometry authority of the selected body writer.
     pub proof: &'static str,
@@ -240,6 +244,20 @@ impl OpenedStep {
     /// A missing source graph or any retained surface body refuses atomically.
     /// The caller's current allowance covers every body writer and composition.
     pub fn export_step_document(&self, dec: &mut Decider) -> Result<SelectedStepFile, Refusal> {
+        self.compose_selected_step(
+            dec,
+            None,
+            #[cfg(test)]
+            &[],
+        )
+    }
+
+    fn compose_selected_step(
+        &self,
+        dec: &mut Decider,
+        significant_digits: Option<u32>,
+        #[cfg(test)] unfunded_prototypes: &[usize],
+    ) -> Result<SelectedStepFile, Refusal> {
         let source = self
             .parsed_source()
             .ok_or_else(|| bad("opening has no retained source occurrence graph"))?;
@@ -278,10 +296,23 @@ impl OpenedStep {
             .unwrap_or(0)
             .checked_add(1)
             .ok_or_else(|| bad("STEP entity index overflow"))?;
-        let mut bodies = Vec::with_capacity(self.bodies().len());
-        for index in 0..self.bodies().len() {
+        let write_body = |index: usize,
+                          fallback: Option<(usize, Option<&NativeBodyFrame>)>,
+                          changes: &mut Graph,
+                          next: &mut u64,
+                          dec: &mut Decider| {
             let source_entity = source_entities[index];
-            let (bytes, proof, tolerance_mm, unit_factors) = match self.body(index).unwrap() {
+            let (view, frame, tier) = if let Some((body, frame)) = fallback {
+                let import = self.tolerant_admission().expect("promoted native body");
+                (
+                    BodyView::Tolerant { import, body },
+                    frame,
+                    Tier::TolerantSolid,
+                )
+            } else {
+                (self.body(index).unwrap(), None, self.bodies()[index].tier())
+            };
+            let (bytes, proof, tolerance_mm, unit_factors) = match view {
                 BodyView::Certified { model, body } => {
                     let mut bytes = Vec::new();
                     let options = catallax_step::StepOptions::default();
@@ -294,8 +325,16 @@ impl OpenedStep {
                     )
                 }
                 BodyView::Numerical(body) => {
-                    let file = catallax_step::numerical::build(body, &Default::default(), dec)?;
-                    file.check_written(file.bytes(), dec)?;
+                    #[cfg(test)]
+                    if unfunded_prototypes.contains(&index) {
+                        // Exercise the real exhaustion/refund path for this prototype only.
+                        dec.charge_work(operation_work_left().expect("bounded writer test") + 1)?;
+                    }
+                    let mut options = NumericalStepOptions::default();
+                    if let Some(digits) = significant_digits {
+                        options.significant_digits = digits;
+                    }
+                    let file = build_for_selection(body, &options, dec)?;
                     (
                         file.bytes().to_vec(),
                         "numerical",
@@ -304,10 +343,14 @@ impl OpenedStep {
                     )
                 }
                 BodyView::Tolerant { import, body } => {
-                    let file = import.export_body(body, dec).map_err(source_error)?;
+                    let bytes = match frame {
+                        Some(frame) => import.export_reserved_frame(body, frame, dec),
+                        None => import.export_body(body, dec).map(|file| file.into_bytes()),
+                    }
+                    .map_err(source_error)?;
                     let selected = &import.bodies()[body];
                     (
-                        file.into_bytes(),
+                        bytes,
                         "native_sampled",
                         selected.definition().maximum_tolerance_mm().to_string(),
                         import.source_unit_factors(),
@@ -318,18 +361,53 @@ impl OpenedStep {
                 }
             };
             let (roots, counts) =
-                insert_prototype(source, &bytes, source_entity, &mut changes, &mut next, dec)?;
-            bodies.push(SelectedStepBody {
+                insert_prototype(source, &bytes, source_entity, changes, next, dec)?;
+            Ok::<_, SelectionWriteError>(SelectedStepBody {
                 source_index: index,
                 source_entity,
                 roots,
-                tier: self.bodies()[index].tier(),
+                tier,
                 proof,
                 approximate: self.bodies()[index].approximate(),
                 counts,
                 tolerance_mm,
                 unit_factors,
-            });
+            })
+        };
+        let mut bodies = Vec::with_capacity(source_entities.len());
+        let mut deferred = Vec::new();
+        let last_unchanged = self
+            .bodies()
+            .iter()
+            .rposition(|body| !matches!(body.storage, Storage::PromotedNative(..)));
+        for (index, body) in self.bodies().iter().enumerate() {
+            if let Storage::PromotedNative(_, slot) = body.storage {
+                if last_unchanged.is_none_or(|last| index > last) {
+                    deferred.push((index, slot, None));
+                    continue;
+                }
+                let native = self.tolerant_admission().expect("promoted native body");
+                match native.reserve_body_frame(slot, dec) {
+                    Ok((frame, count)) => {
+                        let start = next;
+                        // insert_prototype adds four fresh mapping records (origin,
+                        // frame, map, transform); the source MAPPED_ITEM stays in place.
+                        next = next
+                            .checked_add(count as u64)
+                            .and_then(|n| n.checked_add(4))
+                            .ok_or_else(|| bad("STEP entity index overflow"))?;
+                        deferred.push((index, slot, Some((start..next, frame))));
+                        continue;
+                    }
+                    Err(error) if super::control_refusal(&error) => {
+                        return Err(source_error(error));
+                    }
+                    // Without a writable native prototype there was no previous
+                    // selected document whose instance numbers need preserving.
+                    Err(_) => {}
+                }
+            }
+            bodies.push(write_body(index, None, &mut changes, &mut next, dec)?);
         }
         for (&id, entity) in source.source_graph() {
             for (kind, parameters) in &entity.parts {
@@ -350,18 +428,180 @@ impl OpenedStep {
                 }
             }
         }
-        let evidence = serde_json::to_string(&serde_json::json!({
-            "export_scope":"selected_source_document","source_sha256":source.source_sha256(),
-            "bodies":bodies,"occurrence_links":"retained_source_entities"}))
-        .map_err(|error| bad(error.to_string()))?;
-        let bytes = source.write_step_graph(
-            &changes,
-            source.schemas().map_err(source_error)?,
-            &evidence,
-            None,
-            StepGraphKind::Selected,
-            dec,
-        )?;
-        Ok(SelectedStepFile { bytes, bodies })
+        let write_document =
+            |changes: &Graph, mut bodies: Vec<SelectedStepBody>, dec: &mut Decider| {
+                bodies.sort_unstable_by_key(|body| body.source_index);
+                let evidence = serde_json::to_string(&serde_json::json!({
+                "export_scope":"selected_source_document","source_sha256":source.source_sha256(),
+                "bodies":bodies,"occurrence_links":"retained_source_entities"}))
+                .map_err(|error| bad(error.to_string()))?;
+                let bytes = source.write_step_graph(
+                    changes,
+                    source.schemas().map_err(source_error)?,
+                    &evidence,
+                    None,
+                    StepGraphKind::Selected,
+                    dec,
+                )?;
+                Ok::<_, Refusal>(SelectedStepFile { bytes, bodies })
+            };
+        if deferred.is_empty() {
+            return write_document(&changes, bodies, dec);
+        }
+
+        type Saved = Option<(std::ops::Range<u64>, NativeBodyFrame)>;
+        let native = |&(index, slot, ref reserved): &(usize, usize, Saved),
+                      changes: &mut Graph,
+                      next: &mut u64,
+                      dec: &mut Decider|
+         -> Result<SelectedStepBody, Refusal> {
+            if let Some((range, frame)) = reserved {
+                let mut cursor = range.start;
+                write_body(index, Some((slot, Some(frame))), changes, &mut cursor, dec)
+            } else {
+                write_body(index, Some((slot, None)), changes, next, dec)
+            }
+            .map_err(Into::into)
+        };
+
+        let promote = |index, changes: &mut Graph, next: &mut u64, dec: &mut Decider| {
+            // A declined prototype spends none of the native writer's allowance.
+            // Keep all other refusals, including caller exhaustion, in their own scope.
+            match refund_on_refusal(|| match write_body(index, None, changes, next, dec) {
+                Err(error) if error.allows_native_fallback() => Err(()),
+                result => Ok(result),
+            }) {
+                Ok(result) => result.map(Some),
+                Err(()) => Ok(None),
+            }
+        };
+
+        // Reservations preserve STEP instance numbers, not promotion priority.
+        // Both attempts visit the candidates in their original document order.
+        let mut used_native_ranges = Vec::new();
+        let (promoted, refunded) =
+            shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
+                let mut promoted_bodies = bodies.clone();
+                let mut promoted_next = next;
+                for entry in &deferred {
+                    let body = match promote(entry.0, &mut changes, &mut promoted_next, dec)? {
+                        Some(body) => body,
+                        None => {
+                            dec.check_deadline_if_set()?;
+                            if let Some((range, _)) = &entry.2 {
+                                used_native_ranges.push(range.clone());
+                            }
+                            native(entry, &mut changes, &mut promoted_next, dec)?
+                        }
+                    };
+                    promoted_bodies.push(body);
+                }
+                write_document(&changes, promoted_bodies, dec)
+            });
+        if refunded.is_none() {
+            return promoted;
+        }
+
+        dec.check_deadline_if_set()?;
+        drop(changes.split_off(&next));
+        for range in used_native_ranges {
+            for id in range {
+                changes.remove(&id);
+            }
+        }
+        for &(index, _, _) in &deferred {
+            changes.remove(&source_entities[index]);
+        }
+
+        // A single failed promotion has no cheaper mixed selection to try.
+        if deferred.len() == 1 {
+            bodies.push(native(&deferred[0], &mut changes, &mut next, dec)?);
+            return write_document(&changes, bodies, dec);
+        }
+
+        // Keep each affordable prefix choice. Its budget must still cover a
+        // complete file with the remaining siblings native, including the
+        // final byte charge. A provisional suffix never supplies emitted data.
+        for (pos, entry) in deferred.iter().enumerate() {
+            let start = next;
+            let index = entry.0;
+            let len = bodies.len();
+            let tail = &deferred[pos + 1..];
+            if tail.is_empty() {
+                let (full, spent) =
+                    shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
+                        let Some(body) = promote(index, &mut changes, &mut next, dec)? else {
+                            return Ok(None);
+                        };
+                        bodies.push(body);
+                        write_document(&changes, bodies.clone(), dec).map(Some)
+                    });
+                if spent.is_none()
+                    && let Some(file) = full?
+                {
+                    return Ok(file);
+                }
+            } else {
+                let chosen: Result<(), Option<Refusal>> = refund_on_refusal(|| {
+                    let (body, spent) =
+                        shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
+                            promote(index, &mut changes, &mut next, dec)
+                        });
+                    if spent.is_some() {
+                        return Err(None);
+                    }
+                    bodies.push(body.map_err(|error| Some(error.into()))?.ok_or(None)?);
+                    let after = next;
+                    let mut touched = 0;
+                    // Only ask whether this suffix fits. Return its reservations
+                    // even on success: the real suffix will be chosen and paid
+                    // once, and may contain numerical geometry instead.
+                    let fits = refund_on_refusal(|| {
+                        let (file, spent) =
+                            shared_attempt(operation_work_left().unwrap_or(u64::MAX), || {
+                                for later in tail {
+                                    touched += 1;
+                                    bodies.push(native(later, &mut changes, &mut next, dec)?);
+                                }
+                                write_document(&changes, bodies.clone(), dec)
+                            });
+                        Err::<(), _>(if spent.is_some() {
+                            Ok(false)
+                        } else {
+                            file.map(|_| true)
+                        })
+                    })
+                    .unwrap_err();
+                    bodies.truncate(len + 1);
+                    drop(changes.split_off(&after));
+                    for (later, _, reserved) in &tail[..touched] {
+                        changes.remove(&source_entities[*later]);
+                        if let Some((range, _)) = reserved {
+                            for id in range.clone() {
+                                changes.remove(&id);
+                            }
+                        }
+                    }
+                    next = after;
+                    if fits.map_err(Some)? {
+                        Ok(())
+                    } else {
+                        Err(None)
+                    }
+                });
+                match chosen {
+                    Ok(()) => continue,
+                    Err(Some(error)) => return Err(error),
+                    Err(None) => {}
+                }
+            }
+            dec.check_deadline_if_set()?;
+            drop(changes.split_off(&start));
+            changes.remove(&source_entities[index]);
+            next = start;
+            bodies.truncate(len);
+            bodies.push(native(entry, &mut changes, &mut next, dec)?);
+        }
+        write_document(&changes, bodies, dec)
     }
 }

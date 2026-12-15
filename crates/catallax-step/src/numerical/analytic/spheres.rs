@@ -54,6 +54,7 @@ pub(super) fn rounded(
         vector_from(&normal),
         vector_from(&reference),
         w.dec,
-    )?;
+    )
+    .map_err(written_round_surface)?;
     Ok((entity, Surface::Sphere(rounded)))
 }

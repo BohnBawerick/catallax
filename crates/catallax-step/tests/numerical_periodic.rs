@@ -1,6 +1,12 @@
 //! One shared cylinder seam carries two explicit periodic pcurves.
 #[path = "../../catallax-topology/tests/common/periodic.rs"]
 mod fixture;
+#[path = "../../catallax-topology/tests/common/native_annulus.rs"]
+mod native_annulus;
+#[path = "../../catallax-topology/tests/common/unit_circle.rs"]
+mod unit_circle;
+#[path = "../../catallax-topology/tests/common/winding_bore.rs"]
+mod winding_bore;
 use catallax_numbers::{Ball, Decider, Rational};
 use catallax_shapes::{Curve, Point3, Surface};
 use catallax_step::numerical::{self as output, NumericalStepOptions};
@@ -152,6 +158,11 @@ fn a_direction_that_rounds_away_from_zero_phase_is_refused() {
     };
     let error = output::build(&body, &coarse, &mut Decider::default()).unwrap_err();
     assert_eq!(error.code, "step.numerical-closed-circle-phase");
+    assert!(
+        output::build_for_selection(&body, &coarse, &mut Decider::default())
+            .unwrap_err()
+            .allows_native_fallback()
+    );
     let fine = output::build(
         &body,
         &NumericalStepOptions::default(),
@@ -342,6 +353,404 @@ fn cylinder_cells_keep_reader_compatible_charts_across_period_gauges() {
                 )
                 .unwrap();
             }
+        }
+    }
+}
+
+#[test]
+fn p22_review_ordinary_bisected_atlas_keeps_the_main_writer_refusal() {
+    use catallax_shapes::{BSplineCurve, BSplineSurface, RationalAtlas};
+
+    let mut dec = Decider::default();
+    let [lo, cut, hi] = ["79/64", "1265/1024", "633/512"].map(fixture::q);
+    let mut definition = fixture::bore();
+    let face = &mut definition.faces[2];
+    let mut controls = Vec::new();
+    for (i, x) in ["-2", "-2/3", "2/3", "2"].into_iter().enumerate() {
+        for (x, z) in [(x, "0"), (["-2", "3", "-3", "2"][i], "0.5"), (x, "1")] {
+            controls.push(Point3::new(
+                fixture::q(x).into(),
+                (-2).into(),
+                fixture::q(z).into(),
+            ));
+        }
+    }
+    let carrier = BSplineSurface::new(
+        [3, 2],
+        [
+            [vec![lo.clone(); 4], vec![hi.clone(); 4]].concat(),
+            ["0", "0", "0", "1", "1", "1"].map(fixture::q).to_vec(),
+        ],
+        [4, 3],
+        controls,
+        vec![1.into(); 12],
+        &mut dec,
+    )
+    .unwrap();
+    let [atlas]: [_; 1] = RationalAtlas::partition(carrier, [false; 2], &mut dec)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(
+        atlas
+            .charts()
+            .iter()
+            .any(|chart| chart.patch().domain()[0].contains(&cut))
+    );
+    face.surface = Surface::BSpline(atlas.into());
+
+    let mut bindings = Vec::new();
+    for (use_index, trim) in face.loops[0].iter_mut().enumerate() {
+        for [u, _] in &mut trim.uv {
+            *u = if u.sign() == catallax_numbers::Sign::Negative {
+                lo.clone()
+            } else {
+                hi.clone()
+            };
+        }
+        let mut ends = trim.uv.clone();
+        if trim.sense == Sense::Reversed {
+            ends.reverse();
+        }
+        let edge = &definition.edges[trim.edge];
+        bindings.push(n::NumericalNativeTrim {
+            tag: n::CopyTag::Independent,
+            face: face.key.clone(),
+            boundary: 0,
+            use_index,
+            edge: edge.key.clone(),
+            curve: BSplineCurve::new(
+                1,
+                edge.parameters
+                    .iter()
+                    .flat_map(|value| [value.clone(), value.clone()])
+                    .collect(),
+                ends.map(|[u, v]| Point3::new(u.into(), v.into(), 0.into()))
+                    .to_vec(),
+                vec![1.into(); 2],
+                &mut dec,
+            )
+            .unwrap(),
+        });
+    }
+    let body =
+        n::build_with_native_trims(definition, bindings, Default::default(), &mut dec).unwrap();
+    let options = NumericalStepOptions::default();
+    output::build(&body, &options, &mut dec).unwrap();
+    let coarse = NumericalStepOptions {
+        significant_digits: 3,
+        max_scalar_rounding_error_mm: fixture::q("1/1000"),
+        ..options
+    };
+    let Err(error) = output::build(&body, &coarse, &mut dec) else {
+        panic!("the writer accepted a moved cut on an ordinary atlas");
+    };
+    assert_eq!(error.code, "step.numerical-rounding-topology");
+    assert!(
+        error
+            .detail
+            .ends_with("the written atlas source no longer has the original charts")
+    );
+    assert!(
+        output::build_for_selection(&body, &coarse, &mut Decider::default())
+            .unwrap_err()
+            .allows_native_fallback()
+    );
+}
+
+#[test]
+fn p22_review_authored_annuli_keep_the_main_full_circle_refusal() {
+    for use_atlas in [false, true] {
+        let body = native_annulus::native_annulus("1.1", use_atlas).unwrap();
+        let Err(error) = output::build(
+            &body,
+            &NumericalStepOptions::default(),
+            &mut Decider::default(),
+        ) else {
+            panic!("the writer accepted authored full-circle pcurves, atlas={use_atlas}");
+        };
+        assert_eq!(error.code, "step.numerical-unsupported");
+        assert_eq!(
+            error.detail,
+            "a closed circle with a fitted pcurve needs a jointly representable full-period knot domain"
+        );
+        // A closed-circle atlas without exact winding is not promoted.
+        // RationalPatch is still outside the winding writer's family.
+        assert_eq!(
+            output::build_for_selection(
+                &body,
+                &NumericalStepOptions::default(),
+                &mut Decider::default()
+            )
+            .unwrap_err()
+            .allows_native_fallback(),
+            use_atlas
+        );
+    }
+}
+
+#[test]
+fn stale_handover_native_trim_addresses_are_refused() {
+    use catallax_numbers::transfer;
+
+    let mut dec = Decider::default();
+    let body = winding_bore::body(0, false, &mut dec);
+    let binding = &body.native_trims()[0];
+    let encoded = transfer::encode(&body, &mut dec).unwrap();
+    let digest_start = encoded.len() - 32;
+    let missing_edge = "x".repeat(binding.edge.len());
+    let missing_face = "x".repeat(binding.face.len());
+    let face = binding.face.as_str();
+    let edge = binding.edge.as_str();
+    let stale_slot = "native trim has a stale loop/use address";
+    let rounding = "step.numerical-rounding-topology";
+    let seam = &body.native_trims()[1];
+    let second_seam = &body.native_trims()[3];
+    assert_eq!(seam.edge, second_seam.edge);
+    for (index, face, boundary, slot, edge, code, detail) in [
+        (
+            0,
+            face,
+            0,
+            0,
+            missing_edge.as_str(),
+            rounding,
+            "native trim lost its stable edge",
+        ),
+        (
+            0,
+            missing_face.as_str(),
+            0,
+            0,
+            edge,
+            rounding,
+            "native trim lost its stable face",
+        ),
+        (0, face, 10, 0, edge, rounding, stale_slot),
+        (0, face, 0, 10, edge, rounding, stale_slot),
+        (
+            0,
+            face,
+            0,
+            0,
+            "rim-1",
+            rounding,
+            "native trim address names a different edge",
+        ),
+        (
+            3,
+            &seam.face,
+            seam.boundary,
+            seam.use_index,
+            &seam.edge,
+            "numerical.invalid-trim",
+            "duplicate native trim binding",
+        ),
+    ] {
+        let binding = &body.native_trims()[index];
+        let original = handover_trim_address(
+            &binding.face,
+            binding.boundary,
+            binding.use_index,
+            &binding.edge,
+        );
+        let offset = encoded[..digest_start]
+            .windows(original.len())
+            .rposition(|window| window == original)
+            .unwrap();
+        let mut bytes = encoded.clone();
+        bytes[offset..offset + original.len()]
+            .copy_from_slice(&handover_trim_address(face, boundary, slot, edge));
+        let restored = decode_edited_handover(bytes, &mut dec);
+        let trim = &restored.native_trims()[index];
+        assert_eq!(
+            (
+                trim.face.as_str(),
+                trim.boundary,
+                trim.use_index,
+                trim.edge.as_str()
+            ),
+            (face, boundary, slot, edge)
+        );
+        let error = output::build(&restored, &Default::default(), &mut dec).unwrap_err();
+        assert_eq!(error.code, code);
+        assert_eq!(error.detail, detail);
+    }
+}
+
+fn handover_trim_address(face: &str, boundary: usize, slot: usize, edge: &str) -> Vec<u8> {
+    [
+        &(face.len() as u64).to_le_bytes()[..],
+        face.as_bytes(),
+        &(boundary as u64).to_le_bytes(),
+        &(slot as u64).to_le_bytes(),
+        &(edge.len() as u64).to_le_bytes(),
+        edge.as_bytes(),
+    ]
+    .concat()
+}
+
+fn decode_edited_handover(mut bytes: Vec<u8>, dec: &mut Decider) -> n::NumericalBody {
+    let digest_start = bytes.len() - 32;
+    let digest = catallax_import::sha256_hex(&bytes[..digest_start]);
+    for (i, byte) in bytes[digest_start..].iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    catallax_numbers::transfer::decode(&bytes, dec).unwrap()
+}
+
+#[test]
+fn stale_handover_rim_cannot_extend_its_curve_to_the_finite_edge() {
+    use catallax_numbers::transfer;
+    use catallax_shapes::BSplineCurve;
+    use fixture::q;
+
+    let mut dec = Decider::default();
+    let body = winding_bore::body(0, false, &mut dec);
+    let mut bindings = body.native_trims().to_vec();
+    let rim = &mut bindings[0].curve;
+    let [start, end] = rim.domain().map(Rational::clone);
+    let half = &end / &q("2");
+    let quarter = &half / &q("2");
+    let knots = |middle: &Rational, end: &Rational| {
+        vec![
+            start.clone(),
+            start.clone(),
+            middle.clone(),
+            end.clone(),
+            end.clone(),
+        ]
+    };
+    let full = knots(&half, &end);
+    let short = knots(&quarter, &half);
+    let first = rim.control(0).clone();
+    let last = rim.control(1).clone();
+    *rim = BSplineCurve::new(
+        1,
+        full.clone(),
+        vec![
+            first.clone(),
+            Point3::new(2.into(), first.y, 0.into()),
+            last,
+        ],
+        vec![1.into(); 3],
+        &mut dec,
+    )
+    .unwrap();
+    let body = n::build_with_native_trims(
+        body.definition().clone(),
+        bindings,
+        body.options().clone(),
+        &mut dec,
+    )
+    .unwrap();
+    output::build(&body, &Default::default(), &mut dec).unwrap();
+
+    let mut encoded = transfer::encode(&body, &mut dec).unwrap();
+    let knot_record = |knots: &Vec<Rational>, dec: &mut Decider| {
+        let archive = transfer::encode(knots, dec).unwrap();
+        let root_size = 12 + 8 + std::any::type_name::<Vec<Rational>>().len() + 2 * 8;
+        archive[root_size..archive.len() - 32].to_vec()
+    };
+    let original = knot_record(&full, &mut dec);
+    let replacement = knot_record(&short, &mut dec);
+    let mut offsets = encoded
+        .windows(original.len())
+        .enumerate()
+        .filter_map(|(offset, window)| (window == original).then_some(offset));
+    let offset = offsets.next().unwrap();
+    assert_eq!(offsets.next(), None);
+    encoded.splice(offset..offset + original.len(), replacement);
+    let restored = decode_edited_handover(encoded, &mut dec);
+    assert_eq!(restored.native_trims()[0].curve.knots(), short);
+    let error = output::build(&restored, &Default::default(), &mut dec).unwrap_err();
+    assert_eq!(error.code, "numerical.invalid-trim");
+    assert_eq!(
+        error.detail,
+        "native trim does not cover the complete finite edge interval"
+    );
+}
+
+#[test]
+fn stale_handover_rim_cannot_use_the_opposite_rims_pcurve() {
+    let mut dec = Decider::default();
+    let body = winding_bore::body(0, false, &mut dec);
+    let mut encoded = catallax_numbers::transfer::encode(&body, &mut dec).unwrap();
+    let curve_range = |bytes: &[u8], pair: &[n::NumericalNativeTrim]| {
+        let address = |binding: &n::NumericalNativeTrim| {
+            handover_trim_address(
+                &binding.face,
+                binding.boundary,
+                binding.use_index,
+                &binding.edge,
+            )
+        };
+        let offset = |key: &[u8]| {
+            bytes[..bytes.len() - 32]
+                .windows(key.len())
+                .rposition(|window| window == key)
+                .unwrap()
+        };
+        let key = address(&pair[0]);
+        offset(&key) + key.len()..offset(&address(&pair[1]))
+    };
+    let bindings = body.native_trims();
+    let lower = curve_range(&encoded, &bindings[0..2]);
+    let upper = curve_range(&encoded, &bindings[2..4]);
+    assert_eq!(lower.len(), upper.len());
+    encoded.copy_within(upper, lower.start);
+    let restored = decode_edited_handover(encoded, &mut dec);
+    let rim = &restored.native_trims()[0];
+    assert_eq!(rim.edge, "rim-0");
+    assert_eq!(rim.curve.knots(), bindings[0].curve.knots());
+    assert!(
+        rim.curve
+            .controls()
+            .all(|uv| uv.y.as_rational() == Some(1.into()))
+    );
+    let error = output::build(&restored, &Default::default(), &mut dec).unwrap_err();
+    assert_eq!(error.code, "numbers.numerical-tolerance-exceeded");
+    assert!(error.detail.contains("trim.native-endpoint-position"));
+}
+
+#[test]
+fn p22_proved_winding_exports_after_handover() {
+    use catallax_numbers::transfer;
+
+    let mut dec = Decider::default();
+    for (axis, split) in [(0, false), (1, false), (0, true)] {
+        let body = winding_bore::body(axis, split, &mut dec);
+        // At sixteen digits 2π rounds inward. A winding pcurve's selector
+        // must follow the outward end knot used to retain the whole rim.
+        let options = NumericalStepOptions {
+            significant_digits: 16,
+            ..NumericalStepOptions::default()
+        };
+        let export = |body, dec: &mut Decider| output::build(body, &options, dec).unwrap();
+        let before = export(&body, &mut dec);
+        if split {
+            if let Some(dir) = std::env::var_os("CATALLAX_ANALYTIC_EVIDENCE") {
+                std::fs::write(
+                    std::path::Path::new(&dir).join("split-winding-bore.step"),
+                    before.bytes(),
+                )
+                .unwrap();
+            }
+            continue;
+        }
+        let encoded = transfer::encode(&body, &mut dec).unwrap();
+        let restored: n::NumericalBody = transfer::decode(&encoded, &mut dec).unwrap();
+        let after = export(&restored, &mut dec);
+        assert_eq!(after.bytes(), before.bytes());
+        assert_eq!(after.report().counts, [7, 15, 10]);
+        after.check_written(after.bytes(), &mut dec).unwrap();
+        if let Some(dir) = std::env::var_os("CATALLAX_ANALYTIC_EVIDENCE") {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("winding-bore-16-axis-{axis}.step")),
+                after.bytes(),
+            )
+            .unwrap();
         }
     }
 }

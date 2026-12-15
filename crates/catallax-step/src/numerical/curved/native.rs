@@ -93,31 +93,13 @@ pub(super) fn finite_curve(
     parameters: &[Rational; 2],
 ) -> Result<Id, Refusal> {
     let basis = curve(w, spline)?;
-    finite_basis(w, basis, parameters)
+    finite_basis(w, basis, parameters.each_ref())
 }
 
-fn finite_basis(w: &mut Writer<'_>, basis: Id, parameters: &[Rational; 2]) -> Result<Id, Refusal> {
-    let mut interval = parameters.clone();
-    interval.sort();
-    let trims = interval
-        .iter()
-        .map(|q| {
-            w.dec.charge_work(1)?;
-            let token = crate::number::rational(q, w.options.significant_digits).text;
-            Ok(Field::List(vec![text(format!("PARAMETER_VALUE({token})"))]))
-        })
-        .collect::<Result<Vec<_>, Refusal>>()?;
-    Ok(w.graph.add(
-        "TRIMMED_CURVE",
-        vec![
-            text("''"),
-            basis.into(),
-            trims[0].clone(),
-            trims[1].clone(),
-            boolean(true),
-            text(".PARAMETER."),
-        ],
-    ))
+/// Both finite selectors for a winding lift are its written end knots, even
+/// when an end knot was rounded outward to cover the 3D circle interval.
+pub(super) fn full_turn_selectors(knots: &[Rational]) -> [&Rational; 2] {
+    [&knots[0], &knots[knots.len() - 1]]
 }
 
 pub(super) fn surface(w: &mut Writer<'_>, surface: &BSplineSurface) -> Result<Id, Refusal> {
@@ -231,11 +213,16 @@ pub(super) fn native_pcurve(
     w: &mut Writer<'_>,
     surface: Id,
     context: Id,
-    parameters: &[Rational; 2],
+    edge: &NumericalEdge,
     spline: &BSplineCurve,
 ) -> Result<Id, Refusal> {
     let basis = curve_dimension(w, spline, true)?;
-    let finite = finite_basis(w, basis, parameters)?;
+    let selectors = if is_full_circle(edge) {
+        full_turn_selectors(spline.knots())
+    } else {
+        edge.parameters.each_ref()
+    };
+    let finite = finite_basis(w, basis, selectors)?;
     let representation = w.graph.add(
         "DEFINITIONAL_REPRESENTATION",
         vec![text("''"), refs([finite]), context.into()],

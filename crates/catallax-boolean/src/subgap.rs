@@ -28,7 +28,7 @@ use catallax_shapes::{
     Curve, CurveId, Line, Meet, MeetOf, Plane, PointDef, PointId, Position, RPoint3, RVector3,
     Surface, SurfaceId,
 };
-use catallax_topology::{BodyId, FaceId, Loop, Model, VertexId};
+use catallax_topology::{BodyId, EdgeId, FaceId, Loop, Model, VertexId};
 
 /// The mark of a boolean whose tool had a plane merged with a target plane.
 pub const SUB_TOLERANCE_MERGE: &str = "boolean.sub-tolerance-merge";
@@ -192,7 +192,13 @@ fn corners(model: &Model, face: FaceId) -> Option<Vec<RPoint3>> {
     vertices.into_iter().map(|v| position(model, v)).collect()
 }
 
-fn vertices_of(model: &Model, face: FaceId) -> BTreeSet<VertexId> {
+// A named stock face can share its loop with the original, unnamed
+// face. The coedge's first recorded owner then isn't on the tool.
+fn incidence(
+    model: &Model,
+    face: FaceId,
+    owners: &mut BTreeMap<EdgeId, BTreeSet<FaceId>>,
+) -> BTreeSet<VertexId> {
     let mut vertices = BTreeSet::new();
     for lp in &model.face(face).loops {
         match model.loop_(*lp) {
@@ -201,7 +207,9 @@ fn vertices_of(model: &Model, face: FaceId) -> BTreeSet<VertexId> {
             }
             Loop::Coedges(coedges) => {
                 for coedge in coedges {
-                    let edge = model.edge(model.coedge(*coedge).edge);
+                    let id = model.coedge(*coedge).edge;
+                    owners.entry(id).or_default().insert(face);
+                    let edge = model.edge(id);
                     vertices.extend(edge.start.into_iter().chain(edge.end));
                 }
             }
@@ -311,9 +319,10 @@ pub(crate) fn merge(
     // Every tool vertex's planes; those on a merged plane move.
     let mut incident: BTreeMap<VertexId, BTreeSet<SurfaceId>> = BTreeMap::new();
     let mut moving = BTreeSet::new();
+    let mut edge_faces = BTreeMap::new();
     for face in &faces {
         let surface = model.face(*face).surface;
-        for vertex in vertices_of(model, *face) {
+        for vertex in incidence(model, *face, &mut edge_faces) {
             incident.entry(vertex).or_default().insert(surface);
             if targets.contains_key(&surface) {
                 moving.insert(vertex);
@@ -352,7 +361,6 @@ pub(crate) fn merge(
 
     // Every straight edge at a moved corner keeps its direction and a tenth
     // of its length; one on a merged plane is the meeting of its new planes.
-    let tool_faces: BTreeSet<FaceId> = faces.iter().copied().collect();
     let at = |model: &Model, vertex: VertexId| {
         positions
             .get(&vertex)
@@ -363,13 +371,9 @@ pub(crate) fn merge(
     let mut lines: BTreeMap<CurveId, (RPoint3, RVector3)> = BTreeMap::new();
     for id in &edges {
         let edge = model.edge(*id).clone();
-        let owners: BTreeSet<FaceId> = model
-            .coedges_of_edge(*id)
-            .into_iter()
-            .filter_map(|coedge| model.owner_of_coedge(coedge))
-            .map(|(_, face)| face)
-            .filter(|face| tool_faces.contains(face))
-            .collect();
+        let Some(owners) = edge_faces.get(id) else {
+            return Ok(None);
+        };
         let on_merged = owners
             .iter()
             .any(|face| targets.contains_key(&model.face(*face).surface));

@@ -496,9 +496,9 @@ fn a_chamfer_builds() {
     assert!(has_corner(&corners, -49.335, 27.5), "{corners:?}");
 }
 
-fn oblique_end(edit: Value) -> Arc<NumericalFilletEvaluation> {
+fn oblique_end(name: &str, edit: Value) -> Arc<NumericalFilletEvaluation> {
     edited(
-        "oblique-end",
+        name,
         vec![
             json!({"id": "clip-profile", "op": "sketch",
             "plane": {"rotation": ["1", "1", "1", "1"], "translation": ["-50", "0", "0"]},
@@ -520,7 +520,10 @@ fn oblique_end(edit: Value) -> Arc<NumericalFilletEvaluation> {
 
 #[test]
 fn a_round_reaches_an_oblique_end_beyond_ten_radii() {
-    let round = oblique_end(fillet("second", "clip", "2", vec![outer_edge()]));
+    let round = oblique_end(
+        "oblique-round-end",
+        fillet("second", "clip", "2", vec![outer_edge()]),
+    );
     let definition = round.body().definition();
     let [(key, _)] = made(&round, "second")[..] else {
         panic!("expected one round face");
@@ -543,7 +546,10 @@ fn a_round_reaches_an_oblique_end_beyond_ten_radii() {
 
 #[test]
 fn a_chamfer_reaches_an_oblique_end_plane() {
-    let bevel = oblique_end(chamfer("bevel", "clip", &["2"], vec![outer_edge()]));
+    let bevel = oblique_end(
+        "oblique-bevel-end",
+        chamfer("bevel", "clip", &["2"], vec![outer_edge()]),
+    );
     let [(key, _)] = made(&bevel, "bevel")[..] else {
         panic!("expected one bevel face");
     };

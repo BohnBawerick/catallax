@@ -15,6 +15,8 @@ Origin: [P3 slice 2](https://github.com/BohnBawerick/catallax/pull/804). Cases b
 
 `a_second_cut_crosses_fitted_slot_edges` checks the projected case too. With no native trim on a plane, a shortened conic or spline takes its new UV end from the spatial curve at the cut parameter. Linear interpolation of the old ends put the second slot's edge above its whole-edge cap.
 
+Raw STEP read-back: `small-closed-circular-section` exposed a tilted UV line on a 0.0001 mm cylinder. Independent vertex rounding changed the end angle even though the written generator remained parallel to the axis. The angular coordinate now comes from the written line on the retained turn. `oblique-bevel-end` and `oblique-round-end` use distinct export paths so the two edits cannot overwrite each other.
+
 ## Chamfer crossings
 
 - [Planar corners](https://github.com/BohnBawerick/catallax/pull/803): `crossing_a_convex_bevel_with_a_reflex_one_extends_one_cap` checks a stepped wedge. Its shared crease runs from (9/8, 1/6, 8) to (5/8, 0, 15/2). One end cap continues and the other shortens. A cap that would reverse is rejected at its collapse scale.

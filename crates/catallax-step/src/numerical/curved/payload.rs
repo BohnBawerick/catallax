@@ -439,6 +439,7 @@ pub(super) fn build(
                 face.surface = surface;
                 for trim in face.loops.iter_mut().flatten() {
                     let edge = &definition.edges[trim.edge];
+                    let constant_u = trim.uv[0][0] == trim.uv[1][0];
                     let vertices = if trim.sense == Sense::Same {
                         edge.vertices
                     } else {
@@ -462,6 +463,29 @@ pub(super) fn build(
                             }
                         }
                         trim.uv[slot] = written;
+                    }
+                    // Independently rounded vertices can tilt a generator's
+                    // pcurve on a narrow cylinder. The written line itself
+                    // determines one angle, on the trim's original turn.
+                    if constant_u
+                        && trim.uv[0][0] != trim.uv[1][0]
+                        && let Surface::Cylinder(wall) = &face.surface
+                        && let CurveValues::Line(line) = &curves[trim.edge]
+                        && let Some(axis) = wall.axis.as_rational()
+                    {
+                        let [x, y, z] = &line.direction;
+                        let direction =
+                            catallax_shapes::RVector3::new(x.clone(), y.clone(), z.clone());
+                        if axis.cross(&direction).is_zero() {
+                            let [angle, _] = super::super::analytic::uv(
+                                &face.surface,
+                                &line.origin,
+                                &trim.uv[0],
+                                w.dec,
+                            )?;
+                            trim.uv[0][0] = angle.clone();
+                            trim.uv[1][0] = angle;
+                        }
                     }
                 }
                 super::super::analytic::normalize_cylinder_cell(face, original, w.mode, w.dec)?;

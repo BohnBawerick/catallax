@@ -215,6 +215,7 @@ fn rotated_ellipse_keeps_native_when_decimal_anchors_leave_the_generator() {
         [assert_selected_ellipse(&parsed, 41, false)]
     );
     opened.bodies[0].storage = Storage::Tolerant(slot);
+    opened.bodies[0].tier = Tier::TolerantSolid;
     assert_eq!(
         selected.bytes(),
         opened.export_step_document(&mut dec).unwrap().bytes()

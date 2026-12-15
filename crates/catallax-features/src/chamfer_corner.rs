@@ -634,9 +634,6 @@ pub(super) fn crossing(
                 let blocked = match sign(&span, dec)? {
                     Sign::Positive => continue,
                     Sign::Zero => Some("chamfer ends meet exactly on a neighbouring edge"),
-                    Sign::Negative if a.definition.convex != b.definition.convex => {
-                        Some("crossing chamfer ends of opposite convexities need continuation")
-                    }
                     Sign::Negative => None,
                 };
                 return Ok(Some(Crossing {
@@ -828,6 +825,34 @@ pub(super) fn cross(
     let other = |k: usize| *runs[k].faces.iter().find(|f| **f != shared).unwrap();
     let za = runs[i].ends[&(va, other(i))];
     let zb = runs[j].ends[&(vb, other(j))];
+    if runs[i].definition.convex != runs[j].definition.convex {
+        // One cap runs beyond its old foot on the shared plane, the other
+        // stops short. Neither may reverse past its opposite rail. The
+        // crease and both caps vary affinely from the crossing onset.
+        for (outer, foot) in [za, zb].into_iter().zip(crossing.feet) {
+            let origin = position(model, outer);
+            let before = position(model, foot).minus(&origin);
+            let after = y.minus(&origin);
+            if sign(&before.dot(&after), dec)? != Sign::Positive {
+                let (onset, point) = crossing.onset(model);
+                let old = if outer == za { va } else { vb };
+                let start = position(model, old);
+                let at_onset = start.plus(&origin.minus(&start).scaled(&onset));
+                let initial = point.minus(&at_onset).dot(&before);
+                let fraction = &initial / &(&initial - &before.dot(&after));
+                return Err(CrossingFailure {
+                    refusal: Refusal::new(
+                        "chamfer.unsupported-overflow",
+                        "the crossing consumes an opposite-convexity end cap",
+                    ),
+                    limit: Some((
+                        scale_between(&onset, &Real::one(), &fraction),
+                        "this cap stays open",
+                    )),
+                });
+            }
+        }
+    }
     let [vx, vy] = [x, y].map(|p| vertex(model, p));
     let [si, sj] = [i, j].map(|k| runs[k].definition.surface.clone());
     let end_surface = Surface::Plane(face);

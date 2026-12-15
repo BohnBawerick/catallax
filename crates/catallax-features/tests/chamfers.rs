@@ -609,6 +609,51 @@ fn crossing_ends_check_the_final_caps_at_both_convexities() {
 }
 
 #[test]
+fn crossing_a_convex_bevel_with_a_reflex_one_extends_one_cap() {
+    // On the top the rails are 4x + 3y = 5 and x = 9/8. On the front
+    // the cap lines are z = 7 + 4x/5 and z = 8 + x - 9/8.
+    let top = json!({"step":"base","role":"end"});
+    let input = json!({
+        "format":"catallax-recipe/4", "name":"stepped wedge", "result":"bevel",
+        "steps":[
+            {"id":"profile","op":"sketch",
+             "plane":{"rotation":["1","0","0","0"],"translation":["0","0","0"]},
+             "loops":[[
+                {"kind":"line","id":"front","to":["10","0"]},
+                {"kind":"line","id":"right","to":["10","8"]},
+                {"kind":"line","id":"back","to":["-6","8"]},
+                {"kind":"line","id":"slope","to":["0","0"]}
+             ]]},
+            {"id":"base","op":"extrude","profile":"profile","distance":"8"},
+            {"id":"wall","op":"block","size":["63/8","8","12"],
+             "pose":{"rotation":["1","0","0","0"],"translation":["17/8","0","0"]}},
+            {"id":"step","op":"boolean","kind":"union","target":"base","tool":"wall"},
+            {"id":"bevel","op":"chamfer","body":"step","distance":"1","edges":[
+                {"between":[top,side("slope")]},
+                {"between":[top,{"step":"wall","role":{"side":{"segment":"x_min"}}}]}
+            ]}
+        ]
+    });
+    let built = build(&Recipe::parse(&input.to_string()).unwrap());
+    let vertices = built.model.vertices_of_body(built.result);
+    for meeting in [["9/8", "1/6", "8"], ["5/8", "0", "15/2"]] {
+        let expected = point(meeting);
+        assert!(
+            vertices.iter().any(|&v| {
+                built
+                    .model
+                    .geom()
+                    .position(built.model.vertex(v).point)
+                    .as_rational()
+                    .as_ref()
+                    == Some(&expected)
+            }),
+            "missing {meeting:?}"
+        );
+    }
+}
+
+#[test]
 fn either_unequal_mitre_strip_can_continue_over_the_reflex_trim() {
     for (reversed, junction) in [(0, ["1", "9/2", "5"]), (1, ["1", "5", "9/2"])] {
         let mut case = corner_case("mixed-triple-mitre");

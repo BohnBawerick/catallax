@@ -316,7 +316,15 @@ impl OpenedStep {
                 BodyView::Certified { model, body } => {
                     let mut bytes = Vec::new();
                     let options = catallax_step::StepOptions::default();
-                    catallax_step::write_step(model, &[body], &options, dec, &mut bytes)?;
+                    let separated = self.bodies()[index].separated_surfaces();
+                    if separated.is_empty() {
+                        catallax_step::write_step(model, &[body], &options, dec, &mut bytes)?;
+                    } else {
+                        let ids: Vec<_> = std::iter::once(body)
+                            .chain(separated.iter().map(|s| s.1))
+                            .collect();
+                        catallax_step::write_step(model, &ids, &options, dec, &mut bytes)?;
+                    }
                     (
                         bytes,
                         "certified",
@@ -362,6 +370,32 @@ impl OpenedStep {
             };
             let (roots, counts) =
                 insert_prototype(source, &bytes, source_entity, changes, next, dec)?;
+            let separated = self.bodies()[index].separated_surfaces();
+            let sheet = self.bodies()[index]
+                .source_repairs()
+                .iter()
+                .any(|repair| matches!(repair, super::SourceRepair::OpenedSheet { .. }));
+            if sheet || !separated.is_empty() {
+                let mut names = separated
+                    .iter()
+                    .map(|s| s.0.as_str())
+                    .chain(sheet.then(|| self.source().bodies()[index].name()));
+                for id in &roots {
+                    let entity = changes
+                        .get_mut(id)
+                        .ok_or_else(|| bad("missing selected root"))?;
+                    for (kind, parameters) in &mut entity.parts {
+                        if kind == "SHELL_BASED_SURFACE_MODEL" {
+                            let name =
+                                names.next().ok_or_else(|| bad("extra separated surface"))?;
+                            parameters[0] = Param::Str(name.to_owned());
+                        }
+                    }
+                }
+                if names.next().is_some() {
+                    return Err(bad("missing separated surface").into());
+                }
+            }
             Ok::<_, SelectionWriteError>(SelectedStepBody {
                 source_index: index,
                 source_entity,

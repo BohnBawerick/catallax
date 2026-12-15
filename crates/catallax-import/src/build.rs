@@ -30,11 +30,17 @@ use crate::{
 pub(crate) struct BuildRefusal {
     pub error: ImportRefusal,
     pub face: Option<Box<str>>,
+    /// All faces of this shell built, but its closure declaration failed.
+    pub sheet_boundary: bool,
 }
 
 impl From<ImportRefusal> for BuildRefusal {
     fn from(error: ImportRefusal) -> Self {
-        Self { error, face: None }
+        Self {
+            error,
+            face: None,
+            sheet_boundary: false,
+        }
     }
 }
 
@@ -45,6 +51,7 @@ impl BuildRefusal {
                 || matches!(&error, ImportRefusal::Unsupported { entity, .. } if entity == &face.name))
                 .then(|| face.name.as_str().into()),
             error,
+            sheet_boundary: false,
         }
     }
 }
@@ -145,11 +152,14 @@ fn build_surface_model_with_deadline(
                 }
             }
             if uses.values().any(|count| *count != 2) {
-                return Err(not_solid(format!(
-                    "declared closed surface shell {} has boundary edges",
-                    shell.name
-                ))
-                .into());
+                return Err(BuildRefusal {
+                    error: not_solid(format!(
+                        "declared closed surface shell {} has boundary edges",
+                        shell.name
+                    )),
+                    face: None,
+                    sheet_boundary: true,
+                });
             }
         }
         let shell = model.add_shell(Shell { faces });
@@ -220,6 +230,7 @@ fn build_solid_with_repair(
     let with_face = |error| BuildRefusal {
         error,
         face: failure.face.clone(),
+        sheet_boundary: false,
     };
     let gap = Box::new(
         crate::incidence::measure_solid(solid, &failure.error, deadline).map_err(with_face)?,

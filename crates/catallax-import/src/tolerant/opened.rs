@@ -45,6 +45,7 @@ enum Storage {
     Certified {
         model: Box<Model>,
         body: BodyId,
+        surfaces: Vec<(String, BodyId)>,
     },
     Numerical(Box<StepImport>),
     /// Extended admission replaced this native geometry. Its slot determines
@@ -129,6 +130,14 @@ impl BodyOutcome {
     /// loops, a continued spline patch, or faces left out of a surface body.
     pub fn source_repairs(&self) -> &[SourceRepair] {
         &self.source_repairs
+    }
+    /// Named surface bodies separated from this solid. Their IDs refer to
+    /// the same model as the primary certified body, not new source slots.
+    pub fn separated_surfaces(&self) -> &[(String, BodyId)] {
+        match &self.storage {
+            Storage::Certified { surfaces, .. } => surfaces,
+            _ => &[],
+        }
     }
     pub(crate) fn repaired_faces(&self) -> Option<&Arc<[crate::Face]>> {
         self.repaired_faces.as_ref()
@@ -364,6 +373,7 @@ fn strict_retry_with_joined_loops(
             outcome.storage = Storage::Certified {
                 model: Box::new(model),
                 body,
+                surfaces: Vec::new(),
             };
             Ok(None)
         }
@@ -959,6 +969,7 @@ fn checked_admit_under(
                         definition: None,
                         refusal: BuildRefusal {
                             error: refusal.clone(),
+                            sheet_boundary: false,
                             face: Some(format!("#{face}").into_boxed_str()),
                         },
                     });
@@ -1125,6 +1136,9 @@ fn repair_refused(
                         .any(|(_, face)| matches!(face.surface, crate::Surface::Retained(_)))
                 }));
         if let Some(definition) = definition
+            // Reopening a shell cannot fix a refused face. In particular do
+            // not repeat expensive spline incidence checks in that case.
+            && (definition.surface_models.is_empty() || refusal.sheet_boundary)
             && let Err(error) = repaired_retry(outcome, definition, &refusal.error, step, dec)
         {
             let error = error.into();
@@ -1164,6 +1178,53 @@ fn repaired_retry(
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<(), catallax_numbers::Refusal> {
+    if matches!(outcome.storage, Storage::Source)
+        && (outcome.first_blocker == Some(admission::NativeStage::ShellIncidence)
+            || matches!(original, ImportRefusal::NotSolid { .. }))
+        && let Some(mut split) = repair::manifold_part(&definition, dec)?
+    {
+        let mut model = Model::new();
+        let built = crate::build::build_file_with_joined_loops(
+            &mut model,
+            &split,
+            Some(step),
+            dec.deadline(),
+            &[],
+        );
+        dec.check_deadline()?;
+        if let Ok(built) = built
+            && !current_operation_work().exhausted
+        {
+            let mut bodies = built.into_iter();
+            let core = bodies.next().expect("one core");
+            let mut repairs = Vec::new();
+            let mut surfaces = Vec::new();
+            for (source, built) in split.surface_models.into_iter().zip(bodies) {
+                repairs.push(SourceRepair::SeparatedFace {
+                    face: source.shells[0].faces[0].name.clone(),
+                    surface: source.name.clone(),
+                });
+                surfaces.push((source.name, built.body));
+            }
+            outcome.repaired_faces = Some(
+                core.incidence_faces
+                    .unwrap_or_else(|| split.solids.pop().expect("one core").faces)
+                    .into(),
+            );
+            outcome.storage = Storage::Certified {
+                model: Box::new(model),
+                body: core.body,
+                surfaces,
+            };
+            outcome.approximate = true;
+            outcome.tier = Tier::RepairedSolid;
+            outcome.publish_source_repairs(original, repairs);
+            return Ok(());
+        }
+    }
+    if !definition.surface_models.is_empty() && !matches!(outcome.storage, Storage::Source) {
+        return Ok(());
+    }
     let Some((repaired, repairs)) = repair::repaired(definition, dec)? else {
         return Ok(());
     };
@@ -1177,10 +1238,12 @@ fn repaired_retry(
     if strict_retry_with_joined_loops(outcome, &repaired, step, dec, &joined_faces)?.is_some() {
         return Ok(());
     }
-    if repairs
-        .iter()
-        .any(|repair| matches!(repair, SourceRepair::ExtendedPatch { .. }))
-    {
+    if repairs.iter().any(|repair| {
+        matches!(
+            repair,
+            SourceRepair::ExtendedPatch { .. } | SourceRepair::OpenedSheet { .. }
+        )
+    }) {
         outcome.approximate = true;
     }
     if outcome.tier == Tier::ValidSolid {

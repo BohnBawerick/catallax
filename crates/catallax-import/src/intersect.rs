@@ -354,6 +354,7 @@ pub(crate) fn check_faces_with_deadline(
     match unverified {
         None => Ok(()),
         Some((i, j, refusal)) => Err(BuildRefusal {
+            sheet_boundary: false,
             error: ImportRefusal::SelfIntersectionNotVerified {
                 solid: name.into(),
                 faces: [faces[i].name.clone(), faces[j].name.clone()],

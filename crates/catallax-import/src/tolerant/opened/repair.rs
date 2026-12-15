@@ -30,6 +30,18 @@ pub enum SourceRepair {
         /// The vertices the bounds touched at.
         vertices: Vec<String>,
     },
+    /// A declared surface shell with a boundary, checked as an open sheet.
+    OpenedSheet {
+        /// Source shell whose closure declaration did not match its uses.
+        shell: String,
+    },
+    /// A face outside the manifold core retained as a separate checked surface.
+    SeparatedFace {
+        /// Original STEP face.
+        face: String,
+        /// Name of the emitted surface body.
+        surface: String,
+    },
     /// A closed spline chart cut at an existing trim instead of inside the face.
     MovedSeam {
         /// STEP face whose chart changed.
@@ -96,6 +108,29 @@ pub(super) fn repaired(
     dec: &mut Decider,
 ) -> Result<Option<(StepFile, Vec<SourceRepair>)>, Refusal> {
     let mut repairs = Vec::new();
+    if let [model] = file.surface_models.as_mut_slice()
+        && file.solids.is_empty()
+    {
+        for shell in model.shells.iter_mut().filter(|s| s.closed) {
+            let mut uses = BTreeMap::new();
+            for edge in shell
+                .faces
+                .iter()
+                .flat_map(|f| &f.loops)
+                .flat_map(|l| &l.edges)
+            {
+                dec.charge_work(1)?;
+                *uses.entry(&edge.edge).or_insert(0usize) += 1;
+            }
+            if uses.values().any(|&n| n == 1) && uses.values().all(|&n| n <= 2) {
+                shell.closed = false;
+                repairs.push(SourceRepair::OpenedSheet {
+                    shell: shell.name.clone(),
+                });
+            }
+        }
+        return Ok((!repairs.is_empty()).then_some((file, repairs)));
+    }
     let [solid] = file.solids.as_mut_slice() else {
         return Ok(None);
     };
@@ -107,6 +142,82 @@ pub(super) fn repaired(
         repairs.extend(extend_patch(face, dec)?);
     }
     Ok((!repairs.is_empty()).then_some((file, repairs)))
+}
+
+/// Peel faces forced out of any closed subset by a singly used edge.
+/// Never choose between alternative owners of an overused edge. The
+/// ordinary builder still has to check the core and every separated face.
+pub(super) fn manifold_part(
+    file: &StepFile,
+    dec: &mut Decider,
+) -> Result<Option<StepFile>, Refusal> {
+    let [solid] = file.solids.as_slice() else {
+        return Ok(None);
+    };
+    if !file.surface_models.is_empty() {
+        return Ok(None);
+    }
+    let edges = |i: usize| solid.faces[i].loops.iter().flat_map(|l| &l.edges);
+    let mut uses = BTreeMap::<&str, (usize, usize)>::new();
+    for i in 0..solid.faces.len() {
+        for edge in edges(i) {
+            dec.charge_work(1)?;
+            // XOR cancels removed owners, leaving the index of a sole use.
+            let (count, owner) = uses.entry(&edge.edge).or_default();
+            *count += 1;
+            *owner ^= i;
+        }
+    }
+    let mut queue: Vec<_> = uses
+        .values()
+        .filter_map(|&(n, i)| (n == 1).then_some(i))
+        .collect();
+    if queue.is_empty() {
+        return Ok(None);
+    }
+    let mut peeled = vec![false; solid.faces.len()];
+    while let Some(i) = queue.pop() {
+        if std::mem::replace(&mut peeled[i], true) {
+            continue;
+        }
+        for edge in edges(i) {
+            dec.charge_work(1)?;
+            let (count, owner) = uses.get_mut(edge.edge.as_str()).expect("indexed use");
+            *count -= 1;
+            *owner ^= i;
+            if *count == 1 {
+                queue.push(*owner);
+            }
+        }
+    }
+    if peeled.iter().all(|p| *p) || uses.values().any(|&(n, _)| n > 2) {
+        return Ok(None);
+    }
+    let mut core = crate::Solid {
+        name: solid.name.clone(),
+        faces: Vec::new(),
+    };
+    let mut surfaces = Vec::new();
+    for (face, outside) in solid.faces.iter().zip(peeled) {
+        if outside {
+            let name = format!("{} surface {}", solid.name, face.name);
+            surfaces.push(crate::SurfaceModel {
+                name: name.clone(),
+                shells: vec![crate::SurfaceShell {
+                    name,
+                    closed: false,
+                    faces: vec![face.clone()],
+                }],
+            });
+        } else {
+            core.faces.push(face.clone());
+        }
+    }
+    Ok(Some(StepFile {
+        mm_per_unit: file.mm_per_unit.clone(),
+        solids: vec![core],
+        surface_models: surfaces,
+    }))
 }
 
 /// Retry only a chart whose old seam meets both rims inside the face.

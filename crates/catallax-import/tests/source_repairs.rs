@@ -139,6 +139,52 @@ fn a_joined_pocket_keeps_its_projected_bottom_in_the_editor() {
 }
 
 #[test]
+fn an_open_sheet_declared_closed_stays_a_surface_and_keeps_the_source_declaration() {
+    let source =
+        include_str!("fixtures/surface-square.step").replace("#31=OPEN_SHELL", "#31=CLOSED_SHELL");
+    let file = open_bytes(source.as_bytes());
+    assert_eq!(checked_kind(&file), (BodyKind::Surface, 1));
+    let original = file
+        .source()
+        .body_definition(0, &mut Decider::default())
+        .unwrap();
+    assert!(original.surface_models[0].shells[0].closed);
+    assert_eq!(
+        file.bodies()[0].source_repairs(),
+        [SourceRepair::OpenedSheet {
+            shell: "#31".into()
+        }]
+    );
+}
+
+#[test]
+fn a_three_use_edge_keeps_the_box_and_a_named_surface_in_one_prototype() {
+    let source = include_bytes!("fixtures/repairs/box-with-flange.step");
+    let checked = open_using(source, opened::open_checked_step);
+    let file = open_bytes(source);
+    for file in [&checked, &file] {
+        assert_eq!(checked_kind(file), (BodyKind::Solid, 6));
+        let [(name, id)] = file.bodies()[0].separated_surfaces() else {
+            panic!("expected the flange as a separate surface");
+        };
+        assert_eq!(name, "#181 surface #179");
+        let Some(BodyView::Certified { model, .. }) = file.body(0) else {
+            unreachable!()
+        };
+        assert_eq!(model.body(*id).kind, BodyKind::Surface);
+        assert_eq!(model.counts(*id).faces, 1);
+    }
+    let selected = file.export_step_document(&mut Decider::default()).unwrap();
+    assert_eq!(selected.bodies()[0].roots.len(), 2);
+    assert_eq!(selected.bodies()[0].counts[0], 7);
+    assert!(
+        std::str::from_utf8(selected.bytes())
+            .unwrap()
+            .contains("SHELL_BASED_SURFACE_MODEL('#181 surface #179'")
+    );
+}
+
+#[test]
 fn a_closed_patch_moves_its_seam_to_the_edge_of_the_crossing_face() {
     let file = open("tube-seam-inside-a-face.step");
     let Some(BodyView::Numerical(body)) = file.body(0) else {

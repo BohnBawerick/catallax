@@ -14,6 +14,10 @@ The historical comparison below is recorded in `d7eac730`. Both the main baselin
 
 ## Current fixture outcomes
 
+`box-with-flange` has three uses of one box edge. Peeling faces forced out by single-use edges leaves a checked six-face box. `separated_surfaces()` lists the checked flange as `#181 surface #179`. Both roots retain the same prototype and occurrence binding in the selected document.
+
+A square sheet incorrectly labelled `CLOSED_SHELL` still refuses the strict build. The opener checks an open copy as one surface and retains the source closure flag. An open sheet alone cannot contribute a solid to the census.
+
 For `tube-seam-inside-a-face`, the chart on face `#137` now starts at knot 1, an existing vertical edge. The two other lateral charts keep their original seams. The retry requires identical end controls and weights and rechecks the numerical solid.
 
 The shared certified path and the per-body retry both retain projected faces. The box regression raises the bottom support by 0.000001 mm: `DirectSolid::faces()` sees the checked height and `source_faces()` keeps zero.
@@ -32,7 +36,7 @@ The [projected pocket regression](../../../crates/catallax-import/tests/source_r
 | `open_step` | Original | Native admission spends the 20M allowance. The body retains its source surfaces |
 | `open_step` | Zero-scale variant | Native admission refuses with work remaining. Leave-out produces a checked five-face surface body with `#152` left out |
 
-## Fixtures that do not change
+## Historical controls and remaining limits
 
 Orientation by shared-edge parity already works on main, so there is no refusal-to-checked orientation fixture. These fixtures opened the same way in the historical comparison. Their exports passed the raw check:
 
@@ -42,7 +46,7 @@ Orientation by shared-edge parity already works on main, so there is no refusal-
 | `twisted-roof-bottom-inside-out` | Repaired certified solid |
 | `box-all-inside-out`, `cylinder-all-inside-out`, `twisted-roof-all-inside-out` | Valid certified solid. The strict build accepts a consistently reversed shell |
 
-Moving a closed patch's seam remains open. `tube-seam-inside-a-face` is a rounded-square tube on a spline patch that closes in u, with its seam inside one lateral face. It opens as a sampled tolerant solid in both historical runs, and its export failed the raw check. The control `control-tube`, with its seam on an edge between two faces, fails the same way. The strict build refuses every closed patch (`shapes.rational-patch-unproven`, no whole-domain projected Jacobian bound). The sampled export places the trims of a face that reaches the seam on the wrong period. A fix needs per-face seam handling in the native export.
+In the original P4 comparison, `tube-seam-inside-a-face` and `control-tube` both opened as sampled tolerant solids and failed the raw check. The strict builder could not prove a whole-domain projected Jacobian bound for the closed patch. After P22 the control admitted numerically. The crossing face still needed the per-face chart change described above.
 
 `control-roof` and `roof-patch-short-of-its-trims` put the patch on a parabolic roof with spline edges. Both stay sampled tolerant solids: the full-size roof already refuses the strict build, which cannot prove its spline-plane contacts at knots. The short roof's export failed the raw check in both historical runs.
 
@@ -56,4 +60,15 @@ All 822 files that passed in the [P1 baseline](../step-census-phase-6/README.md)
 
 An earlier comparison at `7e19ea9d`, before review changed the admission order, the extension search and the incidence proof for joined bounds, gave the same passes with a largest rise of 0.08%.
 
-The D5 manifold-part split remains a separate open item. The roadmap lists 27 files for D5. The 20M comparison covered the 31 files the [opened census](../../archive/research/step-census-opened/README.md) marked `shell.open-or-nonmanifold`. Both revisions yielded 1,612 retained-surface bodies, 8 certified solids, 1 numerical solid and 4 sampled solids. Twenty files spent the 20M allowance. The shell refusals name no face for the leave-out repair to remove.
+The original 20M comparison covered the 31 files the [opened census](../../archive/research/step-census-opened/README.md) marked `shell.open-or-nonmanifold`. Both revisions yielded 1,612 retained-surface bodies, 8 certified solids, 1 numerical solid and 4 sampled solids. Twenty files spent the 20M allowance. The shell refusals named no face for the leave-out repair to remove.
+
+### D5: which 27 files?
+
+The [checkpoint count](../../archive/checkpoints/checkpoint-4.md#step-census) is a **first blocker per body**, not a list of solids with extra faces. Replaying `opened_import` at `v0.5.0` (`a59f3aa9a07a217b0c963d68c97865a9804619ee`) on the 3,000 hash-verified P1 inputs at 20M with one kernel thread reproduced 697 `shell_incidence` / `import.tolerant-non-manifold` bodies in 27 files. All 697 are `SHELL_BASED_SURFACE_MODEL` declarations. Peeling singly used edges leaves no closed core in any of those shells. They cannot yield 27 new solids. A solid sibling remains separate; checking an open sheet never asserts material.
+
+| Intersection with the earlier 31-file set | Files | Blocked bodies | Model IDs |
+| --- | ---: | ---: | --- |
+| Both | 14 | 673 | 00000662, 00001058, 00001136, 00001198, 00001222, 00001762, 00002892, 00002893, 00006503, 00008459, 00008464, 00009065, 00009314, 00009562 |
+| Checkpoint only | 13 | 24 | 00001046, 00002374, 00002438, 00002868, 00002873, 00002877, 00002879, 00003341, 00003701, 00003941, 00005930, 00007084, 00008543 |
+
+The other 17 files in the earlier set did not have that first blocker at the checkpoint. The two sets together cover 44 files.

@@ -18,6 +18,8 @@ The shared certified path and the per-body retry both retain projected faces. Th
 
 The pocket and short roof tests use the default opener and produce checked solids. The roof grows by 1/62 of the original span at each end.
 
+The two-axis roof is short by 1/62 of each end span in both parameters. Projecting the corner equations onto u gives candidate intervals. Both v boundaries must then meet their trims and all four corners must agree before the strict retry.
+
 Extension charges for the control net, knot scans and missing-multiplicity blends before extraction, including initial clamping. It borrows an already clamped full span. Both conversions between Cartesian and homogeneous controls draw on the same work allowance.
 
 The [projected pocket regression](../../../crates/catallax-import/tests/source_repairs.rs) raises the bottom support by 0.000001 mm and expresses a bottom edge as a straight spline. The checked opener joins the rim and projects the bottom vertices. The editor sees the projected bottom in `faces()` and the original bottom in `source_faces()`.

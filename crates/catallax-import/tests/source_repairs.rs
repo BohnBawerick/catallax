@@ -177,6 +177,31 @@ fn a_patch_short_of_its_trims_is_continued_exactly_to_the_corners() {
 }
 
 #[test]
+fn a_roof_short_in_both_parameters_reaches_all_four_trim_corners() {
+    let source = include_str!("fixtures/repairs/twisted-roof-short-of-its-trims.step")
+        .replace("0.15625,0.,10.", "0.15625,0.15625,10.00048828125")
+        .replace("0.15625,10.,10.03125", "0.15625,9.84375,10.03076171875")
+        .replace("9.84375,0.,10.", "9.84375,0.15625,10.03076171875")
+        .replace("9.84375,10.,11.96875", "9.84375,9.84375,11.93798828125");
+    let file = open_bytes(source.as_bytes());
+    assert_eq!(checked_kind(&file), (BodyKind::Solid, 6));
+    assert_eq!(
+        file.bodies()[0].source_repairs(),
+        [
+            PatchSide::UMin,
+            PatchSide::UMax,
+            PatchSide::VMin,
+            PatchSide::VMax
+        ]
+        .map(|side| SourceRepair::ExtendedPatch {
+            face: "#148".into(),
+            side,
+            share_of_end_span: "1/62".into()
+        })
+    );
+}
+
+#[test]
 fn a_linear_patch_reaches_a_trim_less_than_a_nanometre_past_its_knot() {
     let source = include_str!("fixtures/repairs/twisted-roof-short-of-its-trims.step")
         .replace("9.84375,0.,10.", "9.99999999999,0.,10.")

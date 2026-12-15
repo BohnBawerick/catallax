@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_numbers::{Decider, Outcome, Rational, Refusal, Sign, UPoly};
+use catallax_numbers::{Decider, MPoly, Outcome, Rational, Refusal, Sign, UPoly};
 use catallax_shapes::spline_tools::RationalSplineSurface;
 use serde::Serialize;
 
@@ -464,12 +464,8 @@ fn extend_patch(face: &mut Face, dec: &mut Decider) -> Result<Vec<SourceRepair>,
             }
         }
     }
-    let patch_corners = |surface: &RationalSplineSurface| {
-        let [nu, nv] = surface.control_count();
-        [0, (nu - 1) * nv, nu * nv - 1, nv - 1].map(|i| surface.controls()[i].clone())
-    };
     let mut surface = extract(&spline.geometry, spline.geometry.domain(), dec)?;
-    if patch_corners(&surface).iter().all(|c| corners.contains(c)) {
+    if corners_match(&surface, &corners) {
         return Ok(Vec::new());
     }
     let mut repairs = Vec::new();
@@ -487,7 +483,13 @@ fn extend_patch(face: &mut Face, dec: &mut Decider) -> Result<Vec<SourceRepair>,
         if spline.closed[side.direction()] == Some(true) {
             continue;
         }
-        let Some((extended, share)) = extend_side(&surface, side, &original_span, &corners, dec)?
+        let Some((extended, share)) = extend_side(
+            &surface,
+            side,
+            &original_span,
+            Target::Corners(&corners),
+            dec,
+        )?
         else {
             continue;
         };
@@ -500,8 +502,162 @@ fn extend_patch(face: &mut Face, dec: &mut Decider) -> Result<Vec<SourceRepair>,
     }
     if !repairs.is_empty() {
         spline.geometry = surface.into_owned();
+    } else if corners.len() == 4 && !spline.closed.contains(&Some(true)) {
+        // No boundary line reaches a corner when both parameters moved.
+        // A failed projection must not spend the fallback admission's budget.
+        let attempt = catallax_numbers::refund_on_refusal(|| {
+            joint_extension(&surface, &face.name, &corners, dec)?
+                .ok_or_else(|| Refusal::new("import.no-joint-extension", "no matching rectangle"))
+        });
+        dec.check_deadline()?;
+        if let Ok((extended, changes)) = attempt {
+            spline.geometry = extended;
+            return Ok(changes);
+        }
     }
     Ok(repairs)
+}
+
+fn corners_match(surface: &RationalSplineSurface, corners: &[[Rational; 3]]) -> bool {
+    let [nu, nv] = surface.control_count();
+    [0, (nu - 1) * nv, nu * nv - 1, nv - 1]
+        .iter()
+        .all(|&i| corners.contains(&surface.controls()[i]))
+}
+
+enum Target<'a> {
+    Corners(&'a [[Rational; 3]]),
+    Parameter(&'a Rational),
+}
+
+/// At a low-v corner, eliminate v from X(u,v) - point * W(u,v).
+/// Any nonzero projection contains every possible u. Extraneous roots
+/// are harmless: both v ends and all four Cartesian corners must agree.
+fn projected_u(
+    surface: &RationalSplineSurface,
+    side: PatchSide,
+    corners: &[[Rational; 3]],
+    dec: &mut Decider,
+) -> Result<BTreeSet<Rational>, Refusal> {
+    let [a, b] = end_span(surface, side);
+    let patch = extract(surface, [[a, b], end_span(surface, PatchSide::VMin)], dec)?;
+    let mut rows = lines(&patch, 1, dec)?;
+    for row in &mut rows {
+        *row = power_coefficients(row, dec)?;
+    }
+    let mut coefficients = Vec::with_capacity(patch.controls().len());
+    for j in 0..rows[0].len() {
+        let column: Vec<_> = rows.iter().map(|r| r[j].clone()).collect();
+        for (i, term) in power_coefficients(&column, dec)?.into_iter().enumerate() {
+            coefficients.push((vec![i as u32, j as u32], term));
+        }
+    }
+    let mut candidates = BTreeSet::new();
+    let limit = Rational::one() / Rational::from(MAX_SHARE_DENOMINATOR);
+    for corner in corners {
+        let mut equations = Vec::new();
+        for (k, coordinate) in corner.iter().enumerate() {
+            let mut terms = Vec::with_capacity(coefficients.len());
+            for (powers, h) in &coefficients {
+                let weighted = dec.exact_mul(coordinate, &h[3])?;
+                terms.push((powers.clone(), dec.exact_sub(&h[k], &weighted)?));
+            }
+            let equation = MPoly::from_terms(2, terms);
+            if !equation.is_zero() {
+                equations.push(equation);
+            }
+        }
+        equations.sort_by_key(|p| p.degree_in(1));
+        let Some(first) = equations.first() else {
+            continue;
+        };
+        let mut projection = first.to_upoly_budgeted(0, dec)?;
+        for other in &equations[1..] {
+            if projection.is_some() {
+                break;
+            }
+            let result = dec.rational_resultant(first, other, 1)?;
+            if !result.is_zero() {
+                projection = result.to_upoly_budgeted(0, dec)?;
+            }
+        }
+        let Some(projection) = projection else {
+            continue;
+        };
+        let roots = match dec.real_roots(&projection) {
+            Outcome::Proven(roots) => roots,
+            Outcome::Refused(refusal) => return Err(refusal),
+            Outcome::NotExact(error) => return Err(error.into()),
+            Outcome::ProvenCoincident(_) => continue,
+        };
+        for root in roots {
+            let Some(s) = root.value.as_rational() else {
+                continue;
+            };
+            let past = if side.high() {
+                s - &Rational::one()
+            } else {
+                -s
+            };
+            if past.sign() != Sign::Negative && past <= limit {
+                candidates.insert(a + &(s * &(b - a)));
+            }
+        }
+    }
+    Ok(candidates)
+}
+
+fn joint_extension(
+    surface: &RationalSplineSurface,
+    face: &str,
+    corners: &[[Rational; 3]],
+    dec: &mut Decider,
+) -> Result<Option<(RationalSplineSurface, Vec<SourceRepair>)>, Refusal> {
+    use PatchSide::*;
+    let left = projected_u(surface, UMin, corners, dec)?;
+    if left.is_empty() {
+        return Ok(None);
+    }
+    let right = projected_u(surface, UMax, corners, dec)?;
+    let sides = [UMin, UMax, VMin, VMax];
+    let spans = sides.map(|side| {
+        let [lo, hi] = end_span(surface, side);
+        hi - lo
+    });
+    for lo in &left {
+        'pair: for hi in &right {
+            let mut candidate = Cow::Borrowed(surface);
+            let mut changes = Vec::new();
+            for (i, side) in sides.into_iter().enumerate() {
+                let target = if i < 2 {
+                    let end = [lo, hi][i];
+                    if end == surface.domain()[0][i] {
+                        continue;
+                    }
+                    Target::Parameter(end)
+                } else {
+                    Target::Corners(corners)
+                };
+                let Some((next, share)) = extend_side(&candidate, side, &spans[i], target, dec)?
+                else {
+                    if i < 2 {
+                        continue 'pair;
+                    }
+                    continue;
+                };
+                changes.push(SourceRepair::ExtendedPatch {
+                    face: face.to_owned(),
+                    side,
+                    share_of_end_span: share.to_string(),
+                });
+                candidate = Cow::Owned(next);
+            }
+            if !changes.is_empty() && corners_match(&candidate, corners) {
+                return Ok(Some((candidate.into_owned(), changes)));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Extraction visits every input control, scans both knot vectors on
@@ -557,7 +713,7 @@ fn extend_side(
     surface: &RationalSplineSurface,
     side: PatchSide,
     original_span: &Rational,
-    corners: &[[Rational; 3]],
+    target: Target<'_>,
     dec: &mut Decider,
 ) -> Result<Option<(RationalSplineSurface, Rational)>, Refusal> {
     let direction = side.direction();
@@ -573,20 +729,26 @@ fn extend_side(
     // Both boundary lines across must reach a face corner at the same parameter.
     let length = b - a;
     let limit = original_span / &(&length * &Rational::from(MAX_SHARE_DENOMINATOR));
-    let first = reach(&span_lines[0], corners, high, &limit, dec)?;
-    let last = reach(
-        &span_lines[span_lines.len() - 1],
-        corners,
-        high,
-        &limit,
-        dec,
-    )?;
-    let (Some(s), Some(t)) = (first, last) else {
-        return Ok(None);
+    let s = match target {
+        Target::Parameter(end) => &(end - a) / &length,
+        Target::Corners(corners) => {
+            let first = reach(&span_lines[0], corners, high, &limit, dec)?;
+            let last = reach(
+                &span_lines[span_lines.len() - 1],
+                corners,
+                high,
+                &limit,
+                dec,
+            )?;
+            let (Some(s), Some(t)) = (first, last) else {
+                return Ok(None);
+            };
+            if s != t {
+                return Ok(None);
+            }
+            s
+        }
     };
-    if s != t {
-        return Ok(None);
-    }
     dec.charge_work((span_lines.len() * (degree + 1) * (degree + 1)) as u64)?;
     let grown: Vec<Vec<Homogeneous>> = span_lines
         .iter()

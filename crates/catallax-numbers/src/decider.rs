@@ -1200,6 +1200,23 @@ impl Decider {
             )),
         }
     }
+    /// Eliminates one variable under the same work and deadline limits as
+    /// coordinate projection in a polynomial system.
+    pub fn rational_resultant(
+        &mut self,
+        left: &MPoly,
+        right: &MPoly,
+        axis: usize,
+    ) -> Result<MPoly, Refusal> {
+        let mut work = Work::new(self.policy, self.deadline);
+        let result = work
+            .mpoly(left, right)
+            .and_then(|()| left.resultant_checked(right, axis, &|| work.check_deadline()));
+        self.account(&work);
+        self.check_deadline()?;
+        result.map_err(|code| Refusal::new(code, "rational resultant construction stopped"))
+    }
+
     /// Certifies a unique nonsingular root or absence of roots in a closed box.
     #[cfg_attr(feature = "work-profile", track_caller)]
     pub fn certify_root(

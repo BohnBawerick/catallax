@@ -3,9 +3,7 @@
 use super::*;
 use catallax_numbers::Ball;
 use catallax_shapes::{BSplineCurve, SplineSupport};
-use catallax_topology::numerical::{
-    NumericalEdge, NumericalFace, NumericalNativeTrim, NumericalTrim,
-};
+use catallax_topology::numerical::{NumericalEdge, NumericalFace, NumericalTrim};
 use std::collections::BTreeMap;
 
 mod native;
@@ -29,29 +27,19 @@ pub(super) fn is_seam_curve(uses: &[PcurveUse<'_>]) -> bool {
 
 pub(super) fn pcurve_uses<'a>(
     faces: &'a [NumericalFace],
-    native_trims: &'a [NumericalNativeTrim],
+    native: &BTreeMap<(usize, usize, usize), &'a BSplineCurve>,
     edge_count: usize,
     dec: &mut Decider,
 ) -> Result<Vec<Vec<PcurveUse<'a>>>, Refusal> {
     dec.charge_work(edge_count as u64)?;
     let mut uses: Vec<Vec<PcurveUse<'_>>> = (0..edge_count).map(|_| Vec::new()).collect();
-    let mut native = BTreeMap::new();
-    for trim in native_trims {
-        dec.charge_work(1)?;
-        native.insert(
-            (trim.face.as_str(), trim.boundary, trim.use_index),
-            &trim.curve,
-        );
-    }
     for (index, face) in faces.iter().enumerate() {
         dec.charge_work(1)?;
         for (boundary_index, boundary) in face.loops.iter().enumerate() {
             dec.charge_work(1)?;
             for (use_index, trim) in boundary.iter().enumerate() {
                 dec.charge_work(1)?;
-                let curve = native
-                    .get(&(face.key.as_str(), boundary_index, use_index))
-                    .copied();
+                let curve = native.get(&(index, boundary_index, use_index)).copied();
                 if !matches!(face.surface, Surface::Plane(_)) || curve.is_some() {
                     uses[trim.edge].push(PcurveUse {
                         face: index,
@@ -182,12 +170,13 @@ pub(super) fn build(
         "GEOMETRIC_REPRESENTATION_CONTEXT",
         vec![text("''"), text("''"), text("2")],
     );
-    let uses = pcurve_uses(
-        &definition.faces,
-        &payload.native_trims,
-        definition.edges.len(),
-        w.dec,
-    )?;
+    let native = payload
+        .native_trims
+        .iter()
+        .zip(&sources.resolved)
+        .map(|(trim, address)| ((address.face, trim.boundary, trim.use_index), &trim.curve))
+        .collect();
+    let uses = pcurve_uses(&definition.faces, &native, definition.edges.len(), w.dec)?;
     let mut edges = Vec::new();
     let mut parameter = super::analytic::ParameterRounding {
         error: Rational::zero(),
@@ -529,13 +518,13 @@ mod tests {
         // Each explicit reservation also pays Decider's cancellation checkpoint.
         let expected = 32 + 1 + 2 * (32 + 32 + 32 * 16);
         let (result, work) = with_operation_budget(expected, || {
-            pcurve_uses(&faces, &[], 32, &mut Decider::default())
+            pcurve_uses(&faces, &BTreeMap::new(), 32, &mut Decider::default())
         });
         assert!(result.unwrap().iter().all(Vec::is_empty));
         assert_eq!(work.used, expected);
         assert!(!work.exhausted);
         let (result, work) = with_operation_budget(expected - 1, || {
-            pcurve_uses(&faces, &[], 32, &mut Decider::default())
+            pcurve_uses(&faces, &BTreeMap::new(), 32, &mut Decider::default())
         });
         assert!(result.is_err());
         assert!(work.exhausted);

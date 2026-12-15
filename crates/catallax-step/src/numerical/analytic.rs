@@ -969,7 +969,7 @@ pub(super) fn build(
     };
     let mut edges = Vec::new();
     let mut parameter_checks = Vec::new();
-    let uses = curved::pcurve_uses(&d.faces, &[], d.edges.len(), w.dec)?;
+    let uses = curved::pcurve_uses(&d.faces, &Default::default(), d.edges.len(), w.dec)?;
     for (index, edge) in d.edges.iter().enumerate() {
         let mut pcurves = Vec::new();
         for usage in &uses[index] {

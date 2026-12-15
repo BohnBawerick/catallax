@@ -490,6 +490,90 @@ fn p22_review_authored_annuli_keep_the_main_full_circle_refusal() {
 }
 
 #[test]
+fn stale_handover_native_trim_addresses_are_refused() {
+    use catallax_numbers::transfer;
+
+    let mut dec = Decider::default();
+    let body = winding_bore::body(0, false, &mut dec);
+    let binding = &body.native_trims()[0];
+    let address = |face: &str, boundary: usize, slot: usize, edge: &str| {
+        [
+            &(face.len() as u64).to_le_bytes()[..],
+            face.as_bytes(),
+            &(boundary as u64).to_le_bytes(),
+            &(slot as u64).to_le_bytes(),
+            &(edge.len() as u64).to_le_bytes(),
+            edge.as_bytes(),
+        ]
+        .concat()
+    };
+    let original = address(
+        &binding.face,
+        binding.boundary,
+        binding.use_index,
+        &binding.edge,
+    );
+    let encoded = transfer::encode(&body, &mut dec).unwrap();
+    let digest_start = encoded.len() - 32;
+    let offset = encoded[..digest_start]
+        .windows(original.len())
+        .rposition(|window| window == original)
+        .unwrap();
+    let missing_edge = "x".repeat(binding.edge.len());
+    let missing_face = "x".repeat(binding.face.len());
+    let face = binding.face.as_str();
+    let edge = binding.edge.as_str();
+    let stale_slot = "native trim has a stale loop/use address";
+    for (face, boundary, slot, edge, detail) in [
+        (
+            face,
+            0,
+            0,
+            missing_edge.as_str(),
+            "native trim lost its stable edge",
+        ),
+        (
+            missing_face.as_str(),
+            0,
+            0,
+            edge,
+            "native trim lost its stable face",
+        ),
+        (face, 10, 0, edge, stale_slot),
+        (face, 0, 10, edge, stale_slot),
+        (
+            face,
+            0,
+            0,
+            "rim-1",
+            "native trim address names a different edge",
+        ),
+    ] {
+        let mut bytes = encoded.clone();
+        bytes[offset..offset + original.len()]
+            .copy_from_slice(&address(face, boundary, slot, edge));
+        let digest = catallax_import::sha256_hex(&bytes[..digest_start]);
+        for (i, byte) in bytes[digest_start..].iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap();
+        }
+        let restored: n::NumericalBody = transfer::decode(&bytes, &mut dec).unwrap();
+        let trim = &restored.native_trims()[0];
+        assert_eq!(
+            (
+                trim.face.as_str(),
+                trim.boundary,
+                trim.use_index,
+                trim.edge.as_str()
+            ),
+            (face, boundary, slot, edge)
+        );
+        let error = output::build(&restored, &Default::default(), &mut dec).unwrap_err();
+        assert_eq!(error.code, "step.numerical-rounding-topology");
+        assert_eq!(error.detail, detail);
+    }
+}
+
+#[test]
 fn p22_proved_winding_exports_after_handover() {
     use catallax_numbers::transfer;
 

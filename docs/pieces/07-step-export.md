@@ -91,9 +91,8 @@ stand-in writer applies it when its options ask for it. The check reads the
 written entities, so it covers every encoder, and it changes no deviation bound.
 It reads records independently of line endings and layout; a file it cannot read,
 or one with no `ADVANCED_FACE`, refuses rather than passing.
-Among the public fixtures, the files that break it are general cone trims,
-elliptic extrusions and files that one uncovered face keeps on the legacy
-encoding; every other written file meets it. See [the interface note](../archive/interface-changes/2026-11-11-step-seam-contract.md).
+The [original fixture results](../archive/interface-changes/2026-11-11-step-seam-contract.md)
+record which legacy encodings failed this check.
 
 ### Affine chart boundaries
 
@@ -113,16 +112,24 @@ refusals at singular charts. Neither the exact model nor the 3D curve changes.
 
 The numerical curved writer emits an admitted axial elliptic wall as a
 `SURFACE_OF_LINEAR_EXTRUSION` of an `ELLIPSE`. Each rim's pcurve is a line
-wrapped in a `TRIMMED_CURVE` with finite selectors from the edge parameter
-interval, so the STEP reader can recover the complete rim's UV span. See the
+wrapped in a `TRIMMED_CURVE` with finite selectors. The writer checks that
+the emitted selectors cover the complete turn, including for small ellipses
+where a short turn could still pass a distance check. See the
 [import admission limits](08-step-import-repair.md#spline-retries-in-opened-step).
 
-A full circular rim on a rational atlas can use a spline pcurve only when
-the writer proves one turn across the rounded carrier's active chart and
-verifies that the opposite chart boundaries coincide. The proof uses the same
-finite selectors the writer emits. When rounding would narrow the interval,
-outward knot extension is allowed only if the resulting interval passes the
-proof. Full-turn rims on `RationalPatch` and unproved atlas winding still refuse.
+Before winding or rounding, the writer resolves each bound spline pcurve to
+its face, loop, edge and edge use. It rejects duplicate bindings to the same
+use and reapplies admission's finite interval, curve pairing and endpoint
+checks. The endpoint check evaluates the pcurve on its carrier in the use's
+direction and compares it with the 3D edge. Distinct seam uses may share one edge.
+
+For a full circular rim on a rational atlas, the writer first proves a full
+turn and a closed seam on the exact carrier and finite pcurve. It repeats the
+proof on the rounded carrier with the finite selectors it emits. A knot
+extended outward to cover the rim's interval must pass that written proof.
+Full-turn spline pcurves on `RationalPatch` and unproved atlas winding refuse
+in standalone export. See [selected export](08-step-import-repair.md#per-body-opening-tiers-and-source-replay)
+for when a native prototype can still be written.
 
 ## Torus band beside a cone
 

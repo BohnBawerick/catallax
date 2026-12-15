@@ -553,23 +553,16 @@ fn a_chamfer_reaches_an_oblique_end_plane() {
         .iter()
         .find(|face| face.key == key)
         .unwrap();
-    let expected = [[38.0, -45.0, 0.0], [40.0, -69.96, 2.0]];
+    let expected = [["38", "-45", "0"], ["40", "-1749/25", "2"]]
+        .map(|point| point.map(|value| Rational::parse(value).unwrap()));
     let closure = face
         .loops
         .iter()
         .flatten()
         .map(|trim| &definition.edges[trim.edge])
         .find(|edge| {
-            let mut ends = edge.vertices.map(|id| {
-                definition.vertices[id]
-                    .position
-                    .each_ref()
-                    .map(Rational::to_f64_nearest)
-            });
-            ends.sort_by(|a, b| a[2].total_cmp(&b[2]));
-            ends.into_iter()
-                .zip(expected)
-                .all(|(a, b)| a.into_iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6))
+            let ends = edge.vertices.map(|id| &definition.vertices[id].position);
+            expected.iter().all(|point| ends.contains(&point))
         })
         .expect("the closure joins the two rail intersections with y = -45 - (312/25)z");
     assert!(matches!(closure.curve, catallax_shapes::Curve::Line(_)));

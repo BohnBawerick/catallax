@@ -5,3 +5,4 @@
 Origin: [P3 slice 2](https://github.com/BohnBawerick/catallax/pull/804). Cases below are in `edge_edits_after_numerical_fillet` unless noted.
 
 - Round end plane: `a_round_reaches_an_oblique_end_beyond_ten_radii` cuts a radius-2 strip at y = −45 − 12.48z. The second rail ends at (40, −69.96, 2), 12.48 radii from the old end. The old bracket reached only ten radii.
+- Bevel closure: `a_chamfer_reaches_an_oblique_end_plane` requires the exact ordinate −1749/25, not its nearest binary64 value. Each rail is solved independently. If the projected setback or a source plane is irrational, the numerical body keeps the fitted proposal subject to its ordinary admission checks. It makes no exact incidence claim.

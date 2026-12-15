@@ -17,7 +17,8 @@
 //! counted, and the predictor's done-when lines ask for the same work on two
 //! machines (Checkpoint 2 decisions, section 4.5).
 //!
-//! Every position here is a binary64 proposal. The body is assembled beside
+//! Except for rational bevel closures, positions are binary64 proposals.
+//! The body is assembled beside
 //! the exact model, embedded and admitted by the ordinary numerical checks at
 //! the stated tolerance; nothing in this file is authority for the result.
 
@@ -1585,14 +1586,21 @@ struct Scratch<'a> {
 
 impl Scratch<'_> {
     fn vertex(&mut self, at: V) -> Result<VertexId, Refusal> {
-        let point = self
-            .model
-            .geom_mut()
-            .add_point(PointDef::Explicit(exact_point(at)?));
-        Ok(self.model.add_vertex(Vertex {
+        Ok(self.vertex_at(exact_point(at)?))
+    }
+
+    fn vertex_at(&mut self, at: Point3) -> VertexId {
+        let point = self.model.geom_mut().add_point(PointDef::Explicit(at));
+        self.model.add_vertex(Vertex {
             point,
             tolerance: None,
-        }))
+        })
+    }
+
+    fn line_between(&mut self, ends: [VertexId; 2]) -> EdgeId {
+        let [origin, to] = ends.map(|v| self.model.geom().position(self.model.vertex(v).point));
+        let dir = to.minus(&origin);
+        self.edge(Curve::Line(Line { origin, dir }), Sense::Same, ends)
     }
 
     fn edge(&mut self, curve: Curve, sense: Sense, ends: [VertexId; 2]) -> EdgeId {
@@ -1744,7 +1752,50 @@ pub(crate) enum Blend<'a> {
     Round(&'a Rational),
     /// A bevel: for each edge, the face that takes the first setback, and
     /// the two setbacks in millimetres.
-    Flat(&'a BTreeMap<EdgeId, (FaceId, [f64; 2])>),
+    Flat(&'a BTreeMap<EdgeId, (FaceId, [Rational; 2])>),
+}
+
+/// Intersect the rail's two plane equations with the end plane. Moving a
+/// distance d on A, square to the edge, changes B's equation by
+/// ±d |A × B| / |A|. Only that ratio needs a rational square root.
+fn bevel_endpoint(
+    model: &Model,
+    strip: &Strip,
+    side: usize,
+    end: FaceId,
+    setback: &Rational,
+) -> Option<Point3> {
+    let plane = |id| {
+        let face = model.face(id);
+        let Surface::Plane(p) = model.geom().surface(face.surface) else {
+            return None;
+        };
+        let normal = p.normal.as_rational()?;
+        let origin = p.origin.as_rational()?;
+        Some((normal, origin, face.sense))
+    };
+    let (a, origin, _) = plane(strip.faces[side])?;
+    let (b, other, sense) = plane(strip.faces[1 - side])?;
+    let (c, wall, _) = plane(end)?;
+    let axis = a.cross(&b);
+    let det = axis.dot(&c);
+    if det.is_zero() {
+        return None;
+    }
+    let reach = setback * crate::extrude::sqrt(&(axis.norm_squared() / a.norm_squared()))?;
+    let offset = if strip.convex == (sense == Sense::Same) {
+        -reach
+    } else {
+        reach
+    };
+    let rb = b.dot(&other.minus(&origin)) + offset;
+    let rc = c.dot(&wall.minus(&origin));
+    let delta = c.cross(&a).scaled(&rb).plus(&axis.scaled(&rc));
+    Some(
+        origin
+            .plus(&delta.scaled(&(Rational::from_i64(1) / det)))
+            .to_real(),
+    )
 }
 
 /// The part of the construction that has no case for an input.
@@ -1881,11 +1932,12 @@ pub(crate) fn construct(
         let made = match blend {
             Blend::Round(radius) => strip(model, body, &fan, *edge, radius.to_f64_nearest(), dec)?,
             Blend::Flat(setbacks) => {
-                let (first, [one, other]) = setbacks[edge];
+                let (first, distances) = &setbacks[edge];
+                let [one, other] = distances.each_ref().map(Rational::to_f64_nearest);
                 let leads = fan
                     .faces
                     .get(edge)
-                    .is_some_and(|faces| faces.first().is_some_and(|(face, _)| *face == first));
+                    .is_some_and(|faces| faces.first().is_some_and(|(face, _)| face == first));
                 let ordered = if leads { [one, other] } else { [other, one] };
                 bevel(model, body, &fan, *edge, ordered, dec)?
             }
@@ -2025,14 +2077,21 @@ pub(crate) fn construct(
         let points = found.cut.points();
         let from = points[0];
         let to = *points.last().expect("cut has two ends");
-        let ends = [scratch.vertex(from)?, scratch.vertex(to)?];
         let (strip, end) = found.end;
-        let cut = match &found.cut {
-            EndCut::Line(_) => {
-                let origin = exact_point(from)?;
-                let dir = exact_point(to)?.minus(&origin);
-                scratch.edge(Curve::Line(Line { origin, dir }), Sense::Same, ends)
+        let mut endpoint = |side: usize, at| {
+            if let (Blend::Flat(setbacks), EndCut::Line(_)) = (blend, &found.cut) {
+                let band = &strips[strip];
+                let (first, distances) = &setbacks[&band.edge];
+                let distance = &distances[usize::from(band.faces[side] != *first)];
+                if let Some(point) = bevel_endpoint(model, band, side, found.face, distance) {
+                    return Ok(scratch.vertex_at(point));
+                }
             }
+            scratch.vertex(at)
+        };
+        let ends = [endpoint(0, from)?, endpoint(1, to)?];
+        let cut = match &found.cut {
+            EndCut::Line(_) => scratch.line_between(ends),
             EndCut::Fitted(samples) => {
                 scratch.shared(&Shared::Fitted(samples.clone()), from, to, ends, dec)?
             }
@@ -2059,6 +2118,9 @@ pub(crate) fn construct(
                 return miss(Part::End, "a strip end has no closing");
             };
             let edge = match strip.spine {
+                Spine::Line { .. } if matches!(strip.profile, Profile::Flat { .. }) => {
+                    scratch.line_between([from, to])
+                }
                 Spine::Line { .. } => scratch.edge(
                     Curve::Line(Line {
                         origin: exact_point(from_at)?,

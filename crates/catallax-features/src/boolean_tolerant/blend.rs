@@ -287,7 +287,7 @@ impl Source {
 
 /// The edges a selection names, and for a bevel the face of each that takes
 /// the first setback with the two setbacks in millimetres.
-type Selected = (Vec<EdgeId>, BTreeMap<EdgeId, (FaceId, [f64; 2])>);
+type Selected = (Vec<EdgeId>, BTreeMap<EdgeId, (FaceId, [Rational; 2])>);
 
 fn select(
     read: &Source,
@@ -475,10 +475,7 @@ fn select(
                     .find(|(face, ..)| operand.group_of[*face] == first)
                     .expect("the piece has both faces of its physical edge")
                     .0;
-                setbacks.insert(
-                    id,
-                    (read.faces[face], (*distances).map(Rational::to_f64_nearest)),
-                );
+                setbacks.insert(id, (read.faces[face], (*distances).map(Clone::clone)));
             }
         }
     }

@@ -6,8 +6,7 @@ use catallax_numbers::{Ball, NumericalCheck};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Line, Plane, RationalAtlas, RationalPatch, SplineSupport,
 };
-use catallax_topology::numerical::CopyTag;
-use std::collections::BTreeSet;
+use catallax_topology::numerical::{CopyTag, index_native_trim};
 
 mod spline;
 
@@ -44,7 +43,7 @@ pub(super) fn source_trims<'a>(
             .enumerate()
             .map(|(i, face)| (face.key.as_str(), i))
             .collect::<BTreeMap<_, _>>();
-        let mut uses = BTreeSet::new();
+        let mut uses = BTreeMap::new();
         for binding in body.native_trims() {
             dec.charge_work(1)?;
             let &edge = edges
@@ -69,12 +68,7 @@ pub(super) fn source_trims<'a>(
                     "native trim address names a different edge",
                 ));
             }
-            if !uses.insert((face, binding.boundary, binding.use_index)) {
-                return Err(Refusal::new(
-                    "numerical.invalid-trim",
-                    "duplicate native trim binding",
-                ));
-            }
+            index_native_trim(&mut uses, face, &d.faces[face], &d.edges[edge], binding)?;
             sources.resolved.push(ResolvedTrim { face, edge });
         }
         if !has_circle {
@@ -544,12 +538,6 @@ pub(super) fn build(
             } else {
                 (parameters, &edge.parameters, None)
             };
-            if matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1] {
-                return Err(bad(
-                    "unsupported",
-                    "a closed ellipse with a fitted pcurve needs a jointly representable full-period knot domain",
-                ));
-            }
             trim.curve =
                 spline::uv_curve(&trim.curve, from, to, winding, &mut errors, options, w.dec)?;
         }

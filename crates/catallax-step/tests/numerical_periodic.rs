@@ -572,11 +572,7 @@ fn stale_handover_native_trim_addresses_are_refused() {
         let mut bytes = encoded.clone();
         bytes[offset..offset + original.len()]
             .copy_from_slice(&address(face, boundary, slot, edge));
-        let digest = catallax_import::sha256_hex(&bytes[..digest_start]);
-        for (i, byte) in bytes[digest_start..].iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap();
-        }
-        let restored: n::NumericalBody = transfer::decode(&bytes, &mut dec).unwrap();
+        let restored = decode_edited_handover(bytes, &mut dec);
         let trim = &restored.native_trims()[index];
         assert_eq!(
             (
@@ -591,6 +587,87 @@ fn stale_handover_native_trim_addresses_are_refused() {
         assert_eq!(error.code, code);
         assert_eq!(error.detail, detail);
     }
+}
+
+fn decode_edited_handover(mut bytes: Vec<u8>, dec: &mut Decider) -> n::NumericalBody {
+    let digest_start = bytes.len() - 32;
+    let digest = catallax_import::sha256_hex(&bytes[..digest_start]);
+    for (i, byte) in bytes[digest_start..].iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    catallax_numbers::transfer::decode(&bytes, dec).unwrap()
+}
+
+#[test]
+fn stale_handover_rim_cannot_extend_its_curve_to_the_finite_edge() {
+    use catallax_numbers::transfer;
+    use catallax_shapes::BSplineCurve;
+    use fixture::q;
+
+    let mut dec = Decider::default();
+    let body = winding_bore::body(0, false, &mut dec);
+    let mut bindings = body.native_trims().to_vec();
+    let rim = &mut bindings[0].curve;
+    let [start, end] = rim.domain().map(Rational::clone);
+    let half = &end / &q("2");
+    let quarter = &half / &q("2");
+    let knots = |middle: &Rational, end: &Rational| {
+        vec![
+            start.clone(),
+            start.clone(),
+            middle.clone(),
+            end.clone(),
+            end.clone(),
+        ]
+    };
+    let full = knots(&half, &end);
+    let short = knots(&quarter, &half);
+    let first = rim.control(0).clone();
+    let last = rim.control(1).clone();
+    *rim = BSplineCurve::new(
+        1,
+        full.clone(),
+        vec![
+            first.clone(),
+            Point3::new(2.into(), first.y, 0.into()),
+            last,
+        ],
+        vec![1.into(); 3],
+        &mut dec,
+    )
+    .unwrap();
+    let body = n::build_with_native_trims(
+        body.definition().clone(),
+        bindings,
+        body.options().clone(),
+        &mut dec,
+    )
+    .unwrap();
+    output::build(&body, &Default::default(), &mut dec).unwrap();
+
+    let mut encoded = transfer::encode(&body, &mut dec).unwrap();
+    let knot_record = |knots: &Vec<Rational>, dec: &mut Decider| {
+        let archive = transfer::encode(knots, dec).unwrap();
+        let root_size = 12 + 8 + std::any::type_name::<Vec<Rational>>().len() + 2 * 8;
+        archive[root_size..archive.len() - 32].to_vec()
+    };
+    let original = knot_record(&full, &mut dec);
+    let replacement = knot_record(&short, &mut dec);
+    let mut offsets = encoded
+        .windows(original.len())
+        .enumerate()
+        .filter_map(|(offset, window)| (window == original).then_some(offset));
+    let offset = offsets.next().unwrap();
+    assert_eq!(offsets.next(), None);
+    encoded.splice(offset..offset + original.len(), replacement);
+    let restored = decode_edited_handover(encoded, &mut dec);
+    assert_eq!(restored.native_trims()[0].curve.knots(), short);
+    let error = output::build(&restored, &Default::default(), &mut dec).unwrap_err();
+    assert_eq!(error.code, "numerical.invalid-trim");
+    assert_eq!(
+        error.detail,
+        "native trim does not cover the complete finite edge interval"
+    );
 }
 
 #[test]

@@ -29,6 +29,42 @@ pub struct NumericalNativeTrim {
     pub tag: CopyTag,
 }
 
+/// Check and index a native trim after resolving its face, slot and edge.
+pub fn index_native_trim<'a>(
+    curves: &mut BTreeMap<(usize, usize, usize), &'a BSplineCurve>,
+    face_index: usize,
+    face: &NumericalFace,
+    edge: &NumericalEdge,
+    binding: &'a NumericalNativeTrim,
+) -> Result<(), Refusal> {
+    if matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1] {
+        return Err(bad(
+            "trim",
+            "a complete ellipse rim requires its elementary trim",
+        ));
+    }
+    if matches!(face.surface, Surface::EllipticCylinder(_)) && matches!(edge.curve, Curve::Line(_))
+    {
+        return Err(bad(
+            "trim",
+            "an elliptic wall seam requires its elementary trim",
+        ));
+    }
+    let [lo, hi] = binding.curve.domain();
+    if edge.parameters.iter().any(|t| t < lo || t > hi) {
+        return Err(bad(
+            "trim",
+            "native trim does not cover the complete finite edge interval",
+        ));
+    }
+    let address = (face_index, binding.boundary, binding.use_index);
+    let std::collections::btree_map::Entry::Vacant(slot) = curves.entry(address) else {
+        return Err(bad("trim", "duplicate native trim binding"));
+    };
+    slot.insert(&binding.curve);
+    Ok(())
+}
+
 /// Continuous edge bounds tied to the body that supplied the face copies.
 pub struct BooleanEdgeBounds<'a> {
     source: &'a NumericalBody,
@@ -109,34 +145,13 @@ impl<'a> Index<'a> {
             if edge.key != binding.edge {
                 return Err(bad("trim", "native trim address names a different edge"));
             }
-            if matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1] {
-                return Err(bad(
-                    "trim",
-                    "a complete ellipse rim requires its elementary trim",
-                ));
-            }
-            if matches!(definition.faces[face].surface, Surface::EllipticCylinder(_))
-                && matches!(edge.curve, Curve::Line(_))
-            {
-                return Err(bad(
-                    "trim",
-                    "an elliptic wall seam requires its elementary trim",
-                ));
-            }
-            let [lo, hi] = binding.curve.domain();
-            if edge.parameters.iter().any(|t| t < lo || t > hi) {
-                return Err(bad(
-                    "trim",
-                    "native trim does not cover the complete finite edge interval",
-                ));
-            }
-            if index
-                .curves
-                .insert((face, binding.boundary, binding.use_index), &binding.curve)
-                .is_some()
-            {
-                return Err(bad("trim", "duplicate native trim binding"));
-            }
+            index_native_trim(
+                &mut index.curves,
+                face,
+                &definition.faces[face],
+                edge,
+                binding,
+            )?;
             index
                 .tags
                 .insert((face, binding.boundary, binding.use_index), &binding.tag);

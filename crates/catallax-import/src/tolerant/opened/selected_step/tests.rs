@@ -614,6 +614,12 @@ fn assert_selected_winding_bore(parsed: &ParsedStep, occurrence: u64) -> u64 {
     let [(wall, bounds)] = walls.as_slice() else {
         panic!("expected one spline wall on solid #{root}");
     };
+    let carrier = parsed
+        .spline_surface(*wall, &r("1"), &mut dec)
+        .unwrap()
+        .to_surface(&mut dec)
+        .unwrap();
+    let knots = carrier.knots();
     let [bound] = bounds.as_slice() else {
         panic!("expected one wall bound");
     };
@@ -623,7 +629,7 @@ fn assert_selected_winding_bore(parsed: &ParsedStep, occurrence: u64) -> u64 {
     let Topology::EdgeLoop(uses) = parsed.topology(loop_id, &mut dec).unwrap() else {
         panic!("expected a wall edge loop");
     };
-    let mut heights = Vec::new();
+    let mut rims = Vec::new();
     for edge_use in uses {
         let Topology::OrientedEdge(edge, _) = parsed.topology(edge_use, &mut dec).unwrap() else {
             panic!("expected an oriented edge");
@@ -702,10 +708,37 @@ fn assert_selected_winding_bore(parsed: &ParsedStep, occurrence: u64) -> u64 {
             spline.controls(),
             &[[r("0"), z.clone(), r("0")], [r("4"), z.clone(), r("0")]]
         );
-        heights.push(z);
+        let pcurve = spline.to_curve(&mut dec).unwrap();
+        let middle = &(lo + hi) / &r("2");
+        let samples = [lo.clone(), middle, hi.clone()].map(|parameter| {
+            let uv = pcurve.point_at(&parameter.into(), &mut dec).unwrap();
+            let [u, v, _] = uv.rational_components().unwrap();
+            let point = [u, v];
+            let span = carrier
+                .span_indices()
+                .find(|span| {
+                    (0..2).all(|axis| {
+                        let i = span[axis];
+                        &knots[axis][i] <= point[axis] && point[axis] <= &knots[axis][i + 1]
+                    })
+                })
+                .unwrap_or_else(|| panic!("rim parameter maps outside wall #{wall}: {point:?}"));
+            carrier
+                .rational_point_on_span(span, point, &mut dec)
+                .unwrap()
+        });
+        rims.push((z, samples));
     }
-    heights.sort();
-    assert_eq!(heights, [r("0"), r("1")]);
+    rims.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        rims,
+        [r("0"), r("1")].map(|height| {
+            let anchor = [r("1"), r("0"), height.clone()];
+            let opposite = [r("-1"), r("0"), height.clone()];
+            (height, [anchor.clone(), opposite, anchor])
+        }),
+        "winding rim heights and carrier points at both selectors and their midpoint on solid #{root}"
+    );
     root
 }
 

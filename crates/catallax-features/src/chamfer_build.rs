@@ -819,7 +819,8 @@ pub(crate) fn build(
                 }
                 let mut side = None;
                 for p in region_points(model, run) {
-                    let s = sign(&(p.minus(&a).dot(&axis) * Real::from_i64(2) - &middle), dec)?;
+                    let projected = p.minus(&a).dot(&axis) * Real::from_i64(2);
+                    let s = sign(&(&projected - &middle), dec)?;
                     if s == Sign::Zero || side.is_some_and(|previous| previous != s) {
                         return Ok(None);
                     }

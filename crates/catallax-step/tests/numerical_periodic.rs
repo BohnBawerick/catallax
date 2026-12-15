@@ -507,48 +507,68 @@ fn stale_handover_native_trim_addresses_are_refused() {
         ]
         .concat()
     };
-    let original = address(
-        &binding.face,
-        binding.boundary,
-        binding.use_index,
-        &binding.edge,
-    );
     let encoded = transfer::encode(&body, &mut dec).unwrap();
     let digest_start = encoded.len() - 32;
-    let offset = encoded[..digest_start]
-        .windows(original.len())
-        .rposition(|window| window == original)
-        .unwrap();
     let missing_edge = "x".repeat(binding.edge.len());
     let missing_face = "x".repeat(binding.face.len());
     let face = binding.face.as_str();
     let edge = binding.edge.as_str();
     let stale_slot = "native trim has a stale loop/use address";
-    for (face, boundary, slot, edge, detail) in [
+    let rounding = "step.numerical-rounding-topology";
+    let seam = &body.native_trims()[1];
+    let second_seam = &body.native_trims()[3];
+    assert_eq!(seam.edge, second_seam.edge);
+    for (index, face, boundary, slot, edge, code, detail) in [
         (
+            0,
             face,
             0,
             0,
             missing_edge.as_str(),
+            rounding,
             "native trim lost its stable edge",
         ),
         (
+            0,
             missing_face.as_str(),
             0,
             0,
             edge,
+            rounding,
             "native trim lost its stable face",
         ),
-        (face, 10, 0, edge, stale_slot),
-        (face, 0, 10, edge, stale_slot),
+        (0, face, 10, 0, edge, rounding, stale_slot),
+        (0, face, 0, 10, edge, rounding, stale_slot),
         (
+            0,
             face,
             0,
             0,
             "rim-1",
+            rounding,
             "native trim address names a different edge",
         ),
+        (
+            3,
+            &seam.face,
+            seam.boundary,
+            seam.use_index,
+            &seam.edge,
+            "numerical.invalid-trim",
+            "duplicate native trim binding",
+        ),
     ] {
+        let binding = &body.native_trims()[index];
+        let original = address(
+            &binding.face,
+            binding.boundary,
+            binding.use_index,
+            &binding.edge,
+        );
+        let offset = encoded[..digest_start]
+            .windows(original.len())
+            .rposition(|window| window == original)
+            .unwrap();
         let mut bytes = encoded.clone();
         bytes[offset..offset + original.len()]
             .copy_from_slice(&address(face, boundary, slot, edge));
@@ -557,7 +577,7 @@ fn stale_handover_native_trim_addresses_are_refused() {
             *byte = u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).unwrap();
         }
         let restored: n::NumericalBody = transfer::decode(&bytes, &mut dec).unwrap();
-        let trim = &restored.native_trims()[0];
+        let trim = &restored.native_trims()[index];
         assert_eq!(
             (
                 trim.face.as_str(),
@@ -568,7 +588,7 @@ fn stale_handover_native_trim_addresses_are_refused() {
             (face, boundary, slot, edge)
         );
         let error = output::build(&restored, &Default::default(), &mut dec).unwrap_err();
-        assert_eq!(error.code, "step.numerical-rounding-topology");
+        assert_eq!(error.code, code);
         assert_eq!(error.detail, detail);
     }
 }

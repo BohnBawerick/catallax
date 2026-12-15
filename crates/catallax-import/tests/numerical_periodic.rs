@@ -2,6 +2,10 @@
 mod common;
 #[path = "../../catallax-topology/tests/common/periodic.rs"]
 mod fixture;
+#[path = "../../catallax-topology/tests/common/unit_circle.rs"]
+mod unit_circle;
+#[path = "../../catallax-topology/tests/common/winding_bore.rs"]
+mod winding_bore;
 use catallax_import::{
     numerical::{self, StepImport},
     sha256_hex,
@@ -10,6 +14,63 @@ use catallax_numbers::Decider;
 use catallax_recipe::StepId;
 use catallax_step::numerical::{self as output, NumericalStepOptions};
 use catallax_topology::numerical as n;
+
+#[test]
+fn p22_opened_winding_bore_requires_an_exact_authored_seam() {
+    use catallax_import::tolerant::opened::{self, BodyView};
+
+    let mut dec = Decider::default();
+    let body = winding_bore::body(0, false, &mut dec);
+    let step = output::build(&body, &Default::default(), &mut dec).unwrap();
+    let written = std::str::from_utf8(step.bytes()).unwrap();
+    let mut source = written.to_owned();
+    for wrapper in written
+        .lines()
+        .filter(|line| line.contains("=SURFACE_CURVE(") || line.contains("=SEAM_CURVE("))
+    {
+        let id = wrapper.split_once('=').unwrap().0;
+        let curve = refs(wrapper)[0];
+        let edge = written
+            .lines()
+            .find(|line| line.contains("=EDGE_CURVE(") && line.contains(&format!(",{id},")))
+            .unwrap();
+        source = source.replace(
+            edge,
+            &edge.replace(&format!(",{id},"), &format!(",#{curve},")),
+        );
+    }
+    let open = |source: &str| {
+        catallax_numbers::with_operation_budget(u64::MAX, || {
+            opened::open_step(
+                source.as_bytes(),
+                &sha256_hex(source.as_bytes()),
+                &StepId::new("authored-seam").unwrap(),
+                Default::default(),
+                &mut Decider::default(),
+            )
+        })
+        .0
+        .unwrap()
+    };
+    let aligned = open(&source);
+    assert!(
+        matches!(aligned.body(0), Some(BodyView::Numerical(_))),
+        "{:?}",
+        aligned.bodies()[0]
+    );
+
+    let (prefix, rest) = source.split_once("RATIONAL_B_SPLINE_SURFACE(((").unwrap();
+    let (weights, suffix) = rest.split_once(")))REPRESENTATION_ITEM").unwrap();
+    let (_, interior) = weights.split_once("),").unwrap();
+    let (interior, _) = interior.rsplit_once(",(").unwrap();
+    let mismatched = format!(
+        "{prefix}RATIONAL_B_SPLINE_SURFACE(((1.,1.00000000000000001),{interior},(1.00000000000000001,1.00000000000000003)))REPRESENTATION_ITEM{suffix}"
+    );
+    assert!(matches!(
+        open(&mismatched).body(0),
+        Some(BodyView::Tolerant { .. } | BodyView::Surfaces { .. })
+    ));
+}
 
 fn refs(line: &str) -> Vec<u64> {
     line.split_once('=')

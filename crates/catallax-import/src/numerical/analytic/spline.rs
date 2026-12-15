@@ -1215,6 +1215,21 @@ impl Carrier {
         limit: f64,
         dec: &mut Decider,
     ) -> Result<BSplineCurve, ImportError> {
+        let [nu, nv] = self.source.control_count();
+        let (count, step, across) = if axis == 0 {
+            (nv, 1, (nu - 1) * nv)
+        } else {
+            (nu, nv, nv - 1)
+        };
+        let weights = self.source.weights();
+        for i in (0..count).map(|i| i * step) {
+            dec.charge_work(1)?;
+            if &weights[i] * &weights[across] != &weights[i + across] * &weights[0] {
+                return Err(unsupported(
+                    "opposite rational chart rows have different seam parameters",
+                ));
+            }
+        }
         const CELLS: i64 = 1024;
         let range = interval.each_ref().map(f64_of);
         let increasing = ends[0][axis] < ends[1][axis];
@@ -1383,19 +1398,6 @@ impl Carrier {
         } else {
             (0..nu).map(|i| i * nv).collect()
         };
-        // Equal end controls alone do not identify a rational seam. Their
-        // weights must yield the same parameterization on both sides.
-        let stride = if axis == 0 { (nu - 1) * nv } else { nv - 1 };
-        let weights = self.source.weights();
-        for &i in &row {
-            dec.charge_work(1)?;
-            if &weights[i] * &weights[stride] != &weights[i + stride] * &weights[0] {
-                return Err(refused(
-                    face,
-                    "opposite rational chart rows have different seam parameters",
-                ));
-            }
-        }
         let curve = RationalSplineCurve::new(
             self.source.degrees()[other],
             self.source.knots()[other].to_vec(),

@@ -45,7 +45,6 @@ enum Storage {
     Certified {
         model: Box<Model>,
         body: BodyId,
-        repaired_faces: Option<Arc<[crate::Face]>>,
     },
     Numerical(Box<StepImport>),
     /// Extended admission replaced this native geometry. Its slot determines
@@ -67,6 +66,7 @@ pub struct BodyOutcome {
     upgrade_refusal: Option<Error>,
     first_blocker: Option<admission::NativeStage>,
     source_repairs: Vec<SourceRepair>,
+    repaired_faces: Option<Arc<[crate::Face]>>,
 }
 impl BodyOutcome {
     fn retained() -> Self {
@@ -81,6 +81,7 @@ impl BodyOutcome {
             upgrade_refusal: None,
             first_blocker: None,
             source_repairs: Vec::new(),
+            repaired_faces: None,
         }
     }
     fn publish_source_repairs(&mut self, original: &ImportRefusal, repairs: Vec<SourceRepair>) {
@@ -130,10 +131,7 @@ impl BodyOutcome {
         &self.source_repairs
     }
     pub(crate) fn repaired_faces(&self) -> Option<&Arc<[crate::Face]>> {
-        match &self.storage {
-            Storage::Certified { repaired_faces, .. } => repaired_faces.as_ref(),
-            _ => None,
-        }
+        self.repaired_faces.as_ref()
     }
 }
 
@@ -362,10 +360,10 @@ fn strict_retry_with_joined_loops(
             } else {
                 Tier::ValidSolid
             };
+            outcome.repaired_faces = built.incidence_faces.map(Arc::from);
             outcome.storage = Storage::Certified {
                 model: Box::new(model),
                 body,
-                repaired_faces: built.incidence_faces.map(Arc::from),
             };
             Ok(None)
         }
@@ -705,7 +703,43 @@ fn admit_spline_candidates(
             .into_iter()
             .flatten();
         if !admit_spline_family(parsed, result, established.chain(original), family, dec) {
-            break;
+            return;
+        }
+    }
+    // Keep every earlier admission. The legacy family checks the new chart
+    // and declines faces with authored pcurves on the original chart.
+    for (&index, candidate) in spline.checked.iter_mut().chain(
+        native
+            .iter_mut()
+            .map(|(index, candidate)| (&*index, candidate)),
+    ) {
+        if !matches!(
+            result.bodies[index].storage,
+            Storage::Source | Storage::Tolerant(_)
+        ) {
+            continue;
+        }
+        let changes = match repair::move_seams(&mut candidate.definition, dec) {
+            Ok(changes) if changes.is_empty() => continue,
+            Ok(changes) => changes,
+            Err(error) => {
+                result.bodies[index].upgrade_refusal = Some(error.into());
+                return;
+            }
+        };
+        if !admit_spline_family(
+            parsed,
+            result,
+            std::iter::once((&index, &mut *candidate)),
+            SplineFamily::Legacy,
+            dec,
+        ) {
+            return;
+        }
+        let outcome = &mut result.bodies[index];
+        if matches!(outcome.storage, Storage::Numerical(_)) {
+            outcome.repaired_faces = candidate.definition.solids.pop().map(|s| s.faces.into());
+            outcome.publish_source_repairs(&candidate.refusal, changes);
         }
     }
 }
@@ -1152,10 +1186,8 @@ fn repaired_retry(
     if outcome.tier == Tier::ValidSolid {
         outcome.tier = Tier::RepairedSolid;
     }
-    if let Storage::Certified { repaired_faces, .. } = &mut outcome.storage
-        && repaired_faces.is_none()
-    {
-        *repaired_faces = repaired
+    if outcome.repaired_faces.is_none() {
+        outcome.repaired_faces = repaired
             .solids
             .into_iter()
             .next()

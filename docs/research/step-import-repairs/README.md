@@ -14,6 +14,8 @@ The historical comparison below is recorded in `d7eac730`. Both the main baselin
 
 ## Current fixture outcomes
 
+For `tube-seam-inside-a-face`, the chart on face `#137` now starts at knot 1, an existing vertical edge. The two other lateral charts keep their original seams. The retry requires identical end controls and weights and rechecks the numerical solid.
+
 The shared certified path and the per-body retry both retain projected faces. The box regression raises the bottom support by 0.000001 mm: `DirectSolid::faces()` sees the checked height and `source_faces()` keeps zero.
 
 The pocket and short roof tests use the default opener and produce checked solids. The roof grows by 1/62 of the original span at each end.

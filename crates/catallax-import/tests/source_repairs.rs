@@ -139,6 +139,25 @@ fn a_joined_pocket_keeps_its_projected_bottom_in_the_editor() {
 }
 
 #[test]
+fn a_closed_patch_moves_its_seam_to_the_edge_of_the_crossing_face() {
+    let file = open("tube-seam-inside-a-face.step");
+    let Some(BodyView::Numerical(body)) = file.body(0) else {
+        panic!("expected a checked tube, got {:?}", file.bodies()[0]);
+    };
+    assert_eq!(body.kind(), BodyKind::Solid);
+    assert_eq!(body.definition().faces.len(), 5);
+    assert_eq!(
+        file.bodies()[0].source_repairs(),
+        [SourceRepair::MovedSeam {
+            face: "#137".into(),
+            axis: 0,
+            knot: "1".into(),
+        }]
+    );
+    catallax_step::numerical::build(body, &Default::default(), &mut Decider::default()).unwrap();
+}
+
+#[test]
 fn a_patch_short_of_its_trims_is_continued_exactly_to_the_corners() {
     let file = open("twisted-roof-short-of-its-trims.step");
     assert!(

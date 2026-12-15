@@ -30,6 +30,15 @@ pub enum SourceRepair {
         /// The vertices the bounds touched at.
         vertices: Vec<String>,
     },
+    /// A closed spline chart cut at an existing trim instead of inside the face.
+    MovedSeam {
+        /// STEP face whose chart changed.
+        face: String,
+        /// Parameter direction, zero for u and one for v.
+        axis: usize,
+        /// Parameter of the new cut on the original chart.
+        knot: String,
+    },
     /// A spline patch continued past one end of its knot range, as its end
     /// span's polynomial over a longer interval, to reach the face's
     /// corners. The patch is unchanged on its old range.
@@ -98,6 +107,125 @@ pub(super) fn repaired(
         repairs.extend(extend_patch(face, dec)?);
     }
     Ok((!repairs.is_empty()).then_some((file, repairs)))
+}
+
+/// Retry only a chart whose old seam meets both rims inside the face.
+/// Rotating a clamped net at a full-multiplicity internal knot preserves
+/// every polynomial span, including its length and homogeneous weights.
+pub(super) fn move_seams(
+    file: &mut StepFile,
+    dec: &mut Decider,
+) -> Result<Vec<SourceRepair>, Refusal> {
+    let mut changes = Vec::new();
+    let [solid] = file.solids.as_mut_slice() else {
+        return Ok(changes);
+    };
+    for face in &mut solid.faces {
+        let Surface::BSpline(patch) = &mut face.surface else {
+            continue;
+        };
+        let [boundary] = face.loops.as_slice() else {
+            continue;
+        };
+        for axis in 0..2 {
+            if patch.closed[axis] != Some(true) {
+                continue;
+            }
+            if let Some((surface, knot)) = rotate(&patch.geometry, axis, boundary, dec)? {
+                patch.geometry = surface;
+                changes.push(SourceRepair::MovedSeam {
+                    face: face.name.clone(),
+                    axis,
+                    knot,
+                });
+            }
+        }
+    }
+    Ok(changes)
+}
+
+fn rotate(
+    surface: &RationalSplineSurface,
+    axis: usize,
+    boundary: &FaceLoop,
+    dec: &mut Decider,
+) -> Result<Option<(RationalSplineSurface, String)>, Refusal> {
+    let count = surface.control_count();
+    let along = count[axis];
+    let across = count[1 - axis];
+    let degree = surface.degrees()[axis];
+    let knots = surface.knots()[axis];
+    let [lo, hi] = surface.domain()[axis];
+    if degree == 0 || &knots[0] != lo || knots.last() != Some(hi) {
+        return Ok(None);
+    }
+    let index = |i: usize, j: usize| {
+        if axis == 0 {
+            i * across + j
+        } else {
+            j * along + i
+        }
+    };
+    let controls = surface.controls();
+    let weights = surface.weights();
+    dec.charge_work((across + knots.len() + boundary.edges.len()) as u64)?;
+    if (0..across).any(|j| {
+        let (a, b) = (index(0, j), index(along - 1, j));
+        controls[a] != controls[b] || weights[a] != weights[b]
+    }) {
+        return Ok(None);
+    }
+    let ends = |i| [&controls[index(i, 0)], &controls[index(i, across - 1)]];
+    let bridges = |i| {
+        let [a, b] = ends(i);
+        boundary.edges.iter().any(|e| {
+            (&e.start.point == a && &e.end.point == b) || (&e.start.point == b && &e.end.point == a)
+        })
+    };
+    if bridges(0)
+        || !ends(0).iter().all(|p| {
+            boundary
+                .edges
+                .iter()
+                .any(|e| &e.start.point == *p || &e.end.point == *p)
+        })
+    {
+        return Ok(None);
+    }
+    let mut first = degree + 1;
+    while first < along {
+        let cut = &knots[first];
+        let after = knots.partition_point(|k| k <= cut);
+        let shift = first - 1;
+        dec.charge_work(boundary.edges.len() as u64)?;
+        if after - first != degree || !bridges(shift) {
+            first = after;
+            continue;
+        }
+        dec.charge_work((controls.len() + knots.len()) as u64)?;
+        let mut next = Vec::with_capacity(knots.len());
+        next.extend(std::iter::repeat_n(lo.clone(), degree + 1));
+        next.extend(knots[after..along].iter().map(|k| lo + &(k - cut)));
+        next.extend(std::iter::repeat_n(lo + &(hi - cut), degree));
+        next.extend(knots[degree + 1..first].iter().map(|k| hi + &(k - cut)));
+        next.extend(std::iter::repeat_n(hi.clone(), degree + 1));
+        let mut both = [Vec::new(), Vec::new()];
+        both[axis] = next;
+        both[1 - axis] = surface.knots()[1 - axis].to_vec();
+        let mut points = Vec::with_capacity(controls.len());
+        let mut mass = Vec::with_capacity(weights.len());
+        for u in 0..count[0] {
+            for v in 0..count[1] {
+                let at = [u, v];
+                let old = index((at[axis] + shift) % (along - 1), at[1 - axis]);
+                points.push(controls[old].clone());
+                mass.push(weights[old].clone());
+            }
+        }
+        let moved = RationalSplineSurface::new(surface.degrees(), both, count, points, mass, dec)?;
+        return Ok(Some((moved, cut.to_string())));
+    }
+    Ok(None)
 }
 
 fn start(edge: &OrientedEdge) -> &Vertex {

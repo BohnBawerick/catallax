@@ -496,17 +496,6 @@ fn stale_handover_native_trim_addresses_are_refused() {
     let mut dec = Decider::default();
     let body = winding_bore::body(0, false, &mut dec);
     let binding = &body.native_trims()[0];
-    let address = |face: &str, boundary: usize, slot: usize, edge: &str| {
-        [
-            &(face.len() as u64).to_le_bytes()[..],
-            face.as_bytes(),
-            &(boundary as u64).to_le_bytes(),
-            &(slot as u64).to_le_bytes(),
-            &(edge.len() as u64).to_le_bytes(),
-            edge.as_bytes(),
-        ]
-        .concat()
-    };
     let encoded = transfer::encode(&body, &mut dec).unwrap();
     let digest_start = encoded.len() - 32;
     let missing_edge = "x".repeat(binding.edge.len());
@@ -559,7 +548,7 @@ fn stale_handover_native_trim_addresses_are_refused() {
         ),
     ] {
         let binding = &body.native_trims()[index];
-        let original = address(
+        let original = handover_trim_address(
             &binding.face,
             binding.boundary,
             binding.use_index,
@@ -571,7 +560,7 @@ fn stale_handover_native_trim_addresses_are_refused() {
             .unwrap();
         let mut bytes = encoded.clone();
         bytes[offset..offset + original.len()]
-            .copy_from_slice(&address(face, boundary, slot, edge));
+            .copy_from_slice(&handover_trim_address(face, boundary, slot, edge));
         let restored = decode_edited_handover(bytes, &mut dec);
         let trim = &restored.native_trims()[index];
         assert_eq!(
@@ -587,6 +576,18 @@ fn stale_handover_native_trim_addresses_are_refused() {
         assert_eq!(error.code, code);
         assert_eq!(error.detail, detail);
     }
+}
+
+fn handover_trim_address(face: &str, boundary: usize, slot: usize, edge: &str) -> Vec<u8> {
+    [
+        &(face.len() as u64).to_le_bytes()[..],
+        face.as_bytes(),
+        &(boundary as u64).to_le_bytes(),
+        &(slot as u64).to_le_bytes(),
+        &(edge.len() as u64).to_le_bytes(),
+        edge.as_bytes(),
+    ]
+    .concat()
 }
 
 fn decode_edited_handover(mut bytes: Vec<u8>, dec: &mut Decider) -> n::NumericalBody {
@@ -668,6 +669,48 @@ fn stale_handover_rim_cannot_extend_its_curve_to_the_finite_edge() {
         error.detail,
         "native trim does not cover the complete finite edge interval"
     );
+}
+
+#[test]
+fn stale_handover_rim_cannot_use_the_opposite_rims_pcurve() {
+    let mut dec = Decider::default();
+    let body = winding_bore::body(0, false, &mut dec);
+    let mut encoded = catallax_numbers::transfer::encode(&body, &mut dec).unwrap();
+    let curve_range = |bytes: &[u8], pair: &[n::NumericalNativeTrim]| {
+        let address = |binding: &n::NumericalNativeTrim| {
+            handover_trim_address(
+                &binding.face,
+                binding.boundary,
+                binding.use_index,
+                &binding.edge,
+            )
+        };
+        let offset = |key: &[u8]| {
+            bytes[..bytes.len() - 32]
+                .windows(key.len())
+                .rposition(|window| window == key)
+                .unwrap()
+        };
+        let key = address(&pair[0]);
+        offset(&key) + key.len()..offset(&address(&pair[1]))
+    };
+    let bindings = body.native_trims();
+    let lower = curve_range(&encoded, &bindings[0..2]);
+    let upper = curve_range(&encoded, &bindings[2..4]);
+    assert_eq!(lower.len(), upper.len());
+    encoded.copy_within(upper, lower.start);
+    let restored = decode_edited_handover(encoded, &mut dec);
+    let rim = &restored.native_trims()[0];
+    assert_eq!(rim.edge, "rim-0");
+    assert_eq!(rim.curve.knots(), bindings[0].curve.knots());
+    assert!(
+        rim.curve
+            .controls()
+            .all(|uv| uv.y.as_rational() == Some(1.into()))
+    );
+    let error = output::build(&restored, &Default::default(), &mut dec).unwrap_err();
+    assert_eq!(error.code, "numbers.numerical-tolerance-exceeded");
+    assert!(error.detail.contains("trim.native-endpoint-position"));
 }
 
 #[test]

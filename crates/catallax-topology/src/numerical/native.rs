@@ -65,6 +65,41 @@ pub fn index_native_trim<'a>(
     Ok(())
 }
 
+/// Recheck the geometry of one resolved native trim against the admission limit.
+pub fn check_native_trim_geometry(
+    face: &NumericalFace,
+    trim: &NumericalTrim,
+    edge: &NumericalEdge,
+    curve: &BSplineCurve,
+    limit: &Rational,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    let scope = format!("face {:?}, edge {:?}", face.key, edge.key);
+    let endpoint_check = NumericalCheck::Samples {
+        name: "trim.native-endpoint-position".into(),
+        scope: scope.clone(),
+        samples: endpoints(face, trim, edge, curve, dec)?,
+    };
+    tolerance::check_by_class(&[endpoint_check], limit, limit)?;
+    let mut accounts = edge_gap::Accounts::of_one_use(gap::Limits::default());
+    let (_, sample) = edge_gap::stored_sample(
+        face,
+        trim,
+        edge,
+        Some(curve),
+        &CopyTag::Independent,
+        limit,
+        accounts.draw(0)?,
+        dec,
+    )?;
+    let gap_check = NumericalCheck::Samples {
+        name: "trim.edge-surface-distance".into(),
+        scope,
+        samples: vec![sample],
+    };
+    tolerance::check_by_class(&[gap_check], limit, limit)
+}
+
 /// Continuous edge bounds tied to the body that supplied the face copies.
 pub struct BooleanEdgeBounds<'a> {
     source: &'a NumericalBody,
@@ -262,11 +297,7 @@ pub(super) fn endpoints(
     curve: &BSplineCurve,
     dec: &mut Decider,
 ) -> Result<Vec<NumericalSample>, Refusal> {
-    let ends = if trim.sense == Sense::Same {
-        edge.parameters.each_ref()
-    } else {
-        [&edge.parameters[1], &edge.parameters[0]]
-    };
+    let ends = edge_gap::traversal(trim, edge);
     let mut samples = Vec::with_capacity(2);
     for (slot, t) in ends.into_iter().enumerate() {
         dec.charge_work(1)?;

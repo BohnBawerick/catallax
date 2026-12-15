@@ -39,7 +39,7 @@ pub mod predicate;
 mod retighten;
 pub use native::{
     BooleanEdgeBounds, NumericalNativeTrim, boolean_operand_bounds, build_with_native_trims,
-    build_with_sampled_carriers, index_native_trim,
+    build_with_sampled_carriers, check_native_trim_geometry, index_native_trim,
 };
 mod source;
 pub use source::definition_from_model;

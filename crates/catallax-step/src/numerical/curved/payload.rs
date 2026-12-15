@@ -6,7 +6,7 @@ use catallax_numbers::{Ball, NumericalCheck};
 use catallax_shapes::{
     BSplineCurve, BSplineSurface, Line, Plane, RationalAtlas, RationalPatch, SplineSupport,
 };
-use catallax_topology::numerical::{CopyTag, index_native_trim};
+use catallax_topology::numerical::{CopyTag, check_native_trim_geometry, index_native_trim};
 
 mod spline;
 
@@ -69,6 +69,14 @@ pub(super) fn source_trims<'a>(
                 ));
             }
             index_native_trim(&mut uses, face, &d.faces[face], &d.edges[edge], binding)?;
+            check_native_trim_geometry(
+                &d.faces[face],
+                trim,
+                &d.edges[edge],
+                &binding.curve,
+                &body.options().tolerance_mm,
+                dec,
+            )?;
             sources.resolved.push(ResolvedTrim { face, edge });
         }
         if !has_circle {

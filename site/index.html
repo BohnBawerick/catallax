@@ -207,19 +207,18 @@
   <p class="checkpoint__lede"><a href="https://github.com/BohnBawerick/catallax/releases/tag/v0.7.0" target="_blank" rel="noopener">Catallax 0.7.0</a>, OpenCASCADE and SMLib ran the same 26 chains used for Catallax 0.5.0. A chain counts only when the original and edited parts both build and pass the STEP and geometry checks.</p>
   <div class="checkpoint__score" role="region" aria-labelledby="checkpoint-title" tabindex="0" id="checkpoint-summary">
     <table>
-      <caption class="sr">Edit chains passed, by target group and kernel</caption>
-      <thead><tr><th scope="col">Targets</th><th scope="col">Catallax <span>0.5.0</span></th><th scope="col">Catallax <span>0.7.0</span></th><th scope="col">OpenCASCADE</th><th scope="col">SMLib</th></tr></thead>
+      <caption class="sr">Edit-chain, STEP and coverage results by release and kernel</caption>
+      <thead><tr><th scope="col">Measure</th><th scope="col">Catallax <span>0.5.0</span></th><th scope="col">Catallax <span>0.7.0</span></th><th scope="col">OpenCASCADE</th><th scope="col">SMLib</th></tr></thead>
       <tbody>
         <tr><th scope="row">P0–P5</th><td>11 / 13</td><td>11 / 13</td><td>11 / 13</td><td>7 / 13</td></tr>
         <tr><th scope="row">Phase 2</th><td>0 / 3</td><td>0 / 3</td><td>3 / 3</td><td>3 / 3</td></tr>
         <tr><th scope="row">Census parts</th><td>9 / 10</td><td>9 / 10</td><td>10 / 10</td><td>8 / 10</td></tr>
+        <tr><th scope="row">STEP census</th><td>767 / 3,000</td><td>841 / 3,000</td><td>2,706 / 3,000</td><td>Not run</td></tr>
+        <tr><th scope="row">Coverage points</th><td>31 / 61</td><td>31 / 61</td><td>—</td><td>—</td></tr>
       </tbody>
     </table>
   </div>
-  <ul class="checkpoint__facts">
-    <li><b>767 <small>of 3,000</small></b><span>checked STEP solid exports in Catallax 0.5.0. OpenCASCADE healed 2,701 to valid solids under the older reference protocol.</span></li>
-    <li><b>31 <small>of 61</small></b><span>coverage points, unchanged from 0.5.0. One line meets its full bar and 60 have partial evidence.</span></li>
-  </ul>
+  <p class="checkpoint__lede">The STEP row counts Catallax's checked solid exports and OpenCASCADE's healed-valid solids. The 0.5.0 census used an older protocol; its OpenCASCADE reference was 2,701. Against the P1 baseline, 0.7.0 kept all 822 checked exports and gained 19. It was 1,189 files short of the 2,030 D1 target.</p>
   <p class="checkpoint__lede">The frozen threaded boss, lofted duct and curved housing still refuse in Catallax. The updated threaded-boss fixture builds, but its edited display times out under the same deadline.</p>
   <div class="ctas">
     <a class="btn btn--hot" href="https://github.com/BohnBawerick/catallax/blob/main/docs/evidence/v0.7.0-comparison.md"><span>Case results and method</span><svg class="sym"><use href="#s-arrow"/></svg></a>

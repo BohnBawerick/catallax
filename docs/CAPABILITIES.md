@@ -20,7 +20,12 @@ This page describes Catallax v0.7.0. The SolidDraft notes retain the v0.8.0 appl
 
 The [comparison evidence](evidence/v0.7.0-comparison.md) records the same-input rerun and the separate result for the tagged P8 fixture: both shapes built, but the edit display timed out. Both releases scored [31 of 61 coverage points](COVERAGE.md#release-recounts), with one full line and 60 partial lines.
 
-In the v0.5.0 STEP census, Catallax wrote 767 of 3,000 complete-source valid solid exports and admitted 889 of 3,000 as full solids. The OpenCASCADE reference recorded 2,701 healed-valid files under a different protocol; SMLib was not run.
+| STEP census, 3,000 files | Catallax v0.5.0 | Catallax v0.7.0 | OpenCASCADE, v0.7.0 run |
+| --- | ---: | ---: | ---: |
+| Complete-source checked solid exports | 767 | 841 | — |
+| Healed-valid solids | — | — | 2,706 |
+
+The v0.7.0 census preserved all 822 checked exports from the [P1 baseline](research/step-census-phase-6/README.md) and gained 19. All 841 passes are in the fixed OpenCASCADE cohort, 1,189 short of the 2,030 D1 target. Full solid admission is a separate count of 2,730. The [per-file evidence](evidence/v0.7.0-comparison.md#step-census) records refusals and the two kernels' different pass criteria. The v0.5.0 census used an older protocol and recorded 889 full admissions and 2,701 healed-valid OpenCASCADE files. SMLib was not run in either STEP census.
 
 ## Imported-solid direct edits
 

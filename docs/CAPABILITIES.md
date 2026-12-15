@@ -1,25 +1,26 @@
 # Capabilities and limits
 
-This page describes the Catallax v0.5.0 and SolidDraft v0.8.0 cut. Use the [roadmap](../ROADMAP.md) for work that is still planned. A supported operation can still refuse outside its checked domain. See the [recipe](RECIPE.md) for those domains and the [verification protocol](VERIFY-INTERFACE.md) for what an answer proves.
+This page describes Catallax v0.7.0. The SolidDraft notes retain the v0.8.0 application evidence; SolidDraft was not rerun. Use the [roadmap](../ROADMAP.md) for planned work, the [recipe](RECIPE.md) for supported input domains and the [verification protocol](VERIFY-INTERFACE.md) for what an answer proves.
 
 ## What works today
 
 - The B-rep builds stock solids, sketches, named parametric features and Booleans in supported configurations. It stores analytic and spline definitions and keeps operation-derived face and edge names through supported edits. Shell, draft, variable fillets, freeform sweeps and spline cuts still have gaps.
 - STEP import distinguishes admitted solids, partial openings and retained surfaces. Unproved surface previews do not count as editable solids. Checked STEP export writes analytic geometry or labels a fitted result approximate. Assemblies can carry shared parts, placements, names, colours and supported semantic PMI. IGES, closed-mesh import and scan fitting cover limited domains.
-- Geometry queries cover supported mass, distance, clash, clearance, section, silhouette and hidden-line cases. General cone and torus intersections and all three phase 2 target chains still refuse in the release scoreboard.
+- Geometry queries cover supported mass, distance, clash, clearance, section, silhouette and hidden-line cases. General cone and torus intersections and all three unchanged phase 2 chains still refuse in the release scoreboard.
 - Both evaluators use the same recipe definitions. The field builds supported lattices and gyroids, with separate print and mass stand-in requests. [The comparison route](COMPARE.md) reports sampled agreement, disagreement or unresolved checks. It does not certify a whole body.
 - SolidDraft uses Catallax for modelling, assemblies and drawings. A kernel library result does not by itself establish app acceptance. The [CLI](BUILDING.md) can replay requests and compare strict output bytes across worker counts.
 
 ## Release evidence
 
-| Measure | Catallax | OpenCASCADE | SMLib |
-| --- | --- | --- | --- |
-| Edit chains, P0 to P5 | 11 of 13 | 11 of 13 | 7 of 13 |
-| Edit chains, phase 2 targets | 0 of 3 | 3 of 3 | 3 of 3 |
-| Edit chains, census parts | 9 of 10 | 10 of 10 | 8 of 10 |
-| STEP census, complete-source valid solid exports | 767 of 3,000 | 2,701 healed-valid reference | No run |
+| Edit chains | Catallax v0.5.0 | Catallax v0.7.0 | OpenCASCADE | SMLib |
+| --- | ---: | ---: | ---: | ---: |
+| P0–P5 | 11 of 13 | 11 of 13 | 11 of 13 | 7 of 13 |
+| Phase 2 targets | 0 of 3 | 0 of 3 | 3 of 3 | 3 of 3 |
+| Census parts | 9 of 10 | 9 of 10 | 10 of 10 | 8 of 10 |
 
-Full solid admission is a separate count: 889 of 3,000. The older OpenCASCADE reference used healing and a different time limit. It does not establish a same-protocol import gap. The [coverage reference](COVERAGE.md) defines the 61 lines; the release scored 31 points, with one full line and 60 partial lines.
+The [comparison evidence](evidence/v0.7.0-comparison.md) records the same-input rerun and the separate result for the tagged P8 fixture: both shapes built, but the edit display timed out. Both releases scored [31 of 61 coverage points](COVERAGE.md#release-recounts), with one full line and 60 partial lines.
+
+In the v0.5.0 STEP census, Catallax wrote 767 of 3,000 complete-source valid solid exports and admitted 889 of 3,000 as full solids. The OpenCASCADE reference recorded 2,701 healed-valid files under a different protocol; SMLib was not run.
 
 ## Imported-solid direct edits
 

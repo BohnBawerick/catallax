@@ -12,7 +12,15 @@ A full bar that the sources do not state is **bar to be set**, even for a line p
 
 Kernels: B = both OpenCASCADE and SMLib; O = OpenCASCADE only; S = SMLib only. "19 Nov" is the historical review score, not current acceptance.
 
-The [Checkpoint 3 recount](archive/checkpoints/checkpoint-3-coverage.md) records the v0.5.0 score and evidence for each line.
+## Release recounts
+
+| Scope | v0.5.0 | v0.7.0 |
+| --- | ---: | ---: |
+| Combined | 31 / 61 | 31 / 61 |
+| OpenCASCADE scope | 29.5 / 58 | 29.5 / 58 |
+| SMLib scope | 26.5 / 52 | 26.5 / 52 |
+
+Both releases score one full line and 60 partial lines. The [v0.7.0 recount](evidence/v0.7.0-coverage.md) records both scores and tagged evidence for each line. The [Checkpoint 3 recount](archive/checkpoints/checkpoint-3-coverage.md) records the original v0.5.0 evidence.
 
 ## Curves and surfaces (12)
 
@@ -122,4 +130,4 @@ The [Checkpoint 3 recount](archive/checkpoints/checkpoint-3-coverage.md) records
 | Of SMLib's 52 lines | 57% | 62% |
 | Complete / partial / not started | 17 / 33 / 11 | 18 / 38 / 5 |
 
-These early estimates and scores do not describe current acceptance. See the [released results](CAPABILITIES.md#release-evidence) for the v0.5.0 count.
+These early estimates and scores do not describe current acceptance. See [release recounts](#release-recounts) for the later counts.

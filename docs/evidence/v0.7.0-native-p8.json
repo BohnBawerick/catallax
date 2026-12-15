@@ -1,0 +1,29 @@
+{
+  "fixture_reference": "b24bbee1d2ae246b490920e523fd82c1fedf8e4b",
+  "format": "catallax-checkpoint-scoreboard/1",
+  "rows": [
+    {
+      "engines": {
+        "cadquery": {
+          "done": true,
+          "summary": "done"
+        },
+        "catallax": {
+          "done": false,
+          "names": null,
+          "summary": "edit display timed out",
+          "work": {
+            "construction": 80052506,
+            "edit": 85545272
+          }
+        },
+        "smlibpy": {
+          "done": true,
+          "summary": "done"
+        }
+      },
+      "part": "phase2/P8-spring-threaded-boss.json"
+    }
+  ],
+  "source_revision": "b24bbee1d2ae246b490920e523fd82c1fedf8e4b"
+}

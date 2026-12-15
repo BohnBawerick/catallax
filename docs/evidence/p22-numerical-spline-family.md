@@ -630,6 +630,25 @@ The delivery measurements above are from `6ee35aba239ab43c095314e135f4296e5ac596
 
 The measured delivery outcomes therefore carry to the fixed kernel. Elapsed times remain measurements of the earlier revision; the comparison did not remeasure them.
 
+### Integrated kernel: STEP and work comparison
+
+Measured kernel `6ee35aba239ab43c095314e135f4296e5ac5965e` and release-integrated kernel `2e31497f576937303dd131759cf506140abfbc69` produced identical STEP bytes and terminal outcomes on all 857 census inputs (35 P8 files and 822 controls) at 20M and uncapped. The 1,714 pairs contained 1,689 emitted STEP files (498,319,175 bytes). No refusal code or allowance decision changed. Uncapped `00009206` emitted no result on either kernel before the 600-second deadline. The two additional `00000449` exports at 137,881,820 and 140,000,000 units also matched, including their work counters.
+
+The added validation cost more export work on seven files. The table lists every changed counter; all are `response.json`’s `work_used`. Five of the eight increases exceed 10%, including control `00009779` at both allowances. No opening-work counter changed.
+
+| Census file | Allowance | Measured units | Integrated units | Extra units | Increase |
+|---|---|---:|---:|---:|---:|
+| `00000449` | Uncapped | 146,936,823 | 149,228,261 | 2,291,438 | 1.56% |
+| `00001881` | Uncapped | 26,200,018 | 38,495,606 | 12,295,588 | 46.93% |
+| `00003119` | Uncapped | 14,735,231 | 14,767,712 | 32,481 | 0.22% |
+| `00003341` | Uncapped | 6,520,622 | 11,961,328 | 5,440,706 | 83.44% |
+| `00003636` | Uncapped | 7,482,631 | 7,750,014 | 267,383 | 3.57% |
+| `00005510` | Uncapped | 872,546 | 1,483,420 | 610,874 | 70.01% |
+| `00009779` | 20M | 633,112 | 886,922 | 253,810 | 40.09% |
+| `00009779` | Uncapped | 633,112 | 886,922 | 253,810 | 40.09% |
+
+All 477 saved replay cases passed on the integrated kernel. Their comparable manifests and 409 emitted files (44,119,210 bytes) matched the measured kernel. Used, refunded and uncharged work were unchanged in every replay case. The earlier elapsed-time measurements remain attributed to their original revision.
+
 ### Deferred geometry
 
 See the [admission limits](../pieces/08-step-import-repair.md#spline-retries-in-opened-step) for deferred elliptic rims and cylindrical cutouts. One cap-clearance example is a centered ellipse with semiaxes 4 and 0.5 mm in a 10 × 2 mm cap. The ellipse clears the long sides by 0.5 mm, while its enclosing disk crosses them. The disk check also limits coverage of disjoint elongated bores and elliptic tubes.

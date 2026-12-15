@@ -1055,8 +1055,8 @@ impl CarriedUse {
         }
     }
 
-    /// Keep the old parameterization. Without a native curve a planar
-    /// circle is not a straight UV interpolation: its new ends need inversion.
+    /// Keep the old parameterization, including the projection of a
+    /// spatial conic or spline onto a plane without a native UV curve.
     pub fn restrict(
         &mut self,
         old: &[Rational; 2],
@@ -1084,8 +1084,19 @@ impl CarriedUse {
                     return Ok(false);
                 };
                 [x, y]
-            } else if matches!((surface, curve), (Surface::Plane(_), Curve::Circle(_))) {
-                return Ok(false);
+            } else if matches!(surface, Surface::Plane(_))
+                && matches!(
+                    curve,
+                    Curve::Circle(_) | Curve::Ellipse(_) | Curve::BSpline(_)
+                )
+            {
+                let Some(point) = curve.evaluate(&Ball::from_rational(t, BITS), dec)? else {
+                    return Ok(false);
+                };
+                let Some(uv) = surface.parameters_of(&point, dec)? else {
+                    return Ok(false);
+                };
+                uv.each_ref().map(Ball::mid)
             } else {
                 let share = (t - &old[0]) / (&old[1] - &old[0]);
                 let [a, b] = &original;

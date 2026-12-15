@@ -13,6 +13,8 @@ Origin: [P3 slice 2](https://github.com/BohnBawerick/catallax/pull/804). Cases b
 
 - [P3 slice 1](https://github.com/BohnBawerick/catallax/pull/802): `a_cut_along_a_cylinder_chart_ruling_builds` now requires identical retained UV curves, not equality up to a whole turn. Original face, edge and use direction distinguish the two copies of a seam. A shortened use keeps its original parameterization. A new section or an arc needing fresh planar inversion goes through embedding.
 
+`a_second_cut_crosses_fitted_slot_edges` checks the projected case too. With no native trim on a plane, a shortened conic or spline takes its new UV end from the spatial curve at the cut parameter. Linear interpolation of the old ends put the second slot's edge above its whole-edge cap.
+
 ## Chamfer crossings
 
 - [Planar corners](https://github.com/BohnBawerick/catallax/pull/803): `crossing_a_convex_bevel_with_a_reflex_one_extends_one_cap` checks a stepped wedge. Its shared crease runs from (9/8, 1/6, 8) to (5/8, 0, 15/2). One end cap continues and the other shortens. A cap that would reverse is rejected at its collapse scale.

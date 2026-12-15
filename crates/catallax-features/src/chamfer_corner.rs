@@ -563,6 +563,7 @@ pub(super) struct Crossing {
     edge: EdgeId,
     pub(super) at: [VertexId; 2],
     feet: [VertexId; 2],
+    opposite: [VertexId; 2],
     shared: FaceId,
     end: FaceId,
     blocked: Option<&'static str>,
@@ -641,6 +642,10 @@ pub(super) fn crossing(
                     edge: *edge,
                     at: [va, vb],
                     feet: [*pa, *pb],
+                    opposite: [(a, va), (b, vb)].map(|(run, v)| {
+                        let other = run.faces[usize::from(run.faces[0] == shared)];
+                        run.ends[&(v, other)]
+                    }),
                     shared,
                     end,
                     blocked,
@@ -684,8 +689,11 @@ impl Crossing {
     fn foot(self, run: &Run, old: VertexId, v: VertexId, model: &Model) -> bool {
         self.at.contains(&old)
             && run.caps.get(&old).is_some_and(|caps| {
-                let crease = model.edge(caps[0]);
-                crease.start == Some(v) || crease.end == Some(v)
+                caps.iter().any(|&edge| {
+                    let crease = model.edge(edge);
+                    crease.start == run.ends.get(&(old, self.shared)).copied()
+                        && (crease.start == Some(v) || crease.end == Some(v))
+                })
             })
     }
 }
@@ -776,6 +784,7 @@ pub(super) fn cross(
         edge,
         at: [va, vb],
         feet: _,
+        opposite: [za, zb],
         shared,
         end,
         blocked: _,
@@ -822,9 +831,6 @@ pub(super) fn cross(
                 .map(|scale| (scale, "this corner point stays on its face")),
         });
     }
-    let other = |k: usize| *runs[k].faces.iter().find(|f| **f != shared).unwrap();
-    let za = runs[i].ends[&(va, other(i))];
-    let zb = runs[j].ends[&(vb, other(j))];
     if runs[i].definition.convex != runs[j].definition.convex {
         // One cap runs beyond its old foot on the shared plane, the other
         // stops short. Neither may reverse past its opposite rail. The
@@ -888,21 +894,95 @@ pub(super) fn cross(
         })
     };
     let crease = connect(model, &si, &sj, vx, vy, None, dec)?;
-    let ya = connect(model, &si, &end_surface, vy, za, Some(va), dec)?;
-    let yb = connect(model, &sj, &end_surface, vy, zb, Some(vb), dec)?;
-    runs[i].ends.insert((va, shared), vx);
-    runs[j].ends.insert((vb, shared), vx);
-    runs[i].caps.insert(va, vec![crease, ya]);
-    runs[j].caps.insert(vb, vec![crease, yb]);
-    for v in [va, vb] {
-        edit.gaps.insert(
-            (end, v),
-            Gap::Path(vec![(ya, Sense::Reversed), (yb, Sense::Same)]),
-        );
+    for (side, (k, v, surface)) in [(i, va, &si), (j, vb, &sj)].into_iter().enumerate() {
+        let run = &mut runs[k];
+        let mut caps = vec![crease];
+        // A previous crossing at this same end already shortened the
+        // other rail. Join the two crease tips, not the provisional feet.
+        let mut to = crossing.opposite[side];
+        if let [previous, _] = run.caps[&v][..] {
+            to = model.edge(previous).end.expect("finite crease");
+            let direction = position(model, crossing.opposite[side])
+                .minus(&position(model, crossing.feet[side]));
+            let span = position(model, to)
+                .minus(&position(model, vy))
+                .dot(&direction);
+            if sign(&span, dec)? != Sign::Positive {
+                return Err(
+                    crossing.span_failure(model, "the two crossings consume their common end cap")
+                );
+            }
+            caps.push(previous);
+        }
+        caps.push(connect(model, surface, &end_surface, vy, to, Some(v), dec)?);
+        run.ends.insert((v, shared), vx);
+        run.caps.insert(v, caps);
         end_changes.remove(&(edge, v));
     }
     edit.removed.insert((shared, edge));
     edit.removed.insert((end, edge));
+    Ok(())
+}
+
+/// Walk each chain of removed edges once. The end face now follows the
+/// last connector of each strip; the other cap edges are strip creases.
+pub(super) fn sew_crossings(
+    model: &Model,
+    runs: &[Run],
+    crossings: &[Crossing],
+    edit: &mut Replacement,
+) -> Result<(), Refusal> {
+    let mut links = BTreeMap::<_, Vec<_>>::new();
+    for crossing in crossings {
+        let [a, b] = crossing.at;
+        for (side, (v, next)) in [(a, b), (b, a)].into_iter().enumerate() {
+            let cap = &runs[crossing.runs[side]].caps[&v];
+            links
+                .entry((crossing.end, v))
+                .or_default()
+                .push((next, *cap.last().expect("cap")));
+        }
+    }
+    let tips: Vec<_> = links
+        .iter()
+        .filter_map(|(&key, row)| (row.len() == 1).then_some(key))
+        .collect();
+    for (face, start) in tips {
+        let Some(row) = links.remove(&(face, start)) else {
+            continue;
+        };
+        let (mut current, first) = row[0];
+        let mut path = vec![(first, Sense::Reversed)];
+        let mut previous = start;
+        let mut at = model.edge(first).start;
+        loop {
+            let row = links
+                .remove(&(face, current))
+                .ok_or_else(|| bad("crossing caps do not form a chain"))?;
+            let edge = row[0].1;
+            let sense = if model.edge(edge).start == at {
+                Sense::Same
+            } else {
+                Sense::Reversed
+            };
+            let (from, to) = edge_blend::ends(model, edge, sense);
+            if from != at {
+                return Err(bad("crossing caps do not meet at a crease"));
+            }
+            path.push((edge, sense));
+            at = to;
+            let Some(&(next, _)) = row.iter().find(|(v, _)| *v != previous) else {
+                break;
+            };
+            previous = current;
+            current = next;
+        }
+        edit.gaps.insert((face, start), Gap::Path(path.clone()));
+        edit.gaps.insert((face, current), Gap::Path(path));
+    }
+    if !links.is_empty() {
+        return Err(unknown(bad("crossings consume a complete end boundary")));
+    }
     Ok(())
 }
 
@@ -1004,6 +1084,59 @@ pub(super) fn name_span_limit(
         dec,
     );
     unknown(refusal)
+}
+
+/// Prove clearance for the swept region up to a common scale. Between
+/// crossing events every vertex follows a straight track, so the box of
+/// both endpoint sets encloses the complete interval. This is a lower
+/// bound on clearance, not an exact collision or a largest fitting size.
+pub(super) fn curved_clearance(
+    run: &Run,
+    support: &Surface,
+    tracks: &[Track],
+    distances: &[Real; 2],
+    dec: &mut Decider,
+) -> Result<Option<String>, Refusal> {
+    if !matches!(run.definition.edge, Curve::Line(_)) || support.implicit().is_none() {
+        return Ok(None);
+    }
+    let breaks = track_breaks(tracks.iter(), dec)?;
+    let mut clear = Real::zero();
+    let mut points = Vec::with_capacity(tracks.len() * 2);
+    for pair in breaks.windows(2) {
+        points.clear();
+        for track in tracks {
+            points.push(track.at(&pair[0], dec)?);
+        }
+        let mut through = |at: &Real, dec: &mut Decider| {
+            points.truncate(tracks.len());
+            for track in tracks {
+                points.push(track.at(at, dec)?);
+            }
+            run.definition.avoids_support(support, &points, dec)
+        };
+        if through(&pair[1], dec)? {
+            clear = pair[1].clone();
+            continue;
+        }
+        let mut hi = pair[1].clone();
+        for _ in 0..12 {
+            let mid = (&clear + &hi) / Real::from_i64(2);
+            if through(&mid, dec)? {
+                clear = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        break;
+    }
+    if sign(&clear, dec)? != Sign::Positive {
+        return Ok(None);
+    }
+    let [a, b] = distances.each_ref().map(|d| bound(&(&clear * d), dec));
+    Ok(a.zip(b).map(|((a, _), (b, _))| {
+        format!("; this strip stays clear of the curved support through setbacks of {a} and {b}")
+    }))
 }
 
 pub(super) fn support_limit(

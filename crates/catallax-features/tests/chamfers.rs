@@ -676,6 +676,84 @@ fn either_unequal_mitre_strip_can_continue_over_the_reflex_trim() {
 }
 
 #[test]
+fn two_crossings_share_one_trimmed_end_cap() {
+    let profile = |id: &str, rotation: [&str; 4], y: &str| {
+        json!({
+            "id":id,"op":"sketch","plane":{"rotation":rotation,"translation":["0",y,"0"]},
+            "loops":[[
+                {"kind":"line","id":"bottom","to":["8","0"]},
+                {"kind":"line","id":"far","to":["8","65/8"]},
+                {"kind":"line","id":"slope","to":["0","17/8"]},
+                {"kind":"line","id":"near","to":["0","0"]}
+            ]]
+        })
+    };
+    let front = json!({"step":"other","role":"end"});
+    let floor = json!({"step":"base","role":"start"});
+    let input = json!({
+        "format":"catallax-recipe/4","name":"two crossing ends","result":"bevel",
+        "steps":[
+            profile("xy", ["1","0","0","0"], "0"),
+            {"id":"base","op":"extrude","profile":"xy","distance":"10"},
+            profile("xz", ["1","1","0","0"], "10"),
+            {"id":"other","op":"extrude","profile":"xz","distance":"10"},
+            {"id":"wedge","op":"boolean","kind":"intersect","target":"base","tool":"other"},
+            {"id":"bevel","op":"chamfer","body":"wedge","distance":"1","edges":[
+                {"between":[floor,front]},
+                {"between":[floor,side("slope")]},
+                {"between":[front,{"step":"other","role":{"side":{"segment":"slope"}}}]}
+            ]}
+        ]
+    });
+    let built = build(&Recipe::parse(&input.to_string()).unwrap());
+    let a = point(["0", "1/18", "17/18"]);
+    let b = point(["0", "17/18", "1/18"]);
+    assert!(
+        built
+            .model
+            .edges_of_body(built.result)
+            .into_iter()
+            .any(|id| {
+                let edge = built.model.edge(id);
+                let ends = [edge.start, edge.end].map(|v| {
+                    built
+                        .model
+                        .geom()
+                        .position(built.model.vertex(v.unwrap()).point)
+                        .as_rational()
+                        .unwrap()
+                });
+                ends.contains(&a) && ends.contains(&b)
+            })
+    );
+}
+
+#[test]
+fn a_curved_neighbour_reports_a_proved_clear_setback() {
+    let mut input = json!({
+        "format":"catallax-recipe/4","name":"bevel near bore","result":"bevel",
+        "steps":[
+            {"id":"base","op":"block","size":["10","10","8"],
+             "pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}},
+            {"id":"bore","op":"cylinder","radius":"1","height":"10",
+             "pose":{"rotation":["1","0","0","0"],"translation":["2","2","-1"]}},
+            {"id":"part","op":"boolean","kind":"subtract","target":"base","tool":"bore"},
+            {"id":"bevel","op":"chamfer","body":"part","distance":"3",
+             "edges":[{"between":[side("x_min"),side("y_min")]}]}
+        ]
+    });
+    let refusal = corner_refusal(&input);
+    assert!(
+        refusal
+            .detail
+            .contains("clear of the curved support through setbacks"),
+        "{refusal:?}"
+    );
+    input["steps"][3]["distance"] = json!("1/2");
+    build(&Recipe::parse(&input.to_string()).unwrap());
+}
+
+#[test]
 fn a_mixed_mitre_names_its_limit_at_a_non_end_support() {
     let mut case = corner_case("mixed-triple-mitre");
     let steps = case["recipe"]["steps"].as_array_mut().unwrap();

@@ -721,35 +721,6 @@ pub(crate) fn build(
             dec,
         ));
     }
-    let mut ends = BTreeMap::new();
-    for &crossing in &crossings {
-        for end in crossing.runs.into_iter().zip(crossing.at) {
-            if let Some(previous) = ends.insert(end, crossing) {
-                let first = previous.onset(model).0;
-                let second = crossing.onset(model).0;
-                let limit = match sign(&(&first - &second), dec) {
-                    Ok(Sign::Positive) => Some(first),
-                    Ok(_) => Some(second),
-                    Err(_) => None,
-                };
-                return Err(describe_support_failure(
-                    model,
-                    body,
-                    (&runs, &uses, &[], &crossings),
-                    corner::CrossingFailure {
-                        refusal: Refusal::new(
-                            "chamfer.unsupported-overflow",
-                            "multiple crossings at one chamfer end need a joint trim",
-                        ),
-                        limit: limit
-                            .map(|scale| (scale, "these crossings do not share a chamfer end")),
-                    },
-                    distances,
-                    dec,
-                ));
-            }
-        }
-    }
     for (index, &crossing) in crossings.iter().enumerate() {
         if let Err(failure) =
             corner::cross(model, crossing, &mut runs, &mut edit, &mut end_changes, dec)
@@ -764,6 +735,7 @@ pub(crate) fn build(
             ));
         }
     }
+    corner::sew_crossings(model, &runs, &crossings, &mut edit)?;
     for run in &runs {
         if let Some(face) = guard(model, body, run, &uses, dec)? {
             let mut refusal = Refusal::new(
@@ -774,7 +746,20 @@ pub(crate) fn build(
                 model.geom().surface(model.face(face).surface),
                 Surface::Plane(_)
             ) {
-                refusal.detail.push_str("; a smaller setback may build, but this version computes support limits only against planar supports");
+                let support = model.geom().surface(model.face(face).surface);
+                if let Ok(Some(detail)) = corner::curved_clearance(
+                    run,
+                    support,
+                    &region_tracks(model, run, &crossings),
+                    distances,
+                    dec,
+                ) {
+                    refusal.detail.push_str(&detail);
+                } else {
+                    refusal
+                        .detail
+                        .push_str("; no positive clearance proved against the curved support");
+                }
             }
             return Err(
                 if (0..runs.len()).any(|i| corner_run(model, &runs, i, &crossings)) {
@@ -815,8 +800,39 @@ pub(crate) fn build(
             }
         }
     }
-    if let Some((i, j)) = unresolved.first().copied() {
+    // Neighbours on opposite sides of a jointly trimmed cap can overlap
+    // in every world coordinate. A strict gap along the cap separates
+    // their complete planar affected hulls.
+    'pair: while let Some((i, j)) = unresolved.pop_first() {
         let (a, b) = (&runs[i], &runs[j]);
+        for caps in runs.iter().flat_map(|run| run.caps.values()) {
+            let [_, _, bridge] = caps[..] else { continue };
+            let edge = model.edge(bridge);
+            let at = |v: VertexId| model.geom().position(model.vertex(v).point);
+            let a = at(edge.start.expect("finite cap"));
+            let b = at(edge.end.expect("finite cap"));
+            let axis = b.minus(&a);
+            let middle = axis.norm_squared();
+            let side = |run: &Run, dec: &mut Decider| -> Result<Option<Sign>, Refusal> {
+                if !matches!(run.definition.edge, Curve::Line(_)) {
+                    return Ok(None);
+                }
+                let mut side = None;
+                for p in region_points(model, run) {
+                    let s = sign(&(p.minus(&a).dot(&axis) * Real::from_i64(2) - &middle), dec)?;
+                    if s == Sign::Zero || side.is_some_and(|previous| previous != s) {
+                        return Ok(None);
+                    }
+                    side = Some(s);
+                }
+                Ok(side)
+            };
+            if let (Some(left), Some(right)) = (side(&runs[i], dec)?, side(&runs[j], dec)?)
+                && left != right
+            {
+                continue 'pair;
+            }
+        }
         let refusal = Refusal::new(
             "chamfer.unsupported-overflow",
             "nonincident affected regions need a simultaneous overlap proof",

@@ -18,6 +18,7 @@ use crate::{
 };
 
 mod analytic;
+pub use analytic::check_written_elliptic_generator;
 mod atlas;
 mod curved;
 mod edge_gap;

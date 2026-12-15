@@ -357,19 +357,40 @@ pub(super) fn check_elliptic_wall(
     }
 
     let [start, end] = [first, second].map(|rim| &vertices[edges[rim.edge].vertices[0]].position);
+    check_generator(start, end, &cylinder.axis, false, dec)
+}
+
+/// Recheck the two admitted rim anchors against the extrusion axis as written.
+/// A proved loss of collinearity is an encoding refusal, not a source defect.
+pub fn check_written_elliptic_generator(
+    start: &[Rational; 3],
+    end: &[Rational; 3],
+    axis: &catallax_shapes::Vector3,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
+    check_generator(start, end, axis, true, dec)
+}
+
+fn check_generator(
+    start: &[Rational; 3],
+    end: &[Rational; 3],
+    axis: &catallax_shapes::Vector3,
+    written: bool,
+    dec: &mut Decider,
+) -> Result<(), Refusal> {
     let delta = catallax_shapes::Vector3::new(
         (&end[0] - &start[0]).into(),
         (&end[1] - &start[1]).into(),
         (&end[2] - &start[2]).into(),
     );
-    let cross = delta.cross(&cylinder.axis);
+    let cross = delta.cross(axis);
+    let invalid = || bad("trim", "elliptic rim anchors must share one generatrix");
     match dec.sign(&cross.dot(&cross)) {
         Outcome::ProvenCoincident(_) if start != end => Ok(()),
         Outcome::Refused(refusal) => Err(refusal),
-        _ => Err(bad(
-            "trim",
-            "elliptic rim anchors must share one generatrix",
-        )),
+        Outcome::NotExact(reason) => Err(invalid().keeping(reason)),
+        _ if written => Err(invalid().at_representation_limit()),
+        _ => Err(invalid()),
     }
 }
 

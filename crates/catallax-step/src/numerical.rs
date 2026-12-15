@@ -35,7 +35,7 @@ pub mod winding_work_test {
     thread_local! { static AT_PROOF: Cell<Option<bool>> = const { Cell::new(None) }; }
 
     /// Spend all but one unit of the current writer's allowance at its first
-    /// real winding proof. Do not alter its cap, exhaustion flag or outcome.
+    /// written winding proof. Do not alter its cap, exhaustion flag or outcome.
     pub fn with_one_unit<T>(run: impl FnOnce() -> T) -> T {
         struct Reset;
         impl Drop for Reset {

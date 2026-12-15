@@ -166,6 +166,62 @@ fn selected_export_keeps_the_native_ellipse_when_written_axes_coincide() {
 }
 
 #[test]
+fn rotated_ellipse_keeps_native_when_decimal_anchors_leave_the_generator() {
+    use catallax_step::numerical::{audit_written, build};
+    // q is 1/13 to 18 decimal places. Both input anchors are exact
+    // multiples of q: (12,0,-5)q and (17,0,7)q. Their displacement
+    // (5,0,12)q lies exactly on the 5-12-13 extrusion direction.
+    let source = common::elliptical_extrusion::SOURCE
+        .replace(
+            "(0.,0.,3.)",
+            "(0.384615384615384615,0.,0.923076923076923076)",
+        )
+        .replace(
+            "(-2.,0.,0.)",
+            "(0.923076923076923076,0.,-0.384615384615384615)",
+        )
+        .replace(
+            "(-2.,0.,3.)",
+            "(1.307692307692307691,0.,0.538461538461538461)",
+        )
+        .replace("DIRECTION('',(0.,0.,1.))", "DIRECTION('',(5.,0.,12.))")
+        .replace("DIRECTION('',(0.,0.,-1.))", "DIRECTION('',(-5.,0.,-12.))")
+        .replace("DIRECTION('',(1.,0.,0.))", "DIRECTION('',(12.,0.,-5.))")
+        .replace(",2.,1.);", ",1.,0.5);")
+        .replace("#23=VECTOR('',#5,3.)", "#23=VECTOR('',#5,1.)");
+    let mut opened = open_for_selected_export(&source);
+    let Storage::PromotedNative(_, slot) = opened.bodies[0].storage else {
+        panic!("rotated source must have both numerical and native geometry");
+    };
+    let Some(BodyView::Numerical(body)) = opened.body(0) else {
+        unreachable!()
+    };
+    let mut dec = Decider::default();
+    let error = build(body, &Default::default(), &mut dec).unwrap_err();
+    let audited = audit_written(body, &Default::default(), &mut dec).unwrap_err();
+    for error in [&error, &audited] {
+        assert_eq!(error.code, "numerical.invalid-trim");
+        assert_eq!(
+            error.detail,
+            "elliptic rim anchors must share one generatrix"
+        );
+        assert!(error.is_representation_limit());
+    }
+    let selected = opened.export_step_document(&mut dec).unwrap();
+    assert_eq!(selected.bodies()[0].proof, "native_sampled");
+    let parsed = ParsedStep::read(selected.bytes(), &mut dec).unwrap();
+    assert_eq!(
+        selected.bodies()[0].roots,
+        [assert_selected_ellipse(&parsed, 41, false)]
+    );
+    opened.bodies[0].storage = Storage::Tolerant(slot);
+    assert_eq!(
+        selected.bytes(),
+        opened.export_step_document(&mut dec).unwrap().bytes()
+    );
+}
+
+#[test]
 fn translated_bore_keeps_native_when_a_vertex_exceeds_the_writer_precision() {
     let mut source = common::elliptical_extrusion::SOURCE
         .replace("(-2.,0.,", "(-1.,0.,")

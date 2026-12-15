@@ -8,3 +8,7 @@ Origin: [P3 slice 2](https://github.com/BohnBawerick/catallax/pull/804). Cases b
 - Bevel closure: `a_chamfer_reaches_an_oblique_end_plane` requires the exact ordinate −1749/25, not its nearest binary64 value. Each rail is solved independently. If the projected setback or a source plane is irrational, the numerical body keeps the fitted proposal subject to its ordinary admission checks. It makes no exact incidence claim.
 - Junction: `a_nearby_parallel_wall_does_not_prove_a_tangent_junction` distinguishes a unit cylinder's tangent plane from a parallel one 10⁻¹⁰ mm away. A shared section needs oriented tangency of the original planes or cylinders. Without proof `fillet.tolerant-end` identifies the corner and third edge.
 - Strip refusals: `an_edge_with_no_construction_refuses_by_name` distinguishes an unsupported cylindrical bevel from a ball that collapses the offset cylinder (`fillet.tolerant-clearance`). A missing source name or undefined cylinder normal reports a source error.
+
+## Tolerant Booleans
+
+- [P3 slice 1](https://github.com/BohnBawerick/catallax/pull/802): `a_cut_along_a_cylinder_chart_ruling_builds` now requires identical retained UV curves, not equality up to a whole turn. Original face, edge and use direction distinguish the two copies of a seam. A shortened use keeps its original parameterization. A new section or an arc needing fresh planar inversion goes through embedding.

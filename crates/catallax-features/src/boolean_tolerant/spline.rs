@@ -40,27 +40,46 @@ impl Patch {
         })
     }
 
+    fn seed(&self, p: V) -> [f64; 2] {
+        self.seeds
+            .iter()
+            .min_by(|a, b| distance(p, a.1).total_cmp(&distance(p, b.1)))
+            .expect("the seed grid includes both ends")
+            .0
+    }
+
     // The last tangent step is deliberately not clamped: an intersection
     // beyond the chart must classify outside, not on its rim.
     fn project(&self, p: V) -> Option<([f64; 2], V, V)> {
-        let mut uv = self
-            .seeds
-            .iter()
-            .min_by(|a, b| distance(p, a.1).total_cmp(&distance(p, b.1)))?
-            .0;
-        for _ in 0..24 {
+        let mut uv = self.seed(p);
+        for _ in 0..48 {
             let [at, u, v] = self.surface.jet(uv);
             let n = cross(u, v);
             let det = dot(n, n);
+            if !det.is_finite() || det == 0.0 {
+                return None;
+            }
             let r = sub(p, at);
             let next = [
                 uv[0] + dot(r, cross(v, n)) / det,
                 uv[1] + dot(r, cross(n, u)) / det,
             ];
-            let bounded =
+            let mut bounded =
                 std::array::from_fn(|i| next[i].clamp(self.domain[i][0], self.domain[i][1]));
-            if (0..2).all(|i| (uv[i] - bounded[i]).abs() <= 1e-12 * (1.0 + uv[i].abs())) {
-                return Some((next, at, unit(n)?));
+            // Far from a bent chart a full tangent step can oscillate
+            // between its sides. Keep only steps reducing the residual.
+            loop {
+                if (0..2).all(|i| (uv[i] - bounded[i]).abs() <= 1e-12 * (1.0 + uv[i].abs())) {
+                    return Some((next, at, unit(n)?));
+                }
+                // At a nonzero offset the residual length loses the last
+                // half of the significant digits before the normal does.
+                if (0..2).all(|i| (uv[i] - bounded[i]).abs() < 1e-7 * (1.0 + uv[i].abs()))
+                    || distance(self.surface.point(bounded), p) < norm(r)
+                {
+                    break;
+                }
+                bounded = std::array::from_fn(|i| 0.5 * (uv[i] + bounded[i]));
             }
             uv = bounded;
         }
@@ -84,6 +103,9 @@ impl BallPath {
             let (_, x, n) = a.project(c)?;
             let (_, y, m) = b.project(c)?;
             let tangent = unit(cross(n, m))?;
+            if !c.iter().all(|v| v.is_finite()) {
+                return None;
+            }
             let errors = [
                 dot(sub(c, x), n) - da,
                 dot(sub(c, y), m) - db,
@@ -112,11 +134,13 @@ pub(super) struct Carrier {
 
 impl Carrier {
     pub(super) fn distance(&self, p: V) -> Option<(f64, V)> {
-        let (uv, at, normal) = self.patch.project(p)?;
         let Some(ball) = &self.ball else {
+            let (_, at, normal) = self.patch.project(p)?;
             return Some((dot(sub(p, at), normal), normal));
         };
-        let radial = sub(p, ball.centre(p, uv[0])?);
+        // Off the band, its nearest chart point need not be unique. Only
+        // the longitudinal seed matters to the offset solve.
+        let radial = sub(p, ball.centre(p, self.patch.seed(p)[0])?);
         Some((norm(radial) - self.radius, unit(radial)?))
     }
 

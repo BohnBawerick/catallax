@@ -470,7 +470,10 @@ pub(super) fn meetings(
         if !value.is_finite() {
             return Err(super::refuse(
                 "boolean.tolerant-section",
-                "the spline offset equations have no regular station on the crossing search",
+                format!(
+                    "no regular spline projection at {:?} on the crossing search",
+                    path.point(middle)
+                ),
             ));
         }
         let reach = 0.5 * (to - from) * distance_speed;

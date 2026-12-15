@@ -29,6 +29,21 @@ pub struct NumericalNativeTrim {
     pub tag: CopyTag,
 }
 
+/// These uses encode a full turn or a seam sheet in their elementary ends.
+pub(super) fn elementary_reason(
+    face: &NumericalFace,
+    edge: &NumericalEdge,
+) -> Option<&'static str> {
+    if matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1] {
+        return Some("a complete ellipse rim requires its elementary trim");
+    }
+    if matches!(face.surface, Surface::EllipticCylinder(_)) && matches!(edge.curve, Curve::Line(_))
+    {
+        return Some("an elliptic wall seam requires its elementary trim");
+    }
+    None
+}
+
 /// Check and index a native trim after resolving its face, slot and edge.
 pub fn index_native_trim<'a>(
     curves: &mut BTreeMap<(usize, usize, usize), &'a BSplineCurve>,
@@ -37,18 +52,8 @@ pub fn index_native_trim<'a>(
     edge: &NumericalEdge,
     binding: &'a NumericalNativeTrim,
 ) -> Result<(), Refusal> {
-    if matches!(edge.curve, Curve::Ellipse(_)) && edge.vertices[0] == edge.vertices[1] {
-        return Err(bad(
-            "trim",
-            "a complete ellipse rim requires its elementary trim",
-        ));
-    }
-    if matches!(face.surface, Surface::EllipticCylinder(_)) && matches!(edge.curve, Curve::Line(_))
-    {
-        return Err(bad(
-            "trim",
-            "an elliptic wall seam requires its elementary trim",
-        ));
+    if let Some(reason) = elementary_reason(face, edge) {
+        return Err(bad("trim", reason));
     }
     let [lo, hi] = binding.curve.domain();
     if edge.parameters.iter().any(|t| t < lo || t > hi) {

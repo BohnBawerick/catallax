@@ -162,6 +162,7 @@ pub(super) fn read_use(
     copies: &EdgeCopies<'_>,
     account: &mut UseDraw<'_>,
     floor_mm: f64,
+    allow_spline: bool,
     dec: &mut Decider,
 ) -> Result<Option<UseReading>, Refusal> {
     let parametric = match account.reading() {
@@ -187,12 +188,16 @@ pub(super) fn read_use(
         return Ok(None);
     };
     let mut reparametrised = None;
-    let mut outcome = ImportGapOutcome::Geometric;
-    if much_larger(parametric.reported_mm(), geometric.reported_mm()) {
+    let needs_fit = much_larger(parametric.reported_mm(), geometric.reported_mm());
+    let mut outcome = if needs_fit {
+        ImportGapOutcome::NotLowered
+    } else {
+        ImportGapOutcome::Geometric
+    };
+    if needs_fit && allow_spline {
         // Done when the new copy's same-parameter gap is no longer much
         // larger than the geometric gap, or stores the floor.
         let target = (gap::MARGIN * gap::MARGIN * geometric.reported_mm()).max(floor_mm);
-        outcome = ImportGapOutcome::NotLowered;
         let change = account.draw_on(|limits, spent| {
             gap::refit::reparametrise_counted(copies, target, limits, spent, dec)
         })?;
@@ -305,7 +310,7 @@ fn read_one_use(
 ) -> Result<ImportUseReading, Refusal> {
     let mut account = accounts.draw(0)?;
     let floor_mm = tolerance::floor_minimum_mm().to_f64_nearest();
-    Ok(match read_use(copies, &mut account, floor_mm, dec)? {
+    Ok(match read_use(copies, &mut account, floor_mm, true, dec)? {
         Some(read) => ImportUseReading {
             parametric: read.parametric,
             geometric: Some(read.geometric),
@@ -396,7 +401,9 @@ pub(super) fn settle(
                     surface: GapSurface::Kernel(&face.surface),
                     face_copy: copy,
                 };
-                let Some(read) = read_use(&copies, &mut account, floor_mm, dec)? else {
+                let allow_spline = native::elementary_reason(face, edge).is_none();
+                let Some(read) = read_use(&copies, &mut account, floor_mm, allow_spline, dec)?
+                else {
                     continue;
                 };
                 let mut found = ImportGapRow {

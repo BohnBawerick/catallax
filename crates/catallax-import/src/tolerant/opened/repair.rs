@@ -7,6 +7,7 @@
 //! The repairs follow the import notes of SolidCraft's solidcore reader
 //! (Apache-2.0); the code here is Catallax's own.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_numbers::{Decider, Outcome, Rational, Refusal, Sign, UPoly};
@@ -250,15 +251,20 @@ type Homogeneous = [Rational; 4];
 
 /// A patch's control lines along one direction, one per index across, in
 /// weighted coordinates.
-fn lines(surface: &RationalSplineSurface, direction: usize) -> Vec<Vec<Homogeneous>> {
+fn lines(
+    surface: &RationalSplineSurface,
+    direction: usize,
+    dec: &mut Decider,
+) -> Result<Vec<Vec<Homogeneous>>, Refusal> {
     let [nu, nv] = surface.control_count();
+    dec.charge_work(surface.controls().len() as u64)?;
     let point = |iu: usize, iv: usize| {
         let i = iu * nv + iv;
         let w = &surface.weights()[i];
         let [x, y, z] = &surface.controls()[i];
         [x * w, y * w, z * w, w.clone()]
     };
-    if direction == 0 {
+    Ok(if direction == 0 {
         (0..nv)
             .map(|iv| (0..nu).map(|iu| point(iu, iv)).collect())
             .collect()
@@ -266,7 +272,7 @@ fn lines(surface: &RationalSplineSurface, direction: usize) -> Vec<Vec<Homogeneo
         (0..nu)
             .map(|iu| (0..nv).map(|iv| point(iu, iv)).collect())
             .collect()
-    }
+    })
 }
 
 /// The patch with these control lines along `direction` and these knots
@@ -276,10 +282,11 @@ fn from_lines(
     direction: usize,
     lines: &[Vec<Homogeneous>],
     knots: Vec<Rational>,
-    dec: &Decider,
+    dec: &mut Decider,
 ) -> Result<Option<RationalSplineSurface>, Refusal> {
     let along = lines[0].len();
     let across = lines.len();
+    dec.charge_work((along * across + template.knots()[1 - direction].len() + knots.len()) as u64)?;
     let count = if direction == 0 {
         [along, across]
     } else {
@@ -301,8 +308,9 @@ fn from_lines(
             weights.push(h[3].clone());
         }
     }
-    let mut all = [template.knots()[0].to_vec(), template.knots()[1].to_vec()];
+    let mut all = [Vec::new(), Vec::new()];
     all[direction] = knots;
+    all[1 - direction] = template.knots()[1 - direction].to_vec();
     RationalSplineSurface::new(template.degrees(), all, count, controls, weights, dec).map(Some)
 }
 
@@ -460,7 +468,7 @@ fn extend_patch(face: &mut Face, dec: &mut Decider) -> Result<Vec<SourceRepair>,
         let [nu, nv] = surface.control_count();
         [0, (nu - 1) * nv, nu * nv - 1, nv - 1].map(|i| surface.controls()[i].clone())
     };
-    let mut surface = spline.geometry.clone().into_clamped(dec)?;
+    let mut surface = extract(&spline.geometry, spline.geometry.domain(), dec)?;
     if patch_corners(&surface).iter().all(|c| corners.contains(c)) {
         return Ok(Vec::new());
     }
@@ -483,7 +491,7 @@ fn extend_patch(face: &mut Face, dec: &mut Decider) -> Result<Vec<SourceRepair>,
         else {
             continue;
         };
-        surface = extended;
+        surface = Cow::Owned(extended);
         repairs.push(SourceRepair::ExtendedPatch {
             face: face.name.clone(),
             side,
@@ -491,20 +499,47 @@ fn extend_patch(face: &mut Face, dec: &mut Decider) -> Result<Vec<SourceRepair>,
         });
     }
     if !repairs.is_empty() {
-        spline.geometry = surface;
+        spline.geometry = surface.into_owned();
     }
     Ok(repairs)
 }
 
-fn sub_patch(
-    surface: &RationalSplineSurface,
+/// Extraction visits every input control, scans both knot vectors on
+/// each line and blends a triangle at each end missing multiplicity.
+fn extract<'a>(
+    surface: &'a RationalSplineSurface,
+    domain: [[&Rational; 2]; 2],
+    dec: &mut Decider,
+) -> Result<Cow<'a, RationalSplineSurface>, Refusal> {
+    let knots = surface.knots();
+    if (0..2).all(|axis| {
+        knots[axis].first() == Some(domain[axis][0]) && knots[axis].last() == Some(domain[axis][1])
+    }) {
+        return Ok(Cow::Borrowed(surface));
+    }
+    dec.charge_work(2 * surface.controls().len() as u64)?;
+    for axis in 0..2 {
+        let across = surface.control_count()[1 - axis] as u64;
+        let row = knots[axis];
+        dec.charge_work(2 * across * row.len() as u64)?;
+        for end in domain[axis] {
+            let multiplicity = row.partition_point(|k| k <= end) - row.partition_point(|k| k < end);
+            let missing = surface.degrees()[axis].saturating_sub(multiplicity) as u64;
+            dec.charge_work(across * missing * (missing + 1) / 2)?;
+        }
+    }
+    surface.extracted(domain, dec).map(Cow::Owned)
+}
+
+fn sub_patch<'a>(
+    surface: &'a RationalSplineSurface,
     direction: usize,
     bounds: [&Rational; 2],
-    dec: &Decider,
-) -> Result<RationalSplineSurface, Refusal> {
+    dec: &mut Decider,
+) -> Result<Cow<'a, RationalSplineSurface>, Refusal> {
     let mut domain = surface.domain();
     domain[direction] = bounds;
-    surface.extracted(domain, dec)
+    extract(surface, domain, dec)
 }
 
 fn end_span(surface: &RationalSplineSurface, side: PatchSide) -> [&Rational; 2] {
@@ -531,11 +566,10 @@ fn extend_side(
     let [lo, hi] = surface.domain()[direction];
     let [a, b] = end_span(surface, side);
     let span = sub_patch(surface, direction, [a, b], dec)?;
-    let span_lines = lines(&span, direction);
+    let span_lines = lines(&span, direction, dec)?;
     if span_lines.is_empty() || span_lines[0].len() != degree + 1 {
         return Ok(None);
     }
-    dec.charge_work((span_lines.len() * span_lines[0].len()) as u64)?;
     // Both boundary lines across must reach a face corner at the same parameter.
     let length = b - a;
     let limit = original_span / &(&length * &Rational::from(MAX_SHARE_DENOMINATOR));
@@ -578,7 +612,7 @@ fn extend_side(
         (grown, knots)
     } else {
         let rest = sub_patch(surface, direction, [inner_lo, inner_hi], dec)?;
-        let rest_lines = lines(&rest, direction);
+        let rest_lines = lines(&rest, direction, dec)?;
         let rest_knots = rest.knots()[direction];
         if rest_lines.len() != grown.len() {
             return Ok(None);

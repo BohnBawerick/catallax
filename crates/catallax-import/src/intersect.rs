@@ -249,7 +249,7 @@ pub(crate) fn check_faces(
     faces: &[Face],
     prepared: Option<crate::curved::Scratch>,
 ) -> Result<(), ImportRefusal> {
-    check_faces_with_deadline(name, faces, prepared, None).map_err(|failure| failure.error)
+    check_faces_with_deadline(name, faces, prepared, None).map_err(|failure| *failure.error)
 }
 
 pub(crate) fn check_faces_with_deadline(
@@ -355,12 +355,12 @@ pub(crate) fn check_faces_with_deadline(
         None => Ok(()),
         Some((i, j, refusal)) => Err(BuildRefusal {
             sheet_boundary: false,
-            error: ImportRefusal::SelfIntersectionNotVerified {
+            error: Box::new(ImportRefusal::SelfIntersectionNotVerified {
                 solid: name.into(),
                 faces: [faces[i].name.clone(), faces[j].name.clone()],
                 reason: refusal.to_string(),
                 refusal: Some(Box::new(refusal)),
-            },
+            }),
             face: scratch
                 .and_then(Result::err)
                 .and_then(|failure| failure.face),

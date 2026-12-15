@@ -46,7 +46,7 @@ pub(crate) fn build_step_file(
     let mut candidate = model.clone();
     let bodies =
         crate::build::build_file_with_joined_loops(&mut candidate, file, Some(step), None, &[])
-            .map_err(|failure| failure.error)?;
+            .map_err(|failure| *failure.error)?;
     if catallax_numbers::current_operation_work().exhausted {
         return Err(ImportRefusal::ResourceLimit);
     }

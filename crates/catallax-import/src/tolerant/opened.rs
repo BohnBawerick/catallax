@@ -537,7 +537,7 @@ fn upgrade_native(
                     }
                     return Ok(());
                 }
-                Some(failure) => failure.error,
+                Some(failure) => *failure.error,
             };
             if current_operation_work().exhausted {
                 return Err(ImportRefusal::ResourceLimit.into());
@@ -595,7 +595,7 @@ fn upgrade_native(
             .and_then(|definition| {
                 strict_retry(&mut result.bodies[index], &definition, step, dec)
                     .map_err(Error::from)?
-                    .map_or(Ok(()), |failure| Err(failure.error.into()))
+                    .map_or(Ok(()), |failure| Err((*failure.error).into()))
             });
         if let Err(error) = attempt {
             let stop = control_refusal(&error);
@@ -968,7 +968,7 @@ fn checked_admit_under(
                         index,
                         definition: None,
                         refusal: BuildRefusal {
-                            error: refusal.clone(),
+                            error: Box::new(refusal.clone()),
                             sheet_boundary: false,
                             face: Some(format!("#{face}").into_boxed_str()),
                         },
@@ -990,7 +990,7 @@ fn checked_admit_under(
                 return repairs;
             }
         };
-        let error = strict_refusal.error.clone();
+        let error = (*strict_refusal.error).clone();
         outcome.refusal = Some(error.clone().into());
         if numerical::has_ellipse_extrusion_declaration(&definition) {
             spline.original.insert(

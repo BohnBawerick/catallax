@@ -1203,7 +1203,7 @@ fn tangent_walls(a: &Surface, b: &Surface, same_sense: bool) -> Option<bool> {
             Some(
                 n.dot(&c.axis.as_rational()?).is_zero()
                     && (h.sign() == Sign::Positive) == same_sense
-                    && &h * &h == c.radius_sq.rational_ref()? * n.norm_squared(),
+                    && &h * &h == c.radius_sq.rational_ref()? * &n.norm_squared(),
             )
         }
         (Surface::Cylinder(a), Surface::Cylinder(b)) => {
@@ -1898,7 +1898,7 @@ fn bevel_endpoint(
     if det.is_zero() {
         return None;
     }
-    let reach = setback * crate::extrude::sqrt(&(axis.norm_squared() / a.norm_squared()))?;
+    let reach = setback * &crate::extrude::sqrt(&(axis.norm_squared() / a.norm_squared()))?;
     let offset = if strip.convex == (sense == Sense::Same) {
         -reach
     } else {

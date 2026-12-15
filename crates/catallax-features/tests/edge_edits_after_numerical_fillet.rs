@@ -741,6 +741,24 @@ fn an_edge_with_no_construction_refuses_by_name() {
     ));
     let cone = refused("rim", steps);
     assert_eq!(cone.code, "chamfer.tolerant-support", "{}", cone.detail);
+    let mut steps = boss();
+    steps.push(fillet(
+        "rim",
+        "boss",
+        "100",
+        vec![between(end("boss-tool"), side("boss-tool", "wall"))],
+    ));
+    let collapsed = refused("collapsed cylinder", steps);
+    assert_eq!(
+        collapsed.code, "fillet.tolerant-clearance",
+        "{}",
+        collapsed.detail
+    );
+    assert!(
+        collapsed.detail.contains("offset cylinder"),
+        "{}",
+        collapsed.detail
+    );
     // Every edge takes in the fitted edges where the rim's strips meet.
     let all = refused(
         "all",

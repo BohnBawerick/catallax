@@ -1005,6 +1005,8 @@ pub(crate) fn blend(
         Err(unbuilt) => {
             return Err(refuse(
                 edit.code(match unbuilt.part {
+                    Part::Source => Cause::Source,
+                    Part::Clearance => Cause::Clearance,
                     Part::Support => Cause::Support,
                     Part::End => Cause::End,
                     Part::Border => Cause::Border,

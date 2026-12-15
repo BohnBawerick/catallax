@@ -594,31 +594,40 @@ fn strip(
     edge: EdgeId,
     radius: f64,
     dec: &Decider,
-) -> Result<Option<Strip>, Refusal> {
+) -> Result<Result<Strip, Unbuilt>, Refusal> {
     let Some([(first, first_use), (second, _)]) = fan.faces.get(&edge).map(Vec::as_slice) else {
-        return Ok(None);
+        return miss(Part::Source, "the edge does not have two incident faces");
     };
     let faces = [*first, *second];
     let (Some(a), Some(b)) = (
         Support::read(model, faces[0], dec)?,
         Support::read(model, faces[1], dec)?,
     ) else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "a support is neither a plane nor a circular cylinder",
+        );
     };
     let supports = [a, b];
     let definition = model.edge(edge);
     let (Some(start), Some(end)) = (definition.start, definition.end) else {
-        return Ok(None);
+        return miss(Part::Support, "the edge has no finite ends");
     };
     let ends = [fan.positions[&start], fan.positions[&end]];
     let Some(along) = travel(model, fan, edge, &supports, false, dec)? else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "the edge has no usable line or circle tangent",
+        );
     };
     let (Some(n0), Some(n1)) = (supports[0].normal(ends[0]), supports[1].normal(ends[0])) else {
-        return Ok(None);
+        return miss(Part::Source, "the edge starts on a cylinder axis");
     };
     let Some(convex) = convexity([n0, n1], along, *first_use) else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "the edge has no resolvable turn between its supports",
+        );
     };
     // The centre sits one radius inside the material of a convex edge and one
     // radius outside it at a concave one.
@@ -627,13 +636,16 @@ fn strip(
     let spine = match supports {
         [Support::Plane { .. }, Support::Plane { .. }] => {
             let Some(dir) = unit(cross(n0, n1)) else {
-                return Ok(None);
+                return miss(Part::Support, "the planes have no common line direction");
             };
             // The line the two planes share, and not the chord of two
             // vertices that are only near it.
             let middle = if fan.proposed {
                 let Some(solved) = on_both(&supports, middle) else {
-                    return Ok(None);
+                    return miss(
+                        Part::Support,
+                        "the support planes are too nearly parallel to locate their line",
+                    );
                 };
                 solved
             } else {
@@ -665,7 +677,10 @@ fn strip(
         ] => {
             let offset = cylinder + outward * depth;
             if offset <= 1e-9 {
-                return Ok(None);
+                return miss(
+                    Part::Clearance,
+                    "the ball radius collapses the offset cylinder",
+                );
             }
             let lean = dot(normal, axis);
             if lean.abs() > 1.0 - 1e-12 {
@@ -675,7 +690,7 @@ fn strip(
                     sub(ends[0], centre),
                     mul(axis, dot(sub(ends[0], centre), axis)),
                 )) else {
-                    return Ok(None);
+                    return miss(Part::Source, "the circular path starts on its axis");
                 };
                 Spine::Circle {
                     centre,
@@ -689,7 +704,10 @@ fn strip(
                 let height = dot(sub(on_axis, point), normal) - depth;
                 let reach = offset * offset - height * height;
                 if reach <= 0.0 {
-                    return Ok(None);
+                    return miss(
+                        Part::Clearance,
+                        "the offset plane does not cross the offset cylinder",
+                    );
                 }
                 let side = cross(axis, normal);
                 let foot = sub(on_axis, mul(normal, height));
@@ -702,10 +720,15 @@ fn strip(
                 };
                 Spine::Line { origin, dir: axis }
             } else {
-                return Ok(None);
+                return miss(Part::Support, "the plane is oblique to the cylinder axis");
             }
         }
-        _ => return Ok(None),
+        _ => {
+            return miss(
+                Part::Support,
+                "a round between two cylinders has no strip construction",
+            );
+        }
     };
     let first_parameter = spine.parameter(ends[0], 0.0);
     let range = match spine {
@@ -713,10 +736,10 @@ fn strip(
         Spine::Circle { axis, .. } => {
             // The edge's own circle says which way round it runs.
             let Curve::Circle(circle) = model.geom().curve(definition.curve) else {
-                return Ok(None);
+                return miss(Part::Support, "the circular path needs a circle edge");
             };
             let Some(normal) = unit(vector64(&circle.normal, dec)?) else {
-                return Ok(None);
+                return miss(Part::Source, "the circle has no normal");
             };
             let turn = dot(normal, axis).signum()
                 * if definition.sense == Sense::Same {
@@ -734,10 +757,13 @@ fn strip(
         }
     };
     if (range[1] - range[0]).abs() * spine.speed() < 1e-6 {
-        return Ok(None);
+        return miss(
+            Part::Clearance,
+            "the round path is shorter than 0.000001 mm",
+        );
     }
     let Some(name) = model.edge_name(body, edge) else {
-        return Ok(None);
+        return miss(Part::Source, "the edge has no source name");
     };
     let strip = Strip {
         edge,
@@ -753,18 +779,30 @@ fn strip(
     // Both contacts and a quarter turn or so between them, or no strip.
     for t in [range[0], 0.5 * (range[0] + range[1]), range[1]] {
         let Some((centre, _, _, angle)) = strip.section(t) else {
-            return Ok(None);
+            return miss(
+                Part::Support,
+                "the contact directions do not define a round section",
+            );
         };
         let touching = (0..2).all(|side| {
             strip
                 .contact(side, t)
                 .is_some_and(|contact| (distance(contact, centre) - radius).abs() < SAME)
         });
-        if !touching || !(1e-3..std::f64::consts::PI - 1e-3).contains(&angle) {
-            return Ok(None);
+        if !touching {
+            return miss(
+                Part::Clearance,
+                "the ball does not touch both supports along the path",
+            );
+        }
+        if !(1e-3..std::f64::consts::PI - 1e-3).contains(&angle) {
+            return miss(
+                Part::Support,
+                "the section angle is too close to zero or a half turn",
+            );
         }
     }
-    Ok(Some(strip))
+    Ok(Ok(strip))
 }
 
 /// A bevelled edge between two planes (RECIPE.md section 4.6): the edge as
@@ -778,16 +816,19 @@ fn bevel(
     edge: EdgeId,
     setbacks: [f64; 2],
     dec: &Decider,
-) -> Result<Option<Strip>, Refusal> {
+) -> Result<Result<Strip, Unbuilt>, Refusal> {
     let Some([(first, first_use), (second, _)]) = fan.faces.get(&edge).map(Vec::as_slice) else {
-        return Ok(None);
+        return miss(Part::Source, "the edge does not have two incident faces");
     };
     let faces = [*first, *second];
     let (Some(a), Some(b)) = (
         Support::read(model, faces[0], dec)?,
         Support::read(model, faces[1], dec)?,
     ) else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "a support is neither a plane nor a circular cylinder",
+        );
     };
     let supports = [a, b];
     let [
@@ -795,18 +836,27 @@ fn bevel(
         Support::Plane { normal: n1, .. },
     ] = supports
     else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "a bevel against a cylinder needs a nonplanar strip",
+        );
     };
     let definition = model.edge(edge);
     let (Some(start), Some(end)) = (definition.start, definition.end) else {
-        return Ok(None);
+        return miss(Part::Support, "the edge has no finite ends");
     };
     let ends = [fan.positions[&start], fan.positions[&end]];
     let Some(along) = travel(model, fan, edge, &supports, false, dec)? else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "the edge has no usable line or circle tangent",
+        );
     };
     let Some(convex) = convexity([n0, n1], along, *first_use) else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "the edge has no resolvable turn between its supports",
+        );
     };
     // The line the two planes share, and not the chord of two vertices
     // that are only near it.
@@ -814,7 +864,10 @@ fn bevel(
         on_both(&supports, mul(add(ends[0], ends[1]), 0.5)),
         unit(cross(n0, n1)),
     ) else {
-        return Ok(None);
+        return miss(
+            Part::Support,
+            "the support planes are too nearly parallel to locate their line",
+        );
     };
     let dir = if dot(dir, along) < 0.0 {
         mul(dir, -1.0)
@@ -824,28 +877,31 @@ fn bevel(
     let spine = Spine::Line { origin, dir };
     let range = [spine.parameter(ends[0], 0.0), spine.parameter(ends[1], 0.0)];
     if (range[1] - range[0]).abs() < 1e-6 {
-        return Ok(None);
+        return miss(
+            Part::Clearance,
+            "the bevel path is shorter than 0.000001 mm",
+        );
     }
     // Each face runs from the edge square to it, away from the other face's
     // material side at a convex edge and toward it at a concave one.
     let at = spine.point(range[0]);
     let cosine = dot(n0, n1);
     let sine = (1.0 - cosine * cosine).sqrt();
-    if sine.partial_cmp(&1e-9) != Some(std::cmp::Ordering::Greater) {
-        return Ok(None);
-    }
     let away = if convex { -1.0 } else { 1.0 } / sine;
     let feet = [0, 1].map(|side| {
         let (own, other) = ([n0, n1][side], [n1, n0][side]);
         add(at, mul(sub(other, mul(own, cosine)), away * setbacks[side]))
     });
     if distance(feet[0], feet[1]).partial_cmp(&SAME) != Some(std::cmp::Ordering::Greater) {
-        return Ok(None);
+        return miss(
+            Part::Clearance,
+            "the bevel setbacks leave no separation between rails",
+        );
     }
     let Some(name) = model.edge_name(body, edge) else {
-        return Ok(None);
+        return miss(Part::Source, "the edge has no source name");
     };
-    Ok(Some(Strip {
+    Ok(Ok(Strip {
         edge,
         faces,
         supports,
@@ -1861,6 +1917,10 @@ fn bevel_endpoint(
 /// The part of the construction that has no case for an input.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Part {
+    /// Missing or inconsistent source data.
+    Source,
+    /// The requested size leaves no usable path or contact.
+    Clearance,
     /// The two faces of a selected edge.
     Support,
     /// What a strip's end closes against.
@@ -2002,20 +2062,10 @@ pub(crate) fn construct(
                 bevel(model, body, &fan, *edge, ordered, dec)?
             }
         };
-        let Some(strip) = made else {
-            return miss(
-                Part::Support,
-                match blend {
-                    Blend::Round(_) => format!(
-                        "edge {edge:?} is not between a plane and a plane, or a plane and a cylinder square or parallel to it"
-                    ),
-                    Blend::Flat(_) => format!(
-                        "edge {edge:?} is not between two planes: a bevel against a cylinder has no strip on a body with tolerant entities"
-                    ),
-                },
-            );
-        };
-        strips.push(strip);
+        match made {
+            Ok(strip) => strips.push(strip),
+            Err(reason) => return miss(reason.part, format!("edge {edge:?}: {}", reason.detail)),
+        }
     }
     // A strip end closes against the end of one other strip at its vertex, or
     // alone against the face it runs into.

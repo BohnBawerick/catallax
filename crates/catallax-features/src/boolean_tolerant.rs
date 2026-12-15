@@ -132,6 +132,7 @@ mod operand;
 mod regions;
 mod section;
 
+use crate::numerical_embedding::{CarriedUse, Handover, definition_from_handover};
 use geometry::{FLATTEST, Meeting, Path, V, distance, meetings, unit};
 use operand::{Operand, Place};
 use regions::{Cuts, Rail, Region};
@@ -887,23 +888,40 @@ pub(crate) fn boolean(
         edge_ids.insert(*rail, id);
         edge_keys.insert(format!("{id:?}"), name);
     }
-    // The u/v curve each body retained for an edge on a face, where the
-    // face uses the edge once. A kept piece of the edge on a kept part of
-    // the face takes it again.
-    let mut retained: [BTreeMap<(&str, &str), Option<&catallax_shapes::BSplineCurve>>; 2] =
-        [BTreeMap::new(), BTreeMap::new()];
-    for (side, natives) in [source.native_trims(), tool_natives.as_slice()]
-        .into_iter()
-        .enumerate()
-    {
-        for native in natives {
-            retained[side]
-                .entry((native.face.as_str(), native.edge.as_str()))
-                .and_modify(|curve| *curve = None)
-                .or_insert(Some(&native.curve));
+    // Look up the original use, not just the edge. The two uses of a
+    // periodic seam have different UVs, even when the 3D curve is identical.
+    let mut originals = BTreeMap::new();
+    for (side, definition, natives) in [
+        (Side::Target, source.definition(), source.native_trims()),
+        (Side::Tool, &tool_definition, tool_natives.as_slice()),
+    ] {
+        let native: BTreeMap<_, _> = natives
+            .iter()
+            .map(|trim| {
+                (
+                    (trim.face.as_str(), trim.boundary, trim.use_index),
+                    &trim.curve,
+                )
+            })
+            .collect();
+        for face in &definition.faces {
+            for (boundary, row) in face.loops.iter().enumerate() {
+                for (slot, trim) in row.iter().enumerate() {
+                    let edge = &definition.edges[trim.edge];
+                    originals.insert(
+                        (side, face.key.as_str(), edge.key.as_str(), trim.sense),
+                        (
+                            trim,
+                            &edge.parameters,
+                            native.get(&(face.key.as_str(), boundary, slot)).copied(),
+                        ),
+                    );
+                }
+            }
         }
     }
-    let mut kept_curves = BTreeMap::new();
+    let mut copies = BTreeMap::new();
+    let mut guides = BTreeMap::new();
     let mut surface_ids = BTreeMap::new();
     let mut face_keys: BTreeMap<String, String> = BTreeMap::new();
     let mut face_counts: BTreeMap<(Side, usize), usize> = BTreeMap::new();
@@ -961,22 +979,45 @@ pub(crate) fn boolean(
             found_origins,
         );
         for dart in region.loops.iter().flatten() {
+            let edge_id = edge_ids[&dart.rail];
             if let Rail::Piece { side, edge, .. } = dart.rail
                 && side == region.side
-                && let Some(Some(curve)) = retained[side as usize].get(&(
-                    operand_face.origin.as_str(),
-                    operands[side as usize].edges[edge].origin.as_str(),
-                ))
             {
-                kept_curves.insert((id, edge_ids[&dart.rail]), (*curve).clone());
-                continue;
+                let old = &operands[side as usize].edges[edge];
+                let sense = if dart.forward {
+                    Sense::Same
+                } else {
+                    Sense::Reversed
+                };
+                if let Some(&(trim, parameters, native)) = originals.get(&(
+                    side,
+                    operand_face.origin.as_str(),
+                    old.origin.as_str(),
+                    sense,
+                )) {
+                    let mut copy = CarriedUse::from_trim(trim, native);
+                    if copy.restrict(
+                        parameters,
+                        &known[&edge_id],
+                        &operand_face.surface,
+                        &old.curve,
+                        dec,
+                    )? {
+                        let sense = if turned {
+                            crate::extrude::reverse(sense)
+                        } else {
+                            sense
+                        };
+                        copies.insert((id, edge_id, sense), copy);
+                        continue;
+                    }
+                }
             }
             // Any other edge on a face with a binary64 reading of its chart
             // gets its u/v curve here, to the embedding's own fit bound: a
             // new shared curve, a seam, or the second seam of a face that
             // was cut in two. A circle's parameters are the embedding's to
             // find, so its u/v curve is too.
-            let edge_id = edge_ids[&dart.rail];
             let Some(parameters) = known.get(&edge_id) else {
                 continue;
             };
@@ -1000,7 +1041,7 @@ pub(crate) fn boolean(
                 settings.target / 4.0,
                 dec,
             )? {
-                kept_curves.insert((id, edge_id), curve);
+                guides.insert((id, edge_id), curve);
             }
         }
         // The first part of a face keeps the face's key.
@@ -1040,14 +1081,18 @@ pub(crate) fn boolean(
             format!("the kept faces are not a closed body: {faults:?}"),
         ));
     }
+    let handover = Handover {
+        parameters: known,
+        uses: copies,
+        guides,
+    };
     let (mut definition, mut native_trims) = Ball::with_series_reciprocals(|| {
-        crate::numerical_embedding::definition_from_exact_model_with(
+        definition_from_handover(
             &model,
             body,
             source.definition().name.clone(),
             &settings.tolerance,
-            &known,
-            &kept_curves,
+            &handover,
             dec,
         )
     })

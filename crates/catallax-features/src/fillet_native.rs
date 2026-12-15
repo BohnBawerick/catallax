@@ -1126,6 +1126,50 @@ fn other(strip: &Strip, face: FaceId) -> usize {
     usize::from(strip.faces[0] == face)
 }
 
+/// The third edge's stored vertices need not lie on either wall. Prove
+/// oriented tangency along a generator from the carriers themselves.
+fn tangent_walls(a: &Surface, b: &Surface, same_sense: bool) -> Option<bool> {
+    use catallax_numbers::Sign;
+    match (a, b) {
+        (Surface::Plane(a), Surface::Plane(b)) => {
+            let n = a.normal.as_rational()?;
+            let m = b.normal.as_rational()?;
+            let offset = a.origin.as_rational()?.minus(&b.origin.as_rational()?);
+            Some(
+                n.cross(&m).is_zero()
+                    && n.dot(&offset).is_zero()
+                    && (n.dot(&m).sign() == Sign::Positive) == same_sense,
+            )
+        }
+        (Surface::Plane(p), Surface::Cylinder(c)) | (Surface::Cylinder(c), Surface::Plane(p)) => {
+            let n = p.normal.as_rational()?;
+            let h = n.dot(&p.origin.as_rational()?.minus(&c.origin.as_rational()?));
+            Some(
+                n.dot(&c.axis.as_rational()?).is_zero()
+                    && (h.sign() == Sign::Positive) == same_sense
+                    && &h * &h == c.radius_sq.rational_ref()? * n.norm_squared(),
+            )
+        }
+        (Surface::Cylinder(a), Surface::Cylinder(b)) => {
+            let axis = a.axis.as_rational()?;
+            if !axis.cross(&b.axis.as_rational()?).is_zero() {
+                return Some(false);
+            }
+            let delta = b.origin.as_rational()?.minus(&a.origin.as_rational()?);
+            let d2 = delta.cross(&axis).norm_squared() / axis.norm_squared();
+            let (r2, s2) = (a.radius_sq.rational_ref()?, b.radius_sq.rational_ref()?);
+            // External tangency has opposite radial normals, internal
+            // tangency (including coincident walls) has agreeing ones.
+            let gap = d2 - (r2 + s2);
+            Some(
+                (gap.sign() == Sign::Negative) == same_sense
+                    && &gap * &gap == (r2 * s2).mul_pow2(2),
+            )
+        }
+        _ => None,
+    }
+}
+
 fn junction(
     model: &Model,
     fan: &Fan,
@@ -1184,6 +1228,22 @@ fn junction(
         return Ok(None);
     }
     if dot(wall_a, wall_b) > 1.0 - 1e-12 {
+        if fan.proposed {
+            let [left, right] = wall_faces.map(|face| model.face(face));
+            if tangent_walls(
+                model.geom().surface(left.surface),
+                model.geom().surface(right.surface),
+                left.sense == right.sense,
+            ) != Some(true)
+            {
+                return Err(Refusal::new(
+                    "fillet.tolerant-end",
+                    format!(
+                        "corner {vertex:?}: the source walls at {third:?} do not prove a tangent junction"
+                    ),
+                ));
+            }
+        }
         // The edge runs on tangentially: one cross-section serves both strips.
         let centre = a.spine.point(parameters[0]);
         if !same(centre, b.spine.point(parameters[1])) {
@@ -2519,6 +2579,32 @@ mod tests {
 
     const TOP: &str = "top";
     const ROUND: &str = "right-round";
+
+    #[test]
+    fn a_nearby_parallel_wall_does_not_prove_a_tangent_junction() {
+        let wall = |height: &str| {
+            Surface::Plane(Plane {
+                origin: Point3::new(
+                    Rational::parse(height).unwrap().into(),
+                    Real::zero(),
+                    Real::zero(),
+                ),
+                normal: Vector3::new(Real::one(), Real::zero(), Real::zero()),
+                ref_dir: Vector3::new(Real::zero(), Real::one(), Real::zero()),
+            })
+        };
+        let cylinder = Surface::Cylinder(Cylinder {
+            origin: Point3::origin(),
+            axis: Vector3::new(Real::zero(), Real::zero(), Real::one()),
+            radius_sq: Real::one(),
+            ref_dir: Vector3::new(Real::one(), Real::zero(), Real::zero()),
+        });
+        assert_eq!(tangent_walls(&wall("1"), &cylinder, true), Some(true));
+        assert_eq!(
+            tangent_walls(&wall("1.0000000001"), &cylinder, true),
+            Some(false)
+        );
+    }
 
     #[test]
     fn a_long_arc_cut_back_keeps_its_way_and_one_used_up_does_not() {

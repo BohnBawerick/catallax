@@ -517,6 +517,7 @@ fn one_unit_at_the_winding_proof_recovers_the_native_prototype() {
         .find(|l| l.contains("=MANIFOLD_SOLID_BREP("))
         .unwrap();
     let (id, record) = root.split_once('=').unwrap();
+    let occurrences = [id[1..].parse::<u64>().unwrap(), 90000];
     let rep = source
         .lines()
         .find(|l| l.contains("=ADVANCED_BREP_SHAPE_REPRESENTATION("))
@@ -543,22 +544,169 @@ fn one_unit_at_the_winding_proof_recovers_the_native_prototype() {
         outcome.tier = Tier::RepairedSolid;
     }
     let promoted = opened.export_step_document(&mut dec).unwrap();
-    assert!(promoted.bodies().iter().all(|b| b.proof == "numerical"));
+    assert_eq!(promoted.bodies().len(), occurrences.len());
+    let parsed = ParsedStep::read(promoted.bytes(), &mut dec).unwrap();
+    for (chosen, occurrence) in promoted.bodies().iter().zip(occurrences) {
+        assert_eq!(chosen.source_entity, occurrence);
+        assert_eq!(chosen.proof, "numerical");
+        assert_eq!(
+            chosen.roots,
+            [assert_selected_winding_bore(&parsed, occurrence)]
+        );
+    }
     assert!(!catallax_numbers::operation_budget_active());
     let selected =
         winding_work_test::with_one_unit(|| opened.export_step_document(&mut dec)).unwrap();
     let [first, second] = selected.bodies() else {
         panic!("two winding stocks")
     };
+    assert_eq!([first.source_entity, second.source_entity], occurrences);
     assert_eq!(first.proof, "native_sampled");
-    assert_eq!(first.roots, native.bodies()[0].roots);
     assert_eq!(second.proof, "numerical");
     let parsed = ParsedStep::read(selected.bytes(), &mut dec).unwrap();
-    for chosen in [first, second] {
-        let (root, faces) = selected_faces(&parsed, chosen.source_entity);
-        assert_eq!(chosen.roots, [root]);
-        assert_eq!(faces.len(), 7);
+    let baseline = ParsedStep::read(native.bytes(), &mut dec).unwrap();
+    let (native_root, native_faces) = selected_faces(&baseline, occurrences[0]);
+    let (first_root, _) = selected_faces(&parsed, occurrences[0]);
+    assert_eq!(native_faces.len(), 7);
+    assert_eq!(first.roots, [first_root]);
+    assert_eq!(first_root, native_root);
+    let closure = |step: &ParsedStep, root, dec: &mut Decider| {
+        step_reachable(step.source_graph(), &Graph::new(), &[root], dec).unwrap()
+    };
+    let native_records = closure(&baseline, native_root, &mut dec);
+    assert_eq!(closure(&parsed, first_root, &mut dec), native_records);
+    for id in native_records {
+        assert_eq!(
+            parsed.source_graph()[&id],
+            baseline.source_graph()[&id],
+            "native record #{id}"
+        );
     }
+    assert_eq!(
+        second.roots,
+        [assert_selected_winding_bore(&parsed, occurrences[1])]
+    );
+}
+
+fn assert_selected_winding_bore(parsed: &ParsedStep, occurrence: u64) -> u64 {
+    use geometry_source::{Curve, Geometry, Surface, Topology, TrimSelect, TrimmingPreference};
+
+    let mut dec = Decider::default();
+    let (root, faces) = selected_faces(parsed, occurrence);
+    assert_eq!(faces.len(), 7);
+    let walls: Vec<_> = faces
+        .into_iter()
+        .filter_map(|face| match parsed.topology(face, &mut dec).unwrap() {
+            Topology::Face {
+                surface: Some(wall),
+                bounds,
+                ..
+            } if matches!(
+                parsed.geometry(wall, &mut dec),
+                Ok(Geometry::Surface(Surface::BSpline(_)))
+            ) =>
+            {
+                Some((wall, bounds))
+            }
+            _ => None,
+        })
+        .collect();
+    let [(wall, bounds)] = walls.as_slice() else {
+        panic!("expected one spline wall on solid #{root}");
+    };
+    let [bound] = bounds.as_slice() else {
+        panic!("expected one wall bound");
+    };
+    let Topology::FaceBound { loop_id, .. } = parsed.topology(*bound, &mut dec).unwrap() else {
+        panic!("expected a face bound");
+    };
+    let Topology::EdgeLoop(uses) = parsed.topology(loop_id, &mut dec).unwrap() else {
+        panic!("expected a wall edge loop");
+    };
+    let mut heights = Vec::new();
+    for edge_use in uses {
+        let Topology::OrientedEdge(edge, _) = parsed.topology(edge_use, &mut dec).unwrap() else {
+            panic!("expected an oriented edge");
+        };
+        let Topology::Edge {
+            vertices,
+            curve: Some(curve),
+            ..
+        } = parsed.topology(edge, &mut dec).unwrap()
+        else {
+            panic!("expected an edge curve");
+        };
+        let Geometry::Curve(Curve::SurfaceCurve(space, associated, ..)) =
+            parsed.geometry(curve, &mut dec).unwrap()
+        else {
+            panic!("expected curves on the wall");
+        };
+        let Geometry::Curve(Curve::Circle(placement, radius)) =
+            parsed.geometry(space, &mut dec).unwrap()
+        else {
+            continue;
+        };
+        assert_eq!(vertices[0], vertices[1]);
+        assert_eq!(radius, r("1"));
+        let Geometry::Axis2Placement3d(center, Some(axis), _) =
+            parsed.geometry(placement, &mut dec).unwrap()
+        else {
+            panic!("expected a circle placement");
+        };
+        assert_eq!(
+            parsed.geometry(axis, &mut dec).unwrap(),
+            Geometry::Direction(vec![r("0"), r("0"), r("1")])
+        );
+        let unit_scales = [r("1"), r("1"), r("1")];
+        let [x, y, z] = parsed
+            .cartesian_point(center, &unit_scales, &mut dec)
+            .unwrap();
+        assert_eq!([x, y], [r("0"), r("0")]);
+        let definitions: Vec<_> = associated
+            .into_iter()
+            .filter_map(|id| match parsed.geometry(id, &mut dec).unwrap() {
+                Geometry::Curve(Curve::Pcurve(surface, definition)) if surface == *wall => {
+                    Some(definition)
+                }
+                _ => None,
+            })
+            .collect();
+        let [definition] = definitions.as_slice() else {
+            panic!("expected one pcurve for each winding rim on the wall");
+        };
+        let Geometry::DefinitionalRepresentation(items, _) =
+            parsed.geometry(*definition, &mut dec).unwrap()
+        else {
+            panic!("expected a pcurve definition");
+        };
+        let [curve] = items.as_slice() else {
+            panic!("expected one curve in the pcurve definition");
+        };
+        let Geometry::Curve(Curve::Trimmed(basis, [lo, hi], true, TrimmingPreference::Parameter)) =
+            parsed.geometry(*curve, &mut dec).unwrap()
+        else {
+            panic!("expected finite selectors on the winding rim");
+        };
+        let ([TrimSelect::Parameter(lo)], [TrimSelect::Parameter(hi)]) =
+            (lo.as_slice(), hi.as_slice())
+        else {
+            panic!("expected one finite parameter per rim endpoint");
+        };
+        let spline = parsed.spline_curve(basis, &unit_scales, &mut dec).unwrap();
+        assert_eq!(spline.degree(), 1);
+        assert_eq!(spline.weights(), &[r("1"), r("1")]);
+        assert_eq!([lo, hi], spline.domain());
+        assert_eq!(*lo, r("0"));
+        assert!((hi.to_f64_nearest() - std::f64::consts::TAU).abs() < 1e-14);
+        assert_eq!(
+            spline.controls(),
+            &[[r("0"), z.clone(), r("0")], [r("4"), z.clone(), r("0")]]
+        );
+        heights.push(z);
+    }
+    heights.sort();
+    assert_eq!(heights, [r("0"), r("1")]);
+    root
 }
 
 fn open_for_selected_export(source: &str) -> OpenedStep {

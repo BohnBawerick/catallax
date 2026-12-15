@@ -224,6 +224,15 @@ impl OpenedStep {
             _ => None,
         }
     }
+    pub(crate) fn repaired_faces(&self, index: usize) -> Option<&Arc<[crate::Face]>> {
+        let outcome = self.bodies.get(index)?;
+        if let Storage::File(body) = &outcome.storage
+            && let Some(StepImport::Certified(shared)) = &self.admission
+        {
+            return shared.incidence_faces.get(body);
+        }
+        outcome.repaired_faces()
+    }
     /// Save immutable source identity and the existing versioned controls.
     /// Reopen reruns admission/healing; no healed-body codec is introduced.
     pub fn saved_controls(&self) -> super::ToleranceRecord {
@@ -1492,9 +1501,26 @@ mod tests {
         let faces = outcome
             .repaired_faces()
             .expect("the projected faces must be retained");
+        let mut dec = Decider::default();
+        let opened = open_checked_step(
+            source.as_bytes(),
+            &crate::sha256_hex(source.as_bytes()),
+            &StepId::new("source").unwrap(),
+            ToleranceOptions::default(),
+            &mut dec,
+        )
+        .unwrap();
+        assert!(matches!(
+            opened.admission(0),
+            Some(StepImport::Certified(_))
+        ));
+        let direct =
+            crate::direct::DirectSolid::from_opened(Arc::new(opened), 0, &mut dec).unwrap();
         for (faces, z) in [
             (&definition.solids[0].faces[..], "0"),
             (&faces[..], "1/1000000"),
+            (direct.source_faces(), "0"),
+            (direct.faces(), "1/1000000"),
         ] {
             let bottom = faces.iter().find(|face| face.name == "#40").unwrap();
             let expected = catallax_numbers::Rational::parse(z).unwrap();

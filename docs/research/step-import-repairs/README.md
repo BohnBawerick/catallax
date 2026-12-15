@@ -14,6 +14,8 @@ The historical comparison below is recorded in `d7eac730`. Both the main baselin
 
 ## Current fixture outcomes
 
+The shared certified path and the per-body retry both retain projected faces. The box regression raises the bottom support by 0.000001 mm: `DirectSolid::faces()` sees the checked height and `source_faces()` keeps zero.
+
 The pocket and short roof tests use the default opener and produce checked solids. The roof grows by 1/62 of the original span at each end.
 
 The [projected pocket regression](../../../crates/catallax-import/tests/source_repairs.rs) raises the bottom support by 0.000001 mm and expresses a bottom edge as a straight spline. The checked opener joins the rim and projects the bottom vertices. The editor sees the projected bottom in `faces()` and the original bottom in `source_faces()`.

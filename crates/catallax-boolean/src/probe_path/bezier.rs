@@ -364,7 +364,7 @@ pub(super) fn adjacent(
                     .into_iter()
                     .zip(&hull)
                     .any(|((from, to), hull)| {
-                        let path = from.approx().hull(&to.approx());
+                        let path = crate::carrier_bounds::segment_axis(from, to);
                         path.hi() < hull.lo() || hull.hi() < path.lo()
                     })
             {

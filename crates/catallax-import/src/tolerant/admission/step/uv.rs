@@ -410,16 +410,19 @@ impl<'a> Writer<'a> {
             .parameters;
         let last = trim.samples.last().expect("closed trace");
         let mut end = last.surface.parameters;
+        let mut moved = false;
         for (axis, period) in surface.periods().into_iter().enumerate() {
             let Some(period) = period else {
                 continue;
             };
-            let turns = ((end[axis] - first[axis]) / period).round();
-            if turns.abs() == 1.0 {
-                end[axis] = first[axis] + turns * period;
+            let turns = (end[axis] - first[axis]) / period;
+            if (0.5..1.5).contains(&turns.abs()) {
+                let exact = first[axis] + turns.signum() * period;
+                moved |= exact.to_bits() != end[axis].to_bits();
+                end[axis] = exact;
             }
         }
-        if end == last.surface.parameters {
+        if !moved {
             return Ok(None);
         }
         let Ok(location) = surface.location(end) else {
@@ -617,9 +620,9 @@ impl<'a> Writer<'a> {
         original: u64,
         surface_id: u64,
         trim: &NativeTrim,
-        end: Option<[f64; 2]>,
         dec: &mut Decider,
     ) -> Result<Option<u64>, Error> {
+        let end = self.whole_turn_end(edge, original, surface_id, trim, dec)?;
         let import = self.import;
         let Some(curve) = import.native_curve(original) else {
             return Ok(None);
@@ -735,8 +738,7 @@ impl<'a> Writer<'a> {
                 let end = self.whole_turn_end(edge, original, surface, trim, dec)?;
                 Some(self.reconstructed(builder, original, surface, trim, end, dec)?)
             } else {
-                let end = self.whole_turn_end(edge, original, surface, trim, dec)?;
-                self.affine(builder, edge, original, surface, trim, end, dec)?
+                self.affine(builder, edge, original, surface, trim, dec)?
             };
             associated.push(match curve {
                 Some(curve) => curve,

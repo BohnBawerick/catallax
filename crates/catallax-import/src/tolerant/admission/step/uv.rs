@@ -479,23 +479,37 @@ impl<'a> Writer<'a> {
         dec: &mut Decider,
     ) -> Result<u64, Error> {
         let scale = self.parameter_scale(builder, original, trim, dec)?;
+        let offset = self
+            .bands
+            .get(&trim.face)
+            .map_or(0., |band| band.offset(trim.boundary));
         let mut controls = Vec::with_capacity(copy.controls.len());
         for uv in &copy.controls {
-            let coordinates = uv
-                .iter()
-                .map(|value| number(*value))
-                .collect::<Result<_, _>>()?;
+            let coordinates = vec![number(uv[0] + offset)?, number(uv[1])?];
             controls
                 .push(builder.add("CARTESIAN_POINT", vec![text(""), Param::List(coordinates)])?);
         }
         let mut knots: Vec<Param> = Vec::new();
         let mut multiplicities: Vec<usize> = Vec::new();
+        let shift = self
+            .written_period(builder, original, scale, dec)?
+            .map_or(0., |period| reader_branch(copy.knots[0] * scale, period));
+        let shift = if shift != 0.
+            && copy
+                .knots
+                .windows(2)
+                .any(|pair| pair[0] < pair[1] && pair[0] * scale - shift >= pair[1] * scale - shift)
+        {
+            0.
+        } else {
+            shift
+        };
         let mut previous = None;
         for knot in &copy.knots {
             if previous == Some(*knot) {
                 *multiplicities.last_mut().expect("a counted knot") += 1;
             } else {
-                knots.push(number(knot * scale)?);
+                knots.push(number(knot * scale - shift)?);
                 multiplicities.push(1);
                 previous = Some(*knot);
             }

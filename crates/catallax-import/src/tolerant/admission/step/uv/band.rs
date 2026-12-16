@@ -8,12 +8,22 @@ type Point = [f64; 3];
 
 pub(super) struct Band {
     // A sphere's vertex loop becomes a collapsed rim.
-    rims: [Option<(usize, bool)>; 2],
+    rims: [Vec<(usize, bool)>; 2],
     vertices: [usize; 2],
     sides: [[Uv; 2]; 2],
     offsets: [f64; 2],
     pub(super) bounded_u: Option<[[f64; 2]; 2]>,
     controls: Vec<Point>,
+}
+
+fn align_rim(pair: &mut [Uv; 2], low: &mut f64, period: f64) -> f64 {
+    let minimum = pair[0][0].min(pair[1][0]);
+    let offset = ((*low - minimum) / period).round() * period;
+    *low = minimum + offset;
+    for point in pair {
+        point[0] += offset;
+    }
+    offset
 }
 
 impl Band {
@@ -97,12 +107,7 @@ impl Writer<'_> {
         trims: &BTreeMap<&str, Vec<&NativeTrim>>,
         dec: &mut Decider,
     ) -> Result<(), Error> {
-        if face.loops.len() != 2
-            || face
-                .loops
-                .iter()
-                .any(|b| b.vertex.is_none() && b.edges.len() != 1)
-        {
+        if face.loops.len() != 2 {
             return Ok(());
         }
         let Some(id) = builder.source_surface(&face.name, dec)? else {
@@ -144,7 +149,7 @@ impl Writer<'_> {
             }
             _ => return Ok(()),
         };
-        let mut rims = [None; 2];
+        let mut rims = [Vec::new(), Vec::new()];
         let mut vertices = [0; 2];
         let mut ends = [[[0.; 2]; 2]; 2];
         let mut offsets = [0.; 2];
@@ -179,6 +184,61 @@ impl Writer<'_> {
                 if (v > 0.) == face.same_sense {
                     ends[i].reverse();
                 }
+                continue;
+            }
+            if boundary.edges.len() != 1 {
+                // A split parallel may wind once even though none of its
+                // edges closes. Keep the admitted order and branch. A hole,
+                // turnaround or second winding is not a rim.
+                if boundary.edges.is_empty() || bounded_u.is_some() {
+                    return Ok(());
+                }
+                let mut start: Option<Uv> = None;
+                let mut end = [0.; 2];
+                let mut sign = 0.;
+                for (index, usage) in boundary.edges.iter().enumerate() {
+                    let edge = &body.edges[usage.edge];
+                    let Some(trim) = trims.get(edge.name.as_str()).and_then(|uses| {
+                        uses.iter().find(|t| {
+                            t.face == face.name && t.boundary == i && t.use_index == index
+                        })
+                    }) else {
+                        return Ok(());
+                    };
+                    if trim.projected.is_some() || trim.source_pcurve.is_some() || edge.degenerate {
+                        return Ok(());
+                    }
+                    for station in &trim.samples {
+                        let uv = station.surface.parameters;
+                        if let Some(first) = start {
+                            let du: f64 = uv[0] - end[0];
+                            if (uv[1] - first[1]).abs() > 1e-8 * uv[1].abs().max(1.)
+                                || du * sign < -1e-9 * period
+                            {
+                                return Ok(());
+                            }
+                            if sign == 0. && du.abs() > 1e-9 * period {
+                                sign = du.signum();
+                            }
+                        } else {
+                            start = Some(uv);
+                            vertices[i] = edge.vertices[usize::from(!usage.forward)];
+                        }
+                        end = uv;
+                    }
+                    tolerance = tolerance.min(edge.tolerance_mm().to_f64_nearest());
+                    rims[i].push((usage.edge, usage.forward == boundary.orientation));
+                }
+                let mut pair = [start.expect("sampled rim"), end];
+                if !boundary.orientation {
+                    pair.reverse();
+                    rims[i].reverse();
+                }
+                if ((pair[1][0] - pair[0][0]).abs() / period - 1.).abs() > 1e-8 {
+                    return Ok(());
+                }
+                offsets[i] = align_rim(&mut pair, &mut low, period);
+                ends[i] = pair;
                 continue;
             }
             let usage = &boundary.edges[0];
@@ -241,19 +301,14 @@ impl Writer<'_> {
             {
                 return Ok(());
             }
-            let minimum = pair[0][0].min(pair[1][0]);
-            offsets[i] = ((low - minimum) / period).round() * period;
-            low = minimum + offsets[i];
-            for point in &mut pair {
-                point[0] += offsets[i];
-            }
+            offsets[i] = align_rim(&mut pair, &mut low, period);
             ends[i] = pair;
             vertices[i] = edge.vertices[0];
-            rims[i] = Some((usage.edge, usage.forward == boundary.orientation));
+            rims[i].push((usage.edge, usage.forward == boundary.orientation));
             tolerance = tolerance.min(edge.tolerance_mm().to_f64_nearest());
         }
         for i in 0..2 {
-            if rims[i].is_none() {
+            if rims[i].is_empty() {
                 for uv in &mut ends[i] {
                     uv[0] += low;
                 }
@@ -369,43 +424,47 @@ impl Writer<'_> {
                 boolean(true),
             ],
         )?;
-        let mut uses = Vec::with_capacity(4);
+        let mut uses = Vec::new();
+        let mut second = 0;
         for (i, rim) in band.rims.into_iter().enumerate() {
-            let (rim, forward) = match rim {
-                Some((rim, forward)) => (edges[rim].expect("active rim"), forward),
-                None => {
-                    let point = [start, end][i];
-                    let basis = builder.collapsed_curve(text(""), anchors[i])?;
-                    let a = band.sides[1 - i][i];
-                    let b = band.sides[i][i];
-                    let trace = self.spline(builder, surface, [(a, 0.), (b, 1.)].into_iter())?;
-                    let curve = builder.add(
-                        "SURFACE_CURVE",
-                        vec![
-                            text(""),
-                            reference_to(basis),
-                            references([trace]),
-                            Param::Enum("CURVE_3D".into()),
-                        ],
-                    )?;
-                    let pole = builder.add(
-                        "EDGE_CURVE",
-                        vec![
-                            text(""),
-                            reference_to(point),
-                            reference_to(point),
-                            reference_to(curve),
-                            boolean(true),
-                        ],
-                    )?;
-                    (pole, true)
+            if i == 1 {
+                second = uses.len();
+            }
+            if rim.is_empty() {
+                let point = [start, end][i];
+                let basis = builder.collapsed_curve(text(""), anchors[i])?;
+                let a = band.sides[1 - i][i];
+                let b = band.sides[i][i];
+                let trace = self.spline(builder, surface, [(a, 0.), (b, 1.)].into_iter())?;
+                let curve = builder.add(
+                    "SURFACE_CURVE",
+                    vec![
+                        text(""),
+                        reference_to(basis),
+                        references([trace]),
+                        Param::Enum("CURVE_3D".into()),
+                    ],
+                )?;
+                let pole = builder.add(
+                    "EDGE_CURVE",
+                    vec![
+                        text(""),
+                        reference_to(point),
+                        reference_to(point),
+                        reference_to(curve),
+                        boolean(true),
+                    ],
+                )?;
+                uses.push(builder.oriented(pole, true)?);
+            } else {
+                for (index, forward) in rim {
+                    uses.push(builder.oriented(edges[index].expect("active rim"), forward)?);
                 }
-            };
-            uses.push(builder.oriented(rim, forward)?);
+            }
             uses.push(builder.oriented(edge, i == 0)?);
         }
         if face.same_sense {
-            uses.rotate_left(2);
+            uses.rotate_left(second);
         }
         let wire = builder.add("EDGE_LOOP", vec![text(""), references(uses)])?;
         Ok(Some(builder.add(

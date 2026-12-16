@@ -200,6 +200,26 @@
   <p class="numbers__snapshot">Counts at <span data-snapshot>e79835b, 30 October 2026</span>. The repository has grown since. <a href="evidence.json">Method and earlier build evidence</a>.</p>
 </section>
 
+<section class="sheet bench checkpoint" id="step-exports">
+  <h2 id="step-title"><span class="ln"><span>STEP <em>exports</em>.</span></span></h2>
+  <p class="checkpoint__lede">On the 2,656 reference files both writers exported, OpenCASCADE's normal read accepted 99.96% of Catallax exports and 99.36% of its own. The frozen set counts missing exports against each writer.</p>
+  <div class="checkpoint__score" role="region" aria-labelledby="step-title" tabindex="0">
+    <table>
+      <caption class="sr">OpenCASCADE reads of P1 STEP exports by writer</caption>
+      <thead><tr><th scope="col">Check</th><th scope="col">Catallax</th><th scope="col">OpenCASCADE <span>self-export</span></th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Normal read, paired</th><td>2,655 / 2,656</td><td>2,639 / 2,656</td></tr>
+        <tr><th scope="row">Normal read, frozen</th><td>2,655 / 2,706 (98.12%)</td><td>2,688 / 2,706 (99.33%)</td></tr>
+        <tr><th scope="row">Normal read, all P1</th><td>2,663 / 3,000</td><td>2,694 / 3,000</td></tr>
+        <tr><th scope="row">Strict raw stress, paired</th><td>846 / 2,656</td><td>824 / 2,656</td></tr>
+        <tr><th scope="row">Strict raw stress, frozen</th><td>846 / 2,706 (31.26%)</td><td>830 / 2,706 (30.67%)</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="checkpoint__lede">Admission only: Catallax admitted 2,730 of 3,000 inputs. OpenCASCADE's 2,706 healed-valid inputs define the frozen set. The <a href="https://github.com/BohnBawerick/catallax/blob/main/docs/CAPABILITIES.md#step-exports">comparison at e554b7f</a> reused Catallax's 846 published raw passes from c26b3f9. Three OpenCASCADE controls were unavailable across all P1 files.</p>
+  <p class="checkpoint__lede">A normal read uses default transfer without an explicit fix. It does not prove every boundary survived. Of Catallax's 51 misses on the frozen set, 50 produced no export and one failed the read.</p>
+</section>
+
 <section class="sheet bench checkpoint" id="checkpoint">
   <h2 id="checkpoint-title">
     <span class="ln"><span>Release <em>comparison</em>.</span></span>
@@ -207,18 +227,16 @@
   <p class="checkpoint__lede"><a href="https://github.com/BohnBawerick/catallax/releases/tag/v0.7.0" target="_blank" rel="noopener">Catallax 0.7.0</a>, OpenCASCADE and SMLib ran the same 26 chains used for Catallax 0.5.0. A chain counts only when the original and edited parts both build and pass the STEP and geometry checks.</p>
   <div class="checkpoint__score" role="region" aria-labelledby="checkpoint-title" tabindex="0" id="checkpoint-summary">
     <table>
-      <caption class="sr">Edit-chain, STEP and coverage results by release and kernel</caption>
+      <caption class="sr">Edit-chain and coverage results by release and kernel</caption>
       <thead><tr><th scope="col">Measure</th><th scope="col">Catallax <span>0.5.0</span></th><th scope="col">Catallax <span>0.7.0</span></th><th scope="col">OpenCASCADE</th><th scope="col">SMLib</th></tr></thead>
       <tbody>
         <tr><th scope="row">P0–P5</th><td>11 / 13</td><td>11 / 13</td><td>11 / 13</td><td>7 / 13</td></tr>
         <tr><th scope="row">Phase 2</th><td>0 / 3</td><td>0 / 3</td><td>3 / 3</td><td>3 / 3</td></tr>
         <tr><th scope="row">Census parts</th><td>9 / 10</td><td>9 / 10</td><td>10 / 10</td><td>8 / 10</td></tr>
-        <tr><th scope="row">STEP census</th><td>767 / 3,000</td><td>841 / 3,000</td><td>2,706 / 3,000</td><td>Not run</td></tr>
         <tr><th scope="row">Coverage points</th><td>31 / 61</td><td>31 / 61</td><td>—</td><td>—</td></tr>
       </tbody>
     </table>
   </div>
-  <p class="checkpoint__lede">The STEP row counts Catallax's checked solid exports and OpenCASCADE's healed-valid solids. The 0.5.0 census used an older protocol; its OpenCASCADE reference was 2,701. Against the P1 baseline, 0.7.0 kept all 822 checked exports and gained 19. It was 1,189 files short of the 2,030 D1 target.</p>
   <p class="checkpoint__lede">The frozen threaded boss, lofted duct and curved housing still refuse in Catallax. The updated threaded-boss fixture builds, but its edited display times out under the same deadline.</p>
   <div class="ctas">
     <a class="btn btn--hot" href="https://github.com/BohnBawerick/catallax/blob/main/docs/evidence/v0.7.0-comparison.md"><span>Case results and method</span><svg class="sym"><use href="#s-arrow"/></svg></a>

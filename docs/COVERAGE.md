@@ -94,6 +94,8 @@ Both releases score one full line and 60 partial lines. The [v0.7.0 recount](evi
 
 ## File exchange (8)
 
+[STEP exports at `e554b7f`](CAPABILITIES.md#step-exports): on the 2,706 frozen reference positives, OpenCASCADE's normal read accepted 2,655 Catallax exports (98.12%) and 2,688 of its own (99.33%). The strict raw stress check passed 846 (31.26%, published at `c26b3f9`) and 830 (30.67%) respectively. Catallax admitted 2,730/3,000 inputs independently of export. These counts do not change the coverage scores.
+
 | ID | Capability | Kernels | 14 Nov | 19 Nov | Full bar |
 |---|---|---|---:|---:|---|
 | X1 | STEP export of solids | B | 1 | 1 | bar to be set. The sources name the capability and historical score but do not state a complete acceptance bar. |

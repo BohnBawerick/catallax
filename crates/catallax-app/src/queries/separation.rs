@@ -16,6 +16,8 @@
 //! the search without it spends the request ([`super::arrangement`]), so a
 //! pair that search answers keeps its answer and work.
 
+mod passage;
+pub(super) use passage::passage;
 use std::collections::BTreeSet;
 
 use catallax_measure::{Accuracy, BoundingBox};

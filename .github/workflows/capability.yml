@@ -1,6 +1,7 @@
 name: capability
 # The capability suite. Every job here runs on GitHub-hosted runners and none is
-# required yet: the fast tier stays a shadow check until it has qualified.
+# required yet: the fast tier stays a shadow check until it has qualified (see
+# docs/CAPABILITY-SCORECARD.md).
 
 on:
   pull_request:
@@ -23,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Reducer, register and historical receipts
+      - name: Reducer, register, oracle, generator and historical receipts
         run: python3 -B -m unittest discover -s tools/capability -v
       - name: Historical scorecard
         run: python3 -B tools/capability/capability.py historical --out "$RUNNER_TEMP/historical"
@@ -32,4 +33,79 @@ jobs:
           name: capability-historical
           path: ${{ runner.temp }}/historical
           retention-days: 14
+          if-no-files-found: error
+
+  fast:
+    name: fast tier
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          toolchain: stable
+          step-name: Set up Rust toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: capability
+      - name: Build the kernel driver and the SSI runner
+        run: cargo build --locked --release -p catallax-cli --bin catallax-verify -p catallax-intersect --example ssi_case
+      - name: Run the fast tier and its controls
+        run: |
+          tier="$RUNNER_TEMP/capability"
+          mkdir -p "$tier"
+          cp tools/capability/manifests/fast.json "$tier/manifest.json"
+          python3 -B tools/capability/run.py "$tier/manifest.json" --binary target/release/catallax-verify \
+            --ssi-runner target/release/examples/ssi_case --out "$tier/run" --workers 4 --controls
+      - name: Scorecard
+        if: ${{ !cancelled() }}
+        run: |
+          tier="$RUNNER_TEMP/capability"
+          python3 -B tools/capability/capability.py reduce "$tier/manifest.json" "$tier/run/records.jsonl" \
+            --out "$tier/card" --label "$GITHUB_SHA"
+      - name: Paired comparison with main
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tier="$RUNNER_TEMP/capability"
+          main="$RUNNER_TEMP/main"
+          id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow capability.yml --branch main --event push \
+            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$id" ]; then
+            echo "No main run of the fast tier yet, so there is nothing to pair with." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh run download "$id" --repo "$GITHUB_REPOSITORY" --name capability-fast --dir "$main"
+          status=0
+          python3 -B tools/capability/capability.py diff "$main/card/scorecard.json" "$tier/card/scorecard.json" \
+            --out "$tier/diff" || status=$?
+          if [ "$status" = 2 ]; then
+            echo "Main was graded by another oracle version; regrading its saved answers with this one."
+            python3 -B tools/capability/run.py "$main/manifest.json" --out "$main/run" --regrade --workers 4
+            python3 -B tools/capability/capability.py reduce "$main/manifest.json" "$main/run/records.jsonl" \
+              --out "$main/card" --label main || true
+            status=0
+            python3 -B tools/capability/capability.py diff "$main/card/scorecard.json" "$tier/card/scorecard.json" \
+              --out "$tier/diff" || status=$?
+          fi
+          cat "$tier/diff/diff.md" >> "$GITHUB_STEP_SUMMARY" || true
+          exit "$status"
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          tier="$RUNNER_TEMP/capability"
+          python3 -B -c 'import json,sys; t=json.load(open(sys.argv[1]))["seconds"]; print("Seconds:", t)' "$tier/run/run.json" >> "$GITHUB_STEP_SUMMARY" || true
+          cat "$tier/card/scorecard.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: capability-fast
+          path: ${{ runner.temp }}/capability
+          retention-days: 30
           if-no-files-found: error

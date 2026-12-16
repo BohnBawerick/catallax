@@ -990,6 +990,7 @@ fn check_body_under(
 ) -> Result<TolerantCounts, Error> {
     context.stage = super::NativeStage::ManifoldIncidence;
     let mut counts = manifold(body, dec)?;
+    let mut pole_faces = std::collections::BTreeSet::new();
     context.stage = super::NativeStage::CurveFit;
     let mut vertices = body
         .vertices

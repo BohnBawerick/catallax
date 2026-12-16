@@ -126,6 +126,22 @@ carries the SolidCraft contributors' copyright notice.
 | `crates/catallax-intersect/examples/ssi_case/patch.rs` | [SSI corpus `scoring/ssi_geom.py`](https://github.com/jyviko/ssi-corpus/blob/b04c8a6093a8b3505d865d1dd874ec3879ccb1f9/scoring/ssi_geom.py) | Finite patch conventions, angle wrapping, frame setup, analytic membership and control-net bounds for sampling and trimming. |
 | `crates/catallax-intersect/examples/ssi_case/c2n_quartic_contact_parabola.json` | [SSI corpus quartic contact case](https://github.com/jyviko/ssi-corpus/blob/b04c8a6093a8b3505d865d1dd874ec3879ccb1f9/cases/data/c2n_quartic_contact_parabola.json) | Literal input surfaces for the exact disjointness regression test. |
 
+## Capability suite inputs
+
+The capability suite's fast tier reads small vendored copies of two public
+corpora. Its nightly tier fetches the full SSI corpus at the same pinned
+commit when it runs and does not store it. The suite's own oracle copies no
+code from either corpus.
+
+The step-conformance parts are CC0 ([licence](../licenses/step-conformance-CC0.txt)).
+The SSI corpus cases are used under MIT ([licence](../licenses/ssi-corpus-MIT.txt)).
+
+| Catallax file | Donor unit | Adaptation |
+| --- | --- | --- |
+| `tools/capability/data/step-conformance/*.step`, `*.truth.json` | [step-conformance `corpus/generated`](https://github.com/dan335/step-conformance/tree/96f30bbe09549ef37dbd0a956d70bd8a183fd5d2/corpus/generated), 16 parts | Copied byte for byte |
+| `tools/capability/data/ssi/*.json` | [SSI corpus `cases/data`](https://github.com/jyviko/ssi-corpus/tree/b04c8a6093a8b3505d865d1dd874ec3879ccb1f9/cases/data), 12 cases | Each expected branch thinned to at most 1,001 evenly spaced points |
+| `tools/capability/oracle/ssi.py` | [SSI corpus `scoring/score.py`](https://github.com/jyviko/ssi-corpus/blob/b04c8a6093a8b3505d865d1dd874ec3879ccb1f9/scoring/score.py) | The verdict rules (coverage, spurious output, component and free-end signature, surface distance), rewritten with the Python standard library |
+
 ## SolidCraft and solidcore case collections
 
 The P2 case lists give Catallax's closed-form volumes and applicable donor

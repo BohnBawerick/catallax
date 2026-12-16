@@ -83,6 +83,25 @@ Rules for oracles:
 - When only a healed read matches, the result is recorded as recovered, not as raw fidelity.
 - A tessellation is never independent proof of exact geometry.
 
+## The independent oracle
+
+The checks live in [tools/capability/oracle](../tools/capability/oracle). They are Python standard library code that reads the kernel's output files and never calls Catallax. The oracle is a reader family of its own, separate from OpenCASCADE. `VERSION` in its package names it, every record carries it, and two scorecards graded by different oracles cannot be compared.
+
+| Check | What it decides |
+| --- | --- |
+| `kernel-properties`, `kernel-topology` | The kernel's reported volume, area, centroid and inertia enclosures against the closed-form truth, and its reported topology counts. |
+| `step-structure` | Units, solid and void counts, closed shells, the recorded uncertainty and, where required, pcurves on seam edges, read from the Part 21 graph by the oracle's own parser. |
+| `step-mass` | Volume, area, centroid and inertia integrated from the exported exact faces with Green's theorem, at two quadrature resolutions, against the truth within the frozen budget plus the file's curve tolerance. |
+| `step-closure` | The flux of the constant fields through every shell is zero and the three volume integrals agree. |
+| `step-orientation` | Points just inside and outside each face, along its outward normal, are in and out of the truth solid. |
+| `step-containment` | Fixed witness points well inside and well outside the truth are classified the same way by ray parity on the exported B-rep. |
+| `ssi-coverage`, `ssi-spurious`, `ssi-topology`, `ssi-accuracy` | Every corpus truth branch and point is covered, nothing lies off the truth, components and free ends match, and output points lie on both exact surfaces. |
+| `display-mesh`, `names`, `self-reread` | The display mesh volume and vertices within the proven deviation of the truth, edit names kept, and Catallax's own reread of its export. |
+
+The integrator evaluates planes, cylinders, cones, spheres, tori, linear extrusions of circles and ellipses, and lines, circles, ellipses, parabolas, hyperbolas and B-spline curves. Any other entity makes the check indeterminate, so the job is unjudged, never passed. The integral is a converged numerical evaluation of exact geometry, not an interval enclosure, so these records say `certified: false`.
+
+Closed-form truths come from [solids.py](../tools/capability/oracle/solids.py): regions of segments, arcs and ellipses swept as prisms, revolutions and sectors, with moments from Green's theorem, and set operations for membership. Truth never comes from Catallax output. The oracle's own tests check it against the step-conformance parts' published truths and against planted defects.
+
 ## Tolerance contract
 
 Lengths are in millimetres, angles in radians, mass properties at unit density, and transforms in a declared right-handed frame. Exact inputs are stored as integers, rationals or decimal strings.

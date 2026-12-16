@@ -210,6 +210,18 @@ class Compare(unittest.TestCase):
         self.assertTrue(diff['blocks_promotion'])
         self.assertIn('Gained 1, lost 1', scorecard.render_diff(diff))
 
+    def test_diff_needs_one_oracle(self):
+        reg = register()
+        m = manifest(reg, [job('a', 'S1/box')])
+        cards = []
+        for version in ('capability-oracle/1', 'capability-oracle/2'):
+            row = record(m, 'a')
+            row['actor'] = {'name': 'catallax-verify', 'oracle': version}
+            cards.append(scorecard.reduce(m, [row], reg, label=version, partial=True)[0])
+        with self.assertRaises(scorecard.ContractError):
+            scorecard.compare(*cards)
+        self.assertEqual(scorecard.compare(cards[0], cards[0])['counts']['unchanged'], 1)
+
     def test_newly_unjudged_blocks(self):
         reg = register()
         m = manifest(reg, [job('a', 'S1/box')])

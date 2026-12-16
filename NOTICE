@@ -58,6 +58,17 @@ Donor repository: https://github.com/jyviko/ssi-corpus
 Copyright (c) 2026 SolidCraft contributors
 The adapted portions are MIT licensed. See licenses/ssi-corpus-MIT.txt.
 
+The capability suite (tools/capability) includes 12 SSI corpus cases from the
+same revision, with each expected branch thinned to at most 1,001 points, and
+its SSI judge restates the corpus's verdict rules (scoring/score.py). These are
+used under MIT. See licenses/ssi-corpus-MIT.txt.
+
+The capability suite also includes 16 generated parts and their truth records
+from the step-conformance corpus, copied unchanged. They are CC0.
+Donor revision: 96f30bbe09549ef37dbd0a956d70bd8a183fd5d2
+Donor repository: https://github.com/dan335/step-conformance
+See licenses/step-conformance-CC0.txt.
+
 Catallax's P2 case-list evidence (docs/evidence/p2-case-lists.json and .md,
 tools/kernel-cases) names cases from solidcore's kernel case corpus and gives
 recomputed closed-form volumes and donor body counts where the derivation

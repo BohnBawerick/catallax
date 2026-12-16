@@ -568,7 +568,7 @@ pub fn body_relation(
 /// Runs `run` with every charge kept, as if inline, unless it spends the
 /// request. Then its work goes back to the allowance, the exhaustion is
 /// cleared, and the result comes back as `Err` with the units it spent.
-fn unless_spent<T>(run: impl FnOnce() -> T) -> Result<T, (T, u64)> {
+pub(crate) fn unless_spent<T>(run: impl FnOnce() -> T) -> Result<T, (T, u64)> {
     let before = catallax_numbers::current_operation_work().refunded;
     catallax_numbers::refund_on_refusal(|| {
         let result = run();

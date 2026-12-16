@@ -1414,7 +1414,9 @@ fn covered(
 /// A face whose generators [`super::contour_generators`] refuses is listed in
 /// [`HiddenLineView::unsupported`] instead of refusing the view, and every
 /// piece it may cover is uncertain, as is a piece whose ray refuses; the
-/// answer then carries a [`VIEW_UNCERTAIN_MARK`] mark. Edges on parabolas and
+/// answer then carries a [`VIEW_UNCERTAIN_MARK`] mark. If a visibility ray
+/// spends the caller's work allowance, its piece and all remaining pieces
+/// are uncertain. Cancellation still refuses the view. Edges on parabolas and
 /// hyperbolas refuse with `app.view-curve`, and a body that is not one solid
 /// refuses with `app.view-solid`.
 pub fn hidden_line_view(
@@ -1773,9 +1775,32 @@ pub fn hidden_line_view(
         let mut numeric = false;
         let mut out = Vec::new();
         let mut worst: Option<f64> = None;
+        let mut spent = false;
         let mut short: Option<f64> = None;
         for (i, s) in strokes.iter().enumerate() {
             if !s.drawn {
+                continue;
+            }
+            let emit = |from: Option<PointId>, to: Option<PointId>, label: (Visibility, bool)| {
+                ViewStroke {
+                    source: s.source,
+                    curve: s.curve,
+                    start: from,
+                    end: to,
+                    visibility: label.0,
+                    smooth: label.1,
+                    seam: s.seam,
+                    fit: s.fit.clone(),
+                }
+            };
+            if spent {
+                dec.check_deadline_if_set()?;
+                let [from, to] = s.ends.map_or([None, None], |ends| ends.map(Some));
+                out.push(emit(
+                    from,
+                    if s.anchored { from } else { to },
+                    (Visibility::Uncertain, false),
+                ));
                 continue;
             }
             let cuts = settle(
@@ -1807,12 +1832,12 @@ pub fn hidden_line_view(
             let mut labels = Vec::with_capacity(parts.len());
             let mut sides = std::collections::BTreeMap::new();
             for (&part, &covered) in parts.iter().zip(&under) {
-                dec.check_deadline()?;
-                // A stretch an unsupported face may cover can change visibility
-                // where that face's missing generator would cut it.
-                let label = if covered {
-                    Ok(Label::Uncertain)
-                } else {
+                let label = crate::queries::unless_spent(|| {
+                    dec.check_deadline()?;
+                    // An unsupported face's missing contour may cut this piece.
+                    if covered {
+                        return Ok(Label::Uncertain);
+                    }
                     sample(&mut scratch, s, part, margin, dec).and_then(|p| {
                         classify(
                             &mut scratch,
@@ -1829,28 +1854,24 @@ pub fn hidden_line_view(
                             dec,
                         )
                     })
-                };
+                });
                 labels.push(match label {
-                    Ok(label) => label,
-                    Err(refusal) if super::stops_the_view(&refusal) => return Err(refusal),
-                    Err(_) => Label::Uncertain,
+                    Ok(Ok(label)) => label,
+                    Ok(Err(refusal)) if super::stops_the_view(&refusal) => return Err(refusal),
+                    Ok(Err(_)) => Label::Uncertain,
+                    Err(_) => {
+                        // Only this abandoned ray is refunded. Don't spend its
+                        // allowance again. Unsplit later strokes merge to one run.
+                        dec.check_deadline_if_set()?;
+                        spent = true;
+                        labels.resize(parts.len(), Label::Uncertain);
+                        break;
+                    }
                 });
             }
             let closed_loop = s.ends.is_none() || s.anchored;
             let labels = carry_labels(&labels, closed_loop, &mut short);
             let n = parts.len();
-            let emit = |from: Option<PointId>, to: Option<PointId>, label: (Visibility, bool)| {
-                ViewStroke {
-                    source: s.source,
-                    curve: s.curve,
-                    start: from,
-                    end: to,
-                    visibility: label.0,
-                    smooth: label.1,
-                    seam: s.seam,
-                    fit: s.fit.clone(),
-                }
-            };
             if closed_loop && labels.iter().all(|l| *l == labels[0]) {
                 let (from, to) = if s.anchored {
                     (parts[0].0, parts[0].0)

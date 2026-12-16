@@ -40,3 +40,5 @@ The test also checks each decided line and circle stroke of the iso view against
 This change does not fix one agreed part. The P0 crossing pipes' top and right views still refuse the whole view, as on main. They stop with `numbers.operation-budget` at the 100,000,000-unit allowance. With no limit they finish: top at 10,976,086,196 units (about 11e9), right at 203,730,829 (about 2.0e8). Almost all of the work is in classifying pieces.
 
 The follow-up is a cheaper piece classifier, or a budgeted fallback that marks the remaining pieces uncertain instead of refusing. It is recorded under roadmap step 6.12.
+
+Follow-up: `crossing_pipes_keep_the_unclassified_remainder` exercises both views at 100M. The first ray to exhaust the request returns its work to the ledger as refunded. The view keeps earlier labels, marks the rest `Uncertain` and emits later strokes whole. No second ray uses the refund. This does not cap an unlimited drawing query or turn cancellation into a view.

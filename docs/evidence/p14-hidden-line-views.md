@@ -42,3 +42,9 @@ This change does not fix one agreed part. The P0 crossing pipes' top and right v
 The follow-up is a cheaper piece classifier, or a budgeted fallback that marks the remaining pieces uncertain instead of refusing. It is recorded under roadmap step 6.12.
 
 Follow-up: `crossing_pipes_keep_the_unclassified_remainder` exercises both views at 100M. The first ray to exhaust the request returns its work to the ledger as refunded. The view keeps earlier labels, marks the rest `Uncertain` and emits later strokes whole. No second ray uses the refund. This does not cap an unlimited drawing query or turn cancellation into a view.
+
+Top returned 29 strokes, 27 uncertain (96,781,147 used, 3,218,831 refunded). Right returned 29 strokes, 19 uncertain (99,726,701 used, 273,287 refunded).
+
+## Plane cuts
+
+The housing neck at y = 15 and `loft-ruled-fillet-r1_10` at z = 1 both refused `measure.unsupported-surface` before subtraction: a fitted face lacks a complete prism domain for extrema. The section cutter needs only an enclosure. `fitted_sections_keep_the_cap_and_original_faces` checks the cut's face and edge provenance.

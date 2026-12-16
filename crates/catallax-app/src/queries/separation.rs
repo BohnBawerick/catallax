@@ -71,6 +71,12 @@ fn proven_box(model: &Model, body: BodyId, dec: &mut Decider) -> Option<Bounding
     {
         return Some(b);
     }
+    face_union(model, body, dec)
+}
+
+/// An enclosing box, not a measurement of the six extrema. A spline trim
+/// need not be a complete prism for the carrier's control hull to enclose it.
+pub(crate) fn face_union(model: &Model, body: BodyId, dec: &mut Decider) -> Option<BoundingBox> {
     let mut joined = Hull::default();
     for face in model.faces_of_body(body) {
         let proven = (!spline_trimmed(model, face))
@@ -201,6 +207,19 @@ fn edge_box(
             let r = &root_upper(&c.radius_sq, dec)? + &pad;
             let centre = enclose_point(&c.center, dec)?;
             hull.add(around(&centre, axis_index(&c.normal), &pad, &r));
+        }
+        Curve::Intersection(branch) => {
+            // A cap cut is bounded by the finite carrier it cuts. The
+            // intersection's supporting plane alone has no finite box.
+            let mut b = branch
+                .surfaces
+                .iter()
+                .find_map(|&id| control_box(model.geom().surface(id), dec))?;
+            for i in 0..3 {
+                b.min[i] = &b.min[i] - &pad;
+                b.max[i] = &b.max[i] + &pad;
+            }
+            hull.add(b);
         }
         Curve::BSpline(curve) => {
             for w in curve.weights() {

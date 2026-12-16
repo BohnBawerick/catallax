@@ -35,9 +35,23 @@ pub(crate) fn cut_solid(
     plane: &SectionPlane,
     dec: &mut Decider,
 ) -> Answered<SectionSolid> {
-    let bounds = catallax_measure::bounding_box(model, body, &Default::default(), dec)?;
+    let bounds = match catallax_measure::bounding_box(model, body, &Default::default(), dec) {
+        Ok(answer) => answer.value,
+        Err(error)
+            if matches!(
+                error.code,
+                "measure.unsupported-surface" | "measure.rational-patch-domain"
+            ) =>
+        {
+            // The cutter only needs to contain the solid, not touch its extrema.
+            let bounds = crate::queries::face_union(model, body, dec);
+            dec.check_deadline()?;
+            Some(bounds.ok_or(error)?)
+        }
+        Err(error) => return Err(error),
+    };
     let mut scratch = model.clone();
-    let Some(bounds) = bounds.value else {
+    let Some(bounds) = bounds else {
         return Ok(Answer::with_marks(
             SectionSolid {
                 model: scratch,

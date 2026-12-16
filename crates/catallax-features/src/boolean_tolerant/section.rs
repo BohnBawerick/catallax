@@ -188,11 +188,18 @@ fn radial(path: &Path, range: [f64; 2], origin: V, axis: V) -> Option<[f64; 2]> 
 }
 
 /// What refuses where the construction would have to cut a fitted face.
-pub(super) fn fitted_face(key: &str) -> Refusal {
+fn fitted_face(face: &super::operand::OperandFace) -> Refusal {
+    let carrier = match &face.surface {
+        Surface::BSpline(catallax_shapes::SplineSupport::RationalAtlas(atlas)) => {
+            format!("a rational atlas with {} charts", atlas.charts().len())
+        }
+        _ => "a spline carrier".to_owned(),
+    };
     refuse(
         "boolean.tolerant-fitted-face",
         format!(
-            "the tool reaches face {key} on a fitted spline carrier, which has no construction in this slice"
+            "cannot exclude face {} ({carrier}) by bounds; the Boolean needs a signed distance on the defining surface",
+            face.key
         ),
     )
 }
@@ -728,7 +735,7 @@ pub(super) fn crossings(
                 let implicit = operand_face
                     .implicit
                     .as_ref()
-                    .ok_or_else(|| fitted_face(&operand_face.key))?;
+                    .ok_or_else(|| fitted_face(operand_face))?;
                 if separated(&edge.path, run.range, other, face, implicit, margin) {
                     continue;
                 }
@@ -1775,7 +1782,7 @@ pub(super) fn physical_traces(
             let first = own.faces[face]
                 .implicit
                 .as_ref()
-                .ok_or_else(|| fitted_face(&own.faces[face].key))?;
+                .ok_or_else(|| fitted_face(&own.faces[face]))?;
             let inward = section_inward(own, chart, hit.edge, hit.at, hit.point, first, second)
                 .ok_or_else(|| {
                     refuse(
@@ -1988,9 +1995,9 @@ pub(super) fn unseen(
             }
             let (Some(first), Some(second)) = (&target_face.implicit, &tool_face.implicit) else {
                 return Err(fitted_face(if target_face.implicit.is_none() {
-                    &target_face.key
+                    target_face
                 } else {
-                    &tool_face.key
+                    tool_face
                 }));
             };
             if !may_close(operands, [face, tool_index], [first, second]) {

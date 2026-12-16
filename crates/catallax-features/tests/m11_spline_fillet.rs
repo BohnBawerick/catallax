@@ -577,7 +577,7 @@ fn smooth_recipe() -> Recipe {
 }
 
 #[test]
-fn cut_across_rounded_smooth_loft_names_the_fitted_face() {
+fn slot_across_rounded_loft_seam_identifies_the_two_chart_side_before_the_blend() {
     let mut value = serde_json::to_value(smooth_recipe()).unwrap();
     value["steps"].as_array_mut().unwrap().extend([
         json!({"id":"tool","op":"block","size":["1.1","0.5","0.5"],
@@ -599,6 +599,12 @@ fn cut_across_rounded_smooth_loft_names_the_fitted_face() {
     };
     assert_eq!(step.as_str(), "slot");
     assert_eq!(refusal.code, "boolean.tolerant-fitted-face", "{work:?}");
+    // The station seam divides the original side into two charts. The
+    // numerical rolling band has a separate, much finer atlas.
+    assert!(
+        refusal.detail.contains("rational atlas with 2 charts"),
+        "{refusal:?}"
+    );
     assert!(!work.exhausted, "{work:?}");
 }
 

@@ -75,13 +75,19 @@ jobs:
         run: |
           tier="$RUNNER_TEMP/capability"
           main="$RUNNER_TEMP/main"
-          id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow capability.yml --branch main --event push \
-            --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-          if [ -z "$id" ]; then
+          # The newest main run that carries a fast-tier scorecard; older runs predate the tier.
+          found=
+          for id in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow capability.yml --branch main --event push \
+              --status success --limit 10 --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name capability-fast --dir "$main" 2>/dev/null; then
+              found=$id
+              break
+            fi
+          done
+          if [ -z "$found" ]; then
             echo "No main run of the fast tier yet, so there is nothing to pair with." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          gh run download "$id" --repo "$GITHUB_REPOSITORY" --name capability-fast --dir "$main"
           status=0
           python3 -B tools/capability/capability.py diff "$main/card/scorecard.json" "$tier/card/scorecard.json" \
             --out "$tier/diff" || status=$?

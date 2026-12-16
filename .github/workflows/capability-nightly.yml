@@ -1,0 +1,137 @@
+name: capability nightly
+# The deep tier of the capability suite: every fast job plus the slow Boolean,
+# the spline imports and every pair of the SSI corpus at its pinned commit.
+# GitHub-hosted runners only. It never gates a pull request.
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: capability-nightly
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          toolchain: stable
+          step-name: Set up Rust toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: capability
+      - name: Build the kernel driver and the SSI runner
+        run: |
+          cargo build --locked --release -p catallax-cli --bin catallax-verify -p catallax-intersect --example ssi_case
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp target/release/catallax-verify target/release/examples/ssi_case "$RUNNER_TEMP/bin/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capability-binaries
+          path: ${{ runner.temp }}/bin
+          retention-days: 1
+          if-no-files-found: error
+
+  deep:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read the pinned SSI corpus commit
+        id: pin
+        run: |
+          python3 -B -c 'import json; i=json.load(open("tools/capability/data/ssi-corpus-index.json")); print("commit=" + i["commit"])' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: jyviko/ssi-corpus
+          ref: ${{ steps.pin.outputs.commit }}
+          path: ssi-corpus
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: capability-binaries
+          path: ${{ runner.temp }}/bin
+      - name: Run shard ${{ matrix.shard }} of 4
+        run: |
+          chmod +x "$RUNNER_TEMP/bin/catallax-verify" "$RUNNER_TEMP/bin/ssi_case"
+          python3 -B tools/capability/run.py tools/capability/manifests/deep.json --shard "${{ matrix.shard }}/4" \
+            --binary "$RUNNER_TEMP/bin/catallax-verify" --ssi-runner "$RUNNER_TEMP/bin/ssi_case" \
+            --ssi-corpus ssi-corpus --out "$RUNNER_TEMP/deep" --workers 4
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: capability-deep-shard-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/deep/records.jsonl
+            ${{ runner.temp }}/deep/run.json
+          retention-days: 14
+          if-no-files-found: error
+
+  scorecard:
+    needs: deep
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: capability-deep-shard-*
+          path: ${{ runner.temp }}/shards
+      - name: Scorecard
+        run: |
+          card="$RUNNER_TEMP/capability-deep"
+          mkdir -p "$card"
+          cat "$RUNNER_TEMP"/shards/*/records.jsonl > "$card/records.jsonl"
+          python3 -B tools/capability/capability.py reduce tools/capability/manifests/deep.json "$card/records.jsonl" \
+            --out "$card/card" --label "$GITHUB_SHA"
+      - name: Paired comparison with the previous night
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          card="$RUNNER_TEMP/capability-deep"
+          previous="$RUNNER_TEMP/previous"
+          for id in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow capability-nightly.yml --branch main \
+              --status completed --limit 10 --json databaseId --jq '.[].databaseId'); do
+            [ "$id" = "$GITHUB_RUN_ID" ] && continue
+            if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name capability-deep --dir "$previous" 2>/dev/null; then
+              python3 -B tools/capability/capability.py diff "$previous/card/scorecard.json" "$card/card/scorecard.json" \
+                --out "$card/diff" || true
+              cat "$card/diff/diff.md" >> "$GITHUB_STEP_SUMMARY" || true
+              exit 0
+            fi
+          done
+          echo "No earlier nightly scorecard to pair with." | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: cat "$RUNNER_TEMP/capability-deep/card/scorecard.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: capability-deep
+          path: ${{ runner.temp }}/capability-deep
+          retention-days: 30
+          if-no-files-found: error

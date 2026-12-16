@@ -352,7 +352,7 @@ def grade_ssi(job, variant, results, base):
         detail = f"{out.get('status_name', '')}: {out.get('detail', '')}"
         return kernel, [checks.indeterminate(c['name'], 'mm', 'runner', detail) for c in job['checks']]
     case = json.loads(case_path(variant['request']).read_text())
-    return kernel, ssi.judge(case, out)
+    return kernel, ssi.judge(case, out, variant['request'].get('dispute'))
 
 
 SSI_CORPUS = None  # set from --ssi-corpus, in this process and in each grading process

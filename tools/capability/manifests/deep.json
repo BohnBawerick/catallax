@@ -46056,7 +46056,7 @@
     "source": "ssi-corpus",
     "url": "https://github.com/jyviko/ssi-corpus"
    },
-   "sha256": "9d5fbfa4c01ea114c513c29cbe43fcb1135f317c215ad88a5c7ab8dcda23ef23",
+   "sha256": "499f67cc3bd6f93edf7521040099477aa122e0359799e84ed704aa344b566e7a",
    "truth": {
     "derivation": "closed-form truth curves shipped with the corpus",
     "independent_of": "Catallax",
@@ -46069,6 +46069,7 @@
       "adapter": "ssi",
       "case": "ssi-corpus:cases/data/y23_t6_ex4_tangential_point.json",
       "case_sha256": "350f67ea6cc7978a015ded9a959d53b00ca63f4cdb0503eb1e699304e7a52012",
+      "dispute": "the written decimals separate the two patches by about 5.9e-17 next to the stated tangential point (docs/evidence/p2-ssi-corpus.md), so the nominal point is not a common point of the written input",
       "pose": "as-given"
      }
     },
@@ -46078,6 +46079,7 @@
       "adapter": "ssi",
       "case": "ssi-corpus:cases/data/y23_t6_ex4_tangential_point.json",
       "case_sha256": "350f67ea6cc7978a015ded9a959d53b00ca63f4cdb0503eb1e699304e7a52012",
+      "dispute": "the written decimals separate the two patches by about 5.9e-17 next to the stated tangential point (docs/evidence/p2-ssi-corpus.md), so the nominal point is not a common point of the written input",
       "pose": "moved"
      }
     },
@@ -46087,6 +46089,7 @@
       "adapter": "ssi",
       "case": "ssi-corpus:cases/data/y23_t6_ex4_tangential_point.json",
       "case_sha256": "350f67ea6cc7978a015ded9a959d53b00ca63f4cdb0503eb1e699304e7a52012",
+      "dispute": "the written decimals separate the two patches by about 5.9e-17 next to the stated tangential point (docs/evidence/p2-ssi-corpus.md), so the nominal point is not a common point of the written input",
       "pose": "turned"
      }
     },
@@ -46096,6 +46099,7 @@
       "adapter": "ssi",
       "case": "ssi-corpus:cases/data/y23_t6_ex4_tangential_point.json",
       "case_sha256": "350f67ea6cc7978a015ded9a959d53b00ca63f4cdb0503eb1e699304e7a52012",
+      "dispute": "the written decimals separate the two patches by about 5.9e-17 next to the stated tangential point (docs/evidence/p2-ssi-corpus.md), so the nominal point is not a common point of the written input",
       "pose": "scaled"
      }
     }
@@ -46275,6 +46279,6 @@
  ],
  "name": "deep",
  "register_sha256": "b7941b42d6c4837dbc5eaff009f7e50edb2e36cb13c3ccc264a8834fdca30be3",
- "sha256": "16779e49f61ed39919cfb74e878cd8cc47e7eb27e59f289f427b5944a2427f63",
+ "sha256": "a13c3b1eb64a809d8982ecfaa6cabad90cfb5ae62725d3ad54be12f37af3e992",
  "version": "1"
 }

@@ -689,13 +689,26 @@ def import_family(name, truth_file):
 SSI_POSES = ('as-given', 'moved', 'turned', 'scaled')
 
 
+# Cases whose nominal truth the written input contradicts, with no proof in the oracle that
+# settles them. Their checks are indeterminate, so the jobs stay unjudged.
+DISPUTED_SSI = {
+    'y23_t6_ex4_tangential_point': 'the written decimals separate the two patches by about 5.9e-17 next to the '
+                                   'stated tangential point (docs/evidence/p2-ssi-corpus.md), so the nominal point '
+                                   'is not a common point of the written input',
+}
+
+
 def ssi_family(case_id, pinned=None):
     """A vendored, thinned case, or with pinned set, a case read from the fetched corpus checkout."""
     def build(v):
         if pinned:
-            return {'request': {'adapter': 'ssi', 'case': f'ssi-corpus:cases/data/{case_id}.json', 'case_sha256': pinned,
-                                'pose': v.name}}
-        return {'request': {'adapter': 'ssi', 'case': f'data/ssi/{case_id}.json', 'pose': v.name}}
+            request = {'adapter': 'ssi', 'case': f'ssi-corpus:cases/data/{case_id}.json', 'case_sha256': pinned,
+                       'pose': v.name}
+        else:
+            request = {'adapter': 'ssi', 'case': f'data/ssi/{case_id}.json', 'pose': v.name}
+        if case_id in DISPUTED_SSI:
+            request['dispute'] = DISPUTED_SSI[case_id]
+        return {'request': request}
     return build
 
 

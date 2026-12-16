@@ -24,6 +24,7 @@ python3 -B tools/capability/capability.py freeze MANIFEST
 python3 -B -m unittest discover -s tools/capability -v
 python3 -B tools/capability/generate.py
 python3 -B tools/capability/run.py tools/capability/manifests/fast.json --binary target/release/catallax-verify --ssi-runner target/release/examples/ssi_case --out "$OUT/run" --workers 4 --controls
+python3 -B tools/capability/run.py tools/capability/manifests/deep.json --binary target/release/catallax-verify --ssi-runner target/release/examples/ssi_case --ssi-corpus SSI_CORPUS_CHECKOUT --out "$OUT/deep" --workers 4 [--shard K/N]
 python3 -B tools/capability/run.py MANIFEST --out "$OUT/run" --regrade
 ```
 

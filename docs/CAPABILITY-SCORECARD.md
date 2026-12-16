@@ -143,6 +143,10 @@ Existing receipts are ingested read-only and labelled historical: the P1 census 
 
 The fast tier covers S1, S2, F1, F4, F5, E1, E4, E5, X2, I1, I2 and I4, each in base, turned and scaled poses (four poses for SSI pairs), plus four edit chains through build, edit, regenerate, display, export and reopen. Its controls run on the outputs of the same run, so they add no kernel time. On a 4-core machine the kernel work takes about 100 worker-seconds and the whole run about one minute.
 
+The nightly tier adds the slow Steinmetz intersection, the spline STEP imports and the other 107 pairs of the SSI corpus, fetched at the pinned commit whose case hashes [data/ssi-corpus-index.json](../tools/capability/data/ssi-corpus-index.json) records. It runs in four shards on GitHub-hosted runners after one build job, then merges the records into one scorecard and pairs it with the previous night's. On a 4-core machine the whole deep manifest takes about nine minutes, so each shard is well inside the 40-minute job limit.
+
+Two SSI cases state a nominal answer that their written input does not have. For `c2n_quartic_contact_parabola` the oracle proves it: both written sheets are graphs over the same affine grid, and after dyadic splits every Bernstein coefficient of their exact rational gap is positive, the smallest being 2263/409600000000000000000. Only an empty answer passes that job. For `y23_t6_ex4_tangential_point` the written patches are about 5.9e-17 apart, which no sampled check here can settle, so the manifest marks the case disputed and its checks stay indeterminate. Runner input refusals, such as closed spline directions whose written end rows differ, are also unjudged, never passed.
+
 The fast tier is a shadow check. It does not block a merge, and the paired comparison with the latest main run is shown in the job summary. It qualifies to become a required check after ten consecutive main runs in which every control behaves, every job keeps its verdict and the run stays within its budget. A maintainer makes it required; the suite does not.
 
 ```sh

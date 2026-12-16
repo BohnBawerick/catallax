@@ -43,6 +43,8 @@ The follow-up is a cheaper piece classifier, or a budgeted fallback that marks t
 
 Follow-up: `crossing_pipes_keep_the_unclassified_remainder` exercises both views at 100M. The first ray to exhaust the request returns its work to the ledger as refunded. The view keeps earlier labels, marks the rest `Uncertain` and emits later strokes whole. No second ray uses the refund. This does not cap an unlimited drawing query or turn cancellation into a view.
 
+Second pass: `crossing_pipes_top_and_right_decide_every_piece_within_build_work` checks both views at 100M. On a cylinder cut by conics or another cylinder, count transverse trim crossings from the ray hit along an axial generator. A vertex or tangent meeting leaves the decision to the general winding query. This changes the cost of locating a hit, not the accuracy of a fitted drawing curve.
+
 Top returned 29 strokes, 27 uncertain (96,781,147 used, 3,218,831 refunded). Right returned 29 strokes, 19 uncertain (99,726,701 used, 273,287 refunded).
 
 ## Plane cuts

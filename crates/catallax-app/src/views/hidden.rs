@@ -79,6 +79,7 @@ use crate::queries::{QueryRefusal, drawing_query, sign};
 
 mod cross;
 mod exact;
+mod generator;
 pub(super) mod geo;
 mod open_conic;
 mod ray;

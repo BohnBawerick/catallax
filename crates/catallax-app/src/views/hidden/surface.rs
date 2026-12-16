@@ -30,13 +30,14 @@
 //! exactly at the rational parameters reached; an extruded profile takes its
 //! height along the extrusion and the nearest profile point.
 
-use catallax_boolean::{face_contains, surface_witness};
+use catallax_boolean::surface_witness;
 use catallax_numbers::{Decider, Rational, Real, Refusal};
 use catallax_shapes::{Point3, RationalPatch, SplineSupport, Surface, Vector3};
 use catallax_topology::{FaceId, Model, RationalPatchFace, Sense};
 
 use super::cross::SOLVE_STEPS;
 use super::geo::{Box3, V3, box_distance, distance};
+use super::ray::contains as face_contains;
 use crate::queries::sign;
 use crate::views::float::{above, dot, rational};
 

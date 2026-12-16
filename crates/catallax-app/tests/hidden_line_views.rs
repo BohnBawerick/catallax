@@ -25,7 +25,7 @@ use rational_patch_cases::{Roof, solid};
 const TARGET: u64 = 20_000_000;
 
 #[test]
-fn crossing_pipes_keep_the_unclassified_remainder() {
+fn crossing_pipes_top_and_right_decide_every_piece_within_build_work() {
     let (model, body) = part(include_str!("../../../parts/P0/crossing-pipes.json"));
     for direction in [vector(0, 0, 1), vector(1, 0, 0)] {
         let (answer, work) = with_operation_budget(DEFAULT_BUILD_WORK, || {
@@ -33,17 +33,19 @@ fn crossing_pipes_keep_the_unclassified_remainder() {
         });
         let answer = answer.unwrap();
         assert!(!work.exhausted);
-        assert!(has(&answer, VIEW_UNCERTAIN_MARK));
         let strokes = &answer.value.strokes;
-        let uncertain = strokes
-            .iter()
-            .filter(|s| s.visibility == Visibility::Uncertain)
-            .count();
-        assert!(uncertain > 0 && uncertain < strokes.len());
-        eprintln!(
-            "pipes {direction:?}: {uncertain}/{} uncertain, {work:?}",
-            strokes.len()
+        assert!(
+            !has(&answer, VIEW_UNCERTAIN_MARK),
+            "{direction:?}: {work:?}"
         );
+        assert!(
+            strokes
+                .iter()
+                .all(|s| s.visibility != Visibility::Uncertain)
+        );
+        assert!(strokes.iter().any(|s| s.visibility == Visibility::Hidden));
+        assert!(strokes.iter().any(|s| s.visibility == Visibility::Visible));
+        eprintln!("pipes {direction:?}: {} strokes, {work:?}", strokes.len());
     }
 }
 

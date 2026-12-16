@@ -112,6 +112,24 @@ Existing receipts are ingested read-only and labelled historical: the P1 census 
 - Edit chains: Catallax passes 20 of 26 (11 of 13 P0 to P5 chains, 0 of 3 phase 2 targets and 9 of 10 census parts).
 - SSI corpus as given: 63 of 119 answered, 63 of 95 evaluable pairs and 24 of 119 blocked by input handling, with no wrong answers.
 
+## The P1 census profile
+
+The full P1 census is a replayable, versioned profile, [tools/capability/census/p1.json](../tools/capability/census/p1.json). No release rule, schedule or pull request starts it. It runs when someone asks for it, with the command below on a private host that holds the sources, and takes about twelve hours.
+
+The profile pins the source-hash manifest, archive and selection hashes, and the parameters the Phase 6 baseline and the v0.7.0 recount set by editing scratch copies: no practical work cap (`u64::MAX` for opening and for the aggregate export), a 600-second deadline per file covering opening, export and the independent check, one kernel thread, the 6,144 MiB memory guard, and a fresh OpenCASCADE reference probe per file with its own 600-second deadline. The observer takes the work limit as `--work-limit=N` and the collector takes the limit and the deadline as arguments, so no source edit is needed. Their defaults are unchanged, so the frozen collector still runs as published.
+
+```sh
+python3 -B tools/capability/census/p1.py select --members ARCHIVE_DIR --out SOURCES
+cargo +1.99.1 build --locked --release -p catallax-import --example opened_import
+python3 -B tools/capability/census/p1.py run --sources SOURCES --observer target/release/examples/opened_import --out ROWS --observers 4
+python3 -B tools/capability/census/p1.py merge --rows ROWS --out results.csv
+python3 -B tools/capability/census/p1.py compare docs/evidence/v0.7.0-p1.csv results.csv
+```
+
+`select` recovers the 3,000 sources and checks every hash. `run` writes one row per file atomically, so a stopped run resumes where it left off, and `--shard K/N` splits the run across hosts. `merge` refuses rows written under another profile version and anything but the exact 3,000 model IDs and source hashes. `compare` prints the same paired transition and population tables as the historical receipts. Publish only model IDs, hashes and counts.
+
+A change to any recorded parameter is a new profile version. Rows from two versions never merge, and a comparison across versions says so.
+
 ## Bar status of the 61 lines
 
 The register gives each line one of three marks:

@@ -450,7 +450,9 @@ def retain_opening_checkpoint(row, stdout, expected):
     return True
 
 
-def observe(binary, source, baseline, folder, retain, max_rss_mb=6144):
+def observe(binary, source, baseline, folder, retain, max_rss_mb=6144, work_limit=WORK, timeout_seconds=60):
+    """Observe one source. A census profile passes its recorded work limit and
+    deadline; the defaults are the frozen collector's 20M and 60 seconds."""
     key, expected = baseline["model_id"], baseline["source_sha256"]
     row = dict(
         model_id=key,
@@ -475,7 +477,7 @@ def observe(binary, source, baseline, folder, retain, max_rss_mb=6144):
     start = time.monotonic()
     command = [str(binary), str(source), expected, str(capture)] + (
         ["--retain-controls"] if retain else []
-    )
+    ) + ([f"--work-limit={work_limit}"] if work_limit != WORK else [])
     with (folder / "producer.stdout").open("wb") as out, (folder / "producer.stderr").open(
         "wb"
     ) as err:
@@ -484,7 +486,7 @@ def observe(binary, source, baseline, folder, retain, max_rss_mb=6144):
                 command,
                 stdout=out,
                 stderr=err,
-                timeout=60,
+                timeout=timeout_seconds,
                 max_rss_mb=max_rss_mb,
                 env={**os.environ, "CATALLAX_THREADS": "1"},
             )
@@ -507,7 +509,7 @@ def observe(binary, source, baseline, folder, retain, max_rss_mb=6144):
             row["export_validity"] = "process_error"
         return row | dict(cause="producer_process_or_missing_response")
     response = json.loads((capture / "response.json").read_text())
-    assert response["source_sha256"] == expected and response["work_limit"] == WORK
+    assert response["source_sha256"] == expected and response["work_limit"] == work_limit
     if response["stage"] == "open":
         assert response["outcome"] == "refused"
         return row | dict(
@@ -542,7 +544,7 @@ def observe(binary, source, baseline, folder, retain, max_rss_mb=6144):
             else "export_refused"
         )
         return row
-    remaining = 60 - (time.monotonic() - start)
+    remaining = timeout_seconds - (time.monotonic() - start)
     if remaining <= 0:
         return row | dict(export_validity="timeout", timeout_stage="raw_reader")
     with (folder / "raw.stdout").open("wb") as out, (folder / "raw.stderr").open("wb") as err:

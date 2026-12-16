@@ -55,6 +55,19 @@ def p1_census():
     """Paired transitions between the P1 baseline and the v0.7.0 rerun."""
     base_meta, base = read_census(P1_BASELINE, P1_BASELINE_SHA256)
     rel_meta, rel = read_census(P1_RELEASE, P1_RELEASE_SHA256)
+    return paired(base_meta, base, rel_meta, rel)
+
+
+def paired_census(before, after):
+    """The same tables for any two census CSVs over the same inputs, such as a fresh P1 profile run."""
+    def load(path):
+        path = Path(path).resolve()
+        return read_census(str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path),
+                           hashlib.sha256(path.read_bytes()).hexdigest())
+    return paired(*load(before), *load(after))
+
+
+def paired(base_meta, base, rel_meta, rel):
     if base.keys() != rel.keys() or len(rel) != 3000:
         raise ValueError('the two P1 receipts do not cover the same 3,000 model IDs and source hashes')
     transitions = {}

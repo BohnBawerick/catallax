@@ -1,7 +1,10 @@
 //! Frozen-census observer for the tier consumer, not another admission policy.
-//! Usage: opened_import SOURCE.step SHA256 NEW_CAPTURE_DIR [--retain-controls]
-//! One 20M open query and one aggregate 20M export query. Observer metadata,
-//! serialization and disk I/O are outside numerical work; process time is bounded.
+//! Usage: opened_import SOURCE.step SHA256 NEW_CAPTURE_DIR [--retain-controls] [--work-limit=N]
+//! One open query and one aggregate export query, each with the 20M default
+//! allowance unless --work-limit names another. A census profile records the
+//! limit it used, so no scratch edit of this file is needed to change it.
+//! Observer metadata, serialization and disk I/O are outside numerical work;
+//! process time is bounded.
 
 use std::{
     io::{self, Write},
@@ -188,9 +191,10 @@ fn run(
     expected: &str,
     out: &Path,
     retain: bool,
+    limit: u64,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let actual = sha256_hex(bytes);
-    let (result, work) = with_operation_budget(DEFAULT_WORK, || {
+    let (result, work) = with_operation_budget(limit, || {
         opened::open_step(
             bytes,
             expected,
@@ -204,13 +208,13 @@ fn run(
         Err(refusal) => {
             return Ok(
                 json!({"stage":"open","outcome":"refused","source_sha256":actual,
-            "work_used":work.used,"work_exhausted":work.exhausted,"work_limit":DEFAULT_WORK,"refusal":error(&refusal)}),
+            "work_used":work.used,"work_exhausted":work.exhausted,"work_limit":limit,"refusal":error(&refusal)}),
             );
         }
     };
     let body_info = bodies(&opened);
     let checkpoint = json!({"stage":"open","outcome":"opened","source_sha256":actual,
-        "bodies":body_info,"work_used":work.used,"work_exhausted":work.exhausted,"work_limit":DEFAULT_WORK,
+        "bodies":body_info,"work_used":work.used,"work_exhausted":work.exhausted,"work_limit":limit,
         "read_work_used":opened.read_work_used(),"file_admission_work_used":opened.file_admission_work_used(),
         "native_admission_work_used":opened.native_admission_work_used(),
         "checked_upgrade_work_used":opened.checked_upgrade_work_used(),
@@ -226,7 +230,7 @@ fn run(
     }
     let mut files = Vec::new();
     let mut failed_body = None;
-    let (exported, export_work) = with_operation_budget(DEFAULT_WORK, || {
+    let (exported, export_work) = with_operation_budget(limit, || {
         let mut dec = Decider::default();
         if opened
             .bodies()
@@ -255,7 +259,7 @@ fn run(
     Ok(
         json!({"stage":"export","outcome":if refusal.is_none()&&!export_work.exhausted {"complete"} else {"refused"},
         "source_sha256":actual,"open":checkpoint,"files":files,"failed_body":failed_body,"refusal":refusal,
-        "work_used":export_work.used,"work_exhausted":export_work.exhausted,"work_limit":DEFAULT_WORK,
+        "work_used":export_work.used,"work_exhausted":export_work.exhausted,"work_limit":limit,
         "diagnostics":diagnostics(&opened),
         "native_evidence":opened.tolerant_admission().map(|native|native.evidence()),
         "complete_source_body_bound_established":false}),
@@ -263,9 +267,27 @@ fn run(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if !(args.len() == 3 || (args.len() == 4 && args[3] == "--retain-controls")) {
-        return Err("expected SOURCE.step SHA256 NEW_CAPTURE_DIR [--retain-controls]".into());
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut limit = DEFAULT_WORK;
+    let mut retain = false;
+    while args.len() > 3 {
+        let flag = args.pop().unwrap();
+        let flag = flag.to_str().ok_or("flags must be text")?;
+        if flag == "--retain-controls" && !retain {
+            retain = true;
+        } else if let Some(value) = flag.strip_prefix("--work-limit=") {
+            limit = value
+                .parse()
+                .map_err(|_| "--work-limit takes an unsigned integer")?;
+        } else {
+            return Err(format!("unknown flag {flag}").into());
+        }
+    }
+    if args.len() != 3 {
+        return Err(
+            "expected SOURCE.step SHA256 NEW_CAPTURE_DIR [--retain-controls] [--work-limit=N]"
+                .into(),
+        );
     }
     let expected = args[1].to_str().ok_or("SHA-256 must be text")?;
     if expected.len() != 64 || !expected.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -274,7 +296,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bytes = std::fs::read(&args[0])?;
     let out = Path::new(&args[2]);
     std::fs::create_dir(out)?;
-    let response = run(&bytes, expected, out, args.len() == 4)?;
+    let response = run(&bytes, expected, out, retain, limit)?;
     std::fs::write(out.join("response.json"), serde_json::to_vec(&response)?)?;
     emit(
         &json!({"stage":response["stage"],"outcome":response["outcome"],"source_sha256":response["source_sha256"]}),

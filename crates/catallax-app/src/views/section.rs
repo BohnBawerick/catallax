@@ -16,6 +16,8 @@
 //! that edge. Only the faces themselves are touched, never a Boolean of the
 //! whole body.
 
+mod neck;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_boolean::{face_contains_point, subtract_with_history};
@@ -44,7 +46,11 @@ pub(crate) fn cut_solid(
             ) =>
         {
             // The cutter only needs to contain the solid, not touch its extrema.
-            let bounds = crate::queries::face_union(model, body, dec);
+            if let Some(cut) = neck::cut(model, body, plane, dec) {
+                dec.check_deadline()?;
+                return Ok(Answer::with_marks(cut, model.body(body).marks.clone()));
+            }
+            let bounds = crate::queries::separation::face_union(model, body, dec);
             dec.check_deadline()?;
             Some(bounds.ok_or(error)?)
         }

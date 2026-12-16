@@ -159,7 +159,7 @@ fn root_upper(square: &Real, dec: &mut Decider) -> Option<Rational> {
 
 /// The model axis a vector lies along, when two of its components are
 /// exactly zero.
-fn axis_index(v: &Vector3) -> Option<usize> {
+pub(crate) fn axis_index(v: &Vector3) -> Option<usize> {
     let zero = [&v.x, &v.y, &v.z].map(|c| c.as_rational().is_some_and(|c| c.is_zero()));
     match zero {
         [false, true, true] => Some(0),
@@ -186,7 +186,7 @@ fn around(
 
 /// A box holding an edge: its curve's control points, its circle, or its
 /// two vertices for a line, widened by its tolerance.
-fn edge_box(
+pub(crate) fn edge_box(
     model: &Model,
     edge: catallax_topology::EdgeId,
     dec: &mut Decider,
@@ -241,7 +241,7 @@ fn edge_box(
 /// along the axis has no extremum inside a face, so the edges give that
 /// range; across the axis the surface's radius bounds it. A spline face lies
 /// in its control points' hull.
-fn outer_box(model: &Model, face: FaceId, dec: &mut Decider) -> Option<BoundingBox> {
+pub(crate) fn outer_box(model: &Model, face: FaceId, dec: &mut Decider) -> Option<BoundingBox> {
     let surface = model.geom().surface(model.face(face).surface);
     if let Surface::BSpline(_) = surface {
         return control_box(surface, dec);

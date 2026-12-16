@@ -963,8 +963,7 @@ impl ApplicationBody {
 
 mod arrangement;
 mod bounds;
-mod separation;
-pub(crate) use separation::face_union;
+pub(crate) mod separation;
 #[cfg(test)]
 mod tests;
 

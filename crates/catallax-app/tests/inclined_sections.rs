@@ -53,11 +53,30 @@ fn fitted_sections_keep_the_cap_and_original_faces() {
         let cut = match result {
             Ok(answer) => answer.value,
             Err(error) => {
+                for face in built.model.faces_of_body(built.result) {
+                    if let Surface::BSpline(catallax_shapes::SplineSupport::SplineFillet(fillet)) =
+                        built.model.geom().surface(built.model.face(face).surface)
+                    {
+                        let normal = &plane.normal;
+                        let origin = &plane.origin;
+                        let offset = &(&(&normal.x * &origin.x) + &(&normal.y * &origin.y))
+                            + &(&normal.z * &origin.z);
+                        eprintln!(
+                            "native plane cut: {:?}",
+                            fillet.plane_cut(
+                                [normal.x.clone(), normal.y.clone(), normal.z.clone()],
+                                offset,
+                                &mut Decider::default()
+                            )
+                        );
+                    }
+                }
                 failures.push(format!("{name}: {error:?}, {work:?}"));
                 continue;
             }
         };
         assert!(!work.exhausted);
+        assert!(cut.model.check(cut.body).is_empty());
         assert!(
             cut.face_sources
                 .values()

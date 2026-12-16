@@ -12,7 +12,7 @@ Measures Catallax by specified jobs completed correctly. The rules are in [docs/
 | `generate.py`, `manifests/` | Writes the fast and deep manifests from closed-form truths and the vendored corpora. |
 | `run.py`, `controls.py` | Runs a manifest against `catallax-verify` and the SSI runner, grades it with the oracle, and runs the defect and equivalence controls. |
 | `data/` | Vendored step-conformance parts (CC0) and thinned SSI corpus cases (MIT). |
-| `census/p1.json`, `census/p1.py` | The P1 STEP census as a versioned profile, run only on request. |
+| `census/p1.json`, `census/p1.py`, `census/exchange.py` | The P1 STEP census as a versioned profile, run only on request, with its file-exchange check. |
 
 ## Commands
 

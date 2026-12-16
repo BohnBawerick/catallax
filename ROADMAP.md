@@ -287,3 +287,8 @@ An assembly interference command is out of scope unless the kernel clash work ma
 ### Phase 6 addition: P20 kernel, fourth batch
 
 - The [fourth-batch evidence](docs/evidence/p20-variable-g2-fillets.md#fourth-batch-corner-fans-and-setback-fits) updates the third batch's list of outstanding kernel cases. Application acceptance stays separate.
+
+### Phase 6.6 and 6.12 follow-up
+
+- [P11](docs/evidence/p11-clash-assembly.md): the pin in the fitted housing clears the bore after construction slack. Through-window proofs exclude blind pockets. Exact Boolean answers retain priority.
+- [P14](docs/evidence/p14-hidden-line-views.md): both crossing-pipe views return a marked remainder at 100M. The P5 neck has a kernel cap. The rounded loft still needs a cut between fit nodes.

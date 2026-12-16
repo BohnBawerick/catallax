@@ -18,6 +18,29 @@ fn cube(model: &mut Model, xyz: [i64; 3], size: i64) -> BodyId {
     )
     .unwrap()
 }
+#[test]
+fn a_sliding_tenon_needs_a_through_window() {
+    let mut model = Model::new();
+    let frame = cube(&mut model, [0; 3], 6);
+    let tenon = cube(&mut model, [2, 2, 1], 2);
+    let dec = &mut Decider::default();
+    for (bottom, expected) in [(-1, Some(Rational::zero())), (1, None)] {
+        let tool = block(
+            &mut model,
+            [2.into(), 2.into(), 8.into()],
+            &Pose::from_rational(Rotation::identity(), vector(2, 2, bottom)),
+        )
+        .unwrap();
+        let window = boolean(&mut model, frame, tool, BoolOp::Subtract, dec)
+            .unwrap()
+            .body;
+        assert_eq!(
+            separation::passage(&model, &mut model.clone(), tenon, window, dec),
+            expected
+        );
+    }
+}
+
 fn plane(origin: RPoint3, normal: RVector3) -> SectionPlane {
     SectionPlane { origin, normal }
 }

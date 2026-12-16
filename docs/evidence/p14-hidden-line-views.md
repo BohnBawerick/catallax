@@ -40,3 +40,15 @@ The test also checks each decided line and circle stroke of the iso view against
 This change does not fix one agreed part. The P0 crossing pipes' top and right views still refuse the whole view, as on main. They stop with `numbers.operation-budget` at the 100,000,000-unit allowance. With no limit they finish: top at 10,976,086,196 units (about 11e9), right at 203,730,829 (about 2.0e8). Almost all of the work is in classifying pieces.
 
 The follow-up is a cheaper piece classifier, or a budgeted fallback that marks the remaining pieces uncertain instead of refusing. It is recorded under roadmap step 6.12.
+
+Follow-up: `crossing_pipes_keep_the_unclassified_remainder` exercises both views at 100M. The first ray to exhaust the request returns its work to the ledger as refunded. The view keeps earlier labels, marks the rest `Uncertain` and emits later strokes whole. No second ray uses the refund. This does not cap an unlimited drawing query or turn cancellation into a view.
+
+Top returned 29 strokes, 27 uncertain (96,781,147 used, 3,218,831 refunded). Right returned 29 strokes, 19 uncertain (99,726,701 used, 273,287 refunded).
+
+## Plane cuts
+
+The housing neck at y = 15 and `loft-ruled-fillet-r1_10` at z = 1 both refused `measure.unsupported-surface` before subtraction. The section cutter needs only an enclosure, not the trimmed extrema. At the neck the plane separates the rims of two concentric cylinders and misses every other face. The kernel keeps the fitted faces, trims the walls and adds an annular cap (radii 8 and 12, 7,562,373 work). `fitted_sections_keep_the_cap_and_original_faces` checks the cap and its drawing.
+
+The rounded loft still has no solid cut at z = 1. After sizing the cutter, subtraction refuses `intersect.unsupported-pair`. The native fillet solver gives the narrower reason `fillet.spline-cut`: the plane does not meet both rails at fit nodes. The existing trim, mesh and curve readers use rational node parameters. Refitting with new rail borders would move retained geometry, so the query does not do that.
+
+`a_section_between_loft_rail_nodes_names_the_missing_proof` pins the refusal. A cut on the original carrier needs algebraic ends in `FilletCut` (now two rationals), a `rail_curve` trim inside a knot span, point membership in `catallax-boolean/src/spline_fillet.rs`, and mesh endpoints independent of the node indices in `catallax-mesh/src/junction/spline_fillet.rs`.

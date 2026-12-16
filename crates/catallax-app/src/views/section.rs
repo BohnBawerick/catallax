@@ -16,6 +16,8 @@
 //! that edge. Only the faces themselves are touched, never a Boolean of the
 //! whole body.
 
+mod neck;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use catallax_boolean::{face_contains_point, subtract_with_history};
@@ -35,9 +37,32 @@ pub(crate) fn cut_solid(
     plane: &SectionPlane,
     dec: &mut Decider,
 ) -> Answered<SectionSolid> {
-    let bounds = catallax_measure::bounding_box(model, body, &Default::default(), dec)?;
+    let bounds = match catallax_measure::bounding_box(model, body, &Default::default(), dec) {
+        Ok(answer) => answer.value,
+        Err(error)
+            if matches!(
+                error.code,
+                "measure.unsupported-surface" | "measure.rational-patch-domain"
+            ) =>
+        {
+            // The cutter only needs to contain the solid, not touch its extrema.
+            if model.faces_of_body(body).into_iter().any(|id| {
+                !crate::queries::separation::finite(model.geom().surface(model.face(id).surface))
+            }) {
+                return Err(error);
+            }
+            if let Some(cut) = neck::cut(model, body, plane, dec) {
+                dec.check_deadline()?;
+                return Ok(Answer::with_marks(cut, model.body(body).marks.clone()));
+            }
+            let bounds = crate::queries::separation::face_union(model, body, dec);
+            dec.check_deadline()?;
+            Some(bounds.ok_or(error)?)
+        }
+        Err(error) => return Err(error),
+    };
     let mut scratch = model.clone();
-    let Some(bounds) = bounds.value else {
+    let Some(bounds) = bounds else {
         return Ok(Answer::with_marks(
             SectionSolid {
                 model: scratch,
@@ -81,8 +106,24 @@ pub(crate) fn cut_solid(
         &corner,
         &[a.plus(&a), b.plus(&b), n.scaled(&reach)],
     )?;
-    let (cut, history) =
-        subtract_with_history(&mut scratch, body, tool, dec).map_err(|e| e.refusal)?;
+    let (cut, history) = match subtract_with_history(&mut scratch, body, tool, dec) {
+        Ok(answer) => answer,
+        Err(error) if error.refusal.code == "intersect.unsupported-pair" => {
+            // Give the caller the actual restriction on the fitted carrier,
+            // rather than the Boolean's generic unsupported-pair message.
+            for id in model.faces_of_body(body) {
+                if let Surface::BSpline(catallax_shapes::SplineSupport::SplineFillet(fillet)) =
+                    model.geom().surface(model.face(id).surface)
+                {
+                    let n = &plane.normal;
+                    let offset = &(&(&n.x * &o.x) + &(&n.y * &o.y)) + &(&n.z * &o.z);
+                    fillet.plane_cut([n.x.clone(), n.y.clone(), n.z.clone()], offset, dec)?;
+                }
+            }
+            return Err(error.refusal);
+        }
+        Err(error) => return Err(error.refusal),
+    };
     let tool_faces = scratch.faces_of_body(tool);
     let tool_edges = scratch.edges_of_body(tool);
     let mut edge_sources: BTreeMap<_, Vec<_>> = history

@@ -24,6 +24,29 @@ use rational_patch_cases::{Roof, solid};
 
 const TARGET: u64 = 20_000_000;
 
+#[test]
+fn crossing_pipes_keep_the_unclassified_remainder() {
+    let (model, body) = part(include_str!("../../../parts/P0/crossing-pipes.json"));
+    for direction in [vector(0, 0, 1), vector(1, 0, 0)] {
+        let (answer, work) = with_operation_budget(DEFAULT_BUILD_WORK, || {
+            hidden_line_view(&model, body, &direction, &mut Decider::default())
+        });
+        let answer = answer.unwrap();
+        assert!(!work.exhausted);
+        assert!(has(&answer, VIEW_UNCERTAIN_MARK));
+        let strokes = &answer.value.strokes;
+        let uncertain = strokes
+            .iter()
+            .filter(|s| s.visibility == Visibility::Uncertain)
+            .count();
+        assert!(uncertain > 0 && uncertain < strokes.len());
+        eprintln!(
+            "pipes {direction:?}: {uncertain}/{} uncertain, {work:?}",
+            strokes.len()
+        );
+    }
+}
+
 fn vector(x: i64, y: i64, z: i64) -> RVector3 {
     RVector3::new(x.into(), y.into(), z.into())
 }

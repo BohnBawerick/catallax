@@ -16,11 +16,15 @@
 //! the search without it spends the request ([`super::arrangement`]), so a
 //! pair that search answers keeps its answer and work.
 
+mod passage;
+pub(super) use passage::passage;
 use std::collections::BTreeSet;
 
 use catallax_measure::{Accuracy, BoundingBox};
 use catallax_numbers::{Ball, Decider, Rational, Real, Refusal};
-use catallax_shapes::{Curve, Isometry, Point3, Pose, RVector3, Rotation, Surface, Vector3};
+use catallax_shapes::{
+    Curve, Isometry, Point3, Pose, RVector3, Rotation, SplineSupport, Surface, Vector3,
+};
 use catallax_topology::{BodyId, FaceId, Loop, Model, transformed_body};
 
 /// Frames tried besides the model axes, in the order the solids' planar
@@ -69,6 +73,29 @@ fn proven_box(model: &Model, body: BodyId, dec: &mut Decider) -> Option<Bounding
     {
         return Some(b);
     }
+    face_union(model, body, dec)
+}
+
+/// Only finite carriers bound the whole face. In particular an extruded
+/// face may extend beyond its spline's native parameter rectangle.
+pub(crate) fn finite(surface: &Surface) -> bool {
+    match surface {
+        Surface::BSpline(s) => matches!(
+            s,
+            SplineSupport::RollingEnvelope(_)
+                | SplineSupport::RollingSaddle(_)
+                | SplineSupport::RollingSphere(_)
+                | SplineSupport::SplineFillet(_)
+                | SplineSupport::RationalPatch(_)
+                | SplineSupport::RationalAtlas(_)
+        ),
+        _ => true,
+    }
+}
+
+/// An enclosing box, not a measurement of the six extrema. A spline trim
+/// need not be a complete prism for the carrier's control hull to enclose it.
+pub(crate) fn face_union(model: &Model, body: BodyId, dec: &mut Decider) -> Option<BoundingBox> {
     let mut joined = Hull::default();
     for face in model.faces_of_body(body) {
         let proven = (!spline_trimmed(model, face))
@@ -151,7 +178,7 @@ fn root_upper(square: &Real, dec: &mut Decider) -> Option<Rational> {
 
 /// The model axis a vector lies along, when two of its components are
 /// exactly zero.
-fn axis_index(v: &Vector3) -> Option<usize> {
+pub(crate) fn axis_index(v: &Vector3) -> Option<usize> {
     let zero = [&v.x, &v.y, &v.z].map(|c| c.as_rational().is_some_and(|c| c.is_zero()));
     match zero {
         [false, true, true] => Some(0),
@@ -178,7 +205,7 @@ fn around(
 
 /// A box holding an edge: its curve's control points, its circle, or its
 /// two vertices for a line, widened by its tolerance.
-fn edge_box(
+pub(crate) fn edge_box(
     model: &Model,
     edge: catallax_topology::EdgeId,
     dec: &mut Decider,
@@ -200,6 +227,26 @@ fn edge_box(
             let centre = enclose_point(&c.center, dec)?;
             hull.add(around(&centre, axis_index(&c.normal), &pad, &r));
         }
+        Curve::Intersection(branch)
+            if branch.surfaces.iter().any(|&id| {
+                matches!(
+                    model.geom().surface(id),
+                    Surface::BSpline(SplineSupport::SplineFillet(_))
+                )
+            }) =>
+        {
+            // A cap cut is bounded by the finite carrier it cuts. The
+            // intersection's supporting plane alone has no finite box.
+            let mut b = branch
+                .surfaces
+                .iter()
+                .find_map(|&id| control_box(model.geom().surface(id), dec))?;
+            for i in 0..3 {
+                b.min[i] = &b.min[i] - &pad;
+                b.max[i] = &b.max[i] + &pad;
+            }
+            hull.add(b);
+        }
         Curve::BSpline(curve) => {
             for w in curve.weights() {
                 if dec.enclose_budgeted_at(w, BITS).ok()?.lo() <= Rational::zero() {
@@ -220,7 +267,7 @@ fn edge_box(
 /// along the axis has no extremum inside a face, so the edges give that
 /// range; across the axis the surface's radius bounds it. A spline face lies
 /// in its control points' hull.
-fn outer_box(model: &Model, face: FaceId, dec: &mut Decider) -> Option<BoundingBox> {
+pub(crate) fn outer_box(model: &Model, face: FaceId, dec: &mut Decider) -> Option<BoundingBox> {
     let surface = model.geom().surface(model.face(face).surface);
     if let Surface::BSpline(_) = surface {
         return control_box(surface, dec);

@@ -353,18 +353,18 @@ fn pairs(n: usize) -> Vec<(usize, usize)> {
 
 /// What each pair answers, as the B-rep stated it at 1, 2 and 4 threads.
 const EXPECTED: [(usize, usize, Expect); 78] = [
-    (0, 1, Exact("1")),             // tray P4 / collar P2 standing in the tray
-    (0, 2, Exact("1")),             // tray P4 / lattice bracket P6 beside the tray
-    (0, 3, Wide("8.99999")),        // tray P4 / housing P5 upright beyond the tray
-    (0, 4, Exact("24")),            // tray P4 / pin of radius 7 in the housing bore
-    (0, 5, Wide("3.53864")),        // tray P4 / boss P3 turned beside the tray
-    (0, 6, Clash { marked: true }), // tray P4 / boss P3 turned into the tray corner
-    (0, 7, Exact("75")),            // tray P4 / bracket P1
-    (0, 8, Exact("173/2")),         // tray P4 / pin of radius 7/2 in the bracket bore
-    (0, 9, Near("100.5319182")),    // tray P4 / bolt of radius 5/2 through a bracket hole
-    (0, 10, Exact("87")),           // tray P4 / block resting on the bracket plate
-    (0, 11, Near("33.44942829")),   // tray P4 / lattice bracket P6 tumbled beside the housing
-    (0, 12, Exact("143/20")),       // tray P4 / ball in the lattice bracket's bore
+    (0, 1, Exact("1")),              // tray P4 / collar P2 standing in the tray
+    (0, 2, Exact("1")),              // tray P4 / lattice bracket P6 beside the tray
+    (0, 3, Wide("8.99999")),         // tray P4 / housing P5 upright beyond the tray
+    (0, 4, Exact("24")),             // tray P4 / pin of radius 7 in the housing bore
+    (0, 5, Wide("3.53864")),         // tray P4 / boss P3 turned beside the tray
+    (0, 6, Clash { marked: true }),  // tray P4 / boss P3 turned into the tray corner
+    (0, 7, Exact("75")),             // tray P4 / bracket P1
+    (0, 8, Exact("173/2")),          // tray P4 / pin of radius 7/2 in the bracket bore
+    (0, 9, Near("100.5319182")),     // tray P4 / bolt of radius 5/2 through a bracket hole
+    (0, 10, Exact("87")),            // tray P4 / block resting on the bracket plate
+    (0, 11, Near("33.44942829")),    // tray P4 / lattice bracket P6 tumbled beside the housing
+    (0, 12, Exact("143/20")),        // tray P4 / ball in the lattice bracket's bore
     (1, 2, Near("9.023796041")), // collar P2 standing in the tray / lattice bracket P6 beside the tray
     (1, 3, Wide("11.9999")), // collar P2 standing in the tray / housing P5 upright beyond the tray
     (1, 4, Exact("27")),     // collar P2 standing in the tray / pin of radius 7 in the housing bore
@@ -386,8 +386,8 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (2, 10, Near("98.04590761")), // lattice bracket P6 beside the tray / block resting on the bracket plate
     (2, 11, Near("41.24144933")), // lattice bracket P6 beside the tray / lattice bracket P6 tumbled beside the housing
     (2, 12, Wide("0.0464466")), // lattice bracket P6 beside the tray / ball in the lattice bracket's bore
-    (3, 4, Unresolved("app.relation-construction-bound")), // housing P5 upright beyond the tray / pin of radius 7 in the housing bore
-    (3, 5, Wide("33.9999")), // housing P5 upright beyond the tray / boss P3 turned beside the tray
+    (3, 4, Wide("0.999995")), // housing P5 upright beyond the tray / pin of radius 7 in the housing bore
+    (3, 5, Wide("33.9999")),  // housing P5 upright beyond the tray / boss P3 turned beside the tray
     (3, 6, Wide("23.9999")), // housing P5 upright beyond the tray / boss P3 turned into the tray corner
     (3, 7, Wide("113.999")), // housing P5 upright beyond the tray / bracket P1
     (3, 8, Wide("125.499")), // housing P5 upright beyond the tray / pin of radius 7/2 in the bracket bore

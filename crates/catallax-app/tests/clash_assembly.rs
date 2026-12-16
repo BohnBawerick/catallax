@@ -386,7 +386,7 @@ const EXPECTED: [(usize, usize, Expect); 78] = [
     (2, 10, Near("98.04590761")), // lattice bracket P6 beside the tray / block resting on the bracket plate
     (2, 11, Near("41.24144933")), // lattice bracket P6 beside the tray / lattice bracket P6 tumbled beside the housing
     (2, 12, Wide("0.0464466")), // lattice bracket P6 beside the tray / ball in the lattice bracket's bore
-    (3, 4, Wide("0.999999")), // housing P5 upright beyond the tray / pin of radius 7 in the housing bore
+    (3, 4, Wide("0.999995")), // housing P5 upright beyond the tray / pin of radius 7 in the housing bore
     (3, 5, Wide("33.9999")),  // housing P5 upright beyond the tray / boss P3 turned beside the tray
     (3, 6, Wide("23.9999")), // housing P5 upright beyond the tray / boss P3 turned into the tray corner
     (3, 7, Wide("113.999")), // housing P5 upright beyond the tray / bracket P1

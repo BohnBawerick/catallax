@@ -63,6 +63,7 @@ fn export_census_winding_face_on_its_written_atlas() {
         let mut parts = SplineParts::default();
         let d = definition(
             &solid,
+            AxialWalls::new(),
             &mut Vec::new(),
             &mut parts,
             &options,
@@ -345,8 +346,11 @@ pub(crate) enum SplineFamily {
     Extended,
 }
 
+type AxialWalls = BTreeMap<usize, ellipses::Extrusion>;
+
 fn definition(
     solid: &Solid,
+    mut walls: AxialWalls,
     repairs: &mut Vec<NumericalTopologyRepair>,
     parts: &mut SplineParts,
     options: &n::NumericalOptions,
@@ -366,16 +370,12 @@ fn definition(
     let family = spline.as_ref().map(|(family, _)| *family);
     let extended = family == Some(SplineFamily::Extended);
     let mut uses_new_writer = false;
-    for face in &solid.faces {
+    for (index, face) in solid.faces.iter().enumerate() {
         dec.charge_work(1)?;
         if let crate::Surface::Retained(source) = &face.surface {
             toroids::retained_refusal(source, dec)?;
         }
-        let elliptic = if extended {
-            ellipses::Extrusion::read(face, dec)?
-        } else {
-            None
-        };
+        let elliptic = walls.remove(&index);
         uses_new_writer |= elliptic.is_some();
         let spline_carrier = match spline.as_mut() {
             Some((_, offsets)) if elliptic.is_none() => spline::carrier(
@@ -1176,9 +1176,33 @@ fn outside_family(
     parsed: &crate::geometry_source::ParsedStep,
     family: SplineFamily,
     dec: &mut Decider,
-) -> Result<(), ImportError> {
+) -> Result<BTreeMap<usize, AxialWalls>, ImportError> {
     let extended = family == SplineFamily::Extended;
-    for face in file.solids.iter().flat_map(|solid| &solid.faces) {
+    // Index occurrences, not STEP names: the same face can occur in several solids.
+    let faces = || {
+        file.solids.iter().enumerate().flat_map(|(solid, body)| {
+            body.faces
+                .iter()
+                .enumerate()
+                .map(move |(index, face)| (solid, index, face))
+        })
+    };
+    let mut walls = BTreeMap::<usize, AxialWalls>::new();
+    let mut axial =
+        |solid, index, face: &crate::Face, dec: &mut Decider| -> Result<bool, ImportError> {
+            if walls
+                .get(&solid)
+                .is_some_and(|body| body.contains_key(&index))
+            {
+                return Ok(true);
+            }
+            let Some(wall) = ellipses::Extrusion::read(face, dec)? else {
+                return Ok(false);
+            };
+            walls.entry(solid).or_default().insert(index, wall);
+            Ok(true)
+        };
+    for (solid, index, face) in faces() {
         if matches!(
             face.surface,
             crate::Surface::Sphere(..) | crate::Surface::Cone45(..)
@@ -1201,7 +1225,7 @@ fn outside_family(
                     )));
                 }
                 if matches!(face.surface, crate::Surface::Plane(_))
-                    || ellipses::Extrusion::read(face, dec)?.is_some()
+                    || axial(solid, index, face, dec)?
                 {
                     continue;
                 }
@@ -1224,15 +1248,9 @@ fn outside_family(
             }
         }
     }
-    for face in file
-        .solids
-        .iter()
-        .flat_map(|solid| &solid.faces)
-        .filter(|face| spline_face(face))
-    {
-        // An axial extrusion has an exact analytic chart. Only fits to a
-        // spline carrier defer to the file's native parameter curves.
-        if extended && ellipses::Extrusion::read(face, dec)?.is_some() {
+    for (solid, index, face) in faces().filter(|(_, _, face)| spline_face(face)) {
+        // A wall without an ellipse edge has not yet been classified.
+        if extended && axial(solid, index, face, dec)? {
             continue;
         }
         for edge in face.loops.iter().flat_map(|bound| &bound.edges) {
@@ -1243,7 +1261,7 @@ fn outside_family(
             }
         }
     }
-    Ok(())
+    Ok(walls)
 }
 
 /// [`admit_definition_inner`]. With `family`, the source of the file, a
@@ -1277,7 +1295,7 @@ pub(super) fn admit_definition(
                 }
                 _ => {}
             }
-            outside_family(file, parsed, family, dec)?;
+            let walls = outside_family(file, parsed, family, dec)?;
             admit_definition_inner(
                 cap,
                 file,
@@ -1287,6 +1305,7 @@ pub(super) fn admit_definition(
                 permit_planar,
                 recorded,
                 Some((family, &mut *offsets)),
+                walls,
                 dec,
             )
         });
@@ -1307,6 +1326,7 @@ pub(super) fn admit_definition(
         permit_planar,
         recorded,
         None,
+        BTreeMap::new(),
         dec,
     )
 }
@@ -1321,6 +1341,7 @@ fn admit_definition_inner(
     permit_planar: bool,
     recorded: Option<&Rational>,
     mut spline: Option<(SplineFamily, &mut OffsetFits)>,
+    mut walls: BTreeMap<usize, AxialWalls>,
     dec: &mut Decider,
 ) -> Result<StepImport, ImportError> {
     if !file.surface_models.is_empty() {
@@ -1373,11 +1394,12 @@ fn admit_definition_inner(
     let mut topology_repairs = Vec::new();
     let mut fitted = Vec::new();
     let mut spline_family = false;
-    for solid in &file.solids {
+    for (index, solid) in file.solids.iter().enumerate() {
         let repairs = topology_repairs.len();
         let mut parts = SplineParts::default();
         let definition = definition(
             solid,
+            walls.remove(&index).unwrap_or_default(),
             &mut topology_repairs,
             &mut parts,
             &continuation_options,
@@ -1502,7 +1524,7 @@ fn p22_legacy_trim_work_leaves_allowance_for_the_second_solid() {
         let file = &files[index];
         let mut dec = Decider::default();
         refund_on_refusal(|| {
-            outside_family(file, &document, family, &mut dec)?;
+            let walls = outside_family(file, &document, family, &mut dec)?;
             admit_definition_inner(
                 &mut EdgeCap::of_the_checker(),
                 file,
@@ -1514,6 +1536,7 @@ fn p22_legacy_trim_work_leaves_allowance_for_the_second_solid() {
                 true,
                 None,
                 Some((family, &mut OffsetFits::default())),
+                walls,
                 &mut dec,
             )
         })

@@ -250,7 +250,7 @@ impl DirectSolid {
         }
         let solid = source_solid(opened.source().body_definition(index, dec)?, dec)?;
         let faces: Arc<[Face]> = solid.faces.into();
-        let current_faces = if let Some(repaired) = opened.bodies()[index].repaired_faces() {
+        let current_faces = if let Some(repaired) = opened.repaired_faces(index) {
             Arc::clone(repaired)
         } else if let Some((import, body)) = opened.tolerant_admission().and_then(|import| {
             import

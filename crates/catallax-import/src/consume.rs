@@ -35,15 +35,18 @@ pub fn import_step_bodies(
         });
     }
     build_step_file(model, &read_step(bytes)?, step)
+        .map(|bodies| bodies.into_iter().map(|built| built.body).collect())
 }
 
 pub(crate) fn build_step_file(
     model: &mut Model,
     file: &crate::StepFile,
     step: &StepId,
-) -> Result<Vec<BodyId>, ImportRefusal> {
+) -> Result<Vec<crate::build::BuiltBody>, ImportRefusal> {
     let mut candidate = model.clone();
-    let bodies = build_file(&mut candidate, file, Some(step))?;
+    let bodies =
+        crate::build::build_file_with_joined_loops(&mut candidate, file, Some(step), None, &[])
+            .map_err(|failure| *failure.error)?;
     if catallax_numbers::current_operation_work().exhausted {
         return Err(ImportRefusal::ResourceLimit);
     }

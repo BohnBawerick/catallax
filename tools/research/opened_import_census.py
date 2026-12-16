@@ -32,6 +32,10 @@ from export_validity_census import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+# The raw check's version, recorded in every raw.json, row and identity it
+# writes. Version 2 builds a BREP_WITH_VOIDS root through the typed overload,
+# so its cavity shells are checked and counted; version 1 dropped them.
+CHECKER_VERSION = 2
 OBSERVER = ROOT / "crates/catallax-import/examples/opened_import.rs"
 BASELINE = ROOT / "docs/research/step-census-periodic/results.csv"
 VALIDITY = ROOT / "docs/research/step-census-circular-pcurves/results.csv"
@@ -190,6 +194,24 @@ def product_reachable_entities(model, data, identifiers):
     return reached
 
 
+def raw_root(entity, process, factors, tolerance, name):
+    """Build one explicitly identified native root with raw StepToTopoDS."""
+    from OCP.StepShape import StepShape_BrepWithVoids
+    from OCP.StepToTopoDS import StepToTopoDS_Builder
+
+    builder = StepToTopoDS_Builder()
+    builder.SetPrecision(min(tolerance, 1e-7))
+    builder.SetMaxTol(tolerance)
+    if isinstance(entity, StepShape_BrepWithVoids):
+        # A positional call binds the ManifoldSolidBrep overload, which builds
+        # the outer shell alone and drops every cavity.
+        builder.Init(theBRepWithVoids=entity, theTP=process, theLocalFactors=factors)
+    else:
+        builder.Init(entity, process, factors)
+    assert builder.IsDone(), name
+    return builder.Value()
+
+
 def raw_native_document(path, entry):
     """Check every named native root before default occurrence transfer.
 
@@ -205,7 +227,6 @@ def raw_native_document(path, entry):
     from OCP.STEPControl import STEPControl_Reader
     from OCP.StepData import StepData_Factors
     from OCP.StepShape import StepShape_ManifoldSolidBrep
-    from OCP.StepToTopoDS import StepToTopoDS_Builder
     from OCP.TopoDS import TopoDS_Compound
     from OCP.Transfer import Transfer_TransientProcess
     from check_numerical_step import topology
@@ -251,12 +272,7 @@ def raw_native_document(path, entry):
                 aggregate.MakeCompound(compound)
                 valid = True
                 for entity in entities:
-                    builder = StepToTopoDS_Builder()
-                    builder.SetPrecision(min(tolerance, 1e-7))
-                    builder.SetMaxTol(tolerance)
-                    builder.Init(entity, process, factors)
-                    assert builder.IsDone(), root["name"]
-                    shape = builder.Value()
+                    shape = raw_root(entity, process, factors, tolerance, root["name"])
                     assert topology(shape)["solids"] == 1
                     part_valid = BRepCheck_Analyzer(shape).IsValid()
                     valid_solids += int(part_valid)
@@ -363,6 +379,7 @@ def raw(args):
         dict(
             source_sha256=args.source_sha256,
             ocp_version=OCP.__version__,
+            checker_version=CHECKER_VERSION,
             files=results,
             unhealed_validity_established=False,
             complete_source_body_bound_established=False,
@@ -572,7 +589,9 @@ def observe(binary, source, baseline, folder, retain, max_rss_mb=6144):
         return row | dict(export_validity="process_error", cause="raw_process_or_missing_response")
     checked = json.loads((folder / "raw.json").read_text())
     assert checked["source_sha256"] == expected and checked["ocp_version"] == "8.0.1.1"
+    assert checked["checker_version"] == CHECKER_VERSION
     assert [f["sha256"] for f in checked["files"]] == row["exported_step_hashes"]
+    row["checker_version"] = CHECKER_VERSION
     row.update(export_inventory(
         checked["files"], row["observed_body_count"], row["outcome"] == "full",
         response["outcome"] == "complete"))
@@ -793,6 +812,7 @@ def collect(args):
         selection_sha256=SELECTION_SHA,
         admission_csv_sha256=ADMISSIONS_SHA,
         raw_helper_sha256=RAW_HELPER_SHA,
+        checker_version=CHECKER_VERSION,
         open_work_limit=WORK,
         cone_reference_sha256=digest(CONE_REFERENCE),
         aggregate_export_work_limit=WORK,

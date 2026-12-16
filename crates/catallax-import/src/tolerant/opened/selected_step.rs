@@ -316,7 +316,17 @@ impl OpenedStep {
                 BodyView::Certified { model, body } => {
                     let mut bytes = Vec::new();
                     let options = catallax_step::StepOptions::default();
-                    catallax_step::write_step(model, &[body], &options, dec, &mut bytes)?;
+                    let separated = self.bodies()[index].separated_surfaces();
+                    let ids;
+                    let bodies = if separated.is_empty() {
+                        std::slice::from_ref(&body)
+                    } else {
+                        ids = std::iter::once(body)
+                            .chain(separated.iter().map(|s| s.1))
+                            .collect::<Vec<_>>();
+                        &ids
+                    };
+                    catallax_step::write_step(model, bodies, &options, dec, &mut bytes)?;
                     // Keep complete prototypes byte-for-byte. The wider chart
                     // planner can split a periodic face that the ordinary
                     // writer left for the receiving kernel to parameterize.
@@ -327,7 +337,7 @@ impl OpenedStep {
                         };
                         let mut complete = Vec::new();
                         match refund_on_refusal(|| {
-                            catallax_step::write_step(model, &[body], &required, dec, &mut complete)
+                            catallax_step::write_step(model, bodies, &required, dec, &mut complete)
                         }) {
                             Ok(_) => bytes = complete,
                             Err(_) => dec.check_deadline_if_set()?,
@@ -378,6 +388,32 @@ impl OpenedStep {
             };
             let (roots, counts) =
                 insert_prototype(source, &bytes, source_entity, changes, next, dec)?;
+            let separated = self.bodies()[index].separated_surfaces();
+            let sheet = self.bodies()[index]
+                .source_repairs()
+                .iter()
+                .any(|repair| matches!(repair, super::SourceRepair::OpenedSheet { .. }));
+            if sheet || !separated.is_empty() {
+                let mut names = separated
+                    .iter()
+                    .map(|s| s.0.as_str())
+                    .chain(sheet.then(|| self.source().bodies()[index].name()));
+                for id in &roots {
+                    let entity = changes
+                        .get_mut(id)
+                        .ok_or_else(|| bad("missing selected root"))?;
+                    for (kind, parameters) in &mut entity.parts {
+                        if kind == "SHELL_BASED_SURFACE_MODEL" {
+                            let name =
+                                names.next().ok_or_else(|| bad("extra separated surface"))?;
+                            parameters[0] = Param::Str(name.to_owned());
+                        }
+                    }
+                }
+                if names.next().is_some() {
+                    return Err(bad("missing separated surface").into());
+                }
+            }
             Ok::<_, SelectionWriteError>(SelectedStepBody {
                 source_index: index,
                 source_entity,

@@ -3,7 +3,7 @@
 //! be nearest. See [`super::expression`]'s enclosures for why each bound
 //! holds.
 
-use super::expression::{Enclosing, Inside, Model, above, at_most};
+use super::expression::{Enclosing, Inside, Model};
 use catallax_numbers::{Decider, Interval, Refusal};
 
 /// A lower bound has to clear a residual by this factor before anything is
@@ -101,12 +101,12 @@ impl EnclosingChart {
             let parameter = parameters[axis];
             let mut read = point(parameter);
             if let Some(low) = &self.limits[axis][0]
-                && !at_most(low.hi(), parameter)
+                && (parameter.is_nan() || low.hi() > parameter)
             {
                 read = read.hull(low);
             }
             if let Some(high) = &self.limits[axis][1]
-                && !at_most(parameter, high.lo())
+                && (parameter.is_nan() || parameter > high.lo())
             {
                 read = read.hull(high);
             }
@@ -192,7 +192,8 @@ impl Patch {
     /// `reach`. It halves the pieces that are not, nearest first, and gives
     /// up on a piece it has halved ten times or after 64 pieces: `false`
     /// says nothing was shown. One unit of work a piece.
-    pub(crate) fn clear_of(
+    /// The caller already compared the whole chart's floor with `reach`.
+    pub(crate) fn subdivision_clear_of(
         &self,
         target: [f64; 3],
         reach: f64,
@@ -200,9 +201,6 @@ impl Patch {
     ) -> Result<bool, Refusal> {
         const HALVINGS: usize = 10;
         const PIECES: usize = 64;
-        if self.floor(target) * KEPT > reach {
-            return Ok(true);
-        }
         let mut pieces = vec![(self.models, 0)];
         let mut halved = 0;
         while let Some((models, depth)) = pieces.pop() {
@@ -222,9 +220,10 @@ impl Patch {
                 let inner = Inside::new(centre, half);
                 let part = models.each_ref().map(|model| model.inside(&inner));
                 let floor = self.piece_floor(&part, target);
-                if !above(floor * KEPT, reach) {
-                    halves.push((floor, part));
+                if floor * KEPT > reach {
+                    continue;
                 }
+                halves.push((floor, part));
             }
             // The nearer half goes on last and comes off first.
             halves.sort_by(|a, b| b.0.total_cmp(&a.0));

@@ -8,7 +8,7 @@ mod local;
 mod range;
 pub(super) use compiled::{Compiled, Kept, TURN};
 pub(super) use local::spans;
-pub(super) use range::{Enclosing, Inside, Model, above, at_most};
+pub(super) use range::{Enclosing, Inside, Model};
 
 #[derive(Clone, Debug)]
 pub(super) struct Expr(Arc<Node>);

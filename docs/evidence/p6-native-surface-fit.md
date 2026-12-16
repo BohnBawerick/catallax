@@ -151,11 +151,19 @@ With the address-space limit raised to 12,000,000 KiB, head built nine bodies in
 
 All 2,065 head observations in this rerun matched `615068df7` apart from elapsed time and peak memory, including recorded charges and export digests. The full 413-file uncapped survey was not repeated; its historical results above are for `39b437804` and `a230d7bea`.
 
-## Open review items
+## Review follow-up
 
-Analytic sampling checks the wall deadline after the local point and after placing it in the frame, not between every trigonometric operation or frame product. Finer analytic checkpoints remain open. The compiled evaluator checks between steps, and a deadline during a cache fill no longer starts the fallback.
+**Off-surface rule (16 Dec 2026).** Keep the least sampled residual, including
+the enclosure uncertainty. On equal residuals the incoming candidate precedes
+the charts, then chart order and station order break ties. A nonconverged
+sample is not interchangeable with a cheaper first estimate. It can become
+the middle UV of a subdivided trim, altering later stations and the STEP
+output. The witnesses are `00007512` and `00009206`. A deadline on both sides
+is not evidence of matching completed exports.
 
-The scan still checks the whole-patch distance bound after its caller has checked it. The repeated binary64 comparison makes no allowance debit; subdivision is charged separately. The `at_most` and `above` helpers remain aliases for the corresponding comparisons. Neither refactor changes a projection result.
+Analytic sampling checks the wall deadline between trigonometric operations and between frame products. A timed-out sample pays for the completed prefix. `plane_only_charges_arithmetic_that_ran` checks interruption after the local point and at the first, eighth and final frame products. The full sample still costs the same. The compiled evaluator checks between steps, and a deadline during a cache fill does not start the fallback.
+
+The ordered scan uses each chart's whole-patch floor once before subdivision. Comparisons still need a strict separation to discard a piece. An unordered distance does not establish that separation.
 
 ## Rerunning
 

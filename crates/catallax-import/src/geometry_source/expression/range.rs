@@ -25,17 +25,6 @@ const TRIG_MISS: f64 = 1.0 / (1u64 << 50) as f64;
 /// A series stops when its tail is this small beside 1.
 const TAIL: f64 = 1.0 / (1u128 << 64) as f64;
 
-/// `a <= b`, and false where either is not a number: a bound that is not
-/// shown is not relied on.
-pub(in crate::geometry_source) fn at_most(a: f64, b: f64) -> bool {
-    a <= b
-}
-
-/// `a > b`, and false where either is not a number.
-pub(in crate::geometry_source) fn above(a: f64, b: f64) -> bool {
-    a > b
-}
-
 fn point(value: f64) -> Interval {
     Interval::point(value).unwrap_or(Interval::entire())
 }
@@ -501,7 +490,7 @@ impl Model {
         let inverse = point(1.0) / point(centre);
         let moved = self.less(centre).scaled(inverse);
         let ratio = magnitude(&moved.range());
-        if !inverse.is_finite() || !at_most(ratio, 0.5) {
+        if !(inverse.is_finite() && ratio <= 0.5) {
             return Self::constant(point(1.0) / whole);
         }
         if ratio == 0.0 {
@@ -535,7 +524,7 @@ impl Model {
         }
         let plain = || Self::constant(whole.sqrt().unwrap_or(Interval::entire()));
         let centre = self.terms[0].mid();
-        if !above(whole.lo(), 0.0) || !above(centre, 0.0) {
+        if !(whole.lo() > 0.0 && centre > 0.0) {
             return plain();
         }
         let inverse = point(1.0) / point(centre);
@@ -544,7 +533,7 @@ impl Model {
         let Some(scale) = point(centre).sqrt() else {
             return plain();
         };
-        if !inverse.is_finite() || !at_most(ratio, 0.25) {
+        if !(inverse.is_finite() && ratio <= 0.25) {
             return plain();
         }
         if ratio == 0.0 {
@@ -587,7 +576,7 @@ impl Model {
         let centre = self.terms[0].mid();
         let moved = self.less(centre);
         let reach = magnitude(&moved.range());
-        if !at_most(reach, 1.0) {
+        if reach.is_nan() || reach > 1.0 {
             return (unit, unit);
         }
         let at = |cosine: bool| trig(point(centre), cosine);

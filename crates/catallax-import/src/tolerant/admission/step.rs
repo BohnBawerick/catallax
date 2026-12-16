@@ -94,6 +94,22 @@ impl Builder<'_> {
             ],
         )
     }
+    fn collapsed_curve(&mut self, name: Param, point: u64) -> Result<u64, Error> {
+        self.add(
+            "B_SPLINE_CURVE_WITH_KNOTS",
+            vec![
+                name,
+                Param::Number("1".into()),
+                references([point, point]),
+                Param::Enum("UNSPECIFIED".into()),
+                boolean(true),
+                Param::Enum("U".into()),
+                Param::List(vec![Param::Number("2".into()); 2]),
+                Param::List(vec![Param::Number("0.".into()), Param::Number("1.".into())]),
+                Param::Enum("UNSPECIFIED".into()),
+            ],
+        )
+    }
     fn oriented(&mut self, edge: u64, forward: bool) -> Result<u64, Error> {
         self.add(
             "ORIENTED_EDGE",
@@ -314,23 +330,7 @@ pub(super) fn rebuild(
                     }
                     Curve::BSpline(spline) if edge.degenerate => {
                         let point = builder.point(&spline.geometry.controls()[0], scale)?;
-                        builder.add(
-                            "B_SPLINE_CURVE_WITH_KNOTS",
-                            vec![
-                                builder.name(&edge.name),
-                                Param::Number("1".into()),
-                                references([point, point]),
-                                Param::Enum("UNSPECIFIED".into()),
-                                boolean(true),
-                                Param::Enum("U".into()),
-                                Param::List(vec![Param::Number("2".into()); 2]),
-                                Param::List(vec![
-                                    Param::Number("0.".into()),
-                                    Param::Number("1.".into()),
-                                ]),
-                                Param::Enum("UNSPECIFIED".into()),
-                            ],
-                        )?
+                        builder.collapsed_curve(builder.name(&edge.name), point)?
                     }
                     _ => {
                         return Err(invalid(

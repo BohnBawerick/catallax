@@ -7,7 +7,8 @@ type Uv = [f64; 2];
 type Point = [f64; 3];
 
 pub(super) struct Band {
-    rims: [(usize, bool); 2],
+    // A sphere's vertex loop becomes a collapsed rim.
+    rims: [Option<(usize, bool)>; 2],
     vertices: [usize; 2],
     sides: [[Uv; 2]; 2],
     offsets: [f64; 2],
@@ -83,7 +84,12 @@ impl Writer<'_> {
         trims: &BTreeMap<&str, Vec<&NativeTrim>>,
         dec: &mut Decider,
     ) -> Result<(), Error> {
-        if face.loops.len() != 2 || face.loops.iter().any(|b| b.edges.len() != 1) {
+        if face.loops.len() != 2
+            || face
+                .loops
+                .iter()
+                .any(|b| b.vertex.is_none() && b.edges.len() != 1)
+        {
             return Ok(());
         }
         let Some(id) = builder.source_surface(&face.name, dec)? else {
@@ -96,8 +102,9 @@ impl Writer<'_> {
             return Ok(());
         };
         use crate::geometry_source::Surface as Carrier;
+        let geometry = builder.parsed.geometry(id, dec)?;
         if !matches!(
-            builder.parsed.geometry(id, dec)?,
+            geometry,
             Geometry::Surface(
                 Carrier::Cylinder(..)
                     | Carrier::Cone(..)
@@ -107,13 +114,44 @@ impl Writer<'_> {
         ) {
             return Ok(());
         }
-        let mut rims = [(0, false); 2];
+        let mut rims = [None; 2];
         let mut vertices = [0; 2];
         let mut ends = [[[0.; 2]; 2]; 2];
         let mut offsets = [0.; 2];
         let mut low = 0.;
         let mut tolerance = 1e-8_f64;
         for (i, boundary) in face.loops.iter().enumerate() {
+            if let Some(index) = boundary.vertex {
+                if !matches!(geometry, Geometry::Surface(Carrier::Sphere(..))) {
+                    return Ok(());
+                }
+                let vertex = &body.vertices[index];
+                let position = vertex.source.point.each_ref().map(Rational::to_f64_nearest);
+                let mut pole = None;
+                for latitude in [-period / 4., period / 4.] {
+                    let location = match surface.location([0., latitude]) {
+                        Ok(location) => location,
+                        Err(error) if crate::tolerant::native::control(&error) => {
+                            return Err(error);
+                        }
+                        Err(_) => return Ok(()),
+                    };
+                    let sample = surface.sample(location, dec)?;
+                    if distance(&position, &sample.point_mm) + sample.uncertainty_mm
+                        <= vertex.tolerance_mm().to_f64_nearest().min(1e-7)
+                    {
+                        pole = Some(latitude);
+                        break;
+                    }
+                }
+                let Some(v) = pole else { return Ok(()) };
+                vertices[i] = index;
+                ends[i] = [[0., v], [period, v]];
+                if (v > 0.) == face.same_sense {
+                    ends[i].reverse();
+                }
+                continue;
+            }
             let usage = &boundary.edges[0];
             let edge = &body.edges[usage.edge];
             let Some(curve) = builder.source_curve(&edge.name, dec)? else {
@@ -161,8 +199,15 @@ impl Writer<'_> {
             }
             ends[i] = pair;
             vertices[i] = edge.vertices[0];
-            rims[i] = (usage.edge, usage.forward == boundary.orientation);
+            rims[i] = Some((usage.edge, usage.forward == boundary.orientation));
             tolerance = tolerance.min(edge.tolerance_mm().to_f64_nearest());
+        }
+        for i in 0..2 {
+            if rims[i].is_none() {
+                for uv in &mut ends[i] {
+                    uv[0] += low;
+                }
+            }
         }
         let [[a, b], [c, d]] = ends;
         if vertices[0] == vertices[1]
@@ -226,6 +271,7 @@ impl Writer<'_> {
         let mult = (0..=spans)
             .map(|i| Param::Number(if i == 0 || i == spans { "4" } else { "3" }.into()))
             .collect();
+        let anchors = [points[0], *points.last().expect("cut endpoint")];
         let basis = builder.add(
             "B_SPLINE_CURVE_WITH_KNOTS",
             vec![
@@ -267,8 +313,38 @@ impl Writer<'_> {
             ],
         )?;
         let mut uses = Vec::with_capacity(4);
-        for (i, (rim, forward)) in band.rims.into_iter().enumerate() {
-            uses.push(builder.oriented(edges[rim].expect("active rim"), forward)?);
+        for (i, rim) in band.rims.into_iter().enumerate() {
+            let (rim, forward) = match rim {
+                Some((rim, forward)) => (edges[rim].expect("active rim"), forward),
+                None => {
+                    let point = [start, end][i];
+                    let basis = builder.collapsed_curve(text(""), anchors[i])?;
+                    let a = band.sides[1 - i][i];
+                    let b = band.sides[i][i];
+                    let trace = self.spline(builder, surface, [(a, 0.), (b, 1.)].into_iter())?;
+                    let curve = builder.add(
+                        "SURFACE_CURVE",
+                        vec![
+                            text(""),
+                            reference_to(basis),
+                            references([trace]),
+                            Param::Enum("CURVE_3D".into()),
+                        ],
+                    )?;
+                    let pole = builder.add(
+                        "EDGE_CURVE",
+                        vec![
+                            text(""),
+                            reference_to(point),
+                            reference_to(point),
+                            reference_to(curve),
+                            boolean(true),
+                        ],
+                    )?;
+                    (pole, true)
+                }
+            };
+            uses.push(builder.oriented(rim, forward)?);
             uses.push(builder.oriented(edge, i == 0)?);
         }
         if face.same_sense {

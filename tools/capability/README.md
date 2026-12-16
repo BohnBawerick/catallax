@@ -8,6 +8,7 @@ Measures Catallax by specified jobs completed correctly. The rules are in [docs/
 | `scorecard.py` | Manifest checks, per-job verdicts, cell, line and view tables, paired comparison and Markdown output. |
 | `historical.py` | Reads the published P1 census, edit-chain and SSI receipts as historical series. |
 | `capability.py` | Command line. |
+| `census/p1.json`, `census/p1.py` | The P1 STEP census as a versioned profile, run only on request. |
 
 ## Commands
 

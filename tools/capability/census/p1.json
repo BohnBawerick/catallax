@@ -1,0 +1,101 @@
+{
+ "format": "catallax-census-profile/1",
+ "name": "P1",
+ "version": "1",
+ "purpose": "The fixed 3,000-file STEP census of the Phase 6 baseline and the v0.7.0 recount, replayable without scratch patches. It runs only when someone asks for it; no release rule or schedule starts it.",
+ "inputs": {
+  "source_hashes": "docs/research/step-census/source-hashes.json",
+  "source_hashes_sha256": "3323e104c377023846073a05d7e164ca1082dc3dcf32cc046eee897401454cc7",
+  "archive_sha256": "52e6dd1b6fa38e3cd99af59b662370829129540030975919c3e256dce6ad1dbe",
+  "selection_sha256": "1b11410b220d5e8a3156794f6c8f9cc09091a43dcac9af801215fb3a38d571a5",
+  "prior_rows": "docs/research/step-census-periodic/results.csv",
+  "denominator": 3000,
+  "licence_scope": "docs/archive/milestones/R8-public-step-census.md#source-and-licence-scope"
+ },
+ "catallax": {
+  "observer": "crates/catallax-import/examples/opened_import.rs",
+  "build": "cargo +1.99.1 build --locked --release -p catallax-import --example opened_import",
+  "kernel_threads": 1,
+  "work_limit": "18446744073709551615",
+  "deadline_seconds": 600,
+  "deadline_covers": [
+   "opening",
+   "export",
+   "independent check"
+  ],
+  "max_rss_mib": 6144
+ },
+ "reference": {
+  "tool": "tools/research/occt_census.py probe",
+  "ocp": "8.0.1.1",
+  "deadline_seconds": 600,
+  "process": "fresh Python process per file"
+ },
+ "pass_rule": {
+  "exchange": "The primary file-exchange rule. Complete-source admission; the source document exported with every occurrence and placement; the same default OpenCASCADE transfer, with no explicit fix, succeeding on the source, on the Catallax export and on OpenCASCADE's own re-export of the healed source, each giving a valid whole, valid solids and no free non-solid topology; and the Catallax export matching the source within the frozen exchange budget in solid and cavity counts, volume, area, two-sided boundary deviation and fixed inside/outside witnesses. Explicit healing is reported for each side and never credited.",
+  "raw_builder_stress": "A named portability stress test, and the published D1 column catallax_checked_solid: every solid of the occurrence-preserving export valid after the strict raw builder check. Most of the reference kernel's own exports fail it, so it is not the pass predicate.",
+  "opencascade": "The reference column: a valid healed shape, every solid valid and no free non-solid topology."
+ },
+ "published": {
+  "phase-6 baseline": {
+   "csv": "docs/research/step-census-phase-6/results.csv",
+   "sha256": "d2b30ad0cf3ca3bd97fb32ced950a2fdea89bb946fd7a1267b0ec407b781a20a",
+   "revision": "7a86b7ccac26b0c7a116451ec05747c9a5dd89cd"
+  },
+  "v0.7.0": {
+   "csv": "docs/evidence/v0.7.0-p1.csv",
+   "sha256": "b7e6650211b5d12a7c99aaff70a0dfec9a88c04eda36c7970d6ccf3f9796be38",
+   "revision": "b24bbee1d2ae246b490920e523fd82c1fedf8e4b"
+  }
+ },
+ "columns": [
+  "catallax_checked_solid",
+  "catallax_export_outcome",
+  "catallax_export_work",
+  "catallax_first_blocker",
+  "catallax_open_outcome",
+  "catallax_open_work",
+  "catallax_seconds",
+  "model_id",
+  "occt_first_blocker",
+  "occt_outcome",
+  "occt_seconds",
+  "occt_work",
+  "source_sha256"
+ ],
+ "exchange": {
+  "tool": "tools/capability/census/exchange.py",
+  "deadline_seconds": 600,
+  "output": "exchange.csv beside results.csv; results.csv keeps the published columns",
+  "budget": {
+   "tolerance_factor": 10,
+   "relative_length": 0.000001,
+   "minimum_length_mm": 0.000001,
+   "relative_area": 0.000001,
+   "area_length_factor": 20,
+   "boundary_samples": 200,
+   "witnesses": 24,
+   "witness_candidates": 400,
+   "witness_clearance_factor": 10
+  },
+  "columns": [
+   "model_id",
+   "source_sha256",
+   "exchange_verdict",
+   "exchange_blocker",
+   "source_transfer",
+   "export_transfer",
+   "self_export_transfer",
+   "solids",
+   "cavities",
+   "volume_error_mm3",
+   "area_error_mm2",
+   "boundary_deviation_mm",
+   "length_budget_mm",
+   "witness_disagreements",
+   "source_healing",
+   "export_healing",
+   "raw_builder_stress"
+  ]
+ }
+}

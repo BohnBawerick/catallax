@@ -32,8 +32,9 @@
   "process": "fresh Python process per file"
  },
  "pass_rule": {
-  "catallax": "complete-source solid admission and an occurrence-preserving STEP export whose solids all pass the kit's OpenCASCADE builder check",
-  "opencascade": "a valid healed shape, every solid valid and no free non-solid topology"
+  "exchange": "The primary file-exchange rule. Complete-source admission; the source document exported with every occurrence and placement; the same default OpenCASCADE transfer, with no explicit fix, succeeding on the source, on the Catallax export and on OpenCASCADE's own re-export of the healed source, each giving a valid whole, valid solids and no free non-solid topology; and the Catallax export matching the source within the frozen exchange budget in solid and cavity counts, volume, area, two-sided boundary deviation and fixed inside/outside witnesses. Explicit healing is reported for each side and never credited.",
+  "raw_builder_stress": "A named portability stress test, and the published D1 column catallax_checked_solid: every solid of the occurrence-preserving export valid after the strict raw builder check. Most of the reference kernel's own exports fail it, so it is not the pass predicate.",
+  "opencascade": "The reference column: a valid healed shape, every solid valid and no free non-solid topology."
  },
  "published": {
   "phase-6 baseline": {
@@ -61,5 +62,40 @@
   "occt_seconds",
   "occt_work",
   "source_sha256"
- ]
+ ],
+ "exchange": {
+  "tool": "tools/capability/census/exchange.py",
+  "deadline_seconds": 600,
+  "output": "exchange.csv beside results.csv; results.csv keeps the published columns",
+  "budget": {
+   "tolerance_factor": 10,
+   "relative_length": 0.000001,
+   "minimum_length_mm": 0.000001,
+   "relative_area": 0.000001,
+   "area_length_factor": 20,
+   "boundary_samples": 200,
+   "witnesses": 24,
+   "witness_candidates": 400,
+   "witness_clearance_factor": 10
+  },
+  "columns": [
+   "model_id",
+   "source_sha256",
+   "exchange_verdict",
+   "exchange_blocker",
+   "source_transfer",
+   "export_transfer",
+   "self_export_transfer",
+   "solids",
+   "cavities",
+   "volume_error_mm3",
+   "area_error_mm2",
+   "boundary_deviation_mm",
+   "length_budget_mm",
+   "witness_disagreements",
+   "source_healing",
+   "export_healing",
+   "raw_builder_stress"
+  ]
+ }
 }

@@ -116,7 +116,7 @@ Existing receipts are ingested read-only and labelled historical: the P1 census 
 
 The full P1 census is a replayable, versioned profile, [tools/capability/census/p1.json](../tools/capability/census/p1.json). No release rule, schedule or pull request starts it. It runs when someone asks for it, with the command below on a private host that holds the sources, and takes about twelve hours.
 
-The profile pins the source-hash manifest, archive and selection hashes, and the parameters the Phase 6 baseline and the v0.7.0 recount set by editing scratch copies: no practical work cap (`u64::MAX` for opening and for the aggregate export), a 600-second deadline per file covering opening, export and the independent check, one kernel thread, the 6,144 MiB memory guard, and a fresh OpenCASCADE reference probe per file with its own 600-second deadline. The observer takes the work limit as `--work-limit=N` and the collector takes the limit and the deadline as arguments, so no source edit is needed. Their defaults are unchanged, so the frozen collector still runs as published.
+The profile pins the source-hash manifest, archive and selection hashes, and the parameters the Phase 6 baseline and the v0.7.0 recount set by editing scratch copies: no practical work cap (`u64::MAX` for opening and for the aggregate export), a 600-second deadline per file covering opening, export and the independent check, one kernel thread, the 6,144 MiB memory guard, and a fresh OpenCASCADE reference probe per file with its own 600-second deadline. The observer takes the work limit as `--work-limit=N`; its default is unchanged. The frozen collector is never edited: `p1.py` applies the documented Phase 6 changes to an in-memory copy and stops when any of them no longer matches exactly once.
 
 ```sh
 python3 -B tools/capability/census/p1.py select --members ARCHIVE_DIR --out SOURCES
@@ -126,9 +126,24 @@ python3 -B tools/capability/census/p1.py merge --rows ROWS --out results.csv
 python3 -B tools/capability/census/p1.py compare docs/evidence/v0.7.0-p1.csv results.csv
 ```
 
+`merge` writes two files. `results.csv` keeps the published columns, so the D1 series continues unchanged. `exchange.csv` holds the file-exchange verdict below for every file.
+
 `select` recovers the 3,000 sources and checks every hash. `run` writes one row per file atomically, so a stopped run resumes where it left off, and `--shard K/N` splits the run across hosts. `merge` refuses rows written under another profile version and anything but the exact 3,000 model IDs and source hashes. `compare` prints the same paired transition and population tables as the historical receipts. Publish only model IDs, hashes and counts.
 
 A change to any recorded parameter is a new profile version. Rows from two versions never merge, and a comparison across versions says so.
+
+### File-exchange rule
+
+The strict raw OpenCASCADE builder check also rejects most of OpenCASCADE's own re-exports of the files it reads as valid solids, while very few of those re-exports fail its default transfer. A check the reference kernel's own writer fails cannot be the pass predicate for exchange. A file passes the file-exchange rule ([exchange.py](../tools/capability/census/exchange.py)) when all of these hold:
+
+1. Catallax admits the complete source.
+2. The export is the source document with every occurrence and placement.
+3. The same default OpenCASCADE transfer, with no explicit fix, succeeds on the source, on Catallax's export and on OpenCASCADE's own re-export of the healed source. Each gives a valid whole, valid solids and no free non-solid topology.
+4. Catallax's export matches the source within a budget frozen from the source alone: the same numbers of solids and cavities, volume and area, two-sided boundary deviation and fixed inside/outside witnesses.
+
+A source the default transfer cannot read is not applicable. A failed OpenCASCADE re-export, a timeout or a fidelity measurement that did not finish is unjudged, never a pass. Explicit healing is reported for the source and the export with their tolerance growth, and never credited. The length budget is the largest of ten times the source's largest vertex or edge tolerance, 1e-6 of its bounding diagonal, and 1e-6 mm. Volume and area budgets follow from it and the source area, as `p1.json` records.
+
+The raw builder result stays beside the rule as a named portability stress test. It is the `catallax_checked_solid` column of `results.csv`, the published D1 series, which stays unchanged. Neither a healed read nor a raw failure on its own establishes geometric fidelity.
 
 ## Bar status of the 61 lines
 

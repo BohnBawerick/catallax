@@ -5,6 +5,26 @@ use super::*;
 use crate::geometry_source::{Curve, Geometry};
 
 mod band;
+mod fit;
+
+fn interpolate<const N: usize>(a: [f64; N], b: [f64; N], t: f64) -> [f64; N] {
+    std::array::from_fn(|i| a[i] + t * (b[i] - a[i]))
+}
+
+// First interior Bezier control interpolating samples at 0, 1/3, 2/3, 1.
+// Reversing the four samples gives the second interior control.
+fn interior<const N: usize>(a: [f64; N], b: [f64; N], c: [f64; N], d: [f64; N]) -> [f64; N] {
+    std::array::from_fn(|i| (18. * b[i] - 9. * c[i] - 5. * a[i] + 2. * d[i]) / 6.)
+}
+
+fn cubic<const N: usize>([a, p, q, d]: [[f64; N]; 4], t: f64) -> [f64; N] {
+    let mid = interpolate(p, q, t);
+    interpolate(
+        interpolate(interpolate(a, p, t), mid, t),
+        interpolate(mid, interpolate(q, d, t), t),
+        t,
+    )
+}
 
 fn distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
     (0..3).fold(0.0, |distance, axis| {
@@ -753,7 +773,12 @@ impl<'a> Writer<'a> {
                 let end = self.whole_turn_end(edge, original, surface, trim, dec)?;
                 Some(self.reconstructed(builder, original, surface, trim, end, dec)?)
             } else {
-                self.affine(builder, edge, original, surface, trim, dec)?
+                match self.affine(builder, edge, original, surface, trim, dec)? {
+                    None if trim.source_pcurve.is_none() => {
+                        self.fitted(builder, edge, original, surface, trim, dec)?
+                    }
+                    other => other,
+                }
             };
             associated.push(match curve {
                 Some(curve) => curve,

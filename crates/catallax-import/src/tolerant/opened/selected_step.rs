@@ -317,6 +317,22 @@ impl OpenedStep {
                     let mut bytes = Vec::new();
                     let options = catallax_step::StepOptions::default();
                     catallax_step::write_step(model, &[body], &options, dec, &mut bytes)?;
+                    // Keep complete prototypes byte-for-byte. The wider chart
+                    // planner can split a periodic face that the ordinary
+                    // writer left for the receiving kernel to parameterize.
+                    if catallax_step::check_seams(&bytes).is_err() {
+                        let required = catallax_step::StepOptions {
+                            seams: catallax_step::Seams::Required,
+                            ..options.clone()
+                        };
+                        let mut complete = Vec::new();
+                        match refund_on_refusal(|| {
+                            catallax_step::write_step(model, &[body], &required, dec, &mut complete)
+                        }) {
+                            Ok(_) => bytes = complete,
+                            Err(_) => dec.check_deadline_if_set()?,
+                        }
+                    }
                     (
                         bytes,
                         "certified",

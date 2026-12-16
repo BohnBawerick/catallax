@@ -20,10 +20,6 @@ impl Band {
     }
 }
 
-fn interpolate<const N: usize>(a: [f64; N], b: [f64; N], t: f64) -> [f64; N] {
-    std::array::from_fn(|i| a[i] + t * (b[i] - a[i]))
-}
-
 // The two anchors can have different longitudes. A straight chord would
 // then leave the surface. Interpolate the surface image of the UV segment
 // by cubic spans and measure both sheets at independent stations.
@@ -54,19 +50,11 @@ fn fit_cut(
             let b = sample(0, parameter(1. / 3.))?.point_mm;
             let c = sample(0, parameter(2. / 3.))?.point_mm;
             let d = sample(0, parameter(1.))?.point_mm;
-            let interior = |a: Point, b: Point, c: Point, d: Point| {
-                std::array::from_fn(|i| (18. * b[i] - 9. * c[i] - 5. * a[i] + 2. * d[i]) / 6.)
-            };
             let p = interior(a, b, c, d);
             let q = interior(d, c, b, a);
             controls.extend([p, q, d]);
             for t in [0., 1. / 6., 0.5, 5. / 6., 1.] {
-                let mid = interpolate(p, q, t);
-                let value = interpolate(
-                    interpolate(interpolate(a, p, t), mid, t),
-                    interpolate(mid, interpolate(q, d, t), t),
-                    t,
-                );
+                let value = cubic([a, p, q, d], t);
                 for side in 0..2 {
                     let actual = sample(side, parameter(t))?;
                     maximum =

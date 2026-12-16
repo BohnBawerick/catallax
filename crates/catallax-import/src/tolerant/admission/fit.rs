@@ -1433,9 +1433,30 @@ fn check_body_under(
                             converged: projection.converged,
                         });
                     }
-                    if context.repair_boundaries
+                    // Longitude at a spherical pole is not determined by the
+                    // 3D vertex. Keep each incident meridian's own limit even
+                    // when this body did not need a general boundary repair.
+                    let at_pole = |sample: &UvSample| {
+                        surface.as_ref().is_some_and(|carrier| {
+                            let quarter = carrier.angular_period() / 4.;
+                            (sample.surface.parameters[1].abs() - quarter).abs() <= quarter * 1e-9
+                        })
+                    };
+                    let spherical_pole = !context.repair_boundaries
+                        && (at_pole(&samples[0]) || at_pole(&samples[STATIONS]))
+                        && surface_entity.is_some_and(|entity| {
+                            context
+                                .parsed
+                                .source_graph()
+                                .get(&entity)
+                                .is_some_and(|source| source.part("SPHERICAL_SURFACE").is_some())
+                        });
+                    if (context.repair_boundaries || spherical_pole)
                         && let Some(surface) = &surface
                     {
+                        if spherical_pole {
+                            pole_faces.insert(face.name.clone());
+                        }
                         let endpoints = body.edges[usage.edge].vertices;
                         let endpoints = if usage.forward {
                             endpoints
@@ -1694,8 +1715,8 @@ fn check_body_under(
         })?;
     }
     context.stage = super::NativeStage::PoleBoundary;
-    if context.repair_boundaries {
-        counts.edges += poles::insert(context, body, evidence, dec)?;
+    if context.repair_boundaries || !pole_faces.is_empty() {
+        counts.edges += poles::insert(context, body, evidence, &pole_faces, dec)?;
     }
     let attained = evidence
         .tolerances

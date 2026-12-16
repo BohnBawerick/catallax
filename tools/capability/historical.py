@@ -80,6 +80,7 @@ def paired(base_meta, base, rel_meta, rel):
         bucket[export_class(row)] += 1
     order = ['Full in both', 'Became full', 'Lost full', 'Neither full']
     classes = ['checked', 'invalid_after_builder', 'export_refused', 'rss_guard', 'timeout', 'other']
+    transitions = {name: transitions.get(name, Counter()) for name in order}
     transition_rows = [[name, transitions[name]['files']] + [transitions[name][c] for c in classes] for name in order]
     checked_moves = Counter((checked(base[k]), checked(r)) for k, r in rel.items())
     gained = sorted(k[0] for k, r in rel.items() if checked(r) and not checked(base[k]))

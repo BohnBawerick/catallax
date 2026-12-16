@@ -69,6 +69,12 @@ class ProfileTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 p1.main(['merge', '--rows', str(rows), '--out', str(Path(directory) / 'out.csv')])
 
+    def test_comparing_a_census_with_itself_reports_no_moves(self):
+        import historical
+        published = ROOT / self.profile['published']['v0.7.0']['csv']
+        summary = historical.paired_census(published, published)['summary']
+        self.assertEqual((summary['gained_passes'], summary['lost_passes'], summary['lost_full']), (0, 0, []))
+
     def test_paired_comparison_reproduces_the_published_table(self):
         import historical
         published = self.profile['published']

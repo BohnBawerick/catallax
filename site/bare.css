@@ -275,7 +275,7 @@ h2 { font-size: clamp(2.9rem, 7.6vw, 8.4rem); line-height: 0.94; }
 .checkpoint__score table { width: 100%; border-collapse: collapse; text-align: left; font-size: var(--text-small); }
 .checkpoint__score th, .checkpoint__score td { padding: 12px 16px; border-block: 1px solid var(--steel); white-space: nowrap; }
 .checkpoint__score td { font-variant-numeric: tabular-nums; }
-.checkpoint__score td:nth-child(3) { color: var(--bone); font-weight: 700; }
+#checkpoint-summary td:nth-child(3) { color: var(--bone); font-weight: 700; }
 @media (max-width: 760px) {
   .checkpoint__score th, .checkpoint__score td { padding-inline: 8px; }
   .checkpoint__score th { white-space: normal; }

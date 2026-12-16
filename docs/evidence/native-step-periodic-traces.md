@@ -25,6 +25,8 @@ The export still has five fewer edges and vertices than the source under default
 
 ## P1 census
 
+The [two-writer comparison at `e554b7f`](../CAPABILITIES.md#step-exports) reports 2,655/2,706 Catallax exports and 2,688/2,706 OpenCASCADE self-exports passing a normal OpenCASCADE read. It reuses this census's 846 strict raw passes alongside 830 for OpenCASCADE. Catallax admitted 2,730/3,000 inputs before export.
+
 [native-step-periodic-traces-p1.csv](native-step-periodic-traces-p1.csv) is the full P1 census at `c26b3f99a2e2967bdbf931243d2948b2ed42bd3b`, taken under the P1 profile parameters with raw checker version 2. It has the same columns as [v0.7.0-p1.csv](v0.7.0-p1.csv), and its SHA-256 is `6eda9bbe3575914aeada30a54114b2d26454f5af5bbe88ee4eb72ef2bf23dbd7`. The final head adds a clippy-only rewrite of the same writer code and this note. On the three models above it writes the same bytes with the same charged work.
 
 | Checked exports | v0.7.0-p1.csv | v0.7.0-p1-checker-2.csv | Head |

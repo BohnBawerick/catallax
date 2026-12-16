@@ -1022,9 +1022,12 @@ fn cap_cut_queries_keep_the_exact_definition() {
         .value;
         let piece = &trace.pieces()[0];
         let middle = Ball::from_rational(&q("1/2"), 128);
-        assert_eq!(
-            piece.derivative(&middle, &dec).unwrap_err().code,
-            "intersect.fillet-cut-derivative"
+        let tangent = piece.derivative(&middle, &dec).unwrap();
+        assert!(tangent[2].lo() <= q("0") && tangent[2].hi() >= q("0"));
+        assert!(
+            tangent[..2]
+                .iter()
+                .any(|d| d.lo() > q("0") || d.hi() < q("0"))
         );
         assert_eq!(
             piece.evaluate_exact(&q("1/2"), &mut dec).unwrap_err().code,

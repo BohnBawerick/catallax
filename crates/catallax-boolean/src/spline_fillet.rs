@@ -127,7 +127,7 @@ pub(crate) fn locate(
                     .as_rational()
                     .ok_or_else(|| bad("a fillet cap plane needs a rational offset"))?;
                 let cut = fillet
-                    .plane_cut(normal, offset, dec)?
+                    .transverse_cut(normal, offset, dec)?
                     .ok_or_else(|| bad("a cap plane misses the fillet"))?;
                 let witness = model.geom().position(branch.witness);
                 if fillet.side_at(&witness, dec)? != Sign::Zero
@@ -136,11 +136,10 @@ pub(crate) fn locate(
                 {
                     return Err(bad("a cap-cut witness is not on both supports"));
                 }
-                let endpoints = [0, 1].map(|side| {
-                    fillet
-                        .rail_point(side, &cut.ends[side])
-                        .expect("a cut ends at rail nodes")
-                });
+                let endpoints = [
+                    fillet.rail_at(0, &cut.ends[0], dec)?,
+                    fillet.rail_at(1, &cut.ends[1], dec)?,
+                ];
                 let p = model.geom().position(model.vertex(a).point);
                 let q = model.geom().position(model.vertex(b).point);
                 let forward = if same(&p, &endpoints[0], dec)? && same(&q, &endpoints[1], dec)? {
@@ -180,7 +179,10 @@ pub(crate) fn locate(
         for (side, found) in found.iter_mut().enumerate() {
             let low = &cuts[0].0.ends[side];
             let high = &cuts[1].0.ends[side];
-            let expected = fillet.rail_curve(side, low, high, dec)?;
+            // The edge may use a strict subinterval of the original row.
+            // Check its carrier and both trim parameters, not just its ends.
+            let [a, b] = curve.domain();
+            let expected = fillet.rail_curve(side, a, b, dec)?;
             if !curve.same_definition(&expected) {
                 continue;
             }
@@ -189,7 +191,16 @@ pub(crate) fn locate(
             }
             *found = true;
             matched = true;
-            let endpoints = [low, high].map(|tau| fillet.rail_point(side, tau).unwrap());
+            if exact_sign(&(low - &catallax_numbers::Real::from(a.clone())), dec)? == Sign::Negative
+                || exact_sign(&(high - &catallax_numbers::Real::from(b.clone())), dec)?
+                    == Sign::Positive
+            {
+                return Err(bad("a cap lies outside the rail's carrier interval"));
+            }
+            let endpoints = [
+                fillet.rail_at(side, low, dec)?,
+                fillet.rail_at(side, high, dec)?,
+            ];
             let p = model
                 .geom()
                 .position(model.vertex(edge.start.unwrap()).point);
@@ -221,7 +232,7 @@ pub(crate) fn locate(
 
 fn location(
     fillet: &SplineFillet,
-    cuts: [&FilletCut; 2],
+    cuts: [&FilletCut<catallax_numbers::Real>; 2],
     point: &Point3,
     dec: &mut Decider,
 ) -> Result<Location, Refusal> {

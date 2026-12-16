@@ -1,0 +1,35 @@
+name: capability
+# The capability suite. Every job here runs on GitHub-hosted runners and none is
+# required yet: the fast tier stays a shadow check until it has qualified.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: capability-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reducer, register and historical receipts
+        run: python3 -B -m unittest discover -s tools/capability -v
+      - name: Historical scorecard
+        run: python3 -B tools/capability/capability.py historical --out "$RUNNER_TEMP/historical"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capability-historical
+          path: ${{ runner.temp }}/historical
+          retention-days: 14
+          if-no-files-found: error

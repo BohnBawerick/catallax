@@ -5,7 +5,7 @@ Usage: step_repair_fixtures.py OUTPUT_DIR
 
 Each fixture is one exporter defect on an otherwise valid part, with a control
 part where it helps. Decimals are exact terminating decimals of the rationals
-used here. crates/catallax-import/tests/fixtures/repairs holds the three
+used here. crates/catallax-import/tests/fixtures/repairs holds the
 fixtures the tests open; docs/research/step-import-repairs/README.md records
 what main and the repairs make of every fixture this script writes.
 """
@@ -131,6 +131,12 @@ def write(name, w, roots):
 w = W(); edge_registry(w)
 fs = [poly_face(w, k, *v) for k, v in box_faces(10, 20, 30).items()]
 write("control-box.step", w, [w.solid(fs)])
+
+# An extra sheet shares a bottom edge with two box faces.
+w = W(); edge_registry(w)
+fs = [poly_face(w, k, *v) for k, v in box_faces(10, 20, 30).items()]
+fs.append(poly_face(w, 'flange', [(0,0,0),(0,-5,0),(10,-5,0),(10,0,0)], (0,0,1), (1,0,0)))
+write("box-with-flange.step", w, [w.solid(fs)])
 
 # 1. orientation: one face written inside out (normal in, loop reversed): self-consistent face,
 #    but its edge uses run the same way as its neighbours'.

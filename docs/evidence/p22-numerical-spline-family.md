@@ -219,6 +219,10 @@ On `00004060`, face `#61` admitted with both source rims and both uses of the de
 
 ### Axial ellipse and a neighbouring cone
 
+`native_tolerant` shifts both wall sheets by 0.002 rad without moving the 3D anchors. A 0.01 mm body sent to a 0.0001 mm receiver must report the seam residual. The refitter and import-gap rule must keep the elementary seam and full ellipse rims.
+
+The extended admission now reads an axial extrusion once per face occurrence. Both rim checks, the authored-pcurve decision and construction use that chart. The aligned bore in `native_tolerant` exercises both rims and the two uses of its seam.
+
 A synthetic square stock with an axial elliptic bore exercises the positive path: the importer keeps the major and minor radii, repairs the missing seam and writes the bore and its two rims. A second stock adds a conical hole to the same solid. The curved writer cannot export cones. The extended pass leaves this stock at its previous `tolerant_solid` tier with `native_sampled` proof rather than promoting it to a numerical body that cannot be written.
 
 The mixed stock was bound to a product before export (source SHA-256 `d5938b9a17d4a11a538d22f1d2b9dcf4b5f03f7e644694debe01f9314a9e2b35`). At both allowances, main `7e8be9d97d0a9c5c88054b12266153a62a0f7763` and kernel `5536c97dc2b60caa5c16df75b4d782f8327d9605` wrote the same selected document, SHA-256 `e5019591a510ca55b2e8f64691355ab509968a25d338d7f97f4f280d3dad9d07`. The raw builder found one reachable solid with eight faces, sixteen edges and twelve vertices; it marked the prototype invalid on both revisions. Default occurrence transfer marked the shape valid on both. Neither bore was omitted, and this is not a gain in raw validity.

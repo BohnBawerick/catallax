@@ -587,6 +587,9 @@ impl NumericalBody {
             let face = &self.definition.faces[face_index];
             let trim = &face.loops[boundary][use_index];
             let edge = &self.definition.edges[trim.edge];
+            if native::elementary_reason(face, edge).is_some() {
+                continue;
+            }
             let native = index.get(face_index, boundary, use_index);
             let mut account =
                 accounts.draw(use_slot(&self.definition, face_index, boundary, use_index))?;

@@ -28,13 +28,19 @@ use crate::{
 
 #[derive(Debug)]
 pub(crate) struct BuildRefusal {
-    pub error: ImportRefusal,
+    pub error: Box<ImportRefusal>,
     pub face: Option<Box<str>>,
+    /// All faces of this shell built, but its closure declaration failed.
+    pub sheet_boundary: bool,
 }
 
 impl From<ImportRefusal> for BuildRefusal {
     fn from(error: ImportRefusal) -> Self {
-        Self { error, face: None }
+        Self {
+            error: Box::new(error),
+            face: None,
+            sheet_boundary: false,
+        }
     }
 }
 
@@ -44,7 +50,8 @@ impl BuildRefusal {
             face: (matches!(error, ImportRefusal::NotSolid { .. })
                 || matches!(&error, ImportRefusal::Unsupported { entity, .. } if entity == &face.name))
                 .then(|| face.name.as_str().into()),
-            error,
+            error: Box::new(error),
+            sheet_boundary: false,
         }
     }
 }
@@ -79,7 +86,7 @@ pub fn build_file(
 ) -> Result<Vec<BodyId>, ImportRefusal> {
     build_file_with_joined_loops(model, file, step, None, &[])
         .map(|bodies| bodies.into_iter().map(|built| built.body).collect())
-        .map_err(|failure| failure.error)
+        .map_err(|failure| *failure.error)
 }
 
 pub(crate) struct BuiltBody {
@@ -121,7 +128,7 @@ pub fn build_surface_model(
     source: &SurfaceModel,
     step: Option<&StepId>,
 ) -> Result<BodyId, ImportRefusal> {
-    build_surface_model_with_deadline(model, source, step, None).map_err(|failure| failure.error)
+    build_surface_model_with_deadline(model, source, step, None).map_err(|failure| *failure.error)
 }
 
 fn build_surface_model_with_deadline(
@@ -145,11 +152,14 @@ fn build_surface_model_with_deadline(
                 }
             }
             if uses.values().any(|count| *count != 2) {
-                return Err(not_solid(format!(
-                    "declared closed surface shell {} has boundary edges",
-                    shell.name
-                ))
-                .into());
+                return Err(BuildRefusal {
+                    error: Box::new(not_solid(format!(
+                        "declared closed surface shell {} has boundary edges",
+                        shell.name
+                    ))),
+                    face: None,
+                    sheet_boundary: true,
+                });
             }
         }
         let shell = model.add_shell(Shell { faces });
@@ -181,7 +191,7 @@ pub fn build_solid(
 ) -> Result<BodyId, ImportRefusal> {
     build_solid_with_repair(model, solid, step, has_spline(solid), None, &[])
         .map(|built| built.body)
-        .map_err(|failure| failure.error)
+        .map_err(|failure| *failure.error)
 }
 
 /// [`build_solid`] that stops at `deadline`.
@@ -192,7 +202,7 @@ pub(crate) fn build_solid_until(
 ) -> Result<BodyId, ImportRefusal> {
     build_solid_with_repair(model, solid, None, has_spline(solid), deadline, &[])
         .map(|built| built.body)
-        .map_err(|failure| failure.error)
+        .map_err(|failure| *failure.error)
 }
 
 fn build_solid_with_repair(
@@ -218,8 +228,9 @@ fn build_solid_with_repair(
     }
     *model = original.clone();
     let with_face = |error| BuildRefusal {
-        error,
+        error: Box::new(error),
         face: failure.face.clone(),
+        sheet_boundary: false,
     };
     let gap = Box::new(
         crate::incidence::measure_solid(solid, &failure.error, deadline).map_err(with_face)?,
@@ -258,7 +269,7 @@ fn build_solid_with_repair(
             Err(with_face(ImportRefusal::IncidenceGap {
                 gap,
                 reason: "the bounded exact derivative failed its solid certificate".into(),
-                next_refusal: Some(Box::new(next.error)),
+                next_refusal: Some(next.error),
             }))
         }
     }

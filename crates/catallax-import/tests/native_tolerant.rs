@@ -221,6 +221,62 @@ fn selected_elliptical_extrusion_export() {
 }
 
 #[test]
+fn tighter_receiver_reports_the_elliptic_seam_instead_of_installing_a_spline() {
+    use catallax_shapes::{Curve, Surface};
+    use catallax_step::numerical::{NumericalStepOptions, ReceiverProfile};
+
+    let source = common::elliptical_extrusion::SOURCE
+        .replace("(-2.,0.,", "(1.,0.,")
+        .replace(",2.,1.);", ",1.,0.5);");
+    let opened = open(&source);
+    let Some(BodyView::Numerical(body)) = opened.body(0) else {
+        panic!("expected a numerical elliptic extrusion");
+    };
+    let mut definition = body.definition().clone();
+    let wall = definition
+        .faces
+        .iter_mut()
+        .find(|face| matches!(face.surface, Surface::EllipticCylinder(_)))
+        .unwrap();
+    let shift = r("0.002");
+    for point in wall.loops[0].iter_mut().flat_map(|trim| &mut trim.uv) {
+        point[0] = &point[0] + &shift;
+    }
+    let seam = wall.loops[0]
+        .iter()
+        .map(|trim| &definition.edges[trim.edge])
+        .find(|edge| matches!(edge.curve, Curve::Line(_)))
+        .unwrap()
+        .key
+        .clone();
+    let mut dec = Decider::default();
+    let mut options = body.options().clone();
+    options.tolerance_mm = r("0.01");
+    let shifted = catallax_topology::numerical::build(definition, options, &mut dec).unwrap();
+    let receiver = ReceiverProfile {
+        name: "tight".into(),
+        tolerance_mm: r("0.0001"),
+    };
+    let file = catallax_step::numerical::build(
+        &shifted,
+        &NumericalStepOptions {
+            receiver: Some(receiver),
+            ..Default::default()
+        },
+        &mut dec,
+    )
+    .unwrap();
+    let report = file.report().receiver.as_ref().unwrap();
+    assert!(report.refits.iter().all(|row| row.edge != seam));
+    assert!(
+        report
+            .residuals
+            .iter()
+            .any(|row| row.entity.key == seam && row.receiver_tolerance_mm > r("0.0001"))
+    );
+}
+
+#[test]
 fn shifted_elliptic_wall_writes_an_elementary_seam_on_both_sheets() {
     use catallax_shapes::{BSplineCurve, Curve, Point3, Surface};
     use catallax_topology::{Sense, numerical as n};

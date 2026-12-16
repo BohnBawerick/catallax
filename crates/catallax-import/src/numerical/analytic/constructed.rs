@@ -106,6 +106,7 @@ pub(crate) fn sew_with_reconstruction(
     let body = n::admit_import(
         definition(
             &file.solids[0],
+            Default::default(),
             &mut topology_repairs,
             &mut SplineParts::default(),
             &options,

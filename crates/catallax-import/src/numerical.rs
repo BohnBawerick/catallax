@@ -2,6 +2,7 @@
 //! receive a numerical cast, and numerical bodies expose no exact model.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use catallax_numbers::{
     Decider, Rational, Real, Refusal, Sign, operation_budget_active, with_operation_budget,
@@ -114,6 +115,7 @@ impl From<Refusal> for ImportError {
 pub struct CertifiedImport {
     model: Model,
     bodies: Vec<BodyId>,
+    pub(crate) incidence_faces: BTreeMap<usize, Arc<[crate::Face]>>,
     source_sha256: String,
 }
 impl CertifiedImport {
@@ -317,10 +319,22 @@ fn import_document(
         .certified_view(&Decider::default())
         .and_then(|file| crate::consume::build_step_file(&mut model, &file, step));
     let strict_refusal = match strict {
-        Ok(bodies) => {
+        Ok(built) => {
+            let mut incidence_faces = BTreeMap::new();
+            let bodies = built
+                .into_iter()
+                .enumerate()
+                .map(|(index, built)| {
+                    if let Some(faces) = built.incidence_faces {
+                        incidence_faces.insert(index, Arc::from(faces));
+                    }
+                    built.body
+                })
+                .collect();
             return Ok(StepImport::Certified(Box::new(CertifiedImport {
                 model,
                 bodies,
+                incidence_faces,
                 source_sha256: expected_sha256.to_owned(),
             })));
         }

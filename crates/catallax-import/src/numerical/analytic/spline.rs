@@ -1867,6 +1867,14 @@ fn p22_offset_basis(
     (decimal_parameters(basis, dec).unwrap(), distance)
 }
 
+#[cfg(test)]
+fn single_axial_wall(solid: &crate::Solid) -> super::AxialWalls {
+    let wall = super::ellipses::Extrusion::read(&solid.faces[0], &mut Decider::default())
+        .unwrap()
+        .unwrap();
+    super::AxialWalls::from([(0, wall)])
+}
+
 #[test]
 fn p22_staggered_complete_ellipses_refuse_the_derived_generator() {
     let paired = fixtures::elliptical_extrusion::SOURCE
@@ -1882,6 +1890,7 @@ fn p22_staggered_complete_ellipses_refuse_the_derived_generator() {
         assert_eq!(solid.faces.len(), 1);
         definition(
             solid,
+            single_axial_wall(solid),
             &mut Vec::new(),
             &mut SplineParts::default(),
             &n::NumericalOptions::default(),
@@ -1921,6 +1930,7 @@ fn p22_staggered_complete_ellipses_refuse_the_authored_generator() {
     let mut dec = Decider::default();
     let mut wall = definition(
         solid,
+        single_axial_wall(solid),
         &mut Vec::new(),
         &mut SplineParts::default(),
         &options,

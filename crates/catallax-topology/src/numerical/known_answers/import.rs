@@ -298,6 +298,7 @@ fn rule(geometry: &EdgeGeometry, work: u64) -> (Result<Option<UseReading>, Refus
             &copies(geometry),
             &mut account,
             floor_mm(),
+            true,
             &mut Decider::default(),
         )
     });

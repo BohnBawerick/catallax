@@ -45,7 +45,7 @@ enum Storage {
     Certified {
         model: Box<Model>,
         body: BodyId,
-        repaired_faces: Option<Arc<[crate::Face]>>,
+        surfaces: Vec<(String, BodyId)>,
     },
     Numerical(Box<StepImport>),
     /// Extended admission replaced this native geometry. Its slot determines
@@ -67,6 +67,7 @@ pub struct BodyOutcome {
     upgrade_refusal: Option<Error>,
     first_blocker: Option<admission::NativeStage>,
     source_repairs: Vec<SourceRepair>,
+    repaired_faces: Option<Arc<[crate::Face]>>,
 }
 impl BodyOutcome {
     fn retained() -> Self {
@@ -81,6 +82,7 @@ impl BodyOutcome {
             upgrade_refusal: None,
             first_blocker: None,
             source_repairs: Vec::new(),
+            repaired_faces: None,
         }
     }
     fn publish_source_repairs(&mut self, original: &ImportRefusal, repairs: Vec<SourceRepair>) {
@@ -129,11 +131,16 @@ impl BodyOutcome {
     pub fn source_repairs(&self) -> &[SourceRepair] {
         &self.source_repairs
     }
-    pub(crate) fn repaired_faces(&self) -> Option<&Arc<[crate::Face]>> {
+    /// Named surface bodies separated from this solid. Their IDs refer to
+    /// the same model as the primary certified body, not new source slots.
+    pub fn separated_surfaces(&self) -> &[(String, BodyId)] {
         match &self.storage {
-            Storage::Certified { repaired_faces, .. } => repaired_faces.as_ref(),
-            _ => None,
+            Storage::Certified { surfaces, .. } => surfaces,
+            _ => &[],
         }
+    }
+    pub(crate) fn repaired_faces(&self) -> Option<&Arc<[crate::Face]>> {
+        self.repaired_faces.as_ref()
     }
 }
 
@@ -223,6 +230,15 @@ impl OpenedStep {
             Storage::Numerical(admitted) | Storage::PromotedNative(admitted, _) => Some(admitted),
             _ => None,
         }
+    }
+    pub(crate) fn repaired_faces(&self, index: usize) -> Option<&Arc<[crate::Face]>> {
+        let outcome = self.bodies.get(index)?;
+        if let Storage::File(body) = &outcome.storage
+            && let Some(StepImport::Certified(shared)) = &self.admission
+        {
+            return shared.incidence_faces.get(body);
+        }
+        outcome.repaired_faces()
     }
     /// Save immutable source identity and the existing versioned controls.
     /// Reopen reruns admission/healing; no healed-body codec is introduced.
@@ -353,10 +369,11 @@ fn strict_retry_with_joined_loops(
             } else {
                 Tier::ValidSolid
             };
+            outcome.repaired_faces = built.incidence_faces.map(Arc::from);
             outcome.storage = Storage::Certified {
                 model: Box::new(model),
                 body,
-                repaired_faces: built.incidence_faces.map(Arc::from),
+                surfaces: Vec::new(),
             };
             Ok(None)
         }
@@ -520,7 +537,7 @@ fn upgrade_native(
                     }
                     return Ok(());
                 }
-                Some(failure) => failure.error,
+                Some(failure) => *failure.error,
             };
             if current_operation_work().exhausted {
                 return Err(ImportRefusal::ResourceLimit.into());
@@ -578,7 +595,7 @@ fn upgrade_native(
             .and_then(|definition| {
                 strict_retry(&mut result.bodies[index], &definition, step, dec)
                     .map_err(Error::from)?
-                    .map_or(Ok(()), |failure| Err(failure.error.into()))
+                    .map_or(Ok(()), |failure| Err((*failure.error).into()))
             });
         if let Err(error) = attempt {
             let stop = control_refusal(&error);
@@ -696,7 +713,43 @@ fn admit_spline_candidates(
             .into_iter()
             .flatten();
         if !admit_spline_family(parsed, result, established.chain(original), family, dec) {
-            break;
+            return;
+        }
+    }
+    // Keep every earlier admission. The legacy family checks the new chart
+    // and declines faces with authored pcurves on the original chart.
+    for (&index, candidate) in spline.checked.iter_mut().chain(
+        native
+            .iter_mut()
+            .map(|(index, candidate)| (&*index, candidate)),
+    ) {
+        if !matches!(
+            result.bodies[index].storage,
+            Storage::Source | Storage::Tolerant(_)
+        ) {
+            continue;
+        }
+        let changes = match repair::move_seams(&mut candidate.definition, dec) {
+            Ok(changes) if changes.is_empty() => continue,
+            Ok(changes) => changes,
+            Err(error) => {
+                result.bodies[index].upgrade_refusal = Some(error.into());
+                return;
+            }
+        };
+        if !admit_spline_family(
+            parsed,
+            result,
+            std::iter::once((&index, &mut *candidate)),
+            SplineFamily::Legacy,
+            dec,
+        ) {
+            return;
+        }
+        let outcome = &mut result.bodies[index];
+        if matches!(outcome.storage, Storage::Numerical(_)) {
+            outcome.repaired_faces = candidate.definition.solids.pop().map(|s| s.faces.into());
+            outcome.publish_source_repairs(&candidate.refusal, changes);
         }
     }
 }
@@ -915,7 +968,8 @@ fn checked_admit_under(
                         index,
                         definition: None,
                         refusal: BuildRefusal {
-                            error: refusal.clone(),
+                            error: Box::new(refusal.clone()),
+                            sheet_boundary: false,
                             face: Some(format!("#{face}").into_boxed_str()),
                         },
                     });
@@ -936,7 +990,7 @@ fn checked_admit_under(
                 return repairs;
             }
         };
-        let error = strict_refusal.error.clone();
+        let error = (*strict_refusal.error).clone();
         outcome.refusal = Some(error.clone().into());
         if numerical::has_ellipse_extrusion_declaration(&definition) {
             spline.original.insert(
@@ -1082,6 +1136,9 @@ fn repair_refused(
                         .any(|(_, face)| matches!(face.surface, crate::Surface::Retained(_)))
                 }));
         if let Some(definition) = definition
+            // Reopening a shell cannot fix a refused face. In particular do
+            // not repeat expensive spline incidence checks in that case.
+            && (definition.surface_models.is_empty() || refusal.sheet_boundary)
             && let Err(error) = repaired_retry(outcome, definition, &refusal.error, step, dec)
         {
             let error = error.into();
@@ -1121,6 +1178,53 @@ fn repaired_retry(
     step: &StepId,
     dec: &mut Decider,
 ) -> Result<(), catallax_numbers::Refusal> {
+    if matches!(outcome.storage, Storage::Source)
+        && (outcome.first_blocker == Some(admission::NativeStage::ShellIncidence)
+            || matches!(original, ImportRefusal::NotSolid { .. }))
+        && let Some(mut split) = repair::manifold_part(&definition, dec)?
+    {
+        let mut model = Model::new();
+        let built = crate::build::build_file_with_joined_loops(
+            &mut model,
+            &split,
+            Some(step),
+            dec.deadline(),
+            &[],
+        );
+        dec.check_deadline()?;
+        if let Ok(built) = built
+            && !current_operation_work().exhausted
+        {
+            let mut bodies = built.into_iter();
+            let core = bodies.next().expect("one core");
+            let mut repairs = Vec::new();
+            let mut surfaces = Vec::new();
+            for (source, built) in split.surface_models.into_iter().zip(bodies) {
+                repairs.push(SourceRepair::SeparatedFace {
+                    face: source.shells[0].faces[0].name.clone(),
+                    surface: source.name.clone(),
+                });
+                surfaces.push((source.name, built.body));
+            }
+            outcome.repaired_faces = Some(
+                core.incidence_faces
+                    .unwrap_or_else(|| split.solids.pop().expect("one core").faces)
+                    .into(),
+            );
+            outcome.storage = Storage::Certified {
+                model: Box::new(model),
+                body: core.body,
+                surfaces,
+            };
+            outcome.approximate = true;
+            outcome.tier = Tier::RepairedSolid;
+            outcome.publish_source_repairs(original, repairs);
+            return Ok(());
+        }
+    }
+    if !definition.surface_models.is_empty() && !matches!(outcome.storage, Storage::Source) {
+        return Ok(());
+    }
     let Some((repaired, repairs)) = repair::repaired(definition, dec)? else {
         return Ok(());
     };
@@ -1134,19 +1238,19 @@ fn repaired_retry(
     if strict_retry_with_joined_loops(outcome, &repaired, step, dec, &joined_faces)?.is_some() {
         return Ok(());
     }
-    if repairs
-        .iter()
-        .any(|repair| matches!(repair, SourceRepair::ExtendedPatch { .. }))
-    {
+    if repairs.iter().any(|repair| {
+        matches!(
+            repair,
+            SourceRepair::ExtendedPatch { .. } | SourceRepair::OpenedSheet { .. }
+        )
+    }) {
         outcome.approximate = true;
     }
     if outcome.tier == Tier::ValidSolid {
         outcome.tier = Tier::RepairedSolid;
     }
-    if let Storage::Certified { repaired_faces, .. } = &mut outcome.storage
-        && repaired_faces.is_none()
-    {
-        *repaired_faces = repaired
+    if outcome.repaired_faces.is_none() {
+        outcome.repaired_faces = repaired
             .solids
             .into_iter()
             .next()
@@ -1492,9 +1596,26 @@ mod tests {
         let faces = outcome
             .repaired_faces()
             .expect("the projected faces must be retained");
+        let mut dec = Decider::default();
+        let opened = open_checked_step(
+            source.as_bytes(),
+            &crate::sha256_hex(source.as_bytes()),
+            &StepId::new("source").unwrap(),
+            ToleranceOptions::default(),
+            &mut dec,
+        )
+        .unwrap();
+        assert!(matches!(
+            opened.admission(0),
+            Some(StepImport::Certified(_))
+        ));
+        let direct =
+            crate::direct::DirectSolid::from_opened(Arc::new(opened), 0, &mut dec).unwrap();
         for (faces, z) in [
             (&definition.solids[0].faces[..], "0"),
             (&faces[..], "1/1000000"),
+            (direct.source_faces(), "0"),
+            (direct.faces(), "1/1000000"),
         ] {
             let bottom = faces.iter().find(|face| face.name == "#40").unwrap();
             let expected = catallax_numbers::Rational::parse(z).unwrap();

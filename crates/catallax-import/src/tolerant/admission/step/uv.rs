@@ -9,6 +9,41 @@ fn distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
         libm::hypot(distance, a[axis] - b[axis])
     })
 }
+/// The parameter confusion a STEP reader applies when it puts an edge's start
+/// on the first period of a closed curve: a start this close below a whole
+/// period is read as the period's start (OpenCASCADE's `ElCLib::AdjustPeriodic`
+/// with `Precision::PConfusion`).
+const READER_PARAMETER_CONFUSION: f64 = 1e-9;
+
+/// The whole periods to take from a sampled trace's knots on a circle or
+/// ellipse, so that its first knot lies where a STEP reader puts the edge's
+/// start: in [0, period), with a start just below one period read as 0.
+/// Knots one period away from that range are outside the edge's range on
+/// the face, which the reader reports as `InvalidRange`.
+fn reader_branch(first: f64, period: f64) -> f64 {
+    ((first + READER_PARAMETER_CONFUSION) / period).floor() * period
+}
+
+/// Trace points with their knots moved onto the reader's branch of a closed
+/// curve's period, unless the move would stop the knots increasing.
+fn on_reader_branch(mut points: Vec<([f64; 2], f64)>, period: Option<f64>) -> Vec<([f64; 2], f64)> {
+    let Some(period) = period else {
+        return points;
+    };
+    let shift = reader_branch(points[0].1, period);
+    if shift == 0.0 {
+        return points;
+    }
+    let shifted: Vec<_> = points
+        .iter()
+        .map(|&(uv, knot)| (uv, knot - shift))
+        .collect();
+    if shifted.windows(2).all(|pair| pair[0].1 < pair[1].1) {
+        points = shifted;
+    }
+    points
+}
+
 fn number(value: f64) -> Result<Param, Error> {
     let value = Rational::from_f64_exact(value).ok_or_else(|| {
         invalid(
@@ -322,6 +357,88 @@ impl<'a> Writer<'a> {
         })
     }
 
+    /// The period, in written parameter units, of an edge's 3D curve that a
+    /// STEP reader trims by its vertices on a circle or ellipse.
+    fn written_period(
+        &self,
+        builder: &Builder<'_>,
+        original: u64,
+        scale: f64,
+        dec: &mut Decider,
+    ) -> Result<Option<f64>, Error> {
+        if builder.changes.contains_key(&original)
+            || parameter_kind(builder, original, dec)? != Some(1)
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .import
+            .native_curve(original)
+            .map(|curve| curve.angular_period() * scale)
+            .filter(|period| period.is_finite() && *period > 0.0))
+    }
+
+    /// The end of a closed edge's trace that goes once round a periodic
+    /// surface, moved onto exactly one period from the trace's start. Both
+    /// ends come from the one vertex but are projected separately, so they
+    /// can miss the period by about 1e-8; a STEP reader that heals the face
+    /// then reads the band between two such loops as two faces of zero
+    /// height. The move is kept only where the surface at the moved end
+    /// stays within the edge tolerance of the 3D curve's end.
+    fn whole_turn_end(
+        &self,
+        edge: &super::super::super::TolerantEdge,
+        original: u64,
+        surface_id: u64,
+        trim: &NativeTrim,
+        dec: &mut Decider,
+    ) -> Result<Option<[f64; 2]>, Error> {
+        if edge.vertices[0] != edge.vertices[1] || edge.degenerate || trim.samples.len() < 2 {
+            return Ok(None);
+        }
+        let (Some(curve), Some(surface)) = (
+            self.import.native_curve(original),
+            self.import.native_surface(surface_id),
+        ) else {
+            return Ok(None);
+        };
+        let first = trim
+            .samples
+            .first()
+            .expect("closed trace")
+            .surface
+            .parameters;
+        let last = trim.samples.last().expect("closed trace");
+        let mut end = last.surface.parameters;
+        for (axis, period) in surface.periods().into_iter().enumerate() {
+            let Some(period) = period else {
+                continue;
+            };
+            let turns = ((end[axis] - first[axis]) / period).round();
+            if turns.abs() == 1.0 {
+                end[axis] = first[axis] + turns * period;
+            }
+        }
+        if end == last.surface.parameters {
+            return Ok(None);
+        }
+        let Ok(location) = surface.location(end) else {
+            return Ok(None);
+        };
+        let actual = match surface.sample(location, dec) {
+            Ok(sample) => sample,
+            Err(error) if super::super::super::native::control(&error) => return Err(error),
+            Err(_) => return Ok(None),
+        };
+        let source = curve.sample(last.curve, dec)?;
+        let residual = distance(&source.point_mm, &actual.point_mm)
+            + source.uncertainty_mm
+            + actual.uncertainty_mm;
+        let measured = Rational::from_f64_exact(residual + 16.0 * f64::EPSILON * residual.max(1.0))
+            .ok_or_else(|| invalid("import.native-sampling-range", "nonfinite pcurve residual"))?;
+        Ok((measured <= *edge.tolerance_mm()).then_some(end))
+    }
+
     /// The source PCURVE at the parameter of its 3D curve, as the gap rule
     /// for imports made it (decision Q9): a B-spline with its knots in the
     /// written 3D curve's parameter units.
@@ -389,6 +506,7 @@ impl<'a> Writer<'a> {
         original: u64,
         surface_id: u64,
         trim: &NativeTrim,
+        end: Option<[f64; 2]>,
         dec: &mut Decider,
     ) -> Result<u64, Error> {
         let first = trim.samples.first().expect("finite trace");
@@ -396,21 +514,21 @@ impl<'a> Writer<'a> {
         let width = last.curve.parameters[0] - first.curve.parameters[0];
         let scale = self.parameter_scale(builder, original, trim, dec)?;
         let reverse = width < 0.0;
-        self.spline(
-            builder,
-            surface_id,
-            (0..trim.samples.len()).map(|index| {
-                let sample = &trim.samples[if reverse {
-                    trim.samples.len() - 1 - index
-                } else {
-                    index
-                }];
-                (
-                    sample.surface.parameters,
-                    sample.curve.parameters[0] * scale,
-                )
-            }),
-        )
+        let count = trim.samples.len();
+        let points = (0..count)
+            .map(|index| {
+                let index = if reverse { count - 1 - index } else { index };
+                let sample = &trim.samples[index];
+                let uv = match end {
+                    Some(end) if index + 1 == count => end,
+                    _ => sample.surface.parameters,
+                };
+                (uv, sample.curve.parameters[0] * scale)
+            })
+            .collect();
+        let period = self.written_period(builder, original, scale, dec)?;
+        let points = on_reader_branch(points, period);
+        self.spline(builder, surface_id, points.into_iter())
     }
 
     fn basis_curve(
@@ -499,6 +617,7 @@ impl<'a> Writer<'a> {
         original: u64,
         surface_id: u64,
         trim: &NativeTrim,
+        end: Option<[f64; 2]>,
         dec: &mut Decider,
     ) -> Result<Option<u64>, Error> {
         let import = self.import;
@@ -513,6 +632,7 @@ impl<'a> Writer<'a> {
         };
         let first = trim.samples.first().expect("admitted native trim");
         let last = trim.samples.last().expect("admitted native trim");
+        let end_uv = end.unwrap_or(last.surface.parameters);
         let t0 = first.curve.parameters[0];
         let t1 = last.curve.parameters[0];
         let width = t1 - t0;
@@ -535,7 +655,7 @@ impl<'a> Writer<'a> {
             let fraction = (sample.curve.parameters[0] - t0) / width;
             let uv = std::array::from_fn(|axis| {
                 first.surface.parameters[axis]
-                    + fraction * (last.surface.parameters[axis] - first.surface.parameters[axis])
+                    + fraction * (end_uv[axis] - first.surface.parameters[axis])
             });
             let Ok(location) = surface.location(uv) else {
                 return Ok(None);
@@ -563,20 +683,15 @@ impl<'a> Writer<'a> {
                 return Ok(None);
             }
         }
-        let endpoints = if t0 < t1 {
-            [first, last]
-        } else {
-            [last, first]
-        };
+        let mut endpoints = vec![(first.surface.parameters, t0 * scale), (end_uv, t1 * scale)];
+        if t1 < t0 {
+            endpoints.reverse();
+        }
+        let period = self.written_period(builder, original, scale, dec)?;
         let pcurve = self.spline(
             builder,
             surface_id,
-            endpoints.into_iter().map(|sample| {
-                (
-                    sample.surface.parameters,
-                    sample.curve.parameters[0] * scale,
-                )
-            }),
+            on_reader_branch(endpoints, period).into_iter(),
         )?;
         self.checks.push(SampledCheck {
             body: trim.body.clone(),
@@ -617,9 +732,11 @@ impl<'a> Writer<'a> {
             } else if let Some(copy) = &trim.reparametrised {
                 Some(self.reparametrised(builder, original, surface, trim, copy, dec)?)
             } else if trim.reconstructed {
-                Some(self.reconstructed(builder, original, surface, trim, dec)?)
+                let end = self.whole_turn_end(edge, original, surface, trim, dec)?;
+                Some(self.reconstructed(builder, original, surface, trim, end, dec)?)
             } else {
-                self.affine(builder, edge, original, surface, trim, dec)?
+                let end = self.whole_turn_end(edge, original, surface, trim, dec)?;
+                self.affine(builder, edge, original, surface, trim, end, dec)?
             };
             associated.push(match curve {
                 Some(curve) => curve,
@@ -646,5 +763,35 @@ impl<'a> Writer<'a> {
                 Param::Enum("CURVE_3D".into()),
             ],
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::TAU;
+
+    #[test]
+    fn sampled_knots_start_on_the_readers_branch_of_the_period() {
+        // ABC 00008888: reversed arcs ending a hair below a circle's zero
+        // angle were sampled from 2π - 3e-13 and 2π - 2.7e-11, one period
+        // from the range a STEP reader gives them from their vertices.
+        let trace = |start: f64| vec![([0.0; 2], start), ([0.0; 2], start + 0.0335)];
+        for start in [TAU - 3.2e-13, TAU - 2.7e-11] {
+            let moved = on_reader_branch(trace(start), Some(TAU));
+            assert_eq!(
+                [moved[0].1, moved[1].1],
+                [start - TAU, start + 0.0335 - TAU]
+            );
+        }
+        // Starts the reader keeps; a start below zero; a curve with no period.
+        for start in [0.0, 1.0, TAU - 2e-9] {
+            assert_eq!(on_reader_branch(trace(start), Some(TAU))[0].1, start);
+        }
+        assert_eq!(on_reader_branch(trace(-0.5), Some(TAU))[0].1, -0.5 + TAU);
+        assert_eq!(
+            on_reader_branch(trace(TAU - 3.2e-13), None)[0].1,
+            TAU - 3.2e-13
+        );
     }
 }

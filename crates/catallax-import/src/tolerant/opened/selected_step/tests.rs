@@ -5,6 +5,7 @@ use crate::{
 };
 use catallax_numbers::with_operation_budget;
 use catallax_recipe::StepId;
+use std::f64::consts::TAU;
 
 use crate::incidence_features::common::{self, BoxFixture, box_step, r};
 
@@ -811,4 +812,99 @@ fn selected_export_falls_back_after_private_numerical_work_exhaustion() {
     );
     let selected = opened.export_step_document(&mut dec).unwrap();
     assert_mixed_prototypes(&source, &selected, 0);
+}
+
+/// The elliptic extrusion with its side surface placed 500 m along its
+/// axis, as on ABC 00001999, exported through the native sampled writer.
+fn far_placed_native_extrusion() -> Vec<u8> {
+    let source = common::elliptical_extrusion::SOURCE.replace(
+        "#8=AXIS2_PLACEMENT_3D('',#1,#5,#7);",
+        "#8=AXIS2_PLACEMENT_3D('',#60,#5,#7);#60=CARTESIAN_POINT('',(0.,0.,-500000.));",
+    );
+    let opened = open_for_selected_export(&source);
+    let (written, work) = with_operation_budget(2_000_000, || {
+        opened.compose_selected_step(&mut Decider::default(), None, &[0])
+    });
+    assert!(!work.exhausted);
+    let written = written.unwrap();
+    assert_eq!(written.bodies()[0].proof, "native_sampled");
+    written.bytes().to_vec()
+}
+
+/// The first and last control points of each B-spline PCURVE written for a
+/// closed edge.
+fn closed_edge_traces(bytes: &[u8]) -> Vec<[[f64; 2]; 2]> {
+    let text = std::str::from_utf8(bytes).unwrap();
+    let records: std::collections::BTreeMap<u64, &str> = text
+        .lines()
+        .flat_map(|line| line.split_inclusive(';'))
+        .filter_map(|record| {
+            let (id, rest) = record.trim().strip_prefix('#')?.split_once('=')?;
+            Some((id.parse().ok()?, rest))
+        })
+        .collect();
+    let refs = |record: &str| -> Vec<u64> {
+        record
+            .split('#')
+            .skip(1)
+            .map(|part| {
+                part.split(|c: char| !c.is_ascii_digit())
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .unwrap()
+            })
+            .collect()
+    };
+    let point = |id: u64| -> [f64; 2] {
+        let list = records[&id].rsplit_once('(').unwrap().1;
+        let (u, v) = list.split_once(')').unwrap().0.split_once(',').unwrap();
+        [u.parse().unwrap(), v.parse().unwrap()]
+    };
+    let mut traces = Vec::new();
+    for record in records.values() {
+        let Some(edge) = record.strip_prefix("EDGE_CURVE(") else {
+            continue;
+        };
+        let edge = refs(edge);
+        if edge[0] != edge[1] || !records[&edge[2]].starts_with("SURFACE_CURVE(") {
+            continue;
+        }
+        for pcurve in refs(records[&edge[2]]).into_iter().skip(1) {
+            if !records[&pcurve].starts_with("PCURVE(") {
+                continue;
+            }
+            let spline = records[&refs(records[&refs(records[&pcurve])[1]])[0]];
+            if !spline.starts_with("B_SPLINE_CURVE_WITH_KNOTS(") {
+                continue;
+            }
+            let controls = refs(
+                spline
+                    .split_once(",(")
+                    .unwrap()
+                    .1
+                    .split_once(')')
+                    .unwrap()
+                    .0,
+            );
+            traces.push([point(controls[0]), point(*controls.last().unwrap())]);
+        }
+    }
+    traces
+}
+
+#[test]
+fn a_closed_edge_round_a_far_placed_surface_writes_exactly_one_turn() {
+    // ABC 00001999: the two ends of a closed rim were projected separately
+    // and missed a whole turn by about 1e-8, which default STEP transfer
+    // healed into two bands of zero height.
+    let traces = closed_edge_traces(&far_placed_native_extrusion());
+    assert_eq!(traces.len(), 2);
+    for [first, last] in traces {
+        assert!(
+            [first[0] + TAU, first[0] - TAU].contains(&last[0])
+                || [last[0] + TAU, last[0] - TAU].contains(&first[0]),
+            "trace from {first:?} to {last:?} is not one exact turn"
+        );
+    }
 }
